@@ -1,16 +1,18 @@
 //! Encode the exact ordered child pointers of a checkpoint branch.
-#[cfg(verus_keep_ghost)]
-use super::ReferenceKind;
 use super::{
     ObjectClass, ObjectFormatVersion, ObjectId, ObjectKind, ObjectRecord, ObjectReference,
     checkpoint_branch::{Header, MAX_TREE_LEVEL, NODE_MAX_ENTRIES},
+    checkpoint_descent::Loaded,
     checkpoint_header::{self, Kind},
     checkpoint_key_field,
+    checkpoint_page::Node,
     checkpoint_range::Child,
     checkpoint_reference::{self, Relation},
     checkpoint_summary,
     checkpoint_totals::NodeTotals,
 };
+#[cfg(verus_keep_ghost)]
+use super::{ReferenceKind, checkpoint_cache::pointer};
 use vstd::prelude::*;
 
 verus! {
@@ -18,6 +20,66 @@ verus! {
 pub(super) type Pointer = Child<ObjectId, NodeTotals>;
 
 pub(super) enum Error { Count, MixedLevels, Overflow, References }
+
+pub(super) open spec fn child_images(children: Seq<Pointer>) -> Seq<(Seq<u8>, ObjectId, u16, NodeTotals)> {
+    children.map(|i: int, child: Pointer| pointer(child))
+}
+
+fn same_totals(a: &NodeTotals, b: &NodeTotals) -> (same: bool)
+    ensures same == (*a == *b),
+{
+    a.entries == b.entries && a.logical_bytes == b.logical_bytes && a.quota_bytes == b.quota_bytes
+}
+
+/// Check that the staged decoder returned the exact ordered child pointers.
+pub(super) fn admit_branch(children: &[Pointer], page: Loaded) -> (out: Option<Loaded>)
+    ensures out matches Some(branch) ==> branch == page && branch.node is Branch
+        && child_images(branch.node->Branch_0.children@) == child_images(children@),
+{
+    let Node::Branch(branch) = &page.node else { return None; };
+    if branch.children.len() != children.len() {
+        return None;
+    }
+    let mut index = 0usize;
+    while index < children.len()
+        invariant index <= children.len(), branch.children.len() == children.len(),
+            forall|i: int| 0 <= i < index ==>
+                pointer(#[trigger] branch.children@[i]) == pointer(children@[i]),
+        decreases children.len() - index,
+    {
+        let expected = &children[index];
+        if !branch.children[index].matches(
+            &expected.object, &expected.lower_bound, expected.level, &expected.totals,
+            ObjectId::same, same_totals,
+        ) {
+            return None;
+        }
+        index = index.saturating_add(1);
+    }
+    assert(child_images(branch.children@) =~= child_images(children@));
+    Some(page)
+}
+
+/// Carry the same record through staging and match the admitted branch to its input.
+pub(super) fn emit_branch<S, E, Encode, Admit>(
+    state: S, children: &[Pointer], encode: Encode, admit: Admit, mismatch: impl FnOnce() -> E,
+) -> (out: Result<(S, Loaded), E>)
+    where Encode: FnOnce(&[Pointer]) -> Result<ObjectRecord, E>,
+        Admit: FnOnce(S, &ObjectRecord) -> Result<(S, Loaded), E>,
+    requires encode.requires((children,)), mismatch.requires(()),
+        forall|record: &ObjectRecord| #[trigger] admit.requires((state, record)),
+    ensures out matches Ok((next, page)) ==> page.node is Branch
+        && child_images(page.node->Branch_0.children@) == child_images(children@)
+        && exists|record: &ObjectRecord, admitted: Loaded|
+            #[trigger] encode.ensures((children,), Ok(*record))
+            && #[trigger] admit.ensures((state, record), Ok((next, admitted)))
+            && page == admitted,
+{
+    let record = encode(children)?;
+    let (next, page) = admit(state, &record)?;
+    let admitted = admit_branch(children, page).ok_or_else(mismatch)?;
+    Ok((next, admitted))
+}
 
 pub(super) open spec fn child_wire(child: Pointer) -> Seq<u8> {
     crate::storage_words::word32(child.lower_bound.len() as u32)

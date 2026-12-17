@@ -519,8 +519,21 @@ where
     }
 
     fn make_branch_page(&mut self, children: &[ChildPointer]) -> StorageResult<NodeHandle> {
-        let record = branch_record(children)?;
-        self.insert_node(&record)
+        super::checkpoint_branch_writer::emit_branch(
+            self,
+            children,
+            branch_record,
+            |context: &mut Self, record| {
+                let branch = context.insert_node(record)?;
+                Ok((context, branch))
+            },
+            || {
+                StorageError::Internal(
+                    "staged KV branch does not match the encoded children".to_owned(),
+                )
+            },
+        )
+        .map(|(_, branch)| branch)
     }
 
     fn validate_pointer(&mut self, pointer: &ChildPointer) -> StorageResult<()> {

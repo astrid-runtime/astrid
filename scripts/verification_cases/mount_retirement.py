@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "checkpoint staging returns an unchecked decoded branch",
+            Path("crates/astrid-storage/src/kv/tree/checkpoint_branch_writer.rs"),
+            lambda text: replace_once(
+                text,
+                "    let admitted = admit_branch(children, page).ok_or_else(mismatch)?;",
+                "    let admitted = page;",
+            ),
+        ),
+        (
             "checkpoint branch encodes the first child in every owning reference",
             Path("crates/astrid-storage/src/kv/tree/checkpoint_branch_writer.rs"),
             lambda text: replace_once(
