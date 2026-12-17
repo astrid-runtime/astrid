@@ -86,7 +86,9 @@ def defects():
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(
                 text,
+                '    let root = *recovered.roots.get(system).ok_or(missing)?;\n'
                 '    let key = crate::encoding::composite(b"system:control:mount-watermark", b"sequence-v1");',
+                '    let root = *recovered.roots.get(system).ok_or(missing)?;\n'
                 '    let key = crate::encoding::composite(b"system:control:mount-watermark", b"sequence-v2");',
             ),
         ),
@@ -152,6 +154,15 @@ def defects():
                 text,
                 "                        recovered, media_image, media_index, scheme, id, record,",
                 "                        recovered, media_image, media_index, scheme, graph.component, record,",
+            ),
+        ),
+        (
+            "cold watermark reads a projection from a different System root",
+            Path("verification/hosted_mount_generation.rs"),
+            lambda text: replace_once(
+                text,
+                "    let observed = crate::hot_lookup::at_root(Some(selected), Some(captured_root), &key, read)",
+                "    let observed = crate::hot_lookup::at_root(Some(selected), Some(selected), &key, read)",
             ),
         ),
         (

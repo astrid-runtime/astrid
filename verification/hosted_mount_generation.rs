@@ -126,6 +126,71 @@ fn read_recovered_mount_watermark<P: Ord, E, Read>(
     decode_recovered_mount_row(read(root, key), absent, malformed)
 }
 
+/// On a later System root, an overlay row shadows the checkpoint. A
+/// checkpoint-only row must establish the same monotonic watermark bound.
+fn read_later_mount_watermark<P: Ord, E: Copy, Checkpoint>(
+    recovered: &crate::hosted_recovered_roots::Loaded<P>, system: &P,
+    captured_root: crate::RootState, overlay: &crate::overlay::OverlayMap, checkpoint: Checkpoint,
+    namespace: u64, acknowledged: u64, missing: E, mismatch: E, absent: E, malformed: E,
+) -> (out: Result<MountWatermark, E>)
+    where Checkpoint: FnOnce(crate::RootState, &[u8]) -> Result<Option<Vec<u8>>, E>,
+    requires
+        vstd::std_specs::btree::btree_map_inv(&recovered.roots),
+        vstd::laws_cmp::obeys_cmp::<P>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<P>(),
+        forall|key: &[u8]| key@ == mount_watermark_address()
+            ==> #[trigger] checkpoint.requires((captured_root, key)),
+        forall|key: &[u8], row: Vec<u8>| key@ == mount_watermark_address()
+            && #[trigger] checkpoint.ensures((captured_root, key), Ok(Some(row)))
+            ==> exists|sequence: u64| sequence >= acknowledged
+                && crate::mount_watermark_codec::decoded_mount_watermark(row@) == Some((namespace, sequence)),
+        overlay.value_at(mount_watermark_address()) matches Some(Some(row)) ==>
+            exists|sequence: u64| sequence >= acknowledged
+                && crate::mount_watermark_codec::decoded_mount_watermark(row@) == Some((namespace, sequence)),
+    ensures out matches Ok(value) ==> value.namespace == namespace && value.sequence >= acknowledged
+        && recovered.roots@.get(*system) == Some(captured_root),
+{
+    let selected = *recovered.roots.get(system).ok_or(missing)?;
+    let key = crate::encoding::composite(b"system:control:mount-watermark", b"sequence-v1");
+    assert(key@ == mount_watermark_address());
+    let read = |address: &Vec<u8>| -> (out: Option<Result<Option<Vec<u8>>, E>>)
+        requires address@ == mount_watermark_address(),
+        ensures out matches Some(result) && match overlay.value_at(address@) {
+            None => exists|key: &[u8]| key@ == address@
+                && #[trigger] checkpoint.ensures((captured_root, key), result),
+            Some(None) => result == Ok(None),
+            Some(Some(value)) => result matches Ok(Some(row)) && row@ == value@,
+        },
+    {
+        Some(crate::related_selection::read_projected(overlay, address.as_slice(),
+            |key: &[u8]| -> (out: Result<Option<Vec<u8>>, E>)
+                requires key@ == mount_watermark_address(),
+                ensures checkpoint.ensures((captured_root, key), out),
+            { checkpoint(captured_root, key) }))
+    };
+    let observed = crate::hot_lookup::at_root(Some(selected), Some(captured_root), &key, read)
+        .ok_or(mismatch)?;
+    let ghost read_result = observed;
+    let out = decode_recovered_mount_row(observed, absent, malformed);
+    proof {
+        if let Ok(value) = &out {
+            assert(read_result matches Ok(Some(row))
+                && crate::mount_watermark_codec::decoded_mount_watermark(row@)
+                    == Some((value.namespace, value.sequence)));
+            let row = match read_result { Ok(Some(bytes)) => bytes, _ => arbitrary() };
+            match overlay.value_at(mount_watermark_address()) {
+                None => {
+                    let address = choose|address: &[u8]| address@ == mount_watermark_address()
+                        && #[trigger] checkpoint.ensures((captured_root, address), Ok(Some(row)));
+                    assert(checkpoint.ensures((captured_root, address), Ok(Some(row))));
+                },
+                Some(None) => assert(false),
+                Some(Some(stored)) => assert(row@ == stored@),
+            }
+        }
+    }
+    out
+}
+
 fn reserve_observed_mount_watermark<E, Commit>(
     observed: MountWatermark, requested_namespace: u64, rejected: E, exhausted: E, commit: Commit,
 ) -> (out: Result<Option<(u64, u128)>, E>)
