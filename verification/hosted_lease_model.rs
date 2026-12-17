@@ -777,6 +777,30 @@ fn failed_manifest_closes_listener_before_cleaning_its_selected_paths(
     )
 }
 
+// The directory receipt must bind the exact resource selected for this
+// mount. A rejected reservation reaches neither the listener nor its cleanup.
+fn bind_after_exclusive_mount_reservation<Listener, Error, Bind>(
+    resource: u64,
+    reservation: Result<u64, Error>,
+    mismatched: Error,
+    bind: Bind,
+) -> (listener: Result<Listener, Error>)
+    where Bind: FnOnce(u64) -> Result<Listener, Error>,
+    requires reservation == Ok(resource) ==> bind.requires((resource,)),
+    ensures match reservation {
+        Err(error) => listener == Err(error),
+        Ok(claimed) => if claimed == resource {
+            bind.ensures((resource,), listener)
+        } else {
+            listener == Err(mismatched)
+        },
+    },
+{
+    let claimed = reservation?;
+    if claimed != resource { return Err(mismatched); }
+    bind(claimed)
+}
+
 // A reservation refusal returns the exact listener even when retirement
 // races with publication. The checked publisher can therefore use that
 // same listener as its rollback subject.

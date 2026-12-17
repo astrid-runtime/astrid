@@ -8,6 +8,14 @@ from .common import replace_once
 def defects():
     return [
         (
+            "mount listener accepts a reservation for a different resource",
+            Path("verification/hosted_lease_model.rs"),
+            lambda text: replace_once(
+                text, "    if claimed != resource { return Err(mismatched); }",
+                "    let _ = mismatched;",
+            ),
+        ),
+        (
             "mount generation discards its store namespace",
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(
