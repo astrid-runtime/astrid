@@ -191,6 +191,90 @@ fn read_later_mount_watermark<P: Ord, E: Copy, Checkpoint>(
     out
 }
 
+/// A recovered delta batch keeps the exact watermark bytes when its rows
+/// affect other keys, and a watermark replacement must retain the bound.
+proof fn watermark_bound_after_overlay_batch<C>(
+    before: &crate::overlay::OverlayMap, initial: (C, crate::checkpoint_totals::NodeTotals),
+    tree: Option<crate::ObjectId>, rows: Seq<crate::delta_mutation::Mutation>,
+    next: (C, crate::overlay::OverlayMap, crate::checkpoint_totals::NodeTotals),
+    checkpoint: spec_fn(Option<crate::ObjectId>, Seq<u8>, Option<Vec<u8>>) -> bool,
+    replacement: spec_fn(crate::checkpoint_value::ValueSlot, Vec<u8>) -> bool,
+    namespace: u64, acknowledged: u64,
+)
+    requires
+        before.accounted_batch(initial, tree, rows, next, checkpoint, replacement),
+        watermark_overlay_bound(before.value_at(mount_watermark_address()), namespace, acknowledged),
+        forall|i: int| 0 <= i < rows.len() && (#[trigger] rows[i]).key@ == mount_watermark_address()
+            ==> (rows[i].value matches Some(slot)
+                && (forall|value: Vec<u8>| #[trigger] replacement(slot, value)
+                    ==> watermark_overlay_bound(Some(Some(value)), namespace, acknowledged))),
+    ensures watermark_overlay_bound(next.1.value_at(mount_watermark_address()), namespace, acknowledged),
+{
+    use crate::{overlay_batch as batch, traversal};
+    let address = mount_watermark_address();
+    let history = choose|h: Seq<batch::State<C>>| h.len() == rows.len() + 1
+        && h[0] == (initial.0, before.root, initial.1)
+        && h.last() == (next.0, next.1.root, next.2)
+        && (forall|i: int| 0 <= i < rows.len() ==>
+            batch::accounted(#[trigger] h[i], tree, &rows[i], h[i+1], checkpoint, replacement));
+    assert forall|i: int| 0 <= i < history.len() implies
+        watermark_overlay_bound(traversal::lookup_spec((#[trigger] history[i]).1, address), namespace, acknowledged)
+        by {
+        watermark_bound_at_overlay_step(history, tree, rows, checkpoint, replacement, namespace, acknowledged, i);
+    }
+    assert(history.last() == history[rows.len() as int]);
+}
+
+spec fn watermark_overlay_bound(
+    value: Option<Option<Vec<u8>>>, namespace: u64, acknowledged: u64,
+) -> bool {
+    match value {
+        None => true,
+        Some(None) => false,
+        Some(Some(row)) => exists|seq: u64| seq >= acknowledged
+            && crate::mount_watermark_codec::decoded_mount_watermark(row@) == Some((namespace, seq)),
+    }
+}
+
+proof fn watermark_bound_at_overlay_step<C>(
+    history: Seq<crate::overlay_batch::State<C>>, tree: Option<crate::ObjectId>,
+    rows: Seq<crate::delta_mutation::Mutation>,
+    checkpoint: spec_fn(Option<crate::ObjectId>, Seq<u8>, Option<Vec<u8>>) -> bool,
+    replacement: spec_fn(crate::checkpoint_value::ValueSlot, Vec<u8>) -> bool,
+    namespace: u64, acknowledged: u64, i: int,
+)
+    requires
+        history.len() == rows.len() + 1, 0 <= i < history.len(),
+        watermark_overlay_bound(crate::traversal::lookup_spec(history[0].1, mount_watermark_address()), namespace, acknowledged),
+        forall|j: int| 0 <= j < rows.len() ==>
+            crate::overlay_batch::accounted(#[trigger] history[j], tree, &rows[j], history[j+1], checkpoint, replacement),
+        forall|j: int| 0 <= j < rows.len() && (#[trigger] rows[j]).key@ == mount_watermark_address()
+            ==> (rows[j].value matches Some(slot)
+                && (forall|value: Vec<u8>| #[trigger] replacement(slot, value)
+                    ==> watermark_overlay_bound(Some(Some(value)), namespace, acknowledged))),
+    ensures watermark_overlay_bound(crate::traversal::lookup_spec(history[i].1, mount_watermark_address()), namespace, acknowledged),
+    decreases i,
+{
+    use crate::{overlay_batch as batch, overlay_update as update, traversal};
+    if i > 0 {
+        let address = mount_watermark_address();
+        let before = history[i-1];
+        let after = history[i];
+        let row = &rows[i-1];
+        watermark_bound_at_overlay_step(history, tree, rows, checkpoint, replacement, namespace, acknowledged, i-1);
+        assert(batch::accounted(before, tree, row, after, checkpoint, replacement));
+        let pair = choose|pair: (Option<Vec<u8>>, Option<Vec<u8>>)|
+            #[trigger] update::changed(before.1, after.1, row, before.2, after.2, pair, Ok(()))
+            && (row.value matches Some(slot) ==> pair.1 matches Some(value) && replacement(slot, value));
+        if row.key@ == address {
+            assert(row.value matches Some(slot) && pair.1 matches Some(value) && replacement(slot, value));
+            assert(watermark_overlay_bound(Some(pair.1), namespace, acknowledged));
+        } else {
+            assert(traversal::lookup_spec(after.1, address) == traversal::lookup_spec(before.1, address));
+        }
+    }
+}
+
 fn reserve_observed_mount_watermark<E, Commit>(
     observed: MountWatermark, requested_namespace: u64, rejected: E, exhausted: E, commit: Commit,
 ) -> (out: Result<Option<(u64, u128)>, E>)

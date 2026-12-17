@@ -166,6 +166,15 @@ def defects():
             ),
         ),
         (
+            "later System watermark preservation skips the first replay row",
+            Path("verification/hosted_mount_generation.rs"),
+            lambda text: replace_once(
+                text,
+                "    if i > 0 {\n        let address = mount_watermark_address();",
+                "    if i > 1 {\n        let address = mount_watermark_address();",
+            ),
+        ),
+        (
             "mount watermark read substitutes a different recovered root",
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(
