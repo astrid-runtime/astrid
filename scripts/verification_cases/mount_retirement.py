@@ -166,12 +166,12 @@ def defects():
             ),
         ),
         (
-            "later System watermark preservation skips the first replay row",
+            "later System watermark replay allows replacement below the acknowledged sequence",
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(
                 text,
-                "    if i > 0 {\n        let address = mount_watermark_address();",
-                "    if i > 1 {\n        let address = mount_watermark_address();",
+                "                    ==> watermark_overlay_bound(Some(Some(value)), namespace, acknowledged))),\n    ensures watermark_overlay_bound(crate::traversal::lookup_spec(history[i].1, mount_watermark_address()), namespace, acknowledged),",
+                "                    ==> watermark_overlay_bound(Some(Some(value)), namespace, 0))),\n    ensures watermark_overlay_bound(crate::traversal::lookup_spec(history[i].1, mount_watermark_address()), namespace, acknowledged),",
             ),
         ),
         (
