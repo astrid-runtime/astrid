@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "dropping the sync waiter releases a worker permit",
+            Path("verification/hosted_sync_drain_trace.rs"),
+            lambda text: replace_once(
+                text,
+                "            DrainStep::WaiterDrop => {},",
+                "            DrainStep::WaiterDrop => { let _ = gate.release_for_drain(); },",
+            ),
+        ),
+        (
             "mount sync drain completes a different allocation",
             Path("verification/hosted_runtime_work.rs"),
             lambda text: replace_once(
