@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "mount recovery accepts an arena from a different container",
+            Path("verification/hosted_mount_boot_recovery.rs"),
+            lambda text: replace_once(
+                text,
+                "        arena.target().0 == container, old(journal_region).target().0 == container,",
+                "        old(journal_region).target().0 == container,",
+            ),
+        ),
+        (
             "mount recovery interchanges the arena and journal regions",
             Path("verification/hosted_mount_boot_recovery.rs"),
             lambda text: replace_once(
