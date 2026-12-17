@@ -173,7 +173,9 @@ framing when validating the page's reference. The checked read path first
 admits that header, then reads and authenticates its payload, supplies
 the exact payload to the decoder, and releases the resulting page only
 after it matches the original reference. Recovery
-checks the referenced trees before publishing a namespace. An empty committed prefix remains valid. A checked fallback Commit application keeps
+checks the referenced trees before publishing a namespace. The verified
+production traversal gate requires the count from the complete validated
+walk to equal the extent count recorded in its root reference. An empty committed prefix remains valid. A checked fallback Commit application keeps
 the current namespace for an empty Commit. For a nonempty snapshot it
 passes the exact bytes, record offset and sequence to the checkpoint
 decoder and installs only a successful result. An applied Commit installs

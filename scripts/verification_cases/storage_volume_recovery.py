@@ -283,6 +283,11 @@ def consumer_defects():
                                "AppendCut::WritingFooter=>retains_prefix(observed,previous)"),
     )
     yield (
+        "volume paged checkpoint accepts a tree with a mismatching leaf count",
+        Path("crates/astrid-storage/src/volume/hosted/extent_index/checkpoint_wire.rs"),
+        lambda s: replace_once(s, "    if count!=expected { return Err(TreeCountError::Mismatch); }\n", ""),
+    )
+    yield (
         "volume referenced page loads before its envelope is admitted",
         Path("crates/astrid-storage/src/volume/hosted/extent_index/checkpoint_wire.rs"),
         lambda s: replace_once(s,

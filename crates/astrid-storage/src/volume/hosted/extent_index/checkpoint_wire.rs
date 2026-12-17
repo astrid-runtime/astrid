@@ -371,6 +371,7 @@ pub(super) enum TreeCountError<E> {
     Read(E),
     Level,
     Overflow,
+    Mismatch,
 }
 
 pub(super) open spec fn extent_total(counts:Seq<u64>) -> int
@@ -389,6 +390,20 @@ pub(super) open spec fn counted_tree_node<T,E,R>(
         #![trigger read.ensures((root,),Ok(CountPage::Branch(children))), extent_total(counts)]
         read.ensures((root,),Ok(CountPage::Branch(children)))
         && counts.len()==children@.len() && extent_total(counts)==count
+}
+
+/// Require the complete validated walk to agree with the root's extent count.
+pub(super) fn verify_counted_tree<T:Copy,E,R,L>(
+    read:&R,level:&L,root:T,depth:u8,expected:u64,
+) -> (out:Result<(),TreeCountError<E>>)
+    where R:Fn(T)->Result<CountPage<T>,E>, L:Fn(T)->u8,
+    requires forall|node:T| #[trigger] read.requires((node,)),
+        forall|node:T| #[trigger] level.requires((node,)),
+    ensures out.is_ok() ==> counted_tree_node(*read,root,expected),
+{
+    let count=count_validated_tree(read,level,root,depth)?;
+    if count!=expected { return Err(TreeCountError::Mismatch); }
+    Ok(())
 }
 
 /// Count all leaf extents by walking every child of every validated branch.
