@@ -596,12 +596,25 @@ where
     }
 
     fn insert_node(&mut self, record: &ObjectRecord) -> StorageResult<NodeHandle> {
-        let object = self.insert(record.clone())?;
-        self.nodes
-            .admit(object, record, FORMAT_VERSION, |key| {
-                super::validation::validate_composite_key(object, key)
-            })
-            .map_err(|e| super::node::decode_error(object, e))
+        use super::checkpoint_stage::{self, Error};
+
+        let identity_session = self.identity_session;
+        let engine = self.engine;
+        checkpoint_stage::stage_page(
+            &mut self.records,
+            &mut self.nodes,
+            record,
+            FORMAT_VERSION,
+            |record| match identity_session {
+                Some(session) => session.identify(record),
+                None => engine.identify_kv_object(record),
+            },
+            super::validation::validate_composite_key,
+        )
+        .map_err(|error| match error {
+            Error::Collision(id) => map_engine(&ModelError::ObjectCollision(id).into()),
+            Error::Decode(id, error) => super::node::decode_error(id, error),
+        })
     }
 
     pub(super) fn insert(&mut self, record: ObjectRecord) -> StorageResult<ObjectId> {

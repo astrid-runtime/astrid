@@ -58,6 +58,7 @@ mod checkpoint_progress;
 mod checkpoint_range;
 mod checkpoint_record;
 mod checkpoint_reference;
+mod checkpoint_stage;
 mod checkpoint_summary;
 mod checkpoint_totals;
 mod checkpoint_value;

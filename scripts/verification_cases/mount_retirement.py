@@ -310,6 +310,15 @@ def defects():
             ),
         ),
         (
+            "checkpoint staging admits the decoded page under a different address",
+            Path("crates/astrid-storage/src/kv/tree/checkpoint_stage.rs"),
+            lambda text: replace_once(
+                text,
+                "    match cache.admit(id, record, version, |key| validate(id, key)) {",
+                "    match cache.admit(ObjectId::new([0; 32]), record, version, |key| validate(id, key)) {",
+            ),
+        ),
+        (
             "mount watermark read substitutes a different recovered root",
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(

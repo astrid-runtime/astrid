@@ -30,3 +30,6 @@ mod checkpoint_partition;
 
 #[path = "../crates/astrid-storage/src/kv/tree/checkpoint_leaf_rebuild.rs"]
 mod checkpoint_leaf_rebuild;
+
+#[path = "../crates/astrid-storage/src/kv/tree/checkpoint_stage.rs"]
+mod checkpoint_stage;
