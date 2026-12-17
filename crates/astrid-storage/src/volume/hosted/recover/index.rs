@@ -45,15 +45,17 @@ pub(super) fn decode_checkpoint(
     super::paged_catalogue::validate_catalogue(
         &catalogue,
         |region| {
-            if let Some(root) = region.root() {
-                traversal::verify_tree(&reader, root)?;
-            }
-            Ok(RegionState {
-                length: region.length(),
-                root: region.root(),
-                base_limit: region.length(),
-                extents: BTreeMap::new(),
-            })
+            super::paged_catalogue::validated_region(
+                region.length(),
+                region.root(),
+                |root| traversal::verify_tree(&reader, root),
+                |length, root| RegionState {
+                    length,
+                    root,
+                    base_limit: length,
+                    extents: BTreeMap::new(),
+                },
+            )
         },
         VolumeRegion::clone,
     )

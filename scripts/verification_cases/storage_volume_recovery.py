@@ -283,6 +283,11 @@ def consumer_defects():
                                "AppendCut::WritingFooter=>retains_prefix(observed,previous)"),
     )
     yield (
+        "volume paged region constructor drops its validated root",
+        Path("crates/astrid-storage/src/volume/hosted/recover/paged_catalogue.rs"),
+        lambda s: replace_once(s, "Ok(construct(length,root))", "Ok(construct(length,None))"),
+    )
+    yield (
         "volume paged checkpoint accepts a tree with a mismatching leaf count",
         Path("crates/astrid-storage/src/volume/hosted/extent_index/checkpoint_wire.rs"),
         lambda s: replace_once(s, "    if count!=expected { return Err(TreeCountError::Mismatch); }\n", ""),

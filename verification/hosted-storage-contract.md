@@ -175,7 +175,10 @@ the exact payload to the decoder, and releases the resulting page only
 after it matches the original reference. Recovery
 checks the referenced trees before publishing a namespace. The verified
 production traversal gate requires the count from the complete validated
-walk to equal the extent count recorded in its root reference. An empty committed prefix remains valid. A checked fallback Commit application keeps
+walk to equal the extent count recorded in its root reference. The checked
+region transition passes the same verified root and original length to the
+namespace constructor. A failed tree walk aborts construction for that
+region and prevents the private catalogue from being returned. An empty committed prefix remains valid. A checked fallback Commit application keeps
 the current namespace for an empty Commit. For a nonempty snapshot it
 passes the exact bytes, record offset and sequence to the checkpoint
 decoder and installs only a successful result. An applied Commit installs

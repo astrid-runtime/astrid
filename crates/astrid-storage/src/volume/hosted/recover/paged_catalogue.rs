@@ -95,6 +95,29 @@ pub(super) fn validate_catalogue<'a,K:Ord,V,W,E,F,C>(
     }
 }
 
+/// Give the region constructor only the descriptor whose tree was checked.
+pub(super) fn validated_region<R:Copy,W,E,V,C>(
+    length:u64,root:Option<R>,verify:V,construct:C,
+) -> (out:Result<W,E>)
+    where V:FnOnce(R)->Result<(),E>, C:FnOnce(u64,Option<R>)->W,
+    requires
+        root matches Some(reference) ==> verify.requires((reference,)),
+        (match root { None=>true, Some(reference)=>verify.ensures((reference,),Ok(())) })
+            ==> construct.requires((length,root)),
+    ensures match out {
+        Ok(region)=>construct.ensures((length,root),region)
+            && match root { None=>true, Some(reference)=>verify.ensures((reference,),Ok(())) },
+        Err(error)=>root matches Some(reference) && verify.ensures((reference,),Err(error)),
+    },
+{
+    if let Some(reference)=root {
+        let checked=verify(reference);
+        checked?;
+        assert(verify.ensures((reference,),Ok(())));
+    }
+    Ok(construct(length,root))
+}
+
 pub(super) enum ClaimError { Overflow, Overlap }
 
 pub(super) open spec fn disjoint_pages(offsets:Set<u64>,width:u64) -> bool {
