@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "acknowledged owner recovery uses the first batch location instead of the selected entry",
+            Path("verification/hosted_recovered_roots.rs"),
+            lambda text: replace_once(
+                text,
+                "    let loc=rows[index];\n    let at=loc.offset as int;",
+                "    let loc=rows[0];\n    let at=loc.offset as int;",
+            ),
+        ),
+        (
             "durable journal receipts drop the final position before pairing with submitted commits",
             Path("crates/astrid-storage/src/engine/durable/group/receipt.rs"),
             lambda text: replace_once(

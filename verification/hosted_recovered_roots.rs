@@ -397,6 +397,107 @@ proof fn frame_before_end(calls:Seq<Call>,n:nat,last:nat)
     }
 }
 
+/// Match a delivered native journal acknowledgement against its exact recovered owner row.
+#[verifier::spinoff_prover]
+pub(crate) proof fn acknowledged_owner_frame<P,D,C,H,W>(
+    table:Map<P,(RootState,u64)>,image:Seq<u8>,end:u64,limit:u64,
+    scheme:root_wire::Scheme,decode:D,recode:C,hash:H,owner:P,
+    ack:crate::commit_outcome::Acknowledged<crate::group_receipt::Publication<ArenaLocation,W>>,
+    frame:ArenaLocation,body:Seq<u8>,
+)
+    where D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8])->[u8;32],
+    requires
+        journal::recovered(table,image,end,limit,scheme,decode,recode,hash),
+        table.contains_key(owner),
+        ack.binding().1==Some(crate::group_receipt::Publication::Journal(frame)),
+        table[owner]==(ack.binding().0.binding().0,frame.offset),
+        frame.payload_len==body.len(),
+        frame.offset as int+52+frame.payload_len<=image.len(),
+        image.subrange(frame.offset as int,frame.offset as int+52+frame.payload_len)
+            ==arena_frame::header_bytes(ROOT_MAGIC,FRAME_VERSION,frame.payload_len,frame.checksum)+body,
+    ensures
+        frame_scan::authentic(image,frame.offset,body,ROOT_MAGIC,FRAME_VERSION,limit,hash),
+        frame.offset as int+52+frame.payload_len<=end,
+        image.subrange(frame.offset as int+52,frame.offset as int+52+frame.payload_len)==body,
+{
+    let recovered_body=recovered_owner_frame(table,image,end,limit,scheme,decode,recode,hash,owner);
+    let at=frame.offset as int;
+    let (bytes,checksum)=choose|bytes:&[u8],checksum:[u8;32]| bytes@==recovered_body
+        && #[trigger] hash.ensures((ROOT_MAGIC,recovered_body.len() as u64,bytes),checksum)
+        && image.subrange(at,at+52+recovered_body.len())
+            ==arena_frame::header_bytes(ROOT_MAGIC,FRAME_VERSION,recovered_body.len() as u64,checksum)+recovered_body;
+    vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
+    let published_header=arena_frame::header_bytes(ROOT_MAGIC,FRAME_VERSION,frame.payload_len,frame.checksum);
+    let recovered_header=arena_frame::header_bytes(ROOT_MAGIC,FRAME_VERSION,recovered_body.len() as u64,checksum);
+    assert(published_header.len()==52 && recovered_header.len()==52);
+    assert(image.subrange(at,at+52)=~=published_header);
+    assert(image.subrange(at,at+52)=~=recovered_header);
+    assert(published_header.subrange(12,20)=~=vstd::bytes::spec_u64_to_le_bytes(frame.payload_len));
+    assert(recovered_header.subrange(12,20)=~=vstd::bytes::spec_u64_to_le_bytes(recovered_body.len() as u64));
+    assert(recovered_body.len()==frame.payload_len);
+    assert forall|j:int| 0<=j<body.len() implies image[at+52+j]==#[trigger] body[j] by {
+        assert(image.subrange(at,at+52+frame.payload_len)[52+j]==(published_header+body)[52+j]);
+    }
+    assert(image.subrange(at+52,at+52+frame.payload_len)=~=body);
+    assert(body==recovered_body);
+}
+
+/// Identify the acknowledged entry in the ordered batch whose persisted bytes startup retained.
+#[verifier::spinoff_prover]
+pub(crate) proof fn acknowledged_owner_in_batch<'a,P,D,C,H,T,F,W>(
+    table:Map<P,(RootState,u64)>,image:Seq<u8>,end:u64,limit:u64,
+    scheme:root_wire::Scheme,decode:D,recode:C,hash:H,owner:P,
+    ack:crate::commit_outcome::Acknowledged<crate::group_receipt::Publication<ArenaLocation,W>>,
+    input:&'a [T],select:F,prior:Seq<u8>,encoded:Seq<u8>,rows:Seq<ArenaLocation>,index:int,
+) -> (payload:Seq<u8>)
+    where D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8])->[u8;32],
+        T:'a,F:Fn(&'a T)->&'a [u8],
+    requires
+        journal::recovered(table,image,end,limit,scheme,decode,recode,hash),
+        table.contains_key(owner), 0<=index<rows.len(), prior.len()<=u64::MAX,
+        ack.binding().1==Some(crate::group_receipt::Publication::Journal(rows[index])),
+        table[owner]==(ack.binding().0.binding().0,rows[index].offset),
+        image.take((prior.len()+encoded.len()) as int)==prior+encoded,
+        prior.len()+encoded.len()<=image.len(),
+        arena_frame::packed(input,select,hash,prior.len() as u64,ROOT_MAGIC,FRAME_VERSION,
+            Seq::empty(),encoded,rows),
+    ensures frame_scan::authentic(image,rows[index].offset,payload,ROOT_MAGIC,FRAME_VERSION,limit,hash),
+        exists|body:&[u8]| #[trigger] select.ensures((&input@[index],),body) && body@==payload,
+        rows[index].offset as int+52+payload.len()<=end,
+{
+    crate::hosted_acknowledged_root::packed_row(input,select,hash,prior.len() as u64,
+        ROOT_MAGIC,FRAME_VERSION,Seq::empty(),encoded,rows,index);
+    let loc=rows[index];
+    let at=loc.offset as int;
+    let start=at-prior.len();
+    let finish=start+52+loc.payload_len;
+    let body=choose|body:&[u8]| #[trigger] select.ensures((&input@[index],),body)
+        && body.len()==loc.payload_len && hash.ensures((ROOT_MAGIC,loc.payload_len,body),loc.checksum)
+        && encoded.subrange(start,finish)==arena_frame::header_bytes(
+            ROOT_MAGIC,FRAME_VERSION,loc.payload_len,loc.checksum)+body@;
+    assert(0<=start && finish<=encoded.len());
+    let prefix_len=(prior.len()+encoded.len()) as int;
+    assert(at==prior.len()+start);
+    assert(at+52+loc.payload_len==prior.len()+finish);
+    assert forall|i:int| 0<=i<finish-start implies image[at+i]==#[trigger] encoded[start+i] by {
+        assert(0<=at+i<prefix_len && 0<=start+i<encoded.len());
+        vstd::seq_lib::lemma_seq_take_index(image,prefix_len,at+i);
+        assert((prior+encoded)[at+i]==encoded[start+i]);
+    }
+    let original=encoded.subrange(start,finish);
+    let retained=image.subrange(at,at+52+loc.payload_len);
+    assert(retained.len()==original.len());
+    assert forall|j:int| 0<=j<original.len() implies retained[j]==#[trigger] original[j] by {
+        assert(j<finish-start);
+        assert(encoded[start+j]==original[j]);
+        assert(image[at+j]==encoded[start+j]);
+        assert(retained[j]==image[at+j]);
+    }
+    assert(retained=~=original);
+    acknowledged_owner_frame(table,image,end,limit,scheme,decode,recode,hash,owner,ack,loc,body@);
+    body@
+}
+
 /// Reopen a native journal and read the closure of precisely its recovered
 /// roots from a distinct arena. Even an arbitrary index must pass the reads,
 /// record checks, graph validation and checked root projection.
