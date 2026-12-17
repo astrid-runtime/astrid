@@ -476,6 +476,9 @@ jobs:
           EOF
           cc -O2 -o replay-log replay-log.c log-writes.c
 
+      - name: Check the replay evidence validator
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest scripts.test_verify_hosted_journal_block_replay
+
       - name: Capture and check durability trace
         env:
           JOURNAL_REPLAY_SCENARIO: ${{ matrix.scenario }}
