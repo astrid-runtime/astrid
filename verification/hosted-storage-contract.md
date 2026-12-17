@@ -183,7 +183,10 @@ composition passes the exact snapshot payload, physical Commit offset and
 sequence to catalogue decode. The resulting catalogue then undergoes tree
 validation at that same Commit boundary before recovery releases a namespace. The production
 format dispatch preserves the authenticated payload and record address for
-both decoders and the original Commit sequence for paged recovery. An empty committed prefix remains valid. A checked fallback Commit application keeps
+both decoders and the original Commit sequence for paged recovery. The retained
+snapshot composition connects successful checksum validation of those bytes
+to catalogue decoding and validation at that same physical Commit boundary.
+It takes the retained-media and decoder callback contracts as premises. An empty committed prefix remains valid. A checked fallback Commit application keeps
 the current namespace for an empty Commit. For a nonempty snapshot it
 passes the exact bytes, record offset and sequence to the checkpoint
 decoder and installs only a successful result. An applied Commit installs

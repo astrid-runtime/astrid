@@ -207,4 +207,46 @@ fn apply_retained_commit<M:Media,S,E,V,D>(
     Some((result,record.payload))
 }
 
+/// A successfully applied retained paged snapshot came from the same
+/// authenticated bytes and Commit boundary in both decoder stages.
+proof fn retained_paged_commit_uses_validated_catalogue<C,N,E,V,D,T,P>(
+    payload:&[u8],offset:u64,sequence:u64,namespace:N,decode:D,validate:T,paged:P,verify:V,
+)
+    where D:FnOnce(&[u8],u64,u64)->Result<C,E>,
+        T:FnOnce(C,u64,u64)->Result<N,E>, P:FnOnce(&[u8],u64,u64)->Result<N,E>,
+        V:FnOnce(&Vec<u8>)->Result<(),E>,
+    requires forall|bytes:&[u8]|
+            #[trigger] paged.ensures((bytes,offset,sequence),Ok(namespace)) ==>
+                crate::hosted_paged_catalogue::decode_paged_namespace.ensures(
+                    (bytes,offset,sequence,decode,validate),Ok(namespace)),
+        exists|recovered:Vec<u8>,bytes:&[u8]|
+            #![trigger verify.ensures((&recovered,),Ok(())),paged.ensures((bytes,offset,sequence),Ok(namespace))]
+            recovered@==payload@ && bytes@==recovered@
+            && verify.ensures((&recovered,),Ok(()))
+            && paged.ensures((bytes,offset,sequence),Ok(namespace)),
+    ensures exists|recovered:Vec<u8>,bytes:&[u8],catalogue:C|
+        #![trigger decode.ensures((bytes,offset,sequence),Ok(catalogue)),verify.ensures((&recovered,),Ok(()))]
+        decode.ensures((bytes,offset,sequence),Ok(catalogue))
+        && recovered@==payload@ && bytes@==recovered@
+        && verify.ensures((&recovered,),Ok(()))
+        && validate.ensures((catalogue,offset,sequence),Ok(namespace)),
+{
+    let (recovered,bytes)=choose|recovered:Vec<u8>,bytes:&[u8]|
+        #![trigger verify.ensures((&recovered,),Ok(())),paged.ensures((bytes,offset,sequence),Ok(namespace))]
+        recovered@==payload@ && bytes@==recovered@
+        && verify.ensures((&recovered,),Ok(()))
+        && paged.ensures((bytes,offset,sequence),Ok(namespace));
+    assert(crate::hosted_paged_catalogue::decode_paged_namespace.ensures(
+        (bytes,offset,sequence,decode,validate),Ok(namespace)));
+    let catalogue=choose|catalogue:C|
+        #[trigger] decode.ensures((bytes,offset,sequence),Ok(catalogue))
+        && validate.ensures((catalogue,offset,sequence),Ok(namespace));
+    assert(exists|recovered:Vec<u8>,selected:&[u8],decoded:C|
+        #![trigger decode.ensures((selected,offset,sequence),Ok(decoded)),verify.ensures((&recovered,),Ok(()))]
+        decode.ensures((selected,offset,sequence),Ok(decoded))
+        && recovered@==payload@ && selected@==recovered@
+        && verify.ensures((&recovered,),Ok(()))
+        && validate.ensures((decoded,offset,sequence),Ok(namespace)));
+}
+
 }

@@ -283,6 +283,12 @@ def consumer_defects():
                                "AppendCut::WritingFooter=>retains_prefix(observed,previous)"),
     )
     yield (
+        "volume retained paged witness drops authenticated payload equality",
+        Path("crates/astrid-storage/src/volume/hosted/record/readback.rs"),
+        lambda s: replace_once(s, "            recovered@==payload@ && bytes@==recovered@\n            && verify.ensures",
+                               "            bytes@==recovered@\n            && verify.ensures"),
+    )
+    yield (
         "volume snapshot dispatch substitutes the paged Commit sequence",
         Path("crates/astrid-storage/src/volume/hosted/recover/paged_catalogue.rs"),
         lambda s: replace_once(s, "        decode_paged(payload,offset,sequence)",
