@@ -9,8 +9,9 @@ use astrid_core::PrincipalId;
 use astrid_core::kernel_api::{AdminRequestKind, AdminResponseBody};
 use astrid_core::local_transport::{self, ConnectOutcome};
 use astrid_core::storage_filesystem::{
-    STORAGE_FILESYSTEM_PROTOCOL_V1, StorageFilesystemOperationV1, StorageFilesystemOutcomeV1,
-    StorageFilesystemRequestV1, StorageFilesystemResponseV1, StorageMountLeaseV1,
+    STORAGE_FILESYSTEM_PROTOCOL_V1, StorageFilesystemEntryKindV1, StorageFilesystemOperationV1,
+    StorageFilesystemOutcomeV1, StorageFilesystemRequestV1, StorageFilesystemResponseV1,
+    StorageFilesystemSuccessV1, StorageMountLeaseV1,
 };
 use astrid_core::storage_provider::{StorageProviderAccessV1, StorageProviderViewV1};
 use astrid_uplink::AdminClient;
@@ -23,6 +24,8 @@ use super::{AstridHome, launch, stop};
 
 const PRINCIPAL: &str = "mount-restart-operator";
 const PHASE: &str = "ASTRID_BOOT_TEST_MOUNT_PHASE";
+const CHECKPOINT_FILE: &str = "restart-checkpoint";
+const CHECKPOINT: &[u8] = b"synced before daemon exit";
 
 #[test]
 fn shipped_daemon_rejects_a_revoked_mount_at_first_ingress_after_restart() {
@@ -84,10 +87,24 @@ async fn mount_client_child() {
     match std::env::var(PHASE).unwrap().as_str() {
         "revoke" => {
             let lease = issue_mount(&mut client, owner.clone()).await;
-            assert!(matches!(
-                callback_sync(&lease, &lease.lease_token).await,
-                StorageFilesystemOutcomeV1::Success(_)
-            ));
+            use StorageFilesystemOperationV1 as Operation;
+            for operation in [
+                Operation::Create {
+                    path: CHECKPOINT_FILE.to_owned(),
+                    kind: StorageFilesystemEntryKindV1::File,
+                },
+                Operation::Write {
+                    path: CHECKPOINT_FILE.to_owned(),
+                    offset: 0,
+                    data: CHECKPOINT.to_vec(),
+                },
+                Operation::Sync,
+            ] {
+                assert!(matches!(
+                    callback(&lease, &lease.lease_token, operation).await,
+                    StorageFilesystemOutcomeV1::Success(_)
+                ));
+            }
             let mount_id = lease.mount_id;
             let response = client
                 .request(AdminRequestKind::StorageMountRevoke { mount_id })
@@ -128,13 +145,25 @@ async fn mount_client_child() {
             }
             let fresh = issue_mount(&mut client, owner).await;
             assert_ne!(fresh.mount_id, mount_id);
+            use StorageFilesystemOperationV1 as Operation;
+            let stale_write = Operation::Write {
+                path: CHECKPOINT_FILE.to_owned(),
+                offset: 0,
+                data: vec![0; CHECKPOINT.len()],
+            };
             assert!(matches!(
-                callback_sync(&fresh, &retired.lease_token).await,
+                callback(&fresh, &retired.lease_token, stale_write).await,
                 StorageFilesystemOutcomeV1::Failure(error) if error.code == "unauthorized"
             ));
+            let read = Operation::Read {
+                path: CHECKPOINT_FILE.to_owned(),
+                offset: 0,
+                length: CHECKPOINT.len() as u64,
+            };
             assert!(matches!(
-                callback_sync(&fresh, &fresh.lease_token).await,
-                StorageFilesystemOutcomeV1::Success(_)
+                callback(&fresh, &fresh.lease_token, read).await,
+                StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Data(bytes))
+                    if bytes == CHECKPOINT
             ));
             let mount_id = fresh.mount_id;
             assert!(matches!(
@@ -150,23 +179,30 @@ async fn mount_client_child() {
     }
 }
 
-async fn callback_sync(lease: &StorageMountLeaseV1, token: &str) -> StorageFilesystemOutcomeV1 {
+async fn callback(
+    lease: &StorageMountLeaseV1,
+    token: &str,
+    operation: StorageFilesystemOperationV1,
+) -> StorageFilesystemOutcomeV1 {
     tokio::time::timeout(Duration::from_secs(5), async {
         let mut stream = local_transport::connect(&lease.callback_path)
             .await
             .unwrap();
         let request = StorageFilesystemRequestV1 {
             protocol_version: STORAGE_FILESYSTEM_PROTOCOL_V1,
-            request_id: "restart-sync".to_owned(),
+            request_id: "restart-checkpoint".to_owned(),
             lease_token: token.to_owned(),
-            operation: StorageFilesystemOperationV1::Sync,
+            operation,
         };
         let bytes = serde_json::to_vec(&request).unwrap();
         let length = u32::try_from(bytes.len()).unwrap();
         stream.write_all(&length.to_be_bytes()).await.unwrap();
         stream.write_all(&bytes).await.unwrap();
         let length = stream.read_u32().await.unwrap();
-        assert!(length <= 4096, "unexpected callback sync response size");
+        assert!(
+            length <= 4096,
+            "unexpected checkpoint callback response size"
+        );
         let mut body = vec![0; length as usize];
         stream.read_exact(&mut body).await.unwrap();
         let response: StorageFilesystemResponseV1 = serde_json::from_slice(&body).unwrap();
