@@ -33,3 +33,6 @@ mod checkpoint_leaf_rebuild;
 
 #[path = "../crates/astrid-storage/src/kv/tree/checkpoint_stage.rs"]
 mod checkpoint_stage;
+
+#[path = "../crates/astrid-storage/src/kv/tree/checkpoint_branch_writer.rs"]
+mod checkpoint_branch_writer;

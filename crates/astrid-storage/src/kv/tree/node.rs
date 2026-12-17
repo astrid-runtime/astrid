@@ -1,17 +1,20 @@
 //! Canonical page grammar for the persistent KV B+-tree.
 
-use crate::storage_model::{ObjectClass, ObjectId, ObjectKind, ObjectRecord, ObjectReference};
+use crate::storage_model::{ObjectId, ObjectRecord};
 
 use super::super::tree_error::invalid;
 use super::FORMAT_VERSION;
-use super::checkpoint_branch::Header;
-use super::checkpoint_header::{self, Kind};
-use super::checkpoint_reference::{self, Rejection, Relation};
+use super::checkpoint_header;
+use super::checkpoint_reference::Rejection;
+#[cfg(test)]
+use super::checkpoint_reference::{self, Relation};
 #[cfg(test)]
 use super::validation::validate_composite_key;
 use crate::error::{StorageError, StorageResult};
 
-pub(super) use super::checkpoint_branch::{MAX_TREE_LEVEL, NODE_MAX_ENTRIES};
+#[cfg(test)]
+use super::checkpoint_branch::MAX_TREE_LEVEL;
+pub(super) use super::checkpoint_branch::NODE_MAX_ENTRIES;
 pub(super) use super::checkpoint_record::NODE_MAX_RETAINED_BYTES;
 pub(super) use super::checkpoint_value::{INLINE_VALUE_MAX, ValueSlot};
 
@@ -85,53 +88,14 @@ pub(super) fn leaf_record(entries: &[LeafEntry]) -> StorageResult<ObjectRecord> 
 }
 
 pub(super) fn branch_record(children: &[ChildPointer]) -> StorageResult<ObjectRecord> {
-    if children.len() < 2 || children.len() > NODE_MAX_ENTRIES {
-        return Err(serialization("invalid KV branch child count"));
-    }
-    let child_level = children
-        .first()
-        .map(|child| child.level)
-        .ok_or_else(|| serialization("KV branch has no children"))?;
-    if children.iter().any(|child| child.level != child_level) {
-        return Err(serialization("KV branch children have mixed levels"));
-    }
-    let level = child_level
-        .checked_add(1)
-        .filter(|level| *level <= MAX_TREE_LEVEL)
-        .ok_or_else(arithmetic_overflow)?;
-    let totals = super::checkpoint_summary::sum(children).ok_or_else(arithmetic_overflow)?;
-    let mut canonical = Vec::new();
-    if !checkpoint_header::append(
-        &mut canonical,
-        Kind::Branch,
-        Header {
-            level,
-            count: children.len(),
-            totals,
-        },
-    ) {
-        return Err(arithmetic_overflow());
-    }
-    let mut references = Vec::with_capacity(children.len());
-    for (index, child) in children.iter().enumerate() {
-        if !super::checkpoint_key_field::append(&mut canonical, &child.lower_bound) {
-            return Err(arithmetic_overflow());
-        }
-        child.totals.append(&mut canonical);
-        references.push(ObjectReference::owns(
-            checkpoint_reference::label(Relation::Child, index).ok_or_else(arithmetic_overflow)?,
-            child.object,
-        ));
-    }
-    ObjectRecord::new(
-        ObjectKind::KvBranch,
-        FORMAT_VERSION,
-        canonical,
-        references,
-        0,
-        ObjectClass::Metadata,
-    )
-    .map_err(|error| model_error(&error))
+    use super::checkpoint_branch_writer::{self, Error};
+
+    checkpoint_branch_writer::encode(children, FORMAT_VERSION).map_err(|error| match error {
+        Error::Count => serialization("invalid KV branch child count"),
+        Error::MixedLevels => serialization("KV branch children have mixed levels"),
+        Error::Overflow => arithmetic_overflow(),
+        Error::References => model_error(&crate::storage_model::ModelError::NonCanonicalReferences),
+    })
 }
 
 #[cfg(test)]

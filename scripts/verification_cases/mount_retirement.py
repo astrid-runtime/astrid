@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "checkpoint branch encodes the first child in every owning reference",
+            Path("crates/astrid-storage/src/kv/tree/checkpoint_branch_writer.rs"),
+            lambda text: replace_once(
+                text,
+                "        references.push(ObjectReference::owns(label, child.object));",
+                "        references.push(ObjectReference::owns(label, children[0].object));",
+            ),
+        ),
+        (
             "mount recovery requires the KV chain from a different owner root",
             Path("verification/hosted_recovered_roots.rs"),
             lambda text: replace_once(
