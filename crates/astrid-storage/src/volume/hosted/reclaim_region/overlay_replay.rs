@@ -127,6 +127,44 @@ proof fn recovered_region_transitions_agree<Page>(
     recovered_overlays_agree(before_left.extents@,write,left,right,after_left.extents@,after_right.extents@);
 }
 
+spec fn regions_agree<Page>(left:RegionState<Page>,right:RegionState<Page>) -> bool {
+    left.length==right.length && left.extents@==right.extents@
+        && left.root==right.root && left.base_limit==right.base_limit
+}
+
+spec fn namespaces_agree<K,Page>(
+    left:Map<K,RegionState<Page>>,right:Map<K,RegionState<Page>>,
+) -> bool {
+    &&& left.dom()==right.dom()
+    &&& forall|name:K| #[trigger] left.contains_key(name)
+        ==> regions_agree(left[name],right[name])
+}
+
+/// Compose the checked named-region borrow with a matching write result.
+/// The old namespaces can use different backing map allocations.
+proof fn replayed_region_update_preserves_namespace_agreement<K,Page>(
+    before_left:Map<K,RegionState<Page>>,before_right:Map<K,RegionState<Page>>,
+    after_left:Map<K,RegionState<Page>>,after_right:Map<K,RegionState<Page>>,
+    name:K,left:RegionState<Page>,right:RegionState<Page>,
+)
+    requires namespaces_agree(before_left,before_right),
+        regions_agree(left,right),
+        after_left==before_left.insert(name,left),
+        after_right==before_right.insert(name,right),
+    ensures namespaces_agree(after_left,after_right),
+{
+    assert(after_left.dom() =~= after_right.dom());
+    assert forall|key:K| #[trigger] after_left.contains_key(key)
+        implies regions_agree(after_left[key],after_right[key]) by {
+        if key==name {
+            assert(after_left[key]==left && after_right[key]==right);
+        } else {
+            assert(before_left.contains_key(key));
+            assert(after_left[key]==before_left[key] && after_right[key]==before_right[key]);
+        }
+    }
+}
+
 /// A complete ordered source view and the native range bounds are enough
 /// to show that every overlapping map row survives the bounded filter.
 proof fn bounded_overlay_scan_covers(

@@ -50,7 +50,9 @@ sorted complete selections of overlapping extents agree, and the verified
 overlay fold produces the same final map on both views. The region-state
 comparison lifts that agreement to the resulting length, paged root and
 base limit using the decoded write's length update and preservation of the
-prior base fields. The native selection
+prior base fields. Applying matching writes to the same named region
+preserves agreement of the complete namespace. Every other region retains
+its prior state, and the maps may use different allocations. The native selection
 scan must still establish its correspondence to the ordered source view.
 The bounded scan proof establishes that starting at an overlapping
 predecessor, or at the write start otherwise, covers every overlapping row
