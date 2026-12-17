@@ -259,4 +259,26 @@ fn fskit_recovered_filename_pair(a: u128, b: u128) -> (names: (Vec<u8>, Vec<u8>)
     (old, fresh)
 }
 
+// Durable v8 names use a single ASCII case. Fixed-width Base32 retains
+// its final five bits even when the filesystem treats case as equal.
+fn split_durable_fskit_uuid(id: u128) -> (parts: (u128, u8))
+    ensures parts.1 < 32, (parts.0 << 5) | parts.1 as u128 == id,
+{
+    let high = id >> 5;
+    let low = (id & 31) as u8;
+    assert(low < 32 && (high << 5) | low as u128 == id)
+        by (bit_vector) requires high == id >> 5, low == ((id & 31) as u8);
+    (high, low)
+}
+
+proof fn equal_durable_fskit_digits_preserve_uuid(
+    a: u128, b: u128, same_high: u128, same_low: u8,
+)
+    requires
+        (same_high << 5) | same_low as u128 == a,
+        (same_high << 5) | same_low as u128 == b,
+    ensures a == b,
+{
+}
+
 }

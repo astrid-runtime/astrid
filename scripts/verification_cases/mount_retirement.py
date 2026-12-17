@@ -8,6 +8,11 @@ from .common import replace_once
 def defects():
     return [
         (
+            "durable FSKit name drops the last five UUID bits",
+            Path("verification/hosted_mount_generation.rs"),
+            lambda text: replace_once(text, "    (high, low)", "    (high, 0)"),
+        ),
+        (
             "native FSKit filename omits its last ASCII symbol",
             Path("crates/astrid-core/src/fskit_name.rs"),
             lambda text: replace_once(text, "    while index < 22", "    while index < 21"),
