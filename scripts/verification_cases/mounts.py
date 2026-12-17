@@ -22,6 +22,11 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "mount revoke hands off a lease before sealing it",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+            lambda text: replace_once(text, "    seal(&lease);\n    Ok(lease)", "    let _ = seal;\n    Ok(lease)"),
+        ),
+        (
             "mount revoke accepts an inconsistent reverse requester binding",
             Path("crates/astrid-storage/src/principal_directory/binding.rs"),
             lambda text: replace_once(

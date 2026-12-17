@@ -225,6 +225,24 @@ pub(crate) fn retirement_target<L, E, Missing>(
     }
 }
 
+/// Seal the selected allocation before handing it to asynchronous drain.
+pub(crate) fn seal_retirement_target<L,E,Missing,Seal>(
+    selected: Result<Option<L>,E>, missing: Missing, seal: Seal,
+) -> (target: Result<L,E>)
+    where Missing: FnOnce()->E, Seal: FnOnce(&L),
+    requires selected == Ok(None) ==> missing.requires(()),
+        selected matches Ok(Some(lease)) ==> seal.requires((&lease,)),
+    ensures match selected {
+        Ok(Some(lease)) => target == Ok(lease) && seal.ensures((&lease,),()),
+        Ok(None) => target matches Err(error) && missing.ensures((),error),
+        Err(error) => target == Err(error),
+    },
+{
+    let lease = retirement_target(selected,missing)?;
+    seal(&lease);
+    Ok(lease)
+}
+
 /// A registry lookup distinguishes a completed removal from a replacement.
 pub(crate) enum RegistryObservation { Absent, Selected, Replacement }
 

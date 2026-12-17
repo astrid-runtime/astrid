@@ -599,12 +599,14 @@ pub(crate) async fn revoke_admitted_lease(
             select_lease(kernel, || observed, allow_cross_owner, mount_id)
         })
         .ok_or_else(|| "storage mount requester changed during authorization".to_owned())?;
-    let state = lease_authority::retirement::retirement_target(state, || {
-        format!("storage mount lease {mount_id} was not found")
-    })?;
+    let state = lease_authority::retirement::seal_retirement_target(
+        state,
+        || format!("storage mount lease {mount_id} was not found"),
+        |lease: &Arc<StorageMountLeaseState>| lease.seal_callbacks(),
+    )?;
     lease_authority::shutdown::check_retirement(
         &mount_id,
-        retire_lease(Some(kernel), &state).await,
+        drain_retired_lease(Some(kernel), &state).await,
         |receipt| receipt.mount_id,
         || format!("storage mount {mount_id} retirement returned a different identity"),
     )
@@ -781,6 +783,13 @@ async fn retire_lease(
     state: &Arc<StorageMountLeaseState>,
 ) -> Result<MountRevocation, String> {
     state.seal_callbacks();
+    drain_retired_lease(kernel, state).await
+}
+
+async fn drain_retired_lease(
+    kernel: Option<&Kernel>,
+    state: &Arc<StorageMountLeaseState>,
+) -> Result<MountRevocation, String> {
     // A callback waiting for the mutation lock still owns its lease permit.
     // Drain without either the mutation lock or the issue reservation lock.
     let callbacks = state.callbacks.close_and_drain().await;
