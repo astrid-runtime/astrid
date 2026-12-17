@@ -845,6 +845,12 @@ def consumer_defects():
             f"interrupted live checkpoint loses {label}", source,
             lambda s, a=clause, b=weaker: replace_once(s, a, b), consumer,
         )
+    yield (
+        "WAL resume repositions at a different offset",
+        frontier,
+        lambda s: replace_once(s, "let ready=seek(trimmed,offset)?;", "let ready=seek(trimmed,0)?;"),
+        frontier,
+    )
     cold_snapshot = Path("verification/hosted_cold_snapshot.rs")
     for label, clause, consumer in [
         ("writer rows", "snapshot::matches_rows(roots@,img@.wire)", cold_snapshot),
