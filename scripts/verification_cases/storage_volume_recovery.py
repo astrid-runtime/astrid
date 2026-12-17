@@ -575,6 +575,11 @@ def consumer_defects():
                                "            1=>Some(Self::Rename {source:destination,destination:source}),"),
     )
     yield (
+        "volume record framing substitutes a different physical start",
+        Path("crates/astrid-storage/src/volume/hosted/footer/record.rs"),
+        lambda s: replace_once(s, "        start:offset,", "        start:0,"),
+    )
+    yield (
         "volume footer decodes a checkpoint at a different offset",
         footer,
         lambda s: replace_once(s, "    let value=decode(boundary.checkpoint,header,payload)?;",

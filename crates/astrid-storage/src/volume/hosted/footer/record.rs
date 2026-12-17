@@ -5,6 +5,7 @@ use vstd::prelude::*;
 verus! {
 
 pub(in super::super) struct RecordSpan {
+    pub(in super::super) start: u64,
     pub(in super::super) total: u64,
     pub(in super::super) name_len: u16,
     pub(in super::super) payload_len: u64,
@@ -41,7 +42,7 @@ pub(in super::super) fn record_span(
         let payload=record_word(fixed@,35);
         &&& out.is_some()==(0<name && name<=name_limit
             && 75+name as int+payload==total && offset as int+total<=limit)
-        &&& out matches Some(span) ==> span.total==total && span.name_len==name
+        &&& out matches Some(span) ==> span.start==offset && span.total==total && span.name_len==name
             && span.payload_len==payload && span.name_offset as int==offset as int+75
             && span.payload_offset as int==span.name_offset as int+name
             && span.payload_offset as int+span.payload_len==offset as int+span.total
@@ -64,6 +65,7 @@ pub(in super::super) fn record_span(
         return None;
     }
     Some(RecordSpan {
+        start:offset,
         total,name_len,payload_len,
         name_offset:offset.checked_add(75)?,
         payload_offset:offset.checked_add(header_len)?,
@@ -168,7 +170,7 @@ proof fn retained_record_headers_agree<L:positional::Media,R:positional::Media>(
         record_fields.ensures((&left_fixed,),left_fields),
         record_fields.ensures((&right_fixed,),right_fields),
     ensures
-        left_span.total==right_span.total && left_span.name_len==right_span.name_len
+        left_span.start==right_span.start && left_span.total==right_span.total && left_span.name_len==right_span.name_len
             && left_span.payload_len==right_span.payload_len
             && left_span.name_offset==right_span.name_offset
             && left_span.payload_offset==right_span.payload_offset,

@@ -68,6 +68,7 @@ pub(super) struct Recovery {
 
 #[derive(Clone, Debug)]
 struct RecordHeader {
+    start: u64,
     total_len: u64,
     sequence: u64,
     operation: Operation,
@@ -265,9 +266,7 @@ fn recover_from_headers(file: &File) -> io::Result<Recovery> {
         offset = progress.end;
         if is_commit && let Some(payload) = payload.as_ref().filter(|bytes| !bytes.is_empty()) {
             checkpoint_format = index::checkpoint_format(payload);
-            last_commit_offset = offset
-                .checked_sub(header.total_len)
-                .ok_or_else(|| io::Error::other("volume commit offset underflow"))?;
+            last_commit_offset = header.start;
             last_snapshot_end = offset;
         }
     }
@@ -386,15 +385,10 @@ fn apply_record(
             ) {
                 return Err(invalid_transition("invalid volume commit boundary"));
             }
-            let offset = if payload.is_some_and(|bytes| !bytes.is_empty()) {
-                header_start(header)?
-            } else {
-                0
-            };
             footer::apply_commit_payload(
                 regions,
                 payload,
-                offset,
+                header.start,
                 header.sequence,
                 |bytes, offset, sequence| index::decode_checkpoint(file, bytes, offset, sequence),
             )?;
@@ -497,6 +491,7 @@ fn read_header(file: &File, offset: u64, physical_len: u64) -> io::Result<Option
     })?;
     let name = read_record_name(file, &span)?;
     Ok(Some(RecordHeader {
+        start: span.start,
         total_len: span.total,
         sequence,
         operation,
@@ -832,6 +827,7 @@ fn read_header_without_tail_scan(
         return Ok(None);
     };
     Ok(Some(RecordHeader {
+        start: span.start,
         total_len: span.total,
         sequence,
         operation: match Operation::decode(operation) {
@@ -843,17 +839,6 @@ fn read_header_without_tail_scan(
         name,
         payload: span.payload(),
     }))
-}
-
-fn header_start(header: &RecordHeader) -> io::Result<u64> {
-    let header_bytes = (RECORD_FIXED_BYTES as u64)
-        .checked_add(header.name.as_str().len() as u64)
-        .ok_or_else(|| io::Error::other("volume header length overflow"))?;
-    header
-        .payload
-        .offset
-        .checked_sub(header_bytes)
-        .ok_or_else(|| io::Error::other("volume record header offset underflow"))
 }
 
 fn footer_checksum(prefix: &[u8; 32]) -> [u8; 32] {
