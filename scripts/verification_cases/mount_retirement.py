@@ -292,6 +292,15 @@ def defects():
             ),
         ),
         (
+            "intervening mount publication reuses the retired ID before first sync",
+            Path("verification/hosted_mount_id_history.rs"),
+            lambda text: replace_once(
+                text,
+                "            live, retired, retired_sequence, recovered, next, issued, allocation, pending,",
+                "            live, retired, retired_sequence, recovered, next, retired, allocation, pending,",
+            ),
+        ),
+        (
             "native mount ingress starts with a different listener",
             Path("verification/hosted_mount_boot_recovery.rs"),
             lambda text: replace_once(

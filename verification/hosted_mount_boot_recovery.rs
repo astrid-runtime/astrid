@@ -687,15 +687,15 @@ fn spawn_mount_ingress_with_boot_authority<K, Task, Start>(
 // the live table installed on the claimed kernel.
 fn first_retired_mount_sync_at_native_ingress<K, Table, Lease, TableOf, Lookup, Authorize, Live>(
     boot: Result<K, u8>, claimed: bool, listener: Option<u64>, no_listener: u8,
-    retired_id: u64, missing: u8, stale: u8,
+    retired_id: u128, missing: u8, stale: u8,
     table_of: TableOf, lookup: Lookup, authorize: Authorize, live: Live,
 ) -> (out: Result<Lease, u8>)
-    where TableOf: FnOnce(&K) -> Table, Lookup: FnOnce(&Table, &u64) -> Option<Lease>,
+    where TableOf: FnOnce(K) -> Table, Lookup: FnOnce(&Table, &u128) -> Option<Lease>,
         Authorize: FnOnce(Lease) -> Result<Lease, u8>, Live: FnOnce(&Lease) -> bool,
     requires
-        forall|kernel: K| boot == Ok(kernel) ==> #[trigger] table_of.requires((&kernel,)),
+        forall|kernel: K| boot == Ok(kernel) ==> #[trigger] table_of.requires((kernel,)),
         forall|kernel: K, table: Table| boot == Ok(kernel)
-            && #[trigger] table_of.ensures((&kernel,), table) ==> lookup.requires((&table, &retired_id))
+            && #[trigger] table_of.ensures((kernel,), table) ==> lookup.requires((&table, &retired_id))
                 && (forall|lease: Lease| !#[trigger] lookup.ensures((&table, &retired_id), Some(lease))),
     ensures
         boot matches Err(error) ==> out == Err(error),
@@ -708,7 +708,7 @@ fn first_retired_mount_sync_at_native_ingress<K, Table, Lease, TableOf, Lookup, 
             requires boot == Ok(kernel), claimed, listener == Some(endpoint),
             ensures result == Err(missing),
         {
-            let table = table_of(&kernel);
+            let table = table_of(kernel);
             let selected = crate::storage_lease_requester::resolve_from_live_table(
                 &table, &retired_id, lookup, authorize,
             );
@@ -723,11 +723,21 @@ fn first_retired_mount_sync_at_native_ingress<K, Table, Lease, TableOf, Lookup, 
 }
 
 /// Derive the retired lookup result from empty table construction at boot.
-/// The sequential witness covers ingress before any intervening issue.
+/// Intervening mount publications preserve that result when their reserved
+/// sequences are beyond the recovered watermark.
 fn fresh_mount_ingress_denies_retired_sync(
     recovered: Result<u64, u8>, inspected: Result<(), u8>, claimed: bool,
-    listener: Option<u64>, retired_id: u64, missing: u8, no_listener: u8,
+    listener: Option<u64>, retired_id: u128, retired_sequence: u64,
+    admissions: &[(u64, u128, u64, bool)], missing: u8, no_listener: u8,
 ) -> (out: Result<u64, u8>)
+    requires
+        (retired_id & 0x3fff_ffff_ffff_ffff) | (((retired_id >> 64) & 3) << 62)
+            == retired_sequence as u128,
+        recovered matches Ok(watermark) ==> retired_sequence <= watermark
+            && (forall|i: int| 0 <= i < admissions.len() ==>
+                watermark < admissions@[i].0
+                && ((admissions@[i].1 & 0x3fff_ffff_ffff_ffff)
+                    | (((admissions@[i].1 >> 64) & 3) << 62)) == admissions@[i].0 as u128),
     ensures out == match recovered {
         Err(error) => Err(error),
         Ok(_) => match inspected {
@@ -740,31 +750,38 @@ fn fresh_mount_ingress_denies_retired_sync(
     use vstd::std_specs::hash::hash_map_inv;
     broadcast use vstd::std_specs::hash::group_hash_axioms;
 
-    let (store, _) = crate::native_recovered_store::require_inspection_after_recovery(
+    let (watermark, _) = crate::native_recovered_store::require_inspection_after_recovery(
         recovered, (), &(),
         |_: &(), _: &()| -> (result: Result<(), u8>) ensures result == inspected { inspected },
     )?;
     let tables = crate::storage_lease_requester::initialize_fresh_tables(
         || -> (out: bool) ensures !out { false },
-        || -> (out: HashMap<u64, u64>) ensures hash_map_inv(&out), out@ == Map::empty() {
+        || -> (out: HashMap<u128, u64>) ensures hash_map_inv(&out), out@ == Map::empty() {
             HashMap::new()
         },
         |pending: &bool| -> (out: bool) ensures out == !*pending { !*pending },
-        |live: &HashMap<u64, u64>| -> (out: bool)
+        |live: &HashMap<u128, u64>| -> (out: bool)
             requires hash_map_inv(live),
             ensures out == live@.is_empty(),
         { live.is_empty() },
     );
     let (_, live_table) = tables.ok_or(no_listener)?;
     assert(hash_map_inv(&live_table) && live_table@ == Map::empty());
-    let boot = Ok((store, &live_table));
+    assert(recovered == Ok(watermark));
+    let boot = Ok((watermark, live_table));
     first_retired_mount_sync_at_native_ingress(
         boot, claimed, listener, no_listener, retired_id, missing, missing,
-        |kernel: &(u64, &HashMap<u64, u64>)| -> (table: &HashMap<u64, u64>)
-            ensures table == kernel.1,
-        { kernel.1 },
-        |table: &&HashMap<u64, u64>, id: &u64| -> (lease: Option<u64>)
-            requires hash_map_inv(*table), !(*table)@.contains_key(*id),
+        |(selected, mut live): (u64, HashMap<u128, u64>)| -> (table: HashMap<u128, u64>)
+            requires selected == watermark, hash_map_inv(&live), live@ == Map::empty(),
+            ensures hash_map_inv(&table), !table@.contains_key(retired_id),
+        {
+            crate::hosted_mount_id_history::publish_mount_history_without_reviving_retired_id(
+                &mut live, retired_id, retired_sequence, selected, admissions,
+            );
+            live
+        },
+        |table: &HashMap<u128, u64>, id: &u128| -> (lease: Option<u64>)
+            requires hash_map_inv(table), !table@.contains_key(*id),
             ensures lease.is_none(),
         { table.get(id).copied() },
         |lease: u64| Ok(lease),

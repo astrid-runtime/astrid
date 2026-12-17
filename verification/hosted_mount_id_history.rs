@@ -37,27 +37,41 @@ fn publish_mount_without_reviving_retired_id(
     available
 }
 
-// Repeated unrelated publications preserve the missing row that the
-// recovered registry's sync lookup uses. Holds through skipped issues.
-fn publish_mount_history_without_reviving_retired_id(
-    live: &mut HashMap<u128, u64>, retired: u128, admissions: &[(u128, u64, bool)],
+// Each successful post-restart reservation is beyond the recovered watermark.
+// Publication can skip a candidate without reviving a retired identifier.
+pub(super) fn publish_mount_history_without_reviving_retired_id(
+    live: &mut HashMap<u128, u64>, retired: u128, retired_sequence: u64, recovered: u64,
+    admissions: &[(u64, u128, u64, bool)],
 )
     requires
         hash_map_inv(old(live)),
         !old(live)@.contains_key(retired),
-        forall|i: int| 0 <= i < admissions.len() ==> admissions@[i].0 != retired,
+        retired_sequence <= recovered,
+        (retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62)
+            == retired_sequence as u128,
+        forall|i: int| 0 <= i < admissions.len() ==>
+            recovered < admissions@[i].0
+            && ((admissions@[i].1 & 0x3fff_ffff_ffff_ffff)
+                | (((admissions@[i].1 >> 64) & 3) << 62)) == admissions@[i].0 as u128,
     ensures hash_map_inv(final(live)), !final(live)@.contains_key(retired),
 {
     let mut i = 0usize;
     while i < admissions.len()
         invariant
             i <= admissions.len(), hash_map_inv(live), !live@.contains_key(retired),
-            forall|index: int| 0 <= index < admissions.len()
-                ==> admissions@[index].0 != retired,
+            retired_sequence <= recovered,
+            (retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62)
+                == retired_sequence as u128,
+            forall|index: int| 0 <= index < admissions.len() ==>
+                recovered < admissions@[index].0
+                && ((admissions@[index].1 & 0x3fff_ffff_ffff_ffff)
+                    | (((admissions@[index].1 >> 64) & 3) << 62)) == admissions@[index].0 as u128,
         decreases admissions.len() - i,
     {
-        let (id, allocation, pending) = admissions[i];
-        publish_mount_without_reviving_retired_id(live, retired, id, allocation, pending);
+        let (next, issued, allocation, pending) = admissions[i];
+        publish_after_recovering_mount_sequence(
+            live, retired, retired_sequence, recovered, next, issued, allocation, pending,
+        );
         i += 1;
     }
 }
