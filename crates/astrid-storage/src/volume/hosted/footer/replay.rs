@@ -28,6 +28,27 @@ pub(in super::super) fn apply_scan_record<S,H,P,E,L,A>(
             && apply.ensures((state,header,&payload),Err(error)),
     },
 {
+    let (applied,payload)=load_and_apply_record(state,header,load,apply)?;
+    Ok((applied,super::advance_commit_frontier(committed,progress,is_commit),payload))
+}
+
+/// Apply only the payload returned for the selected header, including in
+/// committed-prefix replay where there is no per-record frontier update.
+pub(in super::super) fn load_and_apply_record<S,H,P,E,L,A>(
+    state:S,header:H,load:L,apply:A,
+) -> (out:Result<(S,P),ScanApplyError<S,E>>)
+    where H:Copy, L:FnOnce(H)->Result<P,E>, A:FnOnce(S,H,&P)->Result<S,E>,
+    requires load.requires((header,)),
+        forall|payload:P| #[trigger] load.ensures((header,),Ok(payload))
+            ==> apply.requires((state,header,&payload)),
+    ensures match out {
+        Ok((applied,payload))=>load.ensures((header,),Ok(payload))
+            && apply.ensures((state,header,&payload),Ok(applied)),
+        Err(ScanApplyError::Payload(original,error))=>original==state && load.ensures((header,),Err(error)),
+        Err(ScanApplyError::Apply(error))=>exists|payload:P| #[trigger] load.ensures((header,),Ok(payload))
+            && apply.ensures((state,header,&payload),Err(error)),
+    },
+{
     let payload=match load(header) {
         Ok(payload)=>payload,
         Err(error)=>return Err(ScanApplyError::Payload(state,error)),
@@ -37,7 +58,7 @@ pub(in super::super) fn apply_scan_record<S,H,P,E,L,A>(
         Ok(applied)=>applied,
         Err(error)=>return Err(ScanApplyError::Apply(error)),
     };
-    Ok((applied,super::advance_commit_frontier(committed,progress,is_commit),payload))
+    Ok((applied,payload))
 }
 
 /// Select one snapshot decoder using the exact leading wire marker.

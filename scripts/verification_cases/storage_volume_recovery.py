@@ -781,6 +781,13 @@ def consumer_defects():
                                "            1=>Some(Self::Rename {source:destination,destination:source}),"),
     )
     yield (
+        "volume committed replay loses provenance of the selected application result",
+        Path("crates/astrid-storage/src/volume/hosted/footer/replay.rs"),
+        lambda s: replace_once(s,
+                               "        Ok((applied,payload))=>load.ensures((header,),Ok(payload))\n            && apply.ensures((state,header,&payload),Ok(applied)),",
+                               "        Ok((_,payload))=>load.ensures((header,),Ok(payload)),"),
+    )
+    yield (
         "volume checksum header binding shifts the semantic field window",
         Path("crates/astrid-storage/src/volume/hosted/record/mod.rs"),
         lambda s: replace_once(s, ")==header@.subrange(16,43)+name,",

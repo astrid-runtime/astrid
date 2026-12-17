@@ -320,10 +320,21 @@ fn replay_committed_namespace(
                 (header, length, sequence)
             }))
         },
-        |mut regions, header| {
-            let payload = read_record_payload(file, &header)?;
-            apply_record(file, &mut regions, &header, payload.as_deref())?;
-            Ok(regions)
+        |regions, header| {
+            footer::load_and_apply_record(
+                regions,
+                &header,
+                |selected| read_record_payload(file, selected),
+                |mut regions, selected, payload| {
+                    apply_record(file, &mut regions, selected, payload.as_deref())?;
+                    Ok(regions)
+                },
+            )
+            .map(|(regions, _)| regions)
+            .map_err(|error| match error {
+                footer::ScanApplyError::Payload(_, error)
+                | footer::ScanApplyError::Apply(error) => error,
+            })
         },
         |header| header.operation == Operation::Commit,
     )

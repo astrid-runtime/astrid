@@ -118,7 +118,9 @@ the verified checksum-prefix encoder for sequence, operation, lengths,
 logical offset and name. The proof identifies the prefix with bytes 16
 through 42 of the fixed header followed by the stored name. Framing
 checks the header magic and physical length separately. The BLAKE3
-adapter remains a trusted boundary.
+adapter remains a trusted boundary. Fallback scanning and committed-prefix
+replay both use the checked load-and-apply helper. Its success contract
+binds the selected header and exact returned payload to the applied state.
 Native checkpoint-tail replay also checks that the authenticated span
 matches the selected header in both offset and length before installation.
 
