@@ -200,10 +200,14 @@ where
         &self,
         inner: &mut DurableInner<P>,
     ) -> Result<(), DurableError> {
-        let authority = self.flush_authority(inner);
-        if let Err(error) = flush::authority_then_checkpoint(authority, &mut *inner, |state| {
-            self.checkpoint_index(state, VolumeIndexPersist::RetainDeltas)
-        }) {
+        if let Err(error) = flush::flush_then_checkpoint(
+            &mut *inner,
+            |state| {
+                self.flush_authority(state)?;
+                Ok(state)
+            },
+            |state| self.checkpoint_index(state, VolumeIndexPersist::RetainDeltas),
+        ) {
             self.mark_requires_recovery(inner);
             return Err(error);
         }

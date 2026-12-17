@@ -304,7 +304,9 @@ principal home all use this engine-wide barrier. The target still identifies
 the lease, mutex and permit that authorize the request and selects the
 workspace or filesystem error format. The durable engine runs its authority
 flush and index checkpoint before the worker clears dirty state and renews
-the same lease. Physical retention
+the same lease. The checked sequencing helper hands the exact mutable
+engine state returned by the successful authority barrier to the index
+checkpoint. An authority error propagates before checkpointing. Physical retention
 through each crash cut remains a durability premise.
 
 The checked admitted-sync trace runs the retained-store flush after the

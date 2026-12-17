@@ -3,19 +3,34 @@ use vstd::prelude::*;
 
 verus! {
 
-/// Acknowledge only after the authority flush and the index checkpoint.
-pub(super) fn authority_then_checkpoint<S, E, Checkpoint>(
-    authority: Result<(), E>, state: S, checkpoint: Checkpoint,
-) -> (result: Result<(), E>)
-    where Checkpoint: FnOnce(S) -> Result<(), E>,
-    requires authority.is_ok() ==> checkpoint.requires((state,)),
-    ensures match authority {
-        Err(error) => result == Err(error),
-        Ok(()) => checkpoint.ensures((state,), result),
-    },
+/// Carry the state that completed the authority barrier into checkpointing.
+pub(super) fn flush_then_checkpoint<S, E, Authority, Checkpoint>(
+    state: S, authority: Authority, checkpoint: Checkpoint,
+) -> (out: Result<(), E>)
+    where Authority: FnOnce(S) -> Result<S, E>, Checkpoint: FnOnce(S) -> Result<(), E>,
+    requires
+        authority.requires((state,)),
+        forall|flushed: S| #[trigger] authority.ensures((state,), Ok(flushed))
+            ==> checkpoint.requires((flushed,)),
+    ensures
+        (exists|error: E| out == Err(error) && #[trigger] authority.ensures((state,), Err(error)))
+        || (exists|flushed: S| #[trigger] authority.ensures((state,), Ok(flushed))
+            && checkpoint.ensures((flushed,), out)),
 {
-    authority?;
-    checkpoint(state)
+    let completed = authority(state);
+    let ghost observed = completed;
+    match completed {
+        Ok(flushed) => {
+            let ghost selected = flushed;
+            let out = checkpoint(flushed);
+            proof {
+                assert(authority.ensures((state,), observed));
+                assert(observed == Ok(selected));
+            }
+            out
+        },
+        Err(error) => Err(error),
+    }
 }
 
 /// Order the direct authority barriers before the index checkpoint.

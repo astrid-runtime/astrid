@@ -383,8 +383,8 @@ def defects():
             Path("crates/astrid-storage/src/engine/durable/lifecycle/flush.rs"),
             lambda text: replace_once(
                 text,
-                "    checkpoint(state)\n",
-                "    Ok(())\n",
+                "            let out = checkpoint(flushed);",
+                "            let out = Ok(());",
             ),
         ),
         (

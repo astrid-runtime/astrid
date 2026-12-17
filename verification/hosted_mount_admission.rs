@@ -197,8 +197,12 @@ fn sync_receipt_for_allocation<E: Copy, Complete: FnOnce(&u64)>(
                     requires actual_target == target, actual_backing == backing
                     ensures flushed == match authority { Ok(()) => checkpoint, Err(error) => Err(error) }
                 {
-                    crate::durable_explicit_flush::authority_then_checkpoint(
-                        authority, (actual_target, actual_backing),
+                    crate::durable_explicit_flush::flush_then_checkpoint(
+                        (actual_target, actual_backing),
+                        |state: (u64, u64)| -> (out: Result<(u64, u64), E>)
+                            requires state == (target, backing),
+                            ensures out == match authority { Ok(()) => Ok(state), Err(error) => Err(error) },
+                        { match authority { Ok(()) => Ok(state), Err(error) => Err(error) } },
                         |state: (u64, u64)| -> (out: Result<(), E>)
                             requires state == (target, backing),
                             ensures out == checkpoint,
