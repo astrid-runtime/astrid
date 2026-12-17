@@ -232,6 +232,15 @@ def defects():
             ),
         ),
         (
+            "mount sync drain disregards an index checkpoint failure",
+            Path("verification/hosted_mount_sync_worker.rs"),
+            lambda text: replace_once(
+                text,
+                "                                { checkpoint },",
+                "                                { Ok(()) },",
+            ),
+        ),
+        (
             "mount sync drain completes a different allocation",
             Path("verification/hosted_mount_sync_worker.rs"),
             lambda text: replace_once(
