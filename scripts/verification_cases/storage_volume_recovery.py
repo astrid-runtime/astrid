@@ -781,6 +781,12 @@ def consumer_defects():
                                "            1=>Some(Self::Rename {source:destination,destination:source}),"),
     )
     yield (
+        "volume empty commit comparison permits a different recovered extent end",
+        Path("crates/astrid-storage/src/volume/hosted/footer/prefix.rs"),
+        lambda s: replace_once(s, "        left_frontier.0==record_end, right_frontier.0==record_end,",
+                               "        left_frontier.0==record_end,"),
+    )
+    yield (
         "volume retained empty commit loses the replayed predecessor guarantee",
         Path("crates/astrid-storage/src/volume/hosted/record/readback.rs"),
         lambda s: replace_once(s, "            && (payload.len()==0 ==> *final(current)==*old(current))\n", ""),

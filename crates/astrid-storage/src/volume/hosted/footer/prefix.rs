@@ -298,4 +298,39 @@ proof fn related_prefix_step<T,S,E,R,Q,A,B>(
 }
 
 
+/// Compare the successful empty-marker outcomes after independent prefix
+/// replays. The marker advances the frontier while retaining each prior state.
+proof fn empty_commit_recoveries_agree<T,S,E,R,Q,A,B>(
+    left:Seq<(u64,u64,S)>,right:Seq<(u64,u64,S)>,first:u64,start:u64,record_end:u64,
+    left_initial:S,right_initial:S,left_state:S,right_state:S,
+    left_frontier:(u64,u64),right_frontier:(u64,u64),
+    read_left:R,read_right:Q,apply_left:A,apply_right:B,related:spec_fn(S,S)->bool,
+)
+    where R:Fn(u64,u64)->Result<Option<(T,u64,u64)>,E>,
+        Q:Fn(u64,u64)->Result<Option<(T,u64,u64)>,E>,
+        A:Fn(S,T)->Result<S,E>, B:Fn(S,T)->Result<S,E>,
+    requires prefix_trace(left,first,left_initial,start,read_left,apply_left),
+        prefix_trace(right,first,right_initial,start,read_right,apply_right),
+        related(left_initial,right_initial),
+        left_state==left.last().2, right_state==right.last().2,
+        left_frontier.0==record_end, right_frontier.0==record_end,
+        left_frontier.1 as int==(if left.last().1==u64::MAX {u64::MAX as int} else {left.last().1 as int+1}),
+        right_frontier.1 as int==(if right.last().1==u64::MAX {u64::MAX as int} else {right.last().1 as int+1}),
+        forall|at:u64,l:(T,u64,u64),r:(T,u64,u64)|
+            #[trigger] prefix_row(read_left,at,start,l)
+            && #[trigger] prefix_row(read_right,at,start,r) ==> l==r,
+        forall|l:S,r:S,row:T,after_left:S,after_right:S| related(l,r)
+            && #[trigger] prefix_apply(apply_left,l,row,after_left)
+            && #[trigger] prefix_apply(apply_right,r,row,after_right)
+            ==> related(after_left,after_right),
+    ensures left_frontier==right_frontier, related(left_state,right_state),
+{
+    related_prefixes_agree(left,right,first,left_initial,right_initial,start,
+        read_left,read_right,apply_left,apply_right,related);
+    let last=left.len() as int-1;
+    assert(left[last]==left.last() && right[last]==right.last());
+    assert(left[last].1==right[last].1 && related(left[last].2,right[last].2));
+}
+
+
 }
