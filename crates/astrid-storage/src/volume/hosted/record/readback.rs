@@ -5,8 +5,8 @@ use super::{
     write::{RecordPrefixWriter, write_buffered_record},
 };
 use crate::hosted_volume_footer::{
-    FlushState, confirm_prepared, decode_fixed_record, read_fixed_record, read_record_name,
-    read_scan_payload,
+    FlushState, apply_commit_payload, confirm_prepared, decode_fixed_record, read_fixed_record,
+    read_record_name, read_scan_payload,
 };
 use crate::positional_read::Media;
 use crate::storage_fields;
@@ -15,6 +15,7 @@ use vstd::prelude::*;
 verus! {
 
 struct RetainedRecord {
+    start:u64,
     name:Vec<u8>,
     sequence:u64,
     operation:u8,
@@ -37,7 +38,7 @@ fn read_retained_record<M:Media,E,V>(
             #[trigger] encode_record_fixed_header.ensures((total,sequence,operation,name_len,logical,payload_len,checksum),header)
             && storage_fields::at(media.image(),start as int,header@+name@+payload@),
     ensures out matches Some(recovered) ==> recovered.payload@==payload@
-        && recovered.name@==name@ && recovered.sequence==sequence
+        && recovered.name@==name@ && recovered.start==start && recovered.sequence==sequence
         && recovered.operation==operation as u8 && recovered.logical_offset==logical
         && verify.ensures((&recovered.payload,),Ok(())),
 {
@@ -82,6 +83,7 @@ fn read_retained_record<M:Media,E,V>(
         assert(recovered@ =~= payload@);
     }
     Some(RetainedRecord {
+        start:span.start,
         name:recovered_name,
         sequence:fields.0,
         operation:fields.1,
@@ -148,21 +150,35 @@ fn write_confirm_and_read_record<W:RecordPrefixWriter,M:Media,E,B,P,F,C,V>(
     Some(record.payload)
 }
 
-/// Apply the production Commit identity gate to authenticated readback,
-/// using the decoded fields from the same retained record as the payload.
-fn authenticated_commit_readback<M:Media,E,V>(
-    media:&M,start:u64,end:u64,total:u64,sequence:u64,name:&[u8],name_len:u16,
-    payload:&[u8],payload_len:u64,checksum:&[u8;32],name_limit:usize,verify:V,
-) -> (out:Option<Vec<u8>>)
-    where V:FnOnce(&Vec<u8>)->Result<(),E>,
+/// Restore a snapshot only after positioned readback has authenticated the
+/// retained Commit. The native application gate sees the recovered record's
+/// own payload bytes, physical start and sequence.
+fn apply_retained_commit<M:Media,S,E,V,D>(
+    current:&mut S,media:&M,start:u64,end:u64,total:u64,sequence:u64,name:&[u8],name_len:u16,
+    payload:&[u8],payload_len:u64,checksum:&[u8;32],name_limit:usize,verify:V,decode:D,
+) -> (out:Option<(Result<(),E>,Vec<u8>)>)
+    where V:FnOnce(&Vec<u8>)->Result<(),E>, D:FnOnce(&[u8],u64,u64)->Result<S,E>,
     requires name@==crate::hosted_volume_operation::COMMIT_REGION_BYTES@,
         0<name_len<=name_limit, name_len==name.len(), payload_len==payload.len(),
         total as int==75+name_len+payload_len, start as int+total==end,
         forall|buf:Vec<u8>| buf.len()==payload.len() ==> #[trigger] verify.requires((&buf,)),
+        forall|bytes:&[u8]| bytes@==payload@ && bytes.len()>0
+            ==> #[trigger] decode.requires((bytes,start,sequence)),
         exists|header:[u8;75]|
             #[trigger] encode_record_fixed_header.ensures((total,sequence,Operation::Commit,name_len,0u64,payload_len,checksum),header)
             && storage_fields::at(media.image(),start as int,header@+name@+payload@),
-    ensures out matches Some(recovered) ==> recovered@==payload@ && verify.ensures((&recovered,),Ok(())),
+    ensures
+        out.is_none() ==> *final(current)==*old(current),
+        out matches Some((result,recovered)) ==> verify.ensures((&recovered,),Ok(()))
+            && recovered@==payload@
+            && (payload.len()==0 ==> result==Ok(()) && *final(current)==*old(current))
+            && (payload.len()>0 ==> exists|bytes:&[u8]|
+                #[trigger] decode.requires((bytes,start,sequence)) && bytes@==recovered@
+                && match result {
+                    Ok(())=>decode.ensures((bytes,start,sequence),Ok(*final(current))),
+                    Err(error)=>*final(current)==*old(current)
+                        && decode.ensures((bytes,start,sequence),Err(error)),
+                }),
 {
     let record=read_retained_record(media,start,end,total,sequence,Operation::Commit,name,name_len,0,payload,payload_len,
         checksum,name_limit,verify)?;
@@ -170,7 +186,25 @@ fn authenticated_commit_readback<M:Media,E,V>(
     assert(operation is Commit);
     let admitted=crate::hosted_volume_operation::is_commit_boundary(operation,record.name.as_slice(),record.logical_offset);
     assert(admitted);
-    Some(record.payload)
+    let bytes=record.payload.as_slice();
+    let result=apply_commit_payload(current,Some(bytes),record.start,record.sequence,decode);
+    proof {
+        assert(verify.ensures((&record.payload,),Ok(())));
+        if payload.len()>0 {
+            assert(decode.requires((bytes,start,sequence)));
+            assert(result matches Ok(()) ==> decode.ensures((bytes,start,sequence),Ok(*current)));
+            assert(result matches Err(error) ==> *current==*old(current)
+                && decode.ensures((bytes,start,sequence),Err(error)));
+            assert(exists|selected:&[u8]|
+                #[trigger] decode.requires((selected,start,sequence)) && selected@==record.payload@
+                && match result {
+                    Ok(())=>decode.ensures((selected,start,sequence),Ok(*current)),
+                    Err(error)=>*current==*old(current)
+                        && decode.ensures((selected,start,sequence),Err(error)),
+                });
+        }
+    }
+    Some((result,record.payload))
 }
 
 }

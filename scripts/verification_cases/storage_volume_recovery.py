@@ -289,6 +289,12 @@ def consumer_defects():
                                "*current=decode(bytes,0,sequence)?;"),
     )
     yield (
+        "volume retained commit applies the snapshot at a different address",
+        Path("crates/astrid-storage/src/volume/hosted/record/readback.rs"),
+        lambda s: replace_once(s, "current,Some(bytes),record.start,record.sequence,decode",
+                               "current,Some(bytes),0,record.sequence,decode"),
+    )
+    yield (
         "volume retained commit readback substitutes a decoded logical offset",
         Path("crates/astrid-storage/src/volume/hosted/record/readback.rs"),
         lambda s: replace_once(s, "logical_offset:fields.2,",

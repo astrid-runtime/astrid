@@ -136,8 +136,13 @@ successful application advances the frontier.
 The shared Commit boundary check admits the Commit tag, canonical
 region name and zero logical offset. Native fallback application and
 checkpoint selection use this same check. The retained record proof
-applies it to the decoded identity from the same readback that returned
-the authenticated payload. A checked fallback Commit application keeps
+applies it to the decoded identity from the positioned readback that
+authenticated the payload. It calls the production snapshot application
+with the recovered bytes, physical record start and sequence. An empty
+Commit preserves the candidate namespace. A successful nonempty application
+installs the decoder result for those exact inputs, and a decode error
+preserves the candidate. The proof assumes the retained image contains the
+emitted record and takes the snapshot decoder as a callback. A checked fallback Commit application keeps
 the current namespace for an empty Commit. For a nonempty snapshot it
 passes the exact bytes, record offset and sequence to the checkpoint
 decoder and installs only a successful result. An applied Commit installs
