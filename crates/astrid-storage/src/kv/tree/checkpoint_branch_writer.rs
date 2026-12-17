@@ -85,6 +85,15 @@ pub(super) open spec fn carries(page: Loaded, children: Seq<Pointer>) -> bool {
     page.node is Branch && child_images(page.node->Branch_0.children@) == child_images(children)
 }
 
+pub(super) open spec fn packed(pages: Seq<Loaded>, children: Seq<Pointer>, split: Option<usize>) -> bool {
+    match split {
+        None => pages.len() == 1 && carries(pages[0], children),
+        Some(cut) => pages.len() == 2 && 2 <= cut && cut as int + 2 <= children.len()
+            && carries(pages[0], children.take(cut as int))
+            && carries(pages[1], children.skip(cut as int)),
+    }
+}
+
 /// Emit one branch or two adjacent branches without changing the child sequence.
 pub(super) fn pack<S, E, Encode, Admit, Mismatch>(
     state: S, children: &[Pointer], split: Option<usize>,
@@ -95,12 +104,7 @@ pub(super) fn pack<S, E, Encode, Admit, Mismatch>(
         Mismatch: Fn() -> E + Copy,
     requires forall|rows: &[Pointer]| #[trigger] encode.requires((rows,)), mismatch.requires(()),
         forall|s: S, record: &ObjectRecord| #[trigger] admit.requires((s, record)),
-    ensures out matches Ok((_, pages)) ==> match split {
-        None => pages.len() == 1 && carries(pages@[0], children@),
-        Some(cut) => pages.len() == 2 && 2 <= cut && cut as int + 2 <= children.len()
-            && carries(pages@[0], children@.take(cut as int))
-            && carries(pages@[1], children@.skip(cut as int)),
-    },
+    ensures out matches Ok((_, pages)) ==> packed(pages@, children@, split),
 {
     let mut pages = Vec::new();
     if let Some(cut) = split {
@@ -122,6 +126,48 @@ pub(super) fn pack<S, E, Encode, Admit, Mismatch>(
         Ok((state, pages))
     }
 }
+
+/// Repack only the last branch with the one remaining child of this level.
+pub(super) fn append_orphan<S, E, Choose, Encode, Admit, Failure>(
+    state: S, mut level: Vec<Loaded>, orphan: Pointer, select_split: Choose,
+    encode: Encode, admit: Admit, failure: Failure,
+) -> (out: Result<(S, Vec<Loaded>), E>)
+    where Choose: FnOnce(&[Pointer]) -> Result<Option<usize>, E>,
+        Encode: Fn(&[Pointer]) -> Result<ObjectRecord, E> + Copy,
+        Admit: Fn(S, &ObjectRecord) -> Result<(S, Loaded), E> + Copy,
+        Failure: Fn(OrphanError) -> E + Copy,
+    requires forall|rows: &[Pointer]| #[trigger] select_split.requires((rows,)),
+        forall|rows: &[Pointer]| #[trigger] encode.requires((rows,)),
+        forall|s: S, record: &ObjectRecord| #[trigger] admit.requires((s, record)),
+        forall|reason: OrphanError| #[trigger] failure.requires((reason,)),
+    ensures out matches Ok((_, next)) ==> {
+        let i = level@.len() as int - 1;
+        &&& level@.len() > 0 && level@[i].node is Branch
+        &&& next@.take(i) == level@.take(i)
+        &&& exists|split: Option<usize>|
+            #[trigger] packed(next@.skip(i), level@[i].node->Branch_0.children@.push(orphan), split)
+    },
+{
+    let ghost original = level@;
+    let previous = level.pop().ok_or_else(|| failure(OrphanError::MissingBranch))?;
+    let Node::Branch(branch) = previous.node else { return Err(failure(OrphanError::WrongKind)); };
+    let mut children = branch.children;
+    children.push(orphan);
+    let cut = select_split(&children)?;
+    let (state, mut pages) = pack(state, &children, cut, encode, admit,
+        || failure(OrphanError::Mismatch))?;
+    let ghost added = pages@;
+    level.append(&mut pages);
+    proof {
+        let i = original.len() as int - 1;
+        assert(level@.take(i) =~= original.take(i));
+        assert(level@.skip(i) =~= added);
+        assert(packed(level@.skip(i), original[i].node->Branch_0.children@.push(orphan), cut));
+    }
+    Ok((state, level))
+}
+
+pub(super) enum OrphanError { MissingBranch, WrongKind, Mismatch }
 
 pub(super) open spec fn child_wire(child: Pointer) -> Seq<u8> {
     crate::storage_words::word32(child.lower_bound.len() as u32)

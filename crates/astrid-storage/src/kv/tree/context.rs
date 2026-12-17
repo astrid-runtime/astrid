@@ -217,19 +217,27 @@ where
             }
             if children.len() == 1 {
                 let orphan = children.remove(0);
-                let previous = next.pop().ok_or_else(|| {
-                    StorageError::Internal("KV bulk branch has an orphan child".to_owned())
-                })?;
-                let mut combined = match previous.node {
-                    Node::Branch(branch) => branch.children,
-                    Node::Leaf(_) => {
-                        return Err(StorageError::Internal(
-                            "KV bulk branch levels disagree".to_owned(),
-                        ));
+                next = super::checkpoint_branch_writer::append_orphan(
+                    &mut *self,
+                    next,
+                    orphan,
+                    branch_split,
+                    branch_record,
+                    Self::stage_branch,
+                    |reason| {
+                        use super::checkpoint_branch_writer::OrphanError;
+                        match reason {
+                            OrphanError::MissingBranch => StorageError::Internal(
+                                "KV bulk branch has an orphan child".to_owned(),
+                            ),
+                            OrphanError::WrongKind => {
+                                StorageError::Internal("KV bulk branch levels disagree".to_owned())
+                            },
+                            OrphanError::Mismatch => branch_mismatch(),
+                        }
                     },
-                };
-                combined.push(orphan);
-                next.extend(self.pack_branches(&combined)?);
+                )?
+                .1;
             } else if !children.is_empty() {
                 next.push(self.make_branch_page(&children)?);
             }
@@ -484,30 +492,6 @@ where
         ))
     }
 
-    fn pack_branches(&mut self, children: &[ChildPointer]) -> StorageResult<Vec<NodeHandle>> {
-        if children.len() < 2 {
-            return Err(StorageError::Serialization(
-                "persistent KV branch underflow".to_owned(),
-            ));
-        }
-        let split = if page_fits(branch_record(children), children.len(), 2)? {
-            None
-        } else {
-            Some(best_split(children.len(), 2, |range| {
-                branch_record(&children[range]).and_then(|record| page_retained(&record))
-            })?)
-        };
-        super::checkpoint_branch_writer::pack(
-            self,
-            children,
-            split,
-            branch_record,
-            Self::stage_branch,
-            branch_mismatch,
-        )
-        .map(|(_, pages)| pages)
-    }
-
     fn make_leaf_page(&mut self, entries: &[LeafEntry]) -> StorageResult<NodeHandle> {
         super::checkpoint_window::emit_leaf(
             self,
@@ -656,6 +640,21 @@ where
         crate::engine::transaction_records::insert(&mut self.records, object, record)
             .map_err(|id| map_engine(&ModelError::ObjectCollision(id).into()))
     }
+}
+
+fn branch_split(children: &[ChildPointer]) -> StorageResult<Option<usize>> {
+    if children.len() < 2 {
+        return Err(StorageError::Serialization(
+            "persistent KV branch underflow".to_owned(),
+        ));
+    }
+    if page_fits(branch_record(children), children.len(), 2)? {
+        return Ok(None);
+    }
+    best_split(children.len(), 2, |range| {
+        branch_record(&children[range]).and_then(|record| page_retained(&record))
+    })
+    .map(Some)
 }
 
 fn branch_mismatch() -> StorageError {
