@@ -1,5 +1,8 @@
-//! Determinism and coverage of extent selections used by write replay.
-use super::{Extent, ReadExtent, RegionState, overlap_in_scan, push_overlap, replaced_prefix};
+//! Extent selection and namespace agreement during journal replay.
+use super::{
+    Extent, ReadExtent, RegionState, overlap_in_scan, push_overlap, replaced_prefix,
+    truncate_map_key, truncated_prefix,
+};
 use vstd::prelude::*;
 
 verus! {
@@ -312,6 +315,51 @@ fn collect_overlay_observations(observed:&[ReadExtent],write:ReadExtent)
     }
     assert(observed@.take(index as int) =~= observed@);
     selected
+}
+
+/// Rows supplied by the native truncate scan must come from the old map
+/// and cover every extent whose bytes can change at the new logical end.
+spec fn selects_truncate_rows(map:Map<u64,Extent>,rows:Seq<ReadExtent>,length:u64) -> bool {
+    &&& forall|i:int| 0<=i<rows.len() ==> {
+        let row=#[trigger] rows[i];
+        map.contains_key(row.start)
+            && map[row.start]==(Extent{logical_end:row.stop,physical_offset:row.physical})
+    }
+    &&& forall|key:u64| #[trigger] map.contains_key(key)
+        && (key>=length || map[key].logical_end>length)
+        ==> exists|i:int| 0<=i<rows.len() && (#[trigger] rows[i]).start==key
+}
+
+/// Matching truncations preserve the exact retained extent offsets, the
+/// paged root, and the base visibility limit, independent of scan order.
+proof fn recovered_truncations_agree<Page>(
+    before_left:RegionState<Page>,before_right:RegionState<Page>,
+    after_left:RegionState<Page>,after_right:RegionState<Page>,
+    left:Seq<ReadExtent>,right:Seq<ReadExtent>,length:u64,
+)
+    requires regions_agree(before_left,before_right),
+        selects_truncate_rows(before_left.extents@,left,length),
+        selects_truncate_rows(before_right.extents@,right,length),
+        after_left.extents@==truncated_prefix(before_left.extents@,left,left.len() as nat,length),
+        after_right.extents@==truncated_prefix(before_right.extents@,right,right.len() as nat,length),
+        after_left.length==length, after_right.length==length,
+        after_left.root==before_left.root, after_right.root==before_right.root,
+        after_left.base_limit==if before_left.base_limit<length {before_left.base_limit} else {length},
+        after_right.base_limit==if before_right.base_limit<length {before_right.base_limit} else {length},
+    ensures regions_agree(after_left,after_right),
+{
+    let l=after_left.extents@;
+    let r=after_right.extents@;
+    assert forall|key:u64| (#[trigger] l.contains_key(key) == #[trigger] r.contains_key(key))
+        && (l.contains_key(key) ==> l[key]==r[key]) by {
+        truncate_map_key(before_left.extents@,left,left.len() as nat,length,key);
+        truncate_map_key(before_right.extents@,right,right.len() as nat,length,key);
+    }
+    assert(l.dom() =~= r.dom());
+    assert forall|key:u64| l.contains_key(key) implies #[trigger] l[key]==r[key] by {
+        assert(r.contains_key(key));
+    }
+    assert(l =~= r);
 }
 
 }

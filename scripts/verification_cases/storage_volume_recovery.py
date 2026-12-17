@@ -779,6 +779,13 @@ def consumer_defects():
                                "            1=>Some(Self::Rename {source:destination,destination:source}),"),
     )
     yield (
+        "volume truncate replay can expand the stored base visibility",
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region/overlay_replay.rs"),
+        lambda s: replace_once(s,
+                               "after_right.base_limit==if before_right.base_limit<length {before_right.base_limit} else {length},",
+                               "after_right.base_limit==length,"),
+    )
+    yield (
         "volume record framing substitutes a different physical start",
         Path("crates/astrid-storage/src/volume/hosted/footer/record.rs"),
         lambda s: replace_once(s, "        start:offset,", "        start:0,"),
