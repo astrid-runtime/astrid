@@ -91,8 +91,14 @@ async fn native_boot_refuses_an_uninspectable_projection_root() {
     drop(singleton);
 
     let result = open(&home).await;
-    assert!(result.is_err(), "boot accepted an invalid projection root");
-    drop(result);
+    let Err(error) = result else {
+        panic!("boot accepted an invalid projection root");
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("inspect retained projection root")
+    );
     assert_eq!(std::fs::read(&projection_root).unwrap(), b"preserve");
 
     std::fs::remove_file(projection_root).unwrap();

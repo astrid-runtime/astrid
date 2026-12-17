@@ -584,6 +584,7 @@ pub(crate) fn inspect_previous_launches(run: &Path) -> io::Result<()> {
     let inspect = || -> io::Result<()> {
         // A fresh or stopped home can have no runtime directory yet.
         // Observe the leaf without following it before inspecting the mount table.
+        astrid_core::platform_fs::verify_no_redirects(&directory)?;
         match std::fs::symlink_metadata(&directory) {
             Ok(_) => {},
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -678,8 +679,12 @@ pub(crate) fn inspect_previous_launches(run: &Path) -> io::Result<()> {
         }
         Ok(())
     };
-    inspect().inspect_err(|error| {
-        tracing::warn!(%error, "Cannot inspect previous process projection launches");
+    inspect().map_err(|error| {
+        tracing::warn!(path = %directory.display(), %error, "Cannot inspect previous process projection launches");
+        io::Error::new(
+            error.kind(),
+            format!("inspect retained projection root {}: {error}", directory.display()),
+        )
     })
 }
 
