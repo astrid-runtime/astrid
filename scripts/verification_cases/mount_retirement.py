@@ -8,6 +8,17 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "recovered owner frame takes the first payload rather than the owner's source",
+            Path("verification/hosted_recovered_roots.rs"),
+            lambda text: replace_once(
+                text,
+                "    let i=source_in_trace(calls,states,scheme,decode,recode,owner,calls.len());\n"
+                "    let (at,body)=calls[i];",
+                "    let i=source_in_trace(calls,states,scheme,decode,recode,owner,calls.len());\n"
+                "    let (at,body)=calls[0];",
+            ),
+        ),
+        (
             "startup root history visits every decoded frame at journal offset zero",
             Path("crates/astrid-storage/src/engine/durable/journal_visitor.rs"),
             lambda text: replace_once(

@@ -1,6 +1,7 @@
 //! Join the actual recovered journal history to the physical retained arena.
 use crate::{ArenaLocation,ObjectId,ObjectRecord,RootState,arena_frame,frame_repair,hosted_journal_scan as journal,
     hosted_journal_history as preload,indexed_frame::Format,journal_closure,positional_read,root_wire};
+use crate::{frame_scan::{self,Call},journal_apply,arena_frame::{ROOT_MAGIC,FRAME_VERSION}};
 use std::collections::{BTreeMap,BTreeSet};
 use vstd::{prelude::*,laws_cmp::{obeys_cmp,obeys_cmp_concrete_eq},std_specs::btree::btree_map_inv};
 
@@ -319,6 +320,83 @@ pub(super) fn cold_read_retained<M,H,I>(
     read_retained_until_current(recovered,owner,id,(),probe,read)
 }
 
+proof fn source_in_trace<P,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>>(
+    calls:Seq<Call>,states:Seq<Map<P,(RootState,u64)>>,scheme:root_wire::Scheme,
+    decode:D,recode:C,owner:P,n:nat,
+) -> (source:int)
+    requires n<=calls.len(),states.len()==calls.len()+1,states[0].is_empty(),
+        states[n as int].contains_key(owner),
+        forall|i:int| 0<=i<calls.len() ==> #[trigger] journal_apply::step(
+            calls[i].1,calls[i].0,scheme,states[i],states[i+1],decode,recode),
+    ensures 0<=source<n, calls[source].0==states[n as int][owner].1,
+        states[source+1].contains_key(owner),states[source+1][owner]==states[n as int][owner],
+        !states[source].contains_key(owner) || states[source][owner]!=states[n as int][owner],
+    decreases n,
+{
+    assert(n>0);
+    let i=n as int-1;
+    if states[i].contains_key(owner) && states[i][owner]==states[n as int][owner] {
+        source_in_trace(calls,states,scheme,decode,recode,owner,i as nat)
+    } else {
+        journal_apply::changed_at(calls[i].1,calls[i].0,scheme,states[i],states[i+1],decode,recode,owner);
+        i
+    }
+}
+
+/// Recover the exact payload from retained bytes at the offset of a selected owner row.
+#[verifier::spinoff_prover]
+pub(crate) proof fn recovered_owner_frame<P,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8])->[u8;32]>(
+    table:Map<P,(RootState,u64)>,image:Seq<u8>,end:u64,limit:u64,
+    scheme:root_wire::Scheme,decode:D,recode:C,hash:H,owner:P,
+) -> (body:Seq<u8>)
+    requires table.contains_key(owner),journal::recovered(table,image,end,limit,scheme,decode,recode,hash),
+    ensures frame_scan::authentic(image,table[owner].1,body,ROOT_MAGIC,FRAME_VERSION,limit,hash),
+        table[owner].1 as int+52+body.len()<=end,
+        image.subrange(table[owner].1 as int+52,table[owner].1 as int+52+body.len())==body,
+{
+    let (calls,states)=journal::successful_trace(table,image,end,limit,scheme,decode,recode,hash);
+    let i=source_in_trace(calls,states,scheme,decode,recode,owner,calls.len());
+    let (at,body)=calls[i];
+    let next=at as int+52+body.len();
+    assert(frame_scan::boundary(calls,(i+1) as nat,0)==next);
+    frame_before_end(calls,(i+1) as nat,calls.len());
+    assert(next<=end);
+    assert(frame_scan::authentic(image,at,body,ROOT_MAGIC,FRAME_VERSION,limit,hash));
+    authenticated_payload(image,at,body,limit,hash);
+    body
+}
+
+proof fn authenticated_payload<H:Fn([u8;8],u64,&[u8])->[u8;32]>(
+    image:Seq<u8>,at:u64,body:Seq<u8>,limit:u64,hash:H,
+)
+    requires frame_scan::authentic(image,at,body,ROOT_MAGIC,FRAME_VERSION,limit,hash),
+    ensures image.subrange(at as int+52,at as int+52+body.len())==body,
+{
+    let next=at as int+52+body.len();
+    let (bytes,sum)=choose|bytes:&[u8],sum:[u8;32]| bytes@==body
+        && #[trigger] hash.ensures((ROOT_MAGIC,body.len() as u64,bytes),sum)
+        && image.subrange(at as int,next)==crate::arena_frame::header_bytes(ROOT_MAGIC,FRAME_VERSION,body.len() as u64,sum)+body;
+    vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
+    let header=crate::arena_frame::header_bytes(ROOT_MAGIC,FRAME_VERSION,body.len() as u64,sum);
+    assert(header.len()==52);
+    assert forall|j:int| 0<=j<body.len() implies image[at as int+52+j]==#[trigger] body[j] by {
+        assert(image.subrange(at as int,next)[52+j]==(header+body)[52+j]);
+    }
+    assert(image.subrange(at as int+52,next)=~=body);
+}
+
+proof fn frame_before_end(calls:Seq<Call>,n:nat,last:nat)
+    requires 0<n<=last<=calls.len(),
+        forall|i:int| 0<=i<calls.len() ==> (#[trigger] calls[i]).0==frame_scan::boundary(calls,i as nat,0),
+    ensures frame_scan::boundary(calls,n,0)<=frame_scan::boundary(calls,last,0),
+    decreases last-n,
+{
+    if n<last {
+        frame_before_end(calls,n,(last-1) as nat);
+        assert(calls[last-1].0==frame_scan::boundary(calls,(last-1) as nat,0));
+    }
+}
+
 /// Reopen a native journal and read the closure of precisely its recovered
 /// roots from a distinct arena. Even an arbitrary index must pass the reads,
 /// record checks, graph validation and checked root projection.
@@ -340,7 +418,13 @@ pub(crate) fn recover_indexed<R:frame_repair::FrameReader,M:frame_repair::Medium
         protected<=v.end<=end && final(media).durable()==old(reader).image().take(v.end as int) &&
         v.journal@ == Some((final(media).target(),final(media).durable())) &&
         journal::recovered(v.history@,final(media).durable(),v.end,limit,scheme,decode,recode,hash) &&
-        retained(&v,arena.image(),index@,scheme),
+        retained(&v,arena.image(),index@,scheme)
+        && forall|owner:P| #[trigger] v.history@.contains_key(owner) ==> exists|body:Seq<u8>|
+            #[trigger] crate::frame_scan::authentic(final(media).durable(),v.history@[owner].1,body,
+                arena_frame::ROOT_MAGIC,arena_frame::FRAME_VERSION,limit,hash)
+            && v.history@[owner].1 as int+52+body.len()<=v.end
+            && final(media).durable().subrange(v.history@[owner].1 as int+52,
+                v.history@[owner].1 as int+52+body.len())==body,
 {
     let (at,history)=match journal::recover_live(reader,media,end,protected,limit,scheme,decode,recode,hash) {
         journal::Live::Complete(t)=>{assert(media.durable().take(end as int) =~= media.durable());(end,t)},
@@ -349,6 +433,17 @@ pub(crate) fn recover_indexed<R:frame_repair::FrameReader,M:frame_repair::Medium
     };
     let mut loaded = load_history(history,at,arena,index,batch,limit,scheme,hash,identify,project)?;
     loaded.journal = Ghost(Some((media.target(),media.durable())));
+    proof {
+        assert forall|owner:P| #[trigger] loaded.history@.contains_key(owner) implies exists|body:Seq<u8>|
+            #[trigger] crate::frame_scan::authentic(media.durable(),loaded.history@[owner].1,body,
+                arena_frame::ROOT_MAGIC,arena_frame::FRAME_VERSION,limit,hash)
+            && loaded.history@[owner].1 as int+52+body.len()<=loaded.end
+            && media.durable().subrange(loaded.history@[owner].1 as int+52,
+                loaded.history@[owner].1 as int+52+body.len())==body by {
+            let body=recovered_owner_frame(loaded.history@,media.durable(),at,limit,
+                scheme,decode,recode,hash,owner);
+        }
+    }
     Some(loaded)
 }
 
