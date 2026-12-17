@@ -8,6 +8,17 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "cold mount watermark reads the acknowledged frame without binding it to the System owner",
+            Path("verification/hosted_kv_root_publication.rs"),
+            lambda text: replace_once(
+                text,
+                "        crate::hosted_recovered_roots::acknowledged_owner_frame(\n"
+                "            recovered.history@,journal,recovered.end,limit,scheme,decode,recode,hash,*system,ack,frame,journal_body,\n"
+                "        );",
+                "",
+            ),
+        ),
+        (
             "acknowledged owner recovery uses the first batch location instead of the selected entry",
             Path("verification/hosted_recovered_roots.rs"),
             lambda text: replace_once(
