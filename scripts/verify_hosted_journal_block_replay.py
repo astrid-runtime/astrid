@@ -218,7 +218,7 @@ def qualify(binary, replay_log, trace, scratch, scenario):
                             fixture(binary, mountpoint, interruption)
                 with mounted(device, mountpoint):
                     fixture(binary, mountpoint, expectation)
-                if expectation.startswith("wal-"):
+                if expectation.startswith(("wal-", "explicit-flush-")):
                     reopened = f"{expectation}-settled"
                 elif expectation == "after":
                     reopened = "reopen-settled"

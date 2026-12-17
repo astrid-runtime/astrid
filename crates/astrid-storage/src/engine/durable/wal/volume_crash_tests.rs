@@ -379,6 +379,13 @@ fn hosted_default_journal_block_replay() {
     let path = std::env::var_os("ASTRID_TEST_BLOCK_REPLAY_VOLUME").unwrap();
     let path = std::path::Path::new(&path);
     let requested_phase = std::env::var("ASTRID_TEST_BLOCK_REPLAY_PHASE").unwrap();
+    if requested_phase.starts_with("explicit-flush-") {
+        let (phase, settled) = requested_phase
+            .strip_suffix("-settled")
+            .map_or((requested_phase.as_str(), false), |phase| (phase, true));
+        run_explicit_flush_block_phase(path, phase, settled);
+        return;
+    }
     let (phase, settled) = requested_phase
         .strip_suffix("-settled")
         .filter(|phase| phase.starts_with("wal-"))
@@ -392,10 +399,6 @@ fn hosted_default_journal_block_replay() {
                 (phase, true)
             },
         );
-    if phase.starts_with("explicit-flush-") {
-        run_explicit_flush_block_phase(path, phase);
-        return;
-    }
     if prepare_block_replay_phase(path, phase) {
         return;
     }
@@ -487,12 +490,20 @@ fn hosted_default_journal_block_replay() {
 }
 
 #[cfg(unix)]
-fn run_explicit_flush_block_phase(path: &std::path::Path, phase: &str) {
+fn run_explicit_flush_block_phase(path: &std::path::Path, phase: &str, settled: bool) {
     use crate::storage_model::{ObjectClass, ObjectFormatVersion, ObjectKind, ObjectRecord};
 
+    if settled {
+        BEFORE_FOOTER_TEST_HOOK.set(Some(|_, _| {
+            panic!("settled explicit-flush reopen tried to repair the footer")
+        }));
+    }
     let volume = HostedFileVolume::open_existing_canonical(path).unwrap();
+    if settled {
+        BEFORE_FOOTER_TEST_HOOK.set(None);
+    }
     let engine = DurableEngine::open_volume(
-        volume,
+        Arc::clone(&volume) as Arc<dyn AstridVolume>,
         TestIdentity,
         Utf8Codec,
         limits(),
@@ -536,6 +547,7 @@ fn run_explicit_flush_block_phase(path: &std::path::Path, phase: &str) {
         );
         assert_commit_and_child(&engine, commit, bytes);
     }
+    volume.finish_canonical_recovery().unwrap();
 }
 
 #[cfg(unix)]
