@@ -108,6 +108,45 @@ async fn native_boot_refuses_an_uninspectable_projection_root() {
     );
 }
 
+#[tokio::test]
+async fn native_boot_refuses_a_redirected_parent_of_an_absent_projection_root() {
+    let (directory, home, store, singleton, _ledger) = fixture().await;
+    drop(store);
+    drop(singleton);
+
+    let run = home.run_dir();
+    let original = directory.path().join("original-run");
+    let redirected = directory.path().join("redirected-run");
+    std::fs::rename(&run, &original).unwrap();
+    astrid_core::platform_fs::create_private_directory(&redirected).unwrap();
+    std::os::unix::fs::symlink(&redirected, &run).unwrap();
+    assert!(!redirected.join("process-storage").exists());
+
+    // Boot can refuse the redirected runtime tree before projection
+    // inspection. Exercise the inspection itself so this also checks
+    // its handling of NotFound behind a redirected ancestor.
+    let error = crate::storage_mount::inspect_previous_launches(&run).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("inspect retained projection root"),
+        "{error}"
+    );
+    assert!(
+        open(&home).await.is_err(),
+        "boot accepted a redirected run directory"
+    );
+    assert_eq!(std::fs::read_link(&run).unwrap(), redirected);
+    assert!(!redirected.join("process-storage").exists());
+
+    std::fs::remove_file(&run).unwrap();
+    std::fs::rename(original, run).unwrap();
+    assert!(
+        open(&home).await.is_ok(),
+        "boot did not recover after repair"
+    );
+}
+
 fn interrupt_retirement(home: &AstridHome, store: RuntimePrincipalStore, singleton: std::fs::File) {
     astrid_core::dirs::interrupt_retirement_before_unlink_once(home.root(), Path::new("log"))
         .unwrap();
