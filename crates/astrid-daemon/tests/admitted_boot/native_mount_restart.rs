@@ -98,13 +98,13 @@ async fn mount_client_child() {
                     offset: 0,
                     data: CHECKPOINT.to_vec(),
                 },
-                Operation::Sync,
             ] {
                 assert!(matches!(
                     callback(&lease, &lease.lease_token, operation).await,
                     StorageFilesystemOutcomeV1::Success(_)
                 ));
             }
+            assert_mount_sync_receipt(&mut client, lease.mount_id).await;
             let mount_id = lease.mount_id;
             let response = client
                 .request(AdminRequestKind::StorageMountRevoke { mount_id })
@@ -155,10 +155,7 @@ async fn mount_client_child() {
                     if bytes == CHECKPOINT
             ));
             let mount_id = fresh.mount_id;
-            assert!(matches!(
-                client.request(AdminRequestKind::StorageMountSync { mount_id }).await.unwrap(),
-                AdminResponseBody::Success(value) if value["mount_id"] == serde_json::json!(mount_id)
-            ));
+            assert_mount_sync_receipt(&mut client, mount_id).await;
             assert!(matches!(
                 client.request(AdminRequestKind::StorageMountRevoke { mount_id }).await.unwrap(),
                 AdminResponseBody::Success(value) if value["mount_id"] == serde_json::json!(mount_id)
@@ -201,6 +198,21 @@ async fn callback(
     })
     .await
     .expect("mount callback must reply within five seconds")
+}
+
+async fn assert_mount_sync_receipt(
+    client: &mut AdminClient,
+    mount_id: astrid_core::storage_provider::StorageMountId,
+) {
+    let response = client
+        .request(AdminRequestKind::StorageMountSync { mount_id })
+        .await
+        .unwrap();
+    assert!(
+        matches!(response, AdminResponseBody::Success(ref value)
+            if *value == serde_json::json!({ "mount_id": mount_id })),
+        "unexpected sync receipt: {response:?}"
+    );
 }
 
 async fn assert_retired_mount_is_missing(
