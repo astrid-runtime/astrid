@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "content journal preparation discards the declared object rows",
+            Path("verification/hosted_wal_writer_trace.rs"),
+            lambda text: replace_once(
+                text,
+                "        Ok(prepared) => Ok((prepared,rows)),",
+                "        Ok(prepared) => Ok((prepared,Vec::new())),",
+            ),
+        ),
+        (
             "content commit sealing drops the candidate references",
             Path("verification/hosted_header_components.rs"),
             lambda text: replace_once(

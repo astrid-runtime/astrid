@@ -14,6 +14,32 @@ mod batch_writer;
 
 verus! {
 
+/// Preparation binds the exact declared rows to the same owner and
+/// replacement commit that the journal encoder receives.
+fn prepare_content_journal<P:Ord,E,F>(
+    pending: &BTreeMap<P,RootState>, published: &BTreeMap<P,RootState>,
+    update: root_declaration::Update<P>, encode: F,
+) -> (out: Result<Result<(root_transition::PreparedRoot<P,RootState>,Vec<(ObjectId,ObjectRecord)>),E>,
+    root_transition::SelectionError>)
+    where F:FnOnce(&P,Option<RootState>,RootState)->Result<Vec<u8>,E>,
+    requires obeys_cmp::<P>(), obeys_cmp_concrete_eq::<P>(),
+        btree_map_inv(pending), btree_map_inv(published),
+        forall|p:&P,r:RootState| *p == update.principal && r.commit == update.commit
+            ==> #[trigger] encode.requires((p,update.expected,r)),
+    ensures out matches Ok(Ok((prepared,rows))) ==> {
+        let (owner,expected,replacement,journal) = prepared.binding();
+        &&& owner == update.principal && expected == update.expected
+        &&& replacement.commit == update.commit && rows == update.records
+        &&& encode.ensures((&owner,expected,replacement),Ok(journal))
+    },
+{
+    let (selected,rows) = root_transition::select_update(pending,published,update)?;
+    Ok(match selected.encode(encode) {
+        Ok(prepared) => Ok((prepared,rows)),
+        Err(error) => Err(error),
+    })
+}
+
 /// An unsealed content transaction must recheck every supplied row before the
 /// durable preparation can select a generation under the transaction's owner.
 fn admit_content<P:Ord,H:Fn(&ObjectRecord)->ObjectId>(pending:&BTreeMap<P,RootState>,published:&BTreeMap<P,RootState>,
