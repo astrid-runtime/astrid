@@ -42,8 +42,12 @@ use crate::Kernel;
 
 mod admin_projection;
 mod requester_lifecycle;
+mod sync;
 use requester_lifecycle::{Issue, Requester};
 pub(crate) use requester_lifecycle::{PendingMountIssues, retire_disabled_alias, retire_requester};
+pub(crate) use sync::sync_admitted_lease;
+#[cfg(test)]
+use sync::sync_lease;
 mod callback_frame;
 mod lease_authority;
 use lease_authority::{LeaseAuthority, admitted_requester_uid, resolve_owner};
@@ -376,85 +380,6 @@ pub(crate) fn lease_status(
         "in_flight_mutations": state.in_flight_mutations.load(Ordering::Acquire),
         "expires_at_epoch_secs": state.expiry.epoch_secs(),
     }))
-}
-
-/// Flush one lease from the current test requester.
-#[cfg(test)]
-pub(crate) async fn sync_lease(
-    kernel: &Kernel,
-    caller: &PrincipalId,
-    allow_cross_owner: bool,
-    mount_id: StorageMountId,
-) -> Result<(), String> {
-    let requester = kernel.principal_directory.uid_for(caller).ok();
-    sync_admitted_lease(kernel, caller, requester, allow_cross_owner, mount_id).await
-}
-
-/// Flush one lease selected while the captured requester binding is current.
-pub(crate) async fn sync_admitted_lease(
-    kernel: &Kernel,
-    caller: &PrincipalId,
-    requester: Option<astrid_core::PrincipalUid>,
-    allow_cross_owner: bool,
-    mount_id: StorageMountId,
-) -> Result<(), String> {
-    let state = select_admitted_lease(kernel, caller, requester, allow_cross_owner, mount_id)?;
-    let Some(accepted) = AcceptedCallback::try_begin(&state) else {
-        return Err("storage mount lease is expired or revoked".to_owned());
-    };
-    let guard = Arc::clone(&kernel.storage_mount_mutations)
-        .lock_owned()
-        .await;
-    if !state.is_live() {
-        return Err("storage mount lease is expired or revoked".to_owned());
-    }
-    let store = kernel
-        .principal_store
-        .clone()
-        .ok_or_else(|| "native principal store is unavailable".to_owned())?;
-    let owner = state.owner;
-    let target = state.target.clone();
-    tokio::task::spawn_blocking(move || {
-        let _guard = guard;
-        let _accepted = accepted;
-        #[cfg(test)]
-        tokio::runtime::Handle::current().block_on(pause_mutation_for_test(&state));
-        if !state.is_live() {
-            return Err("storage mount lease is expired or revoked".to_owned());
-        }
-        match target {
-            StorageFilesystemTargetV1::OwnerRoot => AstridFilesystem::new(store.content(), owner)
-                .sync()
-                .map_err(|error| error.to_string()),
-            StorageFilesystemTargetV1::WorkspaceBranch { workspace } => {
-                WorkspaceBranchStore::new(store.content())
-                    .filesystem(owner, workspace)
-                    .sync()
-                    .map_err(|error| error.to_string())
-            },
-            StorageFilesystemTargetV1::OwnerSubtree { prefix } => {
-                if prefix == "shared" {
-                    AstridFilesystem::new_fleet_shared(store.content(), owner)
-                        .sync()
-                        .map_err(|error| error.to_string())
-                } else {
-                    let filesystem = PrefixedFilesystem {
-                        inner: AstridFilesystem::new(store.content(), owner),
-                        prefix,
-                    };
-                    filesystem.sync().map_err(|error| error.to_string())
-                }
-            },
-        }?;
-        if !state.is_live() {
-            return Err("storage mount lease is expired or revoked".to_owned());
-        }
-        state.dirty.store(false, Ordering::Release);
-        state.renew();
-        Ok(())
-    })
-    .await
-    .map_err(|error| format!("mount sync worker failed: {error}"))?
 }
 
 /// Revoke one lease and drain accepted callbacks before cleanup.
