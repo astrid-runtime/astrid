@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "inherited mount read substitutes the root ID for the authenticated leaf",
+            Path("verification/hosted_retired_watermark.rs"),
+            lambda text: replace_once(
+                text,
+                "            recovered,system,root,leaf,address,version,scheme,load,validate,",
+                "            recovered,system,root,root,address,version,scheme,load,validate,",
+            ),
+        ),
+        (
             "inherited mount watermark bypasses the point lookup",
             Path("verification/hosted_retired_watermark.rs"),
             lambda text: replace_once(

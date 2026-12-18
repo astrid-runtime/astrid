@@ -265,4 +265,77 @@ proof fn inherit_overlay_value<C,E,L,V>(
         row.object,row.mutations@,lookup,value,(after.state.0,after.state.1,after.totals),key);
 }
 
+/// An untouched delta chain falls through to a physical leaf of the
+/// retained checkpoint. The leaf supplies the exact bytes to the decoder.
+fn read_inherited_retained_watermark<P:Ord,C,E,K,L,V,Load,Validate>(
+    recovered:&crate::hosted_recovered_roots::Loaded<P>,system:&P,
+    chain:&crate::delta_chain::Chain,overlay:&crate::overlay::OverlayMap,
+    root:ObjectId,leaf:ObjectId,key:&[u8],version:ObjectFormatVersion,scheme:crate::root_wire::Scheme,
+    lookup:L,value:V,load:Load,validate:Validate,
+    Ghost(history):Ghost<Seq<crate::delta_replay::Cursor<(C,crate::overlay::OverlayMap)>>>,
+    Ghost(image):Ghost<Seq<u8>>,Ghost(index):Ghost<Map<ObjectId,crate::ArenaLocation>>,
+    Ghost(rows):Ghost<Seq<crate::checkpoint_entries::Row>>,
+    namespace:u64,minimum:u64,
+) -> (out:Result<(u64,u64),()>)
+    where L:Fn(C,Option<ObjectId>,&Vec<u8>)->Result<(C,Option<Vec<u8>>),E>,
+        V:Fn(C,&crate::checkpoint_value::ValueSlot)->Result<(C,Vec<u8>),E>,
+        Load:Fn(&P,ObjectId)->Result<ObjectRecord,E>+Copy,Validate:Fn(&[u8])->Result<(),K>+Copy,
+    requires
+        chain.tree==Some(root),
+        crate::hosted_recovered_roots::retained(recovered,image,index,scheme),
+        key@==crate::hosted_mount_generation::mount_watermark_address(),
+        history.len()==chain.newest_first.len()+1,history[0].state.1.is_empty_snapshot(),
+        history.last().state.1==*overlay,
+        forall|i:int| 0<=i<history.len()-1 ==> {
+            let before=#[trigger] history[i];
+            let after=history[i+1];
+            let row=chain.newest_first@[chain.newest_first.len()-1-i];
+            before.state.1.recovered_batch((before.state.0,before.totals),chain.tree,
+                row.object,row.mutations@,lookup,value,(after.state.0,after.state.1,after.totals))
+        },
+        forall|i:int,j:int| 0<=i<chain.newest_first.len()
+            && 0<=j<chain.newest_first@[i].mutations.len()
+            ==> (#[trigger] chain.newest_first@[i].mutations@[j]).key@!=key@,
+        forall|p:&P,id:ObjectId| #[trigger] load.requires((p,id)),
+        forall|key:&[u8]| #[trigger] validate.requires((key,)),
+        forall|p:&P,id:ObjectId,r:ObjectRecord|
+            #[trigger] load.ensures((p,id),Ok(r)) ==> recovered.records@.contains_key(id)
+            && crate::hosted_journal_history::media_record(image,(id,index[id]),scheme,r),
+        forall|r:ObjectRecord|
+            #[trigger] crate::hosted_checkpoint_cold_slot::retained_page(recovered,image,index,scheme,leaf,r)
+            && r.contents().0==crate::ObjectKind::KvLeaf ==>
+                crate::checkpoint_leaf_record::encoded(r,version,rows)
+                && crate::hosted_checkpoint_cold_slot::contains_watermark(rows,namespace,minimum),
+    ensures out matches Ok((ns,sequence)) ==> ns==namespace && sequence>=minimum
+        && overlay.value_at(key@).is_none()
+        && (exists|record:ObjectRecord| #[trigger] load.ensures((system,leaf),Ok(record))
+            && crate::hosted_checkpoint_cold_slot::retained_page(recovered,image,index,scheme,leaf,record)),
+{
+    proof {
+        inherit_overlay_value(chain,history,lookup,value,(history.len()-1) as nat,key@);
+        assert(history.last().state.1.value_at(key@)==history[0].state.1.value_at(key@));
+        assert(history[0].state.1.value_at(key@).is_none());
+    }
+    let ghost stable=&image;
+    let ghost locations=&index;
+    let ghost source=&rows;
+    let read=|address:&[u8]| -> (selected:Result<Option<Vec<u8>>,()>)
+        requires address@==crate::hosted_mount_generation::mount_watermark_address(),
+        ensures selected matches Ok(Some(bytes)) ==>
+            crate::mount_watermark_codec::decoded_mount_watermark(bytes@) matches Some((ns,sequence))
+                && ns==namespace && sequence>=minimum
+            && (exists|record:ObjectRecord| #[trigger] load.ensures((system,leaf),Ok(record))
+                && crate::hosted_checkpoint_cold_slot::retained_page(
+                    recovered,*stable,*locations,scheme,leaf,record)),
+    {
+        let bytes=crate::hosted_checkpoint_cold_slot::read_retained_mount_bytes(
+            recovered,system,root,leaf,address,version,scheme,load,validate,
+            Ghost(stable),Ghost(locations),Ghost(source),namespace,minimum)?;
+        Ok(Some(bytes))
+    };
+    let bytes=crate::related_selection::read_projected(overlay,key,&read)?.ok_or(())?;
+    assert(read.ensures((key,),Ok(Some(bytes))));
+    crate::mount_watermark_codec::read_mount_watermark_bytes(bytes.as_slice()).ok_or(())
+}
+
 }

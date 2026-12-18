@@ -439,7 +439,7 @@ fn read_checkpoint_from_retained_owner<'a, P: Ord, S, B, V, E, K, Load, Check, M
     read_projection_without_overlay(&captured.0, key, root, read)
 }
 
-spec fn retained_page<P: Ord>(
+pub(crate) closed spec fn retained_page<P: Ord>(
     recovered: &Loaded<P>, image: Seq<u8>, index: Map<ObjectId, ArenaLocation>,
     scheme: Scheme, id: ObjectId, record: ObjectRecord,
 ) -> bool {
@@ -487,11 +487,11 @@ spec fn watermark_at(row: Row, namespace: u64, minimum: u64) -> bool {
         && owner == namespace && sequence >= minimum)
 }
 
-spec fn contains_watermark(rows: Seq<Row>, namespace: u64, minimum: u64) -> bool {
+pub(crate) closed spec fn contains_watermark(rows: Seq<Row>, namespace: u64, minimum: u64) -> bool {
     exists|i: int| 0 <= i < rows.len() && #[trigger] watermark_at(rows[i], namespace, minimum)
 }
 
-spec fn watermark_value(row: Row, namespace: u64, sequence: u64) -> bool {
+pub(crate) closed spec fn watermark_value(row: Row, namespace: u64, sequence: u64) -> bool {
     row.key@ == mount_watermark_address()
     && (row.value matches ValueSlot::Inline(bytes)
         && mount_watermark_codec::decoded_mount_watermark(bytes@) == Some((namespace, sequence)))
@@ -531,7 +531,7 @@ fn matches_terminal_leaf(selected: ObjectId, expected: ObjectId) -> (matches: bo
     selected.same(&expected)
 }
 
-fn read_retained_mount_bytes<P: Ord, E, K, Load, F>(
+pub(crate) fn read_retained_mount_bytes<P: Ord, E, K, Load, F>(
     recovered: &Loaded<P>, system: &P, root: ObjectId, expected_leaf: ObjectId, key: &[u8],
     version: ObjectFormatVersion, scheme: Scheme, load: Load, validate: F,
     Ghost(image): Ghost<&Seq<u8>>, Ghost(index): Ghost<&Map<ObjectId, ArenaLocation>>,
@@ -555,12 +555,16 @@ fn read_retained_mount_bytes<P: Ord, E, K, Load, F>(
     ensures out matches Ok(bytes) ==>
         mount_watermark_codec::decoded_mount_watermark(bytes@) matches Some((owner, sequence))
         && owner == namespace && sequence >= minimum
-        && (exists|i: int| 0 <= i < source.len() && #[trigger] watermark_value((*source)[i], owner, sequence)),
+        && (exists|i: int| 0 <= i < source.len() && #[trigger] watermark_value((*source)[i], owner, sequence))
+        && (exists|record:ObjectRecord| #[trigger] load.ensures((system,expected_leaf),Ok(record))
+            && retained_page(recovered,*image,*index,scheme,expected_leaf,record)),
 {
     let read = |_: Option<ObjectId>, id: ObjectId| -> (result: Result<(Option<ObjectId>, descent::Loaded), ()>)
         ensures result matches Ok((next, handle)) ==> next == Some(id)
             && loaded_page(recovered, *image, *index, scheme, id, handle, validate)
-            && physical::ordered(handle.node),
+            && physical::ordered(handle.node)
+            && exists|record:ObjectRecord| #[trigger] load.ensures((system,id),Ok(record))
+                && retained_page(recovered,*image,*index,scheme,id,record),
     {
         let record = load(system, id).map_err(|_| ())?;
         let bytes = record.canonical_bytes();
@@ -592,6 +596,8 @@ fn read_retained_mount_bytes<P: Ord, E, K, Load, F>(
             && crate::checkpoint_page::agrees(terminal.1, handle)
             && handle.node.contents() == Contents::Leaf(rows);
         assert(id == expected_leaf);
+        assert(exists|record:ObjectRecord| #[trigger] load.ensures((system,expected_leaf),Ok(record))
+            && retained_page(recovered,*image,*index,scheme,expected_leaf,record));
         let record = choose|record: ObjectRecord|
             #[trigger] retained_page(recovered, *image, *index, scheme, id, record)
             && physical::parsed(&record, handle.node, validate);
