@@ -29,6 +29,14 @@ recorded ext4 deployment.
 
 ### Watermark continuity across logical journal replacement
 
+The native metadata replay decoder applies the ordered moves from the
+recovered compaction payload. Given a certified payload whose first two
+moves install the staged arena and root journal, and whose remaining
+moves leave those active names alone, the final namespace contains those
+exact staged regions. This ties the region selection to the decoder's
+actual result and still requires the writer and retained-record proofs
+to certify the payload and its initial region map.
+
 A successful recovery scan over a certified replacement snapshot and its
 accepted suffix reconstructs the owner table from those bytes. If the
 snapshot captures the prior roots and later transitions for the mount

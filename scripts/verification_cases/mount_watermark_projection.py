@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "volume compaction replay substitutes the staged arena for the journal",
+            Path("verification/hosted_volume_compaction_replay.rs"),
+            lambda text: replace_once(
+                text,
+                "selected_pair(items@,states,staged_arena,active_arena,arena,staged_journal,active_journal,journal);",
+                "selected_pair(items@,states,staged_arena,active_arena,arena,staged_journal,active_journal,arena);",
+            ),
+        ),
+        (
             "replacement journal recovery interprets the snapshot as transitions only",
             Path("verification/hosted_native_checkpoint.rs"),
             lambda text: replace_once(

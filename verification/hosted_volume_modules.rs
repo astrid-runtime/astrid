@@ -30,6 +30,7 @@ mod hosted_volume_metadata_wire;
 
 #[path = "../crates/astrid-storage/src/volume/hosted/metadata_replay.rs"]
 mod hosted_volume_metadata_replay;
+mod hosted_volume_compaction_replay;
 
 #[path = "../crates/astrid-storage/src/volume/metadata_mutation.rs"]
 mod hosted_volume_metadata_mutation;
