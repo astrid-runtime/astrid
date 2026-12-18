@@ -82,9 +82,13 @@ exact contribution. The production child-summary predicate now
 composes over a complete decoded parent-to-child path to derive root
 enclosure of the terminal page. The terminal leaf proof consumes
 canonical page framing and exact slots and checks each returned
-extent against those inherited bounds. The native callback must
-connect the authenticated page at the end of that path to the
-bytes supplied to the decoder and the recursive result.
+extent against those inherited bounds. A checked consumer now
+validates the index-page envelope, reads the selected physical span
+through the production buffered reader, and decodes the same buffer
+that the checksum callback accepted. Each successful leaf extent is
+bound to its fields in that retained container interval. The native
+adapter must connect the selected child reference and decoded record
+header to this span, checksum and path, and compose the recursive result.
 The checked composition
 now sends that opened journal directly to the snapshot scanner and
 derives the acknowledged watermark lower bound from the returned

@@ -620,32 +620,37 @@ pub(crate) enum TerminalLeafError {
     Summary,
 }
 
+pub(crate) open spec fn enclosed_leaf(
+    path:Seq<(u8,u64,u64,u64)>,page:Seq<u8>,
+    entries:Seq<crate::hosted_volume_reclaim_region::ReadExtent>,
+) -> bool {
+    &&& enclosed_path(path)
+    &&& entries.len()==path.last().3
+    &&& forall|i:int| 0<=i<entries.len() ==> {
+        let row=#[trigger] entries[i];
+        &&& path[0].1<=row.start<row.stop<=path[0].2
+        &&& row.start==vstd::bytes::spec_u64_from_le_bytes(
+            page.subrange(crate::hosted_paged_checkpoint_wire::HEADER_BYTES as int+24*i,
+                crate::hosted_paged_checkpoint_wire::HEADER_BYTES as int+24*i+8),
+        )
+        &&& row.stop==vstd::bytes::spec_u64_from_le_bytes(
+            page.subrange(crate::hosted_paged_checkpoint_wire::HEADER_BYTES as int+24*i+8,
+                crate::hosted_paged_checkpoint_wire::HEADER_BYTES as int+24*i+16),
+        )
+        &&& row.physical==vstd::bytes::spec_u64_from_le_bytes(
+            page.subrange(crate::hosted_paged_checkpoint_wire::HEADER_BYTES as int+24*i+16,
+                crate::hosted_paged_checkpoint_wire::HEADER_BYTES as int+24*i+24),
+        )
+    }
+}
+
 /// Decode the exact terminal leaf slots and bind their ranges to the
 /// original ancestor bounds. The page bytes and decoded reference path
 /// still come from the native validated reader.
 pub(crate) fn decode_enclosed_terminal_leaf(
     path:&[(u8,u64,u64,u64)],page:&[u8],
 ) -> (out:Result<Vec<crate::hosted_volume_reclaim_region::ReadExtent>,TerminalLeafError>)
-    ensures out matches Ok(entries) ==> {
-        &&& enclosed_path(path@)
-        &&& entries.len()==path@.last().3
-        &&& forall|i:int| 0<=i<entries.len() ==> {
-            let row=#[trigger] entries@[i];
-            &&& path@[0].1<=row.start<row.stop<=path@[0].2
-            &&& row.start==vstd::bytes::spec_u64_from_le_bytes(
-                page@.subrange(crate::hosted_paged_checkpoint_wire::HEADER_BYTES as int+24*i,
-                    crate::hosted_paged_checkpoint_wire::HEADER_BYTES as int+24*i+8),
-            )
-            &&& row.stop==vstd::bytes::spec_u64_from_le_bytes(
-                page@.subrange(crate::hosted_paged_checkpoint_wire::HEADER_BYTES as int+24*i+8,
-                    crate::hosted_paged_checkpoint_wire::HEADER_BYTES as int+24*i+16),
-            )
-            &&& row.physical==vstd::bytes::spec_u64_from_le_bytes(
-                page@.subrange(crate::hosted_paged_checkpoint_wire::HEADER_BYTES as int+24*i+16,
-                    crate::hosted_paged_checkpoint_wire::HEADER_BYTES as int+24*i+24),
-            )
-        }
-    },
+    ensures out matches Ok(entries) ==> enclosed_leaf(path@,page@,entries@),
 {
     use crate::hosted_paged_checkpoint_wire::{
         HEADER_BYTES, decode_page_entries, page_frame, read_extent_fields,
@@ -675,6 +680,10 @@ pub(crate) fn decode_enclosed_terminal_leaf(
         Ok(ReadExtent {start,stop,physical})
     };
     assert(width==24);
+    assert(body@.len()==count as int*width);
+    assert(body.len() as int==body@.len());
+    assert(count as int*width==width as int*count) by (nonlinear_arith)
+        requires width==24;
     let decoded=decode_page_entries(body,width,count,decode);
     let entries=decoded?;
     assert(decode_page_entries.ensures((body,width,count,decode),Ok(entries)));
@@ -713,6 +722,51 @@ pub(crate) fn decode_enclosed_terminal_leaf(
         }
     }
     Ok(entries)
+}
+
+pub(crate) enum AuthenticatedLeafError<I,E> {
+    InvalidEnvelope,
+    Read(crate::hosted_volume_footer::ScanPayloadError<I,E>),
+    Decode(TerminalLeafError),
+}
+
+/// Decode only the buffer authenticated by the selected index page's
+/// checksum reader, from the same retained container and physical span.
+pub(crate) fn read_authenticated_terminal_leaf<M,E,Verify>(
+    media:&M,span:crate::hosted_volume_footer::PayloadSpan,
+    operation:crate::hosted_volume_operation::Operation,name:&[u8],logical_offset:u64,
+    path:&[(u8,u64,u64,u64)],verify:Verify,Ghost(target):Ghost<(int,Seq<u8>)>,
+) -> (out:Result<Vec<crate::hosted_volume_reclaim_region::ReadExtent>,AuthenticatedLeafError<M::Error,E>>)
+    where M:crate::positional_read::Media,Verify:FnOnce(&Vec<u8>)->Result<(),E>,
+    requires media.target()==target,
+        forall|buf:Vec<u8>| buf.len()==span.length ==> #[trigger] verify.requires((&buf,)),
+    ensures out matches Ok(entries) ==> {
+        &&& span.length==crate::hosted_paged_checkpoint_wire::PAGE_BYTES
+        &&& exists|bytes:Vec<u8>| #[trigger] verify.ensures((&bytes,),Ok(()))
+            && bytes@==media.image().subrange(span.offset as int,span.offset as int+span.length)
+            && enclosed_leaf(path@,bytes@,entries@)
+    },
+{
+    let page_length=crate::hosted_paged_checkpoint_wire::PAGE_BYTES as u64;
+    if !crate::hosted_volume_operation::is_index_page_envelope(
+        operation,name,logical_offset,span.length,page_length,
+    ) {
+        return Err(AuthenticatedLeafError::InvalidEnvelope);
+    }
+    let bytes=match crate::hosted_volume_footer::read_scan_payload(media,span,false,true,verify) {
+        Ok(Some(bytes))=>bytes,
+        Ok(None)=>return Err(AuthenticatedLeafError::InvalidEnvelope),
+        Err(error)=>return Err(AuthenticatedLeafError::Read(error)),
+    };
+    let decoded=decode_enclosed_terminal_leaf(path,&bytes);
+    match decoded {
+        Ok(entries)=>{
+            assert(verify.ensures((&bytes,),Ok(())));
+            assert(enclosed_leaf(path@,bytes@,entries@));
+            Ok(entries)
+        },
+        Err(error)=>Err(AuthenticatedLeafError::Decode(error)),
+    }
 }
 
 }

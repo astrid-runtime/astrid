@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "authenticated extent leaf reads from the start of the container",
+            Path("verification/hosted_reclaim_crash/readback.rs"),
+            lambda text: replace_once(
+                text,
+                "read_scan_payload(media,span,false,true,verify)",
+                "read_scan_payload(media,crate::hosted_volume_footer::PayloadSpan{offset:0,length:span.length},false,true,verify)",
+            ),
+        ),
+        (
             "terminal extent leaf accepts an entry past the validated upper bound",
             Path("verification/hosted_reclaim_crash/readback.rs"),
             lambda text: replace_once(
