@@ -258,3 +258,62 @@ fn abrupt_writer_fixture() {
         .unwrap();
     std::process::exit(71);
 }
+
+#[test]
+#[ignore = "requires a disposable filesystem image for each replay"]
+fn containment_journal_block_replay() {
+    use policy::RecordReader as _;
+
+    let home = AstridHome::from_path(std::path::PathBuf::from(
+        std::env::var_os("ASTRID_TEST_CONTAINMENT_REPLAY_HOME").unwrap(),
+    ));
+    let phase = std::env::var("ASTRID_TEST_BLOCK_REPLAY_PHASE").unwrap();
+    if phase == "containment-first" {
+        assert!(!home.root().parent().unwrap().exists());
+    }
+    let lifecycle = RuntimeLifecycleGuard::acquire(&home).unwrap();
+    let journal = lifecycle.native_containment_journal().unwrap();
+    let first = NativeContainmentRecord::from_bytes([17; 48]);
+    let second = NativeContainmentRecord::from_bytes([29; 48]);
+    match phase.as_str() {
+        "containment-first" => journal.publish(first).unwrap(),
+        "containment-append" => journal.publish(second).unwrap(),
+        "containment-retire" => journal
+            .retire_quiescent(second, |record| Ok(record == second))
+            .unwrap(),
+        expectation => {
+            let mut reader = journal.committed_records().unwrap();
+            let mut records = Vec::new();
+            while let Some(prefix) = reader.first().unwrap() {
+                let mut bytes = [prefix; 48];
+                bytes[1..].copy_from_slice(&reader.remainder().unwrap());
+                records.push(NativeContainmentRecord::from_bytes(bytes));
+            }
+            match expectation {
+                "containment-empty" => assert!(records.is_empty()),
+                "containment-during-first" => assert!(records.is_empty() || records == [first]),
+                "containment-first-retained" => assert_eq!(records, [first]),
+                "containment-during-replace" => {
+                    assert!(records == [first] || records == [first, second]);
+                },
+                "containment-both-retained" => assert_eq!(records, [first, second]),
+                _ => panic!("unknown containment replay expectation {expectation}"),
+            }
+            drop(reader);
+            if records.is_empty() {
+                journal
+                    .reconcile(|_| panic!("empty journal has no scope"))
+                    .unwrap();
+            } else {
+                let error = journal
+                    .reconcile(|record| {
+                        assert_eq!(record, first);
+                        Ok(false)
+                    })
+                    .unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+            }
+            println!("ASTRID_CONTAINMENT_RECORDS={}", records.len());
+        },
+    }
+}

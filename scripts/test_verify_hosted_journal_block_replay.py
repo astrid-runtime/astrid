@@ -7,7 +7,10 @@ import unittest
 from unittest.mock import patch
 
 from scripts.verify_hosted_journal_block_replay import (
+    AFTER,
     BEFORE,
+    CONTAINMENT_APPENDED,
+    CONTAINMENT_RETIRED,
     WAL_TAIL_TRIMMED,
     check_coverage,
     check_replay_log,
@@ -17,6 +20,41 @@ from scripts.verify_hosted_journal_block_replay import (
 
 
 class ReplayLogTests(unittest.TestCase):
+    def test_containment_plan_distinguishes_acknowledged_images_from_intermediate_cuts(self):
+        marks = {
+            BEFORE: "12@0", AFTER: "15@0",
+            CONTAINMENT_APPENDED: "18@0", CONTAINMENT_RETIRED: "21@0",
+        }
+        with patch("scripts.verify_hosted_journal_block_replay.output",
+                   side_effect=lambda *flags: marks[flags[-1]]):
+            cuts = list(trace_limits("replayer", "trace.img", "containment"))
+        self.assertEqual([limit for _, _, limit in cuts], list(range(13, 23)))
+        self.assertEqual([cut for cut in cuts if cut[0].endswith("-acknowledged")], [
+            ("first-publication-acknowledged", "containment-first-retained", 16),
+            ("append-acknowledged", "containment-both-retained", 19),
+            ("retirement-acknowledged", "containment-first-retained", 22),
+        ])
+
+    def test_containment_report_rejects_a_lost_acknowledged_record(self):
+        with TemporaryDirectory() as scratch:
+            trace = Path(scratch) / "trace.img"
+            trace.write_bytes(b"trace")
+            case = {
+                "entry": 18, "phase": "append-acknowledged",
+                "expectation": "containment-both-retained", "records": [2, 2],
+            }
+            report = {
+                "scenario": "containment", "trace_sha256": evidence_digest(trace),
+                "cases": [case], "reopens_per_case": 2, "counts": {"append-acknowledged": 1},
+            }
+            with patch("scripts.verify_hosted_journal_block_replay.trace_limits", return_value=[
+                ("append-acknowledged", "containment-both-retained", 19),
+            ]):
+                check_coverage("unused", trace, report, "containment")
+                case["records"] = [1, 1]
+                with self.assertRaisesRegex(RuntimeError, "invalid recovered containment records"):
+                    check_coverage("unused", trace, report, "containment")
+
     def test_every_scenario_requires_exact_ordered_completed_cuts(self):
         scenarios = (
             ("default", "append", "during-publish"),

@@ -488,7 +488,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [default, retained-wal, explicit-flush, torn-wal-tail]
+        scenario: [default, retained-wal, explicit-flush, torn-wal-tail, containment]
     runs-on: ubuntu-26.04
     timeout-minutes: 25
     env:
@@ -537,7 +537,11 @@ jobs:
         run: |
           test_binary=$(cargo test --locked -p astrid-storage --lib --no-run --message-format=json |
             python3 scripts/ci/cargo_test_executable.py astrid_storage)
-          "$test_binary" --list | grep -Fx 'engine::durable::wal::volume_crash_tests::hosted_default_journal_block_replay: test'
+          fixture=engine::durable::wal::volume_crash_tests::hosted_default_journal_block_replay
+          if [[ "$JOURNAL_REPLAY_SCENARIO" == containment ]]; then
+            fixture=principal_state::lifecycle::native_containment::tests::containment_journal_block_replay
+          fi
+          "$test_binary" --list | grep -Fx "${fixture}: test"
           mkdir "$RUNNER_TEMP/journal-replay-evidence"
           sudo python3 scripts/verify_hosted_journal_block_replay.py \
             "$test_binary" "$RUNNER_TEMP/journal-replay-tool/replay-log" \

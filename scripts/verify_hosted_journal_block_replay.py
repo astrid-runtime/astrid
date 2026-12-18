@@ -15,8 +15,13 @@ import tempfile
 
 MIB = 1024 * 1024
 TEST = "engine::durable::wal::volume_crash_tests::hosted_default_journal_block_replay"
+CONTAINMENT_TEST = (
+    "principal_state::lifecycle::native_containment::tests::containment_journal_block_replay"
+)
 BEFORE = "astrid-seeded"
 AFTER = "astrid-acknowledged"
+CONTAINMENT_APPENDED = "astrid-containment-appended"
+CONTAINMENT_RETIRED = "astrid-containment-retired"
 RECLAIMED = "astrid-reclaimed"
 TORN_FOOTER = "astrid-torn-footer"
 REPAIRED = "astrid-repaired"
@@ -101,6 +106,26 @@ def fixture(binary, mountpoint, phase, *, prefix=None):
     return None
 
 
+def containment_fixture(binary, mountpoint, phase):
+    env = dict(
+        os.environ,
+        ASTRID_TEST_CONTAINMENT_REPLAY_HOME=str(mountpoint / "outer" / "inner" / "home"),
+        ASTRID_TEST_BLOCK_REPLAY_PHASE=phase,
+    )
+    env.pop("ASTRID_RUN_DIR", None)
+    result = run(
+        binary, "--ignored", "--exact", CONTAINMENT_TEST, "--nocapture",
+        env=env, stdout=subprocess.PIPE,
+    )
+    print(result.stdout, end="", flush=True)
+    if phase in {"containment-first", "containment-append", "containment-retire"}:
+        return None
+    observations = re.findall(r"^ASTRID_CONTAINMENT_RECORDS=([012])$", result.stdout, re.M)
+    if len(observations) != 1:
+        raise RuntimeError(f"{phase} must report exactly one journal observation")
+    return int(observations[0])
+
+
 def trace_limits(replay_log, trace, scenario):
     """Return inclusive limits for a replay that starts at entry zero."""
     def find(*flags):
@@ -130,6 +155,21 @@ def trace_limits(replay_log, trace, scenario):
             yield "wal-retirement", "wal-after-publish", entry + 1
         return
     after = find("--end-mark", AFTER)
+    if scenario == "containment":
+        appended = find("--end-mark", CONTAINMENT_APPENDED)
+        retired = find("--end-mark", CONTAINMENT_RETIRED)
+        yield "seed", "containment-empty", before + 1
+        for phase, start, end, during, acknowledged in (
+            ("first-publication", before, after, "during-first", "first-retained"),
+            ("append", after, appended, "during-replace", "both-retained"),
+            ("retirement", appended, retired, "during-replace", "first-retained"),
+        ):
+            if end <= start + 1:
+                raise RuntimeError(f"trace has no block activity during containment {phase}")
+            for entry in range(start + 1, end):
+                yield phase, f"containment-{during}", entry + 1
+            yield f"{phase}-acknowledged", f"containment-{acknowledged}", end + 1
+        return
     if scenario == "explicit-flush":
         if after <= before + 1:
             raise RuntimeError("trace has no block activity before explicit flush acknowledgement")
@@ -205,11 +245,19 @@ def qualify(binary, replay_log, trace, scratch, scenario, prefix):
             with mounted(mapped, mountpoint, report=True):
                 if scenario == "torn-wal-tail":
                     fixture(binary, mountpoint, "tail-trim-prepare", prefix=prefix)
-                else:
+                elif scenario != "containment":
                     fixture(binary, mountpoint, "seed")
                 run("sync", "-f", mountpoint)
                 run("dmsetup", "message", name, "0", "mark", BEFORE)
-                if scenario == "torn-wal-tail":
+                if scenario == "containment":
+                    for phase, mark in (
+                        ("containment-first", AFTER),
+                        ("containment-append", CONTAINMENT_APPENDED),
+                        ("containment-retire", CONTAINMENT_RETIRED),
+                    ):
+                        containment_fixture(binary, mountpoint, phase)
+                        run("dmsetup", "message", name, "0", "mark", mark)
+                elif scenario == "torn-wal-tail":
                     fixture(binary, mountpoint, "wal-cut-after-tail-trim")
                     fixture(binary, mountpoint, "tail-trim-publish", prefix=prefix)
                     run("sync", "-f", mountpoint)
@@ -253,7 +301,10 @@ def qualify(binary, replay_log, trace, scratch, scenario, prefix):
                         with mounted(device, mountpoint):
                             fixture(binary, mountpoint, interruption)
                 with mounted(device, mountpoint):
-                    first = fixture(binary, mountpoint, expectation, prefix=prefix)
+                    if scenario == "containment":
+                        first = containment_fixture(binary, mountpoint, expectation)
+                    else:
+                        first = fixture(binary, mountpoint, expectation, prefix=prefix)
                 if expectation.startswith(("wal-", "explicit-flush-")):
                     reopened = f"{expectation}-settled"
                 elif expectation == "tail-trim-recover":
@@ -263,12 +314,17 @@ def qualify(binary, replay_log, trace, scratch, scenario, prefix):
                 else:
                     reopened = expectation
                 with mounted(device, mountpoint):
-                    second = fixture(binary, mountpoint, reopened, prefix=prefix)
+                    if scenario == "containment":
+                        second = containment_fixture(binary, mountpoint, expectation)
+                    else:
+                        second = fixture(binary, mountpoint, reopened, prefix=prefix)
                 if first != second:
-                    raise RuntimeError(f"{phase} changed its recovered object across reopens")
+                    raise RuntimeError(f"{phase} changed its recovered state across reopens")
             case = {"entry": limit - 1, "phase": phase, "expectation": expectation}
             if scenario == "explicit-flush":
                 case["object_present"] = [first == "true", second == "true"]
+            if scenario == "containment":
+                case["records"] = [first, second]
             completed.append(case)
             print(f"ASTRID_REPLAY_COMPLETED={json.dumps(case, sort_keys=True)}", flush=True)
         finally:
@@ -293,6 +349,12 @@ def check_replay_log(log_path, cases, scenario):
         raise RuntimeError("completed cuts differ from the retained replay log")
     if scenario == "explicit-flush" and explicit_observations_by_cut(log_path) != cases:
         raise RuntimeError("explicit flush observations differ from the retained replay log")
+    if scenario == "containment":
+        observations = [int(count) for count in re.findall(
+            r"^ASTRID_CONTAINMENT_RECORDS=([012])$", log_path.read_text(), re.M
+        )]
+        if observations != [count for case in cases for count in case["records"]]:
+            raise RuntimeError("containment observations differ from the retained replay log")
 
 
 def explicit_observations_by_cut(log_path):
@@ -332,6 +394,25 @@ def check_coverage(replay_log, trace, report, scenario):
         if not prefix.stat().st_size or report["wal_prefix_sha256"] != evidence_digest(prefix):
             raise RuntimeError("coverage report identifies a different committed WAL prefix")
     cases = report["cases"]
+    if scenario == "containment":
+        allowed = {
+            "containment-empty": (0,),
+            "containment-during-first": (0, 1),
+            "containment-first-retained": (1,),
+            "containment-during-replace": (1, 2),
+            "containment-both-retained": (2,),
+        }
+        for case in cases:
+            counts = case.get("records")
+            if (
+                not isinstance(counts, list)
+                or len(counts) != 2
+                or any(type(count) is not int for count in counts)
+                or counts[0] != counts[1]
+                or counts[0] not in allowed.get(case["expectation"], ())
+            ):
+                raise RuntimeError("invalid recovered containment records")
+        cases = [{key: value for key, value in case.items() if key != "records"} for case in cases]
     if scenario == "explicit-flush":
         for case in cases:
             observations = case.get("object_present")
@@ -363,7 +444,10 @@ def main():
     parser.add_argument("trace_output", type=Path, help="new file for the retained trace")
     parser.add_argument("--check-coverage", type=Path, metavar="REPORT")
     parser.add_argument("--check-replay-log", type=Path, metavar="LOG")
-    parser.add_argument("--scenario", choices=("default", "retained-wal", "explicit-flush", "torn-wal-tail"), default="default")
+    parser.add_argument(
+        "--scenario", choices=("default", "retained-wal", "explicit-flush", "torn-wal-tail", "containment"),
+        default="default",
+    )
     args = parser.parse_args()
     if args.check_coverage is not None:
         report = json.loads(args.check_coverage.read_text())
