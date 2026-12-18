@@ -34,6 +34,12 @@ use uuid::Uuid;
 use crate::socket_client::SocketClient;
 
 /// A request was sent, but no correlated outcome was received.
+///
+/// The receive-side failure is the [`source`](std::error::Error::source): the
+/// deadline elapsed, the daemon closed the connection, or a reply frame was
+/// truncated or unreadable. Callers that render the error chain, such as
+/// `{:#}` on an `anyhow::Error`, report it. The message here leaves it out so
+/// those renderers do not print the cause twice.
 #[derive(Debug, thiserror::Error)]
 #[error("Admin request was sent, but its outcome is unknown. Check its result before retrying.")]
 pub struct AdminOutcomeUnknown {
@@ -166,6 +172,10 @@ impl AdminClient {
     /// Returns an error if the request fails to serialize, the send
     /// fails, the response is not received within the timeout, or
     /// the connection drops before a matching response arrives.
+    ///
+    /// Once the request has been written to the socket, a lost reply is
+    /// reported as [`AdminOutcomeUnknown`]. Downcast for that type to tell a
+    /// request that may have reached the daemon from one that was never sent.
     pub async fn request(&mut self, kind: AdminRequestKind) -> Result<AdminResponseBody> {
         let request_id = Uuid::new_v4().to_string();
         let topic = request_topic(&kind);
@@ -285,6 +295,9 @@ impl AdminClient {
     /// # Errors
     /// Returns an error when serialization, transport, response decoding, or
     /// the response deadline fails.
+    ///
+    /// A reply lost after the request was written is reported as
+    /// [`AdminOutcomeUnknown`], exactly as for [`Self::request`].
     pub async fn request_agent_derive(
         &mut self,
         request: AgentDeriveRequest,
@@ -322,21 +335,64 @@ mod tests {
     use astrid_core::PrincipalId;
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn unknown_admin_outcome_preserves_the_receive_error() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let (stream, mut peer) = tokio::net::UnixStream::pair().unwrap();
+    fn socket_client(timeout: Duration) -> (AdminClient, tokio::net::UnixStream) {
+        let (stream, peer) = tokio::net::UnixStream::pair().unwrap();
         let caller = PrincipalId::new("alice").unwrap();
-        let mut client = AdminClient {
+        let client = AdminClient {
             inner: SocketClient::from_stream_for_test(
                 stream,
                 astrid_core::SessionId::new(),
                 caller.clone(),
             ),
             caller,
-            timeout: Duration::from_secs(5),
+            timeout,
         };
+        (client, peer)
+    }
+
+    #[cfg(unix)]
+    async fn read_list_request(peer: &mut tokio::net::UnixStream) -> String {
+        use tokio::io::AsyncReadExt;
+
+        let len = peer.read_u32().await.unwrap() as usize;
+        let mut bytes = vec![0; len];
+        peer.read_exact(&mut bytes).await.unwrap();
+        let request: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(request["topic"], "astrid.v1.admin.agent.list");
+        request["payload"]["request_id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    #[cfg(unix)]
+    async fn write_list_reply(
+        peer: &mut tokio::net::UnixStream,
+        request_id: &str,
+        body: &AdminResponseBody,
+    ) {
+        use tokio::io::AsyncWriteExt;
+
+        let frame = serde_json::to_vec(&serde_json::json!({
+            "topic": "astrid.v1.admin.response.agent.list",
+            "payload": AdminKernelResponse {
+                request_id: Some(request_id.to_string()),
+                body: body.clone(),
+            },
+        }))
+        .unwrap();
+        peer.write_u32(u32::try_from(frame.len()).unwrap())
+            .await
+            .unwrap();
+        peer.write_all(&frame).await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unknown_admin_outcome_preserves_the_receive_error() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let (mut client, mut peer) = socket_client(Duration::from_secs(5));
         let server = tokio::spawn(async move {
             let len = peer.read_u32().await.unwrap() as usize;
             let mut bytes = vec![0; len];
@@ -364,6 +420,100 @@ mod tests {
                 .downcast_ref::<std::io::Error>()
                 .is_some_and(|io| io.kind() == std::io::ErrorKind::UnexpectedEof)
         }));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn peer_closed_before_the_send_is_not_an_unknown_outcome() {
+        let (mut client, peer) = socket_client(Duration::from_secs(5));
+        drop(peer);
+
+        let error = client
+            .request(AdminRequestKind::AgentList)
+            .await
+            .unwrap_err();
+
+        assert!(
+            error.downcast_ref::<AdminOutcomeUnknown>().is_none(),
+            "{error:#}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn lost_reply_keeps_its_cause_in_the_rendered_chain() {
+        // A silent peer must outlive the deadline. A closing peer only needs
+        // to be read, so it gets the same generous budget as the other tests.
+        for (peer_closes, cause, timeout) in [
+            (true, "closed the connection", Duration::from_secs(5)),
+            (false, "timed out", Duration::from_millis(200)),
+        ] {
+            let (mut client, mut peer) = socket_client(timeout);
+            let server = tokio::spawn(async move {
+                let request_id = read_list_request(&mut peer).await;
+                if peer_closes {
+                    request_id
+                } else {
+                    std::future::pending::<()>().await;
+                    request_id
+                }
+            });
+
+            let error = client
+                .request(AdminRequestKind::AgentList)
+                .await
+                .unwrap_err();
+
+            assert!(
+                error.downcast_ref::<AdminOutcomeUnknown>().is_some(),
+                "{error:#}"
+            );
+            let rendered = format!("{error:#}");
+            assert!(
+                rendered.contains("Check its result before retrying"),
+                "{rendered}"
+            );
+            assert_eq!(rendered.matches(cause).count(), 1, "{rendered}");
+            if peer_closes {
+                server.await.unwrap();
+            } else {
+                server.abort();
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn correlated_replies_stay_on_their_own_paths() {
+        let denied = AdminResponseBody::Error("permission denied".into());
+        let listed = AdminResponseBody::AgentList(vec![]);
+        for (body, denial) in [(&listed, None), (&denied, Some("permission denied"))] {
+            let (mut client, mut peer) = socket_client(Duration::from_secs(5));
+            let body = body.clone();
+            let server = tokio::spawn(async move {
+                let request_id = read_list_request(&mut peer).await;
+                write_list_reply(&mut peer, &request_id, &body).await;
+            });
+
+            let response = client.request(AdminRequestKind::AgentList).await;
+            server.await.unwrap();
+            let response = response.unwrap();
+
+            match denial {
+                None => assert!(
+                    matches!(response, AdminResponseBody::AgentList(_)),
+                    "{response:?}"
+                ),
+                Some(message) => {
+                    assert!(
+                        matches!(response, AdminResponseBody::Error(_)),
+                        "{response:?}"
+                    );
+                    let error = into_result(response).unwrap_err();
+                    assert!(error.to_string().contains(message), "{error:#}");
+                },
+            }
+        }
     }
 
     #[test]
