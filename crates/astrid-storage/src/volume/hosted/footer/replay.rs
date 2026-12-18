@@ -319,13 +319,43 @@ pub(in super::super) fn replay_tail<N,E,S>(start:u64,initial:u64,limit:u64,expec
         && exists|rows:Seq<(u64,u64,bool,N)>| #[trigger] replay_trace(rows,start,initial,namespace,limit,step)
             && rows.len()>1 && rows.last()==(limit,expected,true,state),
 {
+    let (offset,sequence,last_was_commit,state)=replay_tail_to(start,initial,limit,namespace,step)?;
+    if !last_was_commit {
+        return Err(TailReplayError::Commit);
+    }
+    if !super::tail_complete(offset,sequence,limit,expected) {
+        return Err(TailReplayError::Boundary);
+    }
+    proof {
+        let rows=choose|rows:Seq<(u64,u64,bool,N)>|
+            #[trigger] replay_trace(rows,start,initial,namespace,limit,step)
+            && rows.last()==(offset,sequence,last_was_commit,state)
+            && (rows.len()==1 ==> offset==start && !last_was_commit);
+        assert(rows.len()>1);
+        assert(rows[0].0<rows[1].0<=limit);
+    }
+    Ok(state)
+}
+
+/// Replay records to a physical cursor, which can precede the final Commit.
+pub(in super::super) fn replay_tail_to<N,E,S>(start:u64,initial:u64,limit:u64,namespace:N,step:S)
+    -> (out:Result<(u64,u64,bool,N),TailReplayError<E>>)
+    where S:Fn(N,u64,u64,u64)->Result<(u64,u64,bool,N),E>,
+    requires forall|state:N,at:u64,seq:u64| start<=at<limit ==> #[trigger] step.requires((state,at,seq,limit)),
+    ensures out matches Ok((offset,sequence,last_was_commit,state)) ==>
+        (start<=limit ==> offset==limit)
+        && exists|rows:Seq<(u64,u64,bool,N)>|
+            #[trigger] replay_trace(rows,start,initial,namespace,limit,step)
+            && rows.last()==(offset,sequence,last_was_commit,state)
+            && (rows.len()==1 ==> offset==start && !last_was_commit),
+{
     let mut state=namespace;
     let mut offset=start;
     let mut sequence=initial;
     let mut last_was_commit=false;
     let ghost mut rows=seq![(start,initial,false,namespace)];
     while offset<limit
-        invariant start<=offset,
+        invariant start<=offset, start<=limit ==> offset<=limit,
             forall|state:N,at:u64,seq:u64| start<=at<limit ==> #[trigger] step.requires((state,at,seq,limit)),
             replay_trace(rows,start,initial,namespace,limit,step),
             rows.last()==(offset,sequence,last_was_commit,state),
@@ -364,16 +394,12 @@ pub(in super::super) fn replay_tail<N,E,S>(start:u64,initial:u64,limit:u64,expec
         sequence=next_sequence;
         last_was_commit=commits;
     }
-    if !last_was_commit {
-        return Err(TailReplayError::Commit);
-    }
-    if !super::tail_complete(offset,sequence,limit,expected) {
-        return Err(TailReplayError::Boundary);
-    }
-    assert(rows.len()>1);
-    assert(rows[0].0<rows[1].0<=limit);
     assert(replay_trace(rows,start,initial,namespace,limit,step));
-    Ok(state)
+    assert(exists|trace:Seq<(u64,u64,bool,N)>|
+        #[trigger] replay_trace(trace,start,initial,namespace,limit,step)
+        && trace.last()==(offset,sequence,last_was_commit,state)
+        && (trace.len()==1 ==> offset==start && !last_was_commit));
+    Ok((offset,sequence,last_was_commit,state))
 }
 
 }

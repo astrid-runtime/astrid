@@ -36,6 +36,9 @@ pub(super) use record::{
 #[path = "footer/replay.rs"]
 mod replay;
 
+#[cfg(verus_keep_ghost)]
+pub(super) use replay::{replay_tail_to, replay_trace};
+
 pub(super) use replay::{
     AuthenticatedReplayError, CheckpointTailError, ScanApplyError, TailRecordBounds,
     TailReplayError, apply_commit_payload, apply_scan_record, finish_checkpoint,

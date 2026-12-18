@@ -374,4 +374,57 @@ pub(crate) fn select_compaction_after_prefix<M:Media,T,S,E,R,A,C>(
     Ok((state,span))
 }
 
+pub(crate) enum StagedCompactionError<I,E> {
+    Tail(footer::TailReplayError<E>),
+    SequenceMismatch,
+    Header(CompactionHeaderError<I>),
+}
+
+/// Replay staging records from the last committed namespace up to the
+/// compaction cursor and use that resulting state and sequence.
+pub(crate) fn select_compaction_after_staging<M:Media,N,E,S>(
+    media:&M,physical_end:u64,start:u64,offset:u64,initial:u64,expected:u64,name_limit:usize,
+    namespace:N,step:S,cut:Ghost<AppendCut>,prefix:Ghost<Seq<u8>>,
+    record:Ghost<Seq<u8>>,footer_bytes:Ghost<Seq<u8>>,payload:Ghost<Seq<u8>>,
+) -> (out:Result<(N,PayloadSpan),StagedCompactionError<M::Error,E>>)
+    where S:Fn(N,u64,u64,u64)->Result<(u64,u64,bool,N),E>,
+    requires
+        retained_compaction_record(
+            media,physical_end,offset,expected,name_limit,cut@,prefix@,record@,footer_bytes@,payload@,
+        ),
+        start<=offset,
+        forall|state:N,at:u64,seq:u64| start<=at<offset ==> #[trigger] step.requires((state,at,seq,offset)),
+    ensures out matches Ok((state,span)) ==> {
+        &&& span.length==payload@.len()
+        &&& span.offset as int==offset as int+RECORD_FIXED_BYTES
+            +vstd::bytes::spec_u16_from_le_bytes(record@.subrange(25,27))
+        &&& crate::storage_fields::at(media.image(),span.offset as int,payload@)
+        &&& exists|rows:Seq<(u64,u64,bool,N)>|
+            #[trigger] footer::replay_trace(rows,start,initial,namespace,offset,step)
+            && rows.last().0==offset && rows.last().3==state
+            && expected as int==(if rows.last().1==u64::MAX {u64::MAX as int} else {rows.last().1 as int+1})
+    },
+{
+    let (cursor,previous,_,state)=match footer::replay_tail_to(start,initial,offset,namespace,step) {
+        Ok(result)=>result,
+        Err(error)=>return Err(StagedCompactionError::Tail(error)),
+    };
+    if expected!=previous.saturating_add(1) {
+        return Err(StagedCompactionError::SequenceMismatch);
+    }
+    let span=match select_retained_compaction_payload(
+        media,physical_end,cursor,previous,expected,name_limit,cut,prefix,record,footer_bytes,payload,
+    ) {
+        Ok(span)=>span,
+        Err(error)=>return Err(StagedCompactionError::Header(error)),
+    };
+    proof {
+        let rows=choose|rows:Seq<(u64,u64,bool,N)>|
+            #[trigger] footer::replay_trace(rows,start,initial,namespace,offset,step)
+            && rows.last().0==cursor && rows.last().1==previous && rows.last().3==state;
+        assert(rows.last().0==offset && rows.last().3==state);
+    }
+    Ok((state,span))
+}
+
 }

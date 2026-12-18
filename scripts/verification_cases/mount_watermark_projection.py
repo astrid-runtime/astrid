@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "compaction staging replay skips the last byte before the selected cursor",
+            Path("verification/hosted_volume_compaction_replay.rs"),
+            lambda text: replace_once(
+                text,
+                "footer::replay_tail_to(start,initial,offset,namespace,step)",
+                "footer::replay_tail_to(start,initial,offset.saturating_sub(1),namespace,step)",
+            ),
+        ),
+        (
             "compaction predecessor replay skips the record before the selected cursor",
             Path("verification/hosted_volume_compaction_replay.rs"),
             lambda text: replace_once(

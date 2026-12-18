@@ -48,9 +48,13 @@ When the preceding interval ends at a committed boundary, its replay
 now supplies both the predecessor namespace and the sequence used to
 select that exact compaction record. The production prefix loop checks
 the terminal Commit in this case. Compaction can also follow staging
-records after the last Commit. Those intervening records need a tail
-trace, and both paths still need to thread the selected interval into
-buffered replay and the subsequent journal open.
+records after the last Commit. The shared ordered tail loop can now
+certify the namespace and sequence at the compaction cursor even when
+the prior staging record is not a Commit. The production checkpoint
+tail wrapper still requires its terminal Commit and expected sequence.
+The staging trace depends on faithful native read and apply callbacks.
+Both paths still need to thread the selected interval into buffered
+replay and the subsequent journal open.
 
 A successful recovery scan over a certified replacement snapshot and its
 accepted suffix reconstructs the owner table from those bytes. If the
