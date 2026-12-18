@@ -201,6 +201,39 @@ pub(super) fn stabilize<M:Files,W>(files:&mut M,wal:W) -> (out:Result<Prepared<W
     if let Err(e) = files.sync(Target::Representations) {return Err(Error::Representations(e));}
     Ok(Prepared {wal})
 }
+/// Compose the standalone file barriers with retirement of the same WAL.
+/// Volume-backed files have a distinct container durability contract.
+fn retire_stable_standalone<M:Files,S,W,Checkpoint>(
+    files:&mut M,state:S,wal:W,checkpoint:Checkpoint,
+) -> (out:Result<(S,Option<W>),Error<M::Error>>)
+    where Checkpoint:FnOnce(W)->Result<W,Error<M::Error>>,
+    requires
+        old(files).volume_id().is_none(),
+        old(files).pending().contains_key(Target::Arena),
+        old(files).pending().contains_key(Target::Roots),
+        old(files).has_representations() ==> old(files).pending().contains_key(Target::Representations),
+        checkpoint.requires((wal,)),
+    ensures out matches Ok((installed,Some(writer))) &&
+        installed==state && checkpoint.ensures((wal,),Ok(writer))
+        || out.is_err(),
+        out.is_ok() ==> {
+            &&& final(files).durable()[Target::Arena]==old(files).pending()[Target::Arena]
+            &&& final(files).durable()[Target::Roots]==old(files).pending()[Target::Roots]
+            &&& old(files).has_representations() ==>
+                final(files).durable()[Target::Representations]==old(files).pending()[Target::Representations]
+        },
+{
+    let prepared=stabilize(files,wal)?;
+    prepared.finish(|bound:W| -> (result:Result<(S,Option<W>),Error<M::Error>>)
+        requires bound==wal,
+        ensures result matches Ok((installed,Some(writer))) &&
+            installed==state && checkpoint.ensures((wal,),Ok(writer))
+            || result.is_err(),
+    {
+        retire_recovered_wal(state,Some(bound),checkpoint)
+    })
+}
+
 }
 
 #[cfg(test)]

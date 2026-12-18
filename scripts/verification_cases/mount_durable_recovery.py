@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "mount restart releases recovered state without retiring the retained WAL",
+            Path("crates/astrid-storage/src/engine/durable/recovery_barrier.rs"),
+            lambda text: replace_once(
+                text,
+                "        retire_recovered_wal(state,Some(bound),checkpoint)",
+                "        retire_recovered_wal(state,None,checkpoint)",
+            ),
+        ),
+        (
             "compaction placement accepts a journal without binding its digest",
             Path("verification/hosted_cold_snapshot.rs"),
             lambda text: replace_once(
