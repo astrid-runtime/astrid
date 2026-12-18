@@ -288,16 +288,15 @@ fn publish_watermark_delta<Identify>(
 
 /// Read the advancing row from a cold-loaded copy of the exact selected
 /// KV delta. Recovery must establish the component's identity and fields.
-fn read_cold_watermark_delta<P>(
-    graph: &Graph<P>, cold_component: &ObjectRecord,
+pub(super) fn read_cold_watermark_delta(
+    cold_component: &ObjectRecord,
     predecessor: &crate::delta_writer::DeltaPredecessor,
     totals: crate::checkpoint_totals::NodeTotals, version: ObjectFormatVersion,
     Ghost(rows): Ghost<Seq<crate::delta_mutation::Mutation>>,
     Ghost(expected): Ghost<Seq<u8>>,
 ) -> (out: Result<(u64, u64), ()>)
     requires
-        crate::hosted_record_roundtrip::same_fields(*cold_component, graph.records@[graph.component]),
-        crate::delta_writer::encodes(graph.records@[graph.component], version,
+        crate::delta_writer::encodes(*cold_component, version,
             predecessor.head, predecessor.depth, predecessor.bytes, rows, totals),
         rows.len() == 1,
         rows[0].key@ == crate::hosted_mount_generation::mount_watermark_address(),
@@ -383,7 +382,24 @@ fn read_watermark_at_cold_system_root<P, Load>(
     let component = component.ok_or(())?;
     let loaded = load(system, component)?;
     assert(crate::hosted_record_roundtrip::same_fields(*loaded, graph.records@[graph.component]));
-    read_cold_watermark_delta(graph, &loaded, predecessor, totals, version, Ghost(rows), Ghost(expected))
+    proof {
+        let actual = loaded.contents().3;
+        let expected = graph.records@[graph.component].contents().3;
+        assert(actual.map_values(crate::delta_writer::ref_fields())
+            =~= expected.map_values(crate::delta_writer::ref_fields())) by {
+            assert forall|i: int| 0 <= i < actual.len() implies
+                #[trigger] actual[i].fields() == expected[i].fields() by {};
+        }
+        assert forall|i: int| 0 < i < actual.len() implies
+            #[trigger] crate::ObjectRecord::label_before(actual[i-1].fields().0, actual[i].fields().0) by {
+            assert(actual[i-1].fields() == expected[i-1].fields());
+            assert(actual[i].fields() == expected[i].fields());
+            assert(crate::ObjectRecord::label_before(expected[i-1].fields().0, expected[i].fields().0));
+        }
+        assert(crate::delta_writer::encodes(*loaded, version, predecessor.head,
+            predecessor.depth, predecessor.bytes, rows, totals));
+    }
+    read_cold_watermark_delta(&loaded, predecessor, totals, version, Ghost(rows), Ghost(expected))
 }
 
 /// Compose the cold root walk with the arena certification of the records
