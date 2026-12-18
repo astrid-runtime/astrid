@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "mount worker delivers a receipt after the caller stops waiting",
+            Path("verification/hosted_mount_id_history.rs"),
+            lambda text: replace_once(
+                text,
+                "    if !attempt.deliver || !receipt.commit.same(&after.root.commit)",
+                "    if !receipt.commit.same(&after.root.commit)",
+            ),
+        ),
+        (
             "mount watermark worker turns a root conflict into a comparison miss",
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(

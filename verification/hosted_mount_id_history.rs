@@ -16,6 +16,117 @@ struct ReservationAttempt {
     deliver: bool,
 }
 
+use crate::{ObjectId, RootState};
+
+/// The durable head and the watermark projected from that same head.
+#[derive(Clone, Copy)]
+struct DurableMountRoot {
+    root: RootState,
+    sequence: u64,
+}
+
+struct WorkerCommit {
+    sampled: DurableMountRoot,
+    replacement: ObjectId,
+    observed_sequence: u64,
+    registry_checked: bool,
+    /// True only when this caller received the worker's validated receipt.
+    deliver: bool,
+}
+
+enum DurableRootStep {
+    Reservation(WorkerCommit),
+    Unrelated,
+}
+
+spec fn worker_commits(before: DurableMountRoot, attempt: WorkerCommit) -> bool {
+    attempt.registry_checked && attempt.observed_sequence == attempt.sampled.sequence
+        && attempt.sampled.root == before.root && attempt.sampled.sequence == before.sequence
+        && before.sequence < u64::MAX && before.root.generation.value() < u64::MAX
+}
+
+/// A root conflict leaves the effective head intact. An accepted publication
+/// advances the head even if receipt validation or delivery later fails.
+spec fn worker_step(before: DurableMountRoot, attempt: WorkerCommit, after: DurableMountRoot) -> bool {
+    if worker_commits(before, attempt) {
+        after.root.commit == attempt.replacement
+            && after.root.generation.value() as int == before.root.generation.value() as int + 1
+            && after.sequence as int == before.sequence as int + 1
+    } else {
+        after == before
+    }
+}
+
+spec fn durable_root_step(before: DurableMountRoot, step: DurableRootStep, after: DurableMountRoot) -> bool {
+    match step {
+        DurableRootStep::Reservation(attempt) => worker_step(before, attempt, after),
+        DurableRootStep::Unrelated => after.sequence == before.sequence
+            && after.root.generation.value() as int == before.root.generation.value() as int + 1,
+    }
+}
+
+spec fn delivered_commit(roots: Seq<DurableMountRoot>, attempts: Seq<DurableRootStep>, i: int) -> bool {
+    attempts[i] matches DurableRootStep::Reservation(attempt)
+    && worker_commits(roots[i], attempt) && attempt.deliver
+}
+
+proof fn monotone_worker_history(roots: Seq<DurableMountRoot>, attempts: Seq<DurableRootStep>, lo: int, hi: int)
+    requires roots.len() == attempts.len() + 1, 0 <= lo <= hi < roots.len(),
+        forall|i: int| 0 <= i < attempts.len() ==>
+            #[trigger] durable_root_step(roots[i], attempts[i], roots[i + 1]),
+    ensures roots[lo].sequence <= roots[hi].sequence,
+        roots[lo].root.generation.value() <= roots[hi].root.generation.value(),
+    decreases hi - lo,
+{
+    if lo < hi {
+        monotone_worker_history(roots, attempts, lo, hi - 1);
+        let index = hi - 1;
+        assert(roots.len() == attempts.len() + 1 && 0 <= index < attempts.len());
+        assert(durable_root_step(roots[index], attempts[index], roots[index + 1]));
+    }
+}
+
+/// A publication receipt must name the exact successor of the sampled root
+/// and cannot be used to issue an ID for a comparison miss or a conflict.
+fn delivered_worker_sequence(
+    before: DurableMountRoot, after: DurableMountRoot, attempt: WorkerCommit,
+    receipt: Option<RootState>,
+) -> (out: Option<u64>)
+    requires worker_step(before, attempt, after),
+        receipt.is_some() ==> worker_commits(before, attempt),
+    ensures out == if attempt.deliver && receipt == Some(after.root) && worker_commits(before, attempt) {
+            Some(after.sequence)
+        } else { None },
+        out matches Some(sequence) ==> sequence == after.sequence && sequence > before.sequence
+            && worker_commits(before, attempt) && attempt.deliver,
+{
+    let receipt = receipt?;
+    if !attempt.deliver || !receipt.commit.same(&after.root.commit)
+        || receipt.generation.get() != after.root.generation.get()
+    {
+        return None;
+    }
+    proof { receipt.generation.same_value(after.root.generation); }
+    let validated = crate::kv_commit_receipt::validate(Some(attempt.sampled.root), attempt.replacement, receipt);
+    validated.ok()?;
+    Some(after.sequence)
+}
+
+proof fn delivered_worker_history(roots: Seq<DurableMountRoot>, attempts: Seq<DurableRootStep>, first: int, later: int)
+    requires roots.len() == attempts.len() + 1, 0 <= first < later < attempts.len(),
+        forall|i: int| 0 <= i < attempts.len() ==>
+            #[trigger] durable_root_step(roots[i], attempts[i], roots[i + 1]),
+        delivered_commit(roots, attempts, first), delivered_commit(roots, attempts, later),
+    ensures roots[0].sequence < roots[first + 1].sequence < roots[later + 1].sequence,
+        roots[0].root.generation.value() < roots[first + 1].root.generation.value()
+            < roots[later + 1].root.generation.value(),
+{
+    monotone_worker_history(roots, attempts, 0, first);
+    monotone_worker_history(roots, attempts, first + 1, later);
+    assert(durable_root_step(roots[first], attempts[first], roots[first + 1]));
+    assert(durable_root_step(roots[later], attempts[later], roots[later + 1]));
+}
+
 spec fn reservation_commits(attempt: ReservationAttempt, namespace: u64, frontier: u64) -> bool {
     attempt.registry_checked && attempt.observed_namespace == namespace
         && attempt.observed_sequence == frontier && frontier < u64::MAX
