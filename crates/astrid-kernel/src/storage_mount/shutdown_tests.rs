@@ -332,22 +332,52 @@ async fn another_leases_drain_evidence_cannot_authorize_mount_cleanup() {
     assert!(!target_state.resource_path.exists());
 }
 
+struct ObservePermitDuringDrop {
+    gate: Arc<RuntimeWork>,
+    still_counted: Arc<AtomicBool>,
+}
+
+impl Drop for ObservePermitDuringDrop {
+    fn drop(&mut self) {
+        let mut drain = std::pin::pin!(self.gate.close_and_drain());
+        let context = &mut std::task::Context::from_waker(std::task::Waker::noop());
+        self.still_counted
+            .store(drain.as_mut().poll(context).is_pending(), Ordering::Release);
+    }
+}
+
+#[tokio::test]
+async fn rejected_sync_handoff_releases_resources_before_the_permit() {
+    for (live, retained, expected) in [(false, true, "stale"), (true, false, "unavailable")] {
+        let gate = Arc::new(RuntimeWork::default());
+        let serialization = Arc::new(tokio::sync::Mutex::new(()));
+        let guard = Arc::clone(&serialization).lock_owned().await;
+        let permit = gate.admit_owned_if(|| true).unwrap();
+        let still_counted = Arc::new(AtomicBool::new(false));
+        let probe = ObservePermitDuringDrop {
+            gate: Arc::clone(&gate),
+            still_counted: Arc::clone(&still_counted),
+        };
+
+        let result = Queued::prepare_sync(
+            ((guard, probe), permit),
+            live,
+            retained,
+            "stale",
+            "unavailable",
+        );
+
+        assert!(matches!(result, Err(error) if error == expected));
+        assert!(still_counted.load(Ordering::Acquire));
+        assert!(serialization.try_lock().is_ok());
+        tokio::time::timeout(std::time::Duration::from_secs(5), gate.close_and_drain())
+            .await
+            .unwrap();
+    }
+}
+
 #[test]
 fn aborting_a_queued_mount_worker_releases_its_lock_and_permit() {
-    struct ObservePermitDuringDrop {
-        gate: Arc<RuntimeWork>,
-        still_counted: Arc<AtomicBool>,
-    }
-
-    impl Drop for ObservePermitDuringDrop {
-        fn drop(&mut self) {
-            let mut drain = std::pin::pin!(self.gate.close_and_drain());
-            let context = &mut std::task::Context::from_waker(std::task::Waker::noop());
-            self.still_counted
-                .store(drain.as_mut().poll(context).is_pending(), Ordering::Release);
-        }
-    }
-
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .max_blocking_threads(1)
