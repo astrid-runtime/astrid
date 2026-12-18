@@ -284,24 +284,16 @@ fn candidate_names(
     compacting: &'static str,
     previous: &'static str,
 ) -> Result<Vec<&'static str>, DurableError> {
-    let mut paths = Vec::new();
-    for name in [compacting, active, previous] {
+    super::pair_selection::collect_candidates(&[compacting, active, previous], |name| {
         match directory.symlink_metadata(name) {
-            Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
-                paths.push(name);
-            },
-            Ok(_) => {
-                return Err(DurableError::InvalidCompactionEvidence(
-                    "compaction generation candidate is redirected or not a regular file",
-                ));
-            },
-            Err(source) if source.kind() == ErrorKind::NotFound => {},
-            Err(source) => {
-                return Err(io_error("inspect compaction generation candidate", source));
-            },
+            Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => Ok(true),
+            Ok(_) => Err(DurableError::InvalidCompactionEvidence(
+                "compaction generation candidate is redirected or not a regular file",
+            )),
+            Err(source) if source.kind() == ErrorKind::NotFound => Ok(false),
+            Err(source) => Err(io_error("inspect compaction generation candidate", source)),
         }
-    }
-    Ok(paths)
+    })
 }
 
 fn find_valid_pair<P, I, C>(

@@ -2,6 +2,57 @@
 use vstd::prelude::*;
 
 verus! {
+/// Enumerate the surviving names in recovery's probe order.
+pub(super) fn collect_candidates<N:Copy,E,Probe:Fn(N)->Result<bool,E>>(
+    names:&[N],probe:Probe,
+) -> (out:Result<Vec<N>,E>)
+    requires forall|n:N| names@.contains(n) ==> #[trigger] probe.requires((n,)),
+    ensures out matches Ok(found) ==>
+        (forall|i:int| 0<=i<names.len() && !#[trigger] probe.ensures((names@[i],),Ok(false))
+            ==> found@.contains(names@[i]))
+        && (forall|i:int| 0<=i<found.len() ==>
+            names@.contains(#[trigger] found@[i]) && probe.ensures((found@[i],),Ok(true))),
+{
+    let mut found=Vec::new();
+    let mut i=0usize;
+    while i<names.len()
+        invariant i<=names.len(),
+            forall|n:N| names@.contains(n) ==> #[trigger] probe.requires((n,)),
+            forall|j:int| 0<=j<i && !#[trigger] probe.ensures((names@[j],),Ok(false))
+                ==> found@.contains(names@[j]),
+            forall|j:int| 0<=j<found.len() ==>
+                names@.contains(#[trigger] found@[j]) && probe.ensures((found@[j],),Ok(true)),
+        decreases names.len()-i,
+    {
+        let name=names[i];
+        assert(names@.contains(name));
+        let ghost prior=found@;
+        let present=probe(name)?;
+        if present {
+            found.push(name);
+        }
+        proof {
+            assert forall|j:int| 0<=j<=i && !#[trigger] probe.ensures((names@[j],),Ok(false))
+                implies found@.contains(names@[j]) by {
+                if j==i {
+                    assert(names@[j]==name);
+                    if present {
+                        assert(found@[prior.len() as int]==name);
+                    } else {
+                        assert(probe.ensures((name,),Ok(false)));
+                    }
+                } else {
+                    assert(prior.contains(names@[j]));
+                    let k=choose|k:int| 0<=k<prior.len() && prior[k]==names@[j];
+                    assert(found@[k]==names@[j]);
+                }
+            }
+        }
+        i+=1;
+    }
+    Ok(found)
+}
+
 pub(super) fn find_pair<A:Copy,J:Copy,Check:Fn(A,J)->bool>(
     arenas:&[A],journals:&[J],check:Check,
 ) -> (out:Option<(A,J)>)

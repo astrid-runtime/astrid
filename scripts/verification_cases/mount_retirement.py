@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "compaction recovery skips the first surviving candidate name",
+            Path("crates/astrid-storage/src/engine/durable/compaction/pair_selection.rs"),
+            lambda text: replace_once(
+                text,
+                "        if present {\n            found.push(name);",
+                "        if present && i != 0 {\n            found.push(name);",
+            ),
+        ),
+        (
             "compaction recovery returns a different journal from the validated pair",
             Path("crates/astrid-storage/src/engine/durable/compaction/pair_selection.rs"),
             lambda text: replace_once(
@@ -19,7 +28,11 @@ def defects():
         (
             "compaction recovery returns no pair before scanning candidates",
             Path("crates/astrid-storage/src/engine/durable/compaction/pair_selection.rs"),
-            lambda text: replace_once(text, "    let mut i=0usize;", "    return None;\n    let mut i=0usize;"),
+            lambda text: replace_once(
+                text,
+                "{\n    let mut i=0usize;",
+                "{\n    return None;\n    let mut i=0usize;",
+            ),
         ),
         (
             "snapshot watermark recovery selects the old table after replacement",
