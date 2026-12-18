@@ -74,13 +74,11 @@ pub(super) proof fn retained_system_kv_chain<P:Ord>(
 pub(crate) proof fn retired_system_kv_chain<P:Ord,S:crate::group_frontier::ResizeWal>(
     recovered:&Loaded<P>,sink:&S,image:Seq<u8>,index:Map<ObjectId,ArenaLocation>,
     scheme:root_wire::Scheme,owner:P,state:ObjectId,kv:ObjectId,
-    folded:Map<P,RootState>,
+    folded:Map<P,RootState>,journal:Seq<u8>,prior_resizes:nat,
 ) -> (commit:ObjectId)
     requires
-        sink.stable_image()==Seq::<u8>::empty(),
-        sink.canonical_stable().get(crate::recovery_barrier::Target::Arena)==Some(image),
-        recovered.journal@==Some((sink.roots_target(),
-            sink.canonical_stable()[crate::recovery_barrier::Target::Roots])),
+        crate::hosted_recovery_barrier::canonical_images_at_wal_retirement(sink,image,journal,prior_resizes),
+        recovered.journal@==Some((sink.roots_target(),journal)),
         retained(recovered,image,index,scheme),
         recovered.history@.map_values(|entry:(RootState,u64)|entry.0)==folded,
         folded.contains_key(owner),

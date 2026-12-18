@@ -15,6 +15,16 @@ def consumer_defects():
         ),
         live,
     )
+    yield (
+        "retirement resize certifies the arena as the recovered root journal",
+        live,
+        lambda s: replace_once(
+            s,
+            "        && sink.resizes().last().1.get(Target::Roots)==Some(roots)\n",
+            "        && sink.resizes().last().1.get(Target::Arena)==Some(roots)\n",
+        ),
+        live,
+    )
     append = Path("crates/astrid-storage/src/engine/durable/arena_frame.rs")
     readback = Path("verification/hosted_arena_append.rs")
     closure = Path("crates/astrid-storage/src/engine/durable/recovered_closure.rs")

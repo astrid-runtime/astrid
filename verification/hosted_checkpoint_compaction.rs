@@ -313,13 +313,11 @@ pub(crate) closed spec fn recovered_kv_head<P: Ord>(recovered: &Loaded<P>, owner
 /// Resolve the replay's KV head to the System commit in the stabilized journal.
 pub(crate) proof fn bind_retired_mount_head<P: Ord, Sink: crate::group_frontier::ResizeWal>(
     recovered: &Loaded<P>, sink: &Sink, image: Seq<u8>, index: Map<ObjectId, ArenaLocation>,
-    scheme: Scheme, system: P, head: ObjectId, journal: Seq<u8>, folded: Map<P, crate::RootState>,
+    scheme: Scheme, system: P, head: ObjectId, journal: Seq<u8>, folded: Map<P, crate::RootState>, prior_resizes: nat,
 ) -> (commit: ObjectId)
     requires
         hosted_recovered_roots::retained(recovered, image, index, scheme),
-        sink.stable_image() == Seq::<u8>::empty(),
-        sink.canonical_stable().get(crate::recovery_barrier::Target::Arena) == Some(image),
-        sink.canonical_stable().get(crate::recovery_barrier::Target::Roots) == Some(journal),
+        crate::hosted_recovery_barrier::canonical_images_at_wal_retirement(sink, image, journal, prior_resizes),
         recovered.journal@ == Some((sink.roots_target(), journal)),
         recovered.history@.map_values(|row: (crate::RootState, u64)| row.0) == folded,
         recovered_kv_head(recovered, system, head),
@@ -336,7 +334,7 @@ pub(crate) proof fn bind_retired_mount_head<P: Ord, Sink: crate::group_frontier:
     assert(STATE@ =~= b"state"@);
     assert(KV@ =~= b"kv"@);
     hosted_recovered_roots::retired_system_kv_chain(
-        recovered, sink, image, index, scheme, system, state, head, folded,
+        recovered, sink, image, index, scheme, system, state, head, folded, journal, prior_resizes,
     )
 }
 

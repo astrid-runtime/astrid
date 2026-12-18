@@ -52,6 +52,8 @@ fn checkpoint_resize<M:Files,W:Copy,S:crate::group_frontier::ResizeWal,F:FnOnce(
         &&& s.wal_target()==(target@)(wal)
         &&& old(files).volume_id() matches Some(id) ==> s.wal_target().0==id
         &&& attempts.len()<=1
+        &&& length==0 && attempts.len()==1 ==> canonical_images_at_wal_retirement(
+            &s,old(files).pending()[Target::Arena],old(files).pending()[Target::Roots],previous@.len())
         &&& (result.is_ok() ==> attempts.len()==1 && s.buffered_image()==wal_bytes@.take(length as int))
         &&& attempts.len()==1 ==> {
             let snapshot=attempts[0].1;
@@ -68,6 +70,7 @@ fn checkpoint_resize<M:Files,W:Copy,S:crate::group_frontier::ResizeWal,F:FnOnce(
     let prepared=barrier::stabilize(files,wal)?;
     let original=prepared.finish(|w:W| -> (out:W) ensures out==w, {w});
     let mut sink=bind(original,files);
+    let ghost before_resize=sink;
     let result=crate::group_frontier::resize_buffered(&mut sink,length);
     proof {
         let calls=sink.resizes();
@@ -75,6 +78,11 @@ fn checkpoint_resize<M:Files,W:Copy,S:crate::group_frontier::ResizeWal,F:FnOnce(
             assert(calls.skip(previous@.len() as int) =~= seq![calls.last()]);
         } else {assert(calls.skip(previous@.len() as int) =~= Seq::empty());}
         assert(calls =~= previous@+calls.skip(previous@.len() as int));
+        if length==0 && calls.len()>previous@.len() {
+            let snapshot=calls.last().1;
+            assert(snapshot.get(Target::Arena)==Some(before_resize.canonical_pending()[Target::Arena]));
+            assert(snapshot.get(Target::Roots)==Some(before_resize.canonical_pending()[Target::Roots]));
+        }
     }
     Ok((sink,result))
 }
@@ -165,6 +173,19 @@ spec fn resize_observed<S:crate::group_frontier::ResizeWal>(before:S,after:S) ->
     &&& before.wal_target()==after.wal_target()
     &&& before.roots_target()==after.roots_target() && before.arena_target()==after.arena_target()
     &&& after.resizes()==before.resizes().push((0,stable))
+}
+
+/// Both successful retirement and an observed resize attempt protect
+/// the canonical images. The latter can leave the WAL partly retained.
+pub(crate) open spec fn canonical_images_at_wal_retirement<S:crate::group_frontier::ResizeWal>(
+    sink:&S,arena:Seq<u8>,roots:Seq<u8>,prior_resizes:nat,
+) -> bool {
+    ||| sink.stable_image()==Seq::<u8>::empty()
+        && sink.canonical_stable().get(Target::Arena)==Some(arena)
+        && sink.canonical_stable().get(Target::Roots)==Some(roots)
+    ||| sink.resizes().len()==prior_resizes+1 && sink.resizes().last().0==0
+        && sink.resizes().last().1.get(Target::Arena)==Some(arena)
+        && sink.resizes().last().1.get(Target::Roots)==Some(roots)
 }
 
 /// A retirement failure identifies the bytes protected before the destructive operation.

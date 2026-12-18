@@ -15,6 +15,7 @@ fn read_retired_system_watermark<P:Ord,S:crate::group_frontier::ResizeWal,Load>(
     requires
         sink.stable_image()==Seq::<u8>::empty(),
         sink.canonical_stable().get(crate::recovery_barrier::Target::Arena)==Some(image),
+        sink.canonical_stable().contains_key(crate::recovery_barrier::Target::Roots),
         recovered.journal@==Some((sink.roots_target(),
             sink.canonical_stable()[crate::recovery_barrier::Target::Roots])),
         crate::hosted_recovered_roots::retained(recovered,image,index,scheme),
@@ -54,7 +55,8 @@ fn read_retired_system_watermark<P:Ord,S:crate::group_frontier::ResizeWal,Load>(
         assert(header_graph::STATE@ =~= b"state"@);
         assert(header_graph::KV@ =~= b"kv"@);
         let commit=crate::hosted_recovered_roots::retired_system_kv_chain(
-            recovered,sink,image,index,scheme,*system,graph.state,graph.component,folded);
+            recovered,sink,image,index,scheme,*system,graph.state,graph.component,folded,
+            sink.canonical_stable()[crate::recovery_barrier::Target::Roots],sink.resizes().len());
         assert(commit==graph.selected.binding().2.commit);
     }
     read_watermark_from_retained_arena(recovered,graph,system,load,predecessor,totals,version,

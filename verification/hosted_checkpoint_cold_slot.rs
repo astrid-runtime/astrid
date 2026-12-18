@@ -657,7 +657,7 @@ fn deny_retired_sync_from_checkpoint<'a, P: Ord, Sink: crate::group_frontier::Re
     recovered: &Loaded<P>, sink: &Sink, system: &'a P, root: ObjectId, depth: u64, expected_leaf: ObjectId, key: &[u8],
     version: ObjectFormatVersion, scheme: Scheme, load: Load, validate: F,
     Ghost(image): Ghost<Seq<u8>>, Ghost(index): Ghost<Map<ObjectId, ArenaLocation>>,
-    Ghost(journal): Ghost<Seq<u8>>, Ghost(folded): Ghost<Map<P, crate::RootState>>,
+    Ghost(journal): Ghost<Seq<u8>>, Ghost(folded): Ghost<Map<P, crate::RootState>>, Ghost(prior_resizes): Ghost<nat>,
     Ghost(source): Ghost<Seq<Row>>, namespace: u64, retired_id: u128, retired_sequence: u64,
     measure: Measure, start: Start, values: (Lookup, Value), map_error: MapError,
     inspected: Result<(), u8>, claimed: bool, listener: Option<u64>,
@@ -672,9 +672,7 @@ fn deny_retired_sync_from_checkpoint<'a, P: Ord, Sink: crate::group_frontier::Re
         MapError: Fn(ObjectId, crate::delta_totals::ApplyError<()>) -> (),
     requires
         hosted_recovered_roots::retained(recovered, image, index, scheme),
-        sink.stable_image() == Seq::<u8>::empty(),
-        sink.canonical_stable().get(crate::recovery_barrier::Target::Arena) == Some(image),
-        sink.canonical_stable().get(crate::recovery_barrier::Target::Roots) == Some(journal),
+        crate::hosted_recovery_barrier::canonical_images_at_wal_retirement(sink, image, journal, prior_resizes),
         recovered.journal@ == Some((sink.roots_target(), journal)),
         recovered.history@.map_values(|row: (crate::RootState, u64)| row.0) == folded,
         vstd::laws_cmp::obeys_cmp::<P>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<P>(),
@@ -751,7 +749,7 @@ fn deny_retired_sync_from_checkpoint<'a, P: Ord, Sink: crate::group_frontier::Re
         }
     }
     let ghost commit = compaction::bind_retired_mount_head(
-        recovered, sink, image, index, scheme, *system, head@, journal, folded,
+        recovered, sink, image, index, scheme, *system, head@, journal, folded, prior_resizes,
     );
     let result = crate::hosted_mount_boot_recovery::fresh_mount_ingress_denies_retired_sync(
         Ok(sequence), inspected, claimed, listener, retired_id, retired_sequence,
