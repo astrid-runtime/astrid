@@ -76,6 +76,19 @@ proof fn equal_reference_encoding(a:Seq<ObjectReference>,b:Seq<ObjectReference>,
     }
 }
 
+/// Canonical encoding depends on logical fields, including each typed reference.
+pub(super) proof fn same_canonical_payload(scheme: Scheme, id: ObjectId, a: ObjectRecord, b: ObjectRecord)
+    requires a.same_contents(&b),
+    ensures crate::recovered_record::encoding(scheme, id, a) == crate::recovered_record::encoding(scheme, id, b),
+{
+    let left = a.contents().3;
+    let right = b.contents().3;
+    assert forall|i: int| 0 <= i < left.len() implies #[trigger] left[i].fields() == right[i].fields() by {
+        assert(left[i].fields() == right[i].fields());
+    }
+    equal_reference_encoding(left, right, left.len(), scheme);
+}
+
 /// Replay a complete reference-free record against an arbitrary prior index.
 fn replay_placement(map:&mut std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,offset:u64,
     frame:&[u8],source:&ObjectRecord,scheme:Scheme,id:ObjectId,sum:[u8;32])

@@ -34,6 +34,49 @@ proof fn locate<I,C,H>(map:Map<ObjectId,ArenaLocation>,tail:Option<ArenaLocation
     assert(frame_scan::authentic(image,calls[j].0,calls[j].1,ARENA_MAGIC,FRAME_VERSION,limit,hash));
 }
 
+/// Recover the canonical record and its payload bytes at an actual index entry.
+pub(super) proof fn indexed_canonical_payload<I, C, H>(
+    map: Map<ObjectId, ArenaLocation>, tail: Option<ArenaLocation>, key: ObjectId,
+    image: Seq<u8>, end: u64, limit: u64, scheme: Scheme, identify: I, checksum: C, hash: H,
+) -> (record: ObjectRecord)
+    where I: Fn(&ObjectRecord) -> ObjectId, C: Fn(u64, &[u8]) -> [u8; 32],
+        H: Fn([u8; 8], u64, &[u8]) -> [u8; 32],
+    requires indexed(map, tail, image, end, limit, scheme, identify, checksum, hash),
+        map.contains_key(key),
+    ensures identify.ensures((&record,), key),
+        map[key].payload_len <= usize::MAX,
+        map[key].offset as int + 52 + map[key].payload_len <= image.len(),
+        image.subrange(map[key].offset as int + 52, map[key].offset as int + 52 + map[key].payload_len)
+            == crate::recovered_record::encoding(scheme, key, record),
+{
+    locate(map, tail, key, image, end, limit, scheme, identify, checksum, hash);
+    let loc = map[key];
+    let body = choose|body: Seq<u8>|
+        #[trigger] frame_scan::authentic(image, loc.offset, body, ARENA_MAGIC, FRAME_VERSION, limit, hash)
+        && arena_history::placement((loc.offset, body), key, loc, scheme, identify, checksum);
+    assert(loc.payload_len == body.len());
+    let at = loc.offset as int;
+    let end = at + 52 + body.len();
+    let (buffer, sum) = choose|b: &[u8], sum: [u8; 32]| b@ == body
+        && #[trigger] hash.ensures((ARENA_MAGIC, body.len() as u64, b), sum)
+        && image.subrange(at, end) == crate::arena_frame::header_bytes(
+            ARENA_MAGIC, FRAME_VERSION, body.len() as u64, sum,
+        ) + body;
+    vstd::slice::axiom_spec_len(buffer);
+    assert(buffer.len() == body.len());
+    vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
+    let header = crate::arena_frame::header_bytes(ARENA_MAGIC, FRAME_VERSION, body.len() as u64, sum);
+    let frame = image.subrange(at, end);
+    assert(header.len() == 52);
+    assert(frame.skip(52) =~= body);
+    assert(image.subrange(at + 52, end) =~= frame.skip(52));
+    let record = choose|record: ObjectRecord|
+        #[trigger] crate::verified_record::record_at(body, 40, scheme, record)
+        && identify.ensures((&record,), key)
+        && body == crate::recovered_record::encoding(scheme, key, record);
+    record
+}
+
 pub(crate) open spec fn record_refused<I,C,H>(calls:Seq<Call>,map:Map<ObjectId,ArenaLocation>,tail:Option<ArenaLocation>,image:Seq<u8>,
     end:u64,limit:u64,at:u64,body:Seq<u8>,scheme:Scheme,identify:I,checksum:C,hash:H,e:IndexError) -> bool
     where I:Fn(&ObjectRecord)->ObjectId,C:Fn(u64,&[u8])->[u8;32],H:Fn([u8;8],u64,&[u8])->[u8;32],

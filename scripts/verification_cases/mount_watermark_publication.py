@@ -138,6 +138,15 @@ def defects():
             ),
         ),
         (
+            "scanned checkpoint payload starts one byte after the frame header",
+            Path("verification/hosted_arena_scan.rs"),
+            lambda text: replace_once(
+                text,
+                "        image.subrange(map[key].offset as int + 52, map[key].offset as int + 52 + map[key].payload_len)",
+                "        image.subrange(map[key].offset as int + 53, map[key].offset as int + 52 + map[key].payload_len)",
+            ),
+        ),
+        (
             "checkpoint recovered record can substitute different reference bytes",
             Path("verification/hosted_watermark_leaf_rebuild.rs"),
             lambda text: replace_once(
