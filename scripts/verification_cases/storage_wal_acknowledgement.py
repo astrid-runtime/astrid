@@ -7,6 +7,15 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "retained WAL replay reads from the wrong physical offset",
+        Path("verification/hosted_committed_wal_root.rs"),
+        lambda s: replace_once(
+            s,
+            "    crate::positional_read::exact(media,0,buffer.as_mut_slice()).ok()?;",
+            "    crate::positional_read::exact(media,1,buffer.as_mut_slice()).ok()?;",
+        ),
+    )
+    yield (
         "WAL recovery accepts a mismatched opened handle",
         Path("crates/astrid-storage/src/engine/durable/frontier.rs"),
         lambda s: replace_once(s, "Ok(false)=>Err(WalBindingError::Changed),", "Ok(false)=>Ok(wal),"),

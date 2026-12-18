@@ -276,18 +276,32 @@ fn replay_acknowledged_kv_root<'a,H,F,M:crate::positional_read::Media, I:FnOnce(
     replayed
 }
 
-/// Read the bounded prefix from the recovery handle before decoding its acknowledged transaction.
+/// Read the bounded prefix from the recovery handle before decoding its
+/// acknowledged transaction. Relate those bytes to the WAL before folding.
 #[verifier::spinoff_prover]
-fn reread_acknowledged_kv_root<H,F,M:crate::positional_read::Media,I:FnOnce(&M)->u64>(
+fn reread_acknowledged_kv_root<H,F,M:crate::positional_read::Media,I:FnOnce(&M)->u64,
+    S,A,R,J,V,Seek>(
     media:&M, expected_media:u64, identify:I, max_prefix:usize, start:usize, limit:u64,
     chunk_size:usize, hash:H, checksum:Ghost<spec_fn(Seq<u8>)->[u8;32]>,
     finish:F, digest:Ghost<spec_fn(Seq<u8>)->[u8;32]>, history:&mut BTreeMap<u64,(RootState,u64)>,
     index:usize, scheme:Scheme, name:&[u8], prior:Option<RootState>, commit:crate::ObjectId,
     acknowledged:crate::commit_outcome::Acknowledged<commit_wire::WalCommitDescriptor>,
     expected_target:Ghost<(int,Seq<u8>)>, decoded:Option<u64>, encoded:Vec<u8>,
+    Ghost(initial):Ghost<S>, Ghost(observed):Ghost<S>, Ghost(arena):Ghost<A>,
+    Ghost(representations):Ghost<R>, Ghost(roots):Ghost<J>, Ghost(volume):Ghost<V>, Ghost(rewind):Ghost<Seek>,
 ) -> (out:Option<Replay>)
     where H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,F:FnOnce(&[u8])->[u8;32],
+        S:crate::group_frontier::ResizeWal,A:FnOnce(S)->Result<S,S::Error>,
+        R:FnOnce(S)->Result<S,S::Error>,J:FnOnce(S)->Result<S,S::Error>,
+        V:FnOnce(S)->Result<S,S::Error>,Seek:FnOnce(S)->Result<S,S::Error>,
     requires btree_map_inv(old(history)), identify.requires((media,)),
+        crate::hosted_recovery_barrier::live_phases(initial,arena,representations,roots,volume,rewind),
+        crate::hosted_recovery_barrier::before_live_retirement(initial,observed,arena,representations,roots,volume),
+        expected_target@==initial.wal_target(),
+        media.target()==observed.wal_target(),
+        media.image().len()<=observed.stable_image().len(),
+        media.image()==observed.stable_image().take(media.image().len() as int),
+        acknowledged.binding().1 matches Some(d) ==> d.offset as int+d.length<=initial.stable_image().len(),
         forall|id:u64| #[trigger] identify.ensures((media,),id) ==>
             (id==expected_media)==(media.target()==expected_target@),
         forall|m:[u8;8],n:u64,p:&[u8]| #[trigger] hash.requires((m,n,p)),
@@ -303,7 +317,10 @@ fn reread_acknowledged_kv_root<H,F,M:crate::positional_read::Media,I:FnOnce(&M)-
                 &&& final(history)@.contains_key(decoded.unwrap()) && final(history)@[decoded.unwrap()].0==root
                 &&& bytes@==crate::journal_transition::wire(name@,scheme,prior,root)
                 &&& exists|d:commit_wire::WalCommitDescriptor| acknowledged.binding().1==Some(d)
-                    && start==d.begin && d.offset as int+d.length<=max_prefix && d.offset as int+d.length<=media.image().len()
+                    && start==d.begin && d.offset as int+d.length<=max_prefix
+                    && d.offset as int+d.length<=media.image().len()
+                    && media.image().take(d.offset as int+d.length)
+                        ==initial.stable_image().take(d.offset as int+d.length)
             },
             _=>final(history)@==old(history)@,
         },
@@ -317,6 +334,15 @@ fn reread_acknowledged_kv_root<H,F,M:crate::positional_read::Media,I:FnOnce(&M)-
     buffer.resize(length,0u8);
     crate::positional_read::exact(media,0,buffer.as_mut_slice()).ok()?;
     assert(buffer@ =~= media.image().take(length as int));
+    proof {
+        let descriptor=publication.unwrap();
+        assert(length==descriptor.offset as int+descriptor.length);
+        assert(length<=media.image().len());
+        crate::hosted_recovery_barrier::retained_wal_at_live_cut(
+            initial,observed,arena,representations,roots,volume,rewind,
+            length as nat,media.image(),media.target(),
+        );
+    }
     replay_acknowledged_kv_root(media,buffer.as_slice(),expected_media,identify,start,limit,chunk_size,
         hash,checksum,finish,digest,history,index,scheme,name,prior,commit,acknowledged,expected_target,
         decoded,encoded,Ghost(None))
