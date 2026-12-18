@@ -457,7 +457,11 @@ fn publish_after_projected_watermark_recovery<Checkpoint, Commit>(
             ==> out == Err(3u8) && final(live)@ == old(live)@,
         out matches Ok(Some(id)) ==> id != retired && final(live)@ == old(live)@.insert(id, allocation)
             && exists|before: Vec<u8>, next: Vec<u8>|
-                #[trigger] commit.ensures((before, next), Ok(true)),
+                #[trigger] commit.ensures((before, next), Ok(true))
+                && (crate::mount_watermark_codec::decoded_mount_watermark(before@) matches Some((ns, sequence))
+                    && ns == namespace && acknowledged <= sequence
+                    && crate::mount_watermark_codec::decoded_mount_watermark(next@)
+                        == Some((namespace, (sequence + 1) as u64))),
         !(out matches Ok(Some(id))) ==> final(live)@ == old(live)@,
 {
     let watermark = crate::hosted_mount_generation::read_later_mount_watermark(
