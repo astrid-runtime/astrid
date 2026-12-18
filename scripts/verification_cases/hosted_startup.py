@@ -8,6 +8,17 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart watermark read uses an unrelated System root",
+            Path("verification/hosted_mount_generation.rs"),
+            lambda text: replace_once(
+                text,
+                "    let selected = *recovered.roots.get(&system).ok_or(missing)?;\n"
+                "    let observed = read(selected, key);",
+                "    let selected = *recovered.roots.get(&system.wrapping_add(1)).ok_or(missing)?;\n"
+                "    let observed = read(selected, key);",
+            ),
+        ),
+        (
             "rejected mount sync reports a drained gate with unrelated active work",
             Path("verification/hosted_mount_sync_worker.rs"),
             lambda text: replace_once(

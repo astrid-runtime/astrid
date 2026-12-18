@@ -295,8 +295,8 @@ def defects():
             Path("verification/hosted_mount_sync_worker.rs"),
             lambda text: replace_once(
                 text,
-                "                selected.0, &selected.1, selected.2, selected.3,",
-                "                selected.0, &selected.0, selected.2, selected.3,",
+                "                { destination },",
+                "                { (destination.0, destination.0, destination.2, destination.3) },",
             ),
         ),
         (
