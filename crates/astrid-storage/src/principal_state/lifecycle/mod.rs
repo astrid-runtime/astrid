@@ -54,7 +54,7 @@ impl RuntimeLifecycleGuard {
     ///
     /// # Errors
     /// Refuses a competing daemon/finalizer or an unsafe control directory.
-    /// On Unix, failure to sync the enclosing namespace also refuses acquisition.
+    /// On Unix, failure to sync the enclosing filesystem namespace also refuses acquisition.
     pub fn acquire(home: &AstridHome) -> io::Result<Self> {
         Self::acquire_with(
             home,
@@ -65,7 +65,7 @@ impl RuntimeLifecycleGuard {
 
     fn acquire_with(
         home: &AstridHome,
-        #[cfg(unix)] sync_enclosing: impl FnOnce(&std::path::Path) -> io::Result<()>,
+        #[cfg(unix)] mut sync_enclosing: impl FnMut(&std::path::Path) -> io::Result<()>,
     ) -> io::Result<Self> {
         home.validate_run_dir()?;
         let path = home.lifecycle_lock_path()?;
@@ -100,12 +100,22 @@ impl RuntimeLifecycleGuard {
         })?;
         #[cfg(unix)]
         {
+            use cap_std::fs::MetadataExt as _;
+            use std::os::unix::fs::MetadataExt as _;
+
             let enclosing = parent
                 .parent()
                 .ok_or_else(|| io::Error::other("lifecycle control directory has no parent"))?;
-            // The journal flushes its own directory. Confirm the outer entry
-            // as well, including after a prior acquisition left it unsynced.
-            sync_enclosing(enclosing)?;
+            let device = directory.dir_metadata()?.dev();
+            for ancestor in enclosing.ancestors() {
+                if std::fs::metadata(ancestor)?.dev() != device {
+                    // The platform supplies the mount of the control filesystem.
+                    break;
+                }
+                // Existing entries can belong to a previous failed acquisition.
+                // Sync them again from the control directory outward.
+                sync_enclosing(ancestor)?;
+            }
         }
         Ok(Self {
             home: home.clone(),
