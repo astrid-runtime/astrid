@@ -71,7 +71,7 @@ pub(super) proof fn retained_system_kv_chain<P:Ord>(
 
 /// Select the System commit from the exact cold journal retained after
 /// WAL retirement and carry its owning edges into the stable arena.
-proof fn retired_system_kv_chain<P:Ord,S:crate::group_frontier::ResizeWal>(
+pub(crate) proof fn retired_system_kv_chain<P:Ord,S:crate::group_frontier::ResizeWal>(
     recovered:&Loaded<P>,sink:&S,image:Seq<u8>,index:Map<ObjectId,ArenaLocation>,
     scheme:root_wire::Scheme,owner:P,state:ObjectId,kv:ObjectId,
     folded:Map<P,RootState>,

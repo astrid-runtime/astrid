@@ -517,6 +517,7 @@ INPUTS = [
     Path("verification/hosted_workspace_references.rs"),
     Path("verification/hosted_header_components.rs"),
     Path("verification/hosted_kv_root_publication.rs"),
+    Path("verification/hosted_retired_watermark.rs"),
     Path("verification/hosted_checkpoint_modules.rs"),
     Path("verification/hosted_checkpoint_compaction.rs"),
     Path("verification/hosted_checkpoint_leaf_roundtrip.rs"),

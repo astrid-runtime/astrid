@@ -8,6 +8,16 @@ from .common import replace_once
 def defects():
     return [
         (
+            "retired WAL watermark read substitutes a constant for the retained KV value",
+            Path("verification/hosted_retired_watermark.rs"),
+            lambda text: replace_once(
+                text,
+                "    read_watermark_from_retained_arena(recovered,graph,system,load,predecessor,totals,version,\n"
+                "        scheme,Ghost(image),Ghost(index),Ghost(rows),Ghost(expected))",
+                "    Ok((namespace,minimum))",
+            ),
+        ),
+        (
             "retired WAL System closure substitutes the KV object for the commit",
             Path("verification/hosted_recovered_roots.rs"),
             lambda text: replace_once(

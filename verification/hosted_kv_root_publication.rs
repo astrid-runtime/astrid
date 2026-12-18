@@ -5,6 +5,9 @@ use std::collections::BTreeMap;
 use vstd::std_specs::iter::IteratorSpec;
 use vstd::{prelude::*,std_specs::btree::btree_map_inv,laws_cmp::{obeys_cmp,obeys_cmp_concrete_eq},laws_eq::obeys_concrete_eq};
 
+#[path = "hosted_retired_watermark.rs"]
+mod retired_watermark;
+
 verus! {
 
 type Rows=Vec<(ObjectId,ObjectRecord)>;
