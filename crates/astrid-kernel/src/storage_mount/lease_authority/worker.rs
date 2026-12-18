@@ -3,6 +3,28 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Keep the exact selected resources for handoff after the serializer wait.
+pub(crate) fn after_sync_lock<W, E>(
+    work: W, live: bool, retained_store: bool,
+    stale: E, unavailable: E,
+) -> (out: Result<W, E>)
+    ensures out == if !live {
+        Err(stale)
+    } else if !retained_store {
+        Err(unavailable)
+    } else {
+        Ok(work)
+    },
+{
+    if !live {
+        return Err(stale);
+    }
+    if !retained_store {
+        return Err(unavailable);
+    }
+    Ok(work)
+}
+
 /// Transfer owned work to the scheduler and return its waiting handle.
 pub(crate) fn handoff<P, H, Spawn>(payload: P, spawn: Spawn) -> (handle: H)
     where Spawn: FnOnce(P) -> H,

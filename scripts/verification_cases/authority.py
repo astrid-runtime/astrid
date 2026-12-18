@@ -16,6 +16,15 @@ def defects():
     storage = "recovery_observes_acknowledged_markers"
     return [
         (
+            "mount sync queues a lease that became stale during the serializer wait",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
+            lambda text: replace_once(
+                text,
+                "    if !live {\n        return Err(stale);\n    }\n",
+                "",
+            ),
+        ),
+        (
             "native listener receives recovered custody before retained-root inspection",
             Path("crates/astrid-kernel/src/native_boot/recovered_store.rs"),
             lambda text: replace_once(

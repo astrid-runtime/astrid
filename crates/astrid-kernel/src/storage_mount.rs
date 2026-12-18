@@ -507,13 +507,17 @@ pub(crate) async fn sync_admitted_lease(
     let guard = Arc::clone(&state.issued.backing.mutations)
         .lock_owned()
         .await;
-    if !state.is_live() {
-        return Err(STALE_LEASE.to_owned());
-    }
-    if state.issued.backing.store.is_none() {
-        return Err("native principal store is unavailable".to_owned());
-    }
-    spawn_mount_worker((state, guard), callback, |(state, guard), callback| {
+    let live = state.is_live();
+    let retained_store = state.issued.backing.store.is_some();
+    let (payload, callback) = lease_authority::worker::after_sync_lock(
+        ((state, guard), callback),
+        live,
+        retained_store,
+        STALE_LEASE,
+        "native principal store is unavailable",
+    )
+    .map_err(str::to_owned)?;
+    spawn_mount_worker(payload, callback, |(state, guard), callback| {
         #[cfg(test)]
         tokio::runtime::Handle::current()
             .block_on(pause_worker_for_test(&state.mutation_test_gate));
