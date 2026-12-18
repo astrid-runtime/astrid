@@ -263,4 +263,17 @@ fn mount_sync_drain_witnesses(id: u64, allocation: u64)
     (success, refused)
 }
 
+// A caller that loses its wait handle can never turn late worker entry
+// into an effect; only the original queued count is released.
+fn cancelled_sync_with_live_peer(id: u64, allocation: u64) -> (out: (Result<u64, u8>, bool))
+    ensures out == (Err(1u8), false),
+{
+    let mut state = State::new();
+    let queued = state.admit();
+    let peer = state.admit();
+    assert(queued && peer);
+    refuse_cancelled_queued_mount_sync(&mut state, 1, id, allocation, 2, 3, 4, 1u8,
+        || (), |_, _| Ok(()))
+}
+
 }
