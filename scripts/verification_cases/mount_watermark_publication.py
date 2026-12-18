@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "checkpoint leaf certificate skips the first row of a rebuilt page",
+            Path("verification/hosted_watermark_leaf_rebuild.rs"),
+            lambda text: replace_once(
+                text,
+                "        assert(combined[start] == leaf[0]);",
+                "        assert(combined[start] == leaf[1]);",
+            ),
+        ),
+        (
             "checkpoint branch inherits the second child's lower key",
             Path("verification/hosted_watermark_leaf_rebuild.rs"),
             lambda text: replace_once(

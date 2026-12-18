@@ -214,6 +214,87 @@ spec fn level_first_rows(pages: Seq<Loaded>, keys: Seq<Seq<u8>>) -> bool {
     }
 }
 
+spec fn counted_leaves(pages: Seq<Loaded>) -> bool {
+    forall|i: int| 0 <= i < pages.len() ==> {
+        let page = #[trigger] pages[i];
+        &&& page.node is Leaf
+        &&& page.node->Leaf_0.entries.len() > 0
+        &&& page.node.summary().entries == page.node->Leaf_0.entries.len()
+    }
+}
+
+proof fn counted_leaf_prefix(pages: Seq<Loaded>, n: nat)
+    requires n <= pages.len(), counted_leaves(pages),
+    ensures coalesce::row_images(pages.take(n as int)).len() == page_row_start(pages, n),
+    decreases n,
+{
+    let prefix = pages.take(n as int);
+    reveal_with_fuel(coalesce::row_images, 2);
+    if n > 0 {
+        let prior = (n - 1) as nat;
+        counted_leaf_prefix(pages, prior);
+        assert(prefix.drop_last() =~= pages.take(prior as int));
+        assert(prefix.last() == pages[prior as int]);
+        assert(coalesce::leaf_images(prefix.last()).len() == prefix.last().node.summary().entries);
+    } else {
+        assert(prefix.len() == 0);
+    }
+}
+
+proof fn leaf_rows_extend(pages: Seq<Loaded>, n: nat)
+    requires n <= pages.len(),
+    ensures
+        coalesce::row_images(pages.take(n as int)).len() <= coalesce::row_images(pages).len(),
+        coalesce::row_images(pages).take(coalesce::row_images(pages.take(n as int)).len() as int)
+            == coalesce::row_images(pages.take(n as int)),
+    decreases pages.len() - n,
+{
+    if n == pages.len() {
+        assert(pages.take(n as int) =~= pages);
+    } else {
+        let prior = pages.drop_last();
+        leaf_rows_extend(prior, n);
+        assert(prior.take(n as int) =~= pages.take(n as int));
+        reveal_with_fuel(coalesce::row_images, 2);
+        let prefix = coalesce::row_images(pages.take(n as int));
+        assert(coalesce::row_images(pages).take(prefix.len() as int)
+            =~= coalesce::row_images(prior).take(prefix.len() as int));
+    }
+}
+
+/// Produce the branch induction's base certificate from the exact flattened
+/// output of the leaf rebuild and the entry counts of those admitted leaves.
+proof fn first_rows_of_rebuilt_leaves(pages: Seq<Loaded>, rows: Seq<Row>)
+    requires counted_leaves(pages), coalesce::row_images(pages) == window::images(rows),
+    ensures level_first_rows(pages, rows.map(|_: int, row: Row| row.key@)),
+{
+    let keys = rows.map(|_: int, row: Row| row.key@);
+    assert forall|i: int| 0 <= i < pages.len() implies {
+        let page = #[trigger] pages[i];
+        let start = page_row_start(pages, i as nat);
+        &&& 0 <= start < keys.len()
+        &&& page.node.lower() == keys[start]
+    } by {
+        let start = page_row_start(pages, i as nat);
+        let through = pages.take(i + 1);
+        let earlier = pages.take(i);
+        counted_leaf_prefix(pages, i as nat);
+        leaf_rows_extend(pages, (i + 1) as nat);
+        assert(through.drop_last() =~= earlier);
+        assert(through.last() == pages[i]);
+        reveal_with_fuel(coalesce::row_images, 2);
+        let combined = coalesce::row_images(through);
+        let leaf = coalesce::leaf_images(pages[i]);
+        assert(combined == coalesce::row_images(earlier) + leaf);
+        assert(0 <= start < combined.len());
+        assert(combined[start] == leaf[0]);
+        let all = coalesce::row_images(pages);
+        assert(all.take(combined.len() as int)[start] == all[start]);
+        assert(all[start].0 == pages[i].node.lower());
+        assert(window::images(rows)[start] == window::image(rows[start]));
+    }
+}
+
 spec fn level_counts_valid(pages: Seq<Loaded>) -> bool {
     forall|i: int| 0 <= i < pages.len() ==> {
         let page = #[trigger] pages[i];
