@@ -108,14 +108,15 @@ impl<S: tracing::Subscriber> Layer<S> for BootObserver {
                     .listener_ephemeral
                     .store(fields.ephemeral == Some(true), Ordering::Release);
             },
-            "astrid_kernel" if fields.message.starts_with("Agent chat is not configured") => {
+            "astrid_kernel"
+                if fields.message.starts_with("Agent chat is not configured")
+                    && !self.0.skip_pause.load(Ordering::Acquire) =>
+            {
                 // This existing diagnostic runs after native accept is spawned,
                 // before Ready. The boot thread holds a shared registry read;
                 // GetStatus can take another read, and the fresh empty fixture
                 // has no capsule writers. The runtime still serves clients.
-                if !self.0.skip_pause.load(Ordering::Acquire) {
-                    self.0.pause();
-                }
+                self.0.pause();
             },
             "astrid_uplink::native" if fields.message == "local client disconnected" => {
                 // Emitted after the real lifecycle publication has closed its
