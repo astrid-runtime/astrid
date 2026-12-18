@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "retained projection certification omits the authenticated record check",
+            Path("verification/hosted_checkpoint_compaction.rs"),
+            lambda text: replace_once(
+                text,
+                "            certify_head(recovered, image, index, scheme, id, version, check, *head, &record);",
+                "            let _ = record;",
+            ),
+        ),
+        (
             "checkpoint reconciliation authenticates only the first replay",
             Path("verification/hosted_checkpoint_cold_slot.rs"),
             lambda text: replace_once(
@@ -48,8 +57,8 @@ def defects():
             Path("verification/hosted_checkpoint_cold_slot.rs"),
             lambda text: replace_once(
                 text,
-                "    if updates.contains_key(&address) {",
-                "    if false {",
+                "    if updates.contains_key(&address) {\n        return Err(());\n    }\n    proof {",
+                "    if false {\n        return Err(());\n    }\n    proof {",
             ),
         ),
         (

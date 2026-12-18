@@ -31,30 +31,51 @@ spec fn cursor(steps: Seq<Step>, end: Option<ObjectId>, i: int) -> Option<Object
     if i < steps.len() { Some(steps[i].object) } else { end }
 }
 
+struct ReplayTrace {
+    steps: Seq<Step>,
+    tree: Option<ObjectId>,
+    totals: crate::checkpoint_totals::NodeTotals,
+}
+
+spec fn trace(c: crate::delta_chain::Chain) -> ReplayTrace {
+    ReplayTrace { steps: c.newest_first@, tree: c.tree, totals: c.totals }
+}
+
+spec fn trace_complete<P, E, Read: Fn(&P, ObjectId) -> Result<crate::delta_chain::Head, E>>(
+    owner: &P, head: ObjectId, c: ReplayTrace, end: Option<ObjectId>, read: Read,
+) -> bool {
+    use crate::delta_chain::{self, Head};
+    delta_chain::follows(owner, head, c.steps, end, read) && match end {
+        Some(id) => !delta_chain::ids(c.steps).contains(id)
+            && read.ensures((owner, id), Ok(Head::Checkpoint { tree: c.tree, totals: c.totals })),
+        None => c.tree.is_none() && delta_chain::zero(c.totals),
+    }
+}
+
 /// A different adapter cannot choose another predecessor or checkpoint
 /// when both successful decodes agree for each address they share.
 proof fn same_replayed_chain<P, E, F, Left, Right>(
     owner: &P, head: ObjectId,
-    a: crate::delta_chain::Chain, ae: Option<ObjectId>, left: Left,
-    b: crate::delta_chain::Chain, be: Option<ObjectId>, right: Right, i: nat,
+    a: ReplayTrace, ae: Option<ObjectId>, left: Left,
+    b: ReplayTrace, be: Option<ObjectId>, right: Right, i: nat,
 )
     where Left: Fn(&P, ObjectId) -> Result<crate::delta_chain::Head, E>,
         Right: Fn(&P, ObjectId) -> Result<crate::delta_chain::Head, F>,
     requires
-        crate::delta_chain::complete(owner, head, a, ae, left),
-        crate::delta_chain::complete(owner, head, b, be, right),
+        trace_complete(owner, head, a, ae, left),
+        trace_complete(owner, head, b, be, right),
         agreeing_reads(owner, left, right),
-        i <= a.newest_first@.len(), i <= b.newest_first@.len(),
-        cursor(a.newest_first@, ae, i as int) == cursor(b.newest_first@, be, i as int),
+        i <= a.steps.len(), i <= b.steps.len(),
+        cursor(a.steps, ae, i as int) == cursor(b.steps, be, i as int),
     ensures a.tree == b.tree, a.totals == b.totals, ae == be,
-        a.newest_first@.len() == b.newest_first@.len(),
-        forall|j: int| i <= j < a.newest_first@.len() ==>
-            #[trigger] same_keys(a.newest_first@[j], b.newest_first@[j]),
-    decreases a.newest_first@.len() - i,
+        a.steps.len() == b.steps.len(),
+        forall|j: int| i <= j < a.steps.len() ==>
+            #[trigger] same_keys(a.steps[j], b.steps[j]),
+    decreases a.steps.len() - i,
 {
     use crate::delta_chain::{self, Head};
-    let aa = a.newest_first@;
-    let bb = b.newest_first@;
+    let aa = a.steps;
+    let bb = b.steps;
     if i < aa.len() {
         delta_chain::at(owner, head, aa, ae, left, i as int);
         let x = aa[i as int];
@@ -113,25 +134,25 @@ proof fn same_replayed_chain<P, E, F, Left, Right>(
 
 proof fn complete_replays_agree<P, E, F, Left, Right>(
     owner: &P, head: ObjectId,
-    a: crate::delta_chain::Chain, ae: Option<ObjectId>, left: Left,
-    b: crate::delta_chain::Chain, be: Option<ObjectId>, right: Right,
+    a: ReplayTrace, ae: Option<ObjectId>, left: Left,
+    b: ReplayTrace, be: Option<ObjectId>, right: Right,
 )
     where Left: Fn(&P, ObjectId) -> Result<crate::delta_chain::Head, E>,
         Right: Fn(&P, ObjectId) -> Result<crate::delta_chain::Head, F>,
     requires
-        crate::delta_chain::complete(owner, head, a, ae, left),
-        crate::delta_chain::complete(owner, head, b, be, right),
+        trace_complete(owner, head, a, ae, left),
+        trace_complete(owner, head, b, be, right),
         agreeing_reads(owner, left, right),
     ensures a.tree == b.tree, a.totals == b.totals, ae == be,
-        a.newest_first@.len() == b.newest_first@.len(),
-        forall|j: int| 0 <= j < a.newest_first@.len() ==>
-            #[trigger] same_keys(a.newest_first@[j], b.newest_first@[j]),
+        a.steps.len() == b.steps.len(),
+        forall|j: int| 0 <= j < a.steps.len() ==>
+            #[trigger] same_keys(a.steps[j], b.steps[j]),
 {
     use crate::delta_chain::{at, empty_end};
-    if a.newest_first@.len() == 0 { empty_end(owner, head, a.newest_first@, ae, left); }
-    else { at(owner, head, a.newest_first@, ae, left, 0); }
-    if b.newest_first@.len() == 0 { empty_end(owner, head, b.newest_first@, be, right); }
-    else { at(owner, head, b.newest_first@, be, right, 0); }
+    if a.steps.len() == 0 { empty_end(owner, head, a.steps, ae, left); }
+    else { at(owner, head, a.steps, ae, left, 0); }
+    if b.steps.len() == 0 { empty_end(owner, head, b.steps, be, right); }
+    else { at(owner, head, b.steps, be, right, 0); }
     same_replayed_chain(owner, head, a, ae, left, b, be, right, 0);
 }
 
@@ -235,6 +256,17 @@ fn read_replayed_checkpoint<B, E, Read>(
     ensures read.ensures((root, key), out),
 {
     proof { folded_absence_implies_replay_absence(steps, steps.len() as nat, key@); }
+    read_projection_without_overlay(projection, key, root, read)
+}
+
+fn read_projection_without_overlay<B, E, Read>(
+    projection: &crate::memo_projection::Projection<B>, key: &[u8], root: ObjectId, read: Read,
+) -> (out: Result<Option<Vec<u8>>, E>)
+    where Read: FnOnce(ObjectId, &[u8]) -> Result<Option<Vec<u8>>, E>,
+    requires projection.tree == Some(root), projection.overlay.presence(key@).is_none(),
+        read.requires((root, key)),
+    ensures read.ensures((root, key), out),
+{
     assert(projection.overlay.value_at(key@).is_none());
     crate::related_selection::read_projected(&projection.overlay, key,
         |address: &[u8]| -> (result: Result<Option<Vec<u8>>, E>)
@@ -285,7 +317,7 @@ fn read_agreeing_replayed_checkpoint<P: Ord, B, V, E, F, K, L, Left, Right, Meas
                 && (forall|address: Seq<u8>| #[trigger] captured.0.overlay.presence(address)
                     == projection_recovery::after_chain(
                         production.newest_first@, production.newest_first@.len() as nat, address));
-        complete_replays_agree(owner, head, production, terminal, left, chain, end, right);
+        complete_replays_agree(owner, head, trace(production), terminal, left, trace(chain), end, right);
         assert(captured.0.tree == Some(root));
         replay_absence_agrees(production.newest_first@, chain.newest_first@,
             production.newest_first@.len() as nat, key@);
@@ -318,6 +350,93 @@ proof fn retained_adapters_agree<P: Ord, E, F, K, L, Left, Right, CheckLeft, Che
         compaction::same_authenticated_head(recovered, image, index, scheme, id, version,
             check_left, check_right, a, b);
     }
+}
+
+/// Start both recovery readers at the component selected by the recovered
+/// owner's root. Use the production mutation applicator and point selector.
+fn read_checkpoint_from_retained_owner<'a, P: Ord, S, B, V, E, K, Load, Check, Measure, Start, Lookup, Value, MapError, Read>(
+    recovered: &Loaded<P>, owner: &'a P, root: ObjectId, depth: u64, key: &[u8],
+    version: ObjectFormatVersion, scheme: Scheme, load: Load, check: Check,
+    Ghost(image): Ghost<Seq<u8>>, Ghost(index): Ghost<Map<ObjectId, ArenaLocation>>,
+    measure: Measure, start: Start, values: (Lookup, Value), map_error: MapError, read: Read,
+) -> (out: Result<Option<Vec<u8>>, ()>)
+    where Load: Fn(&P, ObjectId) -> Result<ObjectRecord, E> + Copy,
+        Check: Fn(&[u8]) -> Option<K> + Copy,
+        Measure: FnOnce(&P, Option<ObjectId>) -> Result<crate::projection_recovery::Measured<B, V>, ()>,
+        Start: FnOnce(&'a P) -> S,
+        Lookup: Fn(S, Option<ObjectId>, &Vec<u8>) -> Result<(S, Option<Vec<u8>>), ()> + Copy,
+        Value: Fn(S, &ValueSlot) -> Result<(S, Vec<u8>), ()> + Copy,
+        MapError: Fn(ObjectId, crate::delta_totals::ApplyError<()>) -> (),
+        Read: FnOnce(ObjectId, &[u8]) -> Result<Option<Vec<u8>>, ()>,
+    requires
+        hosted_recovered_roots::retained(recovered, image, index, scheme),
+        vstd::laws_cmp::obeys_cmp::<P>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<P>(),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        vstd::laws_cmp::obeys_cmp::<Vec<u8>>(), vstd::laws_cmp::obeys_cmp_deep_eq::<Vec<u8>>(),
+        key@ == mount_watermark_address(),
+        forall|p: &P, id: ObjectId| #[trigger] load.requires((p, id)),
+        forall|address: &[u8]| #[trigger] check.requires((address,)),
+        forall|p: &P, id: ObjectId, record: ObjectRecord|
+            #[trigger] load.ensures((p, id), Ok(record)) ==> recovered.records@.contains_key(id)
+                && media_record(image, (id, index[id]), scheme, record),
+        forall|tree: Option<ObjectId>| #[trigger] measure.requires((owner, tree)),
+        start.requires((owner,)),
+        forall|s: S, tree: Option<ObjectId>, address: &Vec<u8>|
+            #[trigger] values.0.requires((s, tree, address)),
+        forall|s: S, slot: &ValueSlot| #[trigger] values.1.requires((s, slot)),
+        forall|id: ObjectId, error: crate::delta_totals::ApplyError<()>|
+            #[trigger] map_error.requires((id, error)),
+        read.requires((root, key)),
+    ensures out.is_ok() ==> read.ensures((root, key), out),
+{
+    use crate::{checkpoint_fold as fold, delta_chain, projection_recovery};
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let head = compaction::recovered_mount_head(recovered, owner, version, scheme, load, Ghost(image), Ghost(index))?;
+    let ghost stable = &image;
+    let ghost locations = &index;
+    let load_head = |p: &P, id: ObjectId| -> (out: Result<delta_chain::Head, ()>)
+        ensures out matches Ok(decoded) ==> compaction::authenticated_head(
+            recovered, *stable, *locations, scheme, id, version, check, decoded),
+    {
+        compaction::read_retained_projection_head(recovered, p, id, version, scheme, load, check,
+            Ghost(stable), Ghost(locations)).map_err(|_| ())
+    };
+    let updates = fold::collect(owner, Some(head), Some(root), depth, load_head).map_err(|_| ())?;
+    let address = crate::encoding::composite(b"system:control:mount-watermark", b"sequence-v1");
+    if updates.contains_key(&address) {
+        return Err(());
+    }
+    let ghost (steps, end) = choose|steps: Seq<Step>, end: Option<ObjectId>|
+        #[trigger] fold::follows(owner, Some(head), steps, end, load_head)
+        && fold::ends_at(owner, steps, end, Some(root), load_head)
+        && steps.len() == depth && fold::chain_slots(steps) == updates.deep_view();
+    assert(end.is_some());
+    let ghost totals = choose|totals: crate::checkpoint_totals::NodeTotals|
+        #[trigger] load_head.ensures((owner, end.unwrap()), Ok(delta_chain::Head::Checkpoint { tree: Some(root), totals }));
+    let captured = projection_recovery::read(owner, head, load_head, measure, start, values, map_error)
+        .map_err(|_| ())?;
+    proof {
+        assert(address.deep_view() =~= key@);
+        assert(!fold::chain_slots(steps).contains_key(key@));
+        let (actual, terminal, measured) = choose|
+            actual: delta_chain::Chain, terminal: Option<ObjectId>,
+            measured: projection_recovery::Measured<B, V>|
+                #[trigger] delta_chain::complete(owner, head, actual, terminal, load_head)
+                && #[trigger] measure.ensures((owner, actual.tree), Ok(measured))
+                && captured.0.tree == actual.tree
+                && (forall|a: Seq<u8>| #[trigger] captured.0.overlay.presence(a)
+                    == projection_recovery::after_chain(actual.newest_first@, actual.newest_first@.len() as nat, a));
+        let folded = ReplayTrace { steps, tree: Some(root), totals };
+        assert(trace_complete(owner, head, folded, end, load_head));
+        retained_adapters_agree(recovered, owner, image, index, scheme, version,
+            load_head, load_head, check, check);
+        complete_replays_agree(owner, head, trace(actual), terminal, load_head, folded, end, load_head);
+        folded_absence_implies_replay_absence(steps, steps.len() as nat, key@);
+        replay_absence_agrees(actual.newest_first@, steps, steps.len() as nat, key@);
+        assert(captured.0.tree == Some(root));
+        assert(captured.0.overlay.presence(key@).is_none());
+    }
+    read_projection_without_overlay(&captured.0, key, root, read)
 }
 
 spec fn retained_page<P: Ord>(

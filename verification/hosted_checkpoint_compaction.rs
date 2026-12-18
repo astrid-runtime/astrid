@@ -264,16 +264,8 @@ fn collect_retained_checkpoint_slots<P: Ord, E, K, F, Load>(
         ensures result matches Ok(decoded) ==> authenticated_head(
             recovered, *stable, *locations, scheme, id, version, check, decoded),
     {
-        let result = projection_record::read_owned_at(p, id, version, ROOT_LABEL, load, check);
-        proof {
-            if let Ok(decoded) = &result {
-                let record = choose|r: ObjectRecord| #[trigger] load.ensures((p, id), Ok(r))
-                    && projection_record::valid(&r, version, ROOT_LABEL, check, Ok(*decoded));
-                certify_head(recovered, stable, locations, scheme, id, version, check,
-                    *decoded, &record);
-            }
-        }
-        result
+        read_retained_projection_head(recovered, p, id, version, scheme, load, check,
+            Ghost(stable), Ghost(locations))
     };
     let updates = fold::collect(owner, Some(head), tree, depth, read)?;
     let ghost (steps, end) = choose|steps: Seq<Step>, end: Option<ObjectId>|
@@ -320,29 +312,19 @@ pub(crate) closed spec fn recovered_kv_head<P: Ord>(recovered: &Loaded<P>, owner
 
 type Collected = (ObjectId, fold::SlotUpdates, Ghost<(Seq<Step>, Option<ObjectId>)>);
 
-pub(crate) fn collect_from_recovered_mount_root<P: Ord, E, K, F, Load>(
-    recovered: &Loaded<P>, system: &P, tree: Option<ObjectId>, depth: u64,
-    version: ObjectFormatVersion, scheme: Scheme, load: Load, check: F,
+pub(crate) fn recovered_mount_head<P: Ord, E, Load>(
+    recovered: &Loaded<P>, system: &P, version: ObjectFormatVersion, scheme: Scheme, load: Load,
     Ghost(image): Ghost<Seq<u8>>, Ghost(index): Ghost<Map<ObjectId, ArenaLocation>>,
-) -> (out: Result<Collected, ()>)
-    where F: Fn(&[u8]) -> Option<K> + Copy,
-        Load: Fn(&P, ObjectId) -> Result<ObjectRecord, E> + Copy,
+) -> (out: Result<ObjectId, ()>)
+    where Load: Fn(&P, ObjectId) -> Result<ObjectRecord, E> + Copy,
     requires
         hosted_recovered_roots::retained(recovered, image, index, scheme),
         obeys_cmp::<P>(), obeys_cmp_concrete_eq::<P>(),
-        obeys_cmp::<ObjectId>(), obeys_cmp_concrete_eq::<ObjectId>(),
-        obeys_cmp::<Vec<u8>>(), obeys_cmp_deep_eq::<Vec<u8>>(),
         forall|p: &P, id: ObjectId| #[trigger] load.requires((p, id)),
-        forall|key: &[u8]| #[trigger] check.requires((key,)),
         forall|p: &P, id: ObjectId, record: ObjectRecord|
             #[trigger] load.ensures((p, id), Ok(record)) ==> recovered.records@.contains_key(id)
                 && media_record(image, (id, index[id]), scheme, record),
-    ensures out matches Ok((head, updates, witness)) ==>
-        recovered_kv_head(recovered, *system, head)
-        && vstd::std_specs::btree::btree_map_inv(&updates)
-        && updates.deep_view() == fold::chain_slots(witness@.0)
-        && authenticated_chain(recovered, image, index, scheme, head, tree, depth,
-            version, check, updates.deep_view(), witness@.0, witness@.1),
+    ensures out matches Ok(head) ==> recovered_kv_head(recovered, *system, head),
 {
     let root = *recovered.roots.get(system).ok_or(())?;
     let ghost stable = &image;
@@ -379,6 +361,59 @@ pub(crate) fn collect_from_recovered_mount_root<P: Ord, E, K, F, Load>(
             && edge.fields() == (KV@, head, crate::ReferenceKind::Owns));
         certify_kv_head(recovered, stable, locations, scheme, *system, graph.state_id, head);
     }
+    Ok(head)
+}
+
+pub(crate) fn read_retained_projection_head<P: Ord, E, K, Load, Check>(
+    recovered: &Loaded<P>, owner: &P, id: ObjectId, version: ObjectFormatVersion, scheme: Scheme,
+    load: Load, check: Check, Ghost(image): Ghost<&Seq<u8>>, Ghost(index): Ghost<&Map<ObjectId, ArenaLocation>>,
+) -> (out: Result<Head, projection_record::LoadError<E, K>>)
+    where Load: FnOnce(&P, ObjectId) -> Result<ObjectRecord, E>,
+        Check: Fn(&[u8]) -> Option<K> + Copy,
+    requires
+        hosted_recovered_roots::retained(recovered, *image, *index, scheme),
+        load.requires((owner, id)),
+        forall|key: &[u8]| #[trigger] check.requires((key,)),
+        forall|record: ObjectRecord| #[trigger] load.ensures((owner, id), Ok(record)) ==>
+            recovered.records@.contains_key(id) && media_record(*image, (id, (*index)[id]), scheme, record),
+    ensures out matches Ok(head) ==> authenticated_head(recovered, *image, *index, scheme, id, version, check, head),
+{
+    let out = projection_record::read_owned_at(owner, id, version, ROOT_LABEL, load, check);
+    proof {
+        if let Ok(head) = &out {
+            let record = choose|r: ObjectRecord| #[trigger] load.ensures((owner, id), Ok(r))
+                && projection_record::valid(&r, version, ROOT_LABEL, check, Ok(*head));
+            certify_head(recovered, image, index, scheme, id, version, check, *head, &record);
+        }
+    }
+    out
+}
+
+pub(crate) fn collect_from_recovered_mount_root<P: Ord, E, K, F, Load>(
+    recovered: &Loaded<P>, system: &P, tree: Option<ObjectId>, depth: u64,
+    version: ObjectFormatVersion, scheme: Scheme, load: Load, check: F,
+    Ghost(image): Ghost<Seq<u8>>, Ghost(index): Ghost<Map<ObjectId, ArenaLocation>>,
+) -> (out: Result<Collected, ()>)
+    where F: Fn(&[u8]) -> Option<K> + Copy,
+        Load: Fn(&P, ObjectId) -> Result<ObjectRecord, E> + Copy,
+    requires
+        hosted_recovered_roots::retained(recovered, image, index, scheme),
+        obeys_cmp::<P>(), obeys_cmp_concrete_eq::<P>(),
+        obeys_cmp::<ObjectId>(), obeys_cmp_concrete_eq::<ObjectId>(),
+        obeys_cmp::<Vec<u8>>(), obeys_cmp_deep_eq::<Vec<u8>>(),
+        forall|p: &P, id: ObjectId| #[trigger] load.requires((p, id)),
+        forall|key: &[u8]| #[trigger] check.requires((key,)),
+        forall|p: &P, id: ObjectId, record: ObjectRecord|
+            #[trigger] load.ensures((p, id), Ok(record)) ==> recovered.records@.contains_key(id)
+                && media_record(image, (id, index[id]), scheme, record),
+    ensures out matches Ok((head, updates, witness)) ==>
+        recovered_kv_head(recovered, *system, head)
+        && vstd::std_specs::btree::btree_map_inv(&updates)
+        && updates.deep_view() == fold::chain_slots(witness@.0)
+        && authenticated_chain(recovered, image, index, scheme, head, tree, depth,
+            version, check, updates.deep_view(), witness@.0, witness@.1),
+{
+    let head = recovered_mount_head(recovered, system, version, scheme, load, Ghost(image), Ghost(index))?;
     let selected = collect_retained_checkpoint_slots(
         recovered, system, head, tree, depth, version, scheme, load, check, Ghost(image), Ghost(index),
     );
