@@ -131,14 +131,18 @@ pub enum KernelClientError {
         /// The response topic the client was awaiting.
         topic: String,
     },
-    /// Building or serialising the outbound request failed. Maps to 500.
+    /// Constructing the outbound request failed before it reached the socket.
+    /// A frame that cannot be encoded is reported as [`Send`](Self::Send).
+    /// Maps to 500.
     #[error("failed to build kernel request")]
     Build {
-        /// The underlying serialisation / message-construction error.
+        /// The underlying message-construction error.
         #[source]
         source: anyhow::Error,
     },
-    /// Encoding or sending the request frame on the socket failed.
+    /// Encoding or sending the request frame failed. This covers frame
+    /// encoding and the length check, which run before any bytes are written,
+    /// as well as the socket write. Maps to 500.
     #[error("failed to send kernel request on {topic}")]
     Send {
         /// The topic of the outbound request.
@@ -331,7 +335,8 @@ impl KernelClient {
     /// # Errors
     /// Returns [`KernelClientError`]: `Timeout` on the inactivity window or the
     /// overall [`MAX_TOTAL`] ceiling (the gateway maps this to 504),
-    /// `ConnectionLost` on a dead socket, `Build` on serialise/send failure, and
+    /// `ConnectionLost` on a dead socket, `Build` when the request cannot be
+    /// constructed, `Send` when its frame cannot be encoded or written, and
     /// `Deserialize` on a frame that is not a [`KernelResponse`] — all 500.
     pub async fn request(
         &mut self,
@@ -888,7 +893,12 @@ mod tests {
             if topic.starts_with("astrid.v1.request.status.")),
             "{err:?}"
         );
-        assert!(std::error::Error::source(&err).is_some());
+        let cause = std::iter::successors(std::error::Error::source(&err), |error| error.source())
+            .find_map(|error| error.downcast_ref::<std::io::Error>());
+        assert!(
+            cause.is_some_and(|io| io.kind() == std::io::ErrorKind::BrokenPipe),
+            "{err:?}"
+        );
     }
 
     /// `ConnectionLost` preserves its underlying [`ReadError`] as a `#[source]`
