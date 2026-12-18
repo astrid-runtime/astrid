@@ -2,7 +2,9 @@
 
 use crate::hosted_volume_append_crash::{AppendCut, append_cut_retains_positioned_record, retained_at_append_cut};
 use crate::hosted_volume_footer::{self as footer, PayloadSpan, ScanPayloadError, read_scan_payload};
-use crate::hosted_volume_operation::Operation;
+use crate::hosted_volume_operation::{
+    METADATA_TRANSACTION_REGION_BYTES, Operation, is_metadata_transaction_envelope,
+};
 use crate::hosted_volume_record::{RECORD_FIXED_BYTES, RECORD_MAGIC};
 use crate::positional_read::Media;
 use crate::hosted_volume_metadata_mutation::VolumeMetadataMutation;
@@ -258,7 +260,8 @@ pub(crate) fn select_retained_compaction_payload<M:Media>(
         footer::record_word(record.take(RECORD_FIXED_BYTES as int),27)==0,
         ({
             let name=vstd::bytes::spec_u16_from_le_bytes(record.subrange(25,27));
-            &&& 0<name<=name_limit
+            &&& name==METADATA_TRANSACTION_REGION_BYTES.len() && name<=name_limit
+            &&& crate::storage_fields::at(record,RECORD_FIXED_BYTES as int,METADATA_TRANSACTION_REGION_BYTES@)
             &&& payload.len()==footer::record_word(record.take(RECORD_FIXED_BYTES as int),35)
             &&& RECORD_FIXED_BYTES+name as int+payload.len()==record.len()
             &&& crate::storage_fields::at(record,RECORD_FIXED_BYTES as int+name,payload)
@@ -284,8 +287,12 @@ pub(crate) fn select_retained_compaction_payload<M:Media>(
     let Some((span,(sequence,operation,logical_offset,_)))=
         footer::decode_fixed_record(&fixed,offset,physical_end,name_limit)
     else { return Err(CompactionHeaderError::InvalidEnvelope); };
-    if sequence!=previous.saturating_add(1) || operation!=Operation::MetadataTransaction as u8
-        || logical_offset!=0 {
+    let name=match footer::read_record_name(media,&span) {
+        Ok(bytes)=>bytes,
+        Err(error)=>return Err(CompactionHeaderError::Read(error)),
+    };
+    if sequence!=previous.saturating_add(1)
+        || !is_metadata_transaction_envelope(operation,&name,logical_offset) {
         return Err(CompactionHeaderError::InvalidEnvelope);
     }
     proof {
@@ -294,6 +301,7 @@ pub(crate) fn select_retained_compaction_payload<M:Media>(
             media.image(),offset as int,record,RECORD_FIXED_BYTES as int+span.name_len,payload.len() as int,
         );
     }
+    assert(name@==METADATA_TRANSACTION_REGION_BYTES@);
     Ok(span.payload())
 }
 

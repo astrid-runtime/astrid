@@ -41,10 +41,12 @@ authenticates that buffer before passing it to the decoder. A read or
 authentication error leaves the region map untouched. At a certified
 cursor after the record barrier, the recovery header decoder derives
 the metadata transaction payload interval from the retained fixed
-header, even when footer publication was interrupted. The remaining
-composition connects the preceding namespace replay to that cursor,
-checks the metadata region name, and threads the derived interval
-into the buffered replay and subsequent journal open.
+header, even when footer publication was interrupted. Both production
+recovery and the retained-record proof use the same envelope check for
+the operation tag, canonical region name, and zero logical offset.
+The remaining composition connects the preceding namespace replay to
+that cursor and threads the derived interval into buffered replay and
+the subsequent journal open.
 
 A successful recovery scan over a certified replacement snapshot and its
 accepted suffix reconstructs the owner table from those bytes. If the

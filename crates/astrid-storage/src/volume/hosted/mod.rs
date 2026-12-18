@@ -47,8 +47,7 @@ const VOLUME_MAGIC: [u8; 8] = *b"ASTVOL1\0";
 // A complete record must overwrite the entire known footer. An interrupted
 // prefix shorter than the fixed header cannot be mistaken for a new record.
 const _: () = assert!(RECORD_FIXED_BYTES > recover::FOOTER_BYTES);
-const METADATA_TRANSACTION_REGION: &str = "system/volume-metadata-transaction";
-use operation::COMMIT_REGION;
+use operation::{COMMIT_REGION, METADATA_TRANSACTION_REGION};
 
 struct AppendedRecord {
     payload_offset: u64,

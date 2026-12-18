@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "metadata transaction recovery accepts a noncanonical region name",
+            Path("crates/astrid-storage/src/volume/hosted/operation.rs"),
+            lambda text: replace_once(
+                text,
+                "        && identical_journal_bytes(name,&METADATA_TRANSACTION_REGION_BYTES)",
+                "",
+            ),
+        ),
+        (
             "retained compaction header is read from a different scan cursor",
             Path("verification/hosted_volume_compaction_replay.rs"),
             lambda text: replace_once(

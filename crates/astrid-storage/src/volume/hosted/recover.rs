@@ -7,9 +7,9 @@ use std::fs::File;
 use std::io::{self, Seek, SeekFrom, Write};
 
 use super::{
-    CheckpointFormat, MAX_REGION_NAME_BYTES, METADATA_TRANSACTION_REGION, Operation,
-    RECORD_FIXED_BYTES, RECORD_MAGIC, RegionState, VOLUME_MAGIC, VolumeRegion, invalid_transition,
-    metadata_apply_error, metadata_decode_error, metadata_replay, truncate_region,
+    CheckpointFormat, MAX_REGION_NAME_BYTES, Operation, RECORD_FIXED_BYTES, RECORD_MAGIC,
+    RegionState, VOLUME_MAGIC, VolumeRegion, invalid_transition, metadata_apply_error,
+    metadata_decode_error, metadata_replay, truncate_region,
 };
 
 mod index;
@@ -18,7 +18,7 @@ mod region_create;
 mod snapshot;
 use super::footer::{self, Boundary};
 use super::metadata_wire::metadata_payload_fits;
-use super::operation::is_commit_boundary;
+use super::operation::{is_commit_boundary, is_metadata_transaction_envelope};
 use snapshot::decode_region_snapshot;
 pub(super) use snapshot::{encode_region_snapshot, snapshot_bytes};
 
@@ -434,7 +434,11 @@ fn apply_record(
             )?;
         },
         Operation::MetadataTransaction => {
-            if header.name.as_str() != METADATA_TRANSACTION_REGION || header.logical_offset != 0 {
+            if !is_metadata_transaction_envelope(
+                header.operation as u8,
+                header.name.as_str().as_bytes(),
+                header.logical_offset,
+            ) {
                 return Err(invalid_transition("invalid metadata transaction envelope"));
             }
             let payload = payload
