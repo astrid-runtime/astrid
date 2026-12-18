@@ -9,15 +9,15 @@ use vstd::{laws_cmp::{obeys_cmp, obeys_cmp_concrete_eq, obeys_cmp_deep_eq}, prel
 
 verus! {
 
-spec fn mutation_value(row: crate::delta_mutation::Mutation) -> Option<Result<Seq<u8>, (ObjectId, u64)>> {
+pub(crate) open spec fn mutation_value(row: crate::delta_mutation::Mutation) -> Option<Result<Seq<u8>, (ObjectId, u64)>> {
     match row.value { None => None, Some(slot) => Some(slot.slot_view()) }
 }
 
-spec fn same_row(a: crate::delta_mutation::Mutation, b: crate::delta_mutation::Mutation) -> bool {
+pub(crate) open spec fn same_row(a: crate::delta_mutation::Mutation, b: crate::delta_mutation::Mutation) -> bool {
     a.key@ == b.key@ && mutation_value(a) == mutation_value(b)
 }
 
-spec fn same_head(a: Head, b: Head) -> bool {
+pub(crate) open spec fn same_head(a: Head, b: Head) -> bool {
     match (a, b) {
         (Head::Checkpoint { .. }, Head::Checkpoint { .. }) => a == b,
         (Head::Delta { previous, depth, delta_bytes, mutations, totals },
@@ -167,7 +167,7 @@ spec fn step_head(steps: Seq<Step>, end: Option<ObjectId>, i: int) -> Head {
     }
 }
 
-spec fn authenticated_head<P: Ord, K, F: Fn(&[u8]) -> Option<K>>(
+pub(crate) closed spec fn authenticated_head<P: Ord, K, F: Fn(&[u8]) -> Option<K>>(
     recovered: &Loaded<P>, image: Seq<u8>, index: Map<ObjectId, ArenaLocation>,
     scheme: Scheme, id: ObjectId, version: ObjectFormatVersion, check: F, head: Head,
 ) -> bool {
@@ -177,7 +177,7 @@ spec fn authenticated_head<P: Ord, K, F: Fn(&[u8]) -> Option<K>>(
         && projection_record::valid(&record, version, ROOT_LABEL, check, Ok(head))
 }
 
-proof fn same_authenticated_head<P: Ord, E, F, Left, Right>(
+pub(crate) proof fn same_authenticated_head<P: Ord, E, F, Left, Right>(
     recovered: &Loaded<P>, image: Seq<u8>, index: Map<ObjectId, ArenaLocation>,
     scheme: Scheme, id: ObjectId, version: ObjectFormatVersion, left: Left, right: Right,
     a: Head, b: Head,

@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "checkpoint reconciliation authenticates only the first replay",
+            Path("verification/hosted_checkpoint_cold_slot.rs"),
+            lambda text: replace_once(
+                text,
+                "            check_left, check_right, a, b);",
+                "            check_left, check_right, a, a);",
+            ),
+        ),
+        (
             "authenticated projection comparison substitutes the first decode for the second",
             Path("verification/hosted_checkpoint_compaction.rs"),
             lambda text: replace_once(

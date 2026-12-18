@@ -18,7 +18,13 @@ spec fn agreeing_reads<P, E, F, Left, Right>(owner: &P, left: Left, right: Right
 {
     forall|id: ObjectId, a: crate::delta_chain::Head, b: crate::delta_chain::Head|
         #[trigger] left.ensures((owner, id), Ok(a))
-        && #[trigger] right.ensures((owner, id), Ok(b)) ==> a == b
+        && #[trigger] right.ensures((owner, id), Ok(b)) ==> compaction::same_head(a, b)
+}
+
+spec fn same_keys(a: Step, b: Step) -> bool {
+    a.mutations@.len() == b.mutations@.len()
+    && forall|j: int| 0 <= j < a.mutations@.len() ==>
+        (#[trigger] a.mutations@[j]).key@ == (#[trigger] b.mutations@[j]).key@
 }
 
 spec fn cursor(steps: Seq<Step>, end: Option<ObjectId>, i: int) -> Option<ObjectId> {
@@ -43,7 +49,7 @@ proof fn same_replayed_chain<P, E, F, Left, Right>(
     ensures a.tree == b.tree, a.totals == b.totals, ae == be,
         a.newest_first@.len() == b.newest_first@.len(),
         forall|j: int| i <= j < a.newest_first@.len() ==>
-            (#[trigger] a.newest_first@[j]) == b.newest_first@[j],
+            #[trigger] same_keys(a.newest_first@[j], b.newest_first@[j]),
     decreases a.newest_first@.len() - i,
 {
     use crate::delta_chain::{self, Head};
@@ -68,10 +74,15 @@ proof fn same_replayed_chain<P, E, F, Left, Right>(
             mutations: y.mutations, totals: y.totals };
         assert(x.object == y.object);
         assert(right.ensures((owner, x.object), Ok(by)));
-        assert(ax == by);
-        assert(x == y);
+        assert(compaction::same_head(ax, by));
+        assert(same_keys(x, y)) by {
+            assert forall|j: int| 0 <= j < x.mutations@.len() implies
+                (#[trigger] x.mutations@[j]).key@ == (#[trigger] y.mutations@[j]).key@ by {
+                assert(compaction::same_row(x.mutations@[j], y.mutations@[j]));
+            }
+        }
         same_replayed_chain(owner, head, a, ae, left, b, be, right, i + 1);
-        assert forall|j: int| i <= j < aa.len() implies #[trigger] aa[j] == bb[j] by {
+        assert forall|j: int| i <= j < aa.len() implies #[trigger] same_keys(aa[j], bb[j]) by {
             if j == i {
                 assert(aa[j] == x);
             }
@@ -112,7 +123,9 @@ proof fn complete_replays_agree<P, E, F, Left, Right>(
         crate::delta_chain::complete(owner, head, b, be, right),
         agreeing_reads(owner, left, right),
     ensures a.tree == b.tree, a.totals == b.totals, ae == be,
-        a.newest_first@ == b.newest_first@,
+        a.newest_first@.len() == b.newest_first@.len(),
+        forall|j: int| 0 <= j < a.newest_first@.len() ==>
+            #[trigger] same_keys(a.newest_first@[j], b.newest_first@[j]),
 {
     use crate::delta_chain::{at, empty_end};
     if a.newest_first@.len() == 0 { empty_end(owner, head, a.newest_first@, ae, left); }
@@ -120,7 +133,6 @@ proof fn complete_replays_agree<P, E, F, Left, Right>(
     if b.newest_first@.len() == 0 { empty_end(owner, head, b.newest_first@, be, right); }
     else { at(owner, head, b.newest_first@, be, right, 0); }
     same_replayed_chain(owner, head, a, ae, left, b, be, right, 0);
-    assert(a.newest_first@ =~= b.newest_first@);
 }
 
 spec fn touches(rows: Seq<crate::delta_mutation::Mutation>, count: nat, key: Seq<u8>) -> bool {
@@ -139,6 +151,35 @@ proof fn replay_row_absence(
         replay_row_absence(rows, (count - 1) as nat, key, initial);
         assert(touches(rows, count, key)
             == (touches(rows, (count - 1) as nat, key) || rows[count - 1].key@ == key));
+    }
+}
+
+proof fn replay_absence_agrees(a: Seq<Step>, b: Seq<Step>, count: nat, key: Seq<u8>)
+    requires a.len() == b.len(), count <= a.len(),
+        forall|j: int| 0 <= j < a.len() ==> #[trigger] same_keys(a[j], b[j]),
+    ensures crate::projection_recovery::after_chain(a, count, key).is_none()
+        == crate::projection_recovery::after_chain(b, count, key).is_none(),
+    decreases count,
+{
+    if count > 0 {
+        use crate::projection_recovery::after_chain;
+        let j = a.len() - count;
+        let x = a[j].mutations@;
+        let y = b[j].mutations@;
+        assert(same_keys(a[j], b[j]));
+        assert(touches(x, x.len(), key) == touches(y, y.len(), key)) by {
+            if touches(x, x.len(), key) {
+                let k = choose|k: int| 0 <= k < x.len() && (#[trigger] x[k]).key@ == key;
+                assert(y[k].key@ == key);
+            }
+            if touches(y, y.len(), key) {
+                let k = choose|k: int| 0 <= k < y.len() && (#[trigger] y[k]).key@ == key;
+                assert(x[k].key@ == key);
+            }
+        }
+        replay_absence_agrees(a, b, (count - 1) as nat, key);
+        replay_row_absence(x, x.len(), key, after_chain(a, (count - 1) as nat, key));
+        replay_row_absence(y, y.len(), key, after_chain(b, (count - 1) as nat, key));
     }
 }
 
@@ -187,8 +228,8 @@ fn read_replayed_checkpoint<B, E, Read>(
     where Read: FnOnce(ObjectId, &[u8]) -> Result<Option<Vec<u8>>, E>,
     requires
         projection.tree == Some(root),
-        projection.overlay.presence(key@) ==
-            crate::projection_recovery::after_chain(steps, steps.len() as nat, key@),
+        crate::projection_recovery::after_chain(steps, steps.len() as nat, key@).is_none()
+            ==> projection.overlay.presence(key@).is_none(),
         !crate::checkpoint_fold::chain_slots(steps).contains_key(key@),
         read.requires((root, key)),
     ensures read.ensures((root, key), out),
@@ -204,20 +245,28 @@ fn read_replayed_checkpoint<B, E, Read>(
 
 /// Reconcile the projection returned by the production replay with a
 /// second, complete walk before using its absence result at point read.
-fn read_agreeing_replayed_checkpoint<P, B, V, E, F, Left, Right, Measure, Read>(
+fn read_agreeing_replayed_checkpoint<P: Ord, B, V, E, F, K, L, Left, Right, Measure, Read, CheckLeft, CheckRight>(
     owner: &P, head: ObjectId, captured: &(crate::memo_projection::Projection<B>, V), key: &[u8],
     root: ObjectId, Ghost(chain): Ghost<crate::delta_chain::Chain>, Ghost(end): Ghost<Option<ObjectId>>,
     Ghost(left): Ghost<Left>, Ghost(right): Ghost<Right>, Ghost(measure): Ghost<Measure>, read: Read,
+    Ghost(recovered): Ghost<Loaded<P>>, Ghost(image): Ghost<Seq<u8>>, Ghost(index): Ghost<Map<ObjectId, ArenaLocation>>,
+    scheme: Scheme, version: ObjectFormatVersion, Ghost(check_left): Ghost<CheckLeft>, Ghost(check_right): Ghost<CheckRight>,
 ) -> (out: Result<Option<Vec<u8>>, E>)
     where Left: Fn(&P, ObjectId) -> Result<crate::delta_chain::Head, F>,
         Right: Fn(&P, ObjectId) -> Result<crate::delta_chain::Head, E>,
         Measure: FnOnce(&P, Option<ObjectId>) ->
             Result<crate::projection_recovery::Measured<B, V>, F>,
         Read: FnOnce(ObjectId, &[u8]) -> Result<Option<Vec<u8>>, E>,
+        CheckLeft: Fn(&[u8]) -> Option<K>, CheckRight: Fn(&[u8]) -> Option<L>,
     requires
         crate::projection_recovery::recovered(owner, head, left, measure, *captured),
         crate::delta_chain::complete(owner, head, chain, end, right),
-        agreeing_reads(owner, left, right),
+        forall|id: ObjectId, a: crate::delta_chain::Head|
+            #[trigger] left.ensures((owner, id), Ok(a)) ==>
+                compaction::authenticated_head(&recovered, image, index, scheme, id, version, check_left, a),
+        forall|id: ObjectId, b: crate::delta_chain::Head|
+            #[trigger] right.ensures((owner, id), Ok(b)) ==>
+                compaction::authenticated_head(&recovered, image, index, scheme, id, version, check_right, b),
         chain.tree == Some(root),
         !crate::checkpoint_fold::chain_slots(chain.newest_first@).contains_key(key@),
         read.requires((root, key)),
@@ -225,6 +274,8 @@ fn read_agreeing_replayed_checkpoint<P, B, V, E, F, Left, Right, Measure, Read>(
 {
     proof {
         use crate::{delta_chain, projection_recovery};
+        retained_adapters_agree(&recovered, owner, image, index, scheme, version,
+            left, right, check_left, check_right);
         let (production, terminal, measured) = choose|
             production: delta_chain::Chain, terminal: Option<ObjectId>,
             measured: projection_recovery::Measured<B, V>|
@@ -235,8 +286,38 @@ fn read_agreeing_replayed_checkpoint<P, B, V, E, F, Left, Right, Measure, Read>(
                     == projection_recovery::after_chain(
                         production.newest_first@, production.newest_first@.len() as nat, address));
         complete_replays_agree(owner, head, production, terminal, left, chain, end, right);
+        assert(captured.0.tree == Some(root));
+        replay_absence_agrees(production.newest_first@, chain.newest_first@,
+            production.newest_first@.len() as nat, key@);
     }
     read_replayed_checkpoint(&captured.0, key, Ghost(chain.newest_first@), root, read)
+}
+
+/// Both adapters must authenticate successful reads against this one
+/// recovered arena index. Agreement follows from those observations.
+proof fn retained_adapters_agree<P: Ord, E, F, K, L, Left, Right, CheckLeft, CheckRight>(
+    recovered: &Loaded<P>, owner: &P, image: Seq<u8>, index: Map<ObjectId, ArenaLocation>,
+    scheme: Scheme, version: ObjectFormatVersion,
+    left: Left, right: Right, check_left: CheckLeft, check_right: CheckRight,
+)
+    where Left: Fn(&P, ObjectId) -> Result<crate::delta_chain::Head, E>,
+        Right: Fn(&P, ObjectId) -> Result<crate::delta_chain::Head, F>,
+        CheckLeft: Fn(&[u8]) -> Option<K>, CheckRight: Fn(&[u8]) -> Option<L>,
+    requires
+        forall|id: ObjectId, a: crate::delta_chain::Head|
+            #[trigger] left.ensures((owner, id), Ok(a)) ==>
+                compaction::authenticated_head(recovered, image, index, scheme, id, version, check_left, a),
+        forall|id: ObjectId, b: crate::delta_chain::Head|
+            #[trigger] right.ensures((owner, id), Ok(b)) ==>
+                compaction::authenticated_head(recovered, image, index, scheme, id, version, check_right, b),
+    ensures agreeing_reads(owner, left, right),
+{
+    assert forall|id: ObjectId, a: crate::delta_chain::Head, b: crate::delta_chain::Head|
+        #[trigger] left.ensures((owner, id), Ok(a))
+        && #[trigger] right.ensures((owner, id), Ok(b)) implies compaction::same_head(a, b) by {
+        compaction::same_authenticated_head(recovered, image, index, scheme, id, version,
+            check_left, check_right, a, b);
+    }
 }
 
 spec fn retained_page<P: Ord>(
