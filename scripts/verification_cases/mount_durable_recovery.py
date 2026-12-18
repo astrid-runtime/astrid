@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "retained WAL cold recovery substitutes an empty root journal transcript",
+            Path("verification/hosted_cold_journal.rs"),
+            lambda text: replace_once(
+                text,
+                "    let out=recover(reader,end,scheme,limit,hash,decode,recode,Ghost(rows));",
+                "    let out=recover(reader,end,scheme,limit,hash,decode,recode,Ghost(Seq::empty()));",
+            ),
+        ),
+        (
             "retained WAL retirement loses the preserved watermark root table",
             Path("verification/hosted_folded_writer.rs"),
             lambda text: replace_once(

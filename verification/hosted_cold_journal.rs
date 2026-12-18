@@ -627,6 +627,59 @@ fn recover_appended<R:scan::FrameReader,P:Ord,H,D,C>(reader:&mut R,end:u64,schem
     }
     out
 }
+/// Reopen the journal stabilized by WAL retirement and select the
+/// actual winning System row, including its physical offset.
+fn recover_retired_watermark<R:scan::FrameReader,P:Ord,H,D,C,S:crate::group_frontier::ResizeWal>(
+    reader:&mut R,sink:&S,end:u64,scheme:root_wire::Scheme,limit:u64,hash:H,decode:D,recode:C,
+    Ghost(rows):Ghost<Seq<Row<P>>>,Ghost(owner):Ghost<P>,
+    Ghost(folded):Ghost<Map<P,RootState>>,Ghost(values):Ghost<Map<RootState,Seq<u8>>>,
+    namespace:u64,minimum:u64,
+) -> (out:Result<BTreeMap<P,(RootState,u64)>,(u64,Failure<R::Error>)>)
+    where H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,D:Fn(&[u8])->Option<P>+Copy,C:Fn(&P)->Vec<u8>+Copy,
+    requires
+        sink.stable_image()==Seq::<u8>::empty(),
+        old(reader).target()==sink.roots_target(),
+        sink.canonical_stable().get(crate::recovery_barrier::Target::Roots)==Some(old(reader).image()),
+        old(reader).position()==0,end==old(reader).image().len(),
+        readable(rows,old(reader).image(),end,scheme,limit,hash,decode,recode),
+        folded==prefix(rows,rows.len()).map_values(|entry:(RootState,u64)| entry.0),
+        folded.contains_key(owner),values.contains_key(folded[owner]),
+        crate::mount_watermark_codec::decoded_mount_watermark(values[folded[owner]])
+            matches Some((ns,sequence)) && ns==namespace && sequence>=minimum,
+    ensures out matches Ok(table) ==> {
+        &&& table@.contains_key(owner) && table@[owner].0==folded[owner]
+        &&& crate::mount_watermark_codec::decoded_mount_watermark(values[table@[owner].0])
+            matches Some((ns,sequence)) && ns==namespace && sequence>=minimum
+        &&& final(reader).target()==sink.roots_target()
+        &&& sink.canonical_stable().get(crate::recovery_barrier::Target::Roots)==Some(final(reader).image())
+        &&& exists|i:int| 0<=i<rows.len() && (#[trigger] rows[i]).key==owner
+            && rows[i].root==table@[owner].0 && rows[i].loc.offset==table@[owner].1
+            && rows[i].frames(final(reader).image(),scheme,limit,hash)
+    },
+{
+    let out=recover(reader,end,scheme,limit,hash,decode,recode,Ghost(rows));
+    proof {
+        if let Ok(table)=&out {
+            assert(table@.contains_key(owner));
+            assert(table@[owner].0==folded[owner]);
+            let i=last_owner_row(rows,rows.len(),owner);
+            assert(rows[i].frames(reader.image(),scheme,limit,hash));
+        }
+    }
+    out
+}
+
+proof fn last_owner_row<P>(rows:Seq<Row<P>>,n:nat,owner:P) -> (i:int)
+    requires n<=rows.len(),prefix(rows,n).contains_key(owner),
+    ensures 0<=i<n,rows[i].key==owner,
+        prefix(rows,n)[owner]==(rows[i].root,rows[i].loc.offset),
+    decreases n,
+{
+    assert(n>0);
+    if rows[n-1].key==owner { (n-1) as int }
+    else {last_owner_row(rows,(n-1) as nat,owner)}
+}
+
 }
 
 #[path = "hosted_native_checkpoint.rs"]
