@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "retained WAL cold replay certifies the prior bytes instead of the packed append",
+            Path("verification/hosted_cold_journal.rs"),
+            lambda text: replace_once(
+                text,
+                "    let certified_image=image;",
+                "    let certified_image=before;",
+            ),
+        ),
+        (
             "retained WAL cold recovery substitutes an empty root journal transcript",
             Path("verification/hosted_cold_journal.rs"),
             lambda text: replace_once(

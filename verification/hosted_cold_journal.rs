@@ -627,6 +627,26 @@ fn recover_appended<R:scan::FrameReader,P:Ord,H,D,C>(reader:&mut R,end:u64,schem
     }
     out
 }
+/// Carry the certificate for the packed append to the stable journal
+/// that cold replay will open, including any initial compacted snapshot.
+proof fn certify_retired_checkpoint<P,H>(
+    before:Seq<u8>,image:Seq<u8>,stable:Seq<u8>,
+    first:InitialSnapshot<P>,earlier:Seq<Row<P>>,transitions:Seq<Transition<P>>,
+    names:spec_fn(P)->Seq<u8>,locs:Seq<ArenaLocation>,scheme:root_wire::Scheme,limit:u64,hash:H,
+)
+    where H:Fn([u8;8],u64,&[u8])->[u8;32],
+    requires
+        stable==image,before.len()<image.len(),
+        locs.len()==transitions.len()>0,
+        certified(first, earlier+checkpoint_rows(transitions,names,locs), image, names,scheme,limit,hash),
+    ensures certified(first,earlier+checkpoint_rows(transitions,names,locs),stable,names,scheme,limit,hash),
+{
+    let certified_image=image;
+    assert(certified_image==stable);
+    assert(certified(first,earlier+checkpoint_rows(transitions,names,locs),
+        certified_image,names,scheme,limit,hash));
+}
+
 /// Reopen the journal stabilized by WAL retirement and select the
 /// actual winning System row, including its physical offset.
 fn recover_retired_watermark<R:scan::FrameReader,P:Ord,H,D,C,S:crate::group_frontier::ResizeWal>(
