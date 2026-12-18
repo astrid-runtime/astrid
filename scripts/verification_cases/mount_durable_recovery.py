@@ -8,6 +8,11 @@ from .common import replace_once
 def defects():
     return [
         (
+            "cold watermark decoding reads the first delta row instead of its packed interval",
+            Path("verification/hosted_retired_watermark.rs"),
+            lambda text: replace_once(text, "    let mut cursor=at;", "    let mut cursor=37usize;"),
+        ),
+        (
             "retired WAL watermark read substitutes a constant for the retained KV value",
             Path("verification/hosted_retired_watermark.rs"),
             lambda text: replace_once(

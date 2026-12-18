@@ -61,4 +61,128 @@ fn read_retired_system_watermark<P:Ord,S:crate::group_frontier::ResizeWal,Load>(
         scheme,Ghost(image),Ghost(index),Ghost(rows),Ghost(expected))
 }
 
+/// A watermark can occupy any row in a measured delta. The selected
+/// wire interval must be the one produced by the delta writer.
+fn read_packed_watermark_row(
+    component:&ObjectRecord,predecessor:&crate::delta_writer::DeltaPredecessor,
+    totals:crate::checkpoint_totals::NodeTotals,version:ObjectFormatVersion,
+    at:usize,ordinal:usize,Ghost(rows):Ghost<Seq<crate::delta_mutation::Mutation>>,
+    Ghost(expected):Ghost<Seq<u8>>,
+) -> (out:Result<(u64,u64),()>)
+    requires
+        crate::delta_writer::encodes(*component,version,predecessor.head,
+            predecessor.depth,predecessor.bytes,rows,totals),
+        ordinal<rows.len(),
+        at as int==37+crate::delta_writer::body_prefix(rows,ordinal as nat).len(),
+        rows[ordinal as int].key@==crate::hosted_mount_generation::mount_watermark_address(),
+        rows[ordinal as int].value matches Some(crate::checkpoint_value::ValueSlot::Inline(value))
+            && value@==expected && expected.len()==16,
+    ensures out.is_ok() ==> out.ok()==crate::mount_watermark_codec::decoded_mount_watermark(expected),
+{
+    use crate::{checkpoint_key_field,checkpoint_value::ValueSlot,delta_mutation,storage_words};
+    let bytes=component.canonical_bytes();
+    let refs=component.references();
+    let ghost wire=rows[ordinal as int];
+    let ghost address=crate::hosted_mount_generation::mount_watermark_address();
+    let ghost width=address.len() as int;
+    let ghost tag=at as int+4+width;
+    proof {
+        packed_delta_interval(rows,ordinal as nat,rows.len() as nat);
+        let body=crate::delta_writer::body_prefix(rows,rows.len() as nat);
+        let charge=crate::delta_batch::usage(rows,rows.len() as nat).0;
+        let header=crate::delta_header::Header {
+            depth:(predecessor.depth+1) as u64,delta_bytes:(predecessor.bytes+charge) as u64,
+            entries:totals.entries,quota_bytes:totals.quota_bytes,count:rows.len() as u32,
+        };
+        opaque_delta_header_length(header);
+        let prefix=seq![crate::projection_record::DELTA]+header.wire();
+        assert(prefix.len()==37);
+        assert(bytes@ =~= prefix+body);
+        let start=crate::delta_writer::body_prefix(rows,ordinal as nat).len() as int;
+        translate_packed_interval(prefix,body,start,wire.payload());
+        assert(bytes@.subrange(at as int,at as int+wire.payload().len())==wire.payload());
+        assert(wire.payload().subrange(4,4+width) =~= address);
+        assert(bytes@.subrange(at as int+4,tag) =~= wire.payload().subrange(4,4+width));
+        vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
+        assert(bytes@.subrange(at as int,at as int+4) =~= storage_words::word32(width as u32));
+        checkpoint_key_field::encoded_length(bytes@,at as int,width as u32);
+        assert(bytes@.subrange(at as int+4,tag) =~= address);
+        let value=wire.value.unwrap()->Inline_0;
+        let payload=wire.payload();
+        let ending=seq![delta_mutation::INLINE]+vstd::bytes::spec_u64_to_le_bytes(16)+expected;
+        let key=storage_words::word32(width as u32)+address;
+        assert(value@==expected);
+        assert(payload =~= key+ending);
+        assert(key.len()==4+width);
+        assert(payload.len()==width+29);
+        assert(bytes@.subrange(tag,tag+25) =~= payload.subrange(key.len() as int,payload.len() as int));
+        assert(payload.subrange(key.len() as int,payload.len() as int) =~= ending);
+        inline_watermark_fields(bytes@,tag,expected);
+    }
+    let mut cursor=at;
+    let row=delta_mutation::Mutation::decode(bytes,&mut cursor,refs,ordinal,
+        |_:&[u8]| -> (out:Option<()>) ensures out.is_none() { None },
+    ).map_err(|_| ())?;
+    assert(row.key@==address);
+    assert(row.value matches Some(ValueSlot::Inline(value)) && value@==expected);
+    let Some(ValueSlot::Inline(value))=row.value else {return Err(());};
+    crate::mount_watermark_codec::read_mount_watermark_bytes(value.as_slice()).ok_or(())
+}
+
+proof fn inline_watermark_fields(bytes:Seq<u8>,tag:int,value:Seq<u8>)
+    requires 0<=tag && tag+25<=bytes.len(),value.len()==16,
+        bytes.subrange(tag,tag+25)==seq![crate::delta_mutation::INLINE]
+            +vstd::bytes::spec_u64_to_le_bytes(16)+value,
+    ensures bytes[tag]==crate::delta_mutation::INLINE,
+        bytes.subrange(tag+1,tag+9)==vstd::bytes::spec_u64_to_le_bytes(16),
+        bytes.subrange(tag+9,tag+25)==value,
+{
+    vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
+    let raw=bytes.subrange(tag,tag+25);
+    assert(raw[0]==bytes[tag]);
+    assert(bytes.subrange(tag+1,tag+9) =~= raw.subrange(1,9));
+    assert(bytes.subrange(tag+9,tag+25) =~= raw.subrange(9,25));
+}
+
+proof fn opaque_delta_header_length(header:crate::delta_header::Header)
+    ensures header.wire().len()==36,
+{
+    vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
+    assert(crate::storage_words::word32(header.count).len()==4);
+}
+
+proof fn translate_packed_interval(prefix:Seq<u8>,body:Seq<u8>,start:int,selected:Seq<u8>)
+    requires 0<=start && start+selected.len()<=body.len(),body.subrange(start,start+selected.len())==selected,
+    ensures (prefix+body).subrange(prefix.len() as int+start,
+        prefix.len() as int+start+selected.len())==selected,
+{
+    assert((prefix+body).subrange(prefix.len() as int+start,
+        prefix.len() as int+start+selected.len()) =~= body.subrange(start,start+selected.len()));
+}
+
+proof fn packed_delta_interval(rows:Seq<crate::delta_mutation::Mutation>,ordinal:nat,n:nat)
+    requires ordinal<n<=rows.len(),
+    ensures ({
+        let before=crate::delta_writer::body_prefix(rows,ordinal).len() as int;
+        let body=crate::delta_writer::body_prefix(rows,n);
+        let selected=rows[ordinal as int].payload();
+        &&& before+selected.len()<=body.len()
+        &&& body.subrange(before,before+selected.len())==selected
+    }),
+    decreases n-ordinal,
+{
+    let before=crate::delta_writer::body_prefix(rows,ordinal).len() as int;
+    let selected=rows[ordinal as int].payload();
+    let prior=crate::delta_writer::body_prefix(rows,(n-1) as nat);
+    let body=crate::delta_writer::body_prefix(rows,n);
+    assert(body==prior+rows[n-1].payload());
+    if n>ordinal+1 {
+        packed_delta_interval(rows,ordinal,(n-1) as nat);
+        assert(body.subrange(before,before+selected.len()) =~= prior.subrange(before,before+selected.len()));
+    } else {
+        assert(prior.len()==before);
+        assert(body.subrange(before,body.len() as int) =~= selected);
+    }
+}
+
 }
