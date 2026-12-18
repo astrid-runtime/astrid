@@ -304,6 +304,38 @@ spec fn level_counts_valid(pages: Seq<Loaded>) -> bool {
     }
 }
 
+/// A successfully parsed native page has the row total needed by the
+/// checkpoint layout proof. This is a fact about its decoded record.
+proof fn parsed_page_counts<E, Validate: Fn(&[u8]) -> Result<(), E>>(
+    record: &crate::ObjectRecord, page: Loaded, validate: Validate,
+)
+    requires crate::checkpoint_record::parsed(record, page.node, validate),
+    ensures match page.node {
+        crate::checkpoint_page::Node::Leaf(leaf) =>
+            leaf.entries.len() > 0 && leaf.totals.entries == leaf.entries.len(),
+        crate::checkpoint_page::Node::Branch(branch) =>
+            branch.totals.entries as nat == crate::checkpoint_summary::counts(
+                branch.children@, branch.children@.len()).0,
+    },
+{
+    let fields = record.contents();
+    match page.node {
+        crate::checkpoint_page::Node::Leaf(leaf) => {
+            let (h, start) = choose|h: crate::checkpoint_branch::Header, start: usize|
+                #[trigger] crate::checkpoint_header::present(fields.2, crate::checkpoint_header::Kind::Leaf, h, start)
+                && crate::checkpoint_leaf_record::body(fields.2, fields.3, start, h, validate, Ok(leaf));
+            assert(crate::checkpoint_leaf_record::body(fields.2, fields.3, start, h, validate, Ok(leaf)));
+            assert(h.count > 0);
+        },
+        crate::checkpoint_page::Node::Branch(branch) => {
+            let (h, start) = choose|h: crate::checkpoint_branch::Header, start: usize|
+                #[trigger] crate::checkpoint_header::present(fields.2, crate::checkpoint_header::Kind::Branch, h, start)
+                && h.field_outcome(fields.2, fields.3, start, validate, Ok(branch));
+            assert(h.field_outcome(fields.2, fields.3, start, validate, Ok(branch)));
+        },
+    }
+}
+
 proof fn inherit_first_row_key(page: Loaded, keys: Seq<Seq<u8>>, start: int)
     requires page.node is Branch, page.node->Branch_0.children.len() > 0,
         0 <= start < keys.len(), page.node->Branch_0.children@[0].lower_bound@ == keys[start],
@@ -314,6 +346,7 @@ proof fn inherit_first_row_key(page: Loaded, keys: Seq<Seq<u8>>, start: int)
 
 /// The root builder keeps the ordered child inventory at each lift. Extend
 /// the leaf first-row certificate to every constructed branch level.
+#[verifier::rlimit(25)]
 proof fn first_rows_at_built_level(
     levels: Seq<Seq<Loaded>>, base: Seq<Loaded>, root: Loaded, keys: Seq<Seq<u8>>, depth: int,
 )
@@ -381,6 +414,63 @@ proof fn rebuilt_checkpoint_row_layout(
         sum_page_pointer_prefix(lower, lower.len());
         assert(children.len() == lower.len());
     }
+}
+
+/// A retained record graph that decodes to the built pages supplies the
+/// count premises of the layout proof directly from the decoder contract.
+#[verifier::rlimit(35)]
+proof fn decoded_checkpoint_row_layout<E, Validate: Fn(&[u8]) -> Result<(), E>>(
+    levels: Seq<Seq<Loaded>>, leaves: Seq<Loaded>, root: Loaded, rows: Seq<Row>,
+    records: Map<ObjectId, crate::ObjectRecord>, validate: Validate, depth: int,
+)
+    requires branch::rooted(levels, leaves, root), 0 <= depth < levels.len(),
+        coalesce::row_images(leaves) == window::images(rows),
+        forall|i: int| 0 <= i < leaves.len() ==> (#[trigger] leaves[i]).node is Leaf,
+        forall|level: int, i: int| 0 <= level < levels.len() && 0 <= i < levels[level].len() ==> {
+            let page = #[trigger] levels[level][i];
+            &&& records.contains_key(page.object)
+            &&& crate::checkpoint_record::parsed(&records[page.object], page.node, validate)
+        },
+    ensures level_first_rows(levels[depth], rows.map(|_: int, row: Row| row.key@)),
+        page_row_start(levels[depth], levels[depth].len()) == rows.len(),
+{
+    hide(crate::checkpoint_record::parsed);
+    hide(crate::checkpoint_leaf_record::body);
+    assert(levels[0] == leaves);
+    assert forall|i: int| 0 <= i < leaves.len() implies {
+        let page = #[trigger] leaves[i];
+        &&& page.node is Leaf
+        &&& page.node->Leaf_0.entries.len() > 0
+        &&& page.node.summary().entries == page.node->Leaf_0.entries.len()
+    } by {
+        let built = levels[0][i];
+        assert(levels[0][i] == leaves[i]);
+        let page = leaves[i];
+        assert(records.contains_key(built.object));
+        assert(crate::checkpoint_record::parsed(&records[built.object], built.node, validate));
+        parsed_page_counts(&records[page.object], page, validate);
+    }
+    assert forall|level: int| 0 < level < levels.len() implies level_counts_valid(#[trigger] levels[level]) by {
+        let pages = levels[level];
+        let lower = levels[level - 1];
+        assert(lower.len() > pages.len() > 0);
+        assert(branch::branch_level(pages));
+        assert forall|i: int| 0 <= i < pages.len() implies {
+            let page = #[trigger] pages[i];
+            &&& page.node is Branch
+            &&& page.node.summary().entries as nat == crate::checkpoint_summary::counts(
+                page.node->Branch_0.children@, page.node->Branch_0.children@.len()).0
+        } by {
+            let built = levels[level][i];
+            assert(levels[level][i] == pages[i]);
+            let page = pages[i];
+            assert(branch::page_children(page).len() >= 2);
+            assert(records.contains_key(built.object));
+            assert(crate::checkpoint_record::parsed(&records[built.object], built.node, validate));
+            parsed_page_counts(&records[page.object], page, validate);
+        }
+    }
+    rebuilt_checkpoint_row_layout(levels, leaves, root, rows, depth);
 }
 
 /// The production branch summary counts the entries preceding each child.

@@ -8,12 +8,21 @@ from .common import replace_once
 def defects():
     return [
         (
+            "decoded checkpoint branch claims one more entry than its children",
+            Path("verification/hosted_watermark_leaf_rebuild.rs"),
+            lambda text: replace_once(
+                text,
+                "            branch.totals.entries as nat == crate::checkpoint_summary::counts(",
+                "            branch.totals.entries as nat + 1 == crate::checkpoint_summary::counts(",
+            ),
+        ),
+        (
             "checkpoint layout claims an extra row after lifting the leaf inventory",
             Path("verification/hosted_watermark_leaf_rebuild.rs"),
             lambda text: replace_once(
                 text,
-                "        page_row_start(levels[depth], levels[depth].len()) == rows.len(),",
-                "        page_row_start(levels[depth], levels[depth].len()) == rows.len() + 1,",
+                "        page_row_start(levels[depth], levels[depth].len()) == rows.len(),\n    decreases depth,",
+                "        page_row_start(levels[depth], levels[depth].len()) == rows.len() + 1,\n    decreases depth,",
             ),
         ),
         (
