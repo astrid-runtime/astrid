@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "mount watermark comparison miss returns an accepted sequence",
+            Path("crates/astrid-storage/src/principal_state/mount_watermark/codec.rs"),
+            lambda text: replace_once(
+                text,
+                "    if committed { Some(next) } else { None }",
+                "    if committed { Some(next) } else { Some(next) }",
+            ),
+        ),
+        (
             "live mount installation ignores the pending registry identity",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/reservation.rs"),
             lambda text: replace_once(

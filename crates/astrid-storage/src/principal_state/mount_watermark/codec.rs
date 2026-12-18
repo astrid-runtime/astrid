@@ -107,6 +107,29 @@ pub(crate) fn next_mount_watermark(namespace: u64, sequence: u64) -> (next: Opti
     Some((namespace, next))
 }
 
+/// Prepare the exact rows for one compare-and-swap attempt.
+pub(crate) fn mount_watermark_update(namespace: u64, sequence: u64)
+    -> (out: Option<(u64, Vec<u8>, Vec<u8>)>)
+    requires namespace < (1u64 << 58),
+    ensures out.is_none() == (sequence == u64::MAX),
+        out matches Some((next, expected, replacement)) ==>
+            next as int == sequence as int + 1
+            && decoded_mount_watermark(expected@) == Some((namespace, sequence))
+            && decoded_mount_watermark(replacement@) == Some((namespace, next)),
+{
+    let (same_namespace, next) = next_mount_watermark(namespace, sequence)?;
+    Some((next, encode_mount_watermark_bytes(namespace, sequence),
+        encode_mount_watermark_bytes(same_namespace, next)))
+}
+
+/// A comparison miss has no successor to publish and requires a new read.
+pub(crate) fn accept_mount_watermark_update(next: u64, committed: bool)
+    -> (out: Option<u64>)
+    ensures out == if committed { Some(next) } else { None },
+{
+    if committed { Some(next) } else { None }
+}
+
 #[allow(
     clippy::arithmetic_side_effects,
     reason = "Verus checks that i < 8 at both arithmetic operations"

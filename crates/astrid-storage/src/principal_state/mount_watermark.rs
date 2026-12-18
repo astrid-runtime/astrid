@@ -108,19 +108,18 @@ impl RuntimePrincipalStore {
         &self,
         observed: MountWatermark,
     ) -> StorageResult<Option<MountWatermark>> {
-        let (namespace, sequence) =
-            codec::next_mount_watermark(observed.namespace, observed.sequence)
+        let (sequence, expected, replacement) =
+            codec::mount_watermark_update(observed.namespace, observed.sequence)
                 .ok_or_else(|| StorageError::Internal("mount sequence exhausted".to_owned()))?;
-        let next = MountWatermark {
-            namespace,
-            sequence,
-        };
-        let expected = observed.encode();
         let committed = self
             .system_control_kv(SCOPE)?
-            .compare_and_swap(KEY, Some(&expected), next.encode())
+            .compare_and_swap(KEY, Some(&expected), replacement)
             .await?;
-        Ok(committed.then_some(next))
+        let accepted = codec::accept_mount_watermark_update(sequence, committed);
+        Ok(accepted.map(|sequence| MountWatermark {
+            namespace: observed.namespace,
+            sequence,
+        }))
     }
 }
 

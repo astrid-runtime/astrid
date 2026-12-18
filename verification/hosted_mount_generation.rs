@@ -401,14 +401,15 @@ pub(crate) fn reserve_from_native_watermark_rows<E, Commit>(
                     == Some((namespace, (sequence + 1) as u64))
         },
 {
-    let (same_namespace, next) = crate::mount_watermark_codec::next_mount_watermark(namespace, sequence)
+    let (next, expected, replacement) = crate::mount_watermark_codec::mount_watermark_update(namespace, sequence)
         .ok_or(exhausted)?;
-    let expected = crate::mount_watermark_codec::encode_mount_watermark_bytes(namespace, sequence);
-    let replacement = crate::mount_watermark_codec::encode_mount_watermark_bytes(same_namespace, next);
     let ghost rows = (expected, replacement);
-    if !commit(expected, replacement)? { return Ok(None); }
-    assert(commit.ensures(rows, Ok(true)));
-    Ok(Some(mount_namespaced_uuid(next, same_namespace)))
+    let committed = commit(expected, replacement)?;
+    assert(commit.ensures(rows, Ok(committed)));
+    match crate::mount_watermark_codec::accept_mount_watermark_update(next, committed) {
+        Some(accepted) => Ok(Some(mount_namespaced_uuid(accepted, namespace))),
+        None => Ok(None),
+    }
 }
 
 /// A successful advancing CAS must publish exactly one replacement at the
