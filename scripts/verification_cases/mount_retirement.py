@@ -17,6 +17,11 @@ def defects():
             ),
         ),
         (
+            "compaction recovery returns no pair before scanning candidates",
+            Path("crates/astrid-storage/src/engine/durable/compaction/pair_selection.rs"),
+            lambda text: replace_once(text, "    let mut i=0usize;", "    return None;\n    let mut i=0usize;"),
+        ),
+        (
             "snapshot watermark recovery selects the old table after replacement",
             Path("verification/hosted_cold_snapshot.rs"),
             lambda text: replace_once(

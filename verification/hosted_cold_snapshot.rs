@@ -132,6 +132,7 @@ fn select_captured_compaction<P>(
     Ghost(restored):Ghost<Map<(u64,u64),Map<P,(RootState,u64)>>>,
     owner:Ghost<P>, Ghost(values):Ghost<Map<RootState,Seq<u8>>>, namespace:u64, sequence:u64,
     observe:impl Fn(u64,u64)->Option<u64>,
+    Ghost(witness):Ghost<(int,int)>,
 ) -> (out:Option<(u64,u64)>)
     requires
         prior.contains_key(owner@),values.contains_key(prior[owner@].0),
@@ -139,10 +140,15 @@ fn select_captured_compaction<P>(
         forall|a:u64,j:u64| arenas@.contains(a) && journals@.contains(j) ==> #[trigger] observe.requires((a,j)),
         forall|a:u64,j:u64,p:u64| #[trigger] observe.ensures((a,j),Some(p))
             ==> placements.contains_key((a,j)) && placements[(a,j)]==p,
+        0<=witness.0<arenas.len(),0<=witness.1<journals.len(),
+        observe.ensures((arenas@[witness.0],journals@[witness.1]),Some(intended)),
+        !observe.ensures((arenas@[witness.0],journals@[witness.1]),None),
+        forall|p:u64| #[trigger] observe.ensures((arenas@[witness.0],journals@[witness.1]),Some(p))
+            ==> p==intended,
         forall|a:u64,j:u64| placements.contains_key((a,j)) && (#[trigger] placements[(a,j)])==intended
             ==> snapshots.contains_key(j) && restored.contains_key((a,j))
                 && captures_roots(snapshots[j],prior) && snapshots[j].restored(restored[(a,j)]),
-    ensures out matches Some(pair) ==>
+    ensures out.is_some(),out matches Some(pair) ==>
         placements.contains_key(pair) && placements[pair]==intended
         && restored.contains_key(pair) && restored[pair].contains_key(owner@)
         && restored[pair][owner@]==(prior[owner@].0,0u64)
@@ -150,14 +156,26 @@ fn select_captured_compaction<P>(
             ==Some((namespace,sequence)),
 {
     let ghost observed_placements=&placements;
+    let ghost surviving=(arenas@[witness.0],journals@[witness.1]);
     let valid=|arena:u64,journal:u64| -> (yes:bool)
         requires arenas@.contains(arena),journals@.contains(journal),
         ensures yes ==> observed_placements.contains_key((arena,journal))
             && (*observed_placements)[(arena,journal)]==intended,
+            (arena,journal)==surviving ==> yes,
     {
         match observe(arena,journal) { Some(id)=>id==intended, None=>false }
     };
-    let pair=crate::compaction_pair_selection::find_pair(arenas,journals,valid)?;
+    let selected=crate::compaction_pair_selection::find_pair(arenas,journals,valid);
+    let pair=match selected {
+        Some(pair)=>pair,
+        None=>{
+            proof {
+                assert(valid.ensures(surviving,false));
+                assert(false);
+            }
+            return None;
+        },
+    };
     proof {
         assert(valid.ensures(pair,true));
         assert(placements[pair]==intended);
