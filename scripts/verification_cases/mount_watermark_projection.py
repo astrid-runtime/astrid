@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "compaction predecessor replay skips the record before the selected cursor",
+            Path("verification/hosted_volume_compaction_replay.rs"),
+            lambda text: replace_once(
+                text,
+                "        first,offset,initial,read,apply,is_commit,",
+                "        first,offset.saturating_sub(1),initial,read,apply,is_commit,",
+            ),
+        ),
+        (
             "metadata transaction recovery accepts a noncanonical region name",
             Path("crates/astrid-storage/src/volume/hosted/operation.rs"),
             lambda text: replace_once(

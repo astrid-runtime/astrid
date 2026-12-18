@@ -44,9 +44,13 @@ the metadata transaction payload interval from the retained fixed
 header, even when footer publication was interrupted. Both production
 recovery and the retained-record proof use the same envelope check for
 the operation tag, canonical region name, and zero logical offset.
-The remaining composition connects the preceding namespace replay to
-that cursor and threads the derived interval into buffered replay and
-the subsequent journal open.
+When the preceding interval ends at a committed boundary, its replay
+now supplies both the predecessor namespace and the sequence used to
+select that exact compaction record. The production prefix loop checks
+the terminal Commit in this case. Compaction can also follow staging
+records after the last Commit. Those intervening records need a tail
+trace, and both paths still need to thread the selected interval into
+buffered replay and the subsequent journal open.
 
 A successful recovery scan over a certified replacement snapshot and its
 accepted suffix reconstructs the owner table from those bytes. If the

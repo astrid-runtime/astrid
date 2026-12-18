@@ -240,6 +240,29 @@ pub(crate) enum CompactionHeaderError<I> {
     InvalidEnvelope,
 }
 
+/// Writer-derived record and physical retention premises shared by recovery.
+pub(crate) open spec fn retained_compaction_record<M:Media>(
+    media:&M,physical_end:u64,offset:u64,expected:u64,name_limit:usize,
+    cut:AppendCut,prefix:Seq<u8>,record:Seq<u8>,footer_bytes:Seq<u8>,payload:Seq<u8>,
+) -> bool {
+    &&& physical_end==media.image().len() && offset==prefix.len()
+    &&& !(cut is WritingRecord) && footer_bytes.len()==footer::WIDTH
+    &&& retained_at_append_cut(cut,prefix,prefix+record,footer_bytes,media.image())
+    &&& RECORD_FIXED_BYTES<=record.len() && record.take(8)==RECORD_MAGIC@
+    &&& footer::record_word(record.take(RECORD_FIXED_BYTES as int),8)==record.len()
+    &&& footer::record_word(record.take(RECORD_FIXED_BYTES as int),16)==expected
+    &&& record[24]==Operation::MetadataTransaction as u8
+    &&& footer::record_word(record.take(RECORD_FIXED_BYTES as int),27)==0
+    &&& ({
+        let name=vstd::bytes::spec_u16_from_le_bytes(record.subrange(25,27));
+        &&& name==METADATA_TRANSACTION_REGION_BYTES.len() && name<=name_limit
+        &&& crate::storage_fields::at(record,RECORD_FIXED_BYTES as int,METADATA_TRANSACTION_REGION_BYTES@)
+        &&& payload.len()==footer::record_word(record.take(RECORD_FIXED_BYTES as int),35)
+        &&& RECORD_FIXED_BYTES+name as int+payload.len()==record.len()
+        &&& crate::storage_fields::at(record,RECORD_FIXED_BYTES as int+name,payload)
+    })
+}
+
 /// Derive the payload interval from the retained metadata record at the
 /// recovery cursor. The record barrier certifies those exact bytes even
 /// if the following footer was interrupted.
@@ -250,22 +273,8 @@ pub(crate) fn select_retained_compaction_payload<M:Media>(
     Ghost(payload):Ghost<Seq<u8>>,
 ) -> (out:Result<PayloadSpan,CompactionHeaderError<M::Error>>)
     requires
-        physical_end==media.image().len(),offset==prefix.len(), !(cut is WritingRecord), footer_bytes.len()==footer::WIDTH,
-        retained_at_append_cut(cut,prefix,prefix+record,footer_bytes,media.image()),
-        RECORD_FIXED_BYTES<=record.len(),record.take(8)==RECORD_MAGIC@,
-        footer::record_word(record.take(RECORD_FIXED_BYTES as int),8)==record.len(),
-        footer::record_word(record.take(RECORD_FIXED_BYTES as int),16)==expected,
+        retained_compaction_record(media,physical_end,offset,expected,name_limit,cut,prefix,record,footer_bytes,payload),
         expected as int==(if previous==u64::MAX {u64::MAX as int} else {previous as int+1}),
-        record[24]==Operation::MetadataTransaction as u8,
-        footer::record_word(record.take(RECORD_FIXED_BYTES as int),27)==0,
-        ({
-            let name=vstd::bytes::spec_u16_from_le_bytes(record.subrange(25,27));
-            &&& name==METADATA_TRANSACTION_REGION_BYTES.len() && name<=name_limit
-            &&& crate::storage_fields::at(record,RECORD_FIXED_BYTES as int,METADATA_TRANSACTION_REGION_BYTES@)
-            &&& payload.len()==footer::record_word(record.take(RECORD_FIXED_BYTES as int),35)
-            &&& RECORD_FIXED_BYTES+name as int+payload.len()==record.len()
-            &&& crate::storage_fields::at(record,RECORD_FIXED_BYTES as int+name,payload)
-        }),
     ensures out matches Ok(span) ==> {
         &&& span.length==payload.len()
         &&& span.offset as int==offset as int+RECORD_FIXED_BYTES
@@ -303,6 +312,66 @@ pub(crate) fn select_retained_compaction_payload<M:Media>(
     }
     assert(name@==METADATA_TRANSACTION_REGION_BYTES@);
     Ok(span.payload())
+}
+
+pub(crate) enum SelectedCompactionError<I,E> {
+    Prefix(footer::PrefixError<E>),
+    SequenceMismatch,
+    Header(CompactionHeaderError<I>),
+}
+
+/// Replay up to the certified record, then select its payload using the
+/// predecessor sequence returned by that same replay.
+pub(crate) fn select_compaction_after_prefix<M:Media,T,S,E,R,A,C>(
+    media:&M,physical_end:u64,first:u64,offset:u64,expected:u64,name_limit:usize,
+    initial:S,read:R,apply:A,is_commit:C,cut:Ghost<AppendCut>,prefix:Ghost<Seq<u8>>,
+    record:Ghost<Seq<u8>>,footer_bytes:Ghost<Seq<u8>>,payload:Ghost<Seq<u8>>,
+) -> (out:Result<(S,PayloadSpan),SelectedCompactionError<M::Error,E>>)
+    where R:Fn(u64,u64)->Result<Option<(T,u64,u64)>,E>,
+        A:Fn(S,T)->Result<S,E>, C:Fn(&T)->bool,
+    requires
+        retained_compaction_record(
+            media,physical_end,offset,expected,name_limit,cut@,prefix@,record@,footer_bytes@,payload@,
+        ),
+        first<=offset,
+        forall|at:u64| at<offset ==> #[trigger] read.requires((at,offset)),
+        forall|at:u64,row:T,length:u64,sequence:u64| at<offset
+            && #[trigger] read.ensures((at,offset),Ok(Some((row,length,sequence)))) ==> length>0,
+        forall|row:&T| #[trigger] is_commit.requires((row,)),
+        forall|state:S,row:T| #[trigger] apply.requires((state,row)),
+    ensures out matches Ok((state,span)) ==> {
+        &&& span.length==payload@.len()
+        &&& span.offset as int==offset as int+RECORD_FIXED_BYTES
+            +vstd::bytes::spec_u16_from_le_bytes(record@.subrange(25,27))
+        &&& crate::storage_fields::at(media.image(),span.offset as int,payload@)
+        &&& exists|trace:Seq<(u64,u64,S)>|
+            #[trigger] footer::prefix_trace(trace,first,initial,offset,read,apply)
+            && trace.last().0==offset && trace.last().2==state
+            && expected as int==(if trace.last().1==u64::MAX {u64::MAX as int} else {trace.last().1 as int+1})
+    },
+{
+    let (previous,state,_)=match footer::replay_committed_prefix(
+        first,offset,initial,read,apply,is_commit,
+    ) {
+        Ok(result)=>result,
+        Err(error)=>return Err(SelectedCompactionError::Prefix(error)),
+    };
+    if expected!=previous.saturating_add(1) {
+        return Err(SelectedCompactionError::SequenceMismatch);
+    }
+    let span=match select_retained_compaction_payload(
+        media,physical_end,offset,previous,expected,name_limit,cut,prefix,record,footer_bytes,payload,
+    ) {
+        Ok(span)=>span,
+        Err(error)=>return Err(SelectedCompactionError::Header(error)),
+    };
+    proof {
+        let trace=choose|trace:Seq<(u64,u64,S)>|
+            #[trigger] footer::prefix_trace(trace,first,initial,offset,read,apply)
+            && trace.last()==(offset,previous,state);
+        assert(trace.last().0==offset && trace.last().2==state);
+    }
+    Ok((state,span))
 }
 
 }
