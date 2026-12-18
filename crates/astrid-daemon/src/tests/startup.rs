@@ -4,7 +4,9 @@ use super::super::{Args, claim_daemon_listener, run_to_completion_with_args};
 use anyhow::{Context, Result, ensure};
 use astrid_core::PrincipalId;
 use astrid_core::dirs::AstridHome;
-use astrid_core::kernel_api::{KernelRequest, KernelResponse};
+use astrid_core::kernel_api::{AdminRequestKind, AdminResponseBody, KernelRequest, KernelResponse};
+use astrid_core::storage_provider::{StorageProviderAccessV1, StorageProviderViewV1};
+use astrid_uplink::AdminClient;
 use astrid_uplink::kernel_client::KernelClient;
 use clap::Parser;
 use std::process::{Child, Command, Stdio};
@@ -19,6 +21,7 @@ use tracing_subscriber::{Layer, Registry};
 
 const CHILD: &str = "ASTRID_TEST_PRE_READY_SOCKET_CHILD";
 const TEST: &str = "tests::startup::pre_ready_status_disconnect_preserves_host_handoff";
+const MOUNT_TEST: &str = "tests::startup::pre_ready_mount_sync_denies_revoked_lease_after_restart";
 
 #[derive(Default)]
 struct BootObservation {
@@ -28,6 +31,7 @@ struct BootObservation {
     handoff_completed: Notify,
     shutdown_requested: AtomicBool,
     listener_ephemeral: AtomicBool,
+    skip_pause: AtomicBool,
     released: Mutex<bool>,
     release: Condvar,
 }
@@ -109,7 +113,9 @@ impl<S: tracing::Subscriber> Layer<S> for BootObserver {
                 // before Ready. The boot thread holds a shared registry read;
                 // GetStatus can take another read, and the fresh empty fixture
                 // has no capsule writers. The runtime still serves clients.
-                self.0.pause();
+                if !self.0.skip_pause.load(Ordering::Acquire) {
+                    self.0.pause();
+                }
             },
             "astrid_uplink::native" if fields.message == "local client disconnected" => {
                 // Emitted after the real lifecycle publication has closed its
@@ -332,6 +338,117 @@ fn pre_ready_status_disconnect_preserves_host_handoff() -> Result<()> {
         "daemon retained its runtime projections"
     );
     Ok(())
+}
+
+#[test]
+fn pre_ready_mount_sync_denies_revoked_lease_after_restart() -> Result<()> {
+    if std::env::var(CHILD).ok().as_deref() != Some(MOUNT_TEST) {
+        return isolated_child(MOUNT_TEST);
+    }
+    let observation = Arc::new(BootObservation::default());
+    observation.skip_pause.store(true, Ordering::Release);
+    Registry::default()
+        .with(BootObserver(Arc::clone(&observation)))
+        .with(tracing_subscriber::filter::LevelFilter::DEBUG)
+        .try_init()?;
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()?
+        .block_on(check_mount_restart(observation))
+}
+
+async fn check_mount_restart(observation: Arc<BootObservation>) -> Result<()> {
+    fn start_daemon() -> oneshot::Receiver<Result<()>> {
+        let (finished, completion) = oneshot::channel();
+        std::thread::spawn(move || {
+            let args = Args::parse_from(["astrid-daemon"]);
+            let _ = finished.send(run_to_completion_with_args(args));
+        });
+        completion
+    }
+
+    async fn shutdown(completion: oneshot::Receiver<Result<()>>) -> Result<()> {
+        let mut client = status_client().await?;
+        let reply = client
+            .request(KernelRequest::Shutdown { reason: None })
+            .await?;
+        ensure!(
+            !matches!(reply, KernelResponse::Error { .. }),
+            "shutdown refused: {reply:?}"
+        );
+        drop(client);
+        tokio::time::timeout(Duration::from_secs(10), completion)
+            .await
+            .context("daemon did not finalize")???;
+        Ok(())
+    }
+
+    let _release_on_error = ReleaseBoot(Arc::clone(&observation));
+    let home = AstridHome::resolve()?;
+    ensure!(
+        home.root() == std::env::current_dir()?.join("home") && !home.root().exists(),
+        "mount restart requires its own absent fixture home"
+    );
+    let first = start_daemon();
+    tokio::time::timeout(Duration::from_secs(15), observation.ready.notified()).await?;
+    let owner = PrincipalId::default();
+    let mut client = AdminClient::connect(owner.clone())
+        .await?
+        .with_timeout(Duration::from_secs(5));
+    let lease = client
+        .request(AdminRequestKind::StorageMountIssue {
+            view: StorageProviderViewV1::Principal(owner.clone()),
+            access: StorageProviderAccessV1::ReadWrite,
+            provider: "test-provider".to_owned(),
+            mountpoint: std::env::current_dir()?.join("mount"),
+        })
+        .await?;
+    let AdminResponseBody::StorageMountLease(lease) = lease else {
+        anyhow::bail!("mount issue refused: {lease:?}");
+    };
+    let mount_id = lease.mount_id;
+    let reply = client
+        .request(AdminRequestKind::StorageMountSync { mount_id })
+        .await?;
+    ensure!(
+        matches!(reply, AdminResponseBody::Success(ref value) if value["mount_id"] == serde_json::json!(mount_id)),
+        "live mount sync refused: {reply:?}"
+    );
+    let reply = client
+        .request(AdminRequestKind::StorageMountRevoke { mount_id })
+        .await?;
+    ensure!(
+        matches!(reply, AdminResponseBody::Success(ref value) if value["mount_id"] == serde_json::json!(mount_id)),
+        "mount revocation refused: {reply:?}"
+    );
+    drop(client);
+    shutdown(first).await?;
+    ensure!(!home.ready_path().exists(), "old Ready survived shutdown");
+
+    observation.skip_pause.store(false, Ordering::Release);
+    let restarted = start_daemon();
+    tokio::time::timeout(Duration::from_secs(15), observation.entered.notified()).await?;
+    ensure!(
+        !home.ready_path().exists(),
+        "Ready preceded the boot barrier"
+    );
+    let mut client = AdminClient::connect(owner)
+        .await?
+        .with_timeout(Duration::from_secs(5));
+    let reply = client
+        .request(AdminRequestKind::StorageMountSync { mount_id })
+        .await?;
+    ensure!(
+        matches!(reply, AdminResponseBody::Error(ref error)
+        if error == &format!("storage mount lease {mount_id} was not found")),
+        "revoked sync returned an unexpected response: {reply:?}"
+    );
+    ensure!(!home.ready_path().exists(), "sync completed after Ready");
+    drop(client);
+    observation.resume();
+    tokio::time::timeout(Duration::from_secs(10), observation.ready.notified()).await?;
+    shutdown(restarted).await
 }
 
 // The socket test proves production behavior at its boot barrier. This narrower

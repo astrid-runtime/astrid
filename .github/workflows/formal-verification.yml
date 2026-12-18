@@ -136,6 +136,14 @@ jobs:
 
       - name: Check native mount revocation, cancellation and restart
         run: |
+          boot_test="tests::startup::pre_ready_mount_sync_denies_revoked_lease_after_restart"
+          discovered=$(cargo test --locked -p astrid-daemon --lib -- --list)
+          if ! grep -Fxq -- "$boot_test: test" <<< "$discovered"; then
+            echo "Missing required daemon startup test: $boot_test" >&2
+            exit 1
+          fi
+          cargo test --locked -p astrid-daemon --lib -- "$boot_test" --exact
+
           daemon_tests=(
             "native_mount_restart::shipped_daemon_rejects_a_revoked_mount_at_first_ingress_after_restart"
             "unreadable_consumption_marker_prevents_daemon_readiness_and_allows_repair"
