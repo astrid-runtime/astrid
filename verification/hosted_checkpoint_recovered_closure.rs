@@ -394,6 +394,27 @@ proof fn same_interval_index(pages: Seq<Page>, row: int, a: int, b: int)
     }
 }
 
+pub(super) closed spec fn decoded_route_input<E, F: Fn(&[u8]) -> Result<(), E>>(
+    levels: Seq<Seq<Page>>, rows: Seq<crate::checkpoint_entries::Row>,
+    records: Map<ObjectId, ObjectRecord>, validate: F, row: int, leaf: int,
+) -> bool {
+    &&& 0 < levels.len() && levels.last().len() == 1
+    &&& writer::rooted(levels, levels[0], levels.last()[0])
+    &&& crate::checkpoint_coalesce::row_images(levels[0]) == crate::checkpoint_window::images(rows)
+    &&& forall|i: int| 0 <= i < levels[0].len() ==> (#[trigger] levels[0][i]).node is Leaf
+    &&& 0 <= row < rows.len() && rows[row].key@ == crate::hosted_mount_generation::mount_watermark_address()
+    &&& forall|i: int, j: int| 0 <= i < j < rows.len() ==>
+            crate::encoding::below((#[trigger] rows[i]).key@, (#[trigger] rows[j]).key@)
+    &&& 0 <= leaf < levels[0].len()
+    &&& layout::page_row_start(levels[0], leaf as nat) <= row
+            < layout::page_row_start(levels[0], (leaf + 1) as nat)
+    &&& forall|d: int, i: int| 0 <= d < levels.len() && 0 <= i < levels[d].len() ==> {
+            let page = #[trigger] levels[d][i];
+            &&& records.contains_key(page.object)
+            &&& crate::checkpoint_record::parsed(&records[page.object], page.node, validate)
+        }
+}
+
 /// Derive the whole route from certified page decodes and the global row.
 /// The supplied encoded leaf must be the leaf that contains that row.
 #[verifier::spinoff_prover]
@@ -401,25 +422,12 @@ pub(super) proof fn route_from_decoded_layout<E, F: Fn(&[u8]) -> Result<(), E>>(
     levels: Seq<Seq<Page>>, rows: Seq<crate::checkpoint_entries::Row>,
     records: Map<ObjectId, ObjectRecord>, validate: F, row: int, leaf: int,
 ) -> (route: Seq<int>)
-    requires 0 < levels.len(), levels.last().len() == 1,
-        writer::rooted(levels, levels[0], levels.last()[0]),
-        crate::checkpoint_coalesce::row_images(levels[0]) == crate::checkpoint_window::images(rows),
-        forall|i: int| 0 <= i < levels[0].len() ==> (#[trigger] levels[0][i]).node is Leaf,
-        0 <= row < rows.len(), rows[row].key@ == crate::hosted_mount_generation::mount_watermark_address(),
-        forall|i: int, j: int| 0 <= i < j < rows.len() ==>
-            crate::encoding::below((#[trigger] rows[i]).key@, (#[trigger] rows[j]).key@),
-        0 <= leaf < levels[0].len(),
-        layout::page_row_start(levels[0], leaf as nat) <= row
-            < layout::page_row_start(levels[0], (leaf + 1) as nat),
-        forall|d: int, i: int| 0 <= d < levels.len() && 0 <= i < levels[d].len() ==> {
-            let page = #[trigger] levels[d][i];
-            &&& records.contains_key(page.object)
-            &&& crate::checkpoint_record::parsed(&records[page.object], page.node, validate)
-        },
+    requires decoded_route_input(levels, rows, records, validate, row, leaf),
     ensures row_route(levels, (levels.len() - 1) as nat, 0, route), route.first() == leaf,
 {
     hide(crate::checkpoint_record::parsed);
     hide(layout::page_row_start);
+    reveal(decoded_route_input);
     let top = (levels.len() - 1) as nat;
     let keys = rows.map(|_, row: crate::checkpoint_entries::Row| row.key@);
     let root = levels.last()[0];
@@ -454,6 +462,47 @@ pub(super) proof fn route_from_decoded_layout<E, F: Fn(&[u8]) -> Result<(), E>>(
     let route = route_watermark_row(levels, levels[0], root, keys, top, 0, row);
     same_interval_index(levels[0], row, route.first(), leaf);
     route
+}
+
+/// Supply the reader's per-hop record premises from the already checked
+/// recovered table, independently of the proof that computed the route.
+pub(super) closed spec fn retained_route_input<P: Ord, E, F: Fn(&[u8]) -> Result<(), E>>(
+    levels: Seq<Seq<Page>>, recovered: &recovery::Loaded<P>,
+    built: Map<ObjectId, ObjectRecord>, validate: F,
+) -> bool {
+    forall|d: int, i: int| 0 <= d < levels.len() && 0 <= i < levels[d].len() ==> {
+        let page = #[trigger] levels[d][i];
+        let id = page.object;
+        &&& recovered.records@.contains_key(id) && built.contains_key(id)
+        &&& recovered.records@[id].same_contents(&built[id])
+        &&& crate::checkpoint_record::parsed(&built[id], page.node, validate)
+    }
+}
+
+pub(super) proof fn retained_route_pages<P: Ord, E, F: Fn(&[u8]) -> Result<(), E>>(
+    levels: Seq<Seq<Page>>, route: Seq<int>, recovered: &recovery::Loaded<P>,
+    built: Map<ObjectId, ObjectRecord>, validate: F,
+)
+    requires 0 < levels.len(), row_route(levels, (levels.len() - 1) as nat, 0, route),
+        retained_route_input(levels, recovered, built, validate),
+    ensures forall|d: int| 0 <= d < route.len() ==> {
+        let page = #[trigger] levels[d][route[d]];
+        let id = page.object;
+        &&& recovered.records@.contains_key(id) && built.contains_key(id)
+        &&& recovered.records@[id].same_contents(&built[id])
+        &&& crate::checkpoint_record::parsed(&built[id], page.node, validate)
+    },
+{
+    reveal(retained_route_input);
+    assert forall|d: int| 0 <= d < route.len() implies {
+        let page = #[trigger] levels[d][route[d]];
+        let id = page.object;
+        &&& recovered.records@.contains_key(id) && built.contains_key(id)
+        &&& recovered.records@[id].same_contents(&built[id])
+        &&& crate::checkpoint_record::parsed(&built[id], page.node, validate)
+    } by {
+        route_page_index(levels, (levels.len() - 1) as nat, 0, route, d as nat);
+    }
 }
 
 proof fn parsed_pointer_properties<E, F: Fn(&[u8]) -> Result<(), E>>(

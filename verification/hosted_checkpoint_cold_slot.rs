@@ -804,7 +804,8 @@ fn deny_retired_sync_from_checkpoint<'a, P: Ord, Sink: crate::group_frontier::Re
     Ghost(image): Ghost<Seq<u8>>, Ghost(index): Ghost<Map<ObjectId, ArenaLocation>>,
     Ghost(journal): Ghost<Seq<u8>>, Ghost(folded): Ghost<Map<P, crate::RootState>>, Ghost(prior_resizes): Ghost<nat>,
     Ghost(source): Ghost<Seq<Row>>, Ghost(levels): Ghost<Seq<Seq<descent::Loaded>>>,
-    Ghost(route): Ghost<Seq<int>>, Ghost(built): Ghost<Map<ObjectId, ObjectRecord>>,
+    Ghost(built): Ghost<Map<ObjectId, ObjectRecord>>, Ghost(all_rows): Ghost<Seq<Row>>,
+    Ghost(watermark_row): Ghost<int>, Ghost(leaf_index): Ghost<int>,
     namespace: u64, retired_id: u128, retired_sequence: u64,
     measure: Measure, start: Start, values: (Lookup, Value), map_error: MapError,
     inspected: Result<(), u8>, claimed: bool, listener: Option<u64>,
@@ -838,16 +839,13 @@ fn deny_retired_sync_from_checkpoint<'a, P: Ord, Sink: crate::group_frontier::Re
             #[trigger] load.ensures((p, id), Ok(record)) ==> recovered.records@.contains_key(id)
                 && media_record(image, (id, index[id]), scheme, record),
         0 < levels.len(), levels.last().len() == 1, levels.last()[0].object == root,
-        crate::hosted_checkpoint_recovered_closure::row_route(levels, (levels.len() - 1) as nat, 0, route),
-        levels[0][route.first()].node is Leaf,
-        forall|d: int| 0 <= d < route.len() ==> {
-            let page = #[trigger] levels[d][route[d]];
-            let id = page.object;
-            &&& recovered.records@.contains_key(id) && built.contains_key(id)
-            &&& recovered.records@[id].same_contents(&built[id])
-            &&& physical::parsed(&built[id], page.node, validate)
-        },
-        checkpoint_leaf_record::encoded(built[levels[0][route.first()].object], version, source),
+        crate::hosted_checkpoint_recovered_closure::decoded_route_input(
+            levels, all_rows, built, validate, watermark_row, leaf_index,
+        ),
+        crate::hosted_checkpoint_recovered_closure::retained_route_input(levels, recovered, built, validate),
+        0 <= leaf_index < levels[0].len(), levels[0][leaf_index].node is Leaf,
+        built.contains_key(levels[0][leaf_index].object),
+        checkpoint_leaf_record::encoded(built[levels[0][leaf_index].object], version, source),
         contains_watermark(source, namespace, retired_sequence),
         (retired_id & 0x3fff_ffff_ffff_ffff) | (((retired_id >> 64) & 3) << 62)
             == retired_sequence as u128,
@@ -868,6 +866,11 @@ fn deny_retired_sync_from_checkpoint<'a, P: Ord, Sink: crate::group_frontier::Re
         && index.contains_key(commit) && index.contains_key(head)
         && compaction::recovered_kv_head(recovered, *system, head),
 {
+    hide(crate::hosted_checkpoint_recovered_closure::row_route);
+    hide(crate::checkpoint_record::parsed);
+    let ghost route = crate::hosted_checkpoint_recovered_closure::route_from_decoded_layout(
+        levels, all_rows, built, validate, watermark_row, leaf_index,
+    );
     let check = |address: &[u8]| -> (out: Option<K>) { validate(address).err() };
     let ghost stable = &image;
     let ghost locations = &index;
@@ -883,6 +886,11 @@ fn deny_retired_sync_from_checkpoint<'a, P: Ord, Sink: crate::group_frontier::Re
             && owner == namespace && sequence >= retired_sequence
             && (exists|i: int| 0 <= i < rows.len() && #[trigger] watermark_value((*rows)[i], owner, sequence)),
     {
+        proof {
+            crate::hosted_checkpoint_recovered_closure::retained_route_pages(
+                *route_levels, *route_indices, recovered, *originals, validate,
+            );
+        }
         let bytes = read_routed_mount_bytes::<P, E, K, Load, F>(
             recovered, system, tree, address, version, scheme, load, validate,
             Ghost(stable), Ghost(locations), Ghost(*route_levels), Ghost(*route_indices),
