@@ -661,7 +661,8 @@ fn read_routed_mount_bytes<P: Ord, E, K, Load, F>(
         contains_watermark(source, namespace, minimum),
     ensures out matches Ok(bytes) ==>
         mount_watermark_codec::decoded_mount_watermark(bytes@) matches Some((owner, sequence))
-        && owner == namespace && sequence >= minimum,
+        && owner == namespace && sequence >= minimum
+        && (exists|i: int| 0 <= i < source.len() && #[trigger] watermark_value(source[i], owner, sequence)),
 {
     use crate::hosted_checkpoint_recovered_closure as closure;
     let ghost leaf = levels[0][route.first()].object;
@@ -798,11 +799,13 @@ fn checkpoint_after_recovered_overlay<P: Ord, E, K, Load, Check>(
 /// Carry the checkpoint value read from the post-retirement root journal
 /// into the first management ingress decision.
 fn deny_retired_sync_from_checkpoint<'a, P: Ord, Sink: crate::group_frontier::ResizeWal, S, B, V, E, K, Load, F, Measure, Start, Lookup, Value, MapError>(
-    recovered: &Loaded<P>, sink: &Sink, system: &'a P, root: ObjectId, depth: u64, expected_leaf: ObjectId, key: &[u8],
+    recovered: &Loaded<P>, sink: &Sink, system: &'a P, root: ObjectId, depth: u64, key: &[u8],
     version: ObjectFormatVersion, scheme: Scheme, load: Load, validate: F,
     Ghost(image): Ghost<Seq<u8>>, Ghost(index): Ghost<Map<ObjectId, ArenaLocation>>,
     Ghost(journal): Ghost<Seq<u8>>, Ghost(folded): Ghost<Map<P, crate::RootState>>, Ghost(prior_resizes): Ghost<nat>,
-    Ghost(source): Ghost<Seq<Row>>, namespace: u64, retired_id: u128, retired_sequence: u64,
+    Ghost(source): Ghost<Seq<Row>>, Ghost(levels): Ghost<Seq<Seq<descent::Loaded>>>,
+    Ghost(route): Ghost<Seq<int>>, Ghost(built): Ghost<Map<ObjectId, ObjectRecord>>,
+    namespace: u64, retired_id: u128, retired_sequence: u64,
     measure: Measure, start: Start, values: (Lookup, Value), map_error: MapError,
     inspected: Result<(), u8>, claimed: bool, listener: Option<u64>,
     admissions: &[(u64, u128, u64, bool)], recovery_failed: u8, missing: u8, no_listener: u8,
@@ -834,11 +837,18 @@ fn deny_retired_sync_from_checkpoint<'a, P: Ord, Sink: crate::group_frontier::Re
         forall|p: &P, id: ObjectId, record: ObjectRecord|
             #[trigger] load.ensures((p, id), Ok(record)) ==> recovered.records@.contains_key(id)
                 && media_record(image, (id, index[id]), scheme, record),
-        forall|record: ObjectRecord|
-            #[trigger] retained_page(recovered, image, index, scheme, expected_leaf, record)
-                && record.contents().0 == crate::ObjectKind::KvLeaf ==>
-                checkpoint_leaf_record::encoded(record, version, source)
-                && contains_watermark(source, namespace, retired_sequence),
+        0 < levels.len(), levels.last().len() == 1, levels.last()[0].object == root,
+        crate::hosted_checkpoint_recovered_closure::row_route(levels, (levels.len() - 1) as nat, 0, route),
+        levels[0][route.first()].node is Leaf,
+        forall|d: int| 0 <= d < route.len() ==> {
+            let page = #[trigger] levels[d][route[d]];
+            let id = page.object;
+            &&& recovered.records@.contains_key(id) && built.contains_key(id)
+            &&& recovered.records@[id].same_contents(&built[id])
+            &&& physical::parsed(&built[id], page.node, validate)
+        },
+        checkpoint_leaf_record::encoded(built[levels[0][route.first()].object], version, source),
+        contains_watermark(source, namespace, retired_sequence),
         (retired_id & 0x3fff_ffff_ffff_ffff) | (((retired_id >> 64) & 3) << 62)
             == retired_sequence as u128,
         forall|i: int, row: int, sequence: u64|
@@ -862,17 +872,21 @@ fn deny_retired_sync_from_checkpoint<'a, P: Ord, Sink: crate::group_frontier::Re
     let ghost stable = &image;
     let ghost locations = &index;
     let ghost rows = &source;
+    let ghost route_levels = &levels;
+    let ghost route_indices = &route;
+    let ghost originals = &built;
     let read = |tree: ObjectId, address: &[u8]| -> (out: Result<Option<Vec<u8>>, ()>)
-        requires address@ == mount_watermark_address(),
+        requires address@ == mount_watermark_address(), tree == root,
         ensures out matches Ok(value) ==>
             value matches Some(bytes)
             && mount_watermark_codec::decoded_mount_watermark(bytes@) matches Some((owner, sequence))
             && owner == namespace && sequence >= retired_sequence
             && (exists|i: int| 0 <= i < rows.len() && #[trigger] watermark_value((*rows)[i], owner, sequence)),
     {
-        let bytes = read_retained_mount_bytes::<P, E, K, Load, F>(
-            recovered, system, tree, expected_leaf, address, version, scheme, load, validate,
-            Ghost(stable), Ghost(locations), Ghost(rows), namespace, retired_sequence,
+        let bytes = read_routed_mount_bytes::<P, E, K, Load, F>(
+            recovered, system, tree, address, version, scheme, load, validate,
+            Ghost(stable), Ghost(locations), Ghost(*route_levels), Ghost(*route_indices),
+            Ghost(*originals), Ghost(*rows), namespace, retired_sequence,
         )?;
         Ok(Some(bytes))
     };

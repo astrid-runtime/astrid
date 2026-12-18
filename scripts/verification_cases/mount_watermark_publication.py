@@ -8,6 +8,19 @@ from .common import replace_once
 def defects():
     return [
         (
+            "mount restart admits a sequence without the recovered watermark floor",
+            Path("verification/hosted_checkpoint_cold_slot.rs"),
+            lambda text: replace_once(
+                text,
+                "    let (_, sequence) = match watermark {",
+                "    let (_, _sequence) = match watermark {",
+            ).replace(
+                "    proof {\n        let row = choose|i: int| 0 <= i < source.len()",
+                "    let sequence = retired_sequence.saturating_sub(1);\n"
+                "    proof {\n        let row = choose|i: int| 0 <= i < source.len()",
+            ),
+        ),
+        (
             "cold watermark reader trusts a terminal leaf without reconciling the trace",
             Path("verification/hosted_checkpoint_cold_slot.rs"),
             lambda text: replace_once(
