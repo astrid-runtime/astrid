@@ -307,14 +307,22 @@ fn cancelled_sync_with_live_peer(id: u64, allocation: u64) -> (out: (Result<u64,
     let retired_id = retired.unwrap();
     // The startup adapter must certify that both tables start empty and
     // that the first lookup still observes that empty live table.
+    use std::collections::HashMap;
+    use vstd::std_specs::hash::hash_map_inv;
+    broadcast use vstd::std_specs::hash::group_hash_axioms;
+
+    let live = HashMap::<u64, u64>::new();
     let restarted = crate::lease_model::fresh_boot_mount_lookup(
-        (), (), &retired_id,
-        |_: &()| -> (empty: bool) ensures empty { true },
-        |_: &()| -> (empty: bool) ensures empty { true },
-        |_: &(), key: &u64| -> (entry: Option<u64>)
-            requires *key == id,
+        false, live, &retired_id,
+        |pending: &bool| -> (empty: bool) ensures empty == !*pending { !*pending },
+        |live: &HashMap<u64, u64>| -> (empty: bool)
+            requires hash_map_inv(live),
+            ensures empty == live@.is_empty(),
+        { live.is_empty() },
+        |live: &HashMap<u64, u64>, key: &u64| -> (entry: Option<u64>)
+            requires hash_map_inv(live), live@ == Map::empty(), *key == id,
             ensures entry.is_none(),
-        { None },
+        { live.get(key).copied() },
         |lease: u64| -> Result<u64, u8> { Ok(lease) },
     );
     assert(restarted == Some(Ok(None)));
