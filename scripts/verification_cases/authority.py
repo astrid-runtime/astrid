@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from .hosted_startup import defects as startup_defects
 from .sleep import defects as sleep_defects
 
 from .common import (
@@ -15,53 +16,7 @@ from .common import (
 def defects():
     storage = "recovery_observes_acknowledged_markers"
     return [
-        (
-            "mount sync skips the post-wait fence before scheduling",
-            Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
-            lambda text: replace_once(
-                text,
-                "        let (payload, callback) = after_sync_lock(work, live, retained_store, stale, unavailable)?;",
-                "        let (payload, callback) = work;",
-            ),
-        ),
-        (
-            "mount sync queues a lease that became stale during the serializer wait",
-            Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
-            lambda text: replace_once(
-                text,
-                "    if !live {\n        return Err(stale);\n    }\n",
-                "",
-            ),
-        ),
-        (
-            "native listener receives recovered custody before retained-root inspection",
-            Path("crates/astrid-kernel/src/native_boot/recovered_store.rs"),
-            lambda text: replace_once(
-                text,
-                "    let (store, custody) = require_inspection_after_recovery(\n"
-                "        recovered, custody, &home, inspect,\n"
-                "    )?;",
-                "    let store = recovered?;",
-            ),
-        ),
-        (
-            "daemon boot receives lifecycle custody after failed containment reconciliation",
-            Path("crates/astrid-daemon/src/native_lifecycle.rs"),
-            lambda text: replace_once(
-                text,
-                "    reconcile(&lifecycle)?;",
-                "    let _ = reconcile(&lifecycle);",
-            ),
-        ),
-        (
-            "containment acknowledgement accepts a predecessor after the directory barrier",
-            Path("verification/hosted_containment_crash.rs"),
-            lambda text: replace_once(
-                text,
-                "PublicationCut::AfterDirectoryBarrier => recovered == Some(staged),",
-                "PublicationCut::AfterDirectoryBarrier => recovered == predecessor || recovered == Some(staged),",
-            ),
-        ),
+        *startup_defects(),
         (
             "restart replaces the native Darwin mount table read error",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_snapshot.rs"),
