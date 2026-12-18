@@ -282,12 +282,14 @@ fn mount_sync_drain_witnesses(id: u64, allocation: u64)
 fn cancelled_sync_with_live_peer(
     id: u128, allocation: u64,
     namespace: u64, retired_sequence: u64, recovered: u64, admissions: &[(u64, u128, u64, bool)],
-    history: Ghost<Seq<(u64, u64)>>, indices: Ghost<(int, int)>,
+    recovered_row: &[u8], history: Ghost<Seq<(u64, u64)>>, indices: Ghost<(int, int)>,
 ) -> (out: (Result<u64, u8>, bool))
     requires
         namespace < (1u64 << 58),
         ((id >> 80) << 10) | ((id >> 66) & 0x3ff) == namespace as u128,
         recovered < u64::MAX,
+        crate::mount_watermark_codec::decoded_mount_watermark(recovered_row@)
+            == Some((namespace, recovered)),
         0 <= (indices@).0 <= (indices@).1 < (history@).len(),
         (history@)[(indices@).0] == (namespace, retired_sequence),
         (history@)[(indices@).1] == (namespace, recovered),
@@ -351,6 +353,9 @@ fn cancelled_sync_with_live_peer(
         |lease: u64| -> Result<u64, u8> { Ok(lease) },
     );
     assert(restarted == Some(Ok(None)));
+    let row = crate::mount_watermark_codec::read_mount_watermark_row(Some(recovered_row));
+    assert(row == Ok(Some((namespace, recovered))));
+    let (namespace, recovered) = row.ok().unwrap().unwrap();
     let recovered = crate::hosted_mount_generation::recover_mount_sequence_from_history(
         namespace, retired_sequence, recovered, history, indices,
     );
