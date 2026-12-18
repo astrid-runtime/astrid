@@ -78,6 +78,34 @@ pub(super) fn reread_payload<R,T,E>(
     Ok((restored,value,Ghost(after_read)))
 }
 
+/// Carry the committed descriptor through seek, decoding and identity checking.
+pub(super) fn reread_object<R,D:Copy,I,T,E>(
+    reader:R,descriptor:D,
+    seek:impl FnOnce(R,D)->Result<R,E>,
+    decode:impl FnOnce(R,D)->Result<(I,T),E>,
+    matches:impl FnOnce(D,&I)->bool,
+    mismatch:impl FnOnce()->E,
+) -> (out:Result<(I,T,Ghost<R>),E>)
+    requires seek.requires((reader,descriptor)),
+        forall|r:R| #[trigger] seek.ensures((reader,descriptor),Ok(r))
+            ==> decode.requires((r,descriptor)),
+        forall|r:R,id:I,value:T| #[trigger] decode.ensures((r,descriptor),Ok((id,value)))
+            ==> matches.requires((descriptor,&id)),
+        mismatch.requires(()),
+    ensures out matches Ok((id,value,positioned)) ==>
+        seek.ensures((reader,descriptor),Ok(positioned@))
+        && decode.ensures((positioned@,descriptor),Ok((id,value)))
+        && matches.ensures((descriptor,&id),true),
+{
+    let positioned=seek(reader,descriptor)?;
+    let ghost at_record=positioned;
+    let (id,value)=decode(positioned,descriptor)?;
+    if !matches(descriptor,&id) {
+        return Err(mismatch());
+    }
+    Ok((id,value,Ghost(at_record)))
+}
+
 /// Obtain the next complete transaction without exposing an unfinished batch.
 pub(super) fn collect_batch<S,O,R,E>(
     scanner:S,

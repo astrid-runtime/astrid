@@ -130,9 +130,6 @@ where
             for descriptor in transaction.objects() {
                 let (id, _record, _payload) =
                     read_object_record(payload_reader, *descriptor, &identity, limits)?;
-                if id != descriptor.id() {
-                    return Err(corrupt_wal("WAL object descriptor identity mismatch"));
-                }
                 object_ids.insert(id);
             }
             Ok(object_ids)
@@ -296,9 +293,6 @@ where
     let mut payloads = BTreeMap::<ObjectId, Vec<u8>>::new();
     for descriptor in transaction.objects {
         let (id, record, payload) = read_object_record(wal, descriptor, identity, limits)?;
-        if id != descriptor.id() {
-            return Err(corrupt_wal("WAL object descriptor identity mismatch"));
-        }
         if incoming.insert(id, record.clone()).is_some() {
             return Err(ModelError::ObjectCollision(id).into());
         }
@@ -428,8 +422,27 @@ fn read_object_record<I: PersistentObjectIdentity>(
     identity: &I,
     limits: WalLimits,
 ) -> Result<(ObjectId, ObjectRecord, Vec<u8>), DurableError> {
-    seek_start_exact(wal, descriptor.offset().get())
-        .map_err(|source| io_error("seek ASTWAL2 object replay", source))?;
+    let (id, (object, bytes), _) = transaction::reread_object(
+        wal,
+        descriptor,
+        |reader, descriptor| {
+            seek_start_exact(reader, descriptor.offset().get())
+                .map_err(|source| io_error("seek ASTWAL2 object replay", source))?;
+            Ok(reader)
+        },
+        |reader, descriptor| decode_positioned_object(reader, descriptor, identity, limits),
+        |descriptor, id| descriptor.id() == *id,
+        || corrupt_wal("WAL object descriptor identity mismatch"),
+    )?;
+    Ok((id, object, bytes))
+}
+
+fn decode_positioned_object<I: PersistentObjectIdentity>(
+    wal: &mut File,
+    descriptor: WalObjectDescriptor,
+    identity: &I,
+    limits: WalLimits,
+) -> Result<(ObjectId, (ObjectRecord, Vec<u8>)), DurableError> {
     let mut header = [0_u8; PHYSICAL_HEADER_LEN];
     wal.read_exact(&mut header)
         .map_err(|source| io_error("read ASTWAL2 object replay header", source))?;
@@ -479,7 +492,7 @@ fn read_object_record<I: PersistentObjectIdentity>(
     if canonical.as_slice() != decoded.as_ref() {
         return Err(corrupt_wal("WAL object replay is not canonical"));
     }
-    Ok((id, object, canonical))
+    Ok((id, (object, canonical)))
 }
 
 fn corrupt_wal(detail: &'static str) -> DurableError {

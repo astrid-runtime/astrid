@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "retained WAL object reread skips the committed descriptor identity check",
+            Path("crates/astrid-storage/src/engine/durable/wal/transaction.rs"),
+            lambda text: replace_once(
+                text,
+                "    if !matches(descriptor,&id) {\n        return Err(mismatch());\n    }\n",
+                "",
+            ),
+        ),
+        (
             "retained WAL scanner releases descriptors before Commit",
             Path("crates/astrid-storage/src/engine/durable/wal/transaction.rs"),
             lambda text: replace_once(
