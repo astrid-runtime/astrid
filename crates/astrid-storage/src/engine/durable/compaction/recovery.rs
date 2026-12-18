@@ -375,20 +375,24 @@ fn install_candidate(
     active_name: &'static str,
     previous_name: &'static str,
 ) -> Result<(), DurableError> {
-    if candidate == active_name {
+    use super::pair_selection::{InstallAction, clear_active, install_move};
+
+    let Some(InstallAction::Rename(source, destination)) =
+        install_move(candidate, active_name, |left, right| left == right)
+    else {
         return Ok(());
-    }
-    if capability_file_exists(directory, active_name)? {
-        if capability_file_exists(directory, previous_name)? {
-            remove_capability_file_if_exists(directory, active_name)?;
-        } else {
-            directory
-                .rename(active_name, directory, previous_name)
-                .map_err(|source| io_error("preserve active compaction generation", source))?;
-        }
+    };
+    let active_exists = capability_file_exists(directory, active_name)?;
+    let previous_exists = active_exists && capability_file_exists(directory, previous_name)?;
+    match clear_active(active_name, previous_name, active_exists, previous_exists) {
+        Some(InstallAction::Remove(name)) => remove_capability_file_if_exists(directory, name)?,
+        Some(InstallAction::Rename(from, to)) => directory
+            .rename(from, directory, to)
+            .map_err(|source| io_error("preserve active compaction generation", source))?,
+        None => {},
     }
     directory
-        .rename(candidate, directory, active_name)
+        .rename(source, directory, destination)
         .map_err(|source| io_error("install recovered compaction generation", source))
 }
 

@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "compaction retry renames the wrong source into the active name",
+            Path("crates/astrid-storage/src/engine/durable/compaction/pair_selection.rs"),
+            lambda text: replace_once(
+                text,
+                "        Some(InstallAction::Rename(candidate,active))",
+                "        Some(InstallAction::Rename(active,active))",
+            ),
+        ),
+        (
             "compaction promotes the journal at the arena promotion boundary",
             Path("crates/astrid-storage/src/engine/durable/compaction/pair_selection.rs"),
             lambda text: replace_once(

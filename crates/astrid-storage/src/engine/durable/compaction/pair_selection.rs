@@ -49,6 +49,72 @@ pub(crate) open spec fn move_replacement(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum InstallAction<N> {
+    Remove(N),
+    Rename(N,N),
+}
+
+pub(super) fn install_move<N:Copy>(
+    candidate:N,active:N,equal:impl Fn(N,N)->bool,
+) -> (action:Option<InstallAction<N>>)
+    requires equal.requires((candidate,active)),
+        equal.ensures((candidate,active),true) ==> candidate==active,
+        equal.ensures((candidate,active),false) ==> candidate!=active,
+    ensures
+        candidate==active ==> action.is_none(),
+        candidate!=active ==> action==Some(InstallAction::Rename(candidate,active)),
+{
+    if equal(candidate,active) {
+        None
+    } else {
+        Some(InstallAction::Rename(candidate,active))
+    }
+}
+
+/// Clear the old active name without moving or deleting the selected
+/// file. A selected previous file is left in place until installation.
+pub(super) fn clear_active<N:Copy>(
+    active:N,previous:N,active_exists:bool,previous_exists:bool,
+) -> (action:Option<InstallAction<N>>)
+    ensures
+        !active_exists ==> action.is_none(),
+        active_exists && previous_exists ==> action==Some(InstallAction::Remove(active)),
+        active_exists && !previous_exists ==> action==Some(InstallAction::Rename(active,previous)),
+        action matches Some(InstallAction::Remove(name)) ==> name==active,
+        action matches Some(InstallAction::Rename(source,target)) ==>
+            source==active && target==previous && !previous_exists,
+{
+    if !active_exists {
+        None
+    } else if previous_exists {
+        Some(InstallAction::Remove(active))
+    } else {
+        Some(InstallAction::Rename(active,previous))
+    }
+}
+
+/// A pre-installation cut cannot affect the selected binding. The final
+/// atomic move leaves that same file at its original name or at active.
+pub(crate) proof fn recover_installation_cut<N>(
+    selected:N,active:N,previous:N,action:Option<InstallAction<N>>,
+    installation:bool,applied:bool,
+) -> (survivor:N)
+    requires selected!=active, active!=previous,
+        installation ==> action==Some(InstallAction::Rename(selected,active)),
+        !installation ==> action.is_none() || action==Some(InstallAction::Remove(active))
+            || (selected!=previous && action==Some(InstallAction::Rename(active,previous))),
+    ensures
+        survivor==if installation && applied {active} else {selected},
+        !installation ==> match action {
+            None=>true,
+            Some(InstallAction::Remove(name))=>name!=survivor,
+            Some(InstallAction::Rename(source,target))=>source!=survivor && target!=survivor,
+        },
+{
+    if installation && applied { active } else { selected }
+}
+
 /// Enumerate the surviving names in recovery's probe order.
 pub(super) fn collect_candidates<N:Copy,E,Probe:Fn(N)->Result<bool,E>>(
     names:&[N],probe:Probe,
