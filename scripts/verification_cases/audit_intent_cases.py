@@ -407,7 +407,7 @@ def audit_intent_cases():
             "            && #[trigger] step.ensures((state,node),out)",
             "",
         ),
-        Path("verification/hosted_chunk_tree_range.rs"),
+        Path("verification/hosted_chunk_range_append.rs"),
     )
     yield (
         "native leaf emission observes a different payload",
