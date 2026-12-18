@@ -187,30 +187,24 @@ impl<'a> Issue<'a> {
         let scope = &state.issued.scope;
         let same_mount = self.id == scope.id;
         let same_registry = std::ptr::eq(self.issues, &raw const kernel.pending_mount_issues);
-        self.publish(
-            |requester| {
-                super::lease_authority::reservation::publication_matches_scope(
-                    same_mount,
-                    same_registry,
-                    requester == &scope.requester,
-                )
-            },
+        let mut pending = self.issues.lock();
+        super::lease_authority::reservation::publish_scoped(
+            pending.get_mut(&self.id),
+            same_mount,
+            same_registry,
             (Arc::clone(state), listener),
-            |candidate| {
-                super::lease_authority::reservation::install_before_start(
-                    candidate,
-                    |(selected, _)| {
-                        kernel
-                            .storage_mounts
-                            .insert(selected.issued.scope.id, Arc::clone(selected));
-                    },
-                    |(published, selected_listener)| start_listener(published, selected_listener),
-                );
+            |requester| requester == &scope.requester,
+            |(selected, _)| {
+                kernel
+                    .storage_mounts
+                    .insert(selected.issued.scope.id, Arc::clone(selected));
             },
+            |(published, selected_listener)| start_listener(published, selected_listener),
         )
         .map_err(|(_, listener)| listener)
     }
 
+    #[cfg(test)]
     fn publish<L>(
         &self,
         matches_scope: impl FnOnce(&Requester) -> bool,

@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "live mount installation ignores the pending registry identity",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/reservation.rs"),
+            lambda text: replace_once(
+                text,
+                "    let matches = publication_matches_scope(same_mount, same_registry, requester_matches);",
+                "    let matches = publication_matches_scope(same_mount, true, requester_matches);",
+            ),
+        ),
+        (
             "post-restart mount publication substitutes an ID for the durable reservation",
             Path("verification/hosted_mount_id_history.rs"),
             lambda text: replace_once(

@@ -113,6 +113,55 @@ pub(crate) fn install_before_start<L, Insert, Start>(
     start(lease);
 }
 
+/// Claim the locked pending entry for the exact candidate, then give its
+/// allocation and listener to installation and startup in that order.
+pub(crate) fn publish_scoped<R, L, Requester, Insert, Start>(
+    pending: Option<&mut Reservation<R>>, same_mount: bool, same_registry: bool,
+    candidate: L, same_requester: Requester, insert: Insert, start: Start,
+) -> (out: Result<(), L>)
+    where Requester: FnOnce(&R) -> bool, Insert: FnOnce(&L), Start: FnOnce(L),
+    requires
+        match pending {
+            Some(entry) => match *entry {
+                Reservation::Preparing(requester) => same_requester.requires((&requester,)),
+                Reservation::Closed => true,
+            },
+            None => true,
+        },
+        insert.requires((&candidate,)),
+        insert.ensures((&candidate,), ()) ==> start.requires((candidate,)),
+    ensures
+        out.is_ok() ==> same_mount && same_registry && match pending {
+            Some(entry) => match *entry {
+                Reservation::Preparing(requester) => same_requester.ensures((&requester,), true),
+                Reservation::Closed => false,
+            },
+            None => false,
+        },
+        out.is_ok() ==> insert.ensures((&candidate,), ()) && start.ensures((candidate,), ()),
+        out.is_err() ==> out == Err(candidate),
+{
+    let Some(entry) = pending else { return Err(candidate); };
+    let ghost before = *entry;
+    let requester_matches = match entry.requester() {
+        Some(requester) => {
+            let yes = same_requester(requester);
+            assert(same_requester.ensures((requester,), yes));
+            yes
+        },
+        None => false,
+    };
+    let matches = publication_matches_scope(same_mount, same_registry, requester_matches);
+    let out = entry.install_or_return(matches, candidate, |selected: L|
+        requires selected == candidate,
+        ensures insert.ensures((&selected,), ()) && start.ensures((selected,), ()),
+    {
+        install_before_start(selected, insert, start);
+    });
+    assert(out.is_ok() == (matches && before is Preparing));
+    out
+}
+
 /// Install only a prepared listener and release its receipt only on success.
 pub(crate) fn publish_prepared<L, P, E, Install, Rollback>(
     prepared: Result<(L, P), E>, install: Install, rejected: E, rollback: Rollback,
