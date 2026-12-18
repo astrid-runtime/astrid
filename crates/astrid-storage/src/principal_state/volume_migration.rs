@@ -97,6 +97,21 @@ fn promote_legacy_volume(home: &AstridHome) -> StorageResult<Option<std::path::P
     let canonical_present = inspect_volume_entry(&canonical)?;
     let legacy_present = inspect_volume_entry(&legacy)?;
 
+    if !canonical_present {
+        let [previous, staging] = HostedFileVolume::recovery_artifact_paths(&canonical);
+        if inspect_volume_entry(&previous)? || inspect_volume_entry(&staging)? {
+            if legacy_present {
+                return Err(connection(format!(
+                    "Astrid storage has both canonical recovery artifacts and a legacy volume: {} and {}",
+                    canonical.display(),
+                    legacy.display()
+                )));
+            }
+            // Ordinary volume open selects and locks the recovery artifact.
+            return Ok(Some(canonical));
+        }
+    }
+
     match (canonical_present, legacy_present) {
         (true, true) => Err(connection(format!(
             "Astrid storage has both canonical and legacy volumes: {} and {}",

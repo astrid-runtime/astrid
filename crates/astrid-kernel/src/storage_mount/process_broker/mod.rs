@@ -28,7 +28,8 @@ mod restart_mount_table;
 mod restart_record;
 #[cfg(any(unix, windows))]
 use mount_layout::{
-    ArmedMountRoot, PreparedProcessMount, pre_lease_failure, prepare_process_mount_layout,
+    ArmedMountRoot, PreparedProcessMount, create_process_mount_root, pre_lease_failure,
+    prepare_process_mount_layout,
 };
 use mount_layout::{ensure_fleet_shared, ensure_owner_home};
 #[cfg(any(unix, windows))]
@@ -275,9 +276,8 @@ impl KernelProcessStorageMountBroker {
         astrid_core::platform_fs::ensure_private_directory(&process_root)
             .map_err(|error| format!("create process storage root: {error}"))?;
         let projection_id = uuid::Uuid::new_v4();
-        let mount_root = process_root.join(projection_id.simple().to_string());
-        astrid_core::platform_fs::ensure_private_directory(&mount_root)
-            .map_err(|error| format!("validate process storage mount root: {error}"))?;
+        let mount_root = create_process_mount_root(&process_root, projection_id)
+            .map_err(|error| format!("create process storage mount root: {error}"))?;
         // Armed until the branch lease exists. Pre-lease returns drop the
         // admission guard before this root is removed. Rollback owns it after disarm.
         let mut armed_root = ArmedMountRoot::arm(mount_root.clone());
