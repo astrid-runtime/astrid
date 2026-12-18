@@ -456,12 +456,14 @@ fn publish_after_projected_watermark_recovery<Checkpoint, Commit>(
             && overlay.value_at(crate::hosted_mount_generation::mount_watermark_address()) == Some(None)
             ==> out == Err(3u8) && final(live)@ == old(live)@,
         out matches Ok(Some(id)) ==> id != retired && final(live)@ == old(live)@.insert(id, allocation)
+            && (((id >> 80) << 10) | ((id >> 66) & 0x3ff)) == namespace as u128
             && exists|before: Vec<u8>, next: Vec<u8>|
                 #[trigger] commit.ensures((before, next), Ok(true))
                 && (crate::mount_watermark_codec::decoded_mount_watermark(before@) matches Some((ns, sequence))
                     && ns == namespace && acknowledged <= sequence
                     && crate::mount_watermark_codec::decoded_mount_watermark(next@)
-                        == Some((namespace, (sequence + 1) as u64))),
+                        == Some((namespace, (sequence + 1) as u64))
+                    && ((id & 0x3fff_ffff_ffff_ffff) | (((id >> 64) & 3) << 62)) == (sequence + 1) as u128),
         !(out matches Ok(Some(id))) ==> final(live)@ == old(live)@,
 {
     let watermark = crate::hosted_mount_generation::read_later_mount_watermark(

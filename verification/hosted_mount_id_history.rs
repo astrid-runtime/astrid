@@ -257,6 +257,8 @@ pub(super) fn reserve_and_publish_after_recovery<E, Commit>(
         checked_registry matches Err(error) ==> out == Err(error),
         match out {
             Ok(Some(id)) => id != retired && final(live)@ == old(live)@.insert(id, allocation)
+                && (((id >> 80) << 10) | ((id >> 66) & 0x3ff)) == namespace as u128
+                && ((id & 0x3fff_ffff_ffff_ffff) | (((id >> 64) & 3) << 62)) == (sequence + 1) as u128
                 && (exists|expected: Vec<u8>, replacement: Vec<u8>|
                     #[trigger] commit.ensures((expected, replacement), Ok(true))
                     && decoded_mount_watermark(expected@) == Some((namespace, sequence))
