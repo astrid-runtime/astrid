@@ -16,6 +16,15 @@ def defects():
     storage = "recovery_observes_acknowledged_markers"
     return [
         (
+            "mount sync skips the post-wait fence before scheduling",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
+            lambda text: replace_once(
+                text,
+                "        let (payload, callback) = after_sync_lock(work, live, retained_store, stale, unavailable)?;",
+                "        let (payload, callback) = work;",
+            ),
+        ),
+        (
             "mount sync queues a lease that became stale during the serializer wait",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
             lambda text: replace_once(

@@ -64,6 +64,20 @@ impl<P, C> Queued<P, C> {
         handle
     }
 
+    /// Construct the scheduler-owned value only after the post-wait fence.
+    pub(crate) fn prepare_sync<E>(
+        work: (P, C), live: bool, retained_store: bool,
+        stale: E, unavailable: E,
+    ) -> (out: Result<Self, E>)
+        ensures
+            out matches Ok(queued) ==> live && retained_store && queued.binding() == work,
+            out matches Err(error) ==> (!live && error == stale)
+                || (live && !retained_store && error == unavailable),
+    {
+        let (payload, callback) = after_sync_lock(work, live, retained_store, stale, unavailable)?;
+        Ok(Self::new(payload, callback))
+    }
+
     /// Keep the counted permit until the owned worker call returns or unwinds.
     pub(crate) fn run<R, Run>(self, run: Run) -> (result: R)
         where Run: FnOnce(P, &C) -> R,

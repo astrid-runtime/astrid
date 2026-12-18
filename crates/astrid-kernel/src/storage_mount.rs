@@ -143,9 +143,18 @@ where
     P: Send + 'static,
     R: Send + 'static,
 {
-    Queued::schedule(payload, callback, |work| {
-        tokio::task::spawn_blocking(move || work.run(run))
-    })
+    Queued::schedule(payload, callback, |work| start_mount_worker(work, run))
+}
+
+fn start_mount_worker<P, R>(
+    work: Queued<P, OwnedWorkPermit>,
+    run: impl FnOnce(P, &OwnedWorkPermit) -> R + Send + 'static,
+) -> tokio::task::JoinHandle<R>
+where
+    P: Send + 'static,
+    R: Send + 'static,
+{
+    tokio::task::spawn_blocking(move || work.run(run))
 }
 
 impl MountWorkerDestination<'_> {
@@ -509,7 +518,7 @@ pub(crate) async fn sync_admitted_lease(
         .await;
     let live = state.is_live();
     let retained_store = state.issued.backing.store.is_some();
-    let (payload, callback) = lease_authority::worker::after_sync_lock(
+    let work = Queued::prepare_sync(
         ((state, guard), callback),
         live,
         retained_store,
@@ -517,59 +526,66 @@ pub(crate) async fn sync_admitted_lease(
         "native principal store is unavailable",
     )
     .map_err(str::to_owned)?;
-    spawn_mount_worker(payload, callback, |(state, guard), callback| {
-        #[cfg(test)]
-        tokio::runtime::Handle::current()
-            .block_on(pause_worker_for_test(&state.mutation_test_gate));
-        let destination = MountWorkerDestination {
-            lease: &state,
-            target: state.issued.scope.target,
-            backing: &state.issued.backing,
-        };
-        let worker = prepare_worker(
-            Some(guard),
-            state.is_live(),
-            destination,
-            StorageFilesystemOperationV1::Sync,
-            MountWorkerDestination::matches_guard,
-        )
+    start_mount_worker(work, run_admin_sync)
+        .await
+        .map_err(|error| format!("mount sync worker failed: {error}"))?
+}
+
+fn run_admin_sync(
+    (state, guard): (
+        Arc<StorageMountLeaseState>,
+        tokio::sync::OwnedMutexGuard<()>,
+    ),
+    callback: &OwnedWorkPermit,
+) -> Result<StorageMountId, String> {
+    #[cfg(test)]
+    tokio::runtime::Handle::current().block_on(pause_worker_for_test(&state.mutation_test_gate));
+    let destination = MountWorkerDestination {
+        lease: &state,
+        target: state.issued.scope.target,
+        backing: &state.issued.backing,
+    };
+    let worker = prepare_worker(
+        Some(guard),
+        state.is_live(),
+        destination,
+        StorageFilesystemOperationV1::Sync,
+        MountWorkerDestination::matches_guard,
+    )
+    .ok_or_else(|| STALE_LEASE.to_owned())?;
+    let worker = worker
+        .retain_matching(callback, |permit, (destination, _, _)| {
+            permit.belongs_to(&destination.lease.callbacks)
+        })
         .ok_or_else(|| STALE_LEASE.to_owned())?;
-        let worker = worker
-            .retain_matching(callback, |permit, (destination, _, _)| {
-                permit.belongs_to(&destination.lease.callbacks)
-            })
-            .ok_or_else(|| STALE_LEASE.to_owned())?;
-        worker
-            .acquire_and_run(
-                |(destination, _, _)| destination.lease.admit_effect(),
-                |permit, (destination, _, _)| permit.belongs_to(&destination.lease.callbacks),
-                |_, _, (destination, _, _)| {
-                    #[cfg(test)]
-                    tokio::runtime::Handle::current()
-                        .block_on(pause_worker_for_test(&destination.lease.effect_test_gate));
-                    lease_authority::worker::sync_destination(
-                        destination,
-                        |destination| {
-                            (
-                                destination.lease.issued.scope.id,
-                                destination.lease,
-                                destination.target,
-                                destination.backing,
-                            )
-                        },
-                        sync_selected_backing,
-                        |lease| {
-                            lease.dirty.store(false, Ordering::Release);
-                            lease.renew();
-                        },
-                    )
-                },
-            )
-            .1
-            .unwrap_or_else(|| Err(STALE_LEASE.to_owned()))
-    })
-    .await
-    .map_err(|error| format!("mount sync worker failed: {error}"))?
+    worker
+        .acquire_and_run(
+            |(destination, _, _)| destination.lease.admit_effect(),
+            |permit, (destination, _, _)| permit.belongs_to(&destination.lease.callbacks),
+            |_, _, (destination, _, _)| {
+                #[cfg(test)]
+                tokio::runtime::Handle::current()
+                    .block_on(pause_worker_for_test(&destination.lease.effect_test_gate));
+                lease_authority::worker::sync_destination(
+                    destination,
+                    |destination| {
+                        (
+                            destination.lease.issued.scope.id,
+                            destination.lease,
+                            destination.target,
+                            destination.backing,
+                        )
+                    },
+                    sync_selected_backing,
+                    |lease| {
+                        lease.dirty.store(false, Ordering::Release);
+                        lease.renew();
+                    },
+                )
+            },
+        )
+        .1
+        .unwrap_or_else(|| Err(STALE_LEASE.to_owned()))
 }
 
 fn sync_selected_backing(target: LeaseTarget, backing: &MountBacking) -> Result<(), String> {
