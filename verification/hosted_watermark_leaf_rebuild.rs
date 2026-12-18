@@ -34,6 +34,177 @@ spec fn child_start(children: Seq<branch::Pointer>, parent_start: int, at: int) 
     parent_start + crate::checkpoint_summary::counts(children, at as nat).0 as int
 }
 
+spec fn page_row_start(pages: Seq<Loaded>, count: nat) -> int
+    decreases count,
+{
+    if count == 0 { 0 } else {
+        page_row_start(pages, (count - 1) as nat) + pages[count - 1].node.summary().entries as int
+    }
+}
+
+/// Sum the actual ordered child pointers emitted by one parent level.
+proof fn sum_built_level_prefix(parents: Seq<Loaded>, count: nat)
+    requires count <= parents.len(),
+        forall|i: int| 0 <= i < parents.len() ==> {
+            let page = #[trigger] parents[i];
+            &&& page.node is Branch
+            &&& page.node.summary().entries as nat == crate::checkpoint_summary::counts(
+                page.node->Branch_0.children@, page.node->Branch_0.children@.len()).0
+        },
+    ensures page_row_start(parents, count) == pointer_rows(branch::level_children(parents, count),
+        branch::level_children(parents, count).len()),
+    decreases count,
+{
+    if count > 0 {
+        let prior = (count - 1) as nat;
+        sum_built_level_prefix(parents, prior);
+        let page = parents[prior as int];
+        let children = page.node->Branch_0.children@;
+        let earlier = branch::level_children(parents, prior);
+        let own = branch::child_images(children);
+        sum_child_pointer_prefix(children, children.len());
+        append_pointer_counts(earlier, own, own.len());
+        reveal_with_fuel(branch::level_children, 2);
+    } else {
+        reveal_with_fuel(branch::level_children, 2);
+    }
+}
+
+type PointerImage = (Seq<u8>, ObjectId, u16, crate::checkpoint_totals::NodeTotals);
+
+spec fn pointer_rows(pointers: Seq<PointerImage>, count: nat) -> int
+    decreases count,
+{
+    if count == 0 { 0 } else {
+        pointer_rows(pointers, (count - 1) as nat) + pointers[count - 1].3.entries as int
+    }
+}
+
+proof fn append_pointer_counts(left: Seq<PointerImage>, right: Seq<PointerImage>, count: nat)
+    requires count <= right.len(),
+    ensures pointer_rows(left + right, left.len() + count) == pointer_rows(left, left.len()) + pointer_rows(right, count),
+    decreases count,
+{
+    if count > 0 {
+        append_pointer_counts(left, right, (count - 1) as nat);
+        assert((left + right)[left.len() + count - 1] == right[count - 1]);
+    } else {
+        assert((left + right).take(left.len() as int) =~= left);
+        assert(left.take(left.len() as int) =~= left);
+        pointer_counts_same_prefix(left + right, left, left.len());
+    }
+}
+
+proof fn pointer_counts_same_prefix(left: Seq<PointerImage>, right: Seq<PointerImage>, count: nat)
+    requires count <= left.len(), count <= right.len(), left.take(count as int) == right.take(count as int),
+    ensures pointer_rows(left, count) == pointer_rows(right, count),
+    decreases count,
+{
+    if count > 0 {
+        let prior = (count - 1) as nat;
+        assert(left.take(prior as int) =~= right.take(prior as int));
+        assert(left.take(count as int)[count - 1] == left[count - 1]);
+        assert(right.take(count as int)[count - 1] == right[count - 1]);
+        assert(left[count - 1] == right[count - 1]);
+        pointer_counts_same_prefix(left, right, prior);
+    }
+}
+
+proof fn sum_child_pointer_prefix(children: Seq<branch::Pointer>, count: nat)
+    requires count <= children.len(),
+    ensures pointer_rows(branch::child_images(children), count) == crate::checkpoint_summary::counts(children, count).0,
+    decreases count,
+{
+    if count > 0 {
+        sum_child_pointer_prefix(children, (count - 1) as nat);
+        assert(branch::child_images(children)[count - 1].3 == children[count - 1].totals);
+    }
+}
+
+proof fn sum_page_pointer_prefix(pages: Seq<Loaded>, count: nat)
+    requires count <= pages.len(),
+    ensures pointer_rows(pages.map(|_: int, p: Loaded| branch::page_pointer_image(p)), count)
+        == page_row_start(pages, count),
+    decreases count,
+{
+    if count > 0 {
+        sum_page_pointer_prefix(pages, (count - 1) as nat);
+        let images = pages.map(|_: int, p: Loaded| branch::page_pointer_image(p));
+        assert(images[count - 1] == branch::page_pointer_image(pages[count - 1]));
+    }
+}
+
+/// A builder level's j-th child names the same first row in both the
+/// parent-relative encoded interval and the flattened lower-level inventory.
+proof fn first_row_at_built_child(
+    parents: Seq<Loaded>, lower: Seq<Loaded>, parent: int, child: int, keys: Seq<Seq<u8>>,
+)
+    requires 0 <= parent < parents.len(), parents[parent].node is Branch,
+        0 <= child < parents[parent].node->Branch_0.children.len(),
+        branch::level_children(parents, parents.len()) == lower.map(|_: int, p: Loaded| branch::page_pointer_image(p)),
+        forall|i: int| 0 <= i < parents.len() ==> {
+            let page = #[trigger] parents[i];
+            &&& page.node is Branch
+            &&& page.node.summary().entries as nat == crate::checkpoint_summary::counts(
+                page.node->Branch_0.children@, page.node->Branch_0.children@.len()).0
+        },
+        forall|i: int| 0 <= i < lower.len() ==> {
+            let page = #[trigger] lower[i];
+            &&& 0 <= page_row_start(lower, i as nat) < keys.len()
+            &&& page.node.lower() == keys[page_row_start(lower, i as nat)]
+        },
+    ensures {
+        let children = parents[parent].node->Branch_0.children@;
+        let start = child_start(children, page_row_start(parents, parent as nat), child);
+        &&& 0 <= start < keys.len()
+        &&& children[child].lower_bound@ == keys[start]
+    },
+{
+    let earlier = branch::level_children(parents, parent as nat);
+    let children = parents[parent].node->Branch_0.children@;
+    let own = branch::child_images(children);
+    let through = earlier + own;
+    assert(through == branch::level_children(parents, (parent + 1) as nat));
+    level_child_prefix(parents, (parent + 1) as nat, parents.len());
+    let all = lower.map(|_: int, p: Loaded| branch::page_pointer_image(p));
+    assert(through.len() <= all.len());
+    assert(all.take(through.len() as int) == through);
+    let i = earlier.len() as int + child;
+    assert(0 <= i < through.len());
+    assert(all.take(through.len() as int)[i] == all[i]);
+    assert(all[i] == through[i] && through[i] == own[child]);
+    assert(all[i] == branch::page_pointer_image(lower[i]));
+    sum_built_level_prefix(parents, parent as nat);
+    sum_child_pointer_prefix(children, child as nat);
+    append_pointer_counts(earlier, own, child as nat);
+    assert(all.take(i) =~= through.take(i));
+    pointer_counts_same_prefix(all, through, i as nat);
+    sum_page_pointer_prefix(lower, i as nat);
+    assert(page_row_start(lower, i as nat) == child_start(children, page_row_start(parents, parent as nat), child));
+}
+
+proof fn level_child_prefix(parents: Seq<Loaded>, a: nat, b: nat)
+    requires a <= b <= parents.len(),
+    ensures branch::level_children(parents, a).len() <= branch::level_children(parents, b).len(),
+        branch::level_children(parents, b).take(branch::level_children(parents, a).len() as int)
+        == branch::level_children(parents, a),
+    decreases b - a,
+{
+    if a < b {
+        level_child_prefix(parents, a, (b - 1) as nat);
+        reveal_with_fuel(branch::level_children, 2);
+        let earlier = branch::level_children(parents, a);
+        let prior = branch::level_children(parents, (b - 1) as nat);
+        let current = branch::level_children(parents, b);
+        assert(prior.take(earlier.len() as int) == earlier);
+        assert(earlier.len() <= prior.len());
+        assert(current.take(earlier.len() as int) =~= prior.take(earlier.len() as int));
+    } else {
+        let current = branch::level_children(parents, b);
+        assert(current.take(current.len() as int) =~= current);
+    }
+}
+
 /// The production branch summary counts the entries preceding each child.
 /// Positive child counts make these adjacent intervals disjoint.
 proof fn child_intervals_from_summary(

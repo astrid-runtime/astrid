@@ -476,6 +476,15 @@ def defects():
             ),
         ),
         (
+            "checkpoint branch lower bound shifts the flattened child position",
+            Path("verification/hosted_watermark_leaf_rebuild.rs"),
+            lambda text: replace_once(
+                text,
+                "    let i = earlier.len() as int + child;",
+                "    let i = earlier.len() as int + child + 1;",
+            ),
+        ),
+        (
             "retained projection certification omits the authenticated record check",
             Path("verification/hosted_checkpoint_compaction.rs"),
             lambda text: replace_once(
