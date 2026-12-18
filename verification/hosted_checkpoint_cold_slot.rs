@@ -451,6 +451,16 @@ pub(crate) closed spec fn retained_page<P: Ord>(
     &&& record.contents().2.len() <= usize::MAX && record.contents().3.len() <= usize::MAX
 }
 
+pub(super) proof fn retained_record_agrees<P: Ord>(
+    recovered: &Loaded<P>, image: Seq<u8>, index: Map<ObjectId, ArenaLocation>,
+    scheme: Scheme, id: ObjectId, observed: &ObjectRecord,
+)
+    requires retained_page(recovered, image, index, scheme, id, *observed),
+    ensures observed.same_contents(&recovered.records@[id]),
+        observed.contents().2.len() <= usize::MAX, observed.contents().3.len() <= usize::MAX,
+{
+}
+
 spec fn loaded_page<P: Ord, E, F: Fn(&[u8]) -> Result<(), E>>(
     recovered: &Loaded<P>, image: Seq<u8>, index: Map<ObjectId, ArenaLocation>,
     scheme: Scheme, id: ObjectId, handle: descent::Loaded, validate: F,

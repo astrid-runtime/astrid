@@ -454,6 +454,120 @@ pub(super) proof fn same_decoded_branch<E, F: Fn(&[u8]) -> Result<(), E>>(
     assert(writer::child_images(b.children@).take(b.children@.len() as int) =~= writer::child_images(b.children@));
 }
 
+proof fn same_leaf_value(
+    bytes: Seq<u8>, refs: Seq<crate::ObjectReference>, at: int, reference: usize, slot: usize,
+    a_end: (usize, usize), b_end: (usize, usize),
+    a: crate::checkpoint_value::ValueSlot, b: crate::checkpoint_value::ValueSlot,
+)
+    requires crate::checkpoint_value::decoded(bytes, at, a_end.0 as int, refs, reference, a_end.1, slot, a),
+        crate::checkpoint_value::decoded(bytes, at, b_end.0 as int, refs, reference, b_end.1, slot, b),
+    ensures a_end == b_end, crate::checkpoint_cache::slot(a) == crate::checkpoint_cache::slot(b),
+{
+    match (a, b) {
+        (crate::checkpoint_value::ValueSlot::Inline(_), crate::checkpoint_value::ValueSlot::Inline(_)) => {},
+        (crate::checkpoint_value::ValueSlot::Spilled { .. }, crate::checkpoint_value::ValueSlot::Spilled { .. }) => {},
+        _ => { assert(false); },
+    }
+}
+
+/// Replaying a leaf preserves both cursors: the byte position and the next
+/// reference used by spilled values.
+proof fn same_leaf_prefix<E, F: Fn(&[u8]) -> Result<(), E>>(
+    bytes: Seq<u8>, refs: Seq<crate::ObjectReference>, start: usize,
+    a: Seq<crate::checkpoint_entries::Row>, b: Seq<crate::checkpoint_entries::Row>,
+    pa: Seq<(usize, usize)>, pb: Seq<(usize, usize)>, validate: F, n: nat,
+)
+    requires a.len() == b.len(), n <= a.len(), bytes.len() <= usize::MAX, refs.len() <= usize::MAX,
+        crate::checkpoint_entries::layout(bytes, refs, start, (bytes.len() as usize, refs.len() as usize), a, pa, validate),
+        crate::checkpoint_entries::layout(bytes, refs, start, (bytes.len() as usize, refs.len() as usize), b, pb, validate),
+    ensures pa[n as int] == pb[n as int],
+        forall|i: int| 0 <= i < n ==>
+            crate::checkpoint_cache::entry(#[trigger] a[i]) == crate::checkpoint_cache::entry(b[i]),
+    decreases n,
+{
+    if n > 0 {
+        let prior = (n - 1) as nat;
+        same_leaf_prefix(bytes, refs, start, a, b, pa, pb, validate, prior);
+        let i = prior as int;
+        let x = a[i];
+        let y = b[i];
+        let from = pa[i];
+        let at = from.0 as int + 4 + crate::checkpoint_key_field::length(bytes, from.0 as int);
+        assert(crate::checkpoint_entries::row_at(bytes, refs, i, from, pa[i + 1], x, validate));
+        assert(crate::checkpoint_entries::row_at(bytes, refs, i, from, pb[i + 1], y, validate));
+        same_leaf_value(bytes, refs, at, from.1, i as usize, pa[i + 1], pb[i + 1], x.value, y.value);
+        assert(crate::checkpoint_cache::entry(x) == crate::checkpoint_cache::entry(y));
+    }
+}
+
+#[verifier::spinoff_prover]
+pub(super) proof fn same_decoded_leaf<E, F: Fn(&[u8]) -> Result<(), E>>(
+    record: &ObjectRecord, left: Page, right: Page, validate: F,
+)
+    requires left.object == right.object, left.node is Leaf,
+        record.contents().2.len() <= usize::MAX, record.contents().3.len() <= usize::MAX,
+        crate::checkpoint_record::parsed(record, left.node, validate),
+        crate::checkpoint_record::parsed(record, right.node, validate),
+    ensures same_page_contents(left, right),
+{
+    use crate::{checkpoint_entries as entries, checkpoint_leaf_record as leaf};
+    vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
+    assert(right.node is Leaf);
+    let a = left.node->Leaf_0;
+    let b = right.node->Leaf_0;
+    let fields = record.contents();
+    let kind = header::Kind::Leaf;
+    let (ha, sa) = choose|h: branch::Header, start: usize|
+        #[trigger] header::present(fields.2, kind, h, start)
+        && leaf::body(fields.2, fields.3, start, h, validate, Ok(a));
+    let (hb, sb) = choose|h: branch::Header, start: usize|
+        #[trigger] header::present(fields.2, kind, h, start)
+        && leaf::body(fields.2, fields.3, start, h, validate, Ok(b));
+    assert(header::wire(kind, ha).len() == 50 && header::wire(kind, hb).len() == 50);
+    assert(sa == sb && header::wire(kind, ha) == header::wire(kind, hb));
+    crate::hosted_checkpoint_header::unique(kind, ha, hb);
+    let end = (fields.2.len() as usize, fields.3.len() as usize);
+    let pa = choose|p: Seq<(usize, usize)>|
+        #[trigger] entries::layout(fields.2, fields.3, sa, end, a.entries@, p, validate);
+    let pb = choose|p: Seq<(usize, usize)>|
+        #[trigger] entries::layout(fields.2, fields.3, sb, end, b.entries@, p, validate);
+    same_leaf_prefix(fields.2, fields.3, sa, a.entries@, b.entries@, pa, pb, validate, a.entries@.len());
+    assert(a.entries@.map(|_, row: entries::Row| crate::checkpoint_cache::entry(row))
+        =~= b.entries@.map(|_, row: entries::Row| crate::checkpoint_cache::entry(row)));
+}
+
+/// An authenticated reread preserves the page certified by the rebuilt record.
+#[verifier::spinoff_prover]
+pub(super) proof fn authenticated_page_contents<P: Ord, E, F: Fn(&[u8]) -> Result<(), E>>(
+    recovered: &recovery::Loaded<P>, image: Seq<u8>, index: Map<ObjectId, ArenaLocation>,
+    scheme: Scheme, observed: &ObjectRecord, built: &ObjectRecord, decoded: Page, expected: Page, validate: F,
+)
+    requires decoded.object == expected.object,
+        crate::hosted_checkpoint_cold_slot::retained_page(recovered, image, index, scheme, expected.object, *observed),
+        recovered.records@[expected.object].same_contents(built),
+        crate::checkpoint_record::parsed(observed, decoded.node, validate),
+        crate::checkpoint_record::parsed(built, expected.node, validate),
+    ensures same_page_contents(decoded, expected),
+{
+    crate::hosted_checkpoint_cold_slot::retained_record_agrees(
+        recovered, image, index, scheme, expected.object, observed,
+    );
+    let a = observed.contents().3;
+    let b = recovered.records@[expected.object].contents().3;
+    let c = built.contents().3;
+    assert forall|i: int| 0 <= i < c.len() implies
+        #[trigger] c[i].fields() == a[i].fields() by {
+        assert(a[i].fields() == b[i].fields());
+        assert(b[i].fields() == c[i].fields());
+    }
+    layout::transfer_page_parse(expected, observed, built, validate);
+    if decoded.node is Leaf {
+        same_decoded_leaf(observed, decoded, expected, validate);
+    } else {
+        same_decoded_branch(observed, decoded, expected, validate);
+    }
+}
+
 /// The production binary search uses only the ordered lower-bound bytes.
 proof fn same_point_cut(
     a: Seq<writer::Pointer>, b: Seq<writer::Pointer>, key: Seq<u8>, lo: int, hi: int,

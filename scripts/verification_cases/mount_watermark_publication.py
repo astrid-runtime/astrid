@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "cold leaf decoding can advance past an unrelated spill reference",
+            Path("verification/hosted_checkpoint_recovered_closure.rs"),
+            lambda text: replace_once(
+                text,
+                "    ensures a_end == b_end, crate::checkpoint_cache::slot(a) == crate::checkpoint_cache::slot(b),",
+                "    ensures a_end.1 == b_end.1 + 1, crate::checkpoint_cache::slot(a) == crate::checkpoint_cache::slot(b),",
+            ),
+        ),
+        (
             "checkpoint point search assumes equal lengths imply equal lower bounds",
             Path("verification/hosted_checkpoint_recovered_closure.rs"),
             lambda text: replace_once(

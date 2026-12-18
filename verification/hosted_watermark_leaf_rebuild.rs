@@ -514,7 +514,7 @@ proof fn transfer_page_reference(
 }
 
 #[verifier::spinoff_prover]
-proof fn transfer_page_parse<E, Validate: Fn(&[u8]) -> Result<(), E>>(
+pub(super) proof fn transfer_page_parse<E, Validate: Fn(&[u8]) -> Result<(), E>>(
     page: Loaded, from_disk: &crate::ObjectRecord, original: &crate::ObjectRecord, validate: Validate,
 )
     requires from_disk.contents().2 == original.contents().2,
