@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "recovered leaf reader discards the selected base entries",
+            Path("verification/hosted_reclaim_crash/readback.rs"),
+            lambda text: replace_once(
+                text,
+                "read_recovered_paged_and_overlay(media,&selected.entries,overlay,offset,end,base_end,buffer)",
+                "read_recovered_paged_and_overlay(media,&[],overlay,offset,end,base_end,buffer)",
+            ),
+        ),
+        (
             "recovered paged region read ignores the base truncation boundary",
             Path("verification/hosted_reclaim_crash/readback.rs"),
             lambda text: replace_once(

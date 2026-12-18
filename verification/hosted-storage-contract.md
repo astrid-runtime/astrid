@@ -66,8 +66,11 @@ in-bounds read proof joins that selected entry with the checked
 zero-fill, paged-base and overlay precedence. Given the selected ordered base and overlay entries, the production
 extent copier now composes across the full window. It clips every
 base copy to the recovered truncation boundary, starts holes at zero,
-and applies the overlay last. Connecting the native page and overlay
-iterators to those exact ordered selections remains open.
+and applies the overlay last. At a decoded leaf, the checked range
+visitor selects the intersecting entries in their original order,
+and the byte proof consumes that exact selection. The remaining
+iterator work links the native recursive page traversal and overlay
+map enumeration to the selections used for the whole region.
 The checked composition
 now sends that opened journal directly to the snapshot scanner and
 derives the acknowledged watermark lower bound from the returned

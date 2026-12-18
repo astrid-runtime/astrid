@@ -339,4 +339,101 @@ fn read_recovered_paged_and_overlay<M:crate::hosted_volume_reclaim_region::Exten
     apply_overlay(media,overlay,offset,end,buffer)
 }
 
+struct SelectedBaseEntries {
+    entries:Vec<crate::hosted_volume_reclaim_region::ReadExtent>,
+}
+
+impl crate::hosted_paged_checkpoint_wire::LeafRangeVisitor<crate::hosted_volume_reclaim_region::ReadExtent>
+    for SelectedBaseEntries
+{
+    type Error=();
+    closed spec fn visited(&self) -> Seq<crate::hosted_volume_reclaim_region::ReadExtent> {
+        self.entries@
+    }
+    fn visit(&mut self,entry:crate::hosted_volume_reclaim_region::ReadExtent) -> Result<(),Self::Error> {
+        self.entries.push(entry);
+        Ok(())
+    }
+}
+
+/// Compose the native leaf visitor's ordered selection with the exact
+/// physical copies and overlay for that recovered logical window.
+fn read_recovered_leaf_and_overlay<M:crate::hosted_volume_reclaim_region::ExtentInput>(
+    media:&M,leaf:&[crate::hosted_volume_reclaim_region::ReadExtent],
+    overlay:&[crate::hosted_volume_reclaim_region::ReadExtent],
+    offset:u64,end:u64,base_end:u64,buffer:&mut [u8],
+) -> (out:Result<(),crate::hosted_volume_reclaim_region::CopyExtentError<M::Error>>)
+    requires offset<=base_end<=end,end as int-offset==old(buffer).len(),
+    ensures final(buffer).len()==old(buffer).len(),
+        out.is_ok() ==> final(buffer)@==crate::hosted_volume_reclaim_region::painted(
+            media.image(),overlay@,overlay.len() as nat,
+            ({
+                let visible=leaf@.filter(|row:crate::hosted_volume_reclaim_region::ReadExtent|
+                    crate::hosted_paged_checkpoint_wire::ranges_intersect(row.start,row.stop,offset,base_end));
+                crate::hosted_volume_reclaim_region::painted(
+                    media.image(),visible,visible.len() as nat,
+                    Seq::new(old(buffer).len() as nat,|_|0u8),offset,base_end,
+                )
+            }),offset,end,
+        ),
+{
+    use crate::hosted_paged_checkpoint_wire::{visit_leaf_range,ranges_intersect};
+    use crate::hosted_volume_reclaim_region::{ReadExtent,CopyExtentError,ExtentError};
+    let mut selected=SelectedBaseEntries {entries:Vec::new()};
+    let bounds=|entry:&ReadExtent| -> (range:(u64,u64))
+        ensures range==(entry.start,entry.stop)
+    { (entry.start,entry.stop) };
+    if visit_leaf_range(leaf,offset,base_end,bounds,&mut selected).is_err() {
+        return Err(CopyExtentError::Range(ExtentError::Destination));
+    }
+    proof {
+        let spans=choose|spans:Seq<(u64,u64)>|
+            spans.len()==leaf.len()
+            && (forall|i:int| 0<=i<leaf.len() ==> bounds.ensures((&leaf@[i],),#[trigger] spans[i]))
+            && selected.entries@==Seq::new(spans.len(),|i:int| (leaf@[i],spans[i]))
+                .filter(|item:(ReadExtent,(u64,u64))| ranges_intersect(item.1.0,item.1.1,offset,base_end))
+                .map_values(|item:(ReadExtent,(u64,u64))| item.0);
+        let paired=Seq::new(spans.len(),|i:int| (leaf@[i],spans[i]));
+        assert(paired =~= leaf@.map_values(|row:ReadExtent| (row,(row.start,row.stop)))) by {
+            assert forall|i:int| 0<=i<leaf.len() implies paired[i]==(leaf@[i],(leaf@[i].start,leaf@[i].stop)) by {
+                assert(bounds.ensures((&leaf@[i],),spans[i]));
+            }
+        }
+        visible_pairs(leaf@,offset,base_end);
+    }
+    read_recovered_paged_and_overlay(media,&selected.entries,overlay,offset,end,base_end,buffer)
+}
+
+proof fn visible_pairs(rows:Seq<crate::hosted_volume_reclaim_region::ReadExtent>,offset:u64,end:u64)
+    ensures rows.map_values(|row:crate::hosted_volume_reclaim_region::ReadExtent| (row,(row.start,row.stop)))
+        .filter(|item:(crate::hosted_volume_reclaim_region::ReadExtent,(u64,u64))|
+            crate::hosted_paged_checkpoint_wire::ranges_intersect(item.1.0,item.1.1,offset,end))
+        .map_values(|item:(crate::hosted_volume_reclaim_region::ReadExtent,(u64,u64))| item.0)
+        ==rows.filter(|row:crate::hosted_volume_reclaim_region::ReadExtent|
+            crate::hosted_paged_checkpoint_wire::ranges_intersect(row.start,row.stop,offset,end)),
+    decreases rows.len(),
+{
+    use crate::hosted_paged_checkpoint_wire::ranges_intersect;
+    use crate::hosted_volume_reclaim_region::ReadExtent;
+    let pair=|row:ReadExtent| (row,(row.start,row.stop));
+    let keep_pair=|item:(ReadExtent,(u64,u64))| ranges_intersect(item.1.0,item.1.1,offset,end);
+    let keep_row=|row:ReadExtent| ranges_intersect(row.start,row.stop,offset,end);
+    let unpack=|item:(ReadExtent,(u64,u64))| item.0;
+    reveal_with_fuel(Seq::<_>::filter,2);
+    if rows.len()>0 {
+        let prefix=rows.drop_last();
+        let last=rows.last();
+        visible_pairs(prefix,offset,end);
+        assert(rows =~= prefix.push(last));
+        assert(rows.map_values(pair) =~= prefix.map_values(pair).push(pair(last)));
+        assert(rows.map_values(pair).drop_last() =~= prefix.map_values(pair));
+        if keep_row(last) {
+            let selected=prefix.map_values(pair).filter(keep_pair);
+            assert(selected.push(pair(last)).map_values(unpack) =~= selected.map_values(unpack).push(last));
+        }
+    } else {
+        assert(rows.map_values(pair).filter(keep_pair).map_values(unpack) =~= rows.filter(keep_row));
+    }
+}
+
 }
