@@ -18,6 +18,7 @@ pub(crate) fn mount_id_available<K, Live>(id: &K, pending: bool, live: Live)
 }
 
 /// Continue publication only while a reservation for this ID is present.
+#[cfg(any(test, verus_keep_ghost))]
 pub(crate) fn publish_reserved<L, R, Publish>(reservation: Option<R>, candidate: L, publish: Publish)
     -> (result: Result<(), L>)
     where Publish: FnOnce(R, L) -> Result<(), L>,
