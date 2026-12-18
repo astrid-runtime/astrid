@@ -362,6 +362,19 @@ pub(crate) closed spec fn stopped<R:FrameReader,P,D,C,H>(reader:&R,at:u64,end:u6
     &&& exists|table| #[trigger] recovered(table,reader.image(),at,limit,scheme,decode,recode,hash)
 }
 
+pub(crate) proof fn stopped_at_recovered_boundary<R:FrameReader,P,D,C,H>(
+    reader:&R,at:u64,end:u64,error:crate::frame_repair::FrameError<R::Error>,
+    limit:u64,scheme:root_wire::Scheme,decode:D,recode:C,hash:H,
+) -> (calls:Seq<Call>)
+    where D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8])->[u8;32],
+    requires stopped(reader,at,end,error,limit,scheme,decode,recode,hash),
+    ensures frame_scan::traversed(calls,0,at as int,reader.image(),ROOT_MAGIC,FRAME_VERSION,limit,hash),
+        frame_scan::frame_failure(reader,at,end,ROOT_MAGIC,FRAME_VERSION,limit,hash,error),
+{
+    let table=choose|table| #[trigger] recovered(table,reader.image(),at,limit,scheme,decode,recode,hash);
+    successful_trace(table,reader.image(),at,limit,scheme,decode,recode,hash).0
+}
+
 /// All earlier frames have advanced history. The final authenticated payload
 /// was offered once and refused, leaving the previous root map intact.
 pub(crate) closed spec fn refused<P,D,C,H>(calls:Seq<Call>,states:Seq<Map<P,(RootState,u64)>>,table:Map<P,(RootState,u64)>,
@@ -489,7 +502,8 @@ pub(crate) fn recover_live<R:FrameReader,M:crate::frame_repair::Medium,P:Ord,D,C
         old(reader).position()==0,protected<=end==old(reader).image().len(),obeys_cmp::<P>(),obeys_cmp_concrete_eq::<P>(),
         forall|b:&[u8]| #[trigger] decode.requires((b,)),forall|p:&P| #[trigger] recode.requires((p,)),
         forall|n:u64,b:&[u8]| #[trigger] hash.requires((ROOT_MAGIC,n,b)),
-    ensures final(media).syncs_file()==old(media).syncs_file(),final(media).target()==old(reader).target(),
+    ensures final(reader).image()==old(reader).image(),
+        final(media).syncs_file()==old(media).syncs_file(),final(media).target()==old(reader).target(),
         out matches Live::Complete(t) ==> btree_map_inv(&t) && *final(media)==*old(media) && recovered(t@,final(media).bytes(),end,limit,scheme,decode,recode,hash),
         out matches Live::Repaired(at,e,t) ==> btree_map_inv(&t) && protected<=at<end && !crate::frame_repair::has_later::<M>(old(media).bytes(),at,end,ROOT_MAGIC,limit) &&
             stopped(final(reader),at,end,crate::frame_repair::FrameError::Tail(e),limit,scheme,decode,recode,hash) &&
@@ -588,7 +602,10 @@ pub(crate) fn recover_volume<R:FrameReader,M:crate::frame_repair::Medium,P:Ord,D
         forall|m:&M| m.target()==old(media).target() && !m.syncs_file() ==> #[trigger] capture.requires((m,)),
         forall|m:&M,v:V| #[trigger] capture.ensures((m,),v) ==> (v.container_id(),v.region_id())==m.target() && v.journal_image()==m.bytes(),
     ensures out matches VolumeRecovery::Persisted(at,t,v) ==> btree_map_inv(&t) && final(media).target()==old(media).target() && final(media).bytes()==v.durable_image() && protected<=at<end && (v.container_id(),v.region_id())==old(reader).target() &&
-            v.durable_image()==old(reader).image().take(at as int) && recovered(t@,v.durable_image(),at,limit,scheme,decode,recode,hash),
+            v.durable_image()==old(reader).image().take(at as int) && final(reader).image()==old(reader).image()
+            && (exists|e:crate::frame_repair::TailError| #[trigger] stopped(
+                final(reader),at,end,crate::frame_repair::FrameError::Tail(e),limit,scheme,decode,recode,hash))
+            && recovered(t@,v.durable_image(),at,limit,scheme,decode,recode,hash),
         out matches VolumeRecovery::Unmodified(t) ==> btree_map_inv(&t) && *final(media)==*old(media) && recovered(t@,final(media).bytes(),end,limit,scheme,decode,recode,hash),
         out matches VolumeRecovery::Container(at,e) ==> protected<=at<end && final(media).bytes()==old(reader).image().take(at as int) &&
             container_failure::<V>(old(reader).target(),final(media).bytes(),e),
@@ -597,7 +614,9 @@ pub(crate) fn recover_volume<R:FrameReader,M:crate::frame_repair::Medium,P:Ord,D
     hide(container_failure);
     match recover_live(reader,media,end,protected,limit,scheme,decode,recode,hash) {
         Live::Complete(t)=>VolumeRecovery::Unmodified(t),
-        Live::Repaired(at,_,table)=>{
+        Live::Repaired(at,tail,table)=>{
+            assert(stopped(reader,at,end,crate::frame_repair::FrameError::Tail(tail),
+                limit,scheme,decode,recode,hash));
             match persist_staged(media,capture) {
                 Ok(region)=>VolumeRecovery::Persisted(at,table,region),
                 Err(e)=>VolumeRecovery::Container(at,e),

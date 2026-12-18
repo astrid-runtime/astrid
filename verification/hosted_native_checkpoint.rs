@@ -342,8 +342,98 @@ proof fn certify_reopened_acknowledgement<Reader:scan::FrameReader>(
 {
 }
 
-/// Protect the acknowledged boundary during real volume journal recovery,
-/// including a torn tail whose repair must cross the container fence.
+/// A tail failure cannot describe a complete authenticated frame under
+/// the same checksum function used by the production scanner.
+#[verifier::spinoff_prover]
+proof fn authenticated_frame_is_not_tail<R:scan::FrameReader,H:Fn([u8;8],u64,&[u8])->[u8;32]>(
+    reader:&R,at:u64,end:u64,body:Seq<u8>,limit:u64,hash:H,error:scan::TailError,
+)
+    requires
+        at as int+52+body.len()<=end,
+        frame_scan::authentic(reader.image(),at,body,frame::ROOT_MAGIC,frame::FRAME_VERSION,limit,hash),
+        frame_scan::frame_failure(reader,at,end,frame::ROOT_MAGIC,frame::FRAME_VERSION,limit,hash,
+            scan::FrameError::Tail(error)),
+        forall|n:u64,a:&[u8],b:&[u8],x:[u8;32],y:[u8;32]| a@==b@
+            && #[trigger] hash.ensures((frame::ROOT_MAGIC,n,a),x)
+            && #[trigger] hash.ensures((frame::ROOT_MAGIC,n,b),y) ==> x==y,
+    ensures false,
+{
+    let prior=choose|prior:R| prior.target()==reader.target() && prior.image()==reader.image()
+        && prior.position()==at && #[trigger] scan::classified(&prior,reader,at,end,
+            frame::ROOT_MAGIC,frame::FRAME_VERSION,limit,hash,Err(scan::FrameError::Tail(error)));
+    let image=reader.image();
+    let (bytes,sum)=choose|b:&[u8],sum:[u8;32]| b@==body
+        && #[trigger] hash.ensures((frame::ROOT_MAGIC,body.len() as u64,b),sum)
+        && image.subrange(at as int,at as int+52+body.len())
+            ==frame::header_bytes(frame::ROOT_MAGIC,frame::FRAME_VERSION,body.len() as u64,sum)+body;
+    frame_fields(image,at,body,sum);
+    let header=scan::header_at(image,at);
+    let expected=frame::header_bytes(frame::ROOT_MAGIC,frame::FRAME_VERSION,body.len() as u64,sum);
+    vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
+    assert(header =~= expected);
+    assert(header.take(8) =~= frame::ROOT_MAGIC@);
+    assert(header.subrange(20,52) =~= sum@);
+    assert(image.subrange(at as int+12,at as int+20) =~= header.subrange(12,20));
+    assert(vstd::bytes::spec_u64_from_le_bytes(header.subrange(12,20))==body.len());
+    assert(image.subrange(at as int+52,at as int+52+body.len())==body);
+    assert(scan::classified(&prior,reader,at,end,frame::ROOT_MAGIC,frame::FRAME_VERSION,limit,hash,
+        Err(scan::FrameError::Tail(error))));
+    match error {
+        scan::TailError::Checksum=>{
+            let (other,digest)=choose|b:&[u8],digest:[u8;32]|
+                b@==image.subrange(at as int+52,at as int+52+body.len())
+                && digest@!=header.subrange(20,52)
+                && #[trigger] hash.ensures((frame::ROOT_MAGIC,body.len() as u64,b),digest);
+            assert(other@==bytes@);
+            assert(hash.ensures((frame::ROOT_MAGIC,body.len() as u64,other),digest));
+            assert(hash.ensures((frame::ROOT_MAGIC,body.len() as u64,bytes),sum));
+            assert(digest==sum);
+        },
+        scan::TailError::Oversize{size,..}=>assert(size==body.len() && size<=limit),
+        scan::TailError::HeaderShort | scan::TailError::Magic | scan::TailError::PayloadShort=>{},
+    }
+    assert(false);
+}
+
+/// Locate the next certified frame if an ordinary scan stopped too early.
+#[verifier::spinoff_prover]
+proof fn tail_stop_follows_certified_prefix<R:scan::FrameReader,H:Fn([u8;8],u64,&[u8])->[u8;32]>(
+    reader:&R,at:u64,end:u64,protected:u64,limit:u64,hash:H,error:scan::TailError,
+    calls:Seq<frame_scan::Call>,prefix:Seq<frame_scan::Call>,
+)
+    requires
+        protected<=end,
+        frame_scan::traversed(calls,0,at as int,reader.image(),frame::ROOT_MAGIC,frame::FRAME_VERSION,limit,hash),
+        frame_scan::traversed(prefix,0,protected as int,reader.image(),frame::ROOT_MAGIC,frame::FRAME_VERSION,limit,hash),
+        frame_scan::frame_failure(reader,at,end,frame::ROOT_MAGIC,frame::FRAME_VERSION,limit,hash,
+            scan::FrameError::Tail(error)),
+        forall|n:u64,a:&[u8],b:&[u8],x:[u8;32],y:[u8;32]| a@==b@
+            && #[trigger] hash.ensures((frame::ROOT_MAGIC,n,a),x)
+            && #[trigger] hash.ensures((frame::ROOT_MAGIC,n,b),y) ==> x==y,
+    ensures protected<=at,
+{
+    if at<protected {
+        assert forall|i:int| 0<=i && i<prefix.len() && i<calls.len()
+            && (#[trigger] prefix[i]).0==calls[i].0 implies prefix[i]==calls[i] by {
+            same_frame_body(reader.image(),prefix[i].0,prefix[i].1,calls[i].1,limit,hash);
+        }
+        cold_scan_contains_prefix(prefix,calls,calls.len(),protected as int,at as int);
+        let i=calls.len();
+        if i==prefix.len() {
+            assert(frame_scan::boundary(prefix,i,0)==frame_scan::boundary(calls,i,0));
+            assert(false);
+        }
+        let (offset,body)=prefix[i as int];
+        assert(frame_scan::boundary(prefix,i,0)==frame_scan::boundary(calls,i,0));
+        assert(offset==at);
+        crate::hosted_journal_scan::within(prefix,i+1,prefix.len());
+        assert(at as int+52+body.len()<=end);
+        authenticated_frame_is_not_tail(reader,at,end,body,limit,hash,error);
+    }
+}
+
+/// Prove the ordinary zero-cutoff volume recovery preserves the authenticated
+/// prefix, including a torn tail repaired through the container fence.
 #[verifier::spinoff_prover]
 fn reopen_acknowledged_volume_journal<
     R:scan::FrameReader,M:scan::Medium,V:crate::frontier::JournalContainer,
@@ -352,6 +442,7 @@ fn reopen_acknowledged_volume_journal<
     reader:&mut R,media:&mut M,end:u64,ack_end:u64,limit:u64,scheme:root_wire::Scheme,
     decode:D,recode:C,hash:H,capture:Capture,
     Ghost(flush_target):Ghost<(int,Seq<u8>)>,Ghost(flushed):Ghost<Seq<u8>>,
+    Ghost(prefix):Ghost<Seq<frame_scan::Call>>,
 ) -> (out:Option<(BTreeMap<P,(RootState,u64)>,Ghost<(u64,Seq<u8>)>)>)
     where D:Fn(&[u8])->Option<P>+Copy,C:Fn(&P)->Vec<u8>+Copy,
         H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,Capture:FnOnce(&M)->V,
@@ -360,6 +451,10 @@ fn reopen_acknowledged_volume_journal<
         old(reader).image()==old(media).bytes(),old(reader).position()==0,
         ack_end<=end==old(reader).image().len(),
         retained_acknowledgement(old(reader).target(),old(reader).image(),flush_target,flushed,ack_end),
+        frame_scan::traversed(prefix,0,ack_end as int,old(reader).image(),frame::ROOT_MAGIC,frame::FRAME_VERSION,limit,hash),
+        forall|n:u64,a:&[u8],b:&[u8],x:[u8;32],y:[u8;32]| a@==b@
+            && #[trigger] hash.ensures((frame::ROOT_MAGIC,n,a),x)
+            && #[trigger] hash.ensures((frame::ROOT_MAGIC,n,b),y) ==> x==y,
         obeys_cmp::<P>(),obeys_cmp_concrete_eq::<P>(),
         forall|b:&[u8]| #[trigger] decode.requires((b,)),
         forall|p:&P| #[trigger] recode.requires((p,)),
@@ -378,11 +473,21 @@ fn reopen_acknowledged_volume_journal<
     use crate::hosted_journal_scan::{self,VolumeRecovery};
     let ghost opened=reader.image();
     let outcome=hosted_journal_scan::recover_volume(
-        reader,media,end,ack_end,limit,scheme,decode,recode,hash,capture,
+        reader,media,end,0,limit,scheme,decode,recode,hash,capture,
     );
     let (history,recovered_end)=match outcome {
         VolumeRecovery::Unmodified(history)=>(history,end),
-        VolumeRecovery::Persisted(at,history,_)=>(history,at),
+        VolumeRecovery::Persisted(at,history,_)=>{
+            proof {
+                let tail=choose|e:scan::TailError| #[trigger] hosted_journal_scan::stopped(
+                    reader,at,end,scan::FrameError::Tail(e),limit,scheme,decode,recode,hash);
+                let calls=hosted_journal_scan::stopped_at_recovered_boundary(
+                    reader,at,end,scan::FrameError::Tail(tail),limit,scheme,decode,recode,hash,
+                );
+                tail_stop_follows_certified_prefix(reader,at,end,ack_end,limit,hash,tail,calls,prefix);
+            }
+            (history,at)
+        },
         _=>return None,
     };
     let ghost image=media.bytes();

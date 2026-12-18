@@ -8,12 +8,21 @@ from .common import replace_once
 def defects():
     return [
         (
-            "volume journal recovery allows repair before the acknowledged boundary",
+            "journal tail ordering allows truncation of a certified frame",
             Path("verification/hosted_native_checkpoint.rs"),
             lambda text: replace_once(
                 text,
-                "        reader,media,end,ack_end,limit,scheme,decode,recode,hash,capture,",
-                "        reader,media,end,0,limit,scheme,decode,recode,hash,capture,",
+                "        authenticated_frame_is_not_tail(reader,at,end,body,limit,hash,error);\n",
+                "",
+            ),
+        ),
+        (
+            "ordinary volume journal recovery ignores the certified frame boundary",
+            Path("verification/hosted_native_checkpoint.rs"),
+            lambda text: replace_once(
+                text,
+                "                tail_stop_follows_certified_prefix(reader,at,end,ack_end,limit,hash,tail,calls,prefix);\n",
+                "",
             ),
         ),
         (
