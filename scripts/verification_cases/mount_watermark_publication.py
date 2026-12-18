@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "mount restart accepts a route that ends at a neighboring leaf",
+            Path("verification/hosted_checkpoint_recovered_closure.rs"),
+            lambda text: replace_once(
+                text,
+                "    ensures a == b,\n{\n    hide(layout::page_row_start);",
+                "    ensures a == b + 1,\n{\n    hide(layout::page_row_start);",
+            ),
+        ),
+        (
             "mount restart admits a sequence without the recovered watermark floor",
             Path("verification/hosted_checkpoint_cold_slot.rs"),
             lambda text: replace_once(

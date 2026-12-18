@@ -448,7 +448,7 @@ proof fn rebuilt_checkpoint_row_layout(
 /// A retained record graph that decodes to the built pages supplies the
 /// count premises of the layout proof directly from the decoder contract.
 #[verifier::rlimit(35)]
-proof fn decoded_checkpoint_row_layout<E, Validate: Fn(&[u8]) -> Result<(), E>>(
+pub(super) proof fn decoded_checkpoint_row_layout<E, Validate: Fn(&[u8]) -> Result<(), E>>(
     levels: Seq<Seq<Loaded>>, leaves: Seq<Loaded>, root: Loaded, rows: Seq<Row>,
     records: Map<ObjectId, crate::ObjectRecord>, validate: Validate, depth: int,
 )
@@ -462,6 +462,7 @@ proof fn decoded_checkpoint_row_layout<E, Validate: Fn(&[u8]) -> Result<(), E>>(
         },
     ensures level_first_rows(levels[depth], rows.map(|_: int, row: Row| row.key@)),
         page_row_start(levels[depth], levels[depth].len()) == rows.len(),
+        depth > 0 ==> level_counts_valid(levels[depth]),
 {
     hide(crate::checkpoint_record::parsed);
     hide(crate::checkpoint_leaf_record::body);

@@ -365,6 +365,128 @@ pub(super) proof fn route_watermark_row(
     }
 }
 
+pub(super) proof fn route_page_index(
+    levels: Seq<Seq<Page>>, depth: nat, parent: int, route: Seq<int>, page: nat,
+)
+    requires row_route(levels, depth, parent, route), page <= depth,
+    ensures 0 <= route[page as int] < levels[page as int].len(),
+    decreases depth,
+{
+    reveal_with_fuel(row_route, 2);
+    if page < depth {
+        let prior = route.drop_last();
+        route_page_index(levels, (depth - 1) as nat, prior.last(), prior, page);
+        assert(prior[page as int] == route[page as int]);
+    }
+}
+
+proof fn same_interval_index(pages: Seq<Page>, row: int, a: int, b: int)
+    requires 0 <= a < pages.len(), 0 <= b < pages.len(),
+        layout::page_row_start(pages, a as nat) <= row < layout::page_row_start(pages, (a + 1) as nat),
+        layout::page_row_start(pages, b as nat) <= row < layout::page_row_start(pages, (b + 1) as nat),
+    ensures a == b,
+{
+    hide(layout::page_row_start);
+    if a < b {
+        layout::page_rows_monotone(pages, (a + 1) as nat, b as nat);
+    } else if b < a {
+        layout::page_rows_monotone(pages, (b + 1) as nat, a as nat);
+    }
+}
+
+/// Derive the whole route from certified page decodes and the global row.
+/// The supplied encoded leaf must be the leaf that contains that row.
+#[verifier::spinoff_prover]
+pub(super) proof fn route_from_decoded_layout<E, F: Fn(&[u8]) -> Result<(), E>>(
+    levels: Seq<Seq<Page>>, rows: Seq<crate::checkpoint_entries::Row>,
+    records: Map<ObjectId, ObjectRecord>, validate: F, row: int, leaf: int,
+) -> (route: Seq<int>)
+    requires 0 < levels.len(), levels.last().len() == 1,
+        writer::rooted(levels, levels[0], levels.last()[0]),
+        crate::checkpoint_coalesce::row_images(levels[0]) == crate::checkpoint_window::images(rows),
+        forall|i: int| 0 <= i < levels[0].len() ==> (#[trigger] levels[0][i]).node is Leaf,
+        0 <= row < rows.len(), rows[row].key@ == crate::hosted_mount_generation::mount_watermark_address(),
+        forall|i: int, j: int| 0 <= i < j < rows.len() ==>
+            crate::encoding::below((#[trigger] rows[i]).key@, (#[trigger] rows[j]).key@),
+        0 <= leaf < levels[0].len(),
+        layout::page_row_start(levels[0], leaf as nat) <= row
+            < layout::page_row_start(levels[0], (leaf + 1) as nat),
+        forall|d: int, i: int| 0 <= d < levels.len() && 0 <= i < levels[d].len() ==> {
+            let page = #[trigger] levels[d][i];
+            &&& records.contains_key(page.object)
+            &&& crate::checkpoint_record::parsed(&records[page.object], page.node, validate)
+        },
+    ensures row_route(levels, (levels.len() - 1) as nat, 0, route), route.first() == leaf,
+{
+    hide(crate::checkpoint_record::parsed);
+    hide(layout::page_row_start);
+    let top = (levels.len() - 1) as nat;
+    let keys = rows.map(|_, row: crate::checkpoint_entries::Row| row.key@);
+    let root = levels.last()[0];
+    assert forall|d: int| 0 <= d < levels.len() implies {
+        let pages = #[trigger] levels[d];
+        &&& layout::level_first_rows(pages, keys)
+        &&& layout::page_row_start(pages, pages.len()) == keys.len()
+        &&& d > 0 ==> layout::level_counts_valid(pages)
+        &&& forall|i: int| 0 <= i < pages.len() ==>
+            crate::checkpoint_record::ordered((#[trigger] pages[i]).node)
+    } by {
+        layout::decoded_checkpoint_row_layout(levels, levels[0], root, rows, records, validate, d);
+        assert forall|i: int| 0 <= i < levels[d].len() implies
+            crate::checkpoint_record::ordered((#[trigger] levels[d][i]).node) by {
+            let p = levels[d][i];
+            parsed_pointer_properties(&records[p.object], p, validate);
+        }
+    }
+    assert forall|d: int, i: int, j: int| 0 < d < levels.len() && 0 <= i < levels[d].len()
+        && 0 <= j < levels[d][i].node->Branch_0.children.len() implies
+            (#[trigger] levels[d][i].node->Branch_0.children@[j]).totals.entries > 0 by {
+        let p = levels[d][i];
+        parsed_pointer_properties(&records[p.object], p, validate);
+    }
+    assert forall|i: int, j: int| 0 <= i < j < keys.len() implies
+        crate::encoding::below(#[trigger] keys[i], #[trigger] keys[j]) by {
+        assert(keys[i] == rows[i].key@ && keys[j] == rows[j].key@);
+    }
+    assert(layout::page_row_start(levels[top as int], 0) == 0) by {
+        reveal_with_fuel(layout::page_row_start, 1);
+    }
+    let route = route_watermark_row(levels, levels[0], root, keys, top, 0, row);
+    same_interval_index(levels[0], row, route.first(), leaf);
+    route
+}
+
+proof fn parsed_pointer_properties<E, F: Fn(&[u8]) -> Result<(), E>>(
+    record: &ObjectRecord, page: Page, validate: F,
+)
+    requires crate::checkpoint_record::parsed(record, page.node, validate),
+    ensures crate::checkpoint_record::ordered(page.node),
+        page.node is Branch ==> forall|j: int| 0 <= j < page.node->Branch_0.children.len() ==>
+            (#[trigger] page.node->Branch_0.children@[j]).totals.entries > 0,
+{
+    let fields = record.contents();
+    if page.node is Branch {
+        let node = page.node->Branch_0;
+        let (h, start) = choose|h: branch::Header, start: usize|
+            #[trigger] header::present(fields.2, header::Kind::Branch, h, start)
+            && h.field_outcome(fields.2, fields.3, start, validate, Ok(node));
+        let positions = choose|p: Seq<usize>| #[trigger] branch::layout(
+            fields.2, fields.3, start, fields.2.len() as usize, node.level, node.children@, p, validate,
+        );
+        assert forall|j: int| 0 <= j < node.children.len() implies
+            (#[trigger] node.children@[j]).totals.entries > 0 by {
+            assert(branch::row_at(fields.2, fields.3, j, positions[j], positions[j + 1],
+                node.level, node.children@[j], validate));
+        }
+    } else {
+        let node = page.node->Leaf_0;
+        let (h, start) = choose|h: branch::Header, start: usize|
+            #[trigger] header::present(fields.2, header::Kind::Leaf, h, start)
+            && crate::checkpoint_leaf_record::body(fields.2, fields.3, start, h, validate, Ok(node));
+        assert(crate::checkpoint_leaf_summary::ordered(node.entries@, node.entries@.len()));
+    }
+}
+
 /// Allocation-independent evidence supplied by each authenticated page decode.
 pub(super) open spec fn same_page_contents(left: Page, right: Page) -> bool {
     left.object == right.object && match (left.node, right.node) {
