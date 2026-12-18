@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "cold journal acknowledgement reads its predecessor callback",
+            Path("verification/hosted_native_checkpoint.rs"),
+            lambda text: replace_once(
+                text,
+                "    let call=calls[index];",
+                "    let call=calls[index-1];",
+            ),
+        ),
+        (
             "retired checkpoint recovery reports the checkpoint root as the journal-selected KV head",
             Path("verification/hosted_checkpoint_cold_slot.rs"),
             lambda text: replace_once(

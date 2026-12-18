@@ -192,6 +192,73 @@ proof fn success<P,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8
         snapshot::from_restored(img@,states[1],rows,table);
     }
 }
+/// Bind the retained publication to the exact callback in the cold scan.
+#[verifier::spinoff_prover]
+proof fn find_acknowledged_transition<P,D,C,H,W>(
+    calls:Seq<frame_scan::Call>,states:Seq<Map<P,(RootState,u64)>>,table:Map<P,(RootState,u64)>,
+    image:Seq<u8>,end:u64,scheme:root_wire::Scheme,limit:u64,decode:D,recode:C,hash:H,row:Row<P>,
+    ack:crate::commit_outcome::Acknowledged<crate::group_receipt::Publication<crate::ArenaLocation,W>>,
+    index:int,
+)
+    where D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8])->[u8;32],
+    requires
+        crate::hosted_journal_scan::reconstructs(calls,states,table,image,end,limit,scheme,decode,recode,hash),
+        row.frames(image,scheme,limit,hash),
+        ack.binding().0.binding().0==row.root,
+        ack.binding().1==Some(crate::group_receipt::Publication::Journal(row.loc)),
+        0<=index<calls.len(),
+        frame_scan::boundary(calls,index as nat,0)==row.loc.offset,
+        forall|b:&[u8],p:Option<P>| b@==row.name && #[trigger] decode.ensures((b,),p) ==> p==Some(row.key),
+    ensures
+        calls[index]==(row.loc.offset,row.payload(scheme)),
+        calls[index].1.len()==row.loc.payload_len,
+        states[index+1].contains_key(row.key),
+        states[index+1][row.key]==(ack.binding().0.binding().0,row.loc.offset),
+{
+    let call=calls[index];
+    assert(call.0==row.loc.offset);
+    assert(frame_scan::authentic(image,call.0,call.1,frame::ROOT_MAGIC,frame::FRAME_VERSION,limit,hash));
+    frame_matches(row,image,call.1,scheme,limit,hash);
+    assert(journal_apply::step(call.1,call.0,scheme,states[index],states[index+1],decode,recode));
+    transition_step(row,states[index],states[index+1],scheme,decode,recode);
+}
+
+/// Carry the acknowledged frame through the actual scan suffix even when
+/// its owner has a later root at startup.
+#[verifier::spinoff_prover]
+proof fn recover_watermark_after_acknowledged_transition<P,D,C,H,W>(
+    calls:Seq<frame_scan::Call>,states:Seq<Map<P,(RootState,u64)>>,table:Map<P,(RootState,u64)>,
+    image:Seq<u8>,end:u64,scheme:root_wire::Scheme,limit:u64,decode:D,recode:C,hash:H,row:Row<P>,
+    ack:crate::commit_outcome::Acknowledged<crate::group_receipt::Publication<crate::ArenaLocation,W>>,
+    index:int,namespace:u64,minimum:u64,values:Map<RootState,Seq<u8>>,
+)
+    where D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8])->[u8;32],
+    requires
+        crate::hosted_journal_scan::reconstructs(calls,states,table,image,end,limit,scheme,decode,recode,hash),
+        row.frames(image,scheme,limit,hash),
+        ack.binding().0.binding().0==row.root,
+        ack.binding().1==Some(crate::group_receipt::Publication::Journal(row.loc)),
+        0<=index<calls.len(),
+        frame_scan::boundary(calls,index as nat,0)==row.loc.offset,
+        forall|b:&[u8],p:Option<P>| b@==row.name && #[trigger] decode.ensures((b,),p) ==> p==Some(row.key),
+        values.contains_key(row.root),
+        crate::mount_watermark_codec::decoded_mount_watermark(values[row.root])==Some((namespace,minimum)),
+        forall|i:int| index+1<=i<calls.len() ==>
+            #[trigger] crate::hosted_journal_scan::watermark_preserved(
+                values,states[i][row.key].0,states[i+1][row.key].0,namespace),
+    ensures
+        table.contains_key(row.key),
+        values.contains_key(table[row.key].0),
+        exists|sequence:u64| #[trigger] crate::mount_watermark_codec::decoded_mount_watermark(
+            values[table[row.key].0])==Some((namespace,sequence)) && minimum<=sequence,
+{
+    find_acknowledged_transition(calls,states,table,image,end,scheme,limit,decode,recode,hash,row,ack,index);
+    crate::hosted_journal_scan::recover_after_owner_acknowledgement(
+        calls,states,table,image,end,limit,scheme,decode,recode,hash,row.key,index,ack,
+        row.loc,namespace,minimum,values,
+    );
+}
+
 /// Run the shared scanner with the byte certificate produced by a completed checkpoint.
 pub(crate) fn recover_checkpoint<R:scan::FrameReader,P:Ord,D,C,H>(reader:&mut R,end:u64,limit:u64,
     scheme:root_wire::Scheme,decode:D,recode:C,hash:H,first:InitialSnapshot<P>,Ghost(rows):Ghost<Seq<Row<P>>>,Ghost(names):Ghost<spec_fn(P)->Seq<u8>>)
