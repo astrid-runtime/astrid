@@ -284,6 +284,9 @@ fn cancelled_sync_with_live_peer(
     namespace: u64, retired_sequence: u64, recovered: u64, admissions: &[(u64, u128, u64, bool)],
     recovered_roots: &crate::hosted_recovered_roots::Loaded<u64>, system: u64, component: crate::ObjectId,
     Ghost(recovered_root): Ghost<crate::RootState>, recovered_row: Vec<u8>,
+    record: &crate::ObjectRecord, predecessor: &crate::delta_writer::DeltaPredecessor,
+    totals: crate::checkpoint_totals::NodeTotals, version: crate::ObjectFormatVersion,
+    Ghost(delta_rows): Ghost<Seq<crate::delta_mutation::Mutation>>,
     Ghost(arena): Ghost<(Seq<u8>, Map<crate::ObjectId, crate::ArenaLocation>,
         crate::root_wire::Scheme, crate::ObjectId, crate::ObjectId)>,
     Ghost(rows_by_root): Ghost<Map<crate::RootState, Seq<u8>>>, history: Ghost<Seq<(u64, u64)>>, indices: Ghost<(int, int)>,
@@ -302,6 +305,13 @@ fn cancelled_sync_with_live_peer(
         recovered < u64::MAX,
         rows_by_root.contains_key(recovered_root),
         recovered_row@ == rows_by_root[recovered_root],
+        crate::hosted_record_roundtrip::same_fields(*record, recovered_roots.records@[component]),
+        crate::delta_writer::encodes(*record, version,
+            predecessor.head, predecessor.depth, predecessor.bytes, delta_rows, totals),
+        delta_rows.len() == 1,
+        delta_rows[0].key@ == crate::hosted_mount_generation::mount_watermark_address(),
+        delta_rows[0].value matches Some(crate::checkpoint_value::ValueSlot::Inline(value))
+            && value@ == recovered_row@ && recovered_row.len() == 16,
         crate::mount_watermark_codec::decoded_mount_watermark(rows_by_root[recovered_root])
             == Some((namespace, recovered)),
         0 <= (indices@).0 <= (indices@).1 < (history@).len(),
@@ -368,8 +378,13 @@ fn cancelled_sync_with_live_peer(
     );
     assert(restarted == Some(Ok(None)));
     let ghost row_bytes = recovered_row@;
+    let from_record = crate::hosted_kv_root_publication::read_cold_watermark_delta(
+        record, predecessor, totals, version, Ghost(delta_rows), Ghost(row_bytes),
+    );
+    let Ok((decoded_namespace, decoded_sequence)) = from_record else { return refused; };
+    assert((decoded_namespace, decoded_sequence) == (namespace, recovered));
     let sequence = crate::hosted_mount_generation::read_mount_sequence_at_root(
-        recovered_roots, system, namespace, recovered, component, 2u8, 3u8,
+        recovered_roots, system, decoded_namespace, decoded_sequence, component, 2u8, 3u8,
         |root: crate::RootState, selected: crate::ObjectId, key: Vec<u8>| -> (row: Result<Option<Vec<u8>>, u8>)
             requires root == recovered_root, selected == component,
                 key@ == crate::hosted_mount_generation::mount_watermark_address(),
