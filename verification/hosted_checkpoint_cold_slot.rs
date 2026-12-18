@@ -610,6 +610,35 @@ pub(crate) fn read_retained_mount_bytes<P: Ord, E, K, Load, F>(
     Ok(bytes)
 }
 
+/// Bind the cold point reader's leaf premise to the encoding of one rebuilt
+/// record and the exact accepted recovery index entry for its object ID.
+pub(super) proof fn retained_leaf_encoding<P: Ord>(
+    recovered: &Loaded<P>, image: Seq<u8>, index: Map<ObjectId, ArenaLocation>, scheme: Scheme,
+    id: ObjectId, built: ObjectRecord, version: ObjectFormatVersion, rows: Seq<Row>,
+)
+    requires recovered.records@.contains_key(id),
+        recovered.records@[id].same_contents(&built),
+        checkpoint_leaf_record::encoded(built, version, rows),
+    ensures forall|record: ObjectRecord| #[trigger] retained_page(recovered, image, index, scheme, id, record)
+        ==> checkpoint_leaf_record::encoded(record, version, rows),
+{
+    let original = built.contents().3;
+    let expected = original.map(|_, edge: crate::ObjectReference| edge.fields());
+    assert forall|record: ObjectRecord|
+        #[trigger] retained_page(recovered, image, index, scheme, id, record)
+        implies checkpoint_leaf_record::encoded(record, version, rows) by {
+        let observed = record.contents().3;
+        let actual = observed.map(|_, edge: crate::ObjectReference| edge.fields());
+        let retained = recovered.records@[id].contents().3;
+        assert(actual.len() == expected.len());
+        assert forall|i: int| 0 <= i < actual.len() implies actual[i] == expected[i] by {
+            assert(observed[i].fields() == retained[i].fields());
+            assert(retained[i].fields() == original[i].fields());
+        }
+        assert(actual =~= expected);
+    }
+}
+
 fn checkpoint_after_recovered_overlay<P: Ord, E, K, Load, Check>(
     recovered: &Loaded<P>, system: &P, root: ObjectId, depth: u64, key: &[u8],
     version: ObjectFormatVersion, scheme: Scheme, load: Load, check: Check,

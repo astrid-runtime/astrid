@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "cold watermark lookup permits a rebuilt leaf with unrelated record contents",
+            Path("verification/hosted_checkpoint_cold_slot.rs"),
+            lambda text: replace_once(
+                text,
+                "        recovered.records@[id].same_contents(&built),",
+                "        recovered.records@[id].contents().2.len() == built.contents().2.len(),",
+            ),
+        ),
+        (
             "cold checkpoint substitutes the latest delta for its base projection",
             Path("verification/hosted_checkpoint_compaction.rs"),
             lambda text: replace_once(

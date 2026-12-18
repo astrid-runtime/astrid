@@ -589,9 +589,13 @@ proof fn checkpoint_layout_from_recovered_arena<P: Ord, E, K, Validate: Fn(&[u8]
     system: P, head: ObjectId, delta_depth: u64, version: crate::ObjectFormatVersion, check: Check,
     slots: Map<Seq<u8>, Option<crate::checkpoint_fold::SlotView>>,
     steps: Seq<crate::delta_chain::Step>, end: Option<ObjectId>, validate: Validate, depth: int,
+    leaf_index: int, leaf_rows: Seq<Row>, namespace: u64, minimum: u64,
 )
     requires branch::rooted(levels, leaves, root), 0 <= depth < levels.len(),
         coalesce::row_images(leaves) == window::images(rows),
+        0 <= leaf_index < leaves.len(), built.contains_key(leaves[leaf_index].object),
+        crate::checkpoint_leaf_record::encoded(built[leaves[leaf_index].object], version, leaf_rows),
+        crate::hosted_checkpoint_cold_slot::contains_watermark(leaf_rows, namespace, minimum),
         forall|i: int| 0 <= i < leaves.len() ==> (#[trigger] leaves[i]).node is Leaf,
         scheme.algorithm@ != seq![0u8, 0u8], scheme.construction@ != seq![0u8, 0u8],
         crate::hosted_recovered_roots::retained(recovered, image, index, scheme),
@@ -620,6 +624,16 @@ proof fn checkpoint_layout_from_recovered_arena<P: Ord, E, K, Validate: Fn(&[u8]
         },
     ensures end.is_some(), level_first_rows(levels[depth], rows.map(|_: int, row: Row| row.key@)),
         page_row_start(levels[depth], levels[depth].len()) == rows.len(),
+        forall|record: crate::ObjectRecord| #[trigger] crate::hosted_checkpoint_cold_slot::retained_page(
+            recovered, image, index, scheme, leaves[leaf_index].object, record,
+        ) ==> crate::checkpoint_leaf_record::encoded(record, version, leaf_rows)
+            && crate::hosted_checkpoint_cold_slot::contains_watermark(leaf_rows, namespace, minimum),
+        forall|level: int, i: int| 0 <= level < levels.len() && 0 <= i < levels[level].len() ==> {
+            let page = #[trigger] levels[level][i];
+            let id = page.object;
+            &&& recovered.records@.contains_key(id)
+            &&& recovered.records@[id].same_contents(&built[id])
+        },
 {
     hide(crate::checkpoint_record::parsed);
     hide(crate::verified_record::record_at);
@@ -654,6 +668,12 @@ proof fn checkpoint_layout_from_recovered_arena<P: Ord, E, K, Validate: Fn(&[u8]
         crate::hosted_record_roundtrip::canonical_shape(bytes, original, scheme, id);
         crate::hosted_record_roundtrip::unique_record(bytes, scheme, record, original);
     }
+    assert(levels[0][leaf_index] == leaves[leaf_index]);
+    let leaf = leaves[leaf_index].object;
+    assert(recovered.records@[leaf].same_contents(&built[leaf]));
+    crate::hosted_checkpoint_cold_slot::retained_leaf_encoding(
+        recovered, image, index, scheme, leaf, built[leaf], version, leaf_rows,
+    );
     recovered_checkpoint_row_layout(
         levels, leaves, root, rows, built, recovered.records@, validate, depth,
     );
