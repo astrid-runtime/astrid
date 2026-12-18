@@ -3,8 +3,8 @@
 use std::io;
 
 use super::checkpoint_wire::{
-    CountPage, LeafRangeVisitor, TreeCountError, checked_traversal_page, checked_visible_page,
-    verify_counted_tree, visit_branch_children, visit_leaf_range,
+    BranchRangeVisitor, CountPage, LeafRangeVisitor, TreeCountError, checked_traversal_page,
+    checked_visible_page, verify_counted_tree, visit_branch_children, visit_leaf_range,
 };
 use super::codec::{IndexedExtent, Page};
 use super::reference::{ExtentRange, PageRef};
@@ -128,7 +128,7 @@ fn visit(
             // physical identity. At most one bounded page is held per level.
             visit_branch_children(
                 &children,
-                &mut RangeVisitor(&mut |child| visit(reader, child, range, visitor)),
+                &mut BranchVisitor(&mut |child| visit(reader, child, range, visitor)),
             )?;
         },
     }
@@ -142,6 +142,18 @@ impl<T, F: FnMut(T) -> io::Result<()>> LeafRangeVisitor<T> for RangeVisitor<'_, 
 
     fn visit(&mut self, entry: T) -> io::Result<()> {
         (self.0)(entry)
+    }
+}
+
+struct BranchVisitor<'a, F>(&'a mut F);
+
+impl<T, F: FnMut(T) -> io::Result<()>> BranchRangeVisitor<T, IndexedExtent>
+    for BranchVisitor<'_, F>
+{
+    type Error = io::Error;
+
+    fn visit_child(&mut self, child: T) -> io::Result<()> {
+        (self.0)(child)
     }
 }
 

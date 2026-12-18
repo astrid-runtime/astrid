@@ -68,26 +68,54 @@ pub(crate) fn visit_leaf_range<T:Copy,V:LeafRangeVisitor<T>,Bounds>(
     Ok(())
 }
 
-/// Dispatch each child once, in the decoded branch's stored order.
-pub(crate) fn visit_branch_children<T:Copy,V:LeafRangeVisitor<T>>(
+/// Each subtree contributes its selected extents to the same sink.
+pub(crate) trait BranchRangeVisitor<T,U> {
+    type Error;
+    spec fn extents(&self) -> Seq<U>;
+    spec fn contribution(&self,child:T) -> Seq<U>;
+    fn visit_child(&mut self,child:T) -> (out:Result<(),Self::Error>)
+        ensures
+            forall|page:T| #[trigger] final(self).contribution(page)==old(self).contribution(page),
+            out.is_ok() ==> final(self).extents()==old(self).extents()+old(self).contribution(child);
+}
+
+pub(crate) open spec fn branch_extents<T,U,V:BranchRangeVisitor<T,U>>(
+    children:Seq<T>,count:nat,visitor:&V,
+) -> Seq<U>
+    recommends count<=children.len(),
+    decreases count,
+{
+    if count==0 { Seq::empty() } else {
+        branch_extents(children,(count-1) as nat,visitor)+visitor.contribution(children[count-1])
+    }
+}
+
+/// Dispatch each child once, appending each returned contribution in order.
+pub(crate) fn visit_branch_children<T:Copy,U,V:BranchRangeVisitor<T,U>>(
     children:&[T],visitor:&mut V,
 ) -> (out:Result<(),V::Error>)
-    ensures out.is_ok() ==> final(visitor).visited()==old(visitor).visited()+children@,
+    ensures out.is_ok() ==> final(visitor).extents()==old(visitor).extents()
+        +branch_extents(children@,children.len() as nat,old(visitor)),
 {
     let mut index=0usize;
     while index<children.len()
         invariant index<=children.len(),
-            visitor.visited()==old(visitor).visited()+children@.take(index as int),
+            visitor.extents()==old(visitor).extents()+branch_extents(children@,index as nat,old(visitor)),
+            forall|page:T| #[trigger] visitor.contribution(page)==old(visitor).contribution(page),
         decreases children.len()-index,
     {
         let child=children[index];
-        visitor.visit(child)?;
-        assert(children@.take(index as int+1) =~= children@.take(index as int).push(child));
-        assert((old(visitor).visited()+children@.take(index as int)).push(child)
-            =~= old(visitor).visited()+children@.take(index as int).push(child));
+        let ghost before=*visitor;
+        visitor.visit_child(child)?;
+        proof {
+            assert forall|page:T| #[trigger] visitor.contribution(page)==old(visitor).contribution(page) by {
+                assert(visitor.contribution(page)==before.contribution(page));
+            }
+            assert(visitor.extents()
+                =~= old(visitor).extents()+branch_extents(children@,(index as nat)+1,old(visitor)));
+        }
         index=index.saturating_add(1);
     }
-    assert(children@.take(index as int) =~= children@);
     Ok(())
 }
 

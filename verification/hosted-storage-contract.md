@@ -72,9 +72,12 @@ and the byte proof consumes that exact selection. The remaining
 iterator work links the native recursive page traversal and overlay
 map enumeration to the selections used for the whole region. Native
 branch traversal now uses a verified dispatcher that invokes each
-entry in the decoded child slice once and in order. The state produced
-by each recursive callback still needs a correspondence proof from
-its selected descendant extents.
+entry in the decoded child slice once and in order. Its contract
+concatenates each child's selected extent contribution in that order.
+A read proof supplies that concatenation to the physical copy and
+overlay fold. The native recursive callback must still establish its
+contribution from the selected descendant pages and supply no extents
+for a pruned child.
 The checked composition
 now sends that opened journal directly to the snapshot scanner and
 derives the acknowledged watermark lower bound from the returned

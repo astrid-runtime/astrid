@@ -436,4 +436,41 @@ proof fn visible_pairs(rows:Seq<crate::hosted_volume_reclaim_region::ReadExtent>
     }
 }
 
+/// A branch read consumes the ordered concatenation supplied by its
+/// child readers, before applying the overlay for the whole window.
+fn read_recovered_branch_and_overlay<M,V>(
+    media:&M,children:&[u64],visitor:&mut V,overlay:&[crate::hosted_volume_reclaim_region::ReadExtent],
+    offset:u64,end:u64,base_end:u64,buffer:&mut [u8],
+) -> (out:Result<(),crate::hosted_volume_reclaim_region::CopyExtentError<M::Error>>)
+    where M:crate::hosted_volume_reclaim_region::ExtentInput,
+        V:crate::hosted_paged_checkpoint_wire::BranchRangeVisitor<u64,crate::hosted_volume_reclaim_region::ReadExtent,Error=crate::hosted_volume_reclaim_region::CopyExtentError<M::Error>>
+            + RecoveredBranchEntries,
+    requires offset<=base_end<=end,end as int-offset==old(buffer).len(),
+        old(visitor).extents().len()==0,
+    ensures final(buffer).len()==old(buffer).len(),
+        out.is_ok() ==> final(buffer)@==crate::hosted_volume_reclaim_region::painted(
+            media.image(),overlay@,overlay.len() as nat,
+            ({
+                let base=crate::hosted_paged_checkpoint_wire::branch_extents(
+                    children@,children.len() as nat,old(visitor),
+                );
+                crate::hosted_volume_reclaim_region::painted(
+                    media.image(),base,base.len() as nat,Seq::new(old(buffer).len() as nat,|_|0u8),
+                    offset,base_end,
+                )
+            }),offset,end,
+        ),
+{
+    crate::hosted_paged_checkpoint_wire::visit_branch_children(children,visitor)?;
+    let base=visitor.entries();
+    read_recovered_paged_and_overlay(media,base,overlay,offset,end,base_end,buffer)
+}
+
+trait RecoveredBranchEntries:
+    crate::hosted_paged_checkpoint_wire::BranchRangeVisitor<u64,crate::hosted_volume_reclaim_region::ReadExtent>
+{
+    fn entries(&self) -> (out:&[crate::hosted_volume_reclaim_region::ReadExtent])
+        ensures out@==self.extents();
+}
+
 }
