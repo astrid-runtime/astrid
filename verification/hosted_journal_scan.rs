@@ -31,6 +31,149 @@ pub(crate) proof fn successful_trace<P,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,
     choose|calls,states| #[trigger] reconstructs(calls,states,table,image,end,limit,scheme,decode,recode,hash)
 }
 
+proof fn retained_owner_step<P,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>>(
+    before:Map<P,(RootState,u64)>,after:Map<P,(RootState,u64)>,owner:P,
+    data:Seq<u8>,at:u64,scheme:root_wire::Scheme,decode:D,recode:C,
+)
+    requires before.contains_key(owner),journal_apply::step(data,at,scheme,before,after,decode,recode),
+    ensures after.contains_key(owner), before[owner].0.generation.value()<=after[owner].0.generation.value(),
+        after[owner]==before[owner] || (
+            after[owner].1==at
+            && after[owner].0.generation.value() as int==before[owner].0.generation.value() as int+1),
+{
+    use crate::{journal_payload::Record,journal_transition};
+    let record=choose|r:Record| #[trigger] journal_apply::accepted(r,data,at,scheme,before,after,decode,recode)
+        && journal_apply::dispatched(r,data,scheme);
+    match record {
+        Record::Snapshot(_) => assert(false),
+        Record::Transition(row) => {
+            let (name,key)=choose|name:&[u8],key:P|
+                name@==row.principal@ && #[trigger] journal_transition::named(name,key,decode,recode) && {
+                    let actual=if before.contains_key(key) {Some(before[key].0)} else {None};
+                    &&& actual==row.expected
+                    &&& row.replacement.generation.value()==match actual {
+                        None=>0int,Some(root)=>root.generation.value() as int+1,
+                    }
+                    &&& after==before.insert(key,(row.replacement,at))
+                };
+            if key==owner {
+                assert(after[owner].1==at);
+            } else {
+                assert(after[owner]==before[owner]);
+            }
+        },
+    }
+}
+
+/// An owner present in a recovered prefix survives every later accepted
+/// frame of the same image. Other owners' frames preserve its selection.
+proof fn retained_owner_suffix<P,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>>(
+    calls:Seq<Call>, states:Seq<Map<P,(RootState,u64)>>, owner:P, first:int, last:int,
+    scheme:root_wire::Scheme,decode:D,recode:C,
+)
+    requires states.len()==calls.len()+1, 0<=first<=last<states.len(),
+        states[first].contains_key(owner),
+        forall|i:int| 0<=i<calls.len() ==>
+            #[trigger] journal_apply::step(calls[i].1,calls[i].0,scheme,states[i],states[i+1],decode,recode),
+    ensures states[last].contains_key(owner),
+        states[first][owner].0.generation.value()<=states[last][owner].0.generation.value(),
+        states[first][owner].0.generation.value()==states[last][owner].0.generation.value()
+            ==> states[first][owner]==states[last][owner],
+        forall|i:int| first<=i<=last ==> (#[trigger] states[i]).contains_key(owner),
+    decreases last-first,
+{
+    if first<last {
+        let i=last-1;
+        retained_owner_suffix(calls,states,owner,first,i,scheme,decode,recode);
+        assert(journal_apply::step(calls[i].1,calls[i].0,scheme,states[i],states[i+1],decode,recode));
+        retained_owner_step(states[i],states[i+1],owner,calls[i].1,calls[i].0,scheme,decode,recode);
+        assert forall|j:int| first<=j<=last implies (#[trigger] states[j]).contains_key(owner) by {
+            if j<last { assert(states[j].contains_key(owner)); }
+        }
+    }
+}
+
+/// Bind a retained acknowledgement at the point it was replayed even if
+/// the final recovered owner row comes from a later root publication.
+pub(crate) proof fn recover_after_owner_acknowledgement<P,D,C,H,W>(
+    calls:Seq<Call>,states:Seq<Map<P,(RootState,u64)>>,
+    table:Map<P,(RootState,u64)>,image:Seq<u8>,end:u64,limit:u64,
+    scheme:root_wire::Scheme,decode:D,recode:C,hash:H,owner:P,index:int,
+    ack:crate::commit_outcome::Acknowledged<crate::group_receipt::Publication<crate::ArenaLocation,W>>,
+    frame:crate::ArenaLocation, namespace:u64, sequence:u64, rows:Map<RootState,Seq<u8>>,
+)
+    where D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8])->[u8;32],
+    requires
+        reconstructs(calls,states,table,image,end,limit,scheme,decode,recode,hash),
+        0<=index<calls.len(), calls[index].0==frame.offset, calls[index].1.len()==frame.payload_len,
+        ack.binding().1==Some(crate::group_receipt::Publication::Journal(frame)),
+        states[index+1].contains_key(owner),
+        states[index+1][owner]==(ack.binding().0.binding().0,frame.offset),
+        rows.contains_key(ack.binding().0.binding().0),
+        crate::mount_watermark_codec::decoded_mount_watermark(rows[ack.binding().0.binding().0])
+            ==Some((namespace,sequence)),
+        forall|i:int| index+1<=i<calls.len() ==>
+            #[trigger] watermark_preserved(rows,states[i][owner].0,states[i+1][owner].0,namespace),
+        image.subrange(frame.offset as int,frame.offset as int+52+frame.payload_len)
+            ==crate::arena_frame::header_bytes(ROOT_MAGIC,FRAME_VERSION,frame.payload_len,frame.checksum)+calls[index].1,
+    ensures table.contains_key(owner),
+        ack.binding().0.binding().0.generation.value()<=table[owner].0.generation.value(),
+        ack.binding().0.binding().0.generation.value()==table[owner].0.generation.value()
+            ==> table[owner]==(ack.binding().0.binding().0,frame.offset),
+        frame_scan::authentic(image,frame.offset,calls[index].1,ROOT_MAGIC,FRAME_VERSION,limit,hash),
+        forall|i:int| index+1<=i<states.len() ==> (#[trigger] states[i]).contains_key(owner),
+        rows.contains_key(table[owner].0), exists|next:u64|
+            #[trigger] crate::mount_watermark_codec::decoded_mount_watermark(rows[table[owner].0])
+                ==Some((namespace,next)) && sequence<=next,
+{
+    retained_owner_suffix(calls,states,owner,index+1,calls.len() as int,scheme,decode,recode);
+    assert(states[calls.len() as int]==table);
+    assert(frame_scan::authentic(image,calls[index].0,calls[index].1,ROOT_MAGIC,FRAME_VERSION,limit,hash));
+    retained_watermark_suffix(states,owner,index+1,calls.len() as int,namespace,sequence,rows);
+}
+
+pub(crate) open spec fn watermark_preserved(rows:Map<RootState,Seq<u8>>,before:RootState,after:RootState,namespace:u64) -> bool {
+    use crate::mount_watermark_codec::decoded_mount_watermark;
+    let observed=decoded_mount_watermark(rows[before]);
+    if before!=after && rows.contains_key(before) && (observed matches Some((owner,_)) && owner==namespace) {
+        let next=decoded_mount_watermark(rows[after]);
+        rows.contains_key(after) && (next matches Some((owner,sequence)) && owner==namespace
+            && observed.unwrap().1<=sequence)
+    } else { true }
+}
+
+/// Watermark observations are tied to the exact owner root at each replay
+/// position. An unchanged owner row needs no advance. Each later owner
+/// publication has to supply a preserving or advancing projection witness.
+proof fn retained_watermark_suffix<P>(
+    states:Seq<Map<P,(RootState,u64)>>, owner:P, first:int,last:int,
+    namespace:u64, sequence:u64, rows:Map<RootState,Seq<u8>>,
+)
+    requires 0<=first<=last<states.len(),
+        forall|i:int| first<=i<=last ==> (#[trigger] states[i]).contains_key(owner),
+        rows.contains_key(states[first][owner].0),
+        crate::mount_watermark_codec::decoded_mount_watermark(rows[states[first][owner].0])
+            ==Some((namespace,sequence)),
+        forall|i:int| first<=i<last ==>
+            #[trigger] watermark_preserved(rows,states[i][owner].0,states[i+1][owner].0,namespace),
+    ensures rows.contains_key(states[last][owner].0), exists|next:u64|
+        #[trigger] crate::mount_watermark_codec::decoded_mount_watermark(rows[states[last][owner].0])
+            ==Some((namespace,next)) && sequence<=next,
+    decreases last-first,
+{
+    use crate::mount_watermark_codec::decoded_mount_watermark;
+    if first<last {
+        let i=last-1;
+        retained_watermark_suffix(states,owner,first,i,namespace,sequence,rows);
+        let n=choose|n:u64| #[trigger] decoded_mount_watermark(rows[states[i][owner].0])==Some((namespace,n))
+            && sequence<=n;
+        assert(watermark_preserved(rows,states[i][owner].0,states[i+1][owner].0,namespace));
+        if states[i][owner].0==states[last][owner].0 {
+            assert(decoded_mount_watermark(rows[states[last][owner].0])==Some((namespace,n)));
+        }
+    }
+}
+
 /// An append cannot change the scan result for the bytes that preceded it.
 #[verifier::spinoff_prover]
 pub(crate) proof fn retained_history<P,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8])->[u8;32]>(

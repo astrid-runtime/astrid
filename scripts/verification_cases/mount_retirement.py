@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "recovered watermark stops at the acknowledged root instead of following the suffix",
+            Path("verification/hosted_journal_scan.rs"),
+            lambda text: replace_once(
+                text,
+                "    retained_watermark_suffix(states,owner,index+1,calls.len() as int,namespace,sequence,rows);",
+                "    retained_watermark_suffix(states,owner,index+1,index+1,namespace,sequence,rows);",
+            ),
+        ),
+        (
             "durable watermark acknowledgement substitutes the sampled root for the committed root",
             Path("verification/hosted_kv_root_publication.rs"),
             lambda text: replace_once(
