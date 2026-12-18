@@ -21,6 +21,7 @@ impl MountGrants {
 }
 
 /// Bind the signed requester and requested mount to the sync handler inputs.
+#[expect(clippy::option_option, reason = "distinguish non-mount admission from a mount without a UID")]
 pub(super) fn sync_inputs<U, K>(
     requester: Option<Option<U>>, mount_id: K, grants: &MountGrants,
 ) -> (out: Option<(Option<U>, K, bool)>)

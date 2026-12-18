@@ -3,6 +3,7 @@ use vstd::prelude::*;
 
 verus! {
 /// Preserve a captured transport UID and look up an alias only when it is absent.
+#[expect(clippy::option_option, reason = "distinguish non-mount admission from a mount without a UID")]
 pub(super) fn capture_mount<P, U, Lookup>(
     mount_operation: bool, caller: &P, expected: Option<U>, lookup: Lookup,
 ) -> (out: Option<Option<U>>)
