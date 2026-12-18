@@ -61,6 +61,17 @@ The manager sends that same constant through a checked write loop after the sele
 
 Recovery uses a checked observation sequence after opening a pidfd for the recorded PID. A live first poll permits a start-tick read for that PID and then a second poll of the same pidfd. A tick becomes live evidence only when both polls reported a live process. Either observed exit rules out live evidence, and a poll error is returned as uncertainty. When both polls report live, a read error is returned unchanged. The proof tracks the exact operation order and inputs. The adapter's procfs and pidfd semantics, including the meaning of a process exit observation, remain native assumptions.
 
+Before returning Unix lifecycle custody, the native guard synchronizes
+the directory that contains the control directory while holding the
+lifecycle lock. A barrier error prevents custody from reaching daemon
+reconciliation or the journal publisher. A retry issues the barrier
+again even when the control directory already exists. This native
+startup barrier supplies a distinct observation from the checked
+journal publisher's inner directory sync. The
+[deployment persistence profile](hosted-storage-contract.md#hosted-deployment-persistence-profile)
+specifies the storage premises needed to interpret both observations
+across power loss, including the durability of enclosing ancestors.
+
 The committed journal scan uses a checked per-record read. EOF before the first byte ends the scan. Once that byte exists, the read requires all 47 remaining bytes, propagates a failed remainder, and returns the exact 48 observed bytes on success. The checked loop visits the exact contiguous records from the buffered reader in order. Success requires EOF after every record was accepted and reports whether the scan visited any record. Failure preserves the exact read or visitor error and the attempted record prefix. Reconciliation uses one mutable observer. A checked visitor supplies the exact record at each step and maps that observer's successive quiescence decisions to the visit history the scan requires. A live record refuses recovery and an observation error propagates. The checked restart driver calls the anchored reset operation exactly once after a nonempty successful scan and returns that operation's result. Scan failure returns its error without a reset. Missing and empty journals both use the checked boundary-EOF path and have nothing to clear. Native tests cover missing evidence, incomplete records, a blocked reset and an already-cleared journal. File identity, stable bytes, faithful buffered reads and native process observations remain assumptions.
 
 The publication path uses the same scan to stage every previous record in order. Its checked visitor writes the exact bytes of each observed record and retains whether any record exactly matches the launch request. A scan failure returns its error without appending that request. After a complete scan, an existing match leaves the staged sequence intact. An absent match appends the exact requested record once and returns that write's result. The native buffer adapter writes those bytes to the staged generation. The existing checked flush, sync and rename sequence then governs whether publication can acknowledge the new generation.

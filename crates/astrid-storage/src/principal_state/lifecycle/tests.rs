@@ -1,6 +1,36 @@
 use super::*;
 use crate::{ContentName, open_runtime_principal_store};
 
+#[cfg(unix)]
+#[test]
+fn failed_enclosing_namespace_sync_withholds_custody_and_retries_under_lock() {
+    let fixture = tempfile::tempdir().unwrap();
+    let enclosing = fixture.path().canonicalize().unwrap();
+    let home = AstridHome::from_path(enclosing.join("home"));
+
+    let failed = RuntimeLifecycleGuard::acquire_with(&home, |path| {
+        assert_eq!(path, enclosing);
+        let competing = RuntimeLifecycleGuard::acquire_with(&home, |_| {
+            panic!("a contender cannot reach the namespace barrier")
+        });
+        assert!(matches!(competing, Err(error) if error.kind() == io::ErrorKind::WouldBlock));
+        Err(io::Error::other("injected namespace sync failure"))
+    });
+
+    assert!(matches!(failed, Err(error) if error.to_string() == "injected namespace sync failure"));
+    assert!(!home.root().exists());
+    assert!(home.lifecycle_lock_path().unwrap().is_file());
+    let mut retried = false;
+    let guard = RuntimeLifecycleGuard::acquire_with(&home, |path| {
+        assert_eq!(path, enclosing);
+        retried = true;
+        native_io::sync_directory(path).map_err(io::Error::other)
+    })
+    .unwrap();
+    assert!(retried);
+    guard.native_containment_journal().unwrap();
+}
+
 struct RecreatingLogSubscriber(std::path::PathBuf);
 
 impl tracing::Subscriber for RecreatingLogSubscriber {

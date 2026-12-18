@@ -56,6 +56,17 @@ impl RuntimeLifecycleGuard {
     /// Refuses a competing daemon/finalizer or an unsafe control directory.
     /// On Unix, failure to sync the enclosing namespace also refuses acquisition.
     pub fn acquire(home: &AstridHome) -> io::Result<Self> {
+        Self::acquire_with(
+            home,
+            #[cfg(unix)]
+            |path| native_io::sync_directory(path).map_err(io::Error::other),
+        )
+    }
+
+    fn acquire_with(
+        home: &AstridHome,
+        #[cfg(unix)] sync_enclosing: impl FnOnce(&std::path::Path) -> io::Result<()>,
+    ) -> io::Result<Self> {
         home.validate_run_dir()?;
         let path = home.lifecycle_lock_path()?;
         let parent = path
@@ -94,7 +105,7 @@ impl RuntimeLifecycleGuard {
                 .ok_or_else(|| io::Error::other("lifecycle control directory has no parent"))?;
             // The journal flushes its own directory. Confirm the outer entry
             // as well, including after a prior acquisition left it unsynced.
-            native_io::sync_directory(enclosing).map_err(io::Error::other)?;
+            sync_enclosing(enclosing)?;
         }
         Ok(Self {
             home: home.clone(),

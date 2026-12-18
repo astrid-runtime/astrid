@@ -400,6 +400,7 @@ jobs:
             python3 scripts/ci/cargo_test_executable.py astrid_storage)
           discovered=$("$test_binary" --list)
           tests=(
+            "principal_state::lifecycle::tests::failed_enclosing_namespace_sync_withholds_custody_and_retries_under_lock"
             "principal_state::mount_watermark::tests::acknowledged_watermark_and_system_content_survive_process_exit"
             "engine::durable::crash_replay_tests::production_recovery_accepts_every_single_and_multi_commit_prefix"
             "engine::durable::crash_replay_tests::multi_principal_group_commit_uses_the_same_prefix_replayer"
