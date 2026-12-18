@@ -715,7 +715,7 @@ proof fn kept_edge(table:Map<ObjectId,ObjectRecord>,kept:Set<ObjectId>,root:Obje
     assert(crate::staged_closure::targets(refs).intersect(table.dom()).subset_of(kept));
 }
 
-proof fn owning_child(refs:Seq<ObjectReference>,i:int)
+pub(super) proof fn owning_child(refs:Seq<ObjectReference>,i:int)
     requires 0<=i<refs.len(),refs[i].fields().2 is Owns,
     ensures crate::closure_walk::children(refs).contains(refs[i].fields().1),
     decreases i,

@@ -1,0 +1,136 @@
+//! Connect the constructed checkpoint tree to the admitted cold recovery closure.
+use crate::{
+    ArenaLocation, ObjectId, ObjectRecord, checkpoint_branch as branch,
+    checkpoint_branch_writer as writer, checkpoint_descent::Loaded as Page,
+    checkpoint_header as header, hosted_recovered_roots as recovery,
+    root_wire::Scheme,
+};
+use vstd::prelude::*;
+
+verus! {
+
+/// The projection record owns the exact checkpoint root selected by its decoder.
+pub(super) proof fn retain_projection_root<P: Ord>(
+    recovered: &recovery::Loaded<P>, image: Seq<u8>, index: Map<ObjectId, ArenaLocation>,
+    scheme: Scheme, component: ObjectId, root: ObjectId, version: crate::ObjectFormatVersion,
+    totals: crate::checkpoint_totals::NodeTotals,
+)
+    requires recovery::retained(recovered, image, index, scheme),
+        recovered.records@.contains_key(component),
+        crate::projection_record::checkpoint_contents(
+            recovered.records@[component], version, crate::projection_record::ROOT_LABEL@, Some(root), totals,
+        ),
+    ensures recovered.records@.contains_key(root), index.contains_key(root),
+{
+    let refs = recovered.records@[component].contents().3;
+    crate::hosted_kv_root_publication::owning_child(refs, 0);
+    assert(crate::journal_preload::outgoing(recovered.records@, component).contains(root));
+    assert(crate::journal_preload::outgoing(recovered.records@, component).subset_of(recovered.known@));
+}
+
+proof fn retain_child<P: Ord, E, Validate: Fn(&[u8]) -> Result<(), E>>(
+    recovered: &recovery::Loaded<P>, image: Seq<u8>, index: Map<ObjectId, ArenaLocation>,
+    scheme: Scheme, parent: Page, child: Page, source: ObjectRecord, validate: Validate,
+)
+    requires recovery::retained(recovered, image, index, scheme),
+        recovered.records@.contains_key(parent.object),
+        writer::page_children(parent).contains(writer::page_pointer_image(child)),
+        crate::checkpoint_record::parsed(&source, parent.node, validate),
+        recovered.records@[parent.object].same_contents(&source),
+    ensures recovered.records@.contains_key(child.object), index.contains_key(child.object),
+{
+    assert(parent.node is Branch);
+    let decoded = parent.node->Branch_0;
+    let children = decoded.children@;
+    let pointers = writer::page_children(parent);
+    let i = choose|i: int| 0 <= i < pointers.len() && #[trigger] pointers[i] == writer::page_pointer_image(child);
+    assert(children[i].object == child.object);
+    let fields = source.contents();
+    let (h, start) = choose|h: branch::Header, start: usize|
+        #[trigger] header::present(fields.2, header::Kind::Branch, h, start)
+        && h.field_outcome(fields.2, fields.3, start, validate, Ok(decoded));
+    let paths = choose|p: Seq<usize>| #[trigger] branch::layout(
+        fields.2, fields.3, start, fields.2.len() as usize, decoded.level, children, p, validate,
+    );
+    assert(branch::row_at(fields.2, fields.3, i, paths[i], paths[i + 1], decoded.level, children[i], validate));
+    let actual = recovered.records@[parent.object].contents().3;
+    assert(actual[i].fields() == fields.3[i].fields());
+    crate::hosted_kv_root_publication::owning_child(actual, i);
+    assert(crate::journal_preload::outgoing(recovered.records@, parent.object).contains(child.object));
+    assert(crate::journal_preload::outgoing(recovered.records@, parent.object).subset_of(recovered.known@));
+}
+
+/// Root membership suffices for every constructed page. Each downward step
+/// uses the actual owning reference of the admitted parent record.
+#[verifier::spinoff_prover]
+pub(super) proof fn retain_checkpoint_level<P: Ord, E, Validate: Fn(&[u8]) -> Result<(), E>>(
+    recovered: &recovery::Loaded<P>, image: Seq<u8>, index: Map<ObjectId, ArenaLocation>,
+    scheme: Scheme, levels: Seq<Seq<Page>>, leaves: Seq<Page>, root: Page, depth: int,
+    built: Map<ObjectId, ObjectRecord>, validate: Validate,
+)
+    requires recovery::retained(recovered, image, index, scheme),
+        writer::rooted(levels, leaves, root), 0 <= depth < levels.len(),
+        recovered.records@.contains_key(root.object),
+        scheme.algorithm@ != seq![0u8, 0u8], scheme.construction@ != seq![0u8, 0u8],
+        forall|d: int, i: int| 0 < d < levels.len() && 0 <= i < levels[d].len() ==> {
+            let page = #[trigger] levels[d][i];
+            &&& built.contains_key(page.object)
+            &&& crate::checkpoint_record::parsed(&built[page.object], page.node, validate)
+            &&& crate::ObjectRecord::labels_ordered(built[page.object].contents().3)
+            &&& recovered.records@.contains_key(page.object) ==>
+                {
+                    &&& index.contains_key(page.object)
+                    &&& {
+                        let loc = index[page.object];
+                        let at = loc.offset as int + 52;
+                        &&& loc.payload_len <= usize::MAX
+                        &&& at + loc.payload_len <= image.len()
+                        &&& image.subrange(at, at + loc.payload_len)
+                            == crate::recovered_record::encoding(scheme, page.object, built[page.object])
+                    }
+                }
+        },
+    ensures forall|i: int| 0 <= i < levels[depth].len() ==> {
+        let page = #[trigger] levels[depth][i];
+        &&& recovered.records@.contains_key(page.object)
+        &&& index.contains_key(page.object)
+    },
+    decreases levels.len() - depth,
+{
+    if depth + 1 == levels.len() {
+        assert(levels[depth] == seq![root]);
+    } else {
+        retain_checkpoint_level(recovered, image, index, scheme, levels, leaves, root, depth + 1, built, validate);
+        let lower = levels[depth];
+        let upper = levels[depth + 1];
+        assert(writer::level_children(upper, upper.len())
+            == lower.map(|_: int, page: Page| writer::page_pointer_image(page)));
+        assert forall|i: int| 0 <= i < lower.len() implies {
+            let page = #[trigger] lower[i];
+            &&& recovered.records@.contains_key(page.object)
+            &&& index.contains_key(page.object)
+        } by {
+            let page = lower[i];
+            let pointers = writer::level_children(upper, upper.len());
+            assert(pointers[i] == writer::page_pointer_image(page));
+            assert(pointers.contains(writer::page_pointer_image(page)));
+            let parent = crate::hosted_watermark_leaf_rebuild::parent_in_level(upper, upper.len(), page);
+            assert(upper.take(upper.len() as int) =~= upper);
+            let j = choose|j: int| 0 <= j < upper.len() && #[trigger] upper[j] == parent;
+            assert(levels[depth + 1][j] == parent);
+            let id = parent.object;
+            let loc = index[id];
+            let at = loc.offset as int + 52;
+            let bytes = image.subrange(at, at + loc.payload_len);
+            let source = built[id];
+            let actual = recovered.records@[id];
+            assert(crate::hosted_journal_history::media_record(image, (id, loc), scheme, actual));
+            crate::hosted_journal_history::indexed_payload_record(image, (id, loc), scheme, actual);
+            assert(bytes.len() == loc.payload_len);
+            crate::hosted_record_roundtrip::canonical_shape(bytes, source, scheme, id);
+            crate::hosted_record_roundtrip::unique_record(bytes, scheme, actual, source);
+            retain_child(recovered, image, index, scheme, parent, page, source, validate);
+        }
+    }
+}
+}

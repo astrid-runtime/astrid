@@ -586,26 +586,34 @@ proof fn checkpoint_layout_from_recovered_arena<P: Ord, E, Validate: Fn(&[u8]) -
     levels: Seq<Seq<Loaded>>, leaves: Seq<Loaded>, root: Loaded, rows: Seq<Row>,
     built: Map<ObjectId, crate::ObjectRecord>, recovered: &crate::hosted_recovered_roots::Loaded<P>,
     image: Seq<u8>, index: Map<ObjectId, crate::ArenaLocation>, scheme: crate::root_wire::Scheme,
-    validate: Validate, depth: int,
+    component: ObjectId, version: crate::ObjectFormatVersion, validate: Validate, depth: int,
 )
     requires branch::rooted(levels, leaves, root), 0 <= depth < levels.len(),
         coalesce::row_images(leaves) == window::images(rows),
         forall|i: int| 0 <= i < leaves.len() ==> (#[trigger] leaves[i]).node is Leaf,
         scheme.algorithm@ != seq![0u8, 0u8], scheme.construction@ != seq![0u8, 0u8],
         crate::hosted_recovered_roots::retained(recovered, image, index, scheme),
+        recovered.records@.contains_key(component),
+        crate::projection_record::checkpoint_contents(
+            recovered.records@[component], version, crate::projection_record::ROOT_LABEL@,
+            Some(root.object), root.node.summary(),
+        ),
         forall|level: int, i: int| 0 <= level < levels.len() && 0 <= i < levels[level].len() ==> {
             let page = #[trigger] levels[level][i];
             let id = page.object;
-            &&& index.contains_key(id) && built.contains_key(id) && recovered.records@.contains_key(id)
+            &&& built.contains_key(id)
             &&& crate::checkpoint_record::parsed(&built[id], page.node, validate)
             &&& crate::ObjectRecord::labels_ordered(built[id].contents().3)
-            &&& {
-                let loc = index[id];
-                let start = loc.offset as int + 52;
-                &&& loc.payload_len <= usize::MAX
-                &&& start + loc.payload_len <= image.len()
-                &&& image.subrange(start, start + loc.payload_len)
-                    == crate::recovered_record::encoding(scheme, id, built[id])
+            &&& recovered.records@.contains_key(id) ==> {
+                &&& index.contains_key(id)
+                &&& {
+                    let loc = index[id];
+                    let start = loc.offset as int + 52;
+                    &&& loc.payload_len <= usize::MAX
+                    &&& start + loc.payload_len <= image.len()
+                    &&& image.subrange(start, start + loc.payload_len)
+                        == crate::recovered_record::encoding(scheme, id, built[id])
+                }
             }
         },
     ensures level_first_rows(levels[depth], rows.map(|_: int, row: Row| row.key@)),
@@ -614,6 +622,9 @@ proof fn checkpoint_layout_from_recovered_arena<P: Ord, E, Validate: Fn(&[u8]) -
     hide(crate::checkpoint_record::parsed);
     hide(crate::verified_record::record_at);
     hide(crate::recovered_record::encoding);
+    crate::hosted_checkpoint_recovered_closure::retain_projection_root(
+        recovered, image, index, scheme, component, root.object, version, root.node.summary(),
+    );
     assert forall|level: int, i: int| 0 <= level < levels.len() && 0 <= i < levels[level].len() implies {
         let page = #[trigger] levels[level][i];
         let id = page.object;
@@ -623,6 +634,10 @@ proof fn checkpoint_layout_from_recovered_arena<P: Ord, E, Validate: Fn(&[u8]) -
     } by {
         let page = levels[level][i];
         let id = page.object;
+        crate::hosted_checkpoint_recovered_closure::retain_checkpoint_level(
+            recovered, image, index, scheme, levels, leaves, root, level, built, validate,
+        );
+        assert(recovered.records@.contains_key(id) && index.contains_key(id));
         let loc = index[id];
         let record = recovered.records@[id];
         assert(crate::hosted_journal_history::media_record(image, (id, loc), scheme, record));
@@ -798,7 +813,7 @@ fn select_watermark_child(children: &[branch::Pointer], key: &[u8],
     selected
 }
 
-proof fn parent_in_level(
+pub(super) proof fn parent_in_level(
     level: Seq<Loaded>, count: nat, child: Loaded,
 ) -> (parent: Loaded)
     requires count <= level.len(),

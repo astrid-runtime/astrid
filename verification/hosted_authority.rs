@@ -824,6 +824,7 @@ mod hosted_mount_id_history;
 mod compaction_pair_selection;
 mod hosted_mount_generation;
 mod hosted_watermark_leaf_rebuild;
+mod hosted_checkpoint_recovered_closure;
 #[path = "../crates/astrid-storage/src/principal_state/mount_watermark/codec.rs"]
 mod mount_watermark_codec;
 #[path = "../crates/astrid-core/src/fskit_name.rs"]

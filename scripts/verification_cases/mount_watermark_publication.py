@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "cold checkpoint closure admits an unrelated root",
+            Path("verification/hosted_checkpoint_recovered_closure.rs"),
+            lambda text: replace_once(
+                text,
+                "    ensures recovered.records@.contains_key(root), index.contains_key(root),",
+                "    ensures recovered.records@.contains_key(root) && root == component, index.contains_key(root),",
+            ),
+        ),
+        (
             "checkpoint preload selects a shifted indexed payload",
             Path("verification/hosted_journal_history.rs"),
             lambda text: replace_once(
