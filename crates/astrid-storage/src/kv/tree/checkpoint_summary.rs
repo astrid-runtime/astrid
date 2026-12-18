@@ -41,6 +41,13 @@ proof fn monotone<I>(rows:Seq<Child<I,NodeTotals>>,a:nat,b:nat)
     if b > a { monotone(rows,a,(b-1) as nat); }
 }
 
+pub(super) proof fn entry_count_prefix<I>(rows: Seq<Child<I, NodeTotals>>, a: nat, b: nat)
+    requires a <= b <= rows.len(),
+    ensures counts(rows, a).0 <= counts(rows, b).0,
+{
+    monotone(rows, a, b);
+}
+
 pub(super) fn sum<I>(rows:&[Child<I,NodeTotals>]) -> (out:Option<NodeTotals>)
     ensures ({
         let c = counts(rows@,rows.len() as nat);

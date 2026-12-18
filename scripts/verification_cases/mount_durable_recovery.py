@@ -467,6 +467,15 @@ def defects():
             ),
         ),
         (
+            "checkpoint watermark branch summary ignores the parent's row offset",
+            Path("verification/hosted_watermark_leaf_rebuild.rs"),
+            lambda text: replace_once(
+                text,
+                "    let starts = Seq::new(children.len(), |i: int| child_start(children, parent_start, i));",
+                "    let starts = Seq::new(children.len(), |i: int| child_start(children, 0, i));",
+            ),
+        ),
+        (
             "retained projection certification omits the authenticated record check",
             Path("verification/hosted_checkpoint_compaction.rs"),
             lambda text: replace_once(

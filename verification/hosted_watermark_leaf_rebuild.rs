@@ -30,6 +30,47 @@ spec fn child_row_starts(children: Seq<branch::Pointer>, starts: Seq<int>, keys:
     }
 }
 
+spec fn child_start(children: Seq<branch::Pointer>, parent_start: int, at: int) -> int {
+    parent_start + crate::checkpoint_summary::counts(children, at as nat).0 as int
+}
+
+/// The production branch summary counts the entries preceding each child.
+/// Positive child counts make these adjacent intervals disjoint.
+proof fn child_intervals_from_summary(
+    children: Seq<branch::Pointer>, keys: Seq<Seq<u8>>, parent_start: int,
+) -> (starts: Seq<int>)
+    requires 0 <= parent_start,
+        child_start(children, parent_start, children.len() as int) <= keys.len(),
+        forall|i: int| 0 <= i < children.len() ==> {
+            let child = #[trigger] children[i];
+            &&& child.totals.entries > 0
+            &&& child.lower_bound@ == keys[child_start(children, parent_start, i)]
+        },
+    ensures child_row_starts(children, starts, keys),
+        forall|i: int| 0 <= i < starts.len() ==>
+            #[trigger] starts[i] == child_start(children, parent_start, i),
+{
+    let starts = Seq::new(children.len(), |i: int| child_start(children, parent_start, i));
+    assert forall|i: int| 0 <= i < children.len() implies {
+        let row = #[trigger] starts[i];
+        &&& 0 <= row < keys.len()
+        &&& children[i].lower_bound@ == keys[row]
+        &&& i + 1 < children.len() ==> row < starts[i + 1]
+    } by {
+        let row = starts[i];
+        let next = child_start(children, parent_start, i + 1);
+        assert(next == row + children[i].totals.entries as int) by {
+            reveal_with_fuel(crate::checkpoint_summary::counts, 2);
+        };
+        crate::checkpoint_summary::entry_count_prefix(children, (i + 1) as nat, children.len());
+        assert(next <= keys.len());
+        if i + 1 < children.len() {
+            assert(starts[i + 1] == next);
+        }
+    }
+    starts
+}
+
 proof fn watermark_fences_from_row_starts(
     children: Seq<branch::Pointer>, starts: Seq<int>, keys: Seq<Seq<u8>>, at: int, row: int,
 )
@@ -56,6 +97,28 @@ proof fn watermark_fences_from_row_starts(
         assert(children[at + 1].lower_bound@ == keys[upper]);
         assert(crate::encoding::below(keys[row], keys[upper]));
     }
+}
+
+/// A child interval now uses the same entry counts that its encoded branch
+/// advertises. Its end is excluded, including for the final child.
+proof fn watermark_fences_from_branch_summary(
+    children: Seq<branch::Pointer>, keys: Seq<Seq<u8>>, parent_start: int, at: int, row: int,
+)
+    requires 0 <= parent_start, 0 <= at < children.len(),
+        child_start(children, parent_start, children.len() as int) <= keys.len(),
+        0 <= row < keys.len(), keys[row] == mount_watermark_address(),
+        child_start(children, parent_start, at) <= row < child_start(children, parent_start, at + 1),
+        forall|i: int| 0 <= i < children.len() ==> {
+            let child = #[trigger] children[i];
+            &&& child.totals.entries > 0
+            &&& child.lower_bound@ == keys[child_start(children, parent_start, i)]
+        },
+        forall|i: int, j: int| 0 <= i < j < keys.len() ==>
+            crate::encoding::below(#[trigger] keys[i], #[trigger] keys[j]),
+    ensures watermark_fences(children, at),
+{
+    let starts = child_intervals_from_summary(children, keys, parent_start);
+    watermark_fences_from_row_starts(children, starts, keys, at, row);
 }
 
 spec fn path_row_starts(path: Seq<Loaded>, starts: Seq<Seq<int>>, keys: Seq<Seq<u8>>, row: int) -> bool {
