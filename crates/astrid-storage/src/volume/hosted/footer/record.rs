@@ -317,12 +317,18 @@ pub(in super::super) fn read_scan_payload<M:positional::Media,E,V>(
         streamed ==> out==Ok(None),
         !streamed && !fits ==> out==Err(ScanPayloadError::Bound),
         out matches Ok(Some(bytes)) ==> !streamed && fits
-            && read_selected_payload.ensures((media,span,verify),Ok(bytes)),
+            && read_selected_payload.ensures((media,span,verify),Ok(bytes))
+            && bytes.len()==span.length
+            && (span.length>0 ==> span.offset as int+span.length<=media.image().len()
+                && bytes@==media.image().subrange(span.offset as int,span.offset as int+span.length))
+            && verify.ensures((&bytes,),Ok(())),
         !streamed && fits ==> !(out matches Ok(None)),
 {
     if streamed { return Ok(None); }
     if !fits { return Err(ScanPayloadError::Bound); }
-    match read_selected_payload(media,span,verify) {
+    let payload=read_selected_payload(media,span,verify);
+    assert(read_selected_payload.ensures((media,span,verify),payload));
+    match payload {
         Ok(bytes)=>Ok(Some(bytes)),
         Err(error)=>Err(ScanPayloadError::Read(error)),
     }

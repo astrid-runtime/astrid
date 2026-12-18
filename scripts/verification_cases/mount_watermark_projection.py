@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "retained compaction replay reads a different physical interval",
+            Path("verification/hosted_volume_compaction_replay.rs"),
+            lambda text: replace_once(
+                text,
+                "let bytes=match read_scan_payload(media,span,false,fits,verify) {",
+                "let bytes=match read_scan_payload(media,PayloadSpan { offset: 0, length: span.length },false,fits,verify) {",
+            ),
+        ),
+        (
             "volume compaction cold replay disregards the writer's move trace",
             Path("verification/hosted_volume_compaction_replay.rs"),
             lambda text: replace_once(

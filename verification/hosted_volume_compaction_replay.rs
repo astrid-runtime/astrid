@@ -1,5 +1,7 @@
 //! Select the arena and journal installed by one recovered compaction record.
 
+use crate::hosted_volume_footer::{PayloadSpan, ScanPayloadError, read_scan_payload};
+use crate::positional_read::Media;
 use crate::hosted_volume_metadata_mutation::VolumeMetadataMutation;
 use crate::hosted_volume_metadata_replay::{self, ReplayError};
 use crate::hosted_volume_metadata_wire as wire;
@@ -163,6 +165,69 @@ pub(crate) fn replay_compaction_pair<V>(
         }
     }
     out
+}
+
+pub(crate) enum CompactionReplayError<I,E> {
+    Read(ScanPayloadError<I,E>),
+    MissingPayload,
+    Replay(ReplayError),
+}
+
+/// Feed the exact authenticated retained payload to the native metadata
+/// replay. The retained interval is tied to the selected volume and to
+/// the bytes certified by the compaction writer.
+pub(crate) fn replay_retained_compaction<M:Media,V,E,Verify>(
+    media:&M,span:PayloadSpan,verify:Verify,regions:&mut BTreeMap<VolumeRegion,V>,
+    Ghost(target):Ghost<(int,Seq<u8>)>,Ghost(payload):Ghost<Seq<u8>>,
+    original:Ghost<Seq<VolumeMetadataMutation>>,written:Ghost<Seq<int>>,
+    staged_arena:Ghost<Seq<char>>,active_arena:Ghost<Seq<char>>,arena:Ghost<V>,
+    staged_journal:Ghost<Seq<char>>,active_journal:Ghost<Seq<char>>,journal:Ghost<V>,
+) -> (out:Result<(),CompactionReplayError<M::Error,E>>)
+    where Verify:FnOnce(&Vec<u8>)->Result<(),E>,
+    requires
+        media.target()==target,
+        0<span.length<=wire::MAX_METADATA_PAYLOAD_BYTES,
+        span.length==payload.len(),
+        crate::storage_fields::at(media.image(),span.offset as int,payload),
+        forall|buf:Vec<u8>| buf.len()==span.length ==> #[trigger] verify.requires((&buf,)),
+        btree_map_inv(old(regions)),
+        vstd::laws_cmp::obeys_cmp::<VolumeRegion>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<VolumeRegion>(),
+        staged_journal@!=staged_arena@,staged_journal@!=active_arena@,active_arena@!=active_journal@,
+        forall|key:VolumeRegion| #[trigger] old(regions)@.contains_key(key) ==> {
+            &&& key.name()==staged_arena@ ==> old(regions)@[key]==arena@
+            &&& key.name()==staged_journal@ ==> old(regions)@[key]==journal@
+        },
+        wire::encoding_trace(original@,payload,written@,wire::describe_move),
+        written@.len()==original@.len()+1,original@.len()<=u16::MAX,
+        compaction_moves(original@,staged_arena@,active_arena@,staged_journal@,active_journal@),
+    ensures
+        btree_map_inv(final(regions)),
+        (out matches Err(CompactionReplayError::Read(_) | CompactionReplayError::MissingPayload))
+            ==> final(regions)@==old(regions)@,
+        out.is_ok() ==> {
+            &&& exists|verified:Vec<u8>| verified@==payload && #[trigger] verify.ensures((&verified,),Ok(()))
+            &&& exists|a:VolumeRegion,j:VolumeRegion|
+                a.name()==active_arena@ && j.name()==active_journal@
+                && final(regions)@.contains_key(a) && final(regions)@.contains_key(j)
+                && final(regions)@[a]==arena@ && final(regions)@[j]==journal@
+        },
+{
+    let fits=wire::metadata_payload_fits(span.length);
+    let bytes=match read_scan_payload(media,span,false,fits,verify) {
+        Ok(Some(bytes))=>bytes,
+        Ok(None)=>return Err(CompactionReplayError::MissingPayload),
+        Err(error)=>return Err(CompactionReplayError::Read(error)),
+    };
+    proof {
+        assert(bytes@==payload);
+        assert(verify.ensures((&bytes,),Ok(())));
+    }
+    match replay_compaction_pair(
+        regions,&bytes,original,written,staged_arena,active_arena,arena,staged_journal,active_journal,journal,
+    ) {
+        Ok(())=>Ok(()),
+        Err(error)=>Err(CompactionReplayError::Replay(error)),
+    }
 }
 
 }
