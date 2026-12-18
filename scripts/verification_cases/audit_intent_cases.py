@@ -576,12 +576,9 @@ def audit_intent_cases():
         "projection collection admits a record outside the captured keys",
         Path("verification/hosted_indexed_collection.rs"),
         lambda text: replace_once(
-            replace_once(
-                text,
-                "P:Fn(crate::ObjectId)->Option<crate::ObjectRecord>, X:Fn(crate::ObjectId)->Option<frame::ArenaLocation>,\n"
-                "    requires vstd::std_specs::btree::btree_map_inv(missing),",
-                "P:Fn(crate::ObjectId)->Option<crate::ObjectRecord>+Copy, X:Fn(crate::ObjectId)->Option<frame::ArenaLocation>,\n"
-                "    requires vstd::std_specs::btree::btree_map_inv(missing),",
+            text.replace(
+                "P:Fn(crate::ObjectId)->Option<crate::ObjectRecord>, X:",
+                "P:Fn(crate::ObjectId)->Option<crate::ObjectRecord>+Copy, X:",
             ),
             "    Some(table)\n}\n\n/// Publish the exact collected table",
             "    let stray_id = crate::ObjectId::new([0;32]);\n"
