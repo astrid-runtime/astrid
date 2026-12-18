@@ -216,6 +216,7 @@ fn publish_watermark_delta<Identify>(
         forall|r: &ObjectRecord| #[trigger] identify.requires((r,)),
     ensures out == Ok(Some(true)) ==> {
         &&& sequence < u64::MAX
+        &&& observed.is_some()
         &&& exists|g: Graph<u64>, rows: Seq<crate::delta_mutation::Mutation>|
             g.links(system, Some(prior), g.records@[g.component], version)
             && g.selected.binding().2 == receipt
@@ -225,7 +226,8 @@ fn publish_watermark_delta<Identify>(
             && rows[0].key@ == crate::hosted_mount_generation::mount_watermark_address()
             && (rows[0].value matches Some(crate::checkpoint_value::ValueSlot::Inline(value))
                 && crate::mount_watermark_codec::decoded_mount_watermark(value@)
-                    == Some((namespace, (sequence + 1) as u64)))
+                    == Some((namespace, (sequence + 1) as u64))
+                && crate::hosted_mount_generation::watermark_row_advances(observed.unwrap()@, value@))
     },
 {
     use crate::hosted_mount_generation::{acknowledge_native_watermark_cas, mount_watermark_address};
@@ -270,12 +272,14 @@ fn publish_watermark_delta<Identify>(
     let out = acknowledge_native_watermark_cas(prior, namespace, sequence, Ok(observed), 1u8, publish);
     proof {
         if out == Ok(Some(true)) {
+            assert(observed.is_some());
             let replacements = choose|replacements: Vec<Replacement>|
                 #[trigger] publish.ensures((prior, replacements), Ok(true))
                 && replacements.len() == 1 && replacements@[0].fields().0 == mount_watermark_address()
                 && (replacements@[0].fields().1 matches Some(next)
                     && crate::mount_watermark_codec::decoded_mount_watermark(next)
-                        == Some((namespace, (sequence + 1) as u64)));
+                        == Some((namespace, (sequence + 1) as u64))
+                    && crate::hosted_mount_generation::watermark_row_advances(observed.unwrap()@, next));
             assert(publish.ensures((prior, replacements), Ok(true)));
         }
     }

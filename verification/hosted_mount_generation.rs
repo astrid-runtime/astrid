@@ -98,7 +98,7 @@ spec fn watermark_in_history(row: Seq<u8>, namespace: u64, floor: u64) -> bool {
         && ns == namespace && floor <= sequence
 }
 
-spec fn watermark_row_advances(before: Seq<u8>, after: Seq<u8>) -> bool {
+pub(super) open spec fn watermark_row_advances(before: Seq<u8>, after: Seq<u8>) -> bool {
     before == after || match (
         crate::mount_watermark_codec::decoded_mount_watermark(before),
         crate::mount_watermark_codec::decoded_mount_watermark(after),
@@ -556,7 +556,8 @@ pub(super) fn acknowledge_native_watermark_cas<E: Copy, Publish>(
                 && rows.len() == 1 && rows@[0].fields().0 == mount_watermark_address()
                 && (rows@[0].fields().1 matches Some(next)
                     && crate::mount_watermark_codec::decoded_mount_watermark(next)
-                        == Some((namespace, (sequence + 1) as u64)))
+                        == Some((namespace, (sequence + 1) as u64))
+                    && (observed matches Ok(Some(prior)) && watermark_row_advances(prior@, next)))
         },
 {
     use crate::kv_replacement::{Replacement, bytes};
