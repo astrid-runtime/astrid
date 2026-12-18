@@ -93,6 +93,41 @@ pub(super) open spec fn mount_watermark_address() -> Seq<u8> {
     b"system:control:mount-watermark"@ + seq![0u8] + b"sequence-v1"@
 }
 
+spec fn watermark_in_history(row: Seq<u8>, namespace: u64, floor: u64) -> bool {
+    crate::mount_watermark_codec::decoded_mount_watermark(row) matches Some((ns, sequence))
+        && ns == namespace && floor <= sequence
+}
+
+spec fn watermark_row_advances(before: Seq<u8>, after: Seq<u8>) -> bool {
+    before == after || match (
+        crate::mount_watermark_codec::decoded_mount_watermark(before),
+        crate::mount_watermark_codec::decoded_mount_watermark(after),
+    ) {
+        (Some((prior_namespace, prior)), Some((next_namespace, next))) =>
+            prior_namespace == next_namespace && prior as int + 1 == next as int,
+        _ => false,
+    }
+}
+
+/// The recovered row establishes the floor. Every later System publication
+/// either keeps its bytes or advances the same namespace by one reservation.
+proof fn watermark_floor_at_publication(rows: Seq<Seq<u8>>, namespace: u64, floor: u64, i: int)
+    requires
+        0 <= i < rows.len(), watermark_in_history(rows[0], namespace, floor),
+        forall|j: int| 0 <= j < rows.len() - 1 ==>
+            #[trigger] watermark_row_advances(rows[j], rows[j + 1]),
+    ensures watermark_in_history(rows[i], namespace, floor),
+    decreases i,
+{
+    if i > 0 {
+        let prior = i - 1;
+        watermark_floor_at_publication(rows, namespace, floor, prior);
+        assert(0 <= prior < rows.len() - 1);
+        assert(watermark_row_advances(rows[prior], rows[prior + 1]));
+        assert(watermark_in_history(rows[prior], namespace, floor));
+    }
+}
+
 /// A cache hit and a native point read must both carry a watermark from a
 /// System root which preserves the acknowledged sequence. The root need not
 /// stay fixed across a cache miss and the worker's subsequent capture.
@@ -102,15 +137,19 @@ fn read_mount_watermark_at_live_root<E, Capture, Read>(
     stored: &[u8], cached: &crate::hot_lookup::CachedValue,
     capture: Capture, read: Read, absent: E, malformed: E,
     Ghost(history): Ghost<Map<Option<crate::RootState>, Seq<u8>>>,
+    Ghost(publications): Ghost<Seq<Seq<u8>>>,
     Ghost(namespace): Ghost<u64>, Ghost(acknowledged): Ghost<u64>,
 ) -> (out: Result<MountWatermark, E>)
     where Capture: FnOnce(u64) -> Result<Option<crate::RootState>, E>,
         Read: FnOnce(&Option<crate::RootState>, &[u8]) -> Result<Option<Vec<u8>>, E>,
     requires
         vstd::laws_cmp::obeys_cmp::<Vec<u8>>(), vstd::laws_cmp::obeys_cmp_deep_eq::<Vec<u8>>(),
+        publications.len() > 0,
+        watermark_in_history(publications[0], namespace, acknowledged),
+        forall|i: int| 0 <= i < publications.len() - 1 ==>
+            #[trigger] watermark_row_advances(publications[i], publications[i + 1]),
         forall|root: Option<crate::RootState>| #[trigger] history.contains_key(root) ==>
-            (crate::mount_watermark_codec::decoded_mount_watermark(history[root]) matches Some((ns, seq))
-                && ns == namespace && acknowledged <= seq),
+            exists|i: int| 0 <= i < publications.len() && publications[i] == history[root],
         cache_owner == system && cache_root == sampled && stored@ == mount_watermark_address()
             ==> history.contains_key(cache_root) && cached.bytes_view() == Some(history[cache_root]),
         capture.requires((system,)),
@@ -153,6 +192,10 @@ fn read_mount_watermark_at_live_root<E, Capture, Read>(
     };
     assert(history.contains_key(selected));
     assert(row matches Some(bytes) ==> bytes@ == history[selected]);
+    proof {
+        let i = choose|i: int| 0 <= i < publications.len() && publications[i] == history[selected];
+        watermark_floor_at_publication(publications, namespace, acknowledged, i);
+    }
     decode_recovered_mount_row(Ok(row), absent, malformed)
 }
 

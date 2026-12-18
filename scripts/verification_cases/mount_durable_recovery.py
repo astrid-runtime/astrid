@@ -404,6 +404,15 @@ def defects():
             ),
         ),
         (
+            "mount watermark publication allows the sequence to move backwards",
+            Path("verification/hosted_mount_generation.rs"),
+            lambda text: replace_once(
+                text,
+                "            prior_namespace == next_namespace && prior as int + 1 == next as int,",
+                "            prior_namespace == next_namespace && next as int + 1 == prior as int,",
+            ),
+        ),
+        (
             "retained projection certification omits the authenticated record check",
             Path("verification/hosted_checkpoint_compaction.rs"),
             lambda text: replace_once(
