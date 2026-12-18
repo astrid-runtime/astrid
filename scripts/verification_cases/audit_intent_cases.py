@@ -597,7 +597,7 @@ def audit_intent_cases():
         lambda text: replace_once(
             text,
             "    Some(table)\n}\n\n/// Publish the exact collected table",
-            "    Some(IndexedTable::new())\n}\n\n}",
+            "    Some(IndexedTable::new())\n}\n\n/// Publish the exact collected table",
         ),
     )
     yield (
