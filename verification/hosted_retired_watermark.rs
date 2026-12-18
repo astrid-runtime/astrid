@@ -185,4 +185,84 @@ proof fn packed_delta_interval(rows:Seq<crate::delta_mutation::Mutation>,ordinal
     }
 }
 
+/// Fold all newer deltas that never touch the watermark address, then
+/// use the same overlay-first point read as the native tree context.
+fn read_inherited_checkpoint_watermark<C,E,L,V,Read>(
+    chain:&crate::delta_chain::Chain,overlay:&crate::overlay::OverlayMap,
+    key:&[u8],lookup:L,value:V,read_checkpoint:Read,
+    Ghost(history):Ghost<Seq<crate::delta_replay::Cursor<(C,crate::overlay::OverlayMap)>>>,
+    Ghost(expected):Ghost<Seq<u8>>,
+) -> (out:Result<(u64,u64),()>)
+    where L:Fn(C,Option<ObjectId>,&Vec<u8>)->Result<(C,Option<Vec<u8>>),E>,
+        V:Fn(C,&crate::checkpoint_value::ValueSlot)->Result<(C,Vec<u8>),E>,
+        Read:FnOnce(&[u8])->Result<Option<Vec<u8>>,E>,
+    requires
+        key@==crate::hosted_mount_generation::mount_watermark_address(),
+        history.len()==chain.newest_first.len()+1,history[0].state.1.is_empty_snapshot(),
+        history.last().state.1==*overlay,
+        forall|i:int| 0<=i<history.len()-1 ==> {
+            let before=#[trigger] history[i];
+            let after=history[i+1];
+            let row=chain.newest_first@[chain.newest_first.len()-1-i];
+            before.state.1.recovered_batch((before.state.0,before.totals),chain.tree,
+                row.object,row.mutations@,lookup,value,(after.state.0,after.state.1,after.totals))
+        },
+        forall|i:int,j:int| 0<=i<chain.newest_first.len()
+            && 0<=j<chain.newest_first@[i].mutations.len()
+            ==> (#[trigger] chain.newest_first@[i].mutations@[j]).key@!=key@,
+        read_checkpoint.requires((key,)),
+        forall|bytes:Vec<u8>| #[trigger] read_checkpoint.ensures((key,),Ok(Some(bytes)))
+            ==> bytes@==expected,
+    ensures out matches Ok(value) ==> crate::mount_watermark_codec::decoded_mount_watermark(expected)==Some(value)
+        && overlay.value_at(key@).is_none()
+        && exists|bytes:Vec<u8>| #[trigger] read_checkpoint.ensures((key,),Ok(Some(bytes))) && bytes@==expected,
+{
+    proof {
+        inherit_overlay_value(chain,history,lookup,value,(history.len()-1) as nat,key@);
+        assert(history.last().state.1.value_at(key@)==history[0].state.1.value_at(key@));
+        assert(history[0].state.1.value_at(key@).is_none());
+    }
+    let bytes=crate::related_selection::read_projected(overlay,key,read_checkpoint)
+        .map_err(|_| ())?.ok_or(())?;
+    crate::mount_watermark_codec::read_mount_watermark_bytes(bytes.as_slice()).ok_or(())
+}
+
+proof fn inherit_overlay_value<C,E,L,V>(
+    chain:&crate::delta_chain::Chain,
+    history:Seq<crate::delta_replay::Cursor<(C,crate::overlay::OverlayMap)>>,
+    lookup:L,value:V,n:nat,key:Seq<u8>,
+)
+    where L:Fn(C,Option<ObjectId>,&Vec<u8>)->Result<(C,Option<Vec<u8>>),E>,
+        V:Fn(C,&crate::checkpoint_value::ValueSlot)->Result<(C,Vec<u8>),E>,
+    requires
+        n<history.len()==chain.newest_first.len()+1,
+        forall|i:int| 0<=i<history.len()-1 ==> {
+            let before=#[trigger] history[i];
+            let after=history[i+1];
+            let row=chain.newest_first@[chain.newest_first.len()-1-i];
+            before.state.1.recovered_batch((before.state.0,before.totals),chain.tree,
+                row.object,row.mutations@,lookup,value,(after.state.0,after.state.1,after.totals))
+        },
+        forall|i:int,j:int| 0<=i<chain.newest_first.len()
+            && 0<=j<chain.newest_first@[i].mutations.len()
+            ==> (#[trigger] chain.newest_first@[i].mutations@[j]).key@!=key,
+    ensures history[n as int].state.1.value_at(key)==history[0].state.1.value_at(key),
+    decreases n,
+{
+    if n==0 {return;}
+    let i=(n-1) as nat;
+    inherit_overlay_value(chain,history,lookup,value,i,key);
+    let before=history[i as int];
+    let after=history[n as int];
+    let ordinal=chain.newest_first.len()-n;
+    let row=chain.newest_first@[ordinal];
+    assert(before.state.1.recovered_batch((before.state.0,before.totals),chain.tree,
+        row.object,row.mutations@,lookup,value,(after.state.0,after.state.1,after.totals)));
+    assert forall|j:int| 0<=j<row.mutations.len() implies (#[trigger] row.mutations@[j]).key@!=key by {
+        assert(row.mutations@[j]==chain.newest_first@[ordinal].mutations@[j]);
+    }
+    before.state.1.preserves_untouched_value((before.state.0,before.totals),chain.tree,
+        row.object,row.mutations@,lookup,value,(after.state.0,after.state.1,after.totals),key);
+}
+
 }
