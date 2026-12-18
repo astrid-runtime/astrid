@@ -115,11 +115,14 @@ impl RuntimePrincipalStore {
             .system_control_kv(SCOPE)?
             .compare_and_swap(KEY, Some(&expected), replacement)
             .await?;
-        let accepted = codec::accept_mount_watermark_update(sequence, committed);
-        Ok(accepted.map(|sequence| MountWatermark {
-            namespace: observed.namespace,
-            sequence,
-        }))
+        Ok(
+            codec::accept_mount_watermark(observed.namespace, sequence, committed).map(
+                |(namespace, sequence)| MountWatermark {
+                    namespace,
+                    sequence,
+                },
+            ),
+        )
     }
 }
 

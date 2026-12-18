@@ -181,7 +181,7 @@ fn replay_reservations(
         out.1@.map(|_, item: (u64, u128)| item.0)
             == reservation_receipts(attempts@, attempts@.len(), namespace, recovered),
 {
-    use crate::mount_watermark_codec::{accept_mount_watermark_update, mount_namespaced_uuid, next_mount_watermark};
+    use crate::mount_watermark_codec::{accept_mount_watermark, mount_namespaced_uuid, next_mount_watermark};
     let mut frontier = recovered;
     let mut issued = Vec::<(u64, u128)>::new();
     let mut i = 0;
@@ -201,8 +201,8 @@ fn replay_reservations(
         {
             if let Some((_, next)) = next_mount_watermark(namespace, frontier) {
                 frontier = next;
-                if let Some(sequence) = accept_mount_watermark_update(next, attempt.deliver) {
-                    let id = mount_namespaced_uuid(sequence, namespace);
+                if let Some((selected_namespace, sequence)) = accept_mount_watermark(namespace, next, attempt.deliver) {
+                    let id = mount_namespaced_uuid(sequence, selected_namespace);
                     issued.push((sequence, id));
                     assert forall|k: int| 0 <= k < issued@.len() implies {
                         let (seq, wire) = #[trigger] issued@[k];

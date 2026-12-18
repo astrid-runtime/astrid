@@ -73,6 +73,15 @@ def defects():
             ),
         ),
         (
+            "mount watermark acceptance drops the observed namespace",
+            Path("crates/astrid-storage/src/principal_state/mount_watermark/codec.rs"),
+            lambda text: replace_once(
+                text,
+                "        Some(sequence) => Some((namespace, sequence)),",
+                "        Some(sequence) => Some((0, sequence)),",
+            ),
+        ),
+        (
             "mount listener accepts a reservation for a different resource",
             Path("verification/hosted_lease_model.rs"),
             lambda text: replace_once(

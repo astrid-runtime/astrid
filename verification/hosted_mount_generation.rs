@@ -406,8 +406,8 @@ pub(crate) fn reserve_from_native_watermark_rows<E, Commit>(
     let ghost rows = (expected, replacement);
     let committed = commit(expected, replacement)?;
     assert(commit.ensures(rows, Ok(committed)));
-    match crate::mount_watermark_codec::accept_mount_watermark_update(next, committed) {
-        Some(accepted) => Ok(Some(mount_namespaced_uuid(accepted, namespace))),
+    match crate::mount_watermark_codec::accept_mount_watermark(namespace, next, committed) {
+        Some((selected_namespace, accepted)) => Ok(Some(mount_namespaced_uuid(accepted, selected_namespace))),
         None => Ok(None),
     }
 }

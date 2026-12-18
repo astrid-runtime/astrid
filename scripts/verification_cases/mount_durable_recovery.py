@@ -342,8 +342,8 @@ def defects():
             Path("verification/hosted_mount_id_history.rs"),
             lambda text: replace_once(
                 text,
-                "                if let Some(sequence) = accept_mount_watermark_update(next, attempt.deliver) {",
-                "                if let Some(sequence) = accept_mount_watermark_update(next, true) {",
+                "                if let Some((selected_namespace, sequence)) = accept_mount_watermark(namespace, next, attempt.deliver) {",
+                "                if let Some((selected_namespace, sequence)) = accept_mount_watermark(namespace, next, true) {",
             ),
         ),
         (

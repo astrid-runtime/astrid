@@ -162,6 +162,17 @@ pub(crate) fn accept_mount_watermark_update(next: u64, committed: bool)
     if committed { Some(next) } else { None }
 }
 
+/// Preserve the observed namespace when accepting the reserved successor.
+pub(crate) fn accept_mount_watermark(namespace: u64, next: u64, committed: bool)
+    -> (out: Option<(u64, u64)>)
+    ensures out == if committed { Some((namespace, next)) } else { None },
+{
+    match accept_mount_watermark_update(next, committed) {
+        Some(sequence) => Some((namespace, sequence)),
+        None => None,
+    }
+}
+
 #[allow(
     clippy::arithmetic_side_effects,
     reason = "Verus checks that i < 8 at both arithmetic operations"
