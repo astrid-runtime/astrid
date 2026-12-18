@@ -843,14 +843,33 @@ where
     }
 
     fn promote_replacement_files(&self) -> Result<(), DurableError> {
-        backup_active(self.hosted_directory()?, ARENA_FILE, ARENA_PREVIOUS)?;
-        self.fail_if(FaultPoint::AfterCompactionArenaBackup)?;
-        promote_compacting(self.hosted_directory()?, ARENA_COMPACTING, ARENA_FILE)?;
-        self.fail_if(FaultPoint::AfterCompactionArenaPromote)?;
-        backup_active(self.hosted_directory()?, ROOT_FILE, ROOTS_PREVIOUS)?;
-        self.fail_if(FaultPoint::AfterCompactionRootsBackup)?;
-        promote_compacting(self.hosted_directory()?, ROOTS_COMPACTING, ROOT_FILE)?;
-        self.fail_if(FaultPoint::AfterCompactionRootsPromote)
+        use pair_selection::PromotionStep;
+
+        let directory = self.hosted_directory()?;
+        let mut index = 0;
+        while let Some(step) = pair_selection::promotion_step(index) {
+            let boundary = match step {
+                PromotionStep::BackupArena => {
+                    backup_active(directory, ARENA_FILE, ARENA_PREVIOUS)?;
+                    FaultPoint::AfterCompactionArenaBackup
+                },
+                PromotionStep::PromoteArena => {
+                    promote_compacting(directory, ARENA_COMPACTING, ARENA_FILE)?;
+                    FaultPoint::AfterCompactionArenaPromote
+                },
+                PromotionStep::BackupJournal => {
+                    backup_active(directory, ROOT_FILE, ROOTS_PREVIOUS)?;
+                    FaultPoint::AfterCompactionRootsBackup
+                },
+                PromotionStep::PromoteJournal => {
+                    promote_compacting(directory, ROOTS_COMPACTING, ROOT_FILE)?;
+                    FaultPoint::AfterCompactionRootsPromote
+                },
+            };
+            self.fail_if(boundary)?;
+            index += 1;
+        }
+        Ok(())
     }
 
     fn open_replacement_files(&self) -> Result<ReplacementState<P>, DurableError> {

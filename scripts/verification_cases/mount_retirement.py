@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "compaction promotes the journal at the arena promotion boundary",
+            Path("crates/astrid-storage/src/engine/durable/compaction/pair_selection.rs"),
+            lambda text: replace_once(
+                text,
+                "        1=>Some(PromotionStep::PromoteArena),",
+                "        1=>Some(PromotionStep::PromoteJournal),",
+            ),
+        ),
+        (
             "compaction recovery skips the first surviving candidate name",
             Path("crates/astrid-storage/src/engine/durable/compaction/pair_selection.rs"),
             lambda text: replace_once(

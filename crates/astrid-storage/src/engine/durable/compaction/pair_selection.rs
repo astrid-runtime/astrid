@@ -2,6 +2,53 @@
 use vstd::prelude::*;
 
 verus! {
+/// The native rename sequence following publication of a durable intent.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PromotionStep {
+    BackupArena,
+    PromoteArena,
+    BackupJournal,
+    PromoteJournal,
+}
+
+pub(super) fn promotion_step(index:usize) -> (step:Option<PromotionStep>)
+    ensures
+        index==0 ==> step==Some(PromotionStep::BackupArena),
+        index==1 ==> step==Some(PromotionStep::PromoteArena),
+        index==2 ==> step==Some(PromotionStep::BackupJournal),
+        index==3 ==> step==Some(PromotionStep::PromoteJournal),
+        index>=4 ==> step.is_none(),
+        step matches Some(action) ==>
+            move_replacement(action,replacement_locations(index as nat),false)
+                == replacement_locations(index as nat)
+            && move_replacement(action,replacement_locations(index as nat),true)
+                == replacement_locations((index as int+1) as nat),
+{
+    match index {
+        0=>Some(PromotionStep::BackupArena),
+        1=>Some(PromotionStep::PromoteArena),
+        2=>Some(PromotionStep::BackupJournal),
+        3=>Some(PromotionStep::PromoteJournal),
+        _=>None,
+    }
+}
+
+pub(crate) open spec fn replacement_locations(cut:nat) -> (bool,bool) {
+    // True is the active name. False is the compacting name.
+    (cut>=2,cut>=4)
+}
+
+/// Apply the namespace effect of one step to the replacement filenames.
+pub(crate) open spec fn move_replacement(
+    step:PromotionStep, locations:(bool,bool), applied:bool,
+) -> (bool,bool) {
+    match step {
+        PromotionStep::PromoteArena if applied => (true,locations.1),
+        PromotionStep::PromoteJournal if applied => (locations.0,true),
+        _ => locations,
+    }
+}
+
 /// Enumerate the surviving names in recovery's probe order.
 pub(super) fn collect_candidates<N:Copy,E,Probe:Fn(N)->Result<bool,E>>(
     names:&[N],probe:Probe,
