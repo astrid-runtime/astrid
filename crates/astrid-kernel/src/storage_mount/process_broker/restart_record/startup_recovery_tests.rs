@@ -51,7 +51,7 @@ async fn startup_reclaims_an_exited_projection_and_keeps_a_live_parent() {
     storage_before.sort();
     assert_eq!(entry_names(&storage), storage_before);
 
-    super::inspect_previous_launches(run);
+    super::inspect_previous_launches(run).unwrap();
 
     assert!(
         !exited.root.exists(),
