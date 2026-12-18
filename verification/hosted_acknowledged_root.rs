@@ -492,4 +492,46 @@ fn finish_native_journal_batch<'a,S,H,MapError,Advance>(
     Ok((rows,Ghost((completed.0,completed.1,encoded))))
 }
 
+/// Select the acknowledged frame from the actual completed batch coordinates.
+/// Recover the exact payload and the end of the protected journal prefix.
+#[verifier::spinoff_prover]
+pub(crate) proof fn acknowledged_native_batch_frame<'a,H,W>(
+    payloads:&'a [&'a [u8]],hash:H,prior:Seq<u8>,durable:Seq<u8>,encoded:Seq<u8>,
+    rows:Seq<arena_frame::ArenaLocation>,index:int,limit:u64,
+    ack:crate::commit_outcome::Acknowledged<crate::group_receipt::Publication<arena_frame::ArenaLocation,W>>,
+) -> (out:(arena_frame::ArenaLocation,int,Seq<u8>))
+    where H:Fn([u8;8],u64,&[u8])->[u8;32],
+    requires
+        0<=index<rows.len(),rows.len()==payloads.len(),prior.len()<=u64::MAX,
+        durable==prior+encoded,
+        arena_frame::packed(payloads,select_body,hash,prior.len() as u64,arena_frame::ROOT_MAGIC,
+            arena_frame::FRAME_VERSION,Seq::empty(),encoded,rows),
+        ack.binding().1==Some(crate::group_receipt::Publication::Journal(rows[index])),
+        rows[index].payload_len<=limit,
+    ensures
+        out.0==rows[index],out.0.payload_len==out.2.len(),
+        out.1==out.0.offset as int+52+out.0.payload_len<=durable.len(),
+        out.2==payloads@[index]@,
+        arena_frame::hashed(hash,arena_frame::ROOT_MAGIC,out.2,out.0.checksum),
+        crate::frame_scan::authentic(durable,out.0.offset,out.2,arena_frame::ROOT_MAGIC,
+            arena_frame::FRAME_VERSION,limit,hash),
+        durable.subrange(out.0.offset as int,out.1)==arena_frame::header_bytes(arena_frame::ROOT_MAGIC,
+            arena_frame::FRAME_VERSION,out.0.payload_len,out.0.checksum)+out.2,
+{
+    packed_row(payloads,select_body,hash,prior.len() as u64,arena_frame::ROOT_MAGIC,
+        arena_frame::FRAME_VERSION,Seq::empty(),encoded,rows,index);
+    let location=rows[index];
+    let start=location.offset as int-prior.len();
+    let finish=start+52+location.payload_len;
+    let payload=choose|body:&[u8]| #[trigger] select_body.ensures((&payloads@[index],),body)
+        && body.len()==location.payload_len
+        && hash.ensures((arena_frame::ROOT_MAGIC,location.payload_len,body),location.checksum)
+        && encoded.subrange(start,finish)==arena_frame::header_bytes(arena_frame::ROOT_MAGIC,
+            arena_frame::FRAME_VERSION,location.payload_len,location.checksum)+body@;
+    assert(0<=start && finish<=encoded.len());
+    assert(payload==payloads@[index]);
+    assert(durable.subrange(location.offset as int,prior.len()+finish) =~= encoded.subrange(start,finish));
+    (location,prior.len()+finish,payload@)
+}
+
 }

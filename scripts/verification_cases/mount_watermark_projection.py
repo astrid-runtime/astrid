@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "native journal acknowledgement selects another batch member",
+            Path("verification/hosted_acknowledged_root.rs"),
+            lambda text: replace_once(
+                text,
+                "    let location=rows[index];",
+                "    let location=rows[0];",
+            ),
+        ),
+        (
             "native journal batch labels the container journal with the wrong region",
             Path("verification/hosted_acknowledged_root.rs"),
             lambda text: replace_once(

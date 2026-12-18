@@ -68,6 +68,27 @@ pub(crate) closed spec fn checkpoint_rows<P>(transitions:Seq<Transition<P>>,name
     })
 }
 
+/// A packed row supplies the physical fields of its canonical journal frame.
+proof fn certify_packed_transition<P,H:Fn([u8;8],u64,&[u8])->[u8;32]>(
+    row:Row<P>,image:Seq<u8>,scheme:root_wire::Scheme,limit:u64,hash:H,
+)
+    requires row.name.len()<u64::MAX,
+        row.prior_wire==match row.prior {Some(r)=>Some(wire_root(r)),None=>None},
+        row.root_wire==wire_root(row.root),
+        row.loc.payload_len==row.payload(scheme).len()<=limit,
+        row.loc.offset as int+52+row.loc.payload_len<=image.len(),
+        image.subrange(row.loc.offset as int,row.loc.offset as int+52+row.loc.payload_len)
+            ==frame::header_bytes(frame::ROOT_MAGIC,frame::FRAME_VERSION,row.loc.payload_len,row.loc.checksum)
+                +row.payload(scheme),
+        frame::hashed(hash,frame::ROOT_MAGIC,row.payload(scheme),row.loc.checksum),
+    ensures row.frames(image,scheme,limit,hash),
+{
+    represents_wire_root(row.root);
+    if let Some(prior)=row.prior {
+        represents_wire_root(prior);
+    }
+}
+
 pub(crate) enum Failure<E> {Frame(scan::FrameError<E>),Transition(journal::Error)}
 
 #[verifier::spinoff_prover]
