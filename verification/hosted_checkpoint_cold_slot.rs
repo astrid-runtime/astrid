@@ -620,6 +620,111 @@ pub(crate) fn read_retained_mount_bytes<P: Ord, E, K, Load, F>(
     Ok(bytes)
 }
 
+proof fn keep_routed_terminal<S>(terminal: (S, descent::Address), leaf: ObjectId)
+    requires descent::id(terminal.1) == leaf,
+    ensures descent::id(terminal.1) == leaf,
+{
+}
+
+/// For a certified route, derive the terminal leaf from the native read
+/// trace and recover the watermark bytes from that leaf.
+#[verifier::spinoff_prover]
+fn read_routed_mount_bytes<P: Ord, E, K, Load, F>(
+    recovered: &Loaded<P>, system: &P, root: ObjectId, key: &[u8],
+    version: ObjectFormatVersion, scheme: Scheme, load: Load, validate: F,
+    Ghost(image): Ghost<&Seq<u8>>, Ghost(index): Ghost<&Map<ObjectId, ArenaLocation>>,
+    Ghost(levels): Ghost<Seq<Seq<descent::Loaded>>>, Ghost(route): Ghost<Seq<int>>,
+    Ghost(built): Ghost<Map<ObjectId, ObjectRecord>>, Ghost(source): Ghost<Seq<Row>>,
+    namespace: u64, minimum: u64,
+) -> (out: Result<Vec<u8>, ()>)
+    where Load: Fn(&P, ObjectId) -> Result<ObjectRecord, E> + Copy,
+        F: Fn(&[u8]) -> Result<(), K> + Copy,
+    requires
+        hosted_recovered_roots::retained(recovered, *image, *index, scheme),
+        key@ == mount_watermark_address(),
+        0 < levels.len(), levels.last().len() == 1, levels.last()[0].object == root,
+        crate::hosted_checkpoint_recovered_closure::row_route(levels, (levels.len() - 1) as nat, 0, route),
+        levels[0][route.first()].node is Leaf,
+        forall|p: &P, id: ObjectId| #[trigger] load.requires((p, id)),
+        forall|k: &[u8]| #[trigger] validate.requires((k,)),
+        forall|p: &P, id: ObjectId, record: ObjectRecord|
+            #[trigger] load.ensures((p, id), Ok(record)) ==> recovered.records@.contains_key(id)
+                && media_record(*image, (id, (*index)[id]), scheme, record),
+        forall|d: int| 0 <= d < route.len() ==> {
+            let page = #[trigger] levels[d][route[d]];
+            let id = page.object;
+            &&& recovered.records@.contains_key(id) && built.contains_key(id)
+            &&& recovered.records@[id].same_contents(&built[id])
+            &&& physical::parsed(&built[id], page.node, validate)
+        },
+        checkpoint_leaf_record::encoded(built[levels[0][route.first()].object], version, source),
+        contains_watermark(source, namespace, minimum),
+    ensures out matches Ok(bytes) ==>
+        mount_watermark_codec::decoded_mount_watermark(bytes@) matches Some((owner, sequence))
+        && owner == namespace && sequence >= minimum,
+{
+    use crate::hosted_checkpoint_recovered_closure as closure;
+    let ghost leaf = levels[0][route.first()].object;
+    proof {
+        assert(levels[0][route[0]] == levels[0][route.first()]);
+        retained_leaf_encoding(recovered, *image, *index, scheme, leaf, built[leaf], version, source);
+    }
+    let ghost route_levels = &levels;
+    let ghost route_indices = &route;
+    let ghost originals = &built;
+    let read = |_: Option<ObjectId>, id: ObjectId| -> (result: Result<(Option<ObjectId>, descent::Loaded), ()>)
+        ensures result matches Ok((next, handle)) ==> next == Some(id)
+            && loaded_page(recovered, *image, *index, scheme, id, handle, validate)
+            && physical::ordered(handle.node)
+            && forall|d: int| 0 <= d < route_indices.len() && (#[trigger] (*route_levels)[d][(*route_indices)[d]]).object == id ==>
+                closure::same_page_contents(handle, (*route_levels)[d][(*route_indices)[d]]),
+    {
+        let record = load(system, id).map_err(|_| ())?;
+        let bytes = record.canonical_bytes();
+        let refs = record.references();
+        assert(record.contents().2.len() == bytes.len());
+        assert(record.contents().3.len() == refs.len());
+        proof { certify_read(recovered, image, index, scheme, id, &record); }
+        let handle = physical::read(id, &record, version, validate).map_err(|_| ())?;
+        proof {
+            certify_decoded(recovered, image, index, scheme, id, &record, handle, validate);
+            assert forall|d: int| 0 <= d < route_indices.len() && (#[trigger] (*route_levels)[d][(*route_indices)[d]]).object == id
+                implies closure::same_page_contents(handle, (*route_levels)[d][(*route_indices)[d]]) by {
+                let expected = (*route_levels)[d][(*route_indices)[d]];
+                closure::authenticated_page_contents(
+                    recovered, *image, *index, scheme, &record, &(*originals)[id], handle, expected, validate,
+                );
+            }
+        }
+        Ok((Some(id), handle))
+    };
+    let (last, slot) = descent::lookup_with_state(None, Some(root), key, read).map_err(|_| ())?;
+    proof {
+        let (path, terminal, rows) = choose|
+            path: Seq<descent::Hop<Option<ObjectId>>>,
+            terminal: (Option<ObjectId>, descent::Address), rows: Vec<Row>|
+            #![trigger descent::reached(path, None::<ObjectId>, root, terminal, key@, read),
+                descent::accepted(terminal, last, Contents::Leaf(rows), read)]
+            descent::reached(path, None::<ObjectId>, root, terminal, key@, read)
+            && descent::accepted(terminal, last, Contents::Leaf(rows), read)
+            && descent::slot(rows@, key@, slot);
+        closure::reconcile_point_trace(levels, route, root, None, path, terminal, last, rows, read);
+        keep_routed_terminal(terminal, leaf);
+        let handle = choose|handle: descent::Loaded|
+            #[trigger] read.ensures((terminal.0, leaf), Ok((last, handle)))
+            && crate::checkpoint_page::agrees(terminal.1, handle)
+            && handle.node.contents() == Contents::Leaf(rows);
+        let record = choose|record: ObjectRecord|
+            #[trigger] retained_page(recovered, *image, *index, scheme, leaf, record)
+            && physical::parsed(&record, handle.node, validate);
+        assert(checkpoint_leaf_record::encoded(record, version, source));
+        assert(handle.node is Leaf && handle.node->Leaf_0.entries == rows);
+        selected_watermark(&record, version, source, handle, slot, validate, namespace, minimum);
+    }
+    let Some(ValueSlot::Inline(bytes)) = slot else { return Err(()); };
+    Ok(bytes)
+}
+
 /// Bind the cold point reader's leaf premise to the encoding of one rebuilt
 /// record and the exact accepted recovery index entry for its object ID.
 pub(super) proof fn retained_leaf_encoding<P: Ord>(

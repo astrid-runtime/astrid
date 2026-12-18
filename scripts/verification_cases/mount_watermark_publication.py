@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "cold watermark reader trusts a terminal leaf without reconciling the trace",
+            Path("verification/hosted_checkpoint_cold_slot.rs"),
+            lambda text: replace_once(
+                text,
+                "    requires descent::id(terminal.1) == leaf,",
+                "    requires true,",
+            ),
+        ),
+        (
             "cold leaf decoding can advance past an unrelated spill reference",
             Path("verification/hosted_checkpoint_recovered_closure.rs"),
             lambda text: replace_once(
