@@ -445,6 +445,9 @@ fn publish_after_projected_watermark_recovery<Checkpoint>(
                 && crate::mount_watermark_codec::decoded_mount_watermark(row@) == Some((namespace, sequence)),
     ensures
         !final(live)@.contains_key(retired),
+        roots.roots@.get(system) == Some(root)
+            && overlay.value_at(crate::hosted_mount_generation::mount_watermark_address()) == Some(None)
+            ==> out == Err(3u8) && final(live)@ == old(live)@,
         out matches Ok(Some(id)) ==> id != retired && final(live)@ == old(live)@.insert(id, allocation),
         !(out matches Ok(Some(id))) ==> final(live)@ == old(live)@,
 {

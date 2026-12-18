@@ -374,6 +374,9 @@ pub(super) fn read_later_mount_watermark<P: Ord, E: Copy, Checkpoint>(
                 && crate::mount_watermark_codec::decoded_mount_watermark(row@) == Some((namespace, sequence)),
     ensures out matches Ok(value) ==> value.namespace == namespace && value.sequence >= acknowledged
         && recovered.roots@.get(*system) == Some(captured_root),
+        recovered.roots@.get(*system) == Some(captured_root)
+            && overlay.value_at(mount_watermark_address()) == Some(None)
+            ==> out == Err(absent),
 {
     let selected = *recovered.roots.get(system).ok_or(missing)?;
     let key = crate::encoding::composite(b"system:control:mount-watermark", b"sequence-v1");
@@ -397,6 +400,11 @@ pub(super) fn read_later_mount_watermark<P: Ord, E: Copy, Checkpoint>(
         .ok_or(mismatch)?;
     let ghost read_result = observed;
     let out = decode_recovered_mount_row(observed, absent, malformed);
+    proof { if overlay.value_at(mount_watermark_address()) == Some(None) {
+        // This is a proof-only observation: the executable overlay lookup
+        // already selected deletion instead of consulting the checkpoint.
+        assert(read_result == Ok(None));
+    } }
     proof {
         if let Ok(value) = &out {
             assert(read_result matches Ok(Some(row))
