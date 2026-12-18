@@ -193,27 +193,59 @@ where
 {
     let replay_identity = identity.clone();
     let replay_codec = codec.clone();
-    let mut folded = FoldedRoots::capture(roots)?;
-    let mut scanner = WalScanner::new(wal, identity, codec, limits).map_err(durable_error)?;
-    let mut representations = representations;
-    while let Some(transaction) = next_transaction(&mut scanner)? {
-        scanner.with_payload_reader(|payload_reader| {
-            replay_transaction(
-                transaction,
-                payload_reader,
+    let folded = FoldedRoots::capture(roots)?;
+    let scanner = WalScanner::new(wal, identity, codec, limits).map_err(durable_error)?;
+    let (scanner, (_, arena, roots, _, _, _, representations), _) =
+        super::super::recovery_barrier::replay_committed(
+            scanner,
+            (
+                folded,
                 arena,
                 roots,
-                &mut folded,
                 index,
                 validated,
                 &mut root_history,
-                representations.as_deref_mut(),
-                &replay_identity,
-                &replay_codec,
-                limits,
-            )
-        })?;
-    }
+                representations,
+            ),
+            |mut scanner| {
+                let transaction = next_transaction(&mut scanner)?;
+                Ok((scanner, transaction))
+            },
+            |mut scanner,
+             (mut folded, arena, roots, index, validated, history, mut representations),
+             transaction| {
+                scanner.with_payload_reader(|payload_reader| {
+                    replay_transaction(
+                        transaction,
+                        payload_reader,
+                        arena,
+                        roots,
+                        &mut folded,
+                        index,
+                        validated,
+                        history,
+                        representations.as_deref_mut(),
+                        &replay_identity,
+                        &replay_codec,
+                        limits,
+                    )
+                })?;
+                Ok::<_, DurableError>((
+                    scanner,
+                    (
+                        folded,
+                        arena,
+                        roots,
+                        index,
+                        validated,
+                        history,
+                        representations,
+                    ),
+                ))
+            },
+            vstd::prelude::Ghost::assume_new(),
+            vstd::prelude::Ghost::assume_new(),
+        )?;
 
     // Resume at the committed boundary after the canonical file flushes below.
     // The writer discards any uncommitted tail and retains the committed prefix.

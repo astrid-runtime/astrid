@@ -201,8 +201,64 @@ pub(super) fn stabilize<M:Files,W>(files:&mut M,wal:W) -> (out:Result<Prepared<W
     if let Err(e) = files.sync(Target::Representations) {return Err(Error::Representations(e));}
     Ok(Prepared {wal})
 }
+/// Drain committed records before handing the final scanner and fold
+/// to the next phase. The callbacks provide the native scan and apply semantics.
+pub(super) fn replay_committed<S,F,T,E>(
+    initial:S,fold:F,
+    next:impl Fn(S)->Result<(S,Option<T>),E>,
+    apply:impl Fn(S,F,T)->Result<(S,F),E>,
+    Ghost(budget):Ghost<spec_fn(S)->nat>,
+    Ghost(valid):Ghost<spec_fn(S,F)->bool>,
+) -> (out:Result<(S,F,Ghost<S>),E>)
+    requires
+        valid(initial,fold),
+        forall|s:S,f:F| #[trigger] valid(s,f) ==> next.requires((s,)),
+        forall|s:S,f:F,n:S,t:T| #![trigger valid(s,f), next.ensures((s,),Ok((n,Some(t))))]
+            valid(s,f) && next.ensures((s,),Ok((n,Some(t))))
+            ==> apply.requires((n,f,t)),
+        forall|s:S,f:F,n:S,t:T,a:S,g:F|
+            #![trigger next.ensures((s,),Ok((n,Some(t)))), apply.ensures((n,f,t),Ok((a,g)))]
+            valid(s,f) && next.ensures((s,),Ok((n,Some(t))))
+            && apply.ensures((n,f,t),Ok((a,g)))
+            ==> valid(a,g) && budget(a)<budget(s),
+        forall|s:S,f:F,n:S| #![trigger valid(s,f), next.ensures((s,),Ok((n,None)))]
+            valid(s,f) && next.ensures((s,),Ok((n,None)))
+            ==> valid(n,f),
+    ensures out matches Ok((s,f,terminal)) ==> valid(s,f)
+        && next.ensures((terminal@,),Ok((s,None))),
+{
+    let mut scanner=initial;
+    let mut state=fold;
+    loop
+        invariant valid(scanner,state),
+            forall|s:S,f:F| #[trigger] valid(s,f) ==> next.requires((s,)),
+            forall|s:S,f:F,n:S,t:T| #![trigger valid(s,f), next.ensures((s,),Ok((n,Some(t))))]
+                valid(s,f) && next.ensures((s,),Ok((n,Some(t))))
+                ==> apply.requires((n,f,t)),
+            forall|s:S,f:F,n:S,t:T,a:S,g:F|
+                #![trigger next.ensures((s,),Ok((n,Some(t)))), apply.ensures((n,f,t),Ok((a,g)))]
+                valid(s,f) && next.ensures((s,),Ok((n,Some(t))))
+                && apply.ensures((n,f,t),Ok((a,g)))
+                ==> valid(a,g) && budget(a)<budget(s),
+            forall|s:S,f:F,n:S| #![trigger valid(s,f), next.ensures((s,),Ok((n,None)))]
+                valid(s,f) && next.ensures((s,),Ok((n,None)))
+                ==> valid(n,f),
+        decreases budget(scanner),
+    {
+        let ghost before=scanner;
+        let (next_scanner,transaction)=next(scanner)?;
+        let Some(transaction)=transaction else {
+            return Ok((next_scanner,state,Ghost(before)));
+        };
+        let (advanced,updated)=apply(next_scanner,state,transaction)?;
+        scanner=advanced;
+        state=updated;
+    }
+}
+
 /// Compose the standalone file barriers with retirement of the same WAL.
 /// Volume-backed files have a distinct container durability contract.
+#[cfg(verus_keep_ghost)]
 fn retire_stable_standalone<M:Files,S,W,Checkpoint>(
     files:&mut M,state:S,wal:W,checkpoint:Checkpoint,
 ) -> (out:Result<(S,Option<W>),Error<M::Error>>)

@@ -8,6 +8,16 @@ from .common import replace_once
 def defects():
     return [
         (
+            "retained WAL recovery returns before applying a committed transaction",
+            Path("crates/astrid-storage/src/engine/durable/recovery_barrier.rs"),
+            lambda text: replace_once(
+                text,
+                "        let (advanced,updated)=apply(next_scanner,state,transaction)?;\n"
+                "        scanner=advanced;\n        state=updated;",
+                "        return Ok((next_scanner,state,Ghost(before)));",
+            ),
+        ),
+        (
             "mount restart releases recovered state without retiring the retained WAL",
             Path("crates/astrid-storage/src/engine/durable/recovery_barrier.rs"),
             lambda text: replace_once(
