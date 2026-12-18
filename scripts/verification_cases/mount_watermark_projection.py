@@ -8,6 +8,21 @@ from .common import replace_once
 def defects():
     return [
         (
+            "staged compaction returns the namespace without applying the selected payload",
+            Path("verification/hosted_volume_compaction_replay.rs"),
+            lambda text: replace_once(
+                text,
+                "    match replay_retained_compaction(\n"
+                "        media,span,verify,&mut regions,target,payload,original,written,\n"
+                "        staged_arena,active_arena,arena,staged_journal,active_journal,journal,\n"
+                "    ) {\n"
+                "        Ok(())=>Ok(regions),\n"
+                "        Err(error)=>Err(StagedReplayError::Payload(error)),\n"
+                "    }",
+                "    Ok(regions)",
+            ),
+        ),
+        (
             "compaction staging replay skips the last byte before the selected cursor",
             Path("verification/hosted_volume_compaction_replay.rs"),
             lambda text: replace_once(

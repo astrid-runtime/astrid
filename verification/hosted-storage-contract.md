@@ -52,9 +52,13 @@ records after the last Commit. The shared ordered tail loop can now
 certify the namespace and sequence at the compaction cursor even when
 the prior staging record is not a Commit. The production checkpoint
 tail wrapper still requires its terminal Commit and expected sequence.
-The staging trace depends on faithful native read and apply callbacks.
-Both paths still need to thread the selected interval into buffered
-replay and the subsequent journal open.
+The staging composition now passes the exact replayed namespace and
+selected interval into buffered metadata replay. Only successful
+authentication and application return the replacement namespace.
+This still depends on faithful native staging read and apply callbacks
+and on the staged region bindings they establish. The subsequent
+journal open must consume the selected region. The committed-prefix
+case still needs the buffered replay handoff.
 
 A successful recovery scan over a certified replacement snapshot and its
 accepted suffix reconstructs the owner table from those bytes. If the
