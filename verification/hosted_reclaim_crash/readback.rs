@@ -473,4 +473,89 @@ trait RecoveredBranchEntries:
         ensures out@==self.extents();
 }
 
+/// The range filters read only intersecting extents in original order.
+pub(crate) open spec fn visible_descendants(
+    rows:Seq<crate::hosted_volume_reclaim_region::ReadExtent>,offset:u64,end:u64,
+) -> Seq<crate::hosted_volume_reclaim_region::ReadExtent> {
+    rows.filter(|row:crate::hosted_volume_reclaim_region::ReadExtent|
+        crate::hosted_paged_checkpoint_wire::ranges_intersect(row.start,row.stop,offset,end))
+}
+
+/// Bounds from the validated child chain enclose every descendant.
+proof fn pruned_descendants_are_empty(
+    rows:Seq<crate::hosted_volume_reclaim_region::ReadExtent>,start:u64,stop:u64,
+    offset:u64,end:u64,
+)
+    requires start<stop,
+        !crate::hosted_paged_checkpoint_wire::ranges_intersect(start,stop,offset,end),
+        forall|i:int| 0<=i<rows.len() ==> start<=(#[trigger] rows[i]).start
+            && rows[i].start<rows[i].stop<=stop,
+    ensures visible_descendants(rows,offset,end).len()==0,
+    decreases rows.len(),
+{
+    use crate::hosted_paged_checkpoint_wire::ranges_intersect;
+    if rows.len()>0 {
+        let prefix=rows.drop_last();
+        let last=rows.last();
+        assert forall|i:int| 0<=i<prefix.len() implies start<=(#[trigger] prefix[i]).start
+            && prefix[i].start<prefix[i].stop<=stop by {
+            assert(prefix[i]==rows[i]);
+        }
+        pruned_descendants_are_empty(prefix,start,stop,offset,end);
+        assert(!ranges_intersect(last.start,last.stop,offset,end));
+        reveal_with_fuel(Seq::<_>::filter,2);
+        assert(rows.drop_last()==prefix);
+    } else {
+        reveal_with_fuel(Seq::<_>::filter,1);
+    }
+}
+
+pub(crate) enum DescendantReadError<E,F> { Page(E), Descendants(F) }
+
+/// Feed the page accepted by the production visibility check to the
+/// descendant reader, or certify the empty contribution if pruned.
+pub(crate) fn read_visible_descendants<T:Copy,P,E,F,R,V,Read>(
+    reference:T,start:u64,stop:u64,offset:u64,end:u64,read:R,validate:V,descend:Read,
+    Ghost(rows):Ghost<Seq<crate::hosted_volume_reclaim_region::ReadExtent>>,
+) -> (out:Result<Vec<crate::hosted_volume_reclaim_region::ReadExtent>,DescendantReadError<E,F>>)
+    where R:FnOnce(T)->Result<P,E>,V:FnOnce(&P,T)->Result<(),E>,
+        Read:FnOnce(P)->Result<Vec<crate::hosted_volume_reclaim_region::ReadExtent>,F>,
+    requires start<stop,
+        forall|i:int| 0<=i<rows.len() ==> start<=(#[trigger] rows[i]).start
+            && rows[i].start<rows[i].stop<=stop,
+        crate::hosted_paged_checkpoint_wire::ranges_intersect(start,stop,offset,end)
+            ==> read.requires((reference,)),
+        forall|page:P| crate::hosted_paged_checkpoint_wire::ranges_intersect(start,stop,offset,end)
+            && #[trigger] read.ensures((reference,),Ok(page)) ==> validate.requires((&page,reference)),
+        forall|page:P| #[trigger] read.ensures((reference,),Ok(page))
+            && #[trigger] validate.ensures((&page,reference),Ok(())) ==> descend.requires((page,)),
+        forall|page:P,selected:Vec<crate::hosted_volume_reclaim_region::ReadExtent>|
+            #[trigger] descend.ensures((page,),Ok(selected))
+            && #[trigger] read.ensures((reference,),Ok(page))
+            && validate.ensures((&page,reference),Ok(()))
+            ==> selected@==visible_descendants(rows,offset,end),
+    ensures out matches Ok(selected) ==> selected@==visible_descendants(rows,offset,end),
+{
+    let page=match crate::hosted_paged_checkpoint_wire::checked_visible_page(
+        reference,start,stop,offset,end,read,validate,
+    ) {
+        Ok(page)=>page,
+        Err(error)=>return Err(DescendantReadError::Page(error)),
+    };
+    match page {
+        Some(page)=>{
+            let out=descend(page);
+            assert(descend.ensures((page,),out));
+            match out {
+                Ok(entries)=>Ok(entries),
+                Err(error)=>Err(DescendantReadError::Descendants(error)),
+            }
+        },
+        None=>{
+            proof { pruned_descendants_are_empty(rows,start,stop,offset,end); }
+            Ok(Vec::new())
+        },
+    }
+}
+
 }

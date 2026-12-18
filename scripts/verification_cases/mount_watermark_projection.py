@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "paged recovery discards a visible branch's descendant extents",
+            Path("verification/hosted_reclaim_crash/readback.rs"),
+            lambda text: replace_once(
+                text,
+                "                Ok(entries)=>Ok(entries),",
+                "                Ok(_entries)=>Ok(Vec::new()),",
+            ),
+        ),
+        (
             "paged branch visits the first child in place of later children",
             Path("crates/astrid-storage/src/volume/hosted/extent_index/range_visit.rs"),
             lambda text: replace_once(

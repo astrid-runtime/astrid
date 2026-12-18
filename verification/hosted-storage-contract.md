@@ -75,9 +75,11 @@ branch traversal now uses a verified dispatcher that invokes each
 entry in the decoded child slice once and in order. Its contract
 concatenates each child's selected extent contribution in that order.
 A read proof supplies that concatenation to the physical copy and
-overlay fold. The native recursive callback must still establish its
-contribution from the selected descendant pages and supply no extents
-for a pruned child.
+overlay fold. The visibility check now composes with a descendant
+reader: a pruned reference contributes no extents when its bounds
+enclose all descendants, and an accepted page yields that reader's
+exact contribution. The native callback must still establish those
+bounds and the descendant result from its recursive page reads.
 The checked composition
 now sends that opened journal directly to the snapshot scanner and
 derives the acknowledged watermark lower bound from the returned
