@@ -310,6 +310,36 @@ pub(crate) closed spec fn recovered_kv_head<P: Ord>(recovered: &Loaded<P>, owner
             && edge.fields() == (crate::header_graph::KV@, head, crate::ReferenceKind::Owns))
 }
 
+/// Resolve the replay's KV head to the System commit in the stabilized journal.
+pub(crate) proof fn bind_retired_mount_head<P: Ord, Sink: crate::group_frontier::ResizeWal>(
+    recovered: &Loaded<P>, sink: &Sink, image: Seq<u8>, index: Map<ObjectId, ArenaLocation>,
+    scheme: Scheme, system: P, head: ObjectId, journal: Seq<u8>, folded: Map<P, crate::RootState>,
+) -> (commit: ObjectId)
+    requires
+        hosted_recovered_roots::retained(recovered, image, index, scheme),
+        sink.stable_image() == Seq::<u8>::empty(),
+        sink.canonical_stable().get(crate::recovery_barrier::Target::Arena) == Some(image),
+        sink.canonical_stable().get(crate::recovery_barrier::Target::Roots) == Some(journal),
+        recovered.journal@ == Some((sink.roots_target(), journal)),
+        recovered.history@.map_values(|row: (crate::RootState, u64)| row.0) == folded,
+        recovered_kv_head(recovered, system, head),
+    ensures
+        folded.contains_key(system) && commit == folded[system].commit,
+        index.contains_key(commit) && index.contains_key(head),
+{
+    use crate::header_graph::{self, KV, STATE};
+    let state = choose|state: ObjectId| #[trigger] recovered.records@.contains_key(state)
+        && (header_graph::state_edge(recovered.records@[recovered.history@[system].0.commit])
+            matches Some(edge) && edge.fields() == (STATE@, state, crate::ReferenceKind::Owns))
+        && (header_graph::kv_edge(recovered.records@[state])
+            matches Some(edge) && edge.fields() == (KV@, head, crate::ReferenceKind::Owns));
+    assert(STATE@ =~= b"state"@);
+    assert(KV@ =~= b"kv"@);
+    hosted_recovered_roots::retired_system_kv_chain(
+        recovered, sink, image, index, scheme, system, state, head, folded,
+    )
+}
+
 type Collected = (ObjectId, fold::SlotUpdates, Ghost<(Seq<Step>, Option<ObjectId>)>);
 
 pub(crate) fn recovered_mount_head<P: Ord, E, Load>(

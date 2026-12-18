@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "retired checkpoint recovery reports the checkpoint root as the journal-selected KV head",
+            Path("verification/hosted_checkpoint_cold_slot.rs"),
+            lambda text: replace_once(
+                text,
+                "        recovered, sink, image, index, scheme, *system, head@, journal, folded,",
+                "        recovered, sink, image, index, scheme, *system, root, journal, folded,",
+            ),
+        ),
+        (
             "inherited mount read substitutes the root ID for the authenticated leaf",
             Path("verification/hosted_retired_watermark.rs"),
             lambda text: replace_once(
