@@ -138,6 +138,16 @@ def defects():
             ),
         ),
         (
+            "mount restart sync discards the missing lease denial",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/requester.rs"),
+            lambda text: replace_once(
+                text,
+                "    let lease = require_live_entry(selected, missing, stale, live)?;",
+                "    if matches!(selected, Ok(None)) { return Err(stale); }\n"
+                "    let lease = require_live_entry(selected, missing, stale, live)?;",
+            ),
+        ),
+        (
             "preloaded checkpoint payload has an unchecked format tag",
             Path("verification/hosted_journal_history.rs"),
             lambda text: replace_once(

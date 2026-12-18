@@ -687,13 +687,14 @@ fn spawn_mount_ingress_with_boot_authority<K, Task, Start>(
 
 // The first sync dispatched for the retired ID must resolve against
 // the live table installed on the claimed kernel.
-fn first_retired_mount_sync_at_native_ingress<K, Table, Lease, TableOf, Lookup, Authorize, Live>(
+fn first_retired_mount_sync_at_native_ingress<K, Table, Lease, Permit, TableOf, Lookup, Authorize, Live, Acquire>(
     boot: Result<K, u8>, claimed: bool, listener: Option<u64>, no_listener: u8,
     retired_id: u128, missing: u8, stale: u8,
-    table_of: TableOf, lookup: Lookup, authorize: Authorize, live: Live,
+    table_of: TableOf, lookup: Lookup, authorize: Authorize, live: Live, acquire: Acquire,
 ) -> (out: Result<Lease, u8>)
     where TableOf: FnOnce(K) -> Table, Lookup: FnOnce(&Table, &u128) -> Option<Lease>,
         Authorize: FnOnce(Lease) -> Result<Lease, u8>, Live: FnOnce(&Lease) -> bool,
+        Acquire: FnOnce(&Lease) -> Option<Permit>,
     requires
         forall|kernel: K| boot == Ok(kernel) ==> #[trigger] table_of.requires((kernel,)),
         forall|kernel: K, table: Table| boot == Ok(kernel)
@@ -715,10 +716,11 @@ fn first_retired_mount_sync_at_native_ingress<K, Table, Lease, TableOf, Lookup, 
                 &table, &retired_id, lookup, authorize,
             );
             assert(selected == Ok(None));
-            crate::storage_lease_requester::require_live_entry(
+            let (lease, _) = crate::storage_lease_requester::begin_sync(
                 selected, || -> (error: u8) ensures error == missing { missing },
-                stale, live,
-            )
+                stale, live, acquire, || stale,
+            )?;
+            Ok(lease)
         },
     )?;
     outcome
@@ -788,6 +790,7 @@ pub(crate) fn fresh_mount_ingress_denies_retired_sync(
         { table.get(id).copied() },
         |lease: u64| Ok(lease),
         |_: &u64| true,
+        |lease: &u64| Some(*lease),
     )
 }
 

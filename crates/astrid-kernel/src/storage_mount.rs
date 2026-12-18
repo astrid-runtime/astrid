@@ -496,15 +496,14 @@ pub(crate) async fn sync_admitted_lease(
     allow_cross_owner: bool,
     mount_id: StorageMountId,
 ) -> Result<StorageMountId, String> {
-    let state = lease_authority::require_live_entry(
+    let (state, callback) = lease_authority::begin_sync(
         select_admitted_lease(kernel, caller, requester, allow_cross_owner, mount_id),
         || format!("storage mount lease {mount_id} was not found"),
         STALE_LEASE.to_owned(),
         |lease: &Arc<StorageMountLeaseState>| lease.is_live(),
+        |lease| lease.accept_callback(),
+        || STALE_LEASE.to_owned(),
     )?;
-    let callback = state
-        .accept_callback()
-        .ok_or_else(|| STALE_LEASE.to_owned())?;
     let guard = Arc::clone(&state.issued.backing.mutations)
         .lock_owned()
         .await;

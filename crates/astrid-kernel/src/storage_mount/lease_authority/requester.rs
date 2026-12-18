@@ -155,6 +155,27 @@ pub(crate) fn require_live_entry<L, E, Missing, Live>(
     }
 }
 
+/// Acquire callback custody only for a live, admitted sync lease.
+pub(crate) fn begin_sync<L, P, E, Missing, Live, Acquire, Closed>(
+    selected: Result<Option<L>, E>, missing: Missing, stale: E, live: Live, acquire: Acquire, closed: Closed,
+) -> (out: Result<(L, P), E>)
+    where Missing: FnOnce() -> E, Live: FnOnce(&L) -> bool, Acquire: FnOnce(&L) -> Option<P>,
+        Closed: FnOnce() -> E,
+    requires
+        selected == Ok(None) ==> missing.requires(()),
+        selected matches Ok(Some(ref lease)) ==> live.requires((lease,))
+            && acquire.requires((lease,)) && closed.requires(()),
+    ensures
+        selected matches Err(error) ==> out == Err(error),
+        selected == Ok(None) ==> (out matches Err(error) && missing.ensures((), error)),
+        out matches Ok((lease, permit)) ==> selected == Ok(Some(lease))
+            && live.ensures((&lease,), true) && acquire.ensures((&lease,), Some(permit)),
+{
+    let lease = require_live_entry(selected, missing, stale, live)?;
+    let Some(permit) = acquire(&lease) else { return Err(closed()); };
+    Ok((lease, permit))
+}
+
 /// Select the observed lease only for its requester or cross-owner authority.
 pub(crate) fn select_management_lease<L, Resolve: FnOnce() -> Option<[u8; 32]>>(
     lease: L, issued: Option<[u8; 32]>, cross_owner: bool, resolve: Resolve,
