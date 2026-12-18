@@ -281,6 +281,16 @@ fn containment_journal_block_replay() {
         "containment-retire" => journal
             .retire_quiescent(second, |record| Ok(record == second))
             .unwrap(),
+        "containment-reset" => {
+            let mut seen = Vec::new();
+            journal
+                .reconcile(|record| {
+                    seen.push(record);
+                    Ok(record == first)
+                })
+                .unwrap();
+            assert_eq!(seen, [first]);
+        },
         expectation => {
             let mut reader = journal.committed_records().unwrap();
             let mut records = Vec::new();
@@ -290,8 +300,34 @@ fn containment_journal_block_replay() {
                 records.push(NativeContainmentRecord::from_bytes(bytes));
             }
             match expectation {
-                "containment-empty" => assert!(records.is_empty()),
-                "containment-during-first" => assert!(records.is_empty() || records == [first]),
+                "containment-empty" => {
+                    assert!(records.is_empty());
+                    assert_eq!(
+                        journal.directory.symlink_metadata(LIVE).unwrap_err().kind(),
+                        io::ErrorKind::NotFound
+                    );
+                },
+                "containment-cleared" => {
+                    assert!(records.is_empty());
+                    assert_eq!(journal.directory.read(LIVE).unwrap(), HEADER);
+                },
+                "containment-during-first" => {
+                    if records.is_empty() {
+                        assert_eq!(
+                            journal.directory.symlink_metadata(LIVE).unwrap_err().kind(),
+                            io::ErrorKind::NotFound
+                        );
+                    } else {
+                        assert_eq!(records, [first]);
+                    }
+                },
+                "containment-during-reset" => {
+                    if records.is_empty() {
+                        assert_eq!(journal.directory.read(LIVE).unwrap(), HEADER);
+                    } else {
+                        assert_eq!(records, [first]);
+                    }
+                },
                 "containment-first-retained" => assert_eq!(records, [first]),
                 "containment-during-replace" => {
                     assert!(records == [first] || records == [first, second]);

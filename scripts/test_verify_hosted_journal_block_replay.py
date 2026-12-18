@@ -11,6 +11,7 @@ from scripts.verify_hosted_journal_block_replay import (
     BEFORE,
     CONTAINMENT_APPENDED,
     CONTAINMENT_RETIRED,
+    CONTAINMENT_RESET,
     WAL_TAIL_TRIMMED,
     check_coverage,
     check_replay_log,
@@ -24,15 +25,17 @@ class ReplayLogTests(unittest.TestCase):
         marks = {
             BEFORE: "12@0", AFTER: "15@0",
             CONTAINMENT_APPENDED: "18@0", CONTAINMENT_RETIRED: "21@0",
+            CONTAINMENT_RESET: "24@0",
         }
         with patch("scripts.verify_hosted_journal_block_replay.output",
                    side_effect=lambda *flags: marks[flags[-1]]):
             cuts = list(trace_limits("replayer", "trace.img", "containment"))
-        self.assertEqual([limit for _, _, limit in cuts], list(range(13, 23)))
+        self.assertEqual([limit for _, _, limit in cuts], list(range(13, 26)))
         self.assertEqual([cut for cut in cuts if cut[0].endswith("-acknowledged")], [
             ("first-publication-acknowledged", "containment-first-retained", 16),
             ("append-acknowledged", "containment-both-retained", 19),
             ("retirement-acknowledged", "containment-first-retained", 22),
+            ("startup-reset-acknowledged", "containment-cleared", 25),
         ])
 
     def test_containment_report_rejects_a_lost_acknowledged_record(self):

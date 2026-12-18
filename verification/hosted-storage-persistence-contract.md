@@ -62,11 +62,13 @@ on a running host observes neither loss of OS cache nor a new device image.
 The Linux ext4 replay fixtures supply workload evidence for the recorded
 loop and device-mapper configuration. The containment scenario checks
 every captured block-log prefix from initial absence through first
-publication into a newly created directory chain, append and retirement.
+publication into a newly created directory chain, append, retirement and
+startup reconciliation clearing the last quiescent record.
 Two fresh acquisitions check the exact recovered record sequence and
 exercise reconciliation with a live record. The acknowledged cuts require
 the successor image, while intermediate cuts permit only the specified
-predecessor and successor images. macOS APFS process-exit evidence
+predecessor and successor images. An empty image after a reset must still
+contain the committed journal header. macOS APFS process-exit evidence
 and successful file and directory flushes are evidence for their
 respective boundaries. Qualification of the full crash-image laws for
 these and other deployed stacks remains open. Filesystem names and

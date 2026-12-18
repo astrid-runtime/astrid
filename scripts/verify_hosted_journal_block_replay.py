@@ -22,6 +22,7 @@ BEFORE = "astrid-seeded"
 AFTER = "astrid-acknowledged"
 CONTAINMENT_APPENDED = "astrid-containment-appended"
 CONTAINMENT_RETIRED = "astrid-containment-retired"
+CONTAINMENT_RESET = "astrid-containment-reset"
 RECLAIMED = "astrid-reclaimed"
 TORN_FOOTER = "astrid-torn-footer"
 REPAIRED = "astrid-repaired"
@@ -118,7 +119,7 @@ def containment_fixture(binary, mountpoint, phase):
         env=env, stdout=subprocess.PIPE,
     )
     print(result.stdout, end="", flush=True)
-    if phase in {"containment-first", "containment-append", "containment-retire"}:
+    if phase in {"containment-first", "containment-append", "containment-retire", "containment-reset"}:
         return None
     observations = re.findall(r"^ASTRID_CONTAINMENT_RECORDS=([012])$", result.stdout, re.M)
     if len(observations) != 1:
@@ -158,11 +159,13 @@ def trace_limits(replay_log, trace, scenario):
     if scenario == "containment":
         appended = find("--end-mark", CONTAINMENT_APPENDED)
         retired = find("--end-mark", CONTAINMENT_RETIRED)
+        reset = find("--end-mark", CONTAINMENT_RESET)
         yield "seed", "containment-empty", before + 1
         for phase, start, end, during, acknowledged in (
             ("first-publication", before, after, "during-first", "first-retained"),
             ("append", after, appended, "during-replace", "both-retained"),
             ("retirement", appended, retired, "during-replace", "first-retained"),
+            ("startup-reset", retired, reset, "during-reset", "cleared"),
         ):
             if end <= start + 1:
                 raise RuntimeError(f"trace has no block activity during containment {phase}")
@@ -254,6 +257,7 @@ def qualify(binary, replay_log, trace, scratch, scenario, prefix):
                         ("containment-first", AFTER),
                         ("containment-append", CONTAINMENT_APPENDED),
                         ("containment-retire", CONTAINMENT_RETIRED),
+                        ("containment-reset", CONTAINMENT_RESET),
                     ):
                         containment_fixture(binary, mountpoint, phase)
                         run("dmsetup", "message", name, "0", "mark", mark)
@@ -397,7 +401,9 @@ def check_coverage(replay_log, trace, report, scenario):
     if scenario == "containment":
         allowed = {
             "containment-empty": (0,),
+            "containment-cleared": (0,),
             "containment-during-first": (0, 1),
+            "containment-during-reset": (0, 1),
             "containment-first-retained": (1,),
             "containment-during-replace": (1, 2),
             "containment-both-retained": (2,),
