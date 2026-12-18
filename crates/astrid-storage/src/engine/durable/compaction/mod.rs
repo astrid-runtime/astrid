@@ -846,8 +846,10 @@ where
         use pair_selection::PromotionStep;
 
         let directory = self.hosted_directory()?;
-        let mut index = 0;
-        while let Some(step) = pair_selection::promotion_step(index) {
+        for index in 0..4 {
+            let Some(step) = pair_selection::promotion_step(index) else {
+                break;
+            };
             let boundary = match step {
                 PromotionStep::BackupArena => {
                     backup_active(directory, ARENA_FILE, ARENA_PREVIOUS)?;
@@ -867,7 +869,6 @@ where
                 },
             };
             self.fail_if(boundary)?;
-            index += 1;
         }
         Ok(())
     }

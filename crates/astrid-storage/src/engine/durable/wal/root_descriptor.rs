@@ -65,9 +65,8 @@ impl WalRootDescriptor {
             &&& historical.ensures((&bound,),Ok(superseded))
         },
     {
-        let bound=match self.bind(decode,recode) {
-            Some(bound)=>bound,
-            None=>return Err(invalid(self.offset())),
+        let Some(bound)=self.bind(decode,recode) else {
+            return Err(invalid(self.offset()));
         };
         let superseded=historical(&bound)?;
         Ok((bound,superseded))

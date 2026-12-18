@@ -158,7 +158,7 @@ pub(super) fn finish_publication<D,N:Copy,E>(
         let name=names[index];
         assert(names@.contains(name));
         remove(directory,name)?;
-        index+=1;
+        index=index.saturating_add(1);
     }
     sync(directory,CleanupBarrier::BeforeIntentRemoval)?;
     before_retire()?;
@@ -282,13 +282,15 @@ pub(crate) proof fn recovery_witness<N>(
     (if surviving.0 {1int} else {0int},if surviving.1 {1int} else {0int})
 }
 
+pub(super) type JournalDigest<F,H,E> = Result<(F,H,Ghost<(u64,F,F,F)>),E>;
+
 /// Hash a journal from byte zero and restore the original cursor.
 pub(super) fn digest_journal<F,E,H>(
     file:F,
     position:impl Fn(F)->Result<(F,u64),E>,
     seek:impl Fn(F,u64)->Result<F,E>,
     hash:impl Fn(F)->Result<(F,H),E>,
-) -> (out:Result<(F,H,Ghost<(u64,F,F,F)>),E>)
+) -> (out:JournalDigest<F,H,E>)
     requires
         position.requires((file,)),
         forall|f:F,p:u64| #[trigger] position.ensures((file,),Ok((f,p))) ==> seek.requires((f,0u64)),
@@ -319,6 +321,8 @@ pub(super) fn digest_journal<F,E,H>(
     Ok((restored,digest,Ghost((saved,captured,start,end))))
 }
 
+pub(super) type ObservedPlacement<A,J,I,R,P,E> = Result<(P,Ghost<(A,I,A,J,R)>),E>;
+
 /// Build a placement only after the journal has been recovered against
 /// the index from the selected arena. Both returned handles are retained.
 pub(super) fn observe_placement<A,J,I,R,P,E>(
@@ -326,7 +330,7 @@ pub(super) fn observe_placement<A,J,I,R,P,E>(
     index:impl Fn(A)->Result<(A,I),E>,
     roots:impl Fn(A,J,&I)->Result<(A,J,R),E>,
     measure:impl Fn(A,J,I,R)->Result<P,E>,
-) -> (out:Result<(P,Ghost<(A,I,A,J,R)>),E>)
+) -> (out:ObservedPlacement<A,J,I,R,P,E>)
     requires index.requires((arena,)),
         forall|a:A,i:I| #[trigger] index.ensures((arena,),Ok((a,i)))
             ==> roots.requires((a,journal,&i)),
@@ -399,7 +403,7 @@ pub(super) fn collect_candidates<N:Copy,E,Probe:Fn(N)->Result<bool,E>>(
                 }
             }
         }
-        i+=1;
+        i=i.saturating_add(1);
     }
     Ok(found)
 }
@@ -439,7 +443,7 @@ pub(super) fn find_pair<A:Copy,J:Copy,Check:Fn(A,J)->bool>(
             if check(arena,journal) {
                 return Some((arena,journal));
             }
-            j+=1;
+            j=j.saturating_add(1);
         }
         assert forall|a:int,k:int| 0<=a<=i && 0<=k<journals.len()
             implies #[trigger] check.ensures((arenas@[a],journals@[k]),false) by {
@@ -447,7 +451,7 @@ pub(super) fn find_pair<A:Copy,J:Copy,Check:Fn(A,J)->bool>(
                 assert(check.ensures((arena,journals@[k]),false));
             }
         }
-        i+=1;
+        i=i.saturating_add(1);
     }
     None
 }

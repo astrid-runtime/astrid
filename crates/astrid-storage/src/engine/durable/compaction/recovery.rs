@@ -10,6 +10,7 @@ use crate::storage_model::{
 
 use super::super::representations::RepresentationStore;
 use super::super::scan_frames;
+use super::pair_selection::{RecoveryMember, complete_recovery};
 use super::{
     ARENA_COMPACTING, ARENA_FILE, ARENA_PREVIOUS, COMPACTION_INTENT_FILE, COMPACTION_INTENT_PREFIX,
     COMPACTION_INTENT_TEMP, COMPACTION_MAGIC, CompactionIntent, DurableError, INDEX_FILE,
@@ -143,8 +144,6 @@ where
         identity,
         limits,
     )?;
-    use super::pair_selection::{RecoveryMember, complete_recovery};
-
     complete_recovery(
         pair,
         |member| match member {

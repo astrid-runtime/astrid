@@ -106,13 +106,15 @@ pub(super) fn reread_object<R,D:Copy,I,T,E>(
     Ok((id,value,Ghost(at_record)))
 }
 
+pub(super) type CollectedBatch<S,O,R,E> = Result<(S,Option<Batch<O,R>>,Ghost<(S,Event<O,R>)>),E>;
+
 /// Obtain the next complete transaction without exposing an unfinished batch.
 pub(super) fn collect_batch<S,O,R,E>(
     scanner:S,
     next:impl Fn(S)->Result<(S,Event<O,R>),E>,
     invalid:impl Fn(Error)->E,
     Ghost(remaining):Ghost<spec_fn(S)->nat>,
-) -> (out:Result<(S,Option<Batch<O,R>>,Ghost<(S,Event<O,R>)>),E>)
+) -> (out:CollectedBatch<S,O,R,E>)
     requires
         forall|s:S| #[trigger] next.requires((s,)),
         forall|e:Error| #[trigger] invalid.requires((e,)),
