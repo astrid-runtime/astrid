@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "checkpoint recovered record can substitute different reference bytes",
+            Path("verification/hosted_watermark_leaf_rebuild.rs"),
+            lambda text: replace_once(
+                text,
+                "        from_disk.contents().3 == original.contents().3,",
+                "        from_disk.contents().3.len() == original.contents().3.len(),",
+            ),
+        ),
+        (
             "decoded checkpoint branch claims one more entry than its children",
             Path("verification/hosted_watermark_leaf_rebuild.rs"),
             lambda text: replace_once(

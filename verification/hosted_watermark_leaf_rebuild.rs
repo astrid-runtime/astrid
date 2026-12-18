@@ -473,6 +473,53 @@ proof fn decoded_checkpoint_row_layout<E, Validate: Fn(&[u8]) -> Result<(), E>>(
     rebuilt_checkpoint_row_layout(levels, leaves, root, rows, depth);
 }
 
+proof fn transfer_page_parse<E, Validate: Fn(&[u8]) -> Result<(), E>>(
+    page: Loaded, from_disk: &crate::ObjectRecord, original: &crate::ObjectRecord, validate: Validate,
+)
+    requires from_disk.contents().2 == original.contents().2,
+        from_disk.contents().3 == original.contents().3,
+        from_disk.contents().0 == original.contents().0,
+        crate::checkpoint_record::parsed(original, page.node, validate),
+    ensures crate::checkpoint_record::parsed(from_disk, page.node, validate),
+{
+}
+
+/// Transfer the built-page certificates to the records actually recovered
+/// at those object IDs. Compare the full contents, including references.
+#[verifier::rlimit(25)]
+proof fn recovered_checkpoint_row_layout<E, Validate: Fn(&[u8]) -> Result<(), E>>(
+    levels: Seq<Seq<Loaded>>, leaves: Seq<Loaded>, root: Loaded, rows: Seq<Row>,
+    built: Map<ObjectId, crate::ObjectRecord>, recovered: Map<ObjectId, crate::ObjectRecord>,
+    validate: Validate, depth: int,
+)
+    requires branch::rooted(levels, leaves, root), 0 <= depth < levels.len(),
+        coalesce::row_images(leaves) == window::images(rows),
+        forall|i: int| 0 <= i < leaves.len() ==> (#[trigger] leaves[i]).node is Leaf,
+        forall|level: int, i: int| 0 <= level < levels.len() && 0 <= i < levels[level].len() ==> {
+            let page = #[trigger] levels[level][i];
+            &&& built.contains_key(page.object)
+            &&& recovered.contains_key(page.object)
+            &&& crate::checkpoint_record::parsed(&built[page.object], page.node, validate)
+            &&& recovered[page.object].same_contents(&built[page.object])
+            &&& recovered[page.object].contents().3 == built[page.object].contents().3
+        },
+    ensures level_first_rows(levels[depth], rows.map(|_: int, row: Row| row.key@)),
+        page_row_start(levels[depth], levels[depth].len()) == rows.len(),
+{
+    hide(crate::checkpoint_record::parsed);
+    assert forall|level: int, i: int| 0 <= level < levels.len() && 0 <= i < levels[level].len() implies {
+        let page = #[trigger] levels[level][i];
+        &&& recovered.contains_key(page.object)
+        &&& crate::checkpoint_record::parsed(&recovered[page.object], page.node, validate)
+    } by {
+        let page = levels[level][i];
+        let from_disk = recovered[page.object];
+        let original = built[page.object];
+        transfer_page_parse(page, &from_disk, &original, validate);
+    }
+    decoded_checkpoint_row_layout(levels, leaves, root, rows, recovered, validate, depth);
+}
+
 /// The production branch summary counts the entries preceding each child.
 /// Positive child counts make these adjacent intervals disjoint.
 proof fn child_intervals_from_summary(
