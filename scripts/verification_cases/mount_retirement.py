@@ -8,6 +8,24 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "compaction placement hashes the journal without rewinding",
+            Path("crates/astrid-storage/src/engine/durable/compaction/pair_selection.rs"),
+            lambda text: replace_once(
+                text,
+                "    let file=seek(file,0)?;\n",
+                "",
+            ),
+        ),
+        (
+            "compaction placement restores the journal cursor to zero",
+            Path("crates/astrid-storage/src/engine/durable/compaction/pair_selection.rs"),
+            lambda text: replace_once(
+                text,
+                "    let restored=seek(file,saved)?;",
+                "    let restored=seek(file,0)?;",
+            ),
+        ),
+        (
             "compaction startup cleans remnants despite observing a durable intent",
             Path("crates/astrid-storage/src/engine/durable/compaction/pair_selection.rs"),
             lambda text: replace_once(

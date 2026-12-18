@@ -923,17 +923,28 @@ fn encoded_roots<P: Ord, C: PrincipalCodec<P>>(
 }
 
 pub(super) fn root_journal_digest(file: &mut File) -> Result<[u8; 32], DurableError> {
-    let position = file
-        .stream_position()
-        .map_err(|source| io_error("capture root journal position", source))?;
-    file.seek(SeekFrom::Start(0))
-        .map_err(|source| io_error("seek root journal for placement digest", source))?;
-    let mut hasher = blake3::Hasher::new_derive_key("astrid gc placement root journal digest v1");
-    std::io::copy(file, &mut hasher)
-        .map_err(|source| io_error("hash root journal placement", source))?;
-    file.seek(SeekFrom::Start(position))
-        .map_err(|source| io_error("restore root journal position", source))?;
-    Ok(*hasher.finalize().as_bytes())
+    let (_, digest, _) = pair_selection::digest_journal(
+        file,
+        |file| {
+            let position = file
+                .stream_position()
+                .map_err(|source| io_error("capture root journal position", source))?;
+            Ok((file, position))
+        },
+        |file, offset| {
+            file.seek(SeekFrom::Start(offset))
+                .map_err(|source| io_error("seek root journal for placement digest", source))?;
+            Ok::<_, DurableError>(file)
+        },
+        |file| {
+            let mut hasher =
+                blake3::Hasher::new_derive_key("astrid gc placement root journal digest v1");
+            std::io::copy(file, &mut hasher)
+                .map_err(|source| io_error("hash root journal placement", source))?;
+            Ok((file, *hasher.finalize().as_bytes()))
+        },
+    )?;
+    Ok(digest)
 }
 
 fn validate_replacement<P, I, C>(

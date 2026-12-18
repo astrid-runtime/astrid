@@ -282,6 +282,43 @@ pub(crate) proof fn recovery_witness<N>(
     (if surviving.0 {1int} else {0int},if surviving.1 {1int} else {0int})
 }
 
+/// Hash a journal from byte zero and restore the original cursor.
+pub(super) fn digest_journal<F,E,H>(
+    file:F,
+    position:impl Fn(F)->Result<(F,u64),E>,
+    seek:impl Fn(F,u64)->Result<F,E>,
+    hash:impl Fn(F)->Result<(F,H),E>,
+) -> (out:Result<(F,H,Ghost<(u64,F,F,F)>),E>)
+    requires
+        position.requires((file,)),
+        forall|f:F,p:u64| #[trigger] position.ensures((file,),Ok((f,p))) ==> seek.requires((f,0u64)),
+        forall|f:F,z:F| #[trigger] seek.ensures((f,0u64),Ok(z)) ==> hash.requires((z,)),
+        forall|z:F,h:F,d:H,p:u64,f:F| #![trigger hash.ensures((z,),Ok((h,d))), position.ensures((file,),Ok((f,p)))]
+            hash.ensures((z,),Ok((h,d))) && position.ensures((file,),Ok((f,p)))
+            ==> seek.requires((h,p)),
+    ensures out matches Ok((restored,digest,trace)) ==>
+        position.ensures((file,),Ok((trace@.1,trace@.0)))
+        && seek.ensures((trace@.1,0u64),Ok(trace@.2))
+        && hash.ensures((trace@.2,),Ok((trace@.3,digest)))
+        && seek.ensures((trace@.3,trace@.0),Ok(restored)),
+{
+    let ghost original=file;
+    let (file,saved)=position(file)?;
+    let ghost captured=file;
+    let file=seek(file,0)?;
+    let ghost start=file;
+    let (file,digest)=hash(file)?;
+    let ghost end=file;
+    let restored=seek(file,saved)?;
+    proof {
+        assert(position.ensures((original,),Ok((captured,saved))));
+        assert(seek.ensures((captured,0u64),Ok(start)));
+        assert(hash.ensures((start,),Ok((end,digest))));
+        assert(seek.ensures((end,saved),Ok(restored)));
+    }
+    Ok((restored,digest,Ghost((saved,captured,start,end))))
+}
+
 /// Enumerate the surviving names in recovery's probe order.
 pub(super) fn collect_candidates<N:Copy,E,Probe:Fn(N)->Result<bool,E>>(
     names:&[N],probe:Probe,
