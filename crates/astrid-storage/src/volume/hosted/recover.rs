@@ -624,9 +624,20 @@ fn record_hasher(header: &RecordHeader) -> io::Result<blake3::Hasher> {
 }
 
 fn verify_record_checksum(header: &RecordHeader, payload: &[u8]) -> io::Result<()> {
-    let mut hasher = record_hasher(header)?;
+    let name = header.name.journal_bytes();
+    let name_len =
+        u16::try_from(name.len()).map_err(|_| invalid_transition("region name too long"))?;
+    let mut hasher = blake3::Hasher::new_derive_key("astrid volume record v1");
     footer::verify_buffered_payload(
         &mut hasher,
+        (
+            header.sequence,
+            header.operation as u8,
+            name_len,
+            header.logical_offset,
+            header.payload.length,
+        ),
+        name,
         payload,
         &header.checksum,
         |context| *context.finalize().as_bytes(),

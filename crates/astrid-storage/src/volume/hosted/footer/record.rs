@@ -422,19 +422,23 @@ pub(in super::super) fn add_record_checksum_prefix<H:PayloadHash>(
     hash.add(name);
 }
 
-/// Verify the digest of the existing checksum prefix followed by this buffer.
+/// Verify the digest of the header fields followed by the exact buffered payload.
 pub(in super::super) fn verify_buffered_payload<H:PayloadHash,E,F,D>(
-    hash:&mut H,payload:&[u8],expected:&[u8;32],finish:F,mismatch:D,
+    hash:&mut H,fields:(u64,u8,u16,u64,u64),name:&[u8],payload:&[u8],
+    expected:&[u8;32],finish:F,mismatch:D,
 ) -> (out:Result<(),E>)
     where F:FnOnce(&H)->[u8;32], D:FnOnce()->E,
     requires mismatch.requires(()),
-        forall|state:&H| state.added()==old(hash).added()+payload@
+        forall|state:&H| state.added()==old(hash).added()
+            +record_checksum_prefix(fields.0,fields.1,fields.2,fields.3,fields.4,name@)+payload@
             ==> #[trigger] finish.requires((state,)),
-    ensures final(hash).added()==old(hash).added()+payload@,
+    ensures final(hash).added()==old(hash).added()
+            +record_checksum_prefix(fields.0,fields.1,fields.2,fields.3,fields.4,name@)+payload@,
         exists|digest:[u8;32]| #[trigger] finish.ensures((&*final(hash),),digest)
             && (out.is_ok()==(digest@==expected@))
             && (out matches Err(error) ==> mismatch.ensures((),error)),
 {
+    add_record_checksum_prefix(hash,fields.0,fields.1,fields.2,fields.3,fields.4,name);
     hash.add(payload);
     let digest=finish(&*hash);
     assert(finish.ensures((&*hash,),digest));

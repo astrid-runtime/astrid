@@ -92,9 +92,10 @@ the record and sequence precede the parent, and matches the serialized
 sequence and digest to the supplied reference before selecting the
 canonical payload span. The checksum callback receives that reference
 identity and the bytes later decoded. Native buffered recovery now uses
-a checked checksum finalization step. It appends the exact payload to
-the existing record-prefix context, finalizes that context once and
-accepts only equality with the header's digest. BLAKE3 update and
+a checked checksum step. It adds the header sequence, operation, name
+length, logical offset, payload length and exact name bytes in wire order,
+followed by the exact payload. It finalizes that context once and accepts
+only equality with the header's digest. BLAKE3 update and
 finalization supply the hash observations. Production still needs to
 bind the reference and path to the actual recursive traversal and relate
 the native file and header-derived checksum inputs to that proof.

@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "buffered record checksum substitutes the header sequence",
+            Path("crates/astrid-storage/src/volume/hosted/footer/record.rs"),
+            lambda text: replace_once(
+                text,
+                "    add_record_checksum_prefix(hash,fields.0,fields.1,fields.2,fields.3,fields.4,name);",
+                "    add_record_checksum_prefix(hash,0,fields.1,fields.2,fields.3,fields.4,name);",
+            ),
+        ),
+        (
             "buffered record checksum omits the payload bytes",
             Path("crates/astrid-storage/src/volume/hosted/footer/record.rs"),
             lambda text: replace_once(
