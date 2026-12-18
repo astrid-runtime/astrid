@@ -301,7 +301,7 @@ pub(crate) fn attached_cache_read_preserves_record(
     )
 }
 
-spec fn cached_bytes(result:Option<Option<Vec<u8>>>) -> Option<Option<Seq<u8>>> {
+pub(crate) open spec fn cached_bytes(result:Option<Option<Vec<u8>>>) -> Option<Option<Seq<u8>>> {
     match result { Some(Some(v)) => Some(Some(v@)), Some(None) => Some(None), None => None }
 }
 
@@ -322,7 +322,7 @@ fn update_row(rows:&mut std::collections::BTreeMap<Vec<u8>,crate::hot_lookup::Ca
 
 /// The runtime point-cache may return a cached absence. An unavailable sample,
 /// missing owner, stale root or different composite key must remain a miss.
-fn hot_point(owner:u64,requester:u64,recorded:Option<crate::RootState>,published:Option<crate::RootState>,
+pub(crate) fn hot_point(owner:u64,requester:u64,recorded:Option<crate::RootState>,published:Option<crate::RootState>,
     before:bool,after:bool,namespace:&[u8],logical:&[u8],stored:&[u8],value:&crate::hot_lookup::CachedValue)
     -> (out:Option<Option<Vec<u8>>>)
     requires vstd::laws_cmp::obeys_cmp::<Vec<u8>>(),vstd::laws_cmp::obeys_cmp_deep_eq::<Vec<u8>>(),

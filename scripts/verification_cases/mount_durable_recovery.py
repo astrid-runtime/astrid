@@ -395,6 +395,15 @@ def defects():
             ),
         ),
         (
+            "mount watermark cache trusts an owner other than System",
+            Path("verification/hosted_mount_generation.rs"),
+            lambda text: replace_once(
+                text,
+                "    let cached_result = hot_point(cache_owner, system, cache_root, sampled,",
+                "    let cached_result = hot_point(cache_owner, cache_owner, cache_root, sampled,",
+            ),
+        ),
+        (
             "retained projection certification omits the authenticated record check",
             Path("verification/hosted_checkpoint_compaction.rs"),
             lambda text: replace_once(

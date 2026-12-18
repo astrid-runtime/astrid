@@ -93,6 +93,69 @@ pub(super) open spec fn mount_watermark_address() -> Seq<u8> {
     b"system:control:mount-watermark"@ + seq![0u8] + b"sequence-v1"@
 }
 
+/// A cache hit and a native point read must both carry a watermark from a
+/// System root which preserves the acknowledged sequence. The root need not
+/// stay fixed across a cache miss and the worker's subsequent capture.
+fn read_mount_watermark_at_live_root<E, Capture, Read>(
+    system: u64, cache_owner: u64, cache_root: Option<crate::RootState>,
+    sampled: Option<crate::RootState>, before: bool, after: bool,
+    stored: &[u8], cached: &crate::hot_lookup::CachedValue,
+    capture: Capture, read: Read, absent: E, malformed: E,
+    Ghost(history): Ghost<Map<Option<crate::RootState>, Seq<u8>>>,
+    Ghost(namespace): Ghost<u64>, Ghost(acknowledged): Ghost<u64>,
+) -> (out: Result<MountWatermark, E>)
+    where Capture: FnOnce(u64) -> Result<Option<crate::RootState>, E>,
+        Read: FnOnce(&Option<crate::RootState>, &[u8]) -> Result<Option<Vec<u8>>, E>,
+    requires
+        vstd::laws_cmp::obeys_cmp::<Vec<u8>>(), vstd::laws_cmp::obeys_cmp_deep_eq::<Vec<u8>>(),
+        forall|root: Option<crate::RootState>| #[trigger] history.contains_key(root) ==>
+            (crate::mount_watermark_codec::decoded_mount_watermark(history[root]) matches Some((ns, seq))
+                && ns == namespace && acknowledged <= seq),
+        cache_owner == system && cache_root == sampled && stored@ == mount_watermark_address()
+            ==> history.contains_key(cache_root) && cached.bytes_view() == Some(history[cache_root]),
+        capture.requires((system,)),
+        forall|root: Option<crate::RootState>| #[trigger] capture.ensures((system,), Ok(root))
+            ==> history.contains_key(root),
+        forall|root: &Option<crate::RootState>, key: &[u8]|
+            capture.ensures((system,), Ok(*root)) && key@ == mount_watermark_address()
+            ==> #[trigger] read.requires((root, key)),
+        forall|root: &Option<crate::RootState>, key: &[u8], row: Vec<u8>|
+            #[trigger] read.ensures((root, key), Ok(Some(row))) && key@ == mount_watermark_address()
+            && history.contains_key(*root)
+            ==> row@ == history[*root],
+    ensures out matches Ok(value) ==> value.namespace == namespace && acknowledged <= value.sequence,
+{
+    use crate::hosted_batch_slots::cache_reads::{cached_bytes, hot_point};
+    let namespace_key = b"system:control:mount-watermark";
+    let logical = b"sequence-v1";
+    let cached_result = hot_point(cache_owner, system, cache_root, sampled,
+        before, after, namespace_key, logical, stored, cached);
+    let (row, Ghost(selected)) = match cached_result {
+        Some(value) => {
+            assert(cached_bytes(cached_result).is_some());
+            assert(history.contains_key(cache_root));
+            assert(value matches Some(bytes) && bytes@ == history[cache_root]);
+            (value, Ghost(cache_root))
+        },
+        None => {
+            let key = crate::encoding::composite(namespace_key, logical);
+            assert(key@ == mount_watermark_address());
+            let (root, value) = crate::hot_lookup::read_captured_point(
+                system, key.as_slice(), capture,
+                |root: &Option<crate::RootState>| -> (selected: Option<crate::RootState>)
+                    ensures selected == *root,
+                { *root }, read,
+            )?;
+            assert(history.contains_key(root));
+            assert(value matches Some(bytes) ==> bytes@ == history[root]);
+            (value, Ghost(root))
+        },
+    };
+    assert(history.contains_key(selected));
+    assert(row matches Some(bytes) ==> bytes@ == history[selected]);
+    decode_recovered_mount_row(Ok(row), absent, malformed)
+}
+
 fn read_recovered_mount_watermark<P: Ord, E, Read>(
     recovered: &crate::hosted_recovered_roots::Loaded<P>, system: &P,
     missing: E, absent: E, malformed: E, read: Read,
