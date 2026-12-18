@@ -413,6 +413,15 @@ def defects():
             ),
         ),
         (
+            "unrelated System delta assumes its checkpoint row disappeared",
+            Path("verification/hosted_mount_generation.rs"),
+            lambda text: replace_once(
+                text,
+                "    ensures projected_watermark(&after.1, checkpoint) == Some(prior),",
+                "    ensures projected_watermark(&after.1, None) == Some(prior),",
+            ),
+        ),
+        (
             "retained projection certification omits the authenticated record check",
             Path("verification/hosted_checkpoint_compaction.rs"),
             lambda text: replace_once(

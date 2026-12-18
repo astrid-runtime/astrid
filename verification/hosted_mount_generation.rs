@@ -109,6 +109,36 @@ pub(super) open spec fn watermark_row_advances(before: Seq<u8>, after: Seq<u8>) 
     }
 }
 
+/// Reads use a checkpoint only when the overlay has no entry for the key.
+/// A tombstone shadows the checkpoint just as a replacement does.
+spec fn projected_watermark(overlay: &crate::overlay::OverlayMap, checkpoint: Option<Seq<u8>>) -> Option<Seq<u8>> {
+    match overlay.value_at(mount_watermark_address()) {
+        None => checkpoint,
+        Some(None) => None,
+        Some(Some(row)) => Some(row@),
+    }
+}
+
+/// A recovered batch targeting other keys emits the identity step of the
+/// publication history, whether the row is in the overlay or checkpoint.
+proof fn unrelated_system_delta_preserves_watermark<C, E, Lookup, Value>(
+    before: &crate::overlay::OverlayMap, initial: (C, crate::checkpoint_totals::NodeTotals),
+    tree: Option<crate::ObjectId>, delta: crate::ObjectId,
+    rows: Seq<crate::delta_mutation::Mutation>, lookup: Lookup, value: Value,
+    after: (C, crate::overlay::OverlayMap, crate::checkpoint_totals::NodeTotals),
+    checkpoint: Option<Seq<u8>>, prior: Seq<u8>,
+)
+    where Lookup: Fn(C, Option<crate::ObjectId>, &Vec<u8>) -> Result<(C, Option<Vec<u8>>), E>,
+        Value: Fn(C, &crate::checkpoint_value::ValueSlot) -> Result<(C, Vec<u8>), E>,
+    requires before.recovered_batch(initial, tree, delta, rows, lookup, value, after),
+        forall|i: int| 0 <= i < rows.len() ==> (#[trigger] rows[i]).key@ != mount_watermark_address(),
+        projected_watermark(before, checkpoint) == Some(prior),
+    ensures projected_watermark(&after.1, checkpoint) == Some(prior),
+        watermark_row_advances(prior, projected_watermark(&after.1, checkpoint).unwrap()),
+{
+    before.preserves_untouched_value(initial, tree, delta, rows, lookup, value, after, mount_watermark_address());
+}
+
 /// The recovered row establishes the floor. Every later System publication
 /// either keeps its bytes or advances the same namespace by one reservation.
 proof fn watermark_floor_at_publication(rows: Seq<Seq<u8>>, namespace: u64, floor: u64, i: int)
