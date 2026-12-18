@@ -286,8 +286,25 @@ fn cancelled_sync_with_live_peer(id: u64, allocation: u64) -> (out: (Result<u64,
     let queued = state.admit();
     let peer = state.admit();
     assert(queued && peer);
-    refuse_cancelled_queued_mount_sync(&mut state, 1, id, allocation, 2, 3, 4, 1u8,
-        || (), |_, _| Ok(()))
+    let refused = refuse_cancelled_queued_mount_sync(&mut state, 1, id, allocation, 2, 3, 4, 1u8,
+        || (), |_, _| Ok(()));
+    let mut connections = State::new();
+    connections.close();
+    let pending = crate::hosted_runtime_work::native_mount_revocation_receipt(
+        &state, &connections, true, true, true,
+        id, allocation, allocation, &Err::<(), ()>(()), Some(allocation),
+        String::new(), String::new(), Ok(()), true, String::new(),
+    );
+    assert(pending.is_err());
+    let released = state.release_and_notify(|| ());
+    assert(released.is_some());
+    let retired = crate::hosted_runtime_work::native_mount_revocation_receipt(
+        &state, &connections, true, true, true,
+        id, allocation, allocation, &Err::<(), ()>(()), Some(allocation),
+        String::new(), String::new(), Ok(()), true, String::new(),
+    );
+    assert(retired == Ok(id));
+    refused
 }
 
 }
