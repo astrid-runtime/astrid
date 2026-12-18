@@ -506,6 +506,84 @@ pub(crate) fn replay_compaction_after_staging<M:Media,V,E,F,S,Verify>(
     }
 }
 
+pub(crate) enum PrefixReplayError<I,E,V> {
+    Selection(SelectedCompactionError<I,E>),
+    Payload(CompactionReplayError<I,V>),
+}
+
+/// Apply the selected compaction record to the namespace obtained by
+/// replaying the committed prefix. Errors release no namespace to startup.
+pub(crate) fn replay_compaction_after_prefix<M:Media,V,T,E,F,R,A,C,Verify>(
+    media:&M,physical_end:u64,first:u64,offset:u64,expected:u64,name_limit:usize,
+    initial:BTreeMap<VolumeRegion,V>,read:R,apply:A,is_commit:C,verify:Verify,
+    cut:Ghost<AppendCut>,prefix:Ghost<Seq<u8>>,record:Ghost<Seq<u8>>,footer_bytes:Ghost<Seq<u8>>,
+    target:Ghost<(int,Seq<u8>)>,payload:Ghost<Seq<u8>>,
+    original:Ghost<Seq<VolumeMetadataMutation>>,written:Ghost<Seq<int>>,
+    staged_arena:Ghost<Seq<char>>,active_arena:Ghost<Seq<char>>,arena:Ghost<V>,
+    staged_journal:Ghost<Seq<char>>,active_journal:Ghost<Seq<char>>,journal:Ghost<V>,
+) -> (out:Result<BTreeMap<VolumeRegion,V>,PrefixReplayError<M::Error,E,F>>)
+    where R:Fn(u64,u64)->Result<Option<(T,u64,u64)>,E>,
+        A:Fn(BTreeMap<VolumeRegion,V>,T)->Result<BTreeMap<VolumeRegion,V>,E>,C:Fn(&T)->bool,
+        Verify:FnOnce(&Vec<u8>)->Result<(),F>,
+    requires
+        retained_compaction_record(
+            media,physical_end,offset,expected,name_limit,cut@,prefix@,record@,footer_bytes@,payload@,
+        ),
+        first<=offset,media.target()==target@,
+        0<payload@.len()<=wire::MAX_METADATA_PAYLOAD_BYTES,
+        forall|at:u64| at<offset ==> #[trigger] read.requires((at,offset)),
+        forall|at:u64,row:T,length:u64,sequence:u64| at<offset
+            && #[trigger] read.ensures((at,offset),Ok(Some((row,length,sequence)))) ==> length>0,
+        forall|row:&T| #[trigger] is_commit.requires((row,)),
+        forall|state:BTreeMap<VolumeRegion,V>,row:T| #[trigger] apply.requires((state,row)),
+        forall|buf:Vec<u8>| buf.len()==payload@.len() ==> #[trigger] verify.requires((&buf,)),
+        vstd::laws_cmp::obeys_cmp::<VolumeRegion>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<VolumeRegion>(),
+        staged_journal@!=staged_arena@,staged_journal@!=active_arena@,active_arena@!=active_journal@,
+        forall|rows:Seq<(u64,u64,BTreeMap<VolumeRegion,V>)>|
+            #[trigger] footer::prefix_trace(rows,first,initial,offset,read,apply)
+            && rows.last().0==offset ==> {
+                let predecessor=rows.last().2;
+                &&& btree_map_inv(&predecessor)
+                &&& forall|key:VolumeRegion| #[trigger] predecessor@.contains_key(key) ==> {
+                    &&& key.name()==staged_arena@ ==> predecessor@[key]==arena@
+                    &&& key.name()==staged_journal@ ==> predecessor@[key]==journal@
+                }
+            },
+        wire::encoding_trace(original@,payload@,written@,wire::describe_move),
+        written@.len()==original@.len()+1,original@.len()<=u16::MAX,
+        compaction_moves(original@,staged_arena@,active_arena@,staged_journal@,active_journal@),
+    ensures out matches Ok(recovered) ==> {
+        &&& btree_map_inv(&recovered)
+        &&& exists|bytes:Vec<u8>| bytes@==payload@ && #[trigger] verify.ensures((&bytes,),Ok(()))
+        &&& exists|a:VolumeRegion,j:VolumeRegion|
+            a.name()==active_arena@ && j.name()==active_journal@
+            && recovered@.contains_key(a) && recovered@.contains_key(j)
+            && recovered@[a]==arena@ && recovered@[j]==journal@
+    },
+{
+    let (mut regions,span)=match select_compaction_after_prefix(
+        media,physical_end,first,offset,expected,name_limit,
+        initial,read,apply,is_commit,cut,prefix,record,footer_bytes,payload,
+    ) {
+        Ok(selected)=>selected,
+        Err(error)=>return Err(PrefixReplayError::Selection(error)),
+    };
+    proof {
+        let rows=choose|rows:Seq<(u64,u64,BTreeMap<VolumeRegion,V>)>|
+            #[trigger] footer::prefix_trace(rows,first,initial,offset,read,apply)
+            && rows.last().0==offset && rows.last().2==regions
+            && expected as int==(if rows.last().1==u64::MAX {u64::MAX as int} else {rows.last().1 as int+1});
+        assert(btree_map_inv(&regions));
+    }
+    match replay_retained_compaction(
+        media,span,verify,&mut regions,target,payload,original,written,
+        staged_arena,active_arena,arena,staged_journal,active_journal,journal,
+    ) {
+        Ok(())=>Ok(regions),
+        Err(error)=>Err(PrefixReplayError::Payload(error)),
+    }
+}
+
 /// Open the named recovery inputs from the same recovered volume. The
 /// adapter supplies each handle's view of the replayed region table.
 pub(crate) fn open_recovered_compaction_pair<V,F,E,A,J>(

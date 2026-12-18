@@ -63,8 +63,10 @@ replayed namespace. Its native adapters must establish that readback
 relation against the hosted extent table. The checked composition
 now sends that opened journal directly to the snapshot scanner and
 derives the acknowledged watermark lower bound from the returned
-owner table. The committed-prefix case still needs the buffered
-replay handoff.
+owner table. The committed-prefix case also applies the authenticated
+payload to the exact namespace produced by prefix replay. Both cases
+require the native callbacks to establish the staged region bindings
+and the readback relation before the journal scan can use them.
 
 A successful recovery scan over a certified replacement snapshot and its
 accepted suffix reconstructs the owner table from those bytes. If the

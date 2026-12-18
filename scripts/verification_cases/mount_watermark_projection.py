@@ -8,6 +8,25 @@ from .common import replace_once
 def defects():
     return [
         (
+            "committed-prefix compaction applies its payload at a different offset",
+            Path("verification/hosted_volume_compaction_replay.rs"),
+            lambda text: replace_once(
+                text,
+                "    match replay_retained_compaction(\n"
+                "        media,span,verify,&mut regions,target,payload,original,written,\n"
+                "        staged_arena,active_arena,arena,staged_journal,active_journal,journal,\n"
+                "    ) {\n"
+                "        Ok(())=>Ok(regions),\n"
+                "        Err(error)=>Err(PrefixReplayError::Payload(error)),",
+                "    match replay_retained_compaction(\n"
+                "        media,PayloadSpan { offset: 0, length: span.length },verify,&mut regions,target,payload,original,written,\n"
+                "        staged_arena,active_arena,arena,staged_journal,active_journal,journal,\n"
+                "    ) {\n"
+                "        Ok(())=>Ok(regions),\n"
+                "        Err(error)=>Err(PrefixReplayError::Payload(error)),",
+            ),
+        ),
+        (
             "compaction watermark recovery scans the arena instead of the journal",
             Path("verification/hosted_volume_compaction_replay.rs"),
             lambda text: replace_once(
