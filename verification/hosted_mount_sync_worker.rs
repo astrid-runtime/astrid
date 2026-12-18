@@ -281,10 +281,12 @@ fn mount_sync_drain_witnesses(id: u64, allocation: u64)
 // into an effect; only the original queued count is released.
 fn cancelled_sync_with_live_peer(
     id: u128, allocation: u64,
-    retired_sequence: u64, recovered: u64, admissions: &[(u64, u128, u64, bool)],
+    namespace: u64, retired_sequence: u64, recovered: u64, admissions: &[(u64, u128, u64, bool)],
 ) -> (out: (Result<u64, u8>, bool))
     requires
-        retired_sequence <= recovered,
+        namespace < (1u64 << 58),
+        ((id >> 80) << 10) | ((id >> 66) & 0x3ff) == namespace as u128,
+        retired_sequence <= recovered < u64::MAX,
         (id & 0x3fff_ffff_ffff_ffff) | (((id >> 64) & 3) << 62)
             == retired_sequence as u128,
         forall|i: int| 0 <= i < admissions.len() ==>
@@ -341,6 +343,16 @@ fn cancelled_sync_with_live_peer(
         |lease: u64| -> Result<u64, u8> { Ok(lease) },
     );
     assert(restarted == Some(Ok(None)));
+    let reservation = crate::hosted_mount_id_history::reserve_and_publish_after_recovery(
+        &mut live, retired_id, namespace, retired_sequence, namespace, recovered, allocation,
+        false, Ok(()), 2u8,
+        |_: Vec<u8>, _: Vec<u8>| -> (committed: Result<bool, u8>)
+            ensures committed == Ok(true),
+        { Ok(true) },
+    );
+    if let Ok(Some(replacement)) = reservation {
+        assert(replacement != retired_id);
+    }
     crate::hosted_mount_id_history::publish_mount_history_without_reviving_retired_id(
         &mut live, retired_id, retired_sequence, recovered, admissions,
     );

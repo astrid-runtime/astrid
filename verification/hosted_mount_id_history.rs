@@ -236,7 +236,7 @@ fn replay_reservations(
 /// Publish only an ID backed by a successful full-row reservation. For the
 /// old namespace, recovery bounds the retired sequence. A fresh namespace
 /// excludes that ID independently of its starting sequence.
-fn reserve_and_publish_after_recovery<E, Commit>(
+pub(super) fn reserve_and_publish_after_recovery<E, Commit>(
     live: &mut HashMap<u128, u64>, retired: u128, retired_namespace: u64, retired_sequence: u64,
     namespace: u64, sequence: u64, allocation: u64, pending: bool,
     checked_registry: Result<(), E>, exhausted: E, commit: Commit,
