@@ -561,6 +561,33 @@ pub(super) proof fn checkpoint_payloads_from_arena_scan<P: Ord, I, C, H>(
     }
 }
 
+/// An indexed read authenticates the complete payload before it can supply
+/// checkpoint data, independently of how the selected index was recovered.
+pub(super) fn read_canonical_checkpoint_payload<M, Hash, Identify>(
+    media: &M, loc: ArenaLocation, id: ObjectId, format: crate::indexed_frame::Format,
+    hash: Hash, identify: Identify,
+) -> (out: Result<(ObjectRecord, Vec<u8>), crate::indexed_frame::SingleError<M::Error>>)
+    where M: crate::positional_read::Media,
+        Hash: FnOnce([u8; 8], u64, &[u8]) -> [u8; 32],
+        Identify: FnOnce(&ObjectRecord) -> [u8; 32],
+    requires forall|n: u64, b: &[u8]| #[trigger] hash.requires((format.magic, n, b)),
+        forall|r: &ObjectRecord| #[trigger] identify.requires((r,)),
+    ensures out matches Ok((r, bytes)) ==> {
+        let start = loc.offset as int + 52;
+        &&& bytes.len() == loc.payload_len
+        &&& start + loc.payload_len <= media.image().len()
+        &&& media.image().subrange(start, start + loc.payload_len) == bytes@
+        &&& bytes@ == crate::recovered_record::encoding(format.scheme, id, r)
+        &&& (exists|digest: [u8; 32]| #[trigger] identify.ensures((&r,), digest) && digest@ == id.digest())
+    },
+{
+    let (record, bytes) = crate::indexed_frame::read_single(media, loc, id, format, hash, identify)?;
+    proof {
+        crate::hosted_record_roundtrip::encoding_from_decode(bytes@, format.scheme, id, record);
+    }
+    Ok((record, bytes))
+}
+
 proof fn recovered_indexed_payload(image: Seq<u8>, loc: ArenaLocation) -> (bytes: Seq<u8>)
     requires loc.offset as int + 52 + loc.payload_len <= image.len(),
     ensures bytes == image.subrange(loc.offset as int + 52, loc.offset as int + 52 + loc.payload_len),

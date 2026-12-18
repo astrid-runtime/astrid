@@ -138,6 +138,15 @@ def defects():
             ),
         ),
         (
+            "cached checkpoint read drops the final byte of the object encoding",
+            Path("verification/hosted_checkpoint_recovered_closure.rs"),
+            lambda text: replace_once(
+                text,
+                "        &&& bytes@ == crate::recovered_record::encoding(format.scheme, id, r)",
+                "        &&& bytes@.drop_last() == crate::recovered_record::encoding(format.scheme, id, r)",
+            ),
+        ),
+        (
             "mount restart omits the authenticated scan payload proof",
             Path("verification/hosted_checkpoint_cold_slot.rs"),
             lambda text: replace_once(

@@ -89,6 +89,77 @@ pub(super) proof fn same_canonical_payload(scheme: Scheme, id: ObjectId, a: Obje
     equal_reference_encoding(left, right, left.len(), scheme);
 }
 
+proof fn decoded_reference_prefix(
+    bytes: Seq<u8>, start: int, rows: Seq<ObjectReference>, count: nat, scheme: Scheme,
+)
+    requires 0 <= start <= bytes.len(), count <= rows.len(),
+        forall|i: nat| i < count ==> wire::complete_reference(bytes, #[trigger] wire::position(bytes, start, i), scheme),
+        forall|i: nat| i < count ==> #[trigger] wire::stored_reference(bytes, wire::position(bytes, start, i), rows[i as int]),
+    ensures start + 49 * count <= wire::position(bytes, start, count) <= bytes.len(),
+        bytes.subrange(start, wire::position(bytes, start, count)) == wire::reference_prefix(rows, count, scheme),
+    decreases count,
+{
+    if count > 0 {
+        let previous = (count - 1) as nat;
+        decoded_reference_prefix(bytes, start, rows, previous, scheme);
+        let at = wire::position(bytes, start, previous);
+        let target = wire::target_offset(bytes, at);
+        let end = wire::position(bytes, start, count);
+        let row = rows[previous as int];
+        assert(wire::complete_reference(bytes, at, scheme));
+        assert(wire::stored_reference(bytes, at, row));
+        assert(end == target + 41);
+        let (label, id, kind) = row.fields();
+        assert(target >= at + 8);
+        let code = match kind {
+            ReferenceKind::Owns => 0u8, ReferenceKind::Evidence => 1u8,
+            ReferenceKind::Lineage => 2u8, ReferenceKind::Derived => 3u8,
+        };
+        vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
+        assert(bytes.subrange(at, at + 8) =~= vstd::bytes::spec_u64_to_le_bytes(label.len() as u64));
+        assert(bytes.subrange(target, target + 40) =~= wire::wire(scheme, id.raw()));
+        assert(bytes.subrange(at, end) =~= bytes.subrange(at, at + 8) + label
+            + wire::wire(scheme, id.raw()) + seq![code]);
+        assert(bytes.subrange(at, end) =~= wire::reference_wire(row, scheme));
+        assert(bytes.subrange(start, end) =~= bytes.subrange(start, at) + bytes.subrange(at, end));
+    } else {
+        assert(bytes.subrange(start, start) =~= Seq::<u8>::empty());
+    }
+}
+
+/// Reconstruct the canonical payload from a successful complete decode.
+#[verifier::spinoff_prover]
+pub(super) proof fn encoding_from_decode(bytes: Seq<u8>, scheme: Scheme, id: ObjectId, record: ObjectRecord)
+    requires wire::tag(bytes, 0, scheme), id.digest() == bytes.subrange(8, 40),
+        wire::record_at(bytes, 40, scheme, record), bytes.len() <= usize::MAX,
+    ensures bytes == crate::recovered_record::encoding(scheme, id, record),
+{
+    let fields = record.contents();
+    let refs = 69 + fields.2.len() as int;
+    decoded_reference_prefix(bytes, refs, fields.3, fields.3.len(), scheme);
+    assert(bytes.subrange(0, 40) =~= wire::wire(scheme, id.raw()));
+    assert forall|x: u8, y: u8| wire::le16((x as u16) | ((y as u16) << 8)) =~= seq![x, y] by {
+        assert((((x as u16) | ((y as u16) << 8)) as u8) == x) by(bit_vector);
+        assert((((x as u16) | ((y as u16) << 8)) >> 8) as u8 == y) by(bit_vector);
+    }
+    assert(wire::le16(fields.0.wire_code()) =~= seq![bytes[40], bytes[41]]);
+    assert(wire::le16(fields.1) =~= seq![bytes[42], bytes[43]]);
+    assert(fields.5.wire_code() == bytes[44]);
+    assert(bytes.subrange(40, 45) =~= seq![bytes[40], bytes[41], bytes[42], bytes[43], bytes[44]]);
+    assert(wire::header_wire(fields.0, fields.1, fields.5)
+        =~= seq![bytes[40], bytes[41], bytes[42], bytes[43], bytes[44]]);
+    vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
+    assert(bytes.subrange(45, 53) =~= vstd::bytes::spec_u64_to_le_bytes(fields.4));
+    assert(bytes.subrange(53, 61) =~= vstd::bytes::spec_u64_to_le_bytes(fields.2.len() as u64));
+    assert(bytes.subrange(61, 69) =~= vstd::bytes::spec_u64_to_le_bytes(fields.3.len() as u64));
+    assert(fields.3.len() <= usize::MAX);
+    assert(bytes.subrange(69, refs) == fields.2);
+    assert(bytes.subrange(45, refs) =~= bytes.subrange(45, 53) + bytes.subrange(53, 61)
+        + bytes.subrange(61, 69) + bytes.subrange(69, refs));
+    assert(bytes =~= bytes.subrange(0, 40) + bytes.subrange(40, 45)
+        + bytes.subrange(45, refs) + bytes.subrange(refs, bytes.len() as int));
+}
+
 /// Replay a complete reference-free record against an arbitrary prior index.
 fn replay_placement(map:&mut std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,offset:u64,
     frame:&[u8],source:&ObjectRecord,scheme:Scheme,id:ObjectId,sum:[u8;32])
