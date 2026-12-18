@@ -1,10 +1,100 @@
 //! Preserve the folded mount watermark through the production leaf rebuild.
 use vstd::prelude::*;
-use crate::{ObjectId, checkpoint_coalesce as coalesce, checkpoint_descent::Loaded,
+use crate::{ObjectId, checkpoint_branch_writer as branch, checkpoint_coalesce as coalesce, checkpoint_descent::Loaded,
     checkpoint_entries::Row, checkpoint_leaf_rebuild as rebuild, checkpoint_partition as partition,
     checkpoint_window as window, hosted_mount_generation::mount_watermark_address};
 
 verus! {
+
+spec fn leaf_path(path: Seq<Loaded>, leaf: Loaded, root: Loaded) -> bool {
+    &&& path.len() > 0 && path.first() == leaf && path.last() == root
+    &&& forall|i: int| 0 <= i < path.len() - 1 ==>
+        branch::page_children(#[trigger] path[i + 1]).contains(branch::page_pointer_image(path[i]))
+}
+
+proof fn parent_in_level(
+    level: Seq<Loaded>, count: nat, child: Loaded,
+) -> (parent: Loaded)
+    requires count <= level.len(),
+        branch::level_children(level, count).contains(branch::page_pointer_image(child)),
+    ensures level.take(count as int).contains(parent),
+        branch::page_children(parent).contains(branch::page_pointer_image(child)),
+    decreases count,
+{
+    reveal_with_fuel(branch::level_children, 2);
+    assert(count > 0);
+    let last = level[count - 1];
+    let key = branch::page_pointer_image(child);
+    if branch::page_children(last).contains(key) {
+        assert(level.take(count as int)[count - 1] == last);
+        last
+    } else {
+        let prior = branch::level_children(level, (count - 1) as nat);
+        let joined = prior + branch::page_children(last);
+        assert(joined.contains(key));
+        let index = choose|i: int| 0 <= i < joined.len() && joined[i] == key;
+        assert(index < prior.len());
+        assert(prior[index] == key);
+        let parent = parent_in_level(level, (count - 1) as nat, child);
+        let prefix = level.take(count - 1);
+        let i = choose|i: int| 0 <= i < count - 1 && #[trigger] prefix[i] == parent;
+        assert(level[i] == prefix[i]);
+        assert(level.take(count as int)[i] == parent);
+        parent
+    }
+}
+
+proof fn path_from_rebuilt_leaf(
+    levels: Seq<Seq<Loaded>>, base: Seq<Loaded>, root: Loaded,
+    leaf: Loaded, depth: int,
+) -> (path: Seq<Loaded>)
+    requires branch::rooted(levels, base, root), base.contains(leaf), 0 <= depth < levels.len(),
+    ensures leaf_path(path, leaf, path.last()), levels[depth].contains(path.last()),
+    decreases depth,
+{
+    if depth == 0 {
+        seq![leaf]
+    } else {
+        let prior = path_from_rebuilt_leaf(levels, base, root, leaf, depth - 1);
+        let child = prior.last();
+        let lower = levels[depth - 1];
+        let upper = levels[depth];
+        let i = choose|i: int| 0 <= i < lower.len() && #[trigger] lower[i] == child;
+        let pointers = lower.map(|_: int, p: Loaded| branch::page_pointer_image(p));
+        assert(pointers[i] == branch::page_pointer_image(child));
+        assert(branch::level_children(upper, upper.len()) == pointers);
+        let parent = parent_in_level(upper, upper.len(), child);
+        assert(upper.take(upper.len() as int) =~= upper);
+        let path = prior.push(parent);
+        assert forall|j: int| 0 <= j < path.len() - 1 implies
+            branch::page_children(#[trigger] path[j + 1]).contains(branch::page_pointer_image(path[j])) by {
+            if j + 1 < prior.len() {
+                assert(path[j + 1] == prior[j + 1] && path[j] == prior[j]);
+            } else {
+                assert(path[j + 1] == parent && path[j] == child);
+            }
+        }
+        path
+    }
+}
+
+/// A successful production root build supplies the rooted level witness.
+/// Starting from the rebuilt leaf's exact slot, retain all pointer hops.
+proof fn root_reaches_watermark_leaf(
+    levels: Seq<Seq<Loaded>>, base: Seq<Loaded>, root: Loaded, leaf: Loaded,
+    local_row: int, bytes: Seq<u8>,
+) -> (path: Seq<Loaded>)
+    requires branch::rooted(levels, base, root),
+        base.contains(leaf), 0 <= local_row < coalesce::leaf_images(leaf).len(),
+        coalesce::leaf_images(leaf)[local_row] == (mount_watermark_address(), Ok(bytes)),
+    ensures leaf_path(path, leaf, root),
+        coalesce::leaf_images(path.first())[local_row] == (mount_watermark_address(), Ok(bytes)),
+{
+    let path = path_from_rebuilt_leaf(levels, base, root, leaf, levels.len() as int - 1);
+    assert(levels.last() == seq![root]);
+    assert(path.last() == root);
+    path
+}
 
 /// The selected slot reaches the same position in the rebuilt leaf stream.
 /// Reusing windows, packing new pages and merging pages preserve that order.

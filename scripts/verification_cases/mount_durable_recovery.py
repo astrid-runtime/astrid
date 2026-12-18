@@ -440,6 +440,15 @@ def defects():
             ),
         ),
         (
+            "checkpoint branch path skips the selected watermark leaf",
+            Path("verification/hosted_watermark_leaf_rebuild.rs"),
+            lambda text: replace_once(
+                text,
+                "    assert(path.last() == root);\n    path",
+                "    assert(path.last() == root);\n    seq![root]",
+            ),
+        ),
+        (
             "retained projection certification omits the authenticated record check",
             Path("verification/hosted_checkpoint_compaction.rs"),
             lambda text: replace_once(
