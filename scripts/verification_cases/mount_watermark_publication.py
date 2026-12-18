@@ -138,6 +138,15 @@ def defects():
             ),
         ),
         (
+            "mount restart ignores the delivered sync topic",
+            Path("verification/hosted_mount_boot_recovery.rs"),
+            lambda text: replace_once(
+                text,
+                "                actual_topic, expected_topic, (captured, device, retired_id),",
+                "                expected_topic, expected_topic, (captured, device, retired_id),",
+            ),
+        ),
+        (
             "mount sync treats a read grant as cross-owner write authority",
             Path("crates/astrid-kernel/src/kernel_router/admin/storage_mount_handlers/authority.rs"),
             lambda text: replace_once(
