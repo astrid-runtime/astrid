@@ -690,8 +690,9 @@ fn spawn_mount_ingress_with_boot_authority<K, Bus, Task, Select, Start>(
     Ok((task, Ghost((selected.0, selected.1, bus))))
 }
 
-/// At a receive snapshot, lag moves the cursor to the oldest retained slot.
-/// An overwritten or already consumed ordinal cannot be returned by this poll.
+/// At a stable receive snapshot, lag moves the cursor to the oldest retained
+/// slot. Ordinals count successful broadcasts, including non-IPC events, and
+/// are independent of the sequence stamp carried inside the IPC envelope.
 fn next_ordinal(next: u64, capacity: u64, cursor: u64) -> (out: Option<u64>)
     requires cursor <= next,
     ensures out == {
@@ -707,6 +708,39 @@ fn next_ordinal(next: u64, capacity: u64, cursor: u64) -> (out: Option<u64>)
     if effective < next { Some(effective) } else { None }
 }
 
+/// Any number of lag observations between receive polls advances the
+/// cursor to the latest oldest-retained position. An overwritten ordinal
+/// cannot reappear after a later overwrite.
+proof fn compose_lag_cursors(initial: int, tails: Seq<int>, capacity: int, count: nat)
+    requires 0 <= initial, 0 < capacity, count <= tails.len(),
+        forall|i: int| 0 <= i < tails.len() ==> 0 <= #[trigger] tails[i],
+        forall|i: int, j: int|
+            #![trigger tails[i], tails[j]]
+            0 <= i <= j < tails.len() ==> tails[i] <= tails[j],
+    ensures cursor_after_lag(initial, tails, capacity, count) == if count == 0 { initial } else {
+        let oldest = tails[count - 1] - capacity;
+        if initial >= oldest { initial } else { oldest }
+    },
+    decreases count,
+{
+    if count > 0 {
+        compose_lag_cursors(initial, tails, capacity, (count - 1) as nat);
+        if count > 1 {
+            assert(tails[count - 2] <= tails[count - 1]);
+        }
+    }
+}
+
+spec fn cursor_after_lag(initial: int, tails: Seq<int>, capacity: int, count: nat) -> int
+    recommends count <= tails.len(),
+    decreases count,
+{
+    if count == 0 { initial } else {
+        let prior = cursor_after_lag(initial, tails, capacity, (count - 1) as nat);
+        let oldest = tails[count - 1] - capacity;
+        if prior >= oldest { prior } else { oldest }
+    }
+}
 
 // The first sync dispatched for the retired ID must resolve against
 // the live table installed on the claimed kernel.
@@ -715,6 +749,7 @@ fn first_retired_mount_sync_at_native_ingress<K, Uid: Copy, Device: Copy, Bus, T
     retired_id: u128, captured: Option<Option<Uid>>, grants: &crate::mount_management_authority::MountGrants,
     device: Device, actual_topic: &str, expected_topic: &str, subscribed: bool,
     published: u64, next: u64, capacity: u64, cursor: u64,
+    Ghost(lag_tails): Ghost<Seq<int>>,
     submitted_sequence: u64, allocated_sequence: u64, mismatched: u8,
     unauthorized: u8, missing: u8, stale: u8,
     bus_of: BusOf, table_of: TableOf, lookup: Lookup, authorize: Authorize, live: Live, acquire: Acquire,
@@ -724,7 +759,11 @@ fn first_retired_mount_sync_at_native_ingress<K, Uid: Copy, Device: Copy, Bus, T
         Authorize: FnOnce(Lease) -> Result<Lease, u8>, Live: FnOnce(&Lease) -> bool,
         Acquire: FnOnce(&Lease) -> Option<Permit>,
     requires
-        cursor <= next,
+        cursor <= next, capacity > 0,
+        forall|i: int| 0 <= i < lag_tails.len() ==> 0 <= #[trigger] lag_tails[i] <= next,
+        forall|i: int, j: int|
+            #![trigger lag_tails[i], lag_tails[j]]
+            0 <= i <= j < lag_tails.len() ==> lag_tails[i] <= lag_tails[j],
         forall|kernel: K| boot == Ok(kernel) ==> #[trigger] bus_of.requires((&kernel,)),
         forall|kernel: K, bus: Bus| boot == Ok(kernel) && #[trigger] bus_of.ensures((&kernel,), bus)
             ==> #[trigger] table_of.requires((kernel, bus)),
@@ -758,6 +797,21 @@ fn first_retired_mount_sync_at_native_ingress<K, Uid: Copy, Device: Copy, Bus, T
                 );
             let mut sequence = submitted_sequence;
             crate::bus_publication::stamp_sequence(&mut sequence, allocated_sequence);
+            proof {
+                let through_poll = lag_tails.push(next as int);
+                assert forall|i: int| 0 <= i < through_poll.len() implies 0 <= #[trigger] through_poll[i] by {
+                    if i < lag_tails.len() { assert(through_poll[i] == lag_tails[i]); }
+                }
+                assert forall|i: int, j: int|
+                    #![trigger through_poll[i], through_poll[j]]
+                    0 <= i <= j < through_poll.len() implies through_poll[i] <= through_poll[j] by {
+                    if i < lag_tails.len() { assert(through_poll[i] == lag_tails[i]); }
+                    if j < lag_tails.len() { assert(through_poll[j] == lag_tails[j]); }
+                }
+                compose_lag_cursors(cursor as int, through_poll, capacity as int, through_poll.len());
+                assert(cursor_after_lag(cursor as int, through_poll, capacity as int, through_poll.len())
+                    == if cursor >= next as int - capacity { cursor as int } else { next as int - capacity });
+            }
             let delivered = next_ordinal(next, capacity, cursor) == Some(published);
             let queued = crate::bus_publication::broadcast(
                 &bus, (sequence, envelope), (),
@@ -857,7 +911,7 @@ pub(crate) fn fresh_mount_ingress_denies_retired_sync(
     first_retired_mount_sync_at_native_ingress(
         boot, claimed, listener, no_listener, retired_id, Some(Some(())), &grants,
         (), "astrid.v1.admin.storage.mount.sync", "astrid.v1.admin.storage.mount.sync",
-        true, 0, 1, 1, 0, u64::MAX, 1, missing, missing, missing, missing,
+        true, 0, 1, 1, 0, Ghost(Seq::empty()), u64::MAX, 1, missing, missing, missing, missing,
         |kernel: &(u64, HashMap<u128, u64>)| -> (bus: u64) ensures bus == kernel.0 { kernel.0 },
         |(selected, mut live): (u64, HashMap<u128, u64>), bus: u64| -> (table: HashMap<u128, u64>)
             requires selected == watermark, hash_map_inv(&live), live@ == Map::empty(),
