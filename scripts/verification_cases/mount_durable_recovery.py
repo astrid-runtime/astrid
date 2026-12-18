@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "retained WAL permits a replacement root below the acknowledged mount watermark",
+            Path("crates/astrid-storage/src/engine/durable/wal/root_batch.rs"),
+            lambda text: replace_once(
+                text,
+                "                matches Some((ns,sequence)) && ns==namespace && sequence>=minimum),",
+                "                matches Some((ns,sequence)) && ns==namespace),",
+            ),
+        ),
+        (
             "retained WAL root classification discards the historical observation",
             Path("crates/astrid-storage/src/engine/durable/wal/root_descriptor.rs"),
             lambda text: replace_once(text, "        Ok((bound,superseded))", "        Ok((bound,!superseded))"),

@@ -39,6 +39,45 @@ pub(in super::super) open spec fn prefix<P:Ord>(initial:Map<P,(RootState,u64)>,
     }
 }
 
+/// The selected owner keeps its acknowledged watermark across the
+/// successfully folded WAL prefix if each accepted replacement preserves it.
+pub(in super::super) proof fn preserves_owner_watermark<P:Ord>(
+    initial:Map<P,(RootState,u64)>, rows:Seq<BoundJournal<'_,P>>, n:nat,
+    scheme:root_wire::Scheme, owner:P, values:Map<RootState,Seq<u8>>,
+    namespace:u64, minimum:u64,
+)
+    requires
+        n<=rows.len(),
+        initial.contains_key(owner),values.contains_key(initial[owner].0),
+        crate::mount_watermark_codec::decoded_mount_watermark(values[initial[owner].0])
+            matches Some((ns,sequence)) && ns==namespace && sequence>=minimum,
+        forall|i:int| 0<=i<n && (#[trigger] rows[i].binding()).0==owner ==>
+            values.contains_key(rows[i].binding().3)
+            && (crate::mount_watermark_codec::decoded_mount_watermark(values[rows[i].binding().3])
+                matches Some((ns,sequence)) && ns==namespace && sequence>=minimum),
+    ensures ({
+        let final_history=prefix(initial,rows,n,scheme).history;
+        &&& final_history.contains_key(owner)
+        &&& values.contains_key(final_history[owner].0)
+        &&& crate::mount_watermark_codec::decoded_mount_watermark(values[final_history[owner].0])
+            matches Some((ns,sequence)) && ns==namespace && sequence>=minimum
+    }),
+    decreases n,
+{
+    if n>0 {
+        let prior=(n-1) as nat;
+        preserves_owner_watermark(initial,rows,prior,scheme,owner,values,namespace,minimum);
+        let before=prefix(initial,rows,prior,scheme);
+        let after=prefix(initial,rows,n,scheme);
+        let (changed,_,_,replacement,_)=rows[prior as int].binding();
+        if before.history[owner]!=after.history[owner] {
+            assert(changed==owner);
+            assert(after.history[owner].0==replacement);
+            assert(values.contains_key(replacement));
+        }
+    }
+}
+
 proof fn frozen<P:Ord>(initial:Map<P,(RootState,u64)>,rows:Seq<BoundJournal<'_,P>>,
     failed:nat,end:nat,scheme:root_wire::Scheme)
     requires failed<=end<=rows.len(),prefix(initial,rows,failed,scheme).error.is_some(),

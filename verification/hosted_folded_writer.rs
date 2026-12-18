@@ -419,4 +419,36 @@ fn retire_queue<B,M,S,H,F,A,R>(history:&mut BTreeMap<u64,(crate::RootState,u64)>
     }
 }
 
+/// Bind the returned table from the production batch fold to the same
+/// mount watermark lower bound as the recovered predecessor.
+fn fold_preserving_mount_watermark<P:Ord>(
+    history:&mut BTreeMap<P,(crate::RootState,u64)>,
+    rows:Vec<crate::wal_root_history::BoundJournal<'_,P>>,scheme:Scheme,
+    Ghost(owner):Ghost<P>,Ghost(values):Ghost<Map<crate::RootState,Seq<u8>>>,
+    namespace:u64,minimum:u64,
+) -> (out:Result<Vec<Vec<u8>>,crate::wal_root_history::BatchError>)
+    requires
+        vstd::laws_cmp::obeys_cmp::<P>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<P>(),
+        btree_map_inv(old(history)),
+        old(history)@.contains_key(owner),values.contains_key(old(history)@[owner].0),
+        crate::mount_watermark_codec::decoded_mount_watermark(values[old(history)@[owner].0])
+            matches Some((ns,sequence)) && ns==namespace && sequence>=minimum,
+        forall|i:int| 0<=i<rows.len() && (#[trigger] rows@[i].binding()).0==owner ==>
+            values.contains_key(rows@[i].binding().3)
+            && (crate::mount_watermark_codec::decoded_mount_watermark(values[rows@[i].binding().3])
+                matches Some((ns,sequence)) && ns==namespace && sequence>=minimum),
+    ensures out.is_ok() ==> {
+        &&& final(history)@.contains_key(owner)
+        &&& values.contains_key(final(history)@[owner].0)
+        &&& crate::mount_watermark_codec::decoded_mount_watermark(values[final(history)@[owner].0])
+            matches Some((ns,sequence)) && ns==namespace && sequence>=minimum
+    },
+{
+    proof {
+        crate::wal_root_history::batch::preserves_owner_watermark(
+            history@,rows@,rows.len() as nat,scheme,owner,values,namespace,minimum);
+    }
+    crate::wal_root_history::fold_batch(history,rows,scheme)
+}
+
 }
