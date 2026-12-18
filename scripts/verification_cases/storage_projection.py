@@ -399,8 +399,8 @@ def consumer_defects():
         ("addressed marker write", cold, "&& head_writes(owner,path.last(),load,key,present)", "&& true", cold),
         ("retained marker", cold, "ensures pair.0.overlay.presence(key)==Some(present)",
          "ensures pair.0.overlay.presence(key).is_some()", replay),
-        ("reopen decision", replay, "(kind is Revoked ==> a is Revoked) && (single_use ==> !(a is Allowed)),\n        Err",
-         "(single_use ==> !(a is Allowed)),\n        Err", replay),
+        ("reopen decision", replay, "    kind is Revoked ==> admission is Revoked\n}",
+         "    true\n}", replay),
     ]:
         yield (
             f"cold marker recovery loses {label}", path,

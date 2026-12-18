@@ -606,6 +606,18 @@ fn reopen_from_pages<I,T,V,E,R,C,F>(rev_id:Option<I>,used_id:Option<I>,rev_read:
     Ok(token_authority::status(&live,&target).admit(single_use))
 }
 
+#[verifier::opaque]
+spec fn cold_reopen_denies_revoked(kind: Marker, admission: Admission) -> bool {
+    kind is Revoked ==> admission is Revoked
+}
+
+proof fn retain_cold_reopen_denial(kind: Marker, admission: Admission)
+    requires cold_reopen_denies_revoked(kind, admission),
+    ensures kind is Revoked ==> admission is Revoked,
+{
+    reveal(cold_reopen_denies_revoked);
+}
+
 // Run both real namespace scans on the projection roots and overlays. The
 // selected projection comes from cold replay of the owner-addressed component.
 fn reopen_after_delta<P,B,V,T,W,E,L,M,R,C,F>(kind:Marker,target:Id,single_use:bool,
@@ -624,7 +636,7 @@ fn reopen_after_delta<P,B,V,T,W,E,L,M,R,C,F>(kind:Marker,target:Id,single_use:bo
         crate::projection_recovery::recovered(&owner,head,load,measure,if kind is Revoked {*revoked} else {*consumed}),
         if kind is Revoked {consumed.0.overlay.ordered_snapshot()} else {revoked.0.overlay.ordered_snapshot()},
     ensures match out {
-        Ok(a) => (kind is Revoked ==> a is Revoked) && (single_use ==> !(a is Allowed)),
+        Ok(a) => cold_reopen_denies_revoked(kind, a) && (single_use ==> !(a is Allowed)),
         Err(RecoveryError::Page(Marker::Revoked,e)) => read_failed(rev_read,e),
         Err(RecoveryError::Page(Marker::Consumed,e)) => read_failed(used_read,e),
         Err(RecoveryError::Decoder(_,e)) => decoder_failed(legacy,e),
@@ -641,8 +653,10 @@ fn reopen_after_delta<P,B,V,T,W,E,L,M,R,C,F>(kind:Marker,target:Id,single_use:bo
             assert(marker_in_snapshot(kind,target,consumed.0.tree,used_read,consumed.0.overlay.root));
         }
     }
-    reopen_from_pages(revoked.0.tree,consumed.0.tree,rev_read,used_read,
-        revoked.0.overlay.root.as_ref(),consumed.0.overlay.root.as_ref(),target,single_use,legacy)
+    let out = reopen_from_pages(revoked.0.tree,consumed.0.tree,rev_read,used_read,
+        revoked.0.overlay.root.as_ref(),consumed.0.overlay.root.as_ref(),target,single_use,legacy);
+    proof { reveal(cold_reopen_denies_revoked); }
+    out
 }
 
 enum ReopenError<E> { Projection(crate::projection_recovery::Error<E>), Namespace(RecoveryError<E>) }
@@ -680,7 +694,11 @@ fn decode_then_reopen<'a,P,S,B,V,T,W,E,L,M,I,K,D,A,R,C,F>(owner:&'a P,head:crate
     let (revoked,consumed)=match kind {Marker::Revoked=>(&selected,other),Marker::Consumed=>(other,&selected)};
     match reopen_after_delta::<P,B,V,T,W,E,L,M,R,C,F>(kind,target,single_use,revoked,consumed,rev_read,used_read,legacy,
         Ghost(*owner),head,Ghost(reader),Ghost(measured),Ghost(text),Ghost(path)) {
-        Ok(a)=>Ok(a),Err(e)=>Err(ReopenError::Namespace(e)),
+        Ok(a) => {
+            proof { retain_cold_reopen_denial(kind, a); }
+            Ok(a)
+        },
+        Err(e) => Err(ReopenError::Namespace(e)),
     }
 }
 
