@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "durable watermark acknowledgement substitutes the sampled root for the committed root",
+            Path("verification/hosted_kv_root_publication.rs"),
+            lambda text: replace_once(
+                text,
+                "    let root=ack.outcome().root();\n    let next=sequence+1;",
+                "    let root=previous;\n    let next=sequence+1;",
+            ),
+        ),
+        (
             "mount worker delivers a receipt after the caller stops waiting",
             Path("verification/hosted_mount_id_history.rs"),
             lambda text: replace_once(

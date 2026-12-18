@@ -513,6 +513,51 @@ pub(crate) fn read_acknowledged_system_watermark<P,D,C,H,Load,W>(
         Ghost(arena),Ghost(index),Ghost(rows),Ghost(expected))
 }
 
+/// Bind the commit group's journal acknowledgement and its exact System
+/// delta to the durable reservation step, even when delivery is lost.
+#[verifier::spinoff_prover]
+fn acknowledge_durable_watermark_step<P,W>(
+    graph:&Graph<P>, system:&P, previous:RootState, namespace:u64, sequence:u64,
+    ack:crate::commit_outcome::Acknowledged<crate::group_receipt::Publication<crate::ArenaLocation,W>>,
+    frame:crate::ArenaLocation, registry_checked:bool, delivered:bool,
+    predecessor:&crate::delta_writer::DeltaPredecessor, totals:crate::checkpoint_totals::NodeTotals,
+    version:ObjectFormatVersion, Ghost(rows):Ghost<Seq<crate::delta_mutation::Mutation>>,
+) -> (out:(crate::hosted_mount_id_history::DurableMountRoot,Option<u64>))
+    requires
+        graph.links(*system,Some(previous),graph.records@[graph.component],version),
+        ack.binding().0.binding().0==graph.selected.binding().2,
+        ack.binding().1==Some(crate::group_receipt::Publication::Journal(frame)),
+        registry_checked,
+        sequence<u64::MAX,
+        crate::delta_writer::encodes(graph.records@[graph.component],version,
+            predecessor.head,predecessor.depth,predecessor.bytes,rows,totals),
+        rows.len()==1, rows[0].key@==crate::hosted_mount_generation::mount_watermark_address(),
+        rows[0].value matches Some(crate::checkpoint_value::ValueSlot::Inline(bytes))
+            && crate::mount_watermark_codec::decoded_mount_watermark(bytes@)
+                ==Some((namespace,(sequence+1) as u64)),
+    ensures
+        out.0.root==ack.binding().0.binding().0,
+        out.0.sequence as int==sequence as int+1,
+        out.1==if delivered {Some(out.0.sequence)} else {None},
+        crate::hosted_mount_id_history::worker_step(
+            crate::hosted_mount_id_history::DurableMountRoot {root:previous,sequence},
+            crate::hosted_mount_id_history::WorkerCommit {
+                sampled:crate::hosted_mount_id_history::DurableMountRoot {root:previous,sequence},
+                replacement:graph.selected.binding().2.commit, observed_sequence:sequence,
+                registry_checked, deliver:delivered,
+            },out.0),
+{
+    use crate::hosted_mount_id_history::{DurableMountRoot,WorkerCommit,delivered_worker_sequence};
+    let before=DurableMountRoot {root:previous,sequence};
+    let root=ack.outcome().root();
+    let next=sequence+1;
+    let after=DurableMountRoot {root,sequence:next};
+    let attempt=WorkerCommit {sampled:before,replacement:root.commit,observed_sequence:sequence,
+        registry_checked,deliver:delivered};
+    let received=if delivered {Some(root)} else {None};
+    (after,delivered_worker_sequence(before,after,attempt,received))
+}
+
 /// Carry the acknowledged System watermark into the first post-restart mount lookup.
 #[verifier::spinoff_prover]
 pub(crate) fn deny_retired_sync_after_acknowledged_restart<P,D,C,H,Load,W>(

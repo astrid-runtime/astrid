@@ -20,18 +20,18 @@ use crate::{ObjectId, RootState};
 
 /// The durable head and the watermark projected from that same head.
 #[derive(Clone, Copy)]
-struct DurableMountRoot {
-    root: RootState,
-    sequence: u64,
+pub(super) struct DurableMountRoot {
+    pub(super) root: RootState,
+    pub(super) sequence: u64,
 }
 
-struct WorkerCommit {
-    sampled: DurableMountRoot,
-    replacement: ObjectId,
-    observed_sequence: u64,
-    registry_checked: bool,
+pub(super) struct WorkerCommit {
+    pub(super) sampled: DurableMountRoot,
+    pub(super) replacement: ObjectId,
+    pub(super) observed_sequence: u64,
+    pub(super) registry_checked: bool,
     /// True only when this caller received the worker's validated receipt.
-    deliver: bool,
+    pub(super) deliver: bool,
 }
 
 enum DurableRootStep {
@@ -39,7 +39,7 @@ enum DurableRootStep {
     Unrelated,
 }
 
-spec fn worker_commits(before: DurableMountRoot, attempt: WorkerCommit) -> bool {
+pub(super) open spec fn worker_commits(before: DurableMountRoot, attempt: WorkerCommit) -> bool {
     attempt.registry_checked && attempt.observed_sequence == attempt.sampled.sequence
         && attempt.sampled.root == before.root && attempt.sampled.sequence == before.sequence
         && before.sequence < u64::MAX && before.root.generation.value() < u64::MAX
@@ -47,7 +47,7 @@ spec fn worker_commits(before: DurableMountRoot, attempt: WorkerCommit) -> bool 
 
 /// A root conflict leaves the effective head intact. An accepted publication
 /// advances the head even if receipt validation or delivery later fails.
-spec fn worker_step(before: DurableMountRoot, attempt: WorkerCommit, after: DurableMountRoot) -> bool {
+pub(super) open spec fn worker_step(before: DurableMountRoot, attempt: WorkerCommit, after: DurableMountRoot) -> bool {
     if worker_commits(before, attempt) {
         after.root.commit == attempt.replacement
             && after.root.generation.value() as int == before.root.generation.value() as int + 1
@@ -88,7 +88,7 @@ proof fn monotone_worker_history(roots: Seq<DurableMountRoot>, attempts: Seq<Dur
 
 /// A publication receipt must name the exact successor of the sampled root
 /// and cannot be used to issue an ID for a comparison miss or a conflict.
-fn delivered_worker_sequence(
+pub(super) fn delivered_worker_sequence(
     before: DurableMountRoot, after: DurableMountRoot, attempt: WorkerCommit,
     receipt: Option<RootState>,
 ) -> (out: Option<u64>)
