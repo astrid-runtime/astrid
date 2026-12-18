@@ -63,8 +63,11 @@ replayed namespace. Its native adapters must establish that readback
 relation against the hosted extent table. Native reads now use the
 checked exact-key region selector under the existing state lock. An
 in-bounds read proof joins that selected entry with the checked
-zero-fill, paged-base and overlay precedence. The layer adapter still
-must establish each byte from the actual recovered extent traversal.
+zero-fill, paged-base and overlay precedence. Given the selected ordered base and overlay entries, the production
+extent copier now composes across the full window. It clips every
+base copy to the recovered truncation boundary, starts holes at zero,
+and applies the overlay last. Connecting the native page and overlay
+iterators to those exact ordered selections remains open.
 The checked composition
 now sends that opened journal directly to the snapshot scanner and
 derives the acknowledged watermark lower bound from the returned

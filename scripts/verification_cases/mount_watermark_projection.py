@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "recovered paged region read ignores the base truncation boundary",
+            Path("verification/hosted_reclaim_crash/readback.rs"),
+            lambda text: replace_once(
+                text,
+                "        read_paged_extent(media,row,offset,end,base_end,buffer)?;",
+                "        read_paged_extent(media,row,offset,end,end,buffer)?;",
+            ),
+        ),
+        (
             "hosted recovered region selection refuses a present region",
             Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
             lambda text: replace_once(

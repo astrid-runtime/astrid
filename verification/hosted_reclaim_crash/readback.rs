@@ -268,4 +268,75 @@ pub(crate) fn read_recovered_region_window<'a,V,S,Layers>(
     Ok(())
 }
 
+/// Run the same clipped extent copier as the paged region visitor
+/// over every selected base entry. Later selected entries win.
+fn read_recovered_paged_base<M:crate::hosted_volume_reclaim_region::ExtentInput>(
+    media:&M,rows:&[crate::hosted_volume_reclaim_region::ReadExtent],
+    offset:u64,end:u64,base_end:u64,buffer:&mut [u8],
+) -> (out:Result<(),crate::hosted_volume_reclaim_region::CopyExtentError<M::Error>>)
+    requires offset<=end, base_end<=end, end as int-offset<=old(buffer).len(),
+    ensures final(buffer).len()==old(buffer).len(),
+        out.is_ok() ==> final(buffer)@==crate::hosted_volume_reclaim_region::painted(
+            media.image(),rows@,rows.len() as nat,old(buffer)@,offset,base_end,
+        ),
+{
+    use crate::hosted_volume_reclaim_region::{painted,read_paged_extent,paint_extent};
+    let mut index=0usize;
+    while index<rows.len()
+        invariant index<=rows.len(),buffer.len()==old(buffer).len(),
+            offset<=end,base_end<=end,end as int-offset<=buffer.len(),
+            buffer@==painted(media.image(),rows@,index as nat,old(buffer)@,offset,base_end),
+        decreases rows.len()-index,
+    {
+        let row=rows[index];
+        let ghost prior=buffer@;
+        read_paged_extent(media,row,offset,end,base_end,buffer)?;
+        proof {
+            reveal_with_fuel(painted,1);
+            let clipped=if row.stop<base_end {row.stop} else {base_end};
+            let first=if row.start>offset {row.start} else {offset};
+            let last=if row.stop<base_end {row.stop} else {base_end};
+            assert(first==if row.start>offset {row.start} else {offset});
+            assert(clipped<=base_end && last==clipped);
+            assert(paint_extent(media.image(),prior,row.start,clipped,row.physical,offset,end)
+                ==paint_extent(media.image(),prior,row.start,row.stop,row.physical,offset,base_end));
+            assert(buffer@==painted(media.image(),rows@,(index as nat)+1,old(buffer)@,offset,base_end));
+        }
+        index=index.saturating_add(1);
+    }
+    Ok(())
+}
+
+/// Compose actual paged copies and the native overlay fold. Bytes beyond
+/// the base truncation boundary retain zero unless covered by an overlay.
+fn read_recovered_paged_and_overlay<M:crate::hosted_volume_reclaim_region::ExtentInput>(
+    media:&M,base:&[crate::hosted_volume_reclaim_region::ReadExtent],
+    overlay:&[crate::hosted_volume_reclaim_region::ReadExtent],
+    offset:u64,end:u64,base_end:u64,buffer:&mut [u8],
+) -> (out:Result<(),crate::hosted_volume_reclaim_region::CopyExtentError<M::Error>>)
+    requires offset<=end,base_end<=end,end as int-offset==old(buffer).len(),
+    ensures final(buffer).len()==old(buffer).len(),
+        out.is_ok() ==> final(buffer)@==crate::hosted_volume_reclaim_region::painted(
+            media.image(),overlay@,overlay.len() as nat,
+            crate::hosted_volume_reclaim_region::painted(
+                media.image(),base@,base.len() as nat,Seq::new(old(buffer).len() as nat,|_|0u8),
+                offset,base_end,
+            ),offset,end,
+        ),
+{
+    use crate::hosted_volume_reclaim_region::apply_overlay;
+    let mut index=0usize;
+    while index<buffer.len()
+        invariant index<=buffer.len(),buffer.len()==old(buffer).len(),
+            forall|at:int| 0<=at<index ==> #[trigger] buffer@[at]==0,
+        decreases buffer.len()-index,
+    {
+        buffer[index]=0;
+        index=index.saturating_add(1);
+    }
+    assert(buffer@ =~= Seq::new(buffer.len() as nat,|_|0u8));
+    read_recovered_paged_base(media,base,offset,end,base_end,buffer)?;
+    apply_overlay(media,overlay,offset,end,buffer)
+}
+
 }
