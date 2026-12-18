@@ -68,4 +68,27 @@ pub(crate) fn visit_leaf_range<T:Copy,V:LeafRangeVisitor<T>,Bounds>(
     Ok(())
 }
 
+/// Dispatch each child once, in the decoded branch's stored order.
+pub(crate) fn visit_branch_children<T:Copy,V:LeafRangeVisitor<T>>(
+    children:&[T],visitor:&mut V,
+) -> (out:Result<(),V::Error>)
+    ensures out.is_ok() ==> final(visitor).visited()==old(visitor).visited()+children@,
+{
+    let mut index=0usize;
+    while index<children.len()
+        invariant index<=children.len(),
+            visitor.visited()==old(visitor).visited()+children@.take(index as int),
+        decreases children.len()-index,
+    {
+        let child=children[index];
+        visitor.visit(child)?;
+        assert(children@.take(index as int+1) =~= children@.take(index as int).push(child));
+        assert((old(visitor).visited()+children@.take(index as int)).push(child)
+            =~= old(visitor).visited()+children@.take(index as int).push(child));
+        index=index.saturating_add(1);
+    }
+    assert(children@.take(index as int) =~= children@);
+    Ok(())
+}
+
 }

@@ -70,7 +70,11 @@ and applies the overlay last. At a decoded leaf, the checked range
 visitor selects the intersecting entries in their original order,
 and the byte proof consumes that exact selection. The remaining
 iterator work links the native recursive page traversal and overlay
-map enumeration to the selections used for the whole region.
+map enumeration to the selections used for the whole region. Native
+branch traversal now uses a verified dispatcher that invokes each
+entry in the decoded child slice once and in order. The state produced
+by each recursive callback still needs a correspondence proof from
+its selected descendant extents.
 The checked composition
 now sends that opened journal directly to the snapshot scanner and
 derives the acknowledged watermark lower bound from the returned

@@ -4,7 +4,7 @@ use std::io;
 
 use super::checkpoint_wire::{
     CountPage, LeafRangeVisitor, TreeCountError, checked_traversal_page, checked_visible_page,
-    verify_counted_tree, visit_leaf_range,
+    verify_counted_tree, visit_branch_children, visit_leaf_range,
 };
 use super::codec::{IndexedExtent, Page};
 use super::reference::{ExtentRange, PageRef};
@@ -126,9 +126,10 @@ fn visit(
         Page::Branch(children) => {
             // require_child enforces a strictly decreasing level and backward
             // physical identity. At most one bounded page is held per level.
-            for child in children {
-                visit(reader, child, range, visitor)?;
-            }
+            visit_branch_children(
+                &children,
+                &mut RangeVisitor(&mut |child| visit(reader, child, range, visitor)),
+            )?;
         },
     }
     Ok(())
@@ -136,12 +137,10 @@ fn visit(
 
 struct RangeVisitor<'a, F>(&'a mut F);
 
-impl<F: FnMut(IndexedExtent) -> io::Result<()>> LeafRangeVisitor<IndexedExtent>
-    for RangeVisitor<'_, F>
-{
+impl<T, F: FnMut(T) -> io::Result<()>> LeafRangeVisitor<T> for RangeVisitor<'_, F> {
     type Error = io::Error;
 
-    fn visit(&mut self, entry: IndexedExtent) -> io::Result<()> {
+    fn visit(&mut self, entry: T) -> io::Result<()> {
         (self.0)(entry)
     }
 }

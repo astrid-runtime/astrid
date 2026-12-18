@@ -8,7 +8,7 @@ use vstd::prelude::*;
 
 #[path = "range_visit.rs"]
 mod range_visit;
-pub(super) use range_visit::{LeafRangeVisitor, visit_leaf_range};
+pub(super) use range_visit::{LeafRangeVisitor, visit_branch_children, visit_leaf_range};
 
 verus! {
 

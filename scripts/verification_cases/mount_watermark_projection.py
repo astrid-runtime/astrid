@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "paged branch visits the first child in place of later children",
+            Path("crates/astrid-storage/src/volume/hosted/extent_index/range_visit.rs"),
+            lambda text: replace_once(
+                text,
+                "        let child=children[index];",
+                "        let child=children[0];",
+            ),
+        ),
+        (
             "recovered leaf reader discards the selected base entries",
             Path("verification/hosted_reclaim_crash/readback.rs"),
             lambda text: replace_once(
