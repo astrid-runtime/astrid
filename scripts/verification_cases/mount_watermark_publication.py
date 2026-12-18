@@ -151,8 +151,8 @@ def defects():
             Path("verification/hosted_mount_boot_recovery.rs"),
             lambda text: replace_once(
                 text,
-                "    let effective = cursor.max(oldest);",
-                "    let effective = cursor;",
+                "\n    else if distance > capacity { Some(tail.wrapping_sub(capacity)) }",
+                "\n    else if distance > capacity { Some(cursor) }",
             ),
         ),
         (

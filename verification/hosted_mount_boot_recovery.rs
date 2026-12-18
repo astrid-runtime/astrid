@@ -694,7 +694,7 @@ fn spawn_mount_ingress_with_boot_authority<K, Bus, Task, Select, Start>(
 /// slot. Ordinals count successful broadcasts, including non-IPC events, and
 /// are independent of the sequence stamp carried inside the IPC envelope.
 fn next_ordinal(next: u64, capacity: u64, cursor: u64) -> (out: Option<u64>)
-    requires cursor <= next,
+    requires cursor <= next, capacity > 0,
     ensures out == {
         let oldest = if next >= capacity { next as int - capacity } else { 0 };
         let effective = if cursor >= oldest { cursor as int } else { oldest };
@@ -703,9 +703,13 @@ fn next_ordinal(next: u64, capacity: u64, cursor: u64) -> (out: Option<u64>)
     out matches Some(ordinal) ==>
         ordinal < next && cursor <= ordinal && next as int - capacity <= ordinal,
 {
-    let oldest = if next >= capacity { next - capacity } else { 0 };
-    let effective = cursor.max(oldest);
-    if effective < next { Some(effective) } else { None }
+    proof {
+        let cycle = u64::MAX as int + 1;
+        vstd::arithmetic::div_mod::lemma_small_mod(next as nat, cycle as nat);
+        vstd::arithmetic::div_mod::lemma_small_mod(cursor as nat, cycle as nat);
+        wrapped_distance(next as int, cursor as int);
+    }
+    next_wrapped_ordinal(next, capacity, cursor)
 }
 
 /// Any number of lag observations between receive polls advances the
@@ -739,6 +743,56 @@ spec fn cursor_after_lag(initial: int, tails: Seq<int>, capacity: int, count: na
         let prior = cursor_after_lag(initial, tails, capacity, (count - 1) as nat);
         let oldest = tails[count - 1] - capacity;
         if prior >= oldest { prior } else { oldest }
+    }
+}
+
+/// Interpret a stable Tokio poll from wrapped indices. The logical distance
+/// from the cursor to the tail must fit in one counter cycle.
+fn next_wrapped_ordinal(tail: u64, capacity: u64, cursor: u64) -> (out: Option<u64>)
+    requires capacity > 0,
+    ensures out == {
+        let distance = tail.wrapping_sub(cursor);
+        if distance == 0 { None }
+        else if distance > capacity { Some(tail.wrapping_sub(capacity)) }
+        else { Some(cursor) }
+    },
+{
+    let distance = tail.wrapping_sub(cursor);
+    if distance == 0 { None }
+    else if distance > capacity { Some(tail.wrapping_sub(capacity)) }
+    else { Some(cursor) }
+}
+
+/// Encode two logical ordinals that are at most one cycle apart.
+proof fn wrapped_distance(tail: int, cursor: int)
+    requires 0 <= cursor <= tail, tail - cursor <= u64::MAX,
+    ensures
+        ((tail % (u64::MAX as int + 1)) as u64)
+            .wrapping_sub((cursor % (u64::MAX as int + 1)) as u64) == tail - cursor,
+{
+    let cycle = u64::MAX as int + 1;
+    let distance = tail - cursor;
+    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(tail, cycle);
+    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(cursor, cycle);
+    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(distance, cycle);
+    assert(tail == cursor + distance);
+    assert(tail % cycle == (cursor % cycle + distance) % cycle) by {
+        vstd::arithmetic::div_mod::lemma_add_mod_noop(cursor, distance, cycle);
+    }
+    let start = cursor % cycle;
+    let end = tail % cycle;
+    assert(0 <= start < cycle && 0 <= end < cycle);
+    if start + distance < cycle {
+        assert(end == start + distance) by {
+            vstd::arithmetic::div_mod::lemma_small_mod((start + distance) as nat, cycle as nat);
+        }
+    } else {
+        let remainder = start + distance - cycle;
+        assert(end == remainder) by {
+            vstd::arithmetic::div_mod::lemma_add_mod_noop(remainder, cycle, cycle);
+            vstd::arithmetic::div_mod::lemma_small_mod(remainder as nat, cycle as nat);
+            assert(cycle % cycle == 0);
+        }
     }
 }
 
