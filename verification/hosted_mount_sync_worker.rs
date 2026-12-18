@@ -282,7 +282,7 @@ fn mount_sync_drain_witnesses(id: u64, allocation: u64)
 fn cancelled_sync_with_live_peer(
     id: u128, allocation: u64,
     namespace: u64, retired_sequence: u64, recovered: u64, admissions: &[(u64, u128, u64, bool)],
-    recovered_row: &[u8], history: Ghost<Seq<(u64, u64)>>, indices: Ghost<(int, int)>,
+    recovered_root: crate::RootState, recovered_row: Vec<u8>, history: Ghost<Seq<(u64, u64)>>, indices: Ghost<(int, int)>,
 ) -> (out: (Result<u64, u8>, bool))
     requires
         namespace < (1u64 << 58),
@@ -353,9 +353,17 @@ fn cancelled_sync_with_live_peer(
         |lease: u64| -> Result<u64, u8> { Ok(lease) },
     );
     assert(restarted == Some(Ok(None)));
-    let row = crate::mount_watermark_codec::read_mount_watermark_row(Some(recovered_row));
-    assert(row == Ok(Some((namespace, recovered))));
-    let (namespace, recovered) = row.ok().unwrap().unwrap();
+    let ghost row_bytes = recovered_row@;
+    let sequence = crate::hosted_mount_generation::read_mount_sequence_at_root(
+        recovered_root, namespace, recovered, 2u8, 3u8,
+        |root: crate::RootState, key: Vec<u8>| -> (row: Result<Option<Vec<u8>>, u8>)
+            requires root == recovered_root,
+                key@ == crate::hosted_mount_generation::mount_watermark_address(),
+            ensures row matches Ok(Some(bytes)) && bytes@ == row_bytes,
+        { Ok(Some(recovered_row)) },
+    );
+    assert(sequence == Ok(recovered));
+    let recovered = sequence.ok().unwrap();
     let recovered = crate::hosted_mount_generation::recover_mount_sequence_from_history(
         namespace, retired_sequence, recovered, history, indices,
     );

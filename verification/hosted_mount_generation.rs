@@ -261,6 +261,38 @@ fn read_mount_watermark_at_live_root<E, Capture, Read>(
     decode_recovered_mount_row(Ok(row), absent, malformed)
 }
 
+/// Tie a decoded row to the exact root and watermark key supplied to the reader.
+pub(super) fn read_mount_sequence_at_root<E, Read>(
+    root: crate::RootState, namespace: u64, sequence: u64, missing: E, malformed: E, read: Read,
+) -> (out: Result<u64, E>)
+    where Read: FnOnce(crate::RootState, Vec<u8>) -> Result<Option<Vec<u8>>, E>,
+    requires
+        forall|key: Vec<u8>| key@ == mount_watermark_address()
+            ==> #[trigger] read.requires((root, key)),
+        forall|key: Vec<u8>, row: Vec<u8>| key@ == mount_watermark_address()
+            && #[trigger] read.ensures((root, key), Ok(Some(row)))
+            ==> crate::mount_watermark_codec::decoded_mount_watermark(row@)
+                == Some((namespace, sequence)),
+    ensures
+        (forall|key: Vec<u8>, result: Result<Option<Vec<u8>>, E>|
+            key@ == mount_watermark_address() && #[trigger] read.ensures((root, key), result)
+            ==> (result matches Ok(Some(row)) && crate::mount_watermark_codec::decoded_mount_watermark(row@).is_some()))
+            ==> out == Ok(sequence),
+        out matches Ok(found) ==> found == sequence
+            && exists|key: Vec<u8>, row: Vec<u8>| key@ == mount_watermark_address()
+                && #[trigger] read.ensures((root, key), Ok(Some(row))),
+{
+    let key = crate::encoding::composite(b"system:control:mount-watermark", b"sequence-v1");
+    assert(key@ == mount_watermark_address());
+    let ghost address = key;
+    let observed = read(root, key);
+    let ghost result = observed;
+    assert(read.ensures((root, address), result));
+    let value = decode_recovered_mount_row(observed, missing, malformed)?;
+    assert(result matches Ok(Some(row)) && read.ensures((root, address), Ok(Some(row))));
+    Ok(value.sequence)
+}
+
 fn read_recovered_mount_watermark<P: Ord, E, Read>(
     recovered: &crate::hosted_recovered_roots::Loaded<P>, system: &P,
     missing: E, absent: E, malformed: E, read: Read,
