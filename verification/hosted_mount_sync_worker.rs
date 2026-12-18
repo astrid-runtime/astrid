@@ -279,14 +279,25 @@ fn mount_sync_drain_witnesses(id: u64, allocation: u64)
 
 // A caller that loses its wait handle can never turn late worker entry
 // into an effect; only the original queued count is released.
-fn cancelled_sync_with_live_peer(id: u64, allocation: u64) -> (out: (Result<u64, u8>, bool))
+fn cancelled_sync_with_live_peer(
+    id: u128, allocation: u64,
+    retired_sequence: u64, recovered: u64, admissions: &[(u64, u128, u64, bool)],
+) -> (out: (Result<u64, u8>, bool))
+    requires
+        retired_sequence <= recovered,
+        (id & 0x3fff_ffff_ffff_ffff) | (((id >> 64) & 3) << 62)
+            == retired_sequence as u128,
+        forall|i: int| 0 <= i < admissions.len() ==>
+            recovered < admissions@[i].0
+            && ((admissions@[i].1 & 0x3fff_ffff_ffff_ffff)
+                | (((admissions@[i].1 >> 64) & 3) << 62)) == admissions@[i].0 as u128,
     ensures out == (Err(1u8), false),
 {
     let mut state = State::new();
     let queued = state.admit();
     let peer = state.admit();
     assert(queued && peer);
-    let refused = refuse_cancelled_queued_mount_sync(&mut state, 1, id, allocation, 2, 3, 4, 1u8,
+    let refused = refuse_cancelled_queued_mount_sync(&mut state, 1, allocation, allocation, 2, 3, 4, 1u8,
         || (), |_, _| Ok(()));
     let mut connections = State::new();
     connections.close();
@@ -311,25 +322,30 @@ fn cancelled_sync_with_live_peer(id: u64, allocation: u64) -> (out: (Result<u64,
     use vstd::std_specs::hash::hash_map_inv;
     broadcast use vstd::std_specs::hash::group_hash_axioms;
 
-    let pending = HashMap::<u64, u64>::new();
-    let live = HashMap::<u64, u64>::new();
+    let pending = HashMap::<u128, u64>::new();
+    let mut live = HashMap::<u128, u64>::new();
     let restarted = crate::lease_model::fresh_boot_mount_lookup(
-        pending, live, &retired_id,
-        |pending: &HashMap<u64, u64>| -> (empty: bool)
+        pending, &live, &retired_id,
+        |pending: &HashMap<u128, u64>| -> (empty: bool)
             requires hash_map_inv(pending),
             ensures empty == pending@.is_empty(),
         { pending.is_empty() },
-        |live: &HashMap<u64, u64>| -> (empty: bool)
-            requires hash_map_inv(live),
-            ensures empty == live@.is_empty(),
+        |live: &&HashMap<u128, u64>| -> (empty: bool)
+            requires hash_map_inv(*live),
+            ensures empty == (*live)@.is_empty(),
         { live.is_empty() },
-        |live: &HashMap<u64, u64>, key: &u64| -> (entry: Option<u64>)
-            requires hash_map_inv(live), live@ == Map::empty(), *key == id,
+        |live: &&HashMap<u128, u64>, key: &u128| -> (entry: Option<u64>)
+            requires hash_map_inv(*live), (*live)@ == Map::empty(), *key == id,
             ensures entry.is_none(),
         { live.get(key).copied() },
         |lease: u64| -> Result<u64, u8> { Ok(lease) },
     );
     assert(restarted == Some(Ok(None)));
+    crate::hosted_mount_id_history::publish_mount_history_without_reviving_retired_id(
+        &mut live, retired_id, retired_sequence, recovered, admissions,
+    );
+    let after_publication = live.get(&retired_id);
+    assert(after_publication.is_none());
     refused
 }
 

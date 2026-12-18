@@ -466,12 +466,12 @@ fn refuse_mismatched_mount_drain<T>(callback_gate: &State, connection_gate: &Sta
 }
 
 // Follow both drains through the exact registry observation and removal.
-pub(super) fn native_mount_revocation_receipt<V>(
+pub(super) fn native_mount_revocation_receipt<I, V>(
     callbacks: &State, connections: &State, callback_matches: bool, connection_matches: bool,
     endpoint_matches: bool,
-    id: u64, lease: u64, listener: u64, exit: &Result<V, ()>, current: Option<u64>,
+    id: I, lease: u64, listener: u64, exit: &Result<V, ()>, current: Option<u64>,
     drain_error: String, replaced: String, cleanup: Result<(), String>, removed: bool, removal_error: String,
-) -> (receipt: Result<u64, String>)
+) -> (receipt: Result<I, String>)
     ensures receipt == if callbacks.parts() != (true, 0usize) || connections.parts() != (true, 0usize)
         || !callback_matches || !connection_matches || !endpoint_matches || exit.is_ok() || listener != lease { Err(drain_error) } else {
         match current {
@@ -497,7 +497,7 @@ pub(super) fn native_mount_revocation_receipt<V>(
             observed == *expected
         },
         endpoint_matches, (id, lease),
-        |subject: (u64, u64)| -> (result: Option<(u64, u64)>)
+        |subject: (I, u64)| -> (result: Option<(I, u64)>)
             requires subject == (id, lease),
             ensures result == if callbacks.parts() == (true, 0usize) && connections.parts() == (true, 0usize)
                 && callback_matches && connection_matches { Some(subject) } else { None },
@@ -511,7 +511,7 @@ pub(super) fn native_mount_revocation_receipt<V>(
     retire_after_drain(
         drained,
         || -> (error: String) ensures error == expected_drain_error { drain_error },
-        |selected: (u64, u64)| -> (out: Result<u64, String>)
+        |selected: (I, u64)| -> (out: Result<I, String>)
             requires selected == (id, lease),
             ensures out == match current {
                     None => Ok(id),
@@ -524,7 +524,7 @@ pub(super) fn native_mount_revocation_receipt<V>(
         {
             let (confirmed, retired) = selected;
             let ghost expected_error = removal_error;
-            let observe = |key: &u64, allocation: &u64| -> (observation: RegistryObservation)
+            let observe = |key: &I, allocation: &u64| -> (observation: RegistryObservation)
                 requires (*key, *allocation) == (id, lease),
                 ensures observation == match current {
                     None => RegistryObservation::Absent,
@@ -536,12 +536,12 @@ pub(super) fn native_mount_revocation_receipt<V>(
             let clean = |selected: &u64| -> (out: Result<(), String>)
                 requires *selected == lease, ensures out == cleanup
             { cleanup };
-            let remove = |receipt_id: &u64, selected: &u64| -> (out: Result<(), String>)
+            let remove = |receipt_id: &I, selected: &u64| -> (out: Result<(), String>)
                 requires (*receipt_id, *selected) == (id, lease),
                 ensures match out { Ok(()) => removed, Err(error) => !removed && error == expected_error }
             {
                 confirm_registry_removal(receipt_id, selected,
-                    |key: &u64, allocation: &u64| -> (observed: bool)
+                    |key: &I, allocation: &u64| -> (observed: bool)
                         requires (*key, *allocation) == (id, lease), ensures observed == removed
                     { removed },
                     || -> (error: String) ensures error == expected_error { removal_error })
