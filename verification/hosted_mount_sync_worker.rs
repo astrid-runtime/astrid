@@ -282,11 +282,19 @@ fn mount_sync_drain_witnesses(id: u64, allocation: u64)
 fn cancelled_sync_with_live_peer(
     id: u128, allocation: u64,
     namespace: u64, retired_sequence: u64, recovered: u64, admissions: &[(u64, u128, u64, bool)],
+    history: Ghost<Seq<(u64, u64)>>, indices: Ghost<(int, int)>,
 ) -> (out: (Result<u64, u8>, bool))
     requires
         namespace < (1u64 << 58),
         ((id >> 80) << 10) | ((id >> 66) & 0x3ff) == namespace as u128,
-        retired_sequence <= recovered < u64::MAX,
+        recovered < u64::MAX,
+        0 <= (indices@).0 <= (indices@).1 < (history@).len(),
+        (history@)[(indices@).0] == (namespace, retired_sequence),
+        (history@)[(indices@).1] == (namespace, recovered),
+        forall|i: int| 0 <= i < (history@).len() - 1 ==> {
+            &&& (#[trigger] (history@)[i]).0 == (history@)[i + 1].0
+            &&& (history@)[i].1 <= (history@)[i + 1].1
+        },
         (id & 0x3fff_ffff_ffff_ffff) | (((id >> 64) & 3) << 62)
             == retired_sequence as u128,
         forall|i: int| 0 <= i < admissions.len() ==>
@@ -343,6 +351,9 @@ fn cancelled_sync_with_live_peer(
         |lease: u64| -> Result<u64, u8> { Ok(lease) },
     );
     assert(restarted == Some(Ok(None)));
+    let recovered = crate::hosted_mount_generation::recover_mount_sequence_from_history(
+        namespace, retired_sequence, recovered, history, indices,
+    );
     let reservation = crate::hosted_mount_id_history::reserve_and_publish_after_recovery(
         &mut live, retired_id, namespace, retired_sequence, namespace, recovered, allocation,
         false, Ok(()), 2u8,

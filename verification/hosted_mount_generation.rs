@@ -87,6 +87,38 @@ proof fn recovered_mount_watermark_covers_acknowledged_row(
     }
 }
 
+/// Select the recovered sequence only after proving it covers the acknowledged row.
+pub(super) fn recover_mount_sequence_from_history(
+    namespace: u64, acknowledged: u64, recovered: u64,
+    Ghost(history): Ghost<Seq<(u64, u64)>>,
+    Ghost(indices): Ghost<(int, int)>,
+) -> (sequence: u64)
+    requires
+        0 <= indices.0 <= indices.1 < history.len(),
+        history[indices.0] == (namespace, acknowledged),
+        history[indices.1] == (namespace, recovered),
+        forall|i: int| 0 <= i < history.len() - 1 ==> {
+            &&& (#[trigger] history[i]).0 == history[i + 1].0
+            &&& history[i].1 <= history[i + 1].1
+        },
+    ensures sequence == recovered, acknowledged <= sequence,
+{
+    proof {
+        let rows = history.map(|_, row: (u64, u64)| MountWatermark {
+            namespace: row.0, sequence: row.1,
+        });
+        assert forall|i: int| 0 <= i < rows.len() - 1 implies {
+            &&& (#[trigger] rows[i]).namespace == rows[i + 1].namespace
+            &&& rows[i].sequence <= rows[i + 1].sequence
+        } by {
+            assert(history[i].0 == history[i + 1].0);
+            assert(history[i].1 <= history[i + 1].1);
+        }
+        recovered_mount_watermark_covers_acknowledged_row(rows, indices.0, indices.1);
+    }
+    recovered
+}
+
 // Carry the exact owner's installed root into the row read. The reader
 // supplies the projection and decoding contract for that root and key.
 pub(super) open spec fn mount_watermark_address() -> Seq<u8> {
