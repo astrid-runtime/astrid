@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "extent descendant path reverses the parent and child checks",
+            Path("verification/hosted_reclaim_crash/readback.rs"),
+            lambda text: replace_once(
+                text,
+                "child_summary_matches(path[index],path[index+1])",
+                "child_summary_matches(path[index+1],path[index])",
+            ),
+        ),
+        (
             "paged recovery discards a visible branch's descendant extents",
             Path("verification/hosted_reclaim_crash/readback.rs"),
             lambda text: replace_once(

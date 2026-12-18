@@ -558,4 +558,59 @@ pub(crate) fn read_visible_descendants<T:Copy,P,E,F,R,V,Read>(
     }
 }
 
+/// Each adjacent pair represents an admitted parent-to-child summary.
+pub(crate) open spec fn enclosed_path(path:Seq<(u8,u64,u64,u64)>) -> bool {
+    &&& path.len()>0
+    &&& forall|i:int| 0<=i<path.len()-1 ==> {
+        let parent=#[trigger] path[i];
+        let child=path[i+1];
+        &&& child.0 as int+1==parent.0
+        &&& parent.1<=child.1 && child.2<=parent.2
+        &&& child.3<parent.3
+    }
+}
+
+proof fn path_keeps_root_bounds(path:Seq<(u8,u64,u64,u64)>,index:int)
+    requires enclosed_path(path),0<=index<path.len(),
+    ensures path[0].1<=path[index].1 && path[index].2<=path[0].2,
+    decreases index,
+{
+    if index>0 {
+        path_keeps_root_bounds(path,index-1);
+        assert(path[index-1].1<=path[index].1 && path[index].2<=path[index-1].2);
+    }
+}
+
+/// Run the production child summary predicate along a decoded branch
+/// path. Success supplies the transitive bounds of its terminal page.
+fn validate_descendant_path(path:&[(u8,u64,u64,u64)]) -> (valid:bool)
+    ensures
+        valid ==> enclosed_path(path@),
+        valid ==> path@[0].1<=path@.last().1 && path@.last().2<=path@[0].2,
+{
+    if path.is_empty() {return false;}
+    let mut index=0usize;
+    while index<path.len().saturating_sub(1)
+        invariant index<path.len(),
+            forall|i:int| 0<=i<index ==> {
+                let parent=#[trigger] path@[i];
+                let child=path@[i+1];
+                &&& child.0 as int+1==parent.0
+                &&& parent.1<=child.1 && child.2<=parent.2
+                &&& child.3<parent.3
+            },
+        decreases path.len()-index,
+    {
+        if !crate::hosted_paged_checkpoint_wire::child_summary_matches(path[index],path[index+1]) {
+            return false;
+        }
+        index=index.saturating_add(1);
+    }
+    proof {
+        assert(enclosed_path(path@));
+        path_keeps_root_bounds(path@,path.len() as int-1);
+    }
+    true
+}
+
 }

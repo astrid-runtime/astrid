@@ -78,8 +78,10 @@ A read proof supplies that concatenation to the physical copy and
 overlay fold. The visibility check now composes with a descendant
 reader: a pruned reference contributes no extents when its bounds
 enclose all descendants, and an accepted page yields that reader's
-exact contribution. The native callback must still establish those
-bounds and the descendant result from its recursive page reads.
+exact contribution. The production child-summary predicate now
+composes over a complete decoded parent-to-child path to derive root
+enclosure of the terminal page. The native callback must connect the
+path and the terminal leaf's entries to the recursive result.
 The checked composition
 now sends that opened journal directly to the snapshot scanner and
 derives the acknowledged watermark lower bound from the returned
