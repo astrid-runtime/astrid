@@ -12,6 +12,117 @@ use vstd::prelude::*;
 
 verus! {
 
+spec fn agreeing_reads<P, E, F, Left, Right>(owner: &P, left: Left, right: Right) -> bool
+    where Left: Fn(&P, ObjectId) -> Result<crate::delta_chain::Head, E>,
+        Right: Fn(&P, ObjectId) -> Result<crate::delta_chain::Head, F>,
+{
+    forall|id: ObjectId, a: crate::delta_chain::Head, b: crate::delta_chain::Head|
+        #[trigger] left.ensures((owner, id), Ok(a))
+        && #[trigger] right.ensures((owner, id), Ok(b)) ==> a == b
+}
+
+spec fn cursor(steps: Seq<Step>, end: Option<ObjectId>, i: int) -> Option<ObjectId> {
+    if i < steps.len() { Some(steps[i].object) } else { end }
+}
+
+/// A different adapter cannot choose another predecessor or checkpoint
+/// when both successful decodes agree for each address they share.
+proof fn same_replayed_chain<P, E, F, Left, Right>(
+    owner: &P, head: ObjectId,
+    a: crate::delta_chain::Chain, ae: Option<ObjectId>, left: Left,
+    b: crate::delta_chain::Chain, be: Option<ObjectId>, right: Right, i: nat,
+)
+    where Left: Fn(&P, ObjectId) -> Result<crate::delta_chain::Head, E>,
+        Right: Fn(&P, ObjectId) -> Result<crate::delta_chain::Head, F>,
+    requires
+        crate::delta_chain::complete(owner, head, a, ae, left),
+        crate::delta_chain::complete(owner, head, b, be, right),
+        agreeing_reads(owner, left, right),
+        i <= a.newest_first@.len(), i <= b.newest_first@.len(),
+        cursor(a.newest_first@, ae, i as int) == cursor(b.newest_first@, be, i as int),
+    ensures a.tree == b.tree, a.totals == b.totals, ae == be,
+        a.newest_first@.len() == b.newest_first@.len(),
+        forall|j: int| i <= j < a.newest_first@.len() ==>
+            (#[trigger] a.newest_first@[j]) == b.newest_first@[j],
+    decreases a.newest_first@.len() - i,
+{
+    use crate::delta_chain::{self, Head};
+    let aa = a.newest_first@;
+    let bb = b.newest_first@;
+    if i < aa.len() {
+        delta_chain::at(owner, head, aa, ae, left, i as int);
+        let x = aa[i as int];
+        let xn = cursor(aa, ae, i as int + 1);
+        let ax = Head::Delta { previous: xn, depth: x.depth, delta_bytes: x.delta_bytes,
+            mutations: x.mutations, totals: x.totals };
+        assert(left.ensures((owner, x.object), Ok(ax)));
+        if i == bb.len() {
+            assert(be == Some(x.object));
+            assert(right.ensures((owner, x.object), Ok(Head::Checkpoint { tree: b.tree, totals: b.totals })));
+            assert(false);
+        }
+        delta_chain::at(owner, head, bb, be, right, i as int);
+        let y = bb[i as int];
+        let yn = cursor(bb, be, i as int + 1);
+        let by = Head::Delta { previous: yn, depth: y.depth, delta_bytes: y.delta_bytes,
+            mutations: y.mutations, totals: y.totals };
+        assert(x.object == y.object);
+        assert(right.ensures((owner, x.object), Ok(by)));
+        assert(ax == by);
+        assert(x == y);
+        same_replayed_chain(owner, head, a, ae, left, b, be, right, i + 1);
+        assert forall|j: int| i <= j < aa.len() implies #[trigger] aa[j] == bb[j] by {
+            if j == i {
+                assert(aa[j] == x);
+            }
+        }
+    } else {
+        if i < bb.len() {
+            delta_chain::at(owner, head, bb, be, right, i as int);
+            let y = bb[i as int];
+            assert(ae == Some(y.object));
+            assert(left.ensures((owner, y.object), Ok(Head::Checkpoint { tree: a.tree, totals: a.totals })));
+            assert(right.ensures((owner, y.object), Ok(Head::Delta {
+                previous: cursor(bb, be, i as int + 1), depth: y.depth, delta_bytes: y.delta_bytes,
+                mutations: y.mutations, totals: y.totals,
+            })));
+            assert(false);
+        }
+        assert(ae == be);
+        if let Some(id) = ae {
+            assert(left.ensures((owner, id), Ok(Head::Checkpoint { tree: a.tree, totals: a.totals })));
+            assert(right.ensures((owner, id), Ok(Head::Checkpoint { tree: b.tree, totals: b.totals })));
+        } else {
+            assert(delta_chain::zero(a.totals) && delta_chain::zero(b.totals));
+            assert(a.totals == b.totals);
+        }
+        assert(aa.len() == bb.len());
+    }
+}
+
+proof fn complete_replays_agree<P, E, F, Left, Right>(
+    owner: &P, head: ObjectId,
+    a: crate::delta_chain::Chain, ae: Option<ObjectId>, left: Left,
+    b: crate::delta_chain::Chain, be: Option<ObjectId>, right: Right,
+)
+    where Left: Fn(&P, ObjectId) -> Result<crate::delta_chain::Head, E>,
+        Right: Fn(&P, ObjectId) -> Result<crate::delta_chain::Head, F>,
+    requires
+        crate::delta_chain::complete(owner, head, a, ae, left),
+        crate::delta_chain::complete(owner, head, b, be, right),
+        agreeing_reads(owner, left, right),
+    ensures a.tree == b.tree, a.totals == b.totals, ae == be,
+        a.newest_first@ == b.newest_first@,
+{
+    use crate::delta_chain::{at, empty_end};
+    if a.newest_first@.len() == 0 { empty_end(owner, head, a.newest_first@, ae, left); }
+    else { at(owner, head, a.newest_first@, ae, left, 0); }
+    if b.newest_first@.len() == 0 { empty_end(owner, head, b.newest_first@, be, right); }
+    else { at(owner, head, b.newest_first@, be, right, 0); }
+    same_replayed_chain(owner, head, a, ae, left, b, be, right, 0);
+    assert(a.newest_first@ =~= b.newest_first@);
+}
+
 spec fn touches(rows: Seq<crate::delta_mutation::Mutation>, count: nat, key: Seq<u8>) -> bool {
     exists|i: int| 0 <= i < count && (#[trigger] rows[i]).key@ == key
 }
@@ -89,6 +200,43 @@ fn read_replayed_checkpoint<B, E, Read>(
             requires address == key,
             ensures read.ensures((root, address), result),
         { read(root, address) })
+}
+
+/// Reconcile the projection returned by the production replay with a
+/// second, complete walk before using its absence result at point read.
+fn read_agreeing_replayed_checkpoint<P, B, V, E, F, Left, Right, Measure, Read>(
+    owner: &P, head: ObjectId, captured: &(crate::memo_projection::Projection<B>, V), key: &[u8],
+    root: ObjectId, Ghost(chain): Ghost<crate::delta_chain::Chain>, Ghost(end): Ghost<Option<ObjectId>>,
+    Ghost(left): Ghost<Left>, Ghost(right): Ghost<Right>, Ghost(measure): Ghost<Measure>, read: Read,
+) -> (out: Result<Option<Vec<u8>>, E>)
+    where Left: Fn(&P, ObjectId) -> Result<crate::delta_chain::Head, F>,
+        Right: Fn(&P, ObjectId) -> Result<crate::delta_chain::Head, E>,
+        Measure: FnOnce(&P, Option<ObjectId>) ->
+            Result<crate::projection_recovery::Measured<B, V>, F>,
+        Read: FnOnce(ObjectId, &[u8]) -> Result<Option<Vec<u8>>, E>,
+    requires
+        crate::projection_recovery::recovered(owner, head, left, measure, *captured),
+        crate::delta_chain::complete(owner, head, chain, end, right),
+        agreeing_reads(owner, left, right),
+        chain.tree == Some(root),
+        !crate::checkpoint_fold::chain_slots(chain.newest_first@).contains_key(key@),
+        read.requires((root, key)),
+    ensures read.ensures((root, key), out),
+{
+    proof {
+        use crate::{delta_chain, projection_recovery};
+        let (production, terminal, measured) = choose|
+            production: delta_chain::Chain, terminal: Option<ObjectId>,
+            measured: projection_recovery::Measured<B, V>|
+                #[trigger] delta_chain::complete(owner, head, production, terminal, left)
+                && #[trigger] measure.ensures((owner, production.tree), Ok(measured))
+                && captured.0.tree == production.tree
+                && (forall|address: Seq<u8>| #[trigger] captured.0.overlay.presence(address)
+                    == projection_recovery::after_chain(
+                        production.newest_first@, production.newest_first@.len() as nat, address));
+        complete_replays_agree(owner, head, production, terminal, left, chain, end, right);
+    }
+    read_replayed_checkpoint(&captured.0, key, Ghost(chain.newest_first@), root, read)
 }
 
 spec fn retained_page<P: Ord>(

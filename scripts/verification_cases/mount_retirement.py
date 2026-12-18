@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "reconciled checkpoint lookup substitutes a different checkpoint root",
+            Path("verification/hosted_checkpoint_cold_slot.rs"),
+            lambda text: replace_once(
+                text,
+                "    read_replayed_checkpoint(&captured.0, key, Ghost(chain.newest_first@), root, read)",
+                "    read_replayed_checkpoint(&captured.0, key, Ghost(chain.newest_first@), head, read)",
+            ),
+        ),
+        (
             "replayed checkpoint lookup loses the selected watermark key",
             Path("verification/hosted_checkpoint_cold_slot.rs"),
             lambda text: replace_once(
