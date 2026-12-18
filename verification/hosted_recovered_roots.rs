@@ -216,6 +216,7 @@ fn read_retained_frame<M,H,I>(
             let bytes = choose|bytes:Vec<u8>| bytes.len() == loc.payload_len &&
                 #[trigger] positional_read::authenticated(&reader.file,loc.offset,format.magic,
                     format.version,format.limit,hash,bytes,loc.checksum) &&
+                crate::verified_record::tag(bytes@,0,format.scheme) &&
                 id.digest() == bytes@.subrange(8,40) &&
                 crate::verified_record::record_at(bytes@,40,format.scheme,*read);
             assert(bytes.len() >= 40);
@@ -554,6 +555,7 @@ pub(crate) fn recover_indexed<R:frame_repair::FrameReader,M:frame_repair::Medium
         v.journal@ == Some((final(media).target(),final(media).durable())) &&
         journal::recovered(v.history@,final(media).durable(),v.end,limit,scheme,decode,recode,hash) &&
         retained(&v,arena.image(),index@,scheme)
+        && preload::identified_by(v.records@,identify)
         && forall|owner:P| #[trigger] v.history@.contains_key(owner) ==> exists|body:Seq<u8>|
             #[trigger] crate::frame_scan::authentic(final(media).durable(),v.history@[owner].1,body,
                 arena_frame::ROOT_MAGIC,arena_frame::FRAME_VERSION,limit,hash)
@@ -591,7 +593,8 @@ pub(crate) fn load_history<A:positional_read::Media,P:Ord,H,I,F>(history:BTreeMa
         forall|m:[u8;8],n:u64,b:&[u8]| #[trigger] hash.requires((m,n,b)),forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
         forall|h:&BTreeMap<P,(RootState,u64)>| #[trigger] project.requires((h,)),
         forall|h:&BTreeMap<P,(RootState,u64)>,t:BTreeMap<P,RootState>| #[trigger] project.ensures((h,),t) ==> btree_map_inv(&t),
-    ensures out matches Some(v) ==> v.end==at && v.history@==history@ && retained(&v,arena.image(),index@,scheme),
+    ensures out matches Some(v) ==> v.end==at && v.history@==history@ && retained(&v,arena.image(),index@,scheme)
+        && preload::identified_by(v.records@,identify),
 {
     let candidate=project(&history);
     let format=Format{magic:arena_frame::ARENA_MAGIC,version:arena_frame::FRAME_VERSION,scheme,limit};

@@ -729,15 +729,18 @@ proof fn dispatched_wave<V:Fn(WaveState,&[ReadRow],u64,u64)->Result<WaveState,()
 pub(super) closed spec fn media_record(image:Seq<u8>,row:ReadRow,scheme:root_wire::Scheme,r:crate::ObjectRecord) -> bool {
     let at = row.1.offset as int + 52;
     let body = image.subrange(at,at+row.1.payload_len);
-    &&& 40 <= row.1.payload_len && at+row.1.payload_len <= image.len()
+    &&& 40 <= row.1.payload_len <= usize::MAX && at+row.1.payload_len <= image.len()
+    &&& crate::verified_record::tag(body,0,scheme)
     &&& crate::verified_record::record_at(body,40,scheme,r)
     &&& row.0.digest()==body.subrange(8,40)
 }
 
 pub(super) proof fn certify_media_record(image:Seq<u8>,row:ReadRow,scheme:root_wire::Scheme,r:crate::ObjectRecord)
     requires
-        40 <= row.1.payload_len,
+        40 <= row.1.payload_len <= usize::MAX,
         row.1.offset as int + 52 + row.1.payload_len <= image.len(),
+        crate::verified_record::tag(
+            image.subrange(row.1.offset as int + 52,row.1.offset as int + 52 + row.1.payload_len),0,scheme),
         crate::verified_record::record_at(
             image.subrange(row.1.offset as int + 52,row.1.offset as int + 52 + row.1.payload_len),40,scheme,r),
         row.0.digest() == image.subrange(row.1.offset as int + 52,row.1.offset as int + 52 + row.1.payload_len).subrange(8,40),
@@ -782,17 +785,42 @@ pub(crate) proof fn component_contents(image:Seq<u8>,row:ReadRow,scheme:root_wir
     ensures r.contents().2==component_bytes(image,row.1),
 {}
 
+/// The physical interval retained by recovery is the complete canonical payload.
+pub(super) proof fn canonical_media_record(
+    image: Seq<u8>, row: ReadRow, scheme: root_wire::Scheme, record: crate::ObjectRecord,
+)
+    requires media_record(image, row, scheme, record),
+    ensures row.1.payload_len <= usize::MAX,
+        row.1.offset as int + 52 + row.1.payload_len <= image.len(),
+        image.subrange(row.1.offset as int + 52, row.1.offset as int + 52 + row.1.payload_len)
+            == crate::recovered_record::encoding(scheme, row.0, record),
+{
+    let start = row.1.offset as int + 52;
+    crate::hosted_record_roundtrip::encoding_from_decode(
+        image.subrange(start, start + row.1.payload_len), scheme, row.0, record,
+    );
+}
+
+/// The identity callback evaluated on the decoded record agrees with its index key.
+pub(crate) open spec fn identified<I: Fn(&crate::ObjectRecord) -> [u8; 32]>(
+    identify: I, id: crate::ObjectId, record: crate::ObjectRecord,
+) -> bool {
+    exists|digest: [u8; 32]| #[trigger] identify.ensures((&record,), digest) && digest@ == id.digest()
+}
+
 /// Later spans preserve earlier installations, so the media relation established
 /// in the selected span still holds after the last positional read.
-proof fn dispatched_record<V:Fn(WaveState,&[ReadRow],u64,u64)->Result<WaveState,()>>(
-    rows:Seq<ReadRow>,j:int,end:int,start:WaveState,state:WaveState,limit:u64,visit:V,image:Seq<u8>,scheme:root_wire::Scheme)
+proof fn dispatched_record<V:Fn(WaveState,&[ReadRow],u64,u64)->Result<WaveState,()>, I:Fn(&crate::ObjectRecord)->[u8;32]>(
+    rows:Seq<ReadRow>,j:int,end:int,start:WaveState,state:WaveState,limit:u64,visit:V,image:Seq<u8>,scheme:root_wire::Scheme,identify:I)
     requires 0 <= j < end <= rows.len(),crate::indexed_frame::dispatched(rows,end,start,state,limit,visit),
         forall|s:WaveState,p:&[ReadRow],base:u64,n:u64,t:WaveState| #[trigger] visit.ensures((s,p,base,n),Ok(t)) ==>
             s.0@.submap_of(t.0@) && forall|i:int| 0 <= i < p.len() ==> {
                 let row = #[trigger] p@[i];
                 t.0@.contains_key(row.0) && media_record(image,row,scheme,t.0@[row.0])
+                    && identified(identify,row.0,t.0@[row.0])
             },
-    ensures state.0@.contains_key(rows[j].0) && media_record(image,rows[j],scheme,state.0@[rows[j].0]),
+    ensures state.0@.contains_key(rows[j].0) && media_record(image,rows[j],scheme,state.0@[rows[j].0])
+        && identified(identify,rows[j].0,state.0@[rows[j].0]),
     decreases end,
 {
     use crate::indexed_frame::{batch,frame_end,dispatched};
@@ -802,7 +830,7 @@ proof fn dispatched_record<V:Fn(WaveState,&[ReadRow],u64,u64)->Result<WaveState,
         #[trigger] visit.ensures((prior,part,rows[lo].1.offset,size),Ok(state)) &&
         dispatched(rows,lo,start,prior,limit,visit);
     if j < lo {
-        dispatched_record(rows,j,lo,start,prior,limit,visit,image,scheme);
+        dispatched_record(rows,j,lo,start,prior,limit,visit,image,scheme,identify);
         assert(prior.0@.submap_of(state.0@));
         assert(prior.0@.contains_key(rows[j].0));
         assert(state.0@.contains_key(rows[j].0));
@@ -824,10 +852,12 @@ fn install_buffer<'a,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,I:Fn(&crate::ObjectRec
         forall|m:[u8;8],n:u64,p:&[u8]| #[trigger] hash.requires((m,n,p)),
         forall|r:&crate::ObjectRecord| #[trigger] identify.requires((r,)),
     ensures out matches Ok(v) ==> span_state(origin@,s.0@.dom().difference(origin@.dom()).union(crate::journal_preload::selected(rows@)),v) && s.0@.submap_of(v.0@) &&
-        forall|j:int| 0 <= j < rows.len() ==> { let row = #[trigger] rows@[j]; v.0@.contains_key(row.0) && media_record(image@,row,format.scheme,v.0@[row.0]) },
+        forall|j:int| 0 <= j < rows.len() ==> { let row = #[trigger] rows@[j]; v.0@.contains_key(row.0) && media_record(image@,row,format.scheme,v.0@[row.0])
+            && identified(identify,row.0,v.0@[row.0]) },
 {
     let decode = |id:crate::ObjectId,loc:crate::ArenaLocation| -> (out:Decoded<'a>)
-        ensures out matches Ok((r,_)) ==> media_record(image@,(id,loc),format.scheme,r),
+        ensures out matches Ok((r,_)) ==> media_record(image@,(id,loc),format.scheme,r)
+            && identified(identify,id,r),
     {
         match crate::indexed_frame::read(span,base,loc,id,format,hash,identify) {
             Ok((r,p)) => {
@@ -835,7 +865,8 @@ fn install_buffer<'a,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,I:Fn(&crate::ObjectRec
                 assert(crate::indexed_frame::fits(span@,base,loc));
                 assert(p@ =~= image@.subrange(at,at+loc.payload_len));
                 assert(crate::verified_record::tag(p@,0,format.scheme));
-                assert(40 <= loc.payload_len);
+                assert(p.len() == loc.payload_len);
+                assert(40 <= loc.payload_len <= usize::MAX);
                 assert(crate::verified_record::record_at(p@,40,format.scheme,r));
                 assert(id.digest()==p@.subrange(8,40));
                 Ok((r,p))
@@ -845,7 +876,8 @@ fn install_buffer<'a,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,I:Fn(&crate::ObjectRec
     };
     let out = read_wave(s,rows,decode,origin,Ghost(s.0@.dom().difference(origin@.dom())));
     if let Ok(v) = &out { proof {
-        assert forall|j:int| 0 <= j < rows.len() implies media_record(image@,#[trigger] rows@[j],format.scheme,v.0@[rows@[j].0]) by {
+        assert forall|j:int| 0 <= j < rows.len() implies media_record(image@,#[trigger] rows@[j],format.scheme,v.0@[rows@[j].0])
+            && identified(identify,rows@[j].0,v.0@[rows@[j].0]) by {
             let (id,loc) = rows@[j];
             let p = choose|p:&'a [u8]| #[trigger] decode.ensures((id,loc),Ok((v.0@[id],p)));
         }
@@ -856,4 +888,4 @@ fn install_buffer<'a,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,I:Fn(&crate::ObjectRec
 
 #[path = "hosted_journal_preload.rs"]
 mod arena_preload;
-pub(crate) use arena_preload::{backed_by_arena, preload_closure};
+pub(crate) use arena_preload::{backed_by_arena, identified_by, preload_closure};

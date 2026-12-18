@@ -78,6 +78,7 @@ pub(super) fn read_current<M,H,I>(
             (exists|bytes:Vec<u8>| bytes.len() == loc.payload_len &&
                 #[trigger] super::positional_read::authenticated(&reader.file,loc.offset,format.magic,
                     format.version,format.limit,hash,bytes,loc.checksum) &&
+                record::tag(bytes@,0,format.scheme) &&
                 id.digest() == bytes@.subrange(8,40) && record::record_at(bytes@,40,format.scheme,r)) &&
             (exists|digest:[u8;32]| #[trigger] identify.ensures((&r,),digest) && digest@ == id.digest()),
 {
@@ -85,6 +86,7 @@ pub(super) fn read_current<M,H,I>(
         ensures out matches Ok(r) ==> exists|bytes:Vec<u8>| bytes.len() == at.payload_len &&
             #[trigger] super::positional_read::authenticated(file,at.offset,format.magic,format.version,
                 format.limit,hash,bytes,at.checksum) &&
+            record::tag(bytes@,0,format.scheme) &&
             key.digest() == bytes@.subrange(8,40) && record::record_at(bytes@,40,format.scheme,r) &&
             (exists|digest:[u8;32]| #[trigger] identify.ensures((&r,),digest) && digest@ == key.digest()),
     {
@@ -93,6 +95,7 @@ pub(super) fn read_current<M,H,I>(
             assert(exists|p:Vec<u8>| p.len() == at.payload_len &&
                 #[trigger] super::positional_read::authenticated(file,at.offset,format.magic,format.version,
                     format.limit,hash,p,at.checksum) &&
+                record::tag(p@,0,format.scheme) &&
                 key.digest() == p@.subrange(8,40) && record::record_at(p@,40,format.scheme,record) &&
                 (exists|digest:[u8;32]| #[trigger] identify.ensures((&record,),digest) && digest@ == key.digest()));
         }

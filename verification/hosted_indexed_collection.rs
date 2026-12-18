@@ -139,7 +139,9 @@ fn collect_indexed_span<'a,H,I>(table:IndexedTable,rows:&[IndexedRow],span:&'a [
             let start = row.1.offset as int - base + frame::WIDTH;
             let body = span@.subrange(start,start+row.1.payload_len);
             &&& crate::indexed_frame::fits(span@,base,row.1)
+            &&& row.1.payload_len <= usize::MAX
             &&& records@.contains_key(row.0)
+            &&& crate::verified_record::tag(body,0,format.scheme)
             &&& crate::verified_record::record_at(body,40,format.scheme,records@[row.0])
             &&& body.subrange(8,40) == row.0.digest()
         }
@@ -150,6 +152,8 @@ fn collect_indexed_span<'a,H,I>(table:IndexedTable,rows:&[IndexedRow],span:&'a [
             let start = loc.offset as int - base + frame::WIDTH;
             &&& crate::indexed_frame::fits(span@,base,loc)
             &&& p@ == span@.subrange(start,start+loc.payload_len)
+            &&& p.len() == loc.payload_len
+            &&& crate::verified_record::tag(p@,0,format.scheme)
             &&& crate::verified_record::record_at(p@,40,format.scheme,r)
             &&& p@.subrange(8,40) == id.digest()
         },
@@ -186,7 +190,9 @@ fn collect_indexed_span<'a,H,I>(table:IndexedTable,rows:&[IndexedRow],span:&'a [
                 let start = row.1.offset as int - base + frame::WIDTH;
                 let body = span@.subrange(start,start+row.1.payload_len);
                 &&& crate::indexed_frame::fits(span@,base,row.1)
+                &&& row.1.payload_len <= usize::MAX
                 &&& t@.contains_key(row.0)
+                &&& crate::verified_record::tag(body,0,format.scheme)
                 &&& crate::verified_record::record_at(body,40,format.scheme,t@[row.0])
                 &&& body.subrange(8,40) == row.0.digest()
             } by {

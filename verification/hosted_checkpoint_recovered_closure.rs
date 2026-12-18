@@ -561,6 +561,67 @@ pub(super) proof fn checkpoint_payloads_from_arena_scan<P: Ord, I, C, H>(
     }
 }
 
+/// Derive checkpoint byte agreement from the records loaded by authenticated
+/// preload. This evidence is independent of the index recovery strategy.
+#[verifier::spinoff_prover]
+pub(super) proof fn checkpoint_payloads_from_preload<P: Ord, Identify: Fn(&ObjectRecord) -> [u8; 32]>(
+    levels: Seq<Seq<Page>>, recovered: &recovery::Loaded<P>, built: Map<ObjectId, ObjectRecord>,
+    image: Seq<u8>, index: Map<ObjectId, ArenaLocation>, scheme: Scheme, identify: Identify,
+)
+    requires recovery::retained(recovered, image, index, scheme),
+        forall|d: int, i: int| 0 <= d < levels.len() && 0 <= i < levels[d].len() ==> {
+            let page = #[trigger] levels[d][i];
+            &&& built.contains_key(page.object)
+            &&& ObjectRecord::labels_ordered(built[page.object].contents().3)
+        },
+        forall|id: ObjectId| #[trigger] recovered.records@.contains_key(id) ==>
+            exists|digest: [u8; 32]| #[trigger] identify.ensures((&recovered.records@[id],), digest)
+                && digest@ == id.digest(),
+        forall|id: ObjectId| #[trigger] built.contains_key(id) ==>
+            exists|digest: [u8; 32]| #[trigger] identify.ensures((&built[id],), digest) && digest@ == id.digest(),
+        forall|a: &ObjectRecord, b: &ObjectRecord, digest: [u8; 32]|
+            #[trigger] identify.ensures((a,), digest) && #[trigger] identify.ensures((b,), digest)
+                ==> a.same_contents(b),
+    ensures checkpoint_payloads_preserved(levels, recovered, built, image, index, scheme),
+{
+    hide(crate::recovered_record::encoding);
+    reveal(checkpoint_payloads_preserved);
+    assert forall|d: int, i: int| 0 <= d < levels.len() && 0 <= i < levels[d].len()
+        implies {
+            let page = #[trigger] levels[d][i];
+            let id = page.object;
+            &&& built.contains_key(id)
+            &&& ObjectRecord::labels_ordered(built[id].contents().3)
+            &&& recovered.records@.contains_key(id) ==> {
+                &&& index.contains_key(id)
+                &&& {
+                    let loc = index[id];
+                    let start = loc.offset as int + 52;
+                    &&& loc.payload_len <= usize::MAX
+                    &&& start + loc.payload_len <= image.len()
+                    &&& image.subrange(start, start + loc.payload_len)
+                        == crate::recovered_record::encoding(scheme, id, built[id])
+                }
+            }
+        } by {
+        let id = levels[d][i].object;
+        if built.contains_key(id) && recovered.records@.contains_key(id) {
+            assert(index.contains_key(id));
+            let observed = recovered.records@[id];
+            let source = built[id];
+            let actual = choose|digest: [u8; 32]| #[trigger] identify.ensures((&recovered.records@[id],), digest)
+                && digest@ == id.digest();
+            let expected = choose|digest: [u8; 32]| #[trigger] identify.ensures((&built[id],), digest)
+                && digest@ == id.digest();
+            assert(actual =~= expected);
+            assert(observed.same_contents(&source));
+            assert(crate::hosted_journal_history::media_record(image, (id, index[id]), scheme, observed));
+            crate::hosted_journal_history::canonical_media_record(image, (id, index[id]), scheme, observed);
+            crate::hosted_record_roundtrip::same_canonical_payload(scheme, id, observed, source);
+        }
+    }
+}
+
 /// An indexed read authenticates the complete payload before it can supply
 /// checkpoint data, independently of how the selected index was recovered.
 pub(super) fn read_canonical_checkpoint_payload<M, Hash, Identify>(

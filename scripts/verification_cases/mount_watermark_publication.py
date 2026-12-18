@@ -138,6 +138,15 @@ def defects():
             ),
         ),
         (
+            "preloaded checkpoint payload has an unchecked format tag",
+            Path("verification/hosted_journal_history.rs"),
+            lambda text: replace_once(
+                text,
+                "    &&& crate::verified_record::tag(body,0,scheme)\n",
+                "",
+            ),
+        ),
+        (
             "cached checkpoint read drops the final byte of the object encoding",
             Path("verification/hosted_checkpoint_recovered_closure.rs"),
             lambda text: replace_once(

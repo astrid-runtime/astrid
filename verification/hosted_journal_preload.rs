@@ -6,6 +6,12 @@ pub(crate) open spec fn backed_by_arena(image:Seq<u8>,index:Map<crate::ObjectId,
     forall|k:crate::ObjectId| table.contains_key(k) ==> #[trigger] media_record(image,(k,index[k]),scheme,table[k])
 }
 
+pub(crate) open spec fn identified_by<I: Fn(&crate::ObjectRecord) -> [u8; 32]>(
+    table: Map<crate::ObjectId,crate::ObjectRecord>, identify: I,
+) -> bool {
+    forall|id:crate::ObjectId| #[trigger] table.contains_key(id) ==> identified(identify,id,table[id])
+}
+
 #[verifier::rlimit(20)]
 pub(crate) fn preload_closure<P:Ord,M:crate::positional_read::Media,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,I:Fn(&crate::ObjectRecord)->[u8;32]+Copy>(
     index:&BTreeMap<crate::ObjectId,crate::ArenaLocation>,history:&BTreeMap<P,(RootState,u64)>,media:&M,target:u64,format:crate::indexed_frame::Format,hash:H,identify:I,candidate:BTreeMap<P,RootState>) -> (out:Option<(BTreeMap<P,RootState>,WaveState)>)
@@ -18,7 +24,7 @@ pub(crate) fn preload_closure<P:Ord,M:crate::positional_read::Media,H:Fn([u8;8],
         (forall|k:crate::ObjectId| #[trigger] known@.contains(k) ==> exists|p:P,s:Set<crate::ObjectId>|
             history@.contains_key(p) && #[trigger] crate::journal_closure::admitted(&table,history@[p].0.commit,s) && s.contains(k)) &&
         crate::journal_preload::closed_on(table@,table@.dom()) &&
-        backed_by_arena(media.image(),index@,format.scheme,table@) &&
+        backed_by_arena(media.image(),index@,format.scheme,table@) && identified_by(table@,identify) &&
         (forall|p:P| #[trigger] history@.contains_key(p) ==> exists|s:Set<crate::ObjectId>|
             #[trigger] crate::journal_closure::admitted(&table,history@[p].0.commit,s) && s.subset_of(known@)),
 {
@@ -29,7 +35,8 @@ pub(crate) fn preload_closure<P:Ord,M:crate::positional_read::Media,H:Fn([u8;8],
         requires btree_map_inv(&t), t@.dom().disjoint(selected(r@)),r@.map(|_,row:ReadRow|row.0).no_duplicates(),
         ensures out matches Ok((u,n)) ==> btree_map_inv(&u) && vstd::std_specs::btree::btree_set_inv(&n) &&
             wave(t@,selected(r@),u@,n@) &&
-            forall|j:int| 0 <= j < r.len() ==> media_record(media.image(),#[trigger] r@[j],format.scheme,u@[r@[j].0]),
+            forall|j:int| 0 <= j < r.len() ==> media_record(media.image(),#[trigger] r@[j],format.scheme,u@[r@[j].0])
+                && identified(identify,r@[j].0,u@[r@[j].0]),
     {
         let ordered = crate::indexed_frame::ordered(r);
         proof { permute_frontier(r@,ordered@); }
@@ -45,12 +52,14 @@ pub(crate) fn preload_closure<P:Ord,M:crate::positional_read::Media,H:Fn([u8;8],
             requires span_state(origin@,s.0@.dom().difference(origin@.dom()),s),
                 s.0@.dom().disjoint(selected(p@)),p@.map(|_,r:ReadRow|r.0).no_duplicates(),
             ensures out matches Ok(v) ==> span_state(origin@,s.0@.dom().difference(origin@.dom()).union(selected(p@)),v) && s.0@.submap_of(v.0@) &&
-                forall|j:int| 0 <= j < p.len() ==> { let row = #[trigger] p@[j]; v.0@.contains_key(row.0) && media_record(media.image(),row,format.scheme,v.0@[row.0]) },
+                forall|j:int| 0 <= j < p.len() ==> { let row = #[trigger] p@[j]; v.0@.contains_key(row.0) && media_record(media.image(),row,format.scheme,v.0@[row.0])
+                    && identified(identify,row.0,v.0@[row.0]) },
         {
             let consume = |span:&[u8],at:u64| -> (out:Result<WaveState,()>)
                 requires at == base,crate::positional_read::interval(media,base,len,span),
                 ensures out matches Ok(v) ==> span_state(origin@,s.0@.dom().difference(origin@.dom()).union(selected(p@)),v) && s.0@.submap_of(v.0@) &&
-                    forall|j:int| 0 <= j < p.len() ==> { let row = #[trigger] p@[j]; v.0@.contains_key(row.0) && media_record(media.image(),row,format.scheme,v.0@[row.0]) },
+                    forall|j:int| 0 <= j < p.len() ==> { let row = #[trigger] p@[j]; v.0@.contains_key(row.0) && media_record(media.image(),row,format.scheme,v.0@[row.0])
+                    && identified(identify,row.0,v.0@[row.0]) },
             { install_buffer(s,p,span,at,format,hash,identify,origin,Ghost(media.image())) };
             match crate::positional_read::with_span(media,base,len,consume) {
                 Ok(v) => {
@@ -78,13 +87,14 @@ pub(crate) fn preload_closure<P:Ord,M:crate::positional_read::Media,H:Fn([u8;8],
                 proof {
                     r@.to_multiset_ensures();
                     ordered@.to_multiset_ensures();
-                    assert forall|j:int| 0 <= j < r.len() implies media_record(media.image(),#[trigger] r@[j],format.scheme,v.0@[r@[j].0]) by {
+                    assert forall|j:int| 0 <= j < r.len() implies media_record(media.image(),#[trigger] r@[j],format.scheme,v.0@[r@[j].0])
+                        && identified(identify,r@[j].0,v.0@[r@[j].0]) by {
                         let row = r@[j];
                         assert(r@.contains(row));
                         assert(ordered@.to_multiset().count(row)>0);
                         assert(ordered@.contains(row));
                         let i = choose|i:int| 0 <= i < ordered.len() && ordered@[i]==row;
-                        dispatched_record(ordered@,i,ordered.len() as int,start,v,limit,visit,media.image(),format.scheme);
+                        dispatched_record(ordered@,i,ordered.len() as int,start,v,limit,visit,media.image(),format.scheme,identify);
                     }
                 }
                 Ok(v)
@@ -97,7 +107,8 @@ pub(crate) fn preload_closure<P:Ord,M:crate::positional_read::Media,H:Fn([u8;8],
             assert(table@.dom().union(Set::empty()) =~= table@.dom());
             assert(crate::journal_preload::covered(roots@,table@,Set::empty()));
             assert forall|k:crate::ObjectId| table@.contains_key(k) implies
-                #[trigger] media_record(media.image(),(k,index@[k]),format.scheme,table@[k]) by {
+                #[trigger] media_record(media.image(),(k,index@[k]),format.scheme,table@[k])
+                && identified(identify,k,table@[k]) by {
                 assert(crate::journal_preload::read_record((k,index@[k]),table@[k],read));
                 let (prior,batch,after,next,j) = choose|prior:PreloadTable,batch:&[ReadRow],after:PreloadTable,next:PendingIds,j:int|
                     0 <= j < batch.len() && #[trigger] batch@[j] == (k,index@[k]) && after@.contains_key(k) && after@[k]==table@[k] &&
