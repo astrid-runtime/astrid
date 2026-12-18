@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "rejected mount sync reports a drained gate with unrelated active work",
+            Path("verification/hosted_mount_sync_worker.rs"),
+            lambda text: replace_once(
+                text,
+                "    (error, state.observe_drain().is_some())",
+                "    (error, true)",
+            ),
+        ),
+        (
             "mount sync skips the post-wait fence before scheduling",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
             lambda text: replace_once(

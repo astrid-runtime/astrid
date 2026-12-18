@@ -64,7 +64,8 @@ fn reject_mount_sync_after_lock<Notify: FnOnce()>(
     state: &mut State, peers: usize, live: bool, retained: bool, notify: Notify,
 ) -> (result: (u8, bool))
     requires
-        old(state).parts() == (true, (peers + 1) as usize),
+        old(state).parts().0,
+        old(state).parts().1 as int == peers as int + 1,
         peers < usize::MAX,
         !live || !retained,
         peers == 0 ==> notify.requires(()),
