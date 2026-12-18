@@ -15,16 +15,15 @@ a buffer of that length, supplies a mutable slice to the system entropy adapter
 and returns the buffer only when the fill succeeds and its size matches. The OS
 provides the entropy. Repeated-call host resource accounting remains open.
 
-For native MCP confinement, the intended hosted configuration requires the OS
-sandbox and, on Linux, the executable gate. The explicit Linux
-`ASTRID_SANDBOX_POLICY=off` setting also reaches the kernel's `ServerManager`
-and launches directly; that configuration and operator-trusted direct servers
-are outside this untrusted confinement claim. This is a boundary on what the
-proof may claim, not evidence that the required sandbox or final process
-effects are already refined. The landed #2598 refusal now reaches the
-refactored `StdioStart` before command construction on non-Linux hosts.
-Its production wiring is tested, while its admission-to-native-effect
-refinement remains open.
+Hosted untrusted native stdio MCP requires Linux, the OS sandbox, and the
+hosted executable gate. `StdioStart` refuses untrusted launches on other
+targets and rejects an effective Linux sandbox policy of `off` before
+preparing a command. Required mode refuses if the sandbox is unavailable.
+An explicit operator definition with `trusted = true` selects the direct
+route. Its runtime admission and disclosure still need accounting, while
+the child process has no untrusted confinement or restart-custody claim.
+See the [native MCP contract](hosted-native-mcp-contract.md) for remaining
+production refinement obligations.
 
 The specification must identify the admission point for each operation. Revocation prevents subsequent admissions under the revoked grant. A previously admitted operation may finish where the interface permits it. Acknowledged durable revocation survives every supported restart. A single-use grant permits at most one successful admission across retries and restarts. Reissuing an alias must never transfer the authority of its previous owner.
 
