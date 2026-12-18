@@ -1,6 +1,6 @@
 //! Preserve the folded mount watermark through the production leaf rebuild.
 use vstd::prelude::*;
-use crate::{ObjectId, checkpoint_branch_writer as branch, checkpoint_coalesce as coalesce, checkpoint_descent::Loaded,
+use crate::{ObjectId, checkpoint_branch_writer as branch, checkpoint_coalesce as coalesce, checkpoint_descent::{self as descent, Loaded},
     checkpoint_entries::Row, checkpoint_leaf_rebuild as rebuild, checkpoint_partition as partition,
     checkpoint_window as window, hosted_mount_generation::mount_watermark_address};
 
@@ -10,6 +10,40 @@ spec fn leaf_path(path: Seq<Loaded>, leaf: Loaded, root: Loaded) -> bool {
     &&& path.len() > 0 && path.first() == leaf && path.last() == root
     &&& forall|i: int| 0 <= i < path.len() - 1 ==>
         branch::page_children(#[trigger] path[i + 1]).contains(branch::page_pointer_image(path[i]))
+}
+
+spec fn watermark_fences(children: Seq<branch::Pointer>, at: int) -> bool {
+    &&& 0 <= at < children.len()
+    &&& (at > 0 ==> !crate::encoding::below(mount_watermark_address(), children[at].lower_bound@))
+    &&& (at + 1 < children.len() ==> crate::encoding::below(mount_watermark_address(), children[at + 1].lower_bound@))
+}
+
+/// Check that production's binary search chooses the fenced child and that
+/// the resulting descent address admits the exact rebuilt child page.
+fn select_watermark_child(children: &[branch::Pointer], key: &[u8],
+    parent_address: descent::Address, parent_level: u16,
+    Ghost(at): Ghost<int>, Ghost(child): Ghost<Loaded>,
+) -> (selected: usize)
+    requires key@ == mount_watermark_address(),
+        crate::checkpoint_summary::ordered(children@, children@.len()),
+        watermark_fences(children@, at),
+        crate::checkpoint_cache::pointer(children@[at]) == branch::page_pointer_image(child),
+        descent::level_ok(parent_address, parent_level, children@[at]),
+    ensures selected == at, descent::routes(children@, key@, selected as int),
+        crate::checkpoint_cache::pointer(children@[selected as int]) == branch::page_pointer_image(child),
+        descent::level_ok(parent_address, parent_level, children@[selected as int]),
+        crate::checkpoint_page::agrees(crate::checkpoint_range::Page::Child(children@[selected as int]), child),
+{
+    let selected = crate::checkpoint_point::child(children, key);
+    proof {
+        if (selected as int) < at {
+            assert(crate::encoding::below(key@, children@[at].lower_bound@));
+        }
+        if at < selected as int {
+            assert(!crate::encoding::below(key@, children@[at + 1].lower_bound@));
+        }
+    }
+    selected
 }
 
 proof fn parent_in_level(

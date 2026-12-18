@@ -449,6 +449,15 @@ def defects():
             ),
         ),
         (
+            "checkpoint watermark descent always chooses the first child",
+            Path("verification/hosted_watermark_leaf_rebuild.rs"),
+            lambda text: replace_once(
+                text,
+                "    let selected = crate::checkpoint_point::child(children, key);",
+                "    let selected = 0usize;",
+            ),
+        ),
+        (
             "retained projection certification omits the authenticated record check",
             Path("verification/hosted_checkpoint_compaction.rs"),
             lambda text: replace_once(
