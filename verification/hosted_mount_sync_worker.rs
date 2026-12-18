@@ -218,7 +218,7 @@ fn finish_sync_before_revocation_drain<E: Copy, Notify: FnOnce(), Complete: FnOn
 
 
 // Construct both the acknowledged and failed-checkpoint executions on a
-// real counted gate. Neither execution leaves an outstanding callback.
+// real counted gate. Drain becomes observable only after unrelated work also releases.
 fn mount_sync_drain_witnesses(id: u64, allocation: u64)
     -> (observed: (Result<u64, u8>, Result<u64, u8>))
     ensures observed == (Ok(id), Err(1)),
@@ -227,10 +227,16 @@ fn mount_sync_drain_witnesses(id: u64, allocation: u64)
     let mut accepted = State::new();
     let accepted_callback = accepted.admit();
     assert(accepted_callback);
+    let peer = accepted.admit();
+    assert(peer);
     let success = finish_sync_before_revocation_drain(
-        &mut accepted, 0, id, allocation, 2, 3, Some(&backing), 0, Ok(()), Ok(()),
+        &mut accepted, 1, id, allocation, 2, 3, Some(&backing), 0, Ok(()), Ok(()),
         |_| (), || (),
     );
+    let still_active = accepted.observe_drain();
+    assert(still_active.is_none());
+    let peer_released = accepted.release_and_notify(|| ());
+    assert(peer_released.is_some());
     let accepted_drain = accepted.observe_drain();
     assert(accepted_drain.is_some());
 
