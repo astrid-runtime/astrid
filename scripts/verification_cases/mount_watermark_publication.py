@@ -147,12 +147,21 @@ def defects():
             ),
         ),
         (
+            "mount restart discards the authenticated requester stamp",
+            Path("verification/hosted_mount_boot_recovery.rs"),
+            lambda text: replace_once(
+                text,
+                "                    { *session },",
+                "                    { (None, session.1) },",
+            ),
+        ),
+        (
             "mount restart ignores the delivered sync topic",
             Path("verification/hosted_mount_boot_recovery.rs"),
             lambda text: replace_once(
                 text,
-                "                actual_topic, expected_topic, (captured, device, retired_id),",
-                "                expected_topic, expected_topic, (captured, device, retired_id),",
+                "                topic, expected_topic, (requester, stamp, requested),",
+                "                expected_topic, expected_topic, (requester, stamp, requested),",
             ),
         ),
         (

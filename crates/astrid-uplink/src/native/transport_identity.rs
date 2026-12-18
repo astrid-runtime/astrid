@@ -4,6 +4,17 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Associate the client request with the provenance selected by the host.
+pub(super) fn bind_ingress<'a, Request, Session, Provenance, Stamp>(
+    request: Request, session: &'a Session, stamp: Stamp,
+) -> (out: (Request, Provenance))
+    where Stamp: FnOnce(&'a Session) -> Provenance,
+    requires stamp.requires((session,)),
+    ensures out.0 == request, stamp.ensures((session,), out.1),
+{
+    (request, stamp(session))
+}
+
 pub(super) fn same_uid(expected: &[u8; 32], observed: Option<&[u8; 32]>) -> (matches: bool)
     ensures matches == (observed matches Some(uid) && uid@ == expected@),
 {

@@ -692,7 +692,7 @@ fn spawn_mount_ingress_with_boot_authority<K, Bus, Task, Select, Start>(
 
 // The first sync dispatched for the retired ID must resolve against
 // the live table installed on the claimed kernel.
-fn first_retired_mount_sync_at_native_ingress<K, Uid, Device, Bus, Table, Lease, Permit, BusOf, TableOf, Lookup, Authorize, Live, Acquire>(
+fn first_retired_mount_sync_at_native_ingress<K, Uid: Copy, Device: Copy, Bus, Table, Lease, Permit, BusOf, TableOf, Lookup, Authorize, Live, Acquire>(
     boot: Result<K, u8>, claimed: bool, listener: Option<u64>, no_listener: u8,
     retired_id: u128, captured: Option<Option<Uid>>, grants: &crate::mount_management_authority::MountGrants,
     device: Device, actual_topic: &str, expected_topic: &str, mismatched: u8,
@@ -726,8 +726,16 @@ fn first_retired_mount_sync_at_native_ingress<K, Uid, Device, Bus, Table, Lease,
             ensures result == Err(if actual_topic@ != expected_topic@ { mismatched }
                 else if captured.is_some() { missing } else { unauthorized }),
         {
+            let session = (captured, device);
+            let ((topic, requested), (requester, stamp)) =
+                crate::native_transport_identity::bind_ingress(
+                    (actual_topic, retired_id), &session,
+                    |session: &(Option<Option<Uid>>, Device)| -> (out: (Option<Option<Uid>>, Device))
+                        ensures out == *session,
+                    { *session },
+                );
             let Ok((requester, _, requested_id)) = crate::admin_request_route::select(
-                actual_topic, expected_topic, (captured, device, retired_id),
+                topic, expected_topic, (requester, stamp, requested),
             ) else { return Err(mismatched); };
             let Some((_, mount_id, _)) =
                 crate::mount_management_authority::sync_inputs(requester, requested_id, grants)

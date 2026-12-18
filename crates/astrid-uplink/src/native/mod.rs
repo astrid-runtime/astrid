@@ -447,17 +447,29 @@ async fn publish_trusted_ingress(
     };
     // Rebuild the envelope so every provenance field is host-derived. The
     // client controls only the allowlisted topic and payload.
-    let mut trusted = IpcMessage::new(message.topic, message.payload, uuid::Uuid::nil())
-        .with_principal(identity.principal.as_str())
-        .with_request_owner(request_owner);
-    trusted.transport_principal_uid = identity.principal_uid.map(|uid| *uid.as_bytes());
-    trusted.device_key_id.clone_from(&identity.device_key_id);
-    trusted.device_registration_id = identity.registration.map(Into::into);
-    trusted.origin = if identity.is_principal_verified() {
+    let origin = if identity.is_principal_verified() {
         MessageOrigin::LocalSocket
     } else {
         MessageOrigin::System
     };
+    let ((topic, payload), (principal, uid, device_key, registration, origin, owner)) =
+        transport_identity::bind_ingress((message.topic, message.payload), identity, |identity| {
+            (
+                identity.principal.as_str(),
+                identity.principal_uid.map(|uid| *uid.as_bytes()),
+                identity.device_key_id.clone(),
+                identity.registration.map(Into::into),
+                origin,
+                request_owner,
+            )
+        });
+    let mut trusted = IpcMessage::new(topic, payload, uuid::Uuid::nil())
+        .with_principal(principal)
+        .with_request_owner(owner);
+    trusted.transport_principal_uid = uid;
+    trusted.device_key_id = device_key;
+    trusted.device_registration_id = registration;
+    trusted.origin = origin;
     let mut metadata = EventMetadata::new(EVENT_SOURCE);
     if let Some(session) = device_session {
         metadata = metadata
