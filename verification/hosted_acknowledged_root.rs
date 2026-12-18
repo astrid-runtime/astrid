@@ -609,4 +609,62 @@ fn release_journal_acknowledgements<P:Ord+Clone,R,B>(
     Ok((roots,done))
 }
 
+/// Use one set of native flush coordinates for both packing evidence and
+/// the receipt released to the accepted submitter at that position.
+#[verifier::spinoff_prover]
+fn publish_native_journal_acknowledgement<'a,S,H,MapError,Advance,P:Ord+Clone,R,B>(
+    sink:&mut S,payloads:&'a [&'a [u8]],hash:H,buffers:(Vec<u8>,Vec<arena_frame::ArenaLocation>),
+    map_error:MapError,advance:Advance,entries:Vec<AcceptedJournal<P,R,B>>,writer:BTreeMap<P,RootState>,
+    selected:usize,limit:u64,
+) -> (out:Option<((R,JournalAck),Ghost<((int,Seq<u8>),Seq<u8>,arena_frame::ArenaLocation,int)>)>)
+    where S:crate::group_frontier::JournalSink+arena_frame::BatchFile<Error=<S as crate::group_frontier::JournalSink>::Error>,
+        H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
+        MapError:FnOnce(arena_frame::BatchError<<S as crate::group_frontier::JournalSink>::Error>)
+            -><S as crate::group_frontier::JournalSink>::Error,
+        Advance:FnOnce()->Result<(),<S as crate::group_frontier::JournalSink>::Error>,
+    requires
+        buffers.0.len()==0,buffers.1.len()==0,
+        old(sink).target()==old(sink).journal_target(),old(sink).image()==old(sink).pending(),
+        old(sink).image().len()<=u64::MAX,
+        forall|s:S| s.target()==old(sink).target() && s.image()==old(sink).image()
+            && s.cursor()==old(sink).image().len() ==> s.journal_target()==old(sink).journal_target()
+                && s.pending()==old(sink).pending() && s.position()==s.cursor()
+                && s.journal_calls()==old(sink).journal_calls(),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((arena_frame::ROOT_MAGIC,n,b)),
+        forall|e:arena_frame::BatchError<<S as crate::group_frontier::JournalSink>::Error>|
+            #[trigger] map_error.requires((e,)),
+        advance.requires(()),
+        btree_map_inv(&writer),obeys_cmp::<P>(),obeys_cmp_concrete_eq::<P>(),obeys_clone_eq::<P>(),
+        selected<entries.len()==payloads.len(),
+        forall|i:int| 0<=i<entries.len() ==> (#[trigger] payloads@[i])@==entries@[i].prepared.binding().3@,
+    ensures out matches Some(((submitter,ack),witness)) ==> {
+        let (target,durable,frame,end)=witness@;
+        let entry=entries@[selected as int];
+        &&& target==old(sink).journal_target()
+        &&& submitter==entry.receipt
+        &&& ack.binding().0.binding().0==entry.prepared.binding().2
+        &&& ack.binding().1==Some(JournalPublication::Journal(frame))
+        &&& end==frame.offset as int+52+frame.payload_len<=durable.len()
+        &&& crate::frame_scan::authentic(durable,frame.offset,entry.prepared.binding().3@,
+            arena_frame::ROOT_MAGIC,arena_frame::FRAME_VERSION,limit,hash)
+    },
+{
+    let (frames,certificate)=finish_native_journal_batch(sink,payloads,hash,buffers,map_error,advance).ok()?;
+    let ghost locations=frames@;
+    let frame=frames[selected];
+    if frame.payload_len>limit {
+        return None;
+    }
+    let group=crate::group_frontier::Published::from_bound_batch(entries);
+    let (_,mut done)=release_journal_acknowledgements(group,frames,writer).ok()?;
+    let (submitter,ack)=done.remove(selected);
+    let ack=ack.ok()?;
+    let ghost (target,durable,encoded)=certificate@;
+    let ghost (location,end,body)=acknowledged_native_batch_frame(
+        payloads,hash,old(sink).image(),durable,encoded,locations,selected as int,limit,ack,
+    );
+    assert(body==entries@[selected as int].prepared.binding().3@);
+    Some(((submitter,ack),Ghost((target,durable,location,end))))
+}
+
 }
