@@ -97,7 +97,7 @@ async fn native_boot_refuses_an_uninspectable_projection_root() {
         home.clone(),
         astrid_core::SessionId::new(),
         directory.path().join("workspace"),
-        Default::default(),
+        std::collections::HashMap::new(),
         WorkspaceLayout::default(),
         |_| panic!("boot policy ran after retained-root inspection failed"),
     )
