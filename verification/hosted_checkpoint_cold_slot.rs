@@ -737,10 +737,10 @@ fn deny_retired_sync_from_checkpoint<'a, P: Ord, Sink: crate::group_frontier::Re
         measure, start, values, map_error, read,
     );
     let Ok((Some(bytes), head)) = out else { return (Err(recovery_failed), Ghost(None)); };
-    let watermark = mount_watermark_codec::read_mount_watermark_bytes(&bytes).ok_or(());
+    let watermark = mount_watermark_codec::read_mount_watermark_row(Some(bytes.as_slice()));
     let (_, sequence) = match watermark {
-        Ok(value) => value,
-        Err(()) => return (Err(recovery_failed), Ghost(None)),
+        Ok(Some(value)) => value,
+        _ => return (Err(recovery_failed), Ghost(None)),
     };
     proof {
         let row = choose|i: int| 0 <= i < source.len() && #[trigger] watermark_value(source[i], namespace, sequence);

@@ -212,4 +212,23 @@ pub(crate) fn read_mount_watermark_bytes(bytes: &[u8]) -> (out: Option<(u64, u64
     Some((namespace, sequence))
 }
 
+/// An absent row permits enrollment. A present malformed row must refuse it.
+pub(crate) fn read_mount_watermark_row(row: Option<&[u8]>) -> (out: Result<Option<(u64, u64)>, ()>)
+    ensures out == match row {
+        None => Ok(None),
+        Some(bytes) => match decoded_mount_watermark(bytes@) {
+            None => Err(()),
+            Some(value) => Ok(Some(value)),
+        },
+    },
+{
+    match row {
+        None => Ok(None),
+        Some(bytes) => match read_mount_watermark_bytes(bytes) {
+            Some(value) => Ok(Some(value)),
+            None => Err(()),
+        },
+    }
+}
+
 }

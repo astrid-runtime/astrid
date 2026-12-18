@@ -53,9 +53,13 @@ fn decode_recovered_mount_row<E>(
         },
     },
 {
-    let bytes = row?.ok_or(absent)?;
-    let (namespace, sequence) = crate::mount_watermark_codec::read_mount_watermark_bytes(bytes.as_slice()).ok_or(malformed)?;
-    Ok(MountWatermark { namespace, sequence })
+    let bytes = row?;
+    let slice = match &bytes { Some(value) => Some(value.as_slice()), None => None };
+    match crate::mount_watermark_codec::read_mount_watermark_row(slice) {
+        Ok(Some((namespace, sequence))) => Ok(MountWatermark { namespace, sequence }),
+        Ok(None) => Err(absent),
+        Err(()) => Err(malformed),
+    }
 }
 
 // A recovered root selects one row from this owner's committed history.

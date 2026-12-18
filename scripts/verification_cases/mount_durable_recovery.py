@@ -378,8 +378,20 @@ def defects():
             Path("verification/hosted_checkpoint_cold_slot.rs"),
             lambda text: replace_once(
                 text,
-                "    let watermark = mount_watermark_codec::read_mount_watermark_bytes(&bytes).ok_or(());",
-                "    let watermark: Result<(u64, u64), ()> = Ok((namespace, 0));",
+                "    let watermark = mount_watermark_codec::read_mount_watermark_row(Some(bytes.as_slice()));",
+                "    let watermark: Result<Option<(u64, u64)>, ()> = Ok(Some((namespace, 0)));",
+            ),
+        ),
+        (
+            "mount watermark read treats a malformed row as absent",
+            Path("crates/astrid-storage/src/principal_state/mount_watermark/codec.rs"),
+            lambda text: replace_once(
+                text,
+                "        Some(bytes) => match read_mount_watermark_bytes(bytes) {\n"
+                "            Some(value) => Ok(Some(value)),\n"
+                "            None => Err(()),\n"
+                "        },",
+                "        Some(bytes) => Ok(read_mount_watermark_bytes(bytes)),",
             ),
         ),
         (
