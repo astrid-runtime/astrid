@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "checkpoint preload selects a shifted indexed payload",
+            Path("verification/hosted_journal_history.rs"),
+            lambda text: replace_once(
+                text,
+                "            image.subrange(row.1.offset as int + 52, row.1.offset as int + 52 + row.1.payload_len),",
+                "            image.subrange(row.1.offset as int + 53, row.1.offset as int + 53 + row.1.payload_len),",
+            ),
+        ),
+        (
             "checkpoint recovered record can substitute different reference bytes",
             Path("verification/hosted_watermark_leaf_rebuild.rs"),
             lambda text: replace_once(

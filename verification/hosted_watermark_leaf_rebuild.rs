@@ -579,26 +579,34 @@ proof fn recovered_checkpoint_row_layout<E, Validate: Fn(&[u8]) -> Result<(), E>
     decoded_checkpoint_row_layout(levels, leaves, root, rows, recovered, validate, depth);
 }
 
-/// Close the record comparison using the production arena wire format.
+/// Take each page from the authenticated root preload at its recovered index
+/// location. The remaining persistence premise concerns these exact bytes.
 #[verifier::spinoff_prover]
-proof fn checkpoint_layout_from_retained_frames<E, Validate: Fn(&[u8]) -> Result<(), E>>(
+proof fn checkpoint_layout_from_recovered_arena<P: Ord, E, Validate: Fn(&[u8]) -> Result<(), E>>(
     levels: Seq<Seq<Loaded>>, leaves: Seq<Loaded>, root: Loaded, rows: Seq<Row>,
-    built: Map<ObjectId, crate::ObjectRecord>, recovered: Map<ObjectId, crate::ObjectRecord>,
-    frames: Map<ObjectId, Seq<u8>>, scheme: crate::root_wire::Scheme, validate: Validate, depth: int,
+    built: Map<ObjectId, crate::ObjectRecord>, recovered: &crate::hosted_recovered_roots::Loaded<P>,
+    image: Seq<u8>, index: Map<ObjectId, crate::ArenaLocation>, scheme: crate::root_wire::Scheme,
+    validate: Validate, depth: int,
 )
     requires branch::rooted(levels, leaves, root), 0 <= depth < levels.len(),
         coalesce::row_images(leaves) == window::images(rows),
         forall|i: int| 0 <= i < leaves.len() ==> (#[trigger] leaves[i]).node is Leaf,
         scheme.algorithm@ != seq![0u8, 0u8], scheme.construction@ != seq![0u8, 0u8],
+        crate::hosted_recovered_roots::retained(recovered, image, index, scheme),
         forall|level: int, i: int| 0 <= level < levels.len() && 0 <= i < levels[level].len() ==> {
             let page = #[trigger] levels[level][i];
             let id = page.object;
-            &&& built.contains_key(id) && recovered.contains_key(id) && frames.contains_key(id)
+            &&& index.contains_key(id) && built.contains_key(id) && recovered.records@.contains_key(id)
             &&& crate::checkpoint_record::parsed(&built[id], page.node, validate)
             &&& crate::ObjectRecord::labels_ordered(built[id].contents().3)
-            &&& frames[id].len() <= usize::MAX
-            &&& frames[id] == crate::recovered_record::encoding(scheme, id, built[id])
-            &&& crate::verified_record::record_at(frames[id], 40, scheme, recovered[id])
+            &&& {
+                let loc = index[id];
+                let start = loc.offset as int + 52;
+                &&& loc.payload_len <= usize::MAX
+                &&& start + loc.payload_len <= image.len()
+                &&& image.subrange(start, start + loc.payload_len)
+                    == crate::recovered_record::encoding(scheme, id, built[id])
+            }
         },
     ensures level_first_rows(levels[depth], rows.map(|_: int, row: Row| row.key@)),
         page_row_start(levels[depth], levels[depth].len()) == rows.len(),
@@ -608,20 +616,27 @@ proof fn checkpoint_layout_from_retained_frames<E, Validate: Fn(&[u8]) -> Result
     hide(crate::recovered_record::encoding);
     assert forall|level: int, i: int| 0 <= level < levels.len() && 0 <= i < levels[level].len() implies {
         let page = #[trigger] levels[level][i];
-        &&& built.contains_key(page.object)
-        &&& recovered.contains_key(page.object)
-        &&& crate::checkpoint_record::parsed(&built[page.object], page.node, validate)
-        &&& recovered[page.object].same_contents(&built[page.object])
+        let id = page.object;
+        &&& built.contains_key(id) && recovered.records@.contains_key(id)
+        &&& crate::checkpoint_record::parsed(&built[id], page.node, validate)
+        &&& recovered.records@[id].same_contents(&built[id])
     } by {
-        let id = levels[level][i].object;
-        let bytes = frames[id];
+        let page = levels[level][i];
+        let id = page.object;
+        let loc = index[id];
+        let record = recovered.records@[id];
+        assert(crate::hosted_journal_history::media_record(image, (id, loc), scheme, record));
+        crate::hosted_journal_history::indexed_payload_record(image, (id, loc), scheme, record);
+        let start = loc.offset as int + 52;
+        let bytes = image.subrange(start, start + loc.payload_len);
+        assert(bytes.len() == loc.payload_len);
         let original = built[id];
-        let observed = recovered[id];
         crate::hosted_record_roundtrip::canonical_shape(bytes, original, scheme, id);
-        crate::hosted_record_roundtrip::unique_record(bytes, scheme, observed, original);
-        assert(observed.same_contents(&original));
+        crate::hosted_record_roundtrip::unique_record(bytes, scheme, record, original);
     }
-    recovered_checkpoint_row_layout(levels, leaves, root, rows, built, recovered, validate, depth);
+    recovered_checkpoint_row_layout(
+        levels, leaves, root, rows, built, recovered.records@, validate, depth,
+    );
 }
 
 /// The production branch summary counts the entries preceding each child.
