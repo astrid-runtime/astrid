@@ -202,6 +202,32 @@ pub(super) fn complete_recovery<N:Copy,E>(
     Ok(())
 }
 
+/// Each interrupted retry can complete neither, one, or both moves.
+pub(crate) open spec fn retry_locations(initial:(bool,bool),retries:Seq<(bool,bool)>) -> (bool,bool)
+    decreases retries.len(),
+{
+    if retries.len()==0 {
+        initial
+    } else {
+        let prior=retry_locations(initial,retries.drop_last());
+        (prior.0 || retries.last().0,prior.1 || retries.last().1)
+    }
+}
+
+/// Translate the surviving bindings into the same probe order used at startup.
+pub(crate) proof fn recovery_witness<N>(
+    arena_names:Seq<N>,journal_names:Seq<N>,cut:nat,retries:Seq<(bool,bool)>,
+) -> (witness:(int,int))
+    requires arena_names.len()==3, journal_names.len()==3, cut<=4,
+    ensures
+        0<=witness.0<arena_names.len(), 0<=witness.1<journal_names.len(),
+        arena_names[witness.0]==arena_names[if retry_locations(replacement_locations(cut),retries).0 {1int} else {0int}],
+        journal_names[witness.1]==journal_names[if retry_locations(replacement_locations(cut),retries).1 {1int} else {0int}],
+{
+    let surviving=retry_locations(replacement_locations(cut),retries);
+    (if surviving.0 {1int} else {0int},if surviving.1 {1int} else {0int})
+}
+
 /// Enumerate the surviving names in recovery's probe order.
 pub(super) fn collect_candidates<N:Copy,E,Probe:Fn(N)->Result<bool,E>>(
     names:&[N],probe:Probe,

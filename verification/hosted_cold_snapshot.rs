@@ -187,6 +187,62 @@ fn select_captured_compaction<P>(
     Some(pair)
 }
 
+spec fn survival(cut:nat,retries:Seq<(bool,bool)>) -> (bool,bool) {
+    use crate::compaction_pair_selection::{replacement_locations,retry_locations};
+    retry_locations(replacement_locations(cut),retries)
+}
+
+/// Collection followed by matching cannot lose a known readable pair.
+/// Metadata errors propagate and must be excluded by the crash-image contract.
+fn collect_and_find<N:Copy,E>(
+    arena_names:&[N],journal_names:&[N],
+    arena_probe:impl Fn(N)->Result<bool,E>,
+    journal_probe:impl Fn(N)->Result<bool,E>,
+    matches:impl Fn(N,N)->bool,
+    Ghost(cut):Ghost<nat>, Ghost(retries):Ghost<Seq<(bool,bool)>>,
+) -> (out:Result<Option<(N,N)>,E>)
+    requires
+        forall|n:N| arena_names@.contains(n) ==> #[trigger] arena_probe.requires((n,)),
+        forall|n:N| journal_names@.contains(n) ==> #[trigger] journal_probe.requires((n,)),
+        forall|a:N,j:N| arena_names@.contains(a) && journal_names@.contains(j)
+            ==> #[trigger] matches.requires((a,j)),
+        arena_names.len()==3,journal_names.len()==3,cut<=4,
+        !arena_probe.ensures((arena_names@[if survival(cut,retries).0 {1int} else {0int}],),Ok(false)),
+        !journal_probe.ensures((journal_names@[if survival(cut,retries).1 {1int} else {0int}],),Ok(false)),
+        !matches.ensures((
+            arena_names@[if survival(cut,retries).0 {1int} else {0int}],
+            journal_names@[if survival(cut,retries).1 {1int} else {0int}],
+        ),false),
+    ensures out matches Ok(pair) ==> pair.is_some(),
+        out matches Ok(Some((arena,journal))) ==>
+            arena_probe.ensures((arena,),Ok(true)) && journal_probe.ensures((journal,),Ok(true))
+            && matches.ensures((arena,journal),true),
+{
+    use crate::compaction_pair_selection::{collect_candidates,find_pair,recovery_witness};
+    let arenas=collect_candidates(arena_names,&arena_probe)?;
+    let journals=collect_candidates(journal_names,&journal_probe)?;
+    let selected=find_pair(&arenas,&journals,&matches);
+    proof {
+        let witness=recovery_witness(arena_names@,journal_names@,cut,retries);
+        let a=arena_names@[witness.0];
+        let j=journal_names@[witness.1];
+        assert(arenas@.contains(a));
+        assert(journals@.contains(j));
+        if selected.is_none() {
+            let i=choose|i:int| 0<=i<arenas.len() && arenas@[i]==a;
+            let k=choose|k:int| 0<=k<journals.len() && journals@[k]==j;
+            assert(matches.ensures((arenas@[i],journals@[k]),false));
+        } else {
+            let (a,j)=selected.unwrap();
+            let i=choose|i:int| 0<=i<arenas.len() && arenas@[i]==a;
+            let k=choose|k:int| 0<=k<journals.len() && journals@[k]==j;
+            assert(arena_probe.ensures((arenas@[i],),Ok(true)));
+            assert(journal_probe.ensures((journals@[k],),Ok(true)));
+        }
+    }
+    Ok(selected)
+}
+
 /// The first physical frame and the canonical names restored from its payload.
 pub(crate) closed spec fn certified<P,H:Fn([u8;8],u64,&[u8])->[u8;32]>(img:Image<P>,
     image:Seq<u8>,scheme:root_wire::Scheme,limit:u64,hash:H,names:spec_fn(P)->Seq<u8>) -> bool {

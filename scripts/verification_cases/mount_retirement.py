@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "compaction recovery probes the staged journal after its promotion",
+            Path("crates/astrid-storage/src/engine/durable/compaction/pair_selection.rs"),
+            lambda text: replace_once(
+                text,
+                "if surviving.1 {1int} else {0int}",
+                "0int",
+            ),
+        ),
+        (
             "compaction recovery finishes before confirming the installed placement",
             Path("crates/astrid-storage/src/engine/durable/compaction/pair_selection.rs"),
             lambda text: replace_once(
