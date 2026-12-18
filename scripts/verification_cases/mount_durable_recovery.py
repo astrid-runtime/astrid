@@ -431,6 +431,15 @@ def defects():
             ),
         ),
         (
+            "checkpoint rebuild claims the watermark at a different leaf row offset",
+            Path("verification/hosted_watermark_leaf_rebuild.rs"),
+            lambda text: replace_once(
+                text,
+                "        &&& coalesce::row_images(pages@)[ordinal as int] == (mount_watermark_address(), Ok(expected))",
+                "        &&& coalesce::row_images(pages@)[ordinal as int + 1] == (mount_watermark_address(), Ok(expected))",
+            ),
+        ),
+        (
             "retained projection certification omits the authenticated record check",
             Path("verification/hosted_checkpoint_compaction.rs"),
             lambda text: replace_once(
