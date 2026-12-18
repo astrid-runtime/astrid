@@ -8,6 +8,24 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "compaction cleanup restores the previous file over an active generation",
+            Path("crates/astrid-storage/src/engine/durable/compaction/pair_selection.rs"),
+            lambda text: replace_once(
+                text,
+                "    let remnant=if !inspect(active)? && inspect(previous)? {",
+                "    let remnant=if inspect(previous)? {",
+            ),
+        ),
+        (
+            "compaction cleanup removes the active file instead of the previous file",
+            Path("crates/astrid-storage/src/engine/durable/compaction/pair_selection.rs"),
+            lambda text: replace_once(
+                text,
+                "        InstallAction::Remove(previous)\n    };",
+                "        InstallAction::Remove(active)\n    };",
+            ),
+        ),
+        (
             "compaction recovery probes the staged journal after its promotion",
             Path("crates/astrid-storage/src/engine/durable/compaction/pair_selection.rs"),
             lambda text: replace_once(

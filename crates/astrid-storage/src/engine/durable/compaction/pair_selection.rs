@@ -202,6 +202,39 @@ pub(super) fn complete_recovery<N:Copy,E>(
     Ok(())
 }
 
+/// When no intent is present, discard stale names or restore the
+/// previous binding if the active name is missing.
+pub(super) fn clean_remnants<N:Copy,E>(
+    active:N,compacting:N,previous:N,
+    inspect:impl Fn(N)->Result<bool,E>,
+    apply:impl Fn(InstallAction<N>)->Result<(),E>,
+) -> (out:Result<(),E>)
+    requires
+        active!=compacting,active!=previous,compacting!=previous,
+        inspect.requires((active,)),
+        inspect.ensures((active,),Ok(false)) ==> inspect.requires((previous,)),
+        inspect.ensures((active,),Ok(false)) && inspect.ensures((previous,),Ok(true))
+            ==> apply.requires((InstallAction::Rename(previous,active),)),
+        inspect.ensures((active,),Ok(true)) || inspect.ensures((previous,),Ok(false))
+            ==> apply.requires((InstallAction::Remove(previous),)),
+        apply.requires((InstallAction::Remove(compacting),)),
+    ensures out.is_ok() ==>
+        apply.ensures((InstallAction::Remove(compacting),),Ok(()))
+        && (!inspect.ensures((active,),Ok(false))
+            ==> apply.ensures((InstallAction::Remove(previous),),Ok(())))
+        && (!inspect.ensures((active,),Ok(true)) && !inspect.ensures((previous,),Ok(false))
+            ==> apply.ensures((InstallAction::Rename(previous,active),),Ok(()))),
+{
+    let remnant=if !inspect(active)? && inspect(previous)? {
+        InstallAction::Rename(previous,active)
+    } else {
+        InstallAction::Remove(previous)
+    };
+    apply(remnant)?;
+    apply(InstallAction::Remove(compacting))?;
+    Ok(())
+}
+
 /// Each interrupted retry can complete neither, one, or both moves.
 pub(crate) open spec fn retry_locations(initial:(bool,bool),retries:Seq<(bool,bool)>) -> (bool,bool)
     decreases retries.len(),

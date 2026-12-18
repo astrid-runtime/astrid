@@ -437,14 +437,18 @@ fn cleanup_authority_remnants(
     compacting_name: &'static str,
     previous_name: &'static str,
 ) -> Result<(), DurableError> {
-    if !capability_file_exists(directory, active_name)?
-        && capability_file_exists(directory, previous_name)?
-    {
-        directory
-            .rename(previous_name, directory, active_name)
-            .map_err(|source| io_error("restore previous compaction generation", source))?;
-    } else {
-        remove_capability_file_if_exists(directory, previous_name)?;
-    }
-    remove_capability_file_if_exists(directory, compacting_name)
+    use super::pair_selection::{InstallAction, clean_remnants};
+
+    clean_remnants(
+        active_name,
+        compacting_name,
+        previous_name,
+        |name| capability_file_exists(directory, name),
+        |action| match action {
+            InstallAction::Remove(name) => remove_capability_file_if_exists(directory, name),
+            InstallAction::Rename(source, destination) => directory
+                .rename(source, directory, destination)
+                .map_err(|source| io_error("restore previous compaction generation", source)),
+        },
+    )
 }
