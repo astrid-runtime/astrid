@@ -1,7 +1,6 @@
 //! Administrative mount sync across queued cancellation and revocation.
 use crate::hosted_runtime_work::{
     cancelled_mount_waiter_keeps_queued_admission, finish_admitted_mount_effect,
-    started_mount_worker_receives_queued_pair,
 };
 use crate::runtime_work_state::State;
 use vstd::prelude::*;
@@ -112,14 +111,14 @@ fn refuse_cancelled_queued_mount_sync<E, Notify, Flush>(
         final(state).parts() == (true, peers),
         peers == 0 ==> notify.ensures((), ()),
 {
-    let (guard, (id, allocation, target, backing)) = cancelled_mount_waiter_keeps_queued_admission(
-        state, peers, (guard, (id, allocation, target, backing)), (),
-    );
+    let payload = (guard, (id, allocation, target, backing));
+    let queued = crate::worker::Queued::prepare_sync((payload, allocation), true, true, (), ());
+    assert(queued.is_ok());
+    let queued = queued.ok().unwrap();
+    let queued = cancelled_mount_waiter_keeps_queued_admission(state, peers, queued, ());
     let permit = state.admit_permit(|| -> (live: bool) ensures live { true }, || ());
     assert(permit.is_none());
-    let receipt = started_mount_worker_receives_queued_pair(
-        (guard, (id, allocation, target, backing)),
-        allocation,
+    let receipt = queued.run(
         |work: (u64, (u64, u64, u64, u64)), callback: &u64| -> (receipt: Option<Result<u64, E>>)
             requires work == (guard, (id, allocation, target, backing)), *callback == allocation,
             ensures receipt.is_none(),
