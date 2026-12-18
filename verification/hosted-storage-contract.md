@@ -91,9 +91,13 @@ consumer now reads the fixed header from the same media view. It checks
 the record and sequence precede the parent, and matches the serialized
 sequence and digest to the supplied reference before selecting the
 canonical payload span. The checksum callback receives that reference
-identity and the bytes later decoded. Production still needs to bind
-the reference and path to the actual recursive traversal and refine
-the native checksum and file adapters.
+identity and the bytes later decoded. Native buffered recovery now uses
+a checked checksum finalization step. It appends the exact payload to
+the existing record-prefix context, finalizes that context once and
+accepts only equality with the header's digest. BLAKE3 update and
+finalization supply the hash observations. Production still needs to
+bind the reference and path to the actual recursive traversal and relate
+the native file and header-derived checksum inputs to that proof.
 The checked composition
 now sends that opened journal directly to the snapshot scanner and
 derives the acknowledged watermark lower bound from the returned

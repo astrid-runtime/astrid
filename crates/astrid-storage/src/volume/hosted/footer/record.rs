@@ -422,6 +422,29 @@ pub(in super::super) fn add_record_checksum_prefix<H:PayloadHash>(
     hash.add(name);
 }
 
+/// Verify the digest of the existing checksum prefix followed by this buffer.
+pub(in super::super) fn verify_buffered_payload<H:PayloadHash,E,F,D>(
+    hash:&mut H,payload:&[u8],expected:&[u8;32],finish:F,mismatch:D,
+) -> (out:Result<(),E>)
+    where F:FnOnce(&H)->[u8;32], D:FnOnce()->E,
+    requires mismatch.requires(()),
+        forall|state:&H| state.added()==old(hash).added()+payload@
+            ==> #[trigger] finish.requires((state,)),
+    ensures final(hash).added()==old(hash).added()+payload@,
+        exists|digest:[u8;32]| #[trigger] finish.ensures((&*final(hash),),digest)
+            && (out.is_ok()==(digest@==expected@))
+            && (out matches Err(error) ==> mismatch.ensures((),error)),
+{
+    hash.add(payload);
+    let digest=finish(&*hash);
+    assert(finish.ensures((&*hash,),digest));
+    #[cfg(verus_keep_ghost)]
+    let equal=crate::hosted_volume_region_key::identical_journal_bytes(&digest,expected);
+    #[cfg(not(verus_keep_ghost))]
+    let equal=crate::volume::identical_journal_bytes(&digest,expected);
+    if equal { Ok(()) } else { Err(mismatch()) }
+}
+
 /// Stream the exact media interval to the checksum in order, filling any
 /// short read before consuming that chunk.
 pub(in super::super) fn stream_payload_hash<M:positional::Media,H:PayloadHash>(

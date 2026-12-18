@@ -625,8 +625,13 @@ fn record_hasher(header: &RecordHeader) -> io::Result<blake3::Hasher> {
 
 fn verify_record_checksum(header: &RecordHeader, payload: &[u8]) -> io::Result<()> {
     let mut hasher = record_hasher(header)?;
-    hasher.update(payload);
-    check_record_hash(header, hasher.finalize())
+    footer::verify_buffered_payload(
+        &mut hasher,
+        payload,
+        &header.checksum,
+        |context| *context.finalize().as_bytes(),
+        record_checksum_mismatch,
+    )
 }
 
 impl footer::PayloadHash for blake3::Hasher {
@@ -656,12 +661,13 @@ fn verify_tail_write_checksum(
 
 fn check_record_hash(header: &RecordHeader, hash: blake3::Hash) -> io::Result<()> {
     if hash.as_bytes() != &header.checksum {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Astrid volume record checksum mismatch",
-        ));
+        return Err(record_checksum_mismatch());
     }
     Ok(())
+}
+
+fn record_checksum_mismatch() -> io::Error {
+    invalid_transition("Astrid volume record checksum mismatch")
 }
 
 fn read_checkpoint(

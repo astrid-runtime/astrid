@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "buffered record checksum omits the payload bytes",
+            Path("crates/astrid-storage/src/volume/hosted/footer/record.rs"),
+            lambda text: replace_once(
+                text,
+                "    hash.add(payload);",
+                "    hash.add(&[]);",
+            ),
+        ),
+        (
             "referenced index leaf omits the retained header digest comparison",
             Path("verification/hosted_reclaim_crash/readback.rs"),
             lambda text: replace_once(
