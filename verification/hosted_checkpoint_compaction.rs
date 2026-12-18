@@ -235,6 +235,37 @@ pub(crate) closed spec fn authenticated_chain<P: Ord, K, F: Fn(&[u8]) -> Option<
         }
 }
 
+/// Read the final projection certificate from the authenticated predecessor chain.
+#[verifier::spinoff_prover]
+pub(super) proof fn authenticated_checkpoint_projection<P: Ord, K, F: Fn(&[u8]) -> Option<K>>(
+    recovered: &Loaded<P>, image: Seq<u8>, index: Map<ObjectId, ArenaLocation>,
+    scheme: Scheme, head: ObjectId, root: ObjectId, depth: u64,
+    version: ObjectFormatVersion, check: F, slots: Map<Seq<u8>, Option<fold::SlotView>>,
+    steps: Seq<Step>, end: Option<ObjectId>,
+) -> (out: (ObjectId, NodeTotals))
+    requires authenticated_chain(recovered, image, index, scheme, head, Some(root), depth,
+        version, check, slots, steps, end),
+    ensures end == Some(out.0), recovered.records@.contains_key(out.0),
+        projection_record::checkpoint_contents(
+            recovered.records@[out.0], version, ROOT_LABEL@, Some(root), out.1,
+        ),
+{
+    assert(end.is_some());
+    let id = end.unwrap();
+    let totals = choose|totals: NodeTotals| #[trigger] authenticated_head(
+        recovered, image, index, scheme, id, version, check, Head::Checkpoint { tree: Some(root), totals },
+    );
+    let result = Ok(Head::Checkpoint { tree: Some(root), totals });
+    let stored = recovered.records@[id];
+    let decoded = choose|record: ObjectRecord|
+        #[trigger] media_record(image, (id, index[id]), scheme, record)
+        && record.same_contents(&stored)
+        && projection_record::valid(&record, version, ROOT_LABEL, check, result);
+    assert(projection_record::checkpoint_contents(decoded, version, ROOT_LABEL@, Some(root), totals));
+    assert(decoded.contents().3[0].fields() == stored.contents().3[0].fields());
+    (id, totals)
+}
+
 fn collect_retained_checkpoint_slots<P: Ord, E, K, F, Load>(
     recovered: &Loaded<P>, owner: &P, head: ObjectId, tree: Option<ObjectId>, depth: u64,
     version: ObjectFormatVersion, scheme: Scheme, load: Load, check: F,

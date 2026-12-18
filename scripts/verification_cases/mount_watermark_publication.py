@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "cold checkpoint substitutes the latest delta for its base projection",
+            Path("verification/hosted_checkpoint_compaction.rs"),
+            lambda text: replace_once(
+                text,
+                "    (id, totals)\n",
+                "    (head, totals)\n",
+            ),
+        ),
+        (
             "cold checkpoint closure admits an unrelated root",
             Path("verification/hosted_checkpoint_recovered_closure.rs"),
             lambda text: replace_once(

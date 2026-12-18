@@ -582,21 +582,23 @@ proof fn recovered_checkpoint_row_layout<E, Validate: Fn(&[u8]) -> Result<(), E>
 /// Take each page from the authenticated root preload at its recovered index
 /// location. The remaining persistence premise concerns these exact bytes.
 #[verifier::spinoff_prover]
-proof fn checkpoint_layout_from_recovered_arena<P: Ord, E, Validate: Fn(&[u8]) -> Result<(), E>>(
+proof fn checkpoint_layout_from_recovered_arena<P: Ord, E, K, Validate: Fn(&[u8]) -> Result<(), E>, Check: Fn(&[u8]) -> Option<K>>(
     levels: Seq<Seq<Loaded>>, leaves: Seq<Loaded>, root: Loaded, rows: Seq<Row>,
     built: Map<ObjectId, crate::ObjectRecord>, recovered: &crate::hosted_recovered_roots::Loaded<P>,
     image: Seq<u8>, index: Map<ObjectId, crate::ArenaLocation>, scheme: crate::root_wire::Scheme,
-    component: ObjectId, version: crate::ObjectFormatVersion, validate: Validate, depth: int,
+    system: P, head: ObjectId, delta_depth: u64, version: crate::ObjectFormatVersion, check: Check,
+    slots: Map<Seq<u8>, Option<crate::checkpoint_fold::SlotView>>,
+    steps: Seq<crate::delta_chain::Step>, end: Option<ObjectId>, validate: Validate, depth: int,
 )
     requires branch::rooted(levels, leaves, root), 0 <= depth < levels.len(),
         coalesce::row_images(leaves) == window::images(rows),
         forall|i: int| 0 <= i < leaves.len() ==> (#[trigger] leaves[i]).node is Leaf,
         scheme.algorithm@ != seq![0u8, 0u8], scheme.construction@ != seq![0u8, 0u8],
         crate::hosted_recovered_roots::retained(recovered, image, index, scheme),
-        recovered.records@.contains_key(component),
-        crate::projection_record::checkpoint_contents(
-            recovered.records@[component], version, crate::projection_record::ROOT_LABEL@,
-            Some(root.object), root.node.summary(),
+        crate::hosted_checkpoint_compaction::recovered_kv_head(recovered, system, head),
+        crate::hosted_checkpoint_compaction::authenticated_chain(
+            recovered, image, index, scheme, head, Some(root.object), delta_depth,
+            version, check, slots, steps, end,
         ),
         forall|level: int, i: int| 0 <= level < levels.len() && 0 <= i < levels[level].len() ==> {
             let page = #[trigger] levels[level][i];
@@ -616,14 +618,17 @@ proof fn checkpoint_layout_from_recovered_arena<P: Ord, E, Validate: Fn(&[u8]) -
                 }
             }
         },
-    ensures level_first_rows(levels[depth], rows.map(|_: int, row: Row| row.key@)),
+    ensures end.is_some(), level_first_rows(levels[depth], rows.map(|_: int, row: Row| row.key@)),
         page_row_start(levels[depth], levels[depth].len()) == rows.len(),
 {
     hide(crate::checkpoint_record::parsed);
     hide(crate::verified_record::record_at);
     hide(crate::recovered_record::encoding);
+    let (component, totals) = crate::hosted_checkpoint_compaction::authenticated_checkpoint_projection(
+        recovered, image, index, scheme, head, root.object, delta_depth, version, check, slots, steps, end,
+    );
     crate::hosted_checkpoint_recovered_closure::retain_projection_root(
-        recovered, image, index, scheme, component, root.object, version, root.node.summary(),
+        recovered, image, index, scheme, component, root.object, version, totals,
     );
     assert forall|level: int, i: int| 0 <= level < levels.len() && 0 <= i < levels[level].len() implies {
         let page = #[trigger] levels[level][i];
