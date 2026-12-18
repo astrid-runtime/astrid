@@ -613,4 +613,106 @@ fn validate_descendant_path(path:&[(u8,u64,u64,u64)]) -> (valid:bool)
     true
 }
 
+pub(crate) enum TerminalLeafError {
+    Path,
+    Frame,
+    Row,
+    Summary,
+}
+
+/// Decode the exact terminal leaf slots and bind their ranges to the
+/// original ancestor bounds. The page bytes and decoded reference path
+/// still come from the native validated reader.
+pub(crate) fn decode_enclosed_terminal_leaf(
+    path:&[(u8,u64,u64,u64)],page:&[u8],
+) -> (out:Result<Vec<crate::hosted_volume_reclaim_region::ReadExtent>,TerminalLeafError>)
+    ensures out matches Ok(entries) ==> {
+        &&& enclosed_path(path@)
+        &&& entries.len()==path@.last().3
+        &&& forall|i:int| 0<=i<entries.len() ==> {
+            let row=#[trigger] entries@[i];
+            &&& path@[0].1<=row.start<row.stop<=path@[0].2
+            &&& row.start==vstd::bytes::spec_u64_from_le_bytes(
+                page@.subrange(crate::hosted_paged_checkpoint_wire::HEADER_BYTES as int+24*i,
+                    crate::hosted_paged_checkpoint_wire::HEADER_BYTES as int+24*i+8),
+            )
+            &&& row.stop==vstd::bytes::spec_u64_from_le_bytes(
+                page@.subrange(crate::hosted_paged_checkpoint_wire::HEADER_BYTES as int+24*i+8,
+                    crate::hosted_paged_checkpoint_wire::HEADER_BYTES as int+24*i+16),
+            )
+            &&& row.physical==vstd::bytes::spec_u64_from_le_bytes(
+                page@.subrange(crate::hosted_paged_checkpoint_wire::HEADER_BYTES as int+24*i+16,
+                    crate::hosted_paged_checkpoint_wire::HEADER_BYTES as int+24*i+24),
+            )
+        }
+    },
+{
+    use crate::hosted_paged_checkpoint_wire::{
+        HEADER_BYTES, decode_page_entries, page_frame, read_extent_fields,
+    };
+    use crate::hosted_volume_reclaim_region::ReadExtent;
+    if !validate_descendant_path(path) {return Err(TerminalLeafError::Path);}
+    let terminal=path[path.len()-1];
+    let framed=page_frame(page);
+    let (level,count,width,body)=match framed {
+        Ok(frame)=>frame,
+        Err(_)=>return Err(TerminalLeafError::Frame),
+    };
+    assert(framed==Ok((level,count,width,body)));
+    assert(page_frame.ensures((page,),framed));
+    if level!=0 || terminal.0!=0 || width!=24 || count as u64!=terminal.3
+        || count.checked_mul(width)!=Some(body.len()) {
+        return Err(TerminalLeafError::Summary);
+    }
+    let decode=|row:&[u8]| -> (result:Result<ReadExtent,TerminalLeafError>)
+        ensures result matches Ok(entry) ==> row.len()==24 && entry.start<entry.stop
+            && entry.start==vstd::bytes::spec_u64_from_le_bytes(row@.subrange(0,8))
+            && entry.stop==vstd::bytes::spec_u64_from_le_bytes(row@.subrange(8,16))
+            && entry.physical==vstd::bytes::spec_u64_from_le_bytes(row@.subrange(16,24))
+    {
+        let Some((start,stop,physical))=read_extent_fields(row) else {return Err(TerminalLeafError::Row);};
+        if start>=stop {return Err(TerminalLeafError::Row);}
+        Ok(ReadExtent {start,stop,physical})
+    };
+    assert(width==24);
+    let decoded=decode_page_entries(body,width,count,decode);
+    let entries=decoded?;
+    assert(decode_page_entries.ensures((body,width,count,decode),Ok(entries)));
+    let mut index=0usize;
+    while index<entries.len()
+        invariant index<=entries.len(),
+            forall|i:int| 0<=i<index ==> terminal.1<=(#[trigger] entries@[i]).start
+                && entries@[i].start<entries@[i].stop<=terminal.2,
+        decreases entries.len()-index,
+    {
+        let entry=entries[index];
+        if entry.start<terminal.1 || entry.stop>terminal.2 || entry.start>=entry.stop {
+            return Err(TerminalLeafError::Summary);
+        }
+        index=index.saturating_add(1);
+    }
+    proof {
+        let rows=choose|rows:Seq<&[u8]>| #[trigger] rows.len()==count
+            && forall|j:int| 0<=j<count ==> #[trigger] decode.ensures((rows[j],),Ok(entries@[j]))
+                && rows[j]@==body@.subrange(j*width,(j+1)*width);
+        assert forall|i:int| 0<=i<entries.len() implies {
+            let row=#[trigger] entries@[i];
+            &&& path@[0].1<=row.start<row.stop<=path@[0].2
+            &&& row.start==vstd::bytes::spec_u64_from_le_bytes(page@.subrange(HEADER_BYTES as int+24*i,HEADER_BYTES as int+24*i+8))
+            &&& row.stop==vstd::bytes::spec_u64_from_le_bytes(page@.subrange(HEADER_BYTES as int+24*i+8,HEADER_BYTES as int+24*i+16))
+            &&& row.physical==vstd::bytes::spec_u64_from_le_bytes(page@.subrange(HEADER_BYTES as int+24*i+16,HEADER_BYTES as int+24*i+24))
+        } by {
+            assert(decode.ensures((rows[i],),Ok(entries@[i])));
+            vstd::arithmetic::mul::lemma_mul_inequality(i+1,count as int,24);
+            assert(24*i+24<=body.len());
+            crate::storage_fields::subfield(page@,HEADER_BYTES as int,body@,24*i,24);
+            let slot=rows[i]@;
+            assert(slot.subrange(0,8) =~= page@.subrange(HEADER_BYTES as int+24*i,HEADER_BYTES as int+24*i+8));
+            assert(slot.subrange(8,16) =~= page@.subrange(HEADER_BYTES as int+24*i+8,HEADER_BYTES as int+24*i+16));
+            assert(slot.subrange(16,24) =~= page@.subrange(HEADER_BYTES as int+24*i+16,HEADER_BYTES as int+24*i+24));
+        }
+    }
+    Ok(entries)
+}
+
 }

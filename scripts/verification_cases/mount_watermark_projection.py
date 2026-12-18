@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "terminal extent leaf accepts an entry past the validated upper bound",
+            Path("verification/hosted_reclaim_crash/readback.rs"),
+            lambda text: replace_once(
+                text,
+                "entry.start<terminal.1 || entry.stop>terminal.2 || entry.start>=entry.stop",
+                "entry.start<terminal.1 || entry.start>=entry.stop",
+            ),
+        ),
+        (
             "extent descendant path reverses the parent and child checks",
             Path("verification/hosted_reclaim_crash/readback.rs"),
             lambda text: replace_once(
