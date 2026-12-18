@@ -804,13 +804,13 @@ fn checkpoint_after_recovered_overlay<P: Ord, E, K, Load, Check>(
     Ok((root, Ghost((head, witness@.0, witness@.1))))
 }
 
-/// Carry the checkpoint value read from the post-retirement root journal
-/// and authenticated arena scan into the first management ingress decision.
-fn deny_retired_sync_from_checkpoint<'a, P: Ord, Sink: crate::group_frontier::ResizeWal, S, B, V, E, K, Load, F, Measure, Start, Lookup, Value, MapError, Identify, Checksum, Hash>(
+/// Carry the checkpoint value from the post-retirement journal and
+/// authenticated preload into the first management ingress decision.
+fn deny_retired_sync_from_checkpoint<'a, P: Ord, Sink: crate::group_frontier::ResizeWal, S, B, V, E, K, Load, F, Measure, Start, Lookup, Value, MapError, Identify>(
     recovered: &Loaded<P>, sink: &Sink, system: &'a P, root: ObjectId, depth: u64, key: &[u8],
     version: ObjectFormatVersion, scheme: Scheme, load: Load, validate: F,
     Ghost(image): Ghost<Seq<u8>>, Ghost(index): Ghost<Map<ObjectId, ArenaLocation>>,
-    Ghost(arena_scan): Ghost<(Option<ArenaLocation>, u64, u64, Identify, Checksum, Hash)>,
+    Ghost(identify): Ghost<Identify>,
     Ghost(journal): Ghost<Seq<u8>>, Ghost(folded): Ghost<Map<P, crate::RootState>>, Ghost(prior_resizes): Ghost<nat>,
     Ghost(source): Ghost<Seq<Row>>, Ghost(levels): Ghost<Seq<Seq<descent::Loaded>>>,
     Ghost(built): Ghost<Map<ObjectId, ObjectRecord>>, Ghost(all_rows): Ghost<Seq<Row>>,
@@ -827,9 +827,7 @@ fn deny_retired_sync_from_checkpoint<'a, P: Ord, Sink: crate::group_frontier::Re
         Lookup: Fn(S, Option<ObjectId>, &Vec<u8>) -> Result<(S, Option<Vec<u8>>), ()> + Copy,
         Value: Fn(S, &ValueSlot) -> Result<(S, Vec<u8>), ()> + Copy,
         MapError: Fn(ObjectId, crate::delta_totals::ApplyError<()>) -> (),
-        Identify: Fn(&ObjectRecord) -> ObjectId,
-        Checksum: Fn(u64, &[u8]) -> [u8; 32],
-        Hash: Fn([u8; 8], u64, &[u8]) -> [u8; 32],
+        Identify: Fn(&ObjectRecord) -> [u8; 32],
     requires
         hosted_recovered_roots::retained(recovered, image, index, scheme),
         crate::hosted_recovery_barrier::canonical_images_at_wal_retirement(sink, image, journal, prior_resizes),
@@ -854,19 +852,16 @@ fn deny_retired_sync_from_checkpoint<'a, P: Ord, Sink: crate::group_frontier::Re
         crate::hosted_checkpoint_recovered_closure::decoded_route_input(
             levels, all_rows, built, validate, watermark_row, leaf_index,
         ),
-        crate::hosted_arena_scan::indexed(
-            index, arena_scan.0, image, arena_scan.1, arena_scan.2, scheme,
-            arena_scan.3, arena_scan.4, arena_scan.5,
-        ),
+        crate::hosted_journal_history::identified_by(recovered.records@, identify),
         forall|d: int, i: int| 0 <= d < levels.len() && 0 <= i < levels[d].len() ==> {
             let page = #[trigger] levels[d][i];
             &&& built.contains_key(page.object)
             &&& ObjectRecord::labels_ordered(built[page.object].contents().3)
-            &&& arena_scan.3.ensures((&built[page.object],), page.object)
         },
-        forall|a: &ObjectRecord, b: &ObjectRecord, id: ObjectId|
-            #[trigger] arena_scan.3.ensures((a,), id)
-                && #[trigger] arena_scan.3.ensures((b,), id) ==> a.same_contents(b),
+        crate::hosted_journal_history::identified_by(built, identify),
+        forall|a: &ObjectRecord, b: &ObjectRecord, digest: [u8; 32]|
+            #[trigger] identify.ensures((a,), digest)
+                && #[trigger] identify.ensures((b,), digest) ==> a.same_contents(b),
         scheme.algorithm@ != seq![0u8, 0u8], scheme.construction@ != seq![0u8, 0u8],
         0 <= leaf_index < levels[0].len(), levels[0][leaf_index].node is Leaf,
         built.contains_key(levels[0][leaf_index].object),
@@ -904,9 +899,8 @@ fn deny_retired_sync_from_checkpoint<'a, P: Ord, Sink: crate::group_frontier::Re
     let Ok((projection, chain)) = out else { return (Err(recovery_failed), Ghost(None)); };
     let ghost (head, steps, end) = chain@;
     proof {
-        crate::hosted_checkpoint_recovered_closure::checkpoint_payloads_from_arena_scan(
-            levels, recovered, built, image, index, scheme, arena_scan.0, arena_scan.1, arena_scan.2,
-            arena_scan.3, arena_scan.4, arena_scan.5,
+        crate::hosted_checkpoint_recovered_closure::checkpoint_payloads_from_preload(
+            levels, recovered, built, image, index, scheme, identify,
         );
         crate::hosted_checkpoint_recovered_closure::retained_route_from_recovery(
             recovered, levels, built, all_rows, watermark_row, leaf_index, image, index, scheme,

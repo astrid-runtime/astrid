@@ -320,6 +320,9 @@ fn reopen_volume<S:FrameReader,T:Medium,A:crate::positional_read::Media,R:FrameR
         &&& indexed(r.index@,r.tail@,old(scan).image(),r.arena_end,limit,scheme,identify,checksum,hash)
         &&& crate::hosted_journal_scan::recovered(r.loaded.history@,final(journal).bytes(),r.loaded.end,limit,scheme,decode,recode,hash)
         &&& crate::hosted_recovered_roots::retained(&r.loaded,final(backing).bytes(),r.index@,scheme)
+        &&& r.loaded.journal@==Some((final(journal).target(),final(journal).bytes()))
+        &&& forall|id:ObjectId| #[trigger] r.loaded.records@.contains_key(id) ==>
+            identify.ensures((&r.loaded.records@[id],),id)
     },
 {
     use crate::hosted_journal_scan::{self as roots,VolumeRecovery};
@@ -336,7 +339,18 @@ fn reopen_volume<S:FrameReader,T:Medium,A:crate::positional_read::Media,R:FrameR
     let arena=open(backing)?;
     let digest=|r:&ObjectRecord| -> (s:[u8;32]) ensures exists|id:ObjectId| #[trigger] identify.ensures((r,),id) && s@==id.digest(),
         {let id=identify(r);*id.as_bytes()};
-    let loaded=crate::hosted_recovered_roots::load_history(history,re,&arena,&index,batch,limit,scheme,hash,digest,project)?;
+    let mut loaded=crate::hosted_recovered_roots::load_history(history,re,&arena,&index,batch,limit,scheme,hash,digest,project)?;
+    loaded.journal=Ghost(Some((journal.target(),journal.bytes())));
+    proof {
+        assert forall|id:ObjectId| #[trigger] loaded.records@.contains_key(id) implies
+            identify.ensures((&loaded.records@[id],),id) by {
+            let record = &loaded.records@[id];
+            assert(crate::hosted_journal_history::identified(digest,id,*record));
+            let sum = choose|sum:[u8;32]| #[trigger] digest.ensures((record,),sum) && sum@==id.digest();
+            let actual = choose|actual:ObjectId| #[trigger] identify.ensures((record,),actual) && sum@==actual.digest();
+            ObjectId::same_digest(actual,id);
+        }
+    }
     let state=Reopened{loaded,arena_end:ae,index:Ghost(index@),tail:Ghost(tail)};
     let volume=VolumeRoots{state,arena_fence:af,root_fence:rf};
     inspect_reopened_volume(Some(volume),(),custody,run,inspect).ok()

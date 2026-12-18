@@ -574,11 +574,8 @@ pub(super) proof fn checkpoint_payloads_from_preload<P: Ord, Identify: Fn(&Objec
             &&& built.contains_key(page.object)
             &&& ObjectRecord::labels_ordered(built[page.object].contents().3)
         },
-        forall|id: ObjectId| #[trigger] recovered.records@.contains_key(id) ==>
-            exists|digest: [u8; 32]| #[trigger] identify.ensures((&recovered.records@[id],), digest)
-                && digest@ == id.digest(),
-        forall|id: ObjectId| #[trigger] built.contains_key(id) ==>
-            exists|digest: [u8; 32]| #[trigger] identify.ensures((&built[id],), digest) && digest@ == id.digest(),
+        crate::hosted_journal_history::identified_by(recovered.records@, identify),
+        crate::hosted_journal_history::identified_by(built, identify),
         forall|a: &ObjectRecord, b: &ObjectRecord, digest: [u8; 32]|
             #[trigger] identify.ensures((a,), digest) && #[trigger] identify.ensures((b,), digest)
                 ==> a.same_contents(b),

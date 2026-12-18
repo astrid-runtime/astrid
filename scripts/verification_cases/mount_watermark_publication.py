@@ -156,13 +156,12 @@ def defects():
             ),
         ),
         (
-            "mount restart omits the authenticated scan payload proof",
+            "mount restart omits the authenticated preload payload proof",
             Path("verification/hosted_checkpoint_cold_slot.rs"),
             lambda text: replace_once(
                 text,
-                "        crate::hosted_checkpoint_recovered_closure::checkpoint_payloads_from_arena_scan(\n"
-                "            levels, recovered, built, image, index, scheme, arena_scan.0, arena_scan.1, arena_scan.2,\n"
-                "            arena_scan.3, arena_scan.4, arena_scan.5,\n"
+                "        crate::hosted_checkpoint_recovered_closure::checkpoint_payloads_from_preload(\n"
+                "            levels, recovered, built, image, index, scheme, identify,\n"
                 "        );\n",
                 "",
             ),

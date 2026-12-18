@@ -658,12 +658,14 @@ fn reopen_cached<A:crate::positional_read::Media,H:FrameDigest,T:crate::checkpoi
         &&& admitted_state(s,physical,scheme,measured)
         &&& final(journal).target()==old(reader).target() && protected<=v.end<=end
         &&& final(journal).bytes()==old(reader).image().take(v.end as int)
+        &&& v.journal@==Some((final(journal).target(),final(journal).bytes()))
         &&& match fence {
             Some(f)=>v.end<end && (f.container_id(),f.region_id())==final(journal).target() && f.durable_image()==final(journal).bytes(),
             None=>v.end==end && final(journal).durable()==final(journal).bytes(),
         }
         &&& crate::hosted_journal_scan::recovered(v.history@,final(journal).bytes(),v.end,limit,scheme,decode,recode,hash_frame)
         &&& crate::hosted_recovered_roots::retained(&v,arena.image(),s.objects@,scheme)
+        &&& crate::hosted_journal_history::identified_by(v.records@,identify)
     },
 {
     use crate::hosted_journal_scan::{recover_volume,VolumeRecovery};
@@ -676,7 +678,8 @@ fn reopen_cached<A:crate::positional_read::Media,H:FrameDigest,T:crate::checkpoi
         VolumeRecovery::Persisted(at,h,v)=>(at,h,Some(v)),
         _=>return None,
     };
-    let loaded=crate::hosted_recovered_roots::load_history(history,at,arena,&state.objects,batch,limit,scheme,hash_frame,identify,project)?;
+    let mut loaded=crate::hosted_recovered_roots::load_history(history,at,arena,&state.objects,batch,limit,scheme,hash_frame,identify,project)?;
+    loaded.journal=Ghost(Some((journal.target(),journal.bytes())));
     Some((loaded,CacheImage{state,end:candidate.end,fence:candidate.fence},fence))
 }
 
