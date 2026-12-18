@@ -83,6 +83,18 @@ fn reject_mount_sync_after_lock<Notify: FnOnce()>(
     (error, state.observe_drain().is_some())
 }
 
+// The checked post-lock constructor and worker boundary preserve exactly
+// the resources chosen for the platform scheduler.
+fn run_prepared_mount_sync<P, C, R, Run>(payload: P, callback: C, run: Run)
+    -> (out: Option<R>)
+    where Run: FnOnce(P, &C) -> R,
+    requires run.requires((payload, &callback)),
+    ensures out matches Some(result) && run.ensures((payload, &callback), result),
+{
+    let work = crate::worker::Queued::prepare_sync((payload, callback), true, true, (), ()).ok()?;
+    Some(work.run(run))
+}
+
 // A cancelled administrative sync can still start its queued worker.
 // The original callback keeps the sealed gate occupied until that worker refuses.
 fn refuse_cancelled_queued_mount_sync<E, Notify, Flush>(
