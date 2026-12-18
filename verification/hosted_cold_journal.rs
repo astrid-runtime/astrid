@@ -12,6 +12,10 @@ pub(crate) struct Row<P> {
 }
 
 impl<P> Row<P> {
+    pub(crate) closed spec fn binding(self) -> (P,Option<RootState>,RootState) {
+        (self.key,self.prior,self.root)
+    }
+
     spec fn payload(self,scheme:root_wire::Scheme) -> Seq<u8> {
         journal::wire(self.name,scheme,self.prior,self.root)
     }
@@ -128,6 +132,26 @@ pub(crate) closed spec fn accepted<P>(base:Map<P,(RootState,u64)>,rows:Seq<Row<P
 pub(crate) closed spec fn consecutive<P>(rows:Seq<Row<P>>,n:nat) -> bool {
     accepted(Map::empty(),rows,n)
 }
+
+pub(crate) proof fn applied_owner_step<P>(
+    base:Map<P,(RootState,u64)>,rows:Seq<Row<P>>,i:nat,owner:P,
+)
+    requires i<rows.len(),accepted(base,rows,rows.len()),applied(base,rows,i).contains_key(owner),
+    ensures applied(base,rows,i+1).contains_key(owner),
+        rows[i as int].binding().0!=owner ==> applied(base,rows,i+1)[owner]==applied(base,rows,i)[owner],
+        rows[i as int].binding().0==owner ==> applied(base,rows,i+1)[owner].0.generation.value() as int
+            ==applied(base,rows,i)[owner].0.generation.value() as int+1,
+        rows[i as int].binding().0==owner ==> rows[i as int].binding().1==Some(applied(base,rows,i)[owner].0)
+            && applied(base,rows,i+1)[owner].0==rows[i as int].binding().2,
+{
+    let row=rows[i as int];
+    assert(row.admitted(applied(base,rows,i)));
+    assert(applied(base,rows,i+1)==applied(base,rows,i).insert(row.key,(row.root,row.loc.offset)));
+}
+
+pub(crate) proof fn applied_zero<P>(base:Map<P,(RootState,u64)>,rows:Seq<Row<P>>)
+    ensures applied(base,rows,0)==base,
+{}
 
 spec fn refused_at<R:scan::FrameReader,P>(image:Seq<u8>,target:(int,Seq<u8>),r:Row<P>,prior:Map<P,(RootState,u64)>,f:Failure<R::Error>) -> bool {
     let at=r.loc.offset as int;

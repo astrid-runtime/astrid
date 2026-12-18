@@ -46,6 +46,28 @@ impl<P> Image<P> {
     }
 }
 
+/// The replacement snapshot was populated from the winning root table of
+/// the previous journal, including the exact commit of every owner.
+pub(crate) open spec fn captures_roots<P>(img:Image<P>,prior:Map<P,(RootState,u64)>) -> bool {
+    &&& img.keys.to_set()==prior.dom()
+    &&& img.keys.len()==img.wire.len()
+    &&& forall|i:int| 0<=i<img.keys.len() ==>
+        #[trigger] history::represents(img.wire[i].1,prior[img.keys[i]].0)
+}
+
+/// Snapshot installation changes journal offsets to zero while preserving
+/// both the generation and the immutable commit of every captured owner.
+pub(crate) proof fn restored_capture<P>(
+    img:Image<P>,prior:Map<P,(RootState,u64)>,base:Map<P,(RootState,u64)>,owner:P,
+)
+    requires captures_roots(img,prior),img.restored(base),prior.contains_key(owner),
+    ensures base.contains_key(owner),base[owner]==(prior[owner].0,0u64),
+{
+    let i=choose|i:int| 0<=i<img.keys.len() && img.keys[i]==owner;
+    assert(history::represents(img.wire[i].1,base[img.keys[i]].0));
+    history::unique(img.wire[i].1,base[owner].0,prior[owner].0);
+}
+
 /// The first physical frame and the canonical names restored from its payload.
 pub(crate) closed spec fn certified<P,H:Fn([u8;8],u64,&[u8])->[u8;32]>(img:Image<P>,
     image:Seq<u8>,scheme:root_wire::Scheme,limit:u64,hash:H,names:spec_fn(P)->Seq<u8>) -> bool {
@@ -272,8 +294,67 @@ pub(crate) proof fn from_restored<P>(img:Image<P>,base:Map<P,(RootState,u64)>,ro
 
 pub(crate) proof fn applied_base<P>(img:Image<P>,rows:Seq<transitions::Row<P>>,table:Map<P,(RootState,u64)>) -> (base:Map<P,(RootState,u64)>)
     requires matches_history(img,rows,table),
-    ensures img.restored(base) && table==transitions::applied(base,rows,rows.len()),
+    ensures img.restored(base) && table==transitions::applied(base,rows,rows.len())
+        && transitions::accepted(base,rows,rows.len()),
 {choose|b:Map<P,(RootState,u64)>| img.restored(b) && #[trigger] transitions::accepted(b,rows,rows.len()) && table==transitions::applied(b,rows,rows.len())}
+
+/// Carry the lower bound associated with the old winning System commit
+/// through a compacted snapshot and the accepted suffix in its new image.
+pub(crate) proof fn watermark_after_snapshot_replacement<P>(
+    img:Image<P>,prior:Map<P,(RootState,u64)>,suffix:Seq<transitions::Row<P>>,
+    table:Map<P,(RootState,u64)>,owner:P,namespace:u64,minimum:u64,values:Map<RootState,Seq<u8>>,
+)
+    requires captures_roots(img,prior),matches_history(img,suffix,table),prior.contains_key(owner),
+        values.contains_key(prior[owner].0),
+        crate::mount_watermark_codec::decoded_mount_watermark(values[prior[owner].0])
+            ==Some((namespace,minimum)),
+        forall|i:int| 0<=i<suffix.len() && (#[trigger] suffix[i].binding()).0==owner && suffix[i].binding().1.is_some()
+            ==> crate::hosted_journal_scan::watermark_preserved(values,suffix[i].binding().1.unwrap(),suffix[i].binding().2,namespace),
+    ensures table.contains_key(owner),prior[owner].0.generation.value()<=table[owner].0.generation.value(),
+        values.contains_key(table[owner].0),exists|next:u64|
+            #[trigger] crate::mount_watermark_codec::decoded_mount_watermark(values[table[owner].0])
+                ==Some((namespace,next)) && minimum<=next,
+{
+    let base=applied_base(img,suffix,table);
+    restored_capture(img,prior,base,owner);
+    watermark_after_snapshot_suffix(base,suffix,suffix.len(),owner,namespace,minimum,values);
+}
+
+proof fn watermark_after_snapshot_suffix<P>(
+    base:Map<P,(RootState,u64)>,suffix:Seq<transitions::Row<P>>,count:nat,
+    owner:P,namespace:u64,minimum:u64,values:Map<RootState,Seq<u8>>,
+)
+    requires count<=suffix.len(),transitions::accepted(base,suffix,suffix.len()),base.contains_key(owner),
+        values.contains_key(base[owner].0),
+        crate::mount_watermark_codec::decoded_mount_watermark(values[base[owner].0])
+            ==Some((namespace,minimum)),
+        forall|i:int| 0<=i<suffix.len() && (#[trigger] suffix[i].binding()).0==owner && suffix[i].binding().1.is_some()
+            ==> crate::hosted_journal_scan::watermark_preserved(values,suffix[i].binding().1.unwrap(),suffix[i].binding().2,namespace),
+    ensures
+        transitions::applied(base,suffix,count).contains_key(owner),
+        base[owner].0.generation.value()<=transitions::applied(base,suffix,count)[owner].0.generation.value(),
+        values.contains_key(transitions::applied(base,suffix,count)[owner].0),
+        exists|next:u64| #[trigger] crate::mount_watermark_codec::decoded_mount_watermark(
+            values[transitions::applied(base,suffix,count)[owner].0])==Some((namespace,next)) && minimum<=next,
+    decreases count,
+{
+    use crate::mount_watermark_codec::decoded_mount_watermark;
+    if count>0 {
+        let i=(count-1) as nat;
+        watermark_after_snapshot_suffix(base,suffix,i,owner,namespace,minimum,values);
+        transitions::applied_owner_step(base,suffix,i,owner);
+        let before=transitions::applied(base,suffix,i)[owner].0;
+        let after=transitions::applied(base,suffix,count)[owner].0;
+        let n=choose|n:u64| #[trigger] decoded_mount_watermark(values[before])==Some((namespace,n))
+            && minimum<=n;
+        if suffix[i as int].binding().0==owner {
+            assert(suffix[i as int].binding().1==Some(before) && suffix[i as int].binding().2==after);
+            assert(crate::hosted_journal_scan::watermark_preserved(values,before,after,namespace));
+        }
+    } else {
+        transitions::applied_zero(base,suffix);
+    }
+}
 
 pub(crate) proof fn unique_history<P>(img:Image<P>,rows:Seq<transitions::Row<P>>,a:Map<P,(RootState,u64)>,b:Map<P,(RootState,u64)>)
     requires matches_history(img,rows,a),matches_history(img,rows,b),

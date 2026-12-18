@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "compacted snapshot watermark proof skips the replacement image suffix",
+            Path("verification/hosted_cold_snapshot.rs"),
+            lambda text: replace_once(
+                text,
+                "    watermark_after_snapshot_suffix(base,suffix,suffix.len(),owner,namespace,minimum,values);",
+                "    watermark_after_snapshot_suffix(base,suffix,0,owner,namespace,minimum,values);",
+            ),
+        ),
+        (
             "recovered watermark stops at the acknowledged root instead of following the suffix",
             Path("verification/hosted_journal_scan.rs"),
             lambda text: replace_once(
