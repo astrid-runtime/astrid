@@ -64,7 +64,7 @@ pub(super) fn leaf(input:Vec<Row>,key:&[u8]) -> (out:Option<ValueSlot>)
 }
 type Pointer = Child<ObjectId,NodeTotals>;
 
-proof fn bounds(rows:Seq<Pointer>,i:int,j:int)
+pub(super) proof fn bounds(rows:Seq<Pointer>,i:int,j:int)
     requires checkpoint_summary::ordered(rows,rows.len()),0 <= i < j < rows.len(),
     ensures encoding::below(rows[i].lower_bound@,rows[j].lower_bound@),
     decreases j-i,

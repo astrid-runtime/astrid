@@ -210,6 +210,54 @@ proof fn containing_child(children: Seq<writer::Pointer>, start: int, row: int, 
     }
 }
 
+/// Under the ordered-key partition, the production binary search shrinks
+/// its window around the one cut between the two classes of child keys.
+proof fn point_cut_at_boundary(
+    children: Seq<writer::Pointer>, key: Seq<u8>, lo: int, hi: int, boundary: int,
+)
+    requires 0 <= lo <= boundary <= hi <= children.len(),
+        forall|i: int| 0 <= i < children.len() ==>
+            crate::encoding::below(key, (#[trigger] children[i]).lower_bound@) == (boundary <= i),
+    ensures crate::checkpoint_point::cut(children, key, lo, hi) == boundary,
+    decreases hi - lo,
+{
+    reveal_with_fuel(crate::checkpoint_point::cut, 2);
+    if lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        assert(lo <= mid < hi);
+        if crate::encoding::below(key, children[mid].lower_bound@) {
+            point_cut_at_boundary(children, key, lo, mid, boundary);
+        } else {
+            point_cut_at_boundary(children, key, mid + 1, hi, boundary);
+        }
+    }
+}
+
+/// A fenced child is the one returned by the production binary search.
+proof fn production_child_from_fences(children: Seq<writer::Pointer>, at: int)
+    requires layout::watermark_fences(children, at),
+        crate::checkpoint_summary::ordered(children, children.len()),
+    ensures crate::checkpoint_descent::routes(children, crate::hosted_mount_generation::mount_watermark_address(), at),
+{
+    use crate::{byte_order, encoding};
+    let key = crate::hosted_mount_generation::mount_watermark_address();
+    let boundary = if at == 0 && encoding::below(key, children[0].lower_bound@) { 0 } else { at + 1 };
+    assert forall|i: int| 0 <= i < children.len() implies
+        encoding::below(key, (#[trigger] children[i]).lower_bound@) == (boundary <= i) by {
+        if i < at {
+            crate::checkpoint_point::bounds(children, i, at);
+            if encoding::below(key, children[i].lower_bound@) {
+                byte_order::transitive(key, children[i].lower_bound@, children[at].lower_bound@);
+                assert(false);
+            }
+        } else if i > at + 1 {
+            crate::checkpoint_point::bounds(children, at + 1, i);
+            byte_order::transitive(key, children[at + 1].lower_bound@, children[i].lower_bound@);
+        }
+    }
+    point_cut_at_boundary(children, key, 0, children.len() as int, boundary);
+}
+
 pub(super) open spec fn row_route(levels: Seq<Seq<Page>>, depth: nat, parent: int, path: Seq<int>) -> bool
     decreases depth,
 {
@@ -222,6 +270,9 @@ pub(super) open spec fn row_route(levels: Seq<Seq<Page>>, depth: nat, parent: in
         let next = path[depth as int - 1];
         &&& page.node is Branch
         &&& layout::watermark_fences(page.node->Branch_0.children@, next - first)
+        &&& crate::checkpoint_descent::routes(
+            page.node->Branch_0.children@, crate::hosted_mount_generation::mount_watermark_address(), next - first,
+        )
         &&& crate::checkpoint_cache::pointer(page.node->Branch_0.children@[next - first])
             == writer::page_pointer_image(lower[next])
         &&& row_route(levels, (depth - 1) as nat, next, path.drop_last())
@@ -238,12 +289,17 @@ proof fn append_routed_parent(
             let page = levels[depth as int][parent];
             &&& page.node is Branch
             &&& layout::watermark_fences(page.node->Branch_0.children@, child)
+            &&& crate::checkpoint_summary::ordered(
+                page.node->Branch_0.children@, page.node->Branch_0.children.len() as nat,
+            )
             &&& crate::checkpoint_cache::pointer(page.node->Branch_0.children@[child])
                 == writer::page_pointer_image(levels[depth as int - 1][next])
         },
     ensures row_route(levels, depth, parent, path), path.first() == prior.first(),
 {
     reveal_with_fuel(row_route, 2);
+    let children = levels[depth as int][parent].node->Branch_0.children@;
+    production_child_from_fences(children, child);
     let result = prior.push(parent);
     assert(result.drop_last() =~= prior);
     assert(result.first() == prior.first());
@@ -267,6 +323,8 @@ pub(super) proof fn route_watermark_row(
             &&& layout::level_first_rows(pages, keys)
             &&& layout::page_row_start(pages, pages.len()) == keys.len()
             &&& d > 0 ==> layout::level_counts_valid(pages)
+            &&& forall|i: int| 0 <= i < pages.len() ==>
+                crate::checkpoint_record::ordered((#[trigger] pages[i]).node)
         },
         forall|d: int, i: int, j: int| 0 < d < levels.len() && 0 <= i < levels[d].len()
             && 0 <= j < levels[d][i].node->Branch_0.children.len() ==>
@@ -291,6 +349,7 @@ pub(super) proof fn route_watermark_row(
         let page = parents[parent];
         assert(layout::level_counts_valid(parents));
         let children = page.node->Branch_0.children@;
+        assert(crate::checkpoint_record::ordered(page.node));
         let start = layout::page_row_start(parents, parent as nat);
         layout::page_rows_step(parents, parent as nat);
         assert(row < layout::child_start(children, start, children.len() as int));

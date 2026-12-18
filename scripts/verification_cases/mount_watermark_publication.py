@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "watermark binary search returns the child beyond the checked fence",
+            Path("verification/hosted_checkpoint_recovered_closure.rs"),
+            lambda text: replace_once(
+                text,
+                "    ensures crate::checkpoint_descent::routes(children, crate::hosted_mount_generation::mount_watermark_address(), at),",
+                "    ensures crate::checkpoint_descent::routes(children, crate::hosted_mount_generation::mount_watermark_address(), at + 1),",
+            ),
+        ),
+        (
             "watermark descent substitutes a neighboring parent",
             Path("verification/hosted_checkpoint_recovered_closure.rs"),
             lambda text: replace_once(
