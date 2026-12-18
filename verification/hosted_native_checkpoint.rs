@@ -689,4 +689,40 @@ pub(crate) fn recover_checkpoint<R:scan::FrameReader,P:Ord,D,C,H>(reader:&mut R,
     result
 }
 
+/// A successful certified replacement scan carries the old logical mount watermark.
+pub(crate) proof fn replacement_recovery_watermark<P,D,C,H>(
+    table:Map<P,(RootState,u64)>,image:snapshot::Image<P>,rows:Seq<Row<P>>,
+    bytes:Seq<u8>,end:u64,limit:u64,scheme:root_wire::Scheme,decode:D,recode:C,hash:H,
+    names:spec_fn(P)->Seq<u8>,prior:Map<P,(RootState,u64)>,owner:P,
+    namespace:u64,minimum:u64,values:Map<RootState,Seq<u8>>,
+)
+    where D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8])->[u8;32],
+    requires
+        crate::hosted_journal_scan::recovered(table,bytes,end,limit,scheme,decode,recode,hash),
+        certified(Some(Ghost(image)),rows,bytes,names,scheme,limit,hash),end==bytes.len(),
+        forall|p:P,b:&[u8],v:Option<P>| b@==#[trigger] names(p) && #[trigger] decode.ensures((b,),v)
+            ==> v==Some(p),
+        snapshot::captures_roots(image,prior),prior.contains_key(owner),
+        values.contains_key(prior[owner].0),
+        crate::mount_watermark_codec::decoded_mount_watermark(values[prior[owner].0])
+            ==Some((namespace,minimum)),
+        forall|i:int| 0<=i<rows.len() && (#[trigger] rows[i].binding()).0==owner
+            && rows[i].binding().1.is_some()
+            ==> crate::hosted_journal_scan::watermark_preserved(
+                values,rows[i].binding().1.unwrap(),rows[i].binding().2,namespace),
+    ensures
+        snapshot::matches_history(image,rows,table),
+        table.contains_key(owner),
+        prior[owner].0.generation.value()<=table[owner].0.generation.value(),
+        values.contains_key(table[owner].0),
+        exists|next:u64|
+            #[trigger] crate::mount_watermark_codec::decoded_mount_watermark(values[table[owner].0])
+                ==Some((namespace,next)) && minimum<=next,
+{
+    success(table,Some(Ghost(image)),rows,bytes,end,scheme,limit,decode,recode,hash,names);
+    snapshot::watermark_after_snapshot_replacement(
+        image,prior,rows,table,owner,namespace,minimum,values,
+    );
+}
+
 }

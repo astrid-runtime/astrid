@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "replacement journal recovery interprets the snapshot as transitions only",
+            Path("verification/hosted_native_checkpoint.rs"),
+            lambda text: replace_once(
+                text,
+                "    success(table,Some(Ghost(image)),rows,bytes,end,scheme,limit,decode,recode,hash,names);",
+                "    success(table,None,rows,bytes,end,scheme,limit,decode,recode,hash,names);",
+            ),
+        ),
+        (
             "reclaimed journal opens the active name after selecting a predecessor",
             Path("verification/hosted_native_checkpoint.rs"),
             lambda text: replace_once(

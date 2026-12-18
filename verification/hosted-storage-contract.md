@@ -27,6 +27,19 @@ trace and executables. This supplies finite workload evidence for the
 recorded ext4 deployment.
 
 
+### Watermark continuity across logical journal replacement
+
+A successful recovery scan over a certified replacement snapshot and its
+accepted suffix reconstructs the owner table from those bytes. If the
+snapshot captures the prior roots and later transitions for the mount
+authority owner preserve its namespace and sequence bound, the recovered
+owner has that namespace and a sequence at least as high as the
+acknowledged minimum. This statement uses the scan contract and the
+snapshot history proof. It allows the replacement to reset physical
+journal offsets. Connecting the selected hosted volume metadata
+transaction to that exact snapshot, and the recovered root to its
+authenticated watermark bytes, remains part of the production proof.
+
 ### Native persistence assumptions for hosted reclaim
 
 The installed volume adapter flushes the original container before acknowledging a journal update. Reclaim writes and flushes a separate rebuilt file before moving its name. On Unix it then syncs the parent directory. On Windows it uses same-volume write-through moves and flushes the retained file handle before deleting the predecessor. These operations impose distinct obligations on file contents and namespace recovery. The normal hosted commit now uses the checked footer-preparation and flush sequence. Success requires preparing the file and successfully flushing the same borrowed file handle before setting the confirmed state. A preparation or flush error preserves the previous confirmation state. The public volume sync also uses a checked sequence for namespace
