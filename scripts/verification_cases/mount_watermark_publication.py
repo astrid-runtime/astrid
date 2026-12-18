@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "cold watermark routing assigns the next subtree boundary to its predecessor",
+            Path("verification/hosted_checkpoint_recovered_closure.rs"),
+            lambda text: replace_once(
+                text,
+                "            &&& row < layout::page_row_start(lower, (flat + 1) as nat)",
+                "            &&& row <= layout::page_row_start(lower, (flat + 1) as nat)",
+            ),
+        ),
+        (
             "cold watermark lookup permits a rebuilt leaf with unrelated record contents",
             Path("verification/hosted_checkpoint_cold_slot.rs"),
             lambda text: replace_once(

@@ -12,7 +12,7 @@ spec fn leaf_path(path: Seq<Loaded>, leaf: Loaded, root: Loaded) -> bool {
         branch::page_children(#[trigger] path[i + 1]).contains(branch::page_pointer_image(path[i]))
 }
 
-spec fn watermark_fences(children: Seq<branch::Pointer>, at: int) -> bool {
+pub(super) open spec fn watermark_fences(children: Seq<branch::Pointer>, at: int) -> bool {
     &&& 0 <= at < children.len()
     &&& (at > 0 ==> !crate::encoding::below(mount_watermark_address(), children[at].lower_bound@))
     &&& (at + 1 < children.len() ==> crate::encoding::below(mount_watermark_address(), children[at + 1].lower_bound@))
@@ -30,16 +30,40 @@ spec fn child_row_starts(children: Seq<branch::Pointer>, starts: Seq<int>, keys:
     }
 }
 
-spec fn child_start(children: Seq<branch::Pointer>, parent_start: int, at: int) -> int {
+pub(super) open spec fn child_start(children: Seq<branch::Pointer>, parent_start: int, at: int) -> int {
     parent_start + crate::checkpoint_summary::counts(children, at as nat).0 as int
 }
 
-spec fn page_row_start(pages: Seq<Loaded>, count: nat) -> int
+pub(super) open spec fn page_row_start(pages: Seq<Loaded>, count: nat) -> int
     decreases count,
 {
     if count == 0 { 0 } else {
         page_row_start(pages, (count - 1) as nat) + pages[count - 1].node.summary().entries as int
     }
+}
+
+pub(super) proof fn page_rows_monotone(pages: Seq<Loaded>, a: nat, b: nat)
+    requires a <= b <= pages.len(),
+    ensures 0 <= page_row_start(pages, a) <= page_row_start(pages, b),
+    decreases b,
+{
+    if b > 0 {
+        page_rows_monotone(pages, if a < b { a } else { (b - 1) as nat }, (b - 1) as nat);
+    }
+}
+
+pub(super) proof fn page_rows_step(pages: Seq<Loaded>, i: nat)
+    requires i < pages.len(),
+    ensures page_row_start(pages, i + 1) == page_row_start(pages, i) + pages[i as int].node.summary().entries,
+{
+    reveal_with_fuel(page_row_start, 2);
+}
+
+pub(super) proof fn child_rows_step(children: Seq<branch::Pointer>, start: int, i: int)
+    requires 0 <= i < children.len(),
+    ensures child_start(children, start, i + 1) == child_start(children, start, i) + children[i].totals.entries,
+{
+    reveal_with_fuel(crate::checkpoint_summary::counts, 2);
 }
 
 /// Sum the actual ordered child pointers emitted by one parent level.
@@ -136,7 +160,7 @@ proof fn sum_page_pointer_prefix(pages: Seq<Loaded>, count: nat)
 
 /// A builder level's j-th child names the same first row in both the
 /// parent-relative encoded interval and the flattened lower-level inventory.
-proof fn first_row_at_built_child(
+pub(super) proof fn first_row_at_built_child(
     parents: Seq<Loaded>, lower: Seq<Loaded>, parent: int, child: int, keys: Seq<Seq<u8>>,
 )
     requires 0 <= parent < parents.len(), parents[parent].node is Branch,
@@ -156,8 +180,12 @@ proof fn first_row_at_built_child(
     ensures {
         let children = parents[parent].node->Branch_0.children@;
         let start = child_start(children, page_row_start(parents, parent as nat), child);
+        let flat = branch::level_children(parents, parent as nat).len() as int + child;
         &&& 0 <= start < keys.len()
         &&& children[child].lower_bound@ == keys[start]
+        &&& 0 <= flat < lower.len()
+        &&& start == page_row_start(lower, flat as nat)
+        &&& crate::checkpoint_cache::pointer(children[child]) == branch::page_pointer_image(lower[flat])
     },
 {
     let earlier = branch::level_children(parents, parent as nat);
@@ -205,7 +233,7 @@ proof fn level_child_prefix(parents: Seq<Loaded>, a: nat, b: nat)
     }
 }
 
-spec fn level_first_rows(pages: Seq<Loaded>, keys: Seq<Seq<u8>>) -> bool {
+pub(super) open spec fn level_first_rows(pages: Seq<Loaded>, keys: Seq<Seq<u8>>) -> bool {
     forall|i: int| 0 <= i < pages.len() ==> {
         let page = #[trigger] pages[i];
         let start = page_row_start(pages, i as nat);
@@ -295,7 +323,7 @@ proof fn first_rows_of_rebuilt_leaves(pages: Seq<Loaded>, rows: Seq<Row>)
     }
 }
 
-spec fn level_counts_valid(pages: Seq<Loaded>) -> bool {
+pub(super) open spec fn level_counts_valid(pages: Seq<Loaded>) -> bool {
     forall|i: int| 0 <= i < pages.len() ==> {
         let page = #[trigger] pages[i];
         &&& page.node is Branch
@@ -746,7 +774,7 @@ proof fn watermark_fences_from_row_starts(
 
 /// A child interval now uses the same entry counts that its encoded branch
 /// advertises. Its end is excluded, including for the final child.
-proof fn watermark_fences_from_branch_summary(
+pub(super) proof fn watermark_fences_from_branch_summary(
     children: Seq<branch::Pointer>, keys: Seq<Seq<u8>>, parent_start: int, at: int, row: int,
 )
     requires 0 <= parent_start, 0 <= at < children.len(),

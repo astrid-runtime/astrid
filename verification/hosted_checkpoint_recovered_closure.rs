@@ -3,7 +3,7 @@ use crate::{
     ArenaLocation, ObjectId, ObjectRecord, checkpoint_branch as branch,
     checkpoint_branch_writer as writer, checkpoint_descent::Loaded as Page,
     checkpoint_header as header, hosted_recovered_roots as recovery,
-    root_wire::Scheme,
+    root_wire::Scheme, hosted_watermark_leaf_rebuild as layout,
 };
 use vstd::prelude::*;
 
@@ -133,4 +133,59 @@ pub(super) proof fn retain_checkpoint_level<P: Ord, E, Validate: Fn(&[u8]) -> Re
         }
     }
 }
+/// Locate the same row interval in the parent and flattened child level.
+/// The upper fence belongs to the next subtree, even at an exact boundary.
+#[verifier::spinoff_prover]
+pub(super) proof fn watermark_child_interval(
+    parents: Seq<Page>, lower: Seq<Page>, parent: int, child: int, keys: Seq<Seq<u8>>, row: int,
+)
+    requires 0 <= parent < parents.len(), layout::level_counts_valid(parents),
+        0 <= child < parents[parent].node->Branch_0.children.len(),
+        writer::level_children(parents, parents.len()) == lower.map(|_: int, page: Page| writer::page_pointer_image(page)),
+        layout::level_first_rows(lower, keys),
+        layout::page_row_start(lower, lower.len()) == keys.len(),
+        0 <= row < keys.len(), keys[row] == crate::hosted_mount_generation::mount_watermark_address(),
+        {
+            let flat = writer::level_children(parents, parent as nat).len() as int + child;
+            &&& 0 <= flat < lower.len()
+            &&& layout::page_row_start(lower, flat as nat) <= row
+            &&& row < layout::page_row_start(lower, (flat + 1) as nat)
+        },
+        forall|i: int, j: int| 0 <= i < j < keys.len() ==>
+            crate::encoding::below(#[trigger] keys[i], #[trigger] keys[j]),
+        forall|i: int| 0 <= i < parents[parent].node->Branch_0.children.len() ==>
+            (#[trigger] parents[parent].node->Branch_0.children@[i]).totals.entries > 0,
+    ensures layout::watermark_fences(parents[parent].node->Branch_0.children@, child),
+{
+    hide(layout::page_row_start);
+    hide(crate::checkpoint_summary::counts);
+    hide(writer::level_children);
+    let children = parents[parent].node->Branch_0.children@;
+    let start = layout::page_row_start(parents, parent as nat);
+    layout::page_rows_monotone(parents, parent as nat, parent as nat);
+    let flat = writer::level_children(parents, parent as nat).len() as int + child;
+    layout::first_row_at_built_child(parents, lower, parent, child, keys);
+    assert(children[child].totals.entries == lower[flat].node.summary().entries);
+    layout::page_rows_step(lower, flat as nat);
+    layout::child_rows_step(children, start, child);
+    assert(row < layout::child_start(children, start, child + 1));
+    let last = children.len() as int - 1;
+    layout::first_row_at_built_child(parents, lower, parent, last, keys);
+    let last_flat = writer::level_children(parents, parent as nat).len() as int + last;
+    assert(children[last].totals.entries == lower[last_flat].node.summary().entries);
+    layout::page_rows_step(lower, last_flat as nat);
+    layout::child_rows_step(children, start, last);
+    assert(layout::child_start(children, start, children.len() as int)
+        == layout::page_row_start(lower, (last_flat + 1) as nat));
+    layout::page_rows_monotone(lower, (last_flat + 1) as nat, lower.len());
+    assert forall|i: int| 0 <= i < children.len() implies {
+        let pointer = #[trigger] children[i];
+        &&& pointer.totals.entries > 0
+        &&& pointer.lower_bound@ == keys[layout::child_start(children, start, i)]
+    } by {
+        layout::first_row_at_built_child(parents, lower, parent, i, keys);
+    }
+    layout::watermark_fences_from_branch_summary(children, keys, start, child, row);
+}
+
 }
