@@ -320,7 +320,7 @@ proof fn recover_watermark_after_acknowledged_transition<P,D,C,H,W>(
     calls:Seq<frame_scan::Call>,states:Seq<Map<P,(RootState,u64)>>,table:Map<P,(RootState,u64)>,
     image:Seq<u8>,end:u64,scheme:root_wire::Scheme,limit:u64,decode:D,recode:C,hash:H,row:Row<P>,
     ack:crate::commit_outcome::Acknowledged<crate::group_receipt::Publication<crate::ArenaLocation,W>>,
-    prefix:Seq<frame_scan::Call>,published:Seq<u8>,retained_end:u64,namespace:u64,minimum:u64,
+    before:Map<P,(RootState,u64)>,prior:Seq<u8>,flushed:Seq<u8>,retained_end:u64,namespace:u64,minimum:u64,
     values:Map<RootState,Seq<u8>>,
 )
     where D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8])->[u8;32],
@@ -329,13 +329,16 @@ proof fn recover_watermark_after_acknowledged_transition<P,D,C,H,W>(
         row.frames(image,scheme,limit,hash),
         ack.binding().0.binding().0==row.root,
         ack.binding().1==Some(crate::group_receipt::Publication::Journal(row.loc)),
-        retained_end as int==published.len(),end<=image.len(),image.take(retained_end as int)==published,
-        frame_scan::traversed(prefix,0,retained_end as int,published,frame::ROOT_MAGIC,frame::FRAME_VERSION,limit,hash),
-        retained_end<=end,prefix.len()>0,prefix.last().0==row.loc.offset,
+        retained_end as int==row.loc.offset as int+52+row.loc.payload_len,
+        row.loc.offset as int==prior.len(), retained_end<=end<=image.len(),
+        image.take(retained_end as int)==flushed.take(retained_end as int),
+        flushed.take(row.loc.offset as int)==prior,
+        crate::hosted_journal_scan::recovered(before,prior,row.loc.offset,limit,scheme,decode,recode,hash),
+        row.frames(flushed,scheme,limit,hash),
         forall|b:&[u8],p:Option<P>| b@==row.name && #[trigger] decode.ensures((b,),p) ==> p==Some(row.key),
         values.contains_key(row.root),
         crate::mount_watermark_codec::decoded_mount_watermark(values[row.root])==Some((namespace,minimum)),
-        forall|i:int| prefix.len()<=i<calls.len() ==>
+        forall|i:int| 0<i<calls.len() && calls[i-1].0>=row.loc.offset ==>
             #[trigger] crate::hosted_journal_scan::watermark_preserved(
                 values,states[i][row.key].0,states[i+1][row.key].0,namespace),
     ensures
@@ -344,6 +347,11 @@ proof fn recover_watermark_after_acknowledged_transition<P,D,C,H,W>(
         exists|sequence:u64| #[trigger] crate::mount_watermark_codec::decoded_mount_watermark(
             values[table[row.key].0])==Some((namespace,sequence)) && minimum<=sequence,
 {
+    let published=flushed.take(retained_end as int);
+    let prefix=crate::hosted_journal_scan::acknowledged_flush_prefix(
+        before,prior,flushed,row.loc.offset,retained_end,row.payload(scheme),limit,scheme,
+        decode,recode,hash,ack,row.loc,
+    );
     certify_retained_scan_prefix(prefix,published,image,retained_end,limit,hash);
     assert forall|i:int| 0<=i && i<calls.len() && i<prefix.len()
         && (#[trigger] calls[i]).0==prefix[i].0 implies calls[i]==prefix[i] by {
@@ -353,6 +361,13 @@ proof fn recover_watermark_after_acknowledged_transition<P,D,C,H,W>(
     let index=prefix.len()-1;
     assert(calls[index]==prefix.last());
     find_acknowledged_transition(calls,states,table,image,end,scheme,limit,decode,recode,hash,row,ack,index);
+    assert forall|i:int| index+1<=i<calls.len() implies
+        #[trigger] crate::hosted_journal_scan::watermark_preserved(
+            values,states[i][row.key].0,states[i+1][row.key].0,namespace) by {
+        crate::hosted_journal_scan::within(calls,index as nat,(i-1) as nat);
+        assert(calls[index].0==row.loc.offset);
+        assert(calls[i-1].0>=row.loc.offset);
+    }
     crate::hosted_journal_scan::recover_after_owner_acknowledgement(
         calls,states,table,image,end,limit,scheme,decode,recode,hash,row.key,index,ack,
         row.loc,namespace,minimum,values,

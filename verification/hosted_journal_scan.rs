@@ -250,6 +250,55 @@ pub(crate) proof fn append_accepted<P,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H
     assert(recovered(after,image,end,limit,scheme,decode,recode,hash));
 }
 
+/// Build the retained scan prefix through the newly acknowledged frame.
+/// The full flush may include subsequent frames from the same batch.
+#[verifier::spinoff_prover]
+pub(crate) proof fn acknowledged_flush_prefix<P,D,C,H,W>(
+    before:Map<P,(RootState,u64)>,prior:Seq<u8>,flushed:Seq<u8>,
+    start:u64,finish:u64,body:Seq<u8>,limit:u64,scheme:root_wire::Scheme,decode:D,recode:C,hash:H,
+    receipt:crate::commit_outcome::Acknowledged<crate::group_receipt::Publication<crate::ArenaLocation,W>>,
+    frame:crate::ArenaLocation,
+) -> (calls:Seq<Call>)
+    where D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8])->[u8;32],
+    requires
+        receipt.binding().1==Some(crate::group_receipt::Publication::Journal(frame)),
+        start==frame.offset,frame.payload_len==body.len(),
+        start as int==prior.len(),finish as int==start as int+52+body.len(),finish<=flushed.len(),
+        flushed.take(start as int)==prior,
+        recovered(before,prior,start,limit,scheme,decode,recode,hash),
+        frame_scan::authentic(flushed,start,body,ROOT_MAGIC,FRAME_VERSION,limit,hash),
+        flushed.subrange(start as int,finish as int)
+            ==crate::arena_frame::header_bytes(ROOT_MAGIC,FRAME_VERSION,frame.payload_len,frame.checksum)+body,
+    ensures
+        calls.len()>0,calls.last()==(frame.offset,body),
+        frame_scan::traversed(calls,0,finish as int,flushed.take(finish as int),ROOT_MAGIC,FRAME_VERSION,limit,hash),
+{
+    let retained=flushed.take(finish as int);
+    assert(retained.take(start as int) =~= prior);
+    retained_history(before,prior,retained,start,limit,scheme,decode,recode,hash);
+    let (old,states)=successful_trace(before,retained,start,limit,scheme,decode,recode,hash);
+    assert(retained.subrange(start as int,finish as int) =~= flushed.subrange(start as int,finish as int));
+    let (bytes,sum)=choose|bytes:&[u8],sum:[u8;32]| bytes@==body
+        && #[trigger] hash.ensures((ROOT_MAGIC,body.len() as u64,bytes),sum)
+        && flushed.subrange(start as int,finish as int)
+            ==crate::arena_frame::header_bytes(ROOT_MAGIC,FRAME_VERSION,body.len() as u64,sum)+body;
+    assert(frame_scan::authentic(retained,start,body,ROOT_MAGIC,FRAME_VERSION,limit,hash));
+    let calls=old.push((start,body));
+    assert(frame_scan::boundary(calls,calls.len(),0)==finish);
+    assert forall|i:int| 0<=i<calls.len() implies
+        (#[trigger] calls[i]).0==frame_scan::boundary(calls,i as nat,0)
+        && frame_scan::authentic(retained,calls[i].0,calls[i].1,ROOT_MAGIC,FRAME_VERSION,limit,hash) by {
+        if i<old.len() {
+            assert(calls[i]==old[i]);
+            assert(frame_scan::boundary(calls,i as nat,0)==frame_scan::boundary(old,i as nat,0));
+        } else {
+            assert(i==old.len());
+            assert(frame_scan::boundary(calls,i as nat,0)==start);
+        }
+    }
+    calls
+}
+
 /// Compose an old journal image with an appended frame, using the old scan
 /// certificate rather than presupposing one on the new image.
 pub(crate) proof fn extend_recovered_image<P,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8])->[u8;32]>(

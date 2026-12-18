@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "journal flush prefix records the commit end as the frame start",
+            Path("verification/hosted_journal_scan.rs"),
+            lambda text: replace_once(
+                text,
+                "    let calls=old.push((start,body));",
+                "    let calls=old.push((finish,body));",
+            ),
+        ),
+        (
             "cold journal acknowledgement reads its predecessor callback",
             Path("verification/hosted_native_checkpoint.rs"),
             lambda text: replace_once(
