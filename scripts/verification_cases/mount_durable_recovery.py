@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "retired WAL System closure substitutes the KV object for the commit",
+            Path("verification/hosted_recovered_roots.rs"),
+            lambda text: replace_once(
+                text,
+                "    let commit=recovered.history@[owner].0.commit;",
+                "    let commit=kv;",
+            ),
+        ),
+        (
             "retained WAL cold replay certifies the prior bytes instead of the packed append",
             Path("verification/hosted_cold_journal.rs"),
             lambda text: replace_once(

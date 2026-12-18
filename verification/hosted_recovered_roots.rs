@@ -69,6 +69,42 @@ pub(super) proof fn retained_system_kv_chain<P:Ord>(
     assert(recovered.known@.contains(kv));
 }
 
+/// Select the System commit from the exact cold journal retained after
+/// WAL retirement and carry its owning edges into the stable arena.
+proof fn retired_system_kv_chain<P:Ord,S:crate::group_frontier::ResizeWal>(
+    recovered:&Loaded<P>,sink:&S,image:Seq<u8>,index:Map<ObjectId,ArenaLocation>,
+    scheme:root_wire::Scheme,owner:P,state:ObjectId,kv:ObjectId,
+    folded:Map<P,RootState>,
+) -> (commit:ObjectId)
+    requires
+        sink.stable_image()==Seq::<u8>::empty(),
+        sink.canonical_stable().get(crate::recovery_barrier::Target::Arena)==Some(image),
+        recovered.journal@==Some((sink.roots_target(),
+            sink.canonical_stable()[crate::recovery_barrier::Target::Roots])),
+        retained(recovered,image,index,scheme),
+        recovered.history@.map_values(|entry:(RootState,u64)|entry.0)==folded,
+        folded.contains_key(owner),
+        crate::header_graph::state_edge(recovered.records@[folded[owner].commit])
+            matches Some(edge) && edge.fields()==(b"state"@,state,crate::ReferenceKind::Owns),
+        crate::header_graph::kv_edge(recovered.records@[state])
+            matches Some(edge) && edge.fields()==(b"kv"@,kv,crate::ReferenceKind::Owns),
+    ensures
+        commit==folded[owner].commit,
+        recovered.records@.contains_key(commit),
+        recovered.records@.contains_key(state),recovered.records@.contains_key(kv),
+        index.contains_key(commit),index.contains_key(state),index.contains_key(kv),
+        preload::backed_by_arena(image,index,scheme,recovered.records@),
+{
+    let commit=recovered.history@[owner].0.commit;
+    assert(commit==folded[owner].commit);
+    retained_system_kv_chain(recovered,image,index,scheme,owner,state,kv);
+    let nodes=choose|nodes:Set<ObjectId>| #[trigger] journal_closure::admitted(&recovered.records,commit,nodes)
+        && nodes.subset_of(recovered.known@);
+    assert(nodes.contains(commit));
+    assert(recovered.known@.contains(commit));
+    commit
+}
+
 /// Before the first live update, the installed root for this owner is exactly
 /// its recovered journal row. The arena still certifies every reachable object.
 fn publish_retained_root<P:Ord,S,F>(
