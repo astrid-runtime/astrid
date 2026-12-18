@@ -119,7 +119,7 @@ where
     }
     let arenas = candidate_names(store_root, ARENA_FILE, ARENA_COMPACTING, ARENA_PREVIOUS)?;
     let roots = candidate_names(store_root, ROOT_FILE, ROOTS_COMPACTING, ROOTS_PREVIOUS)?;
-    let (arena, root) = find_valid_pair(
+    let pair = find_valid_pair(
         store_root,
         &arenas,
         &roots,
@@ -128,32 +128,48 @@ where
         identity,
         limits,
     )?;
-    install_candidate(store_root, arena, ARENA_FILE, ARENA_PREVIOUS)?;
-    install_candidate(store_root, root, ROOT_FILE, ROOTS_PREVIOUS)?;
-    sync_store_directory_capability(store_root)?;
-    let installed = placement_id(
-        store_root,
-        ARENA_FILE,
-        ROOT_FILE,
-        intent_model.operation_contract,
-        codec,
-        identity,
-        limits,
-    )?;
-    if installed != intent_model.placement_after {
-        return Err(DurableError::InvalidCompactionEvidence(
-            "recovered compaction placement differs from its durable intent",
-        ));
-    }
-    rebase_representation_authority(store_root, identity, limits)?;
-    remove_capability_file_if_exists(store_root, INDEX_FILE)?;
-    let ready = outbox::mark_ready(store_root, intent_model.commit, identity, limits)?;
-    if ready != bundle {
-        return Err(DurableError::InvalidCompactionEvidence(
-            "recovered GC evidence differs from its prepared bundle",
-        ));
-    }
-    finish_compaction(store_root, || Ok(()))
+    use super::pair_selection::{RecoveryMember, complete_recovery};
+
+    complete_recovery(
+        pair,
+        |member| match member {
+            RecoveryMember::Arena(arena) => {
+                install_candidate(store_root, arena, ARENA_FILE, ARENA_PREVIOUS)
+            },
+            RecoveryMember::Journal(root) => {
+                install_candidate(store_root, root, ROOT_FILE, ROOTS_PREVIOUS)
+            },
+        },
+        || {
+            sync_store_directory_capability(store_root)?;
+            let installed = placement_id(
+                store_root,
+                ARENA_FILE,
+                ROOT_FILE,
+                intent_model.operation_contract,
+                codec,
+                identity,
+                limits,
+            )?;
+            if installed != intent_model.placement_after {
+                return Err(DurableError::InvalidCompactionEvidence(
+                    "recovered compaction placement differs from its durable intent",
+                ));
+            }
+            Ok(())
+        },
+        || {
+            rebase_representation_authority(store_root, identity, limits)?;
+            remove_capability_file_if_exists(store_root, INDEX_FILE)?;
+            let ready = outbox::mark_ready(store_root, intent_model.commit, identity, limits)?;
+            if ready != bundle {
+                return Err(DurableError::InvalidCompactionEvidence(
+                    "recovered GC evidence differs from its prepared bundle",
+                ));
+            }
+            finish_compaction(store_root, || Ok(()))
+        },
+    )
 }
 
 fn rebase_representation_authority<I: PersistentObjectIdentity>(

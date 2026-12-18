@@ -8,6 +8,24 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "compaction recovery finishes before confirming the installed placement",
+            Path("crates/astrid-storage/src/engine/durable/compaction/pair_selection.rs"),
+            lambda text: replace_once(
+                text,
+                "    confirm()?;\n    finish()?;",
+                "    finish()?;\n    confirm()?;",
+            ),
+        ),
+        (
+            "compaction recovery installs the arena name as the journal",
+            Path("crates/astrid-storage/src/engine/durable/compaction/pair_selection.rs"),
+            lambda text: replace_once(
+                text,
+                "    install(RecoveryMember::Journal(pair.1))?;",
+                "    install(RecoveryMember::Journal(pair.0))?;",
+            ),
+        ),
+        (
             "compaction cleanup removes the intent before the directory barrier",
             Path("crates/astrid-storage/src/engine/durable/compaction/pair_selection.rs"),
             lambda text: replace_once(

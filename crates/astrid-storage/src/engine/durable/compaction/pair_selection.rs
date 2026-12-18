@@ -167,6 +167,41 @@ pub(super) fn finish_publication<D,N:Copy,E>(
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RecoveryMember<N> {
+    Arena(N),
+    Journal(N),
+}
+
+/// Install both members of the pair selected by recovery, then confirm
+/// the active placement before running the final metadata work.
+pub(super) fn complete_recovery<N:Copy,E>(
+    pair:(N,N),
+    install:impl Fn(RecoveryMember<N>)->Result<(),E>,
+    confirm:impl Fn()->Result<(),E>,
+    finish:impl Fn()->Result<(),E>,
+) -> (out:Result<(),E>)
+    requires
+        install.requires((RecoveryMember::Arena(pair.0),)),
+        install.ensures((RecoveryMember::Arena(pair.0),),Ok(()))
+            ==> install.requires((RecoveryMember::Journal(pair.1),)),
+        install.ensures((RecoveryMember::Arena(pair.0),),Ok(()))
+            && install.ensures((RecoveryMember::Journal(pair.1),),Ok(()))
+            ==> confirm.requires(()),
+        confirm.ensures((),Ok(())) ==> finish.requires(()),
+    ensures out.is_ok() ==>
+        install.ensures((RecoveryMember::Arena(pair.0),),Ok(()))
+        && install.ensures((RecoveryMember::Journal(pair.1),),Ok(()))
+        && confirm.ensures((),Ok(()))
+        && finish.ensures((),Ok(())),
+{
+    install(RecoveryMember::Arena(pair.0))?;
+    install(RecoveryMember::Journal(pair.1))?;
+    confirm()?;
+    finish()?;
+    Ok(())
+}
+
 /// Enumerate the surviving names in recovery's probe order.
 pub(super) fn collect_candidates<N:Copy,E,Probe:Fn(N)->Result<bool,E>>(
     names:&[N],probe:Probe,
