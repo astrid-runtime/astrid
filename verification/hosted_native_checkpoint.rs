@@ -400,7 +400,7 @@ fn select_reclaimed_acknowledged_journal<R:scan::FrameReader,E,Open>(
     let ghost recovers=|regions:Map<Seq<u8>,Seq<u8>>,_:Map<(),()>,_:()|
         regions.contains_key(flush_target.1) && end<=regions[flush_target.1].len()
             && regions[flush_target.1].take(end as int)==flushed.take(end as int);
-    let selected=reclaim::select_certified_regions_after_restarts(
+    let selected=reclaim::select_certified_regions_after_restarts::<Seq<u8>,(),(),()>(
         Ghost(cut),Ghost(trace),Ghost(stable),Ghost(active_image),Ghost(previous_image),Ghost(decode),
         Ghost(Map::<(),()>::empty()),Ghost(()),Ghost(recovers),active,previous,staging,
     );
