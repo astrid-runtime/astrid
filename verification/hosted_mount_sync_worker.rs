@@ -284,10 +284,16 @@ fn cancelled_sync_with_live_peer(
     namespace: u64, retired_sequence: u64, recovered: u64, admissions: &[(u64, u128, u64, bool)],
     recovered_roots: &crate::hosted_recovered_roots::Loaded<u64>, system: u64,
     Ghost(recovered_root): Ghost<crate::RootState>, recovered_row: Vec<u8>,
+    Ghost(arena): Ghost<(Seq<u8>, Map<crate::ObjectId, crate::ArenaLocation>,
+        crate::root_wire::Scheme, crate::ObjectId, crate::ObjectId)>,
     Ghost(rows_by_root): Ghost<Map<crate::RootState, Seq<u8>>>, history: Ghost<Seq<(u64, u64)>>, indices: Ghost<(int, int)>,
 ) -> (out: (Result<u64, u8>, bool))
     requires
-        vstd::std_specs::btree::btree_map_inv(&recovered_roots.roots),
+        crate::hosted_recovered_roots::retained(recovered_roots, arena.0, arena.1, arena.2),
+        crate::header_graph::state_edge(recovered_roots.records@[recovered_root.commit])
+            matches Some(edge) && edge.fields() == (b"state"@, arena.3, crate::ReferenceKind::Owns),
+        crate::header_graph::kv_edge(recovered_roots.records@[arena.3])
+            matches Some(edge) && edge.fields() == (b"kv"@, arena.4, crate::ReferenceKind::Owns),
         vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
         recovered_roots.roots@.get(system) == Some(recovered_root),
         recovered_roots.history@.get(system) matches Some(entry) && entry.0 == recovered_root,
@@ -369,7 +375,7 @@ fn cancelled_sync_with_live_peer(
                 key@ == crate::hosted_mount_generation::mount_watermark_address(),
             ensures row matches Ok(Some(bytes)) && bytes@ == row_bytes,
         { Ok(Some(recovered_row)) },
-        Ghost(recovered_root), Ghost(rows_by_root[recovered_root]),
+        Ghost(recovered_root), Ghost(rows_by_root[recovered_root]), Ghost(arena),
     );
     assert(sequence == Ok(recovered));
     let recovered = sequence.ok().unwrap();

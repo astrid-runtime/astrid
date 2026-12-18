@@ -266,10 +266,18 @@ pub(super) fn read_mount_sequence_at_root<E: Copy, Read>(
     recovered: &crate::hosted_recovered_roots::Loaded<u64>, system: u64,
     namespace: u64, sequence: u64, missing: E, malformed: E, read: Read,
     Ghost(root): Ghost<crate::RootState>, Ghost(committed_row): Ghost<Seq<u8>>,
+    Ghost(arena): Ghost<(
+        Seq<u8>, Map<crate::ObjectId, crate::ArenaLocation>, crate::root_wire::Scheme,
+        crate::ObjectId, crate::ObjectId,
+    )>,
 ) -> (out: Result<u64, E>)
     where Read: FnOnce(crate::RootState, Vec<u8>) -> Result<Option<Vec<u8>>, E>,
     requires
-        vstd::std_specs::btree::btree_map_inv(&recovered.roots),
+        crate::hosted_recovered_roots::retained(recovered, arena.0, arena.1, arena.2),
+        crate::header_graph::state_edge(recovered.records@[root.commit])
+            matches Some(edge) && edge.fields() == (b"state"@, arena.3, crate::ReferenceKind::Owns),
+        crate::header_graph::kv_edge(recovered.records@[arena.3])
+            matches Some(edge) && edge.fields() == (b"kv"@, arena.4, crate::ReferenceKind::Owns),
         vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
         recovered.roots@.get(system) == Some(root),
         crate::mount_watermark_codec::decoded_mount_watermark(committed_row)
@@ -288,11 +296,17 @@ pub(super) fn read_mount_sequence_at_root<E: Copy, Read>(
         out matches Ok(found) ==> found == sequence
             && exists|key: Vec<u8>, row: Vec<u8>| key@ == mount_watermark_address()
                 && #[trigger] read.ensures((root, key), Ok(Some(row))) && row@ == committed_row,
+        out.is_ok() ==> arena.1.contains_key(arena.4),
 {
     let key = crate::encoding::composite(b"system:control:mount-watermark", b"sequence-v1");
     assert(key@ == mount_watermark_address());
     let ghost address = key;
     let selected = *recovered.roots.get(&system).ok_or(missing)?;
+    proof {
+        crate::hosted_recovered_roots::retained_system_kv_chain(
+            recovered, arena.0, arena.1, arena.2, system, arena.3, arena.4,
+        );
+    }
     let observed = read(selected, key);
     let ghost result = observed;
     assert(read.ensures((root, address), result));
