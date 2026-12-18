@@ -17,6 +17,8 @@ use clap::Parser;
 
 #[cfg(unix)]
 mod native_containment;
+#[cfg(unix)]
+mod native_ingress;
 /// Explicitly bound native secret responder; not enabled by default.
 pub mod native_input;
 #[cfg(any(target_os = "linux", all(test, unix)))]
@@ -274,6 +276,57 @@ fn claim_daemon_listener(
 }
 
 #[cfg(unix)]
+fn start_native_uplink(
+    kernel: &std::sync::Arc<astrid_kernel::Kernel>,
+    listener: astrid_capsule::context::UplinkListener,
+    home: astrid_core::dirs::AstridHome,
+    private_inputs: Option<
+        std::sync::Arc<dyn astrid_uplink::native::private_elicit::PrivateElicitResponder>,
+    >,
+) -> tokio::task::JoinHandle<()> {
+    let native_uplink = astrid_uplink::native::NativeUplink {
+        listener,
+        session_token: std::sync::Arc::clone(&kernel.session_token),
+        home,
+        event_bus: std::sync::Arc::clone(&kernel.event_bus),
+        client_lifecycle: kernel.client_lifecycle_publisher(),
+        shutdown: kernel.shutdown_tx.subscribe(),
+    };
+    let lookup_directory = kernel.principal_directory().clone();
+    let write_kernel = std::sync::Arc::clone(kernel);
+    let audit_kernel = std::sync::Arc::clone(kernel);
+    let authority = astrid_uplink::native::PrincipalAuthority::with_checked_device_scope(
+        std::sync::Arc::new(move |principal| lookup_directory.bound_uid(principal, None).ok()),
+        std::sync::Arc::new(move |principal, uid, stamp, operation| {
+            use astrid_uplink::native::WriteScopeOutcome;
+            match write_kernel.check_native_socket_authority(principal, uid, stamp, operation) {
+                astrid_kernel::GatewayResponseAuthorization::ProfileContended => {
+                    WriteScopeOutcome::ProfileContended
+                },
+                _ => WriteScopeOutcome::Checked,
+            }
+        }),
+    )
+    .with_audit_scope(std::sync::Arc::new(
+        move |principal, uid, stamp, capability, operation| {
+            audit_kernel.with_gateway_response_authority(
+                principal,
+                Some(uid),
+                stamp,
+                Some(capability),
+                operation,
+            );
+        },
+    ));
+    native_uplink.spawn_with_principal_binding(
+        kernel.capsule_ingress_readiness(),
+        private_inputs,
+        kernel.device_sessions(),
+        authority,
+    )
+}
+
+#[cfg(unix)]
 fn write_readiness_then_arm_ephemeral<T, E>(
     ephemeral: bool,
     write_readiness: impl FnOnce() -> Result<T, E>,
@@ -414,7 +467,9 @@ async fn run_with_args(
     }
     #[cfg(not(target_os = "linux"))]
     let _ = (lifecycle, executable_dispatch);
-    let native_listener = claim_daemon_listener(&kernel, args.ephemeral)?;
+    let native_ingress = native_ingress::claim_for_ingress(&kernel, |kernel| {
+        claim_daemon_listener(kernel, args.ephemeral)
+    })?;
     let private_inputs = native_input::configure(&kernel, &unified_cfg)?;
     kernel
         .bind_boot_local_egress(unified_cfg.security.capsule_local_egress)
@@ -431,46 +486,9 @@ async fn run_with_args(
     // Astrid owns its baseline control plane. Start it before loading optional
     // distribution capsules so no capsule can race the canonical listener or
     // make a clean runtime unbootable by being absent or broken.
-    let native_uplink = astrid_uplink::native::NativeUplink {
-        listener: native_listener,
-        session_token: std::sync::Arc::clone(&kernel.session_token),
-        home: astrid_home.clone(),
-        event_bus: std::sync::Arc::clone(&kernel.event_bus),
-        client_lifecycle: kernel.client_lifecycle_publisher(),
-        shutdown: kernel.shutdown_tx.subscribe(),
-    };
-    let lookup_directory = kernel.principal_directory().clone();
-    let write_kernel = std::sync::Arc::clone(&kernel);
-    let audit_kernel = std::sync::Arc::clone(&kernel);
-    let authority = astrid_uplink::native::PrincipalAuthority::with_checked_device_scope(
-        std::sync::Arc::new(move |principal| lookup_directory.bound_uid(principal, None).ok()),
-        std::sync::Arc::new(move |principal, uid, stamp, operation| {
-            use astrid_uplink::native::WriteScopeOutcome;
-            match write_kernel.check_native_socket_authority(principal, uid, stamp, operation) {
-                astrid_kernel::GatewayResponseAuthorization::ProfileContended => {
-                    WriteScopeOutcome::ProfileContended
-                },
-                _ => WriteScopeOutcome::Checked,
-            }
-        }),
-    )
-    .with_audit_scope(std::sync::Arc::new(
-        move |principal, uid, stamp, capability, operation| {
-            audit_kernel.with_gateway_response_authority(
-                principal,
-                Some(uid),
-                stamp,
-                Some(capability),
-                operation,
-            );
-        },
-    ));
-    let native_uplink_task = native_uplink.spawn_with_principal_binding(
-        kernel.capsule_ingress_readiness(),
-        private_inputs,
-        kernel.device_sessions(),
-        authority,
-    );
+    let native_uplink_task = native_ingress.start(|kernel, listener| {
+        start_native_uplink(kernel, listener, astrid_home.clone(), private_inputs)
+    });
 
     // Load the boot-critical default view. Non-default profile principals warm
     // after readiness so a large tenant set cannot make daemon restart health

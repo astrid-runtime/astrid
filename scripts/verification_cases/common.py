@@ -370,6 +370,7 @@ INPUTS = [
     Path("verification/hosted_cold_journal.rs"),
     Path("crates/astrid-kernel/src/native_boot/recovered_store.rs"),
     Path("crates/astrid-kernel/src/native_listener_claim.rs"),
+    Path("crates/astrid-daemon/src/native_ingress.rs"),
     Path("verification/hosted_mount_boot_recovery.rs"),
     Path("verification/hosted_mount_id_history.rs"),
     Path("verification/hosted_mount_generation.rs"),

@@ -161,11 +161,14 @@ def defects():
             ),
         ),
         (
-            "native mount ingress starts with a different listener",
-            Path("verification/hosted_mount_boot_recovery.rs"),
+            "native mount ingress loses the exact kernel and listener at start",
+            Path("crates/astrid-daemon/src/native_ingress.rs"),
             lambda text: replace_once(
-                text, "    let task = start(kernel, endpoint);", "    let task = start(kernel, 0);",
+                text,
+                "        ensures start.ensures(self.pair(), out),",
+                "        ensures true,",
             ),
+            Path("verification/hosted_mount_boot_recovery.rs"),
         ),
         (
             "native mount ingress reads the listener without claiming it",

@@ -829,6 +829,8 @@ mod mount_watermark_codec;
 mod fskit_name;
 #[path = "../crates/astrid-kernel/src/native_listener_claim.rs"]
 mod native_listener_claim;
+#[path = "../crates/astrid-daemon/src/native_ingress.rs"]
+mod native_ingress;
 #[path = "../crates/astrid-kernel/src/authority_recovery/publication.rs"]
 mod retirement_publication;
 #[path = "../crates/astrid-mcp/src/server/supervision_policy.rs"]

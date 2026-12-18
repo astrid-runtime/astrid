@@ -636,23 +636,27 @@ fn start_mount_ingress_after_wal_recovery<Kernel, Inspect, Install, Start>(
 // A claimed listener carries the kernel produced by the earlier boot boundary.
 fn claim_listener_after_mount_boot<K>(
     boot: Result<K, u8>, claimed: bool, listener: Option<u64>, missing: u8,
-) -> (ready: Result<(K, u64), u8>)
-    ensures ready == match boot {
-        Err(error) => Err(error),
-        Ok(kernel) => if claimed {
-            match listener {
-                Some(endpoint) => Ok((kernel, endpoint)),
-                None => Err(missing),
-            }
-        } else { Err(missing) },
+) -> (ready: Result<crate::native_ingress::ClaimedIngress<K, u64>, u8>)
+    ensures match boot {
+        Err(error) => ready == Err(error),
+        Ok(kernel) => if claimed && listener.is_some() {
+            ready matches Ok(ingress) && ingress.pair() == (kernel, listener.unwrap())
+        } else { ready == Err(missing) },
     },
 {
     let kernel = boot?;
-    let endpoint = crate::native_listener_claim::claim_listener(
-        || -> (out: bool) ensures out == claimed { claimed },
-        || -> (out: Option<u64>) ensures out == listener { listener },
-    ).ok_or(missing)?;
-    Ok((kernel, endpoint))
+    crate::native_ingress::claim_for_ingress(kernel,
+        |_: &K| -> (out: Result<u64, u8>)
+            ensures out == if claimed && listener.is_some() {
+                Ok(listener.unwrap())
+            } else { Err(missing) },
+        {
+            crate::native_listener_claim::claim_listener(
+                || -> (out: bool) ensures out == claimed { claimed },
+                || -> (out: Option<u64>) ensures out == listener { listener },
+            ).ok_or(missing)
+        },
+    )
 }
 
 // Start the native accept loop with the listener and authority from the
@@ -675,12 +679,10 @@ fn spawn_mount_ingress_with_boot_authority<K, Task, Start>(
             &&& start.ensures(selected@, task)
         },
 {
-    let (kernel, endpoint) = claim_listener_after_mount_boot(boot, claimed, listener, missing)?;
-    assert(boot == Ok(kernel) && claimed && listener == Some(endpoint));
-    let ghost selected = kernel;
-    let task = start(kernel, endpoint);
-    assert(start.ensures((selected, endpoint), task));
-    Ok((task, Ghost((selected, endpoint))))
+    let ingress = claim_listener_after_mount_boot(boot, claimed, listener, missing)?;
+    let ghost selected = ingress.pair();
+    let task = ingress.start(start);
+    Ok((task, Ghost(selected)))
 }
 
 // The first sync dispatched for the retired ID must resolve against
