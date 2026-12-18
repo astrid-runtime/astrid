@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "retained WAL payload reread restores the scanner to the start of the file",
+            Path("crates/astrid-storage/src/engine/durable/wal/transaction.rs"),
+            lambda text: replace_once(
+                text,
+                "    let restored=restore(reader,frontier)?;",
+                "    let restored=restore(reader,0)?;",
+            ),
+        ),
+        (
             "retained WAL recovery returns before applying a committed transaction",
             Path("crates/astrid-storage/src/engine/durable/recovery_barrier.rs"),
             lambda text: replace_once(

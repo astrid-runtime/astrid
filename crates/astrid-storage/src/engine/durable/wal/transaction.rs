@@ -58,6 +58,26 @@ pub(super) open spec fn matches_commit<O,R>(group: Contents<O,R>, origin: Origin
     group.origin == origin && roots > 0 && group.objects.len() == objects && group.roots.len() == roots
 }
 
+/// Reread through the scanner's own reader, then restore that reader to
+/// the scanner frontier before returning the payload result.
+pub(super) fn reread_payload<R,T,E>(
+    reader:R,frontier:u64,
+    read:impl FnOnce(R)->Result<(R,T),E>,
+    restore:impl FnOnce(R,u64)->Result<R,E>,
+) -> (out:Result<(R,T,Ghost<R>),E>)
+    requires read.requires((reader,)),
+        forall|r:R,t:T| #[trigger] read.ensures((reader,),Ok((r,t)))
+            ==> restore.requires((r,frontier)),
+    ensures out matches Ok((restored,value,after_read)) ==>
+        read.ensures((reader,),Ok((after_read@,value)))
+        && restore.ensures((after_read@,frontier),Ok(restored)),
+{
+    let (reader,value)=read(reader)?;
+    let ghost after_read=reader;
+    let restored=restore(reader,frontier)?;
+    Ok((restored,value,Ghost(after_read)))
+}
+
 pub(super) fn advance<O,R>(pending: Option<Batch<O,R>>, event: Event<O,R>)
     -> (result: Result<Step<O,R>,Error>)
     ensures

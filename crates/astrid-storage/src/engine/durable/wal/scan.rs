@@ -90,13 +90,23 @@ where
         &mut self,
         read: impl FnOnce(&mut R) -> Result<T, super::super::DurableError>,
     ) -> Result<T, super::super::DurableError> {
-        let result = read(&mut self.reader)?;
-        seek_start_exact(&mut self.reader, self.offset)
-            .map_err(|source| WalError::Io {
-                operation: "restore ASTWAL2 scanner cursor",
-                source,
-            })
-            .map_err(super::durable_error)?;
+        let (_, result, _) = super::transaction::reread_payload(
+            &mut self.reader,
+            self.offset,
+            |reader| {
+                let result = read(reader)?;
+                Ok((reader, result))
+            },
+            |reader, offset| {
+                seek_start_exact(reader, offset)
+                    .map_err(|source| WalError::Io {
+                        operation: "restore ASTWAL2 scanner cursor",
+                        source,
+                    })
+                    .map_err(super::durable_error)?;
+                Ok::<_, super::super::DurableError>(reader)
+            },
+        )?;
         Ok(result)
     }
 
