@@ -149,7 +149,7 @@ def defects():
             Path("verification/hosted_mount_boot_recovery.rs"),
             lambda text: replace_once(
                 text,
-                "                &table, &retired_id, lookup, authorize,",
+                "                &table, &mount_id, lookup, authorize,",
                 "                &table, &0, lookup, authorize,",
             ),
         ),

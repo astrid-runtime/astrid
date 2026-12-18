@@ -20,4 +20,17 @@ impl MountGrants {
     }
 }
 
+/// Bind the signed requester and requested mount to the sync handler inputs.
+pub(super) fn sync_inputs<U, K>(
+    requester: Option<Option<U>>, mount_id: K, grants: &MountGrants,
+) -> (out: Option<(Option<U>, K, bool)>)
+    ensures out == match requester {
+        Some(uid) => Some((uid, mount_id, grants.full || grants.write)),
+        None => None,
+    },
+{
+    let uid = requester?;
+    Some((uid, mount_id, grants.allows_cross_owner(true)))
+}
+
 }

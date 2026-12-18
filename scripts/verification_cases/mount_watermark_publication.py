@@ -138,6 +138,15 @@ def defects():
             ),
         ),
         (
+            "mount sync treats a read grant as cross-owner write authority",
+            Path("crates/astrid-kernel/src/kernel_router/admin/storage_mount_handlers/authority.rs"),
+            lambda text: replace_once(
+                text,
+                "    Some((uid, mount_id, grants.allows_cross_owner(true)))",
+                "    Some((uid, mount_id, grants.allows_cross_owner(false)))",
+            ),
+        ),
+        (
             "mount restart sync discards the missing lease denial",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/requester.rs"),
             lambda text: replace_once(
