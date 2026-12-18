@@ -570,6 +570,62 @@ async fn test_middle_wildcard_matches_one_segment() {
 }
 
 #[tokio::test]
+async fn lagged_admin_subscription_preserves_the_surviving_mount_sync_envelope() {
+    use crate::ipc::{IpcMessage, IpcPayload, MessageOrigin, RequestOwnerId};
+
+    let bus = EventBus::with_capacity(1);
+    let mut receiver = bus.subscribe_topic_as("astrid.v1.admin.*", "admin_router");
+    let owner = RequestOwnerId::generate();
+    let registration = uuid::Uuid::new_v4();
+    let topic = Topic::admin_request("storage.mount.sync");
+    let make_event = |request_id: &str, uid: [u8; 32]| {
+        let mut message = IpcMessage::new(
+            topic.clone(),
+            IpcPayload::RawJson(serde_json::json!({"request_id": request_id})),
+            uuid::Uuid::nil(),
+        )
+        .with_principal("alice")
+        .with_request_owner(owner);
+        message.origin = MessageOrigin::LocalSocket;
+        message.transport_principal_uid = Some(uid);
+        message.device_key_id = Some("device-key".into());
+        message.device_registration_id = Some(registration);
+        message.seq = u64::MAX;
+        AstridEvent::Ipc {
+            metadata: EventMetadata::new("test::mount_sync"),
+            message,
+        }
+    };
+
+    for (request_id, uid) in [("overwritten", [1; 32]), ("surviving", [2; 32])] {
+        bus.reserve_publication(make_event(request_id, uid))
+            .await
+            .unwrap()
+            .publish_guarded(|| Some(()))
+            .unwrap();
+    }
+
+    let delivered = receiver
+        .try_recv()
+        .expect("the latest event should survive");
+    let AstridEvent::Ipc { message, .. } = &*delivered else {
+        panic!("expected an IPC envelope");
+    };
+    assert_eq!(message.seq, 2);
+    assert_eq!(message.topic, topic);
+    assert_eq!(message.principal.as_deref(), Some("alice"));
+    assert_eq!(message.origin, MessageOrigin::LocalSocket);
+    assert_eq!(message.transport_principal_uid, Some([2; 32]));
+    assert_eq!(message.device_key_id.as_deref(), Some("device-key"));
+    assert_eq!(message.device_registration_id, Some(registration));
+    assert_eq!(message.request_owner, Some(owner));
+    assert!(matches!(&message.payload, IpcPayload::RawJson(value)
+        if value["request_id"] == "surviving"));
+    assert_eq!(receiver.drain_lagged(), 1);
+    assert!(receiver.try_recv().is_none());
+}
+
+#[tokio::test]
 async fn test_drain_lagged_initially_zero() {
     let bus = EventBus::new();
     let mut receiver = bus.subscribe();
