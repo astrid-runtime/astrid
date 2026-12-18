@@ -425,6 +425,18 @@ pub(super) fn acknowledge_native_watermark_cas<E: Copy, Publish>(
             ==> #[trigger] publish.requires((root, rows)),
     ensures
         sequence == u64::MAX ==> out == Err(exhausted),
+        out == Ok(Some(false)) ==> (observed matches Ok(value)
+            && !contains_native_watermark(value, namespace, sequence)),
+        out == Ok(None) ==> {
+            &&& sequence < u64::MAX
+            &&& observed matches Ok(value) && contains_native_watermark(value, namespace, sequence)
+            &&& exists|rows: Vec<crate::kv_replacement::Replacement>|
+                #[trigger] publish.ensures((root, rows), Ok(false))
+                && rows.len() == 1 && rows@[0].fields().0 == mount_watermark_address()
+                && (rows@[0].fields().1 matches Some(next)
+                    && crate::mount_watermark_codec::decoded_mount_watermark(next)
+                        == Some((namespace, (sequence + 1) as u64)))
+        },
         out == Ok(Some(true)) ==> {
             &&& sequence < u64::MAX
             &&& observed matches Ok(Some(old))
@@ -438,15 +450,21 @@ pub(super) fn acknowledge_native_watermark_cas<E: Copy, Publish>(
         },
 {
     use crate::kv_replacement::{Replacement, bytes};
-    use crate::mount_watermark_codec::{decoded_mount_watermark, encode_mount_watermark_bytes, next_mount_watermark};
+    use crate::mount_watermark_codec::{decoded_mount_watermark, mount_watermark_update};
 
-    let (same_namespace, next) = next_mount_watermark(namespace, sequence).ok_or(exhausted)?;
-    let expected = encode_mount_watermark_bytes(namespace, sequence);
-    let replacement = encode_mount_watermark_bytes(same_namespace, next);
+    let (next, expected, replacement) = mount_watermark_update(namespace, sequence).ok_or(exhausted)?;
     assert(expected@ != replacement@);
     let address = crate::encoding::composite(b"system:control:mount-watermark", b"sequence-v1");
     assert(address@ == mount_watermark_address());
     let observed = observed?;
+    proof {
+        if let Some(value) = &observed {
+            if decoded_mount_watermark(value@) == Some((namespace, sequence)) {
+                crate::mount_watermark_codec::canonical_mount_watermark(value@, expected@, namespace, sequence);
+                assert(value@ == expected@);
+            }
+        }
+    }
     let (matched, rows, changed) = Replacement::compare_at(
         &root, address.as_slice(), Some(expected.as_slice()), replacement.as_slice(),
         |_: &crate::RootState, _: &[u8]| -> (value: Result<Option<Vec<u8>>, E>)
@@ -468,7 +486,18 @@ pub(super) fn acknowledge_native_watermark_cas<E: Copy, Publish>(
         assert(decoded_mount_watermark(replacement@) == Some((namespace, next)));
         assert(publish.ensures((root, staged), Ok(true)));
     }
+    proof {
+        if result == Ok(None) {
+            assert(matched && changed);
+            assert(publish.ensures((root, staged), Ok(false)));
+        }
+    }
     result
+}
+
+pub(super) open spec fn contains_native_watermark(value: Option<Vec<u8>>, namespace: u64, sequence: u64) -> bool {
+    value matches Some(bytes)
+    && crate::mount_watermark_codec::decoded_mount_watermark(bytes@) == Some((namespace, sequence))
 }
 
 // The native issuer must use the receipt returned by the exact allocator

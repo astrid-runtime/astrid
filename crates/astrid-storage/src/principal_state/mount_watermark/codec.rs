@@ -83,6 +83,38 @@ pub(crate) closed spec fn decoded_mount_watermark(bytes: Seq<u8>) -> Option<(u64
     }
 }
 
+pub(crate) proof fn canonical_mount_watermark(a: Seq<u8>, b: Seq<u8>, namespace: u64, sequence: u64)
+    requires decoded_mount_watermark(a) == Some((namespace, sequence)),
+        decoded_mount_watermark(b) == Some((namespace, sequence)),
+    ensures a == b,
+{
+    same_watermark_word(a.subrange(0, 8), b.subrange(0, 8));
+    same_watermark_word(a.subrange(8, 16), b.subrange(8, 16));
+    assert(a =~= b) by {
+        assert forall|i: int| 0 <= i < 16 implies a[i] == b[i] by {
+            if i < 8 { assert(a.subrange(0, 8)[i] == b.subrange(0, 8)[i]); }
+            else { assert(a.subrange(8, 16)[i - 8] == b.subrange(8, 16)[i - 8]); }
+        }
+    }
+}
+
+proof fn same_watermark_word(x: Seq<u8>, y: Seq<u8>)
+    requires x.len() == 8, y.len() == 8, watermark_u64_be(x) == watermark_u64_be(y),
+    ensures x == y,
+{
+    vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
+    let xr = Seq::new(8, |i: int| x[7 - i]);
+    let yr = Seq::new(8, |i: int| y[7 - i]);
+    assert(vstd::bytes::spec_u64_to_le_bytes(vstd::bytes::spec_u64_from_le_bytes(xr)) == xr);
+    assert(vstd::bytes::spec_u64_to_le_bytes(vstd::bytes::spec_u64_from_le_bytes(yr)) == yr);
+    assert(xr == yr);
+    assert(x =~= y) by {
+        assert forall|i: int| 0 <= i < 8 implies x[i] == y[i] by {
+            assert(xr[7 - i] == yr[7 - i]);
+        }
+    }
+}
+
 /// Encode the exact namespace and sequence compared by the watermark CAS.
 pub(crate) fn encode_mount_watermark_bytes(namespace: u64, sequence: u64) -> (row: Vec<u8>)
     requires namespace < (1u64 << 58),

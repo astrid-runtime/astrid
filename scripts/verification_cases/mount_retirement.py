@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "mount watermark worker turns a root conflict into a comparison miss",
+            Path("verification/hosted_mount_generation.rs"),
+            lambda text: replace_once(
+                text,
+                "    result\n}\n\npub(super) open spec fn contains_native_watermark",
+                "    if let Ok(None) = result { return Ok(Some(false)); }\n    result\n}\n\npub(super) open spec fn contains_native_watermark",
+            ),
+        ),
+        (
             "mount reservation delivers an ID after the caller loses the commit result",
             Path("verification/hosted_mount_id_history.rs"),
             lambda text: replace_once(
