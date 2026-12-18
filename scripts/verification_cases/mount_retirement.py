@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "mount watermark decode bypasses the selected checkpoint bytes",
+            Path("verification/hosted_checkpoint_cold_slot.rs"),
+            lambda text: replace_once(
+                text,
+                "    let watermark = mount_watermark_codec::read_mount_watermark_bytes(&bytes).ok_or(());",
+                "    let watermark: Result<(u64, u64), ()> = Ok((namespace, 0));",
+            ),
+        ),
+        (
             "retained projection certification omits the authenticated record check",
             Path("verification/hosted_checkpoint_compaction.rs"),
             lambda text: replace_once(

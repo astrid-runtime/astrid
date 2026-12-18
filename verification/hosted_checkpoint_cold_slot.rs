@@ -531,35 +531,35 @@ fn matches_terminal_leaf(selected: ObjectId, expected: ObjectId) -> (matches: bo
     selected.same(&expected)
 }
 
-fn read_retained_mount_slot<P: Ord, E, K, Load, F>(
+fn read_retained_mount_bytes<P: Ord, E, K, Load, F>(
     recovered: &Loaded<P>, system: &P, root: ObjectId, expected_leaf: ObjectId, key: &[u8],
     version: ObjectFormatVersion, scheme: Scheme, load: Load, validate: F,
-    Ghost(image): Ghost<Seq<u8>>, Ghost(index): Ghost<Map<ObjectId, ArenaLocation>>,
-    Ghost(source): Ghost<Seq<Row>>, namespace: u64, minimum: u64,
-) -> (out: Result<(u64, u64), ()>)
+    Ghost(image): Ghost<&Seq<u8>>, Ghost(index): Ghost<&Map<ObjectId, ArenaLocation>>,
+    Ghost(source): Ghost<&Seq<Row>>, namespace: u64, minimum: u64,
+) -> (out: Result<Vec<u8>, ()>)
     where Load: Fn(&P, ObjectId) -> Result<ObjectRecord, E> + Copy,
         F: Fn(&[u8]) -> Result<(), K> + Copy,
     requires
-        hosted_recovered_roots::retained(recovered, image, index, scheme),
+        hosted_recovered_roots::retained(recovered, *image, *index, scheme),
         key@ == mount_watermark_address(),
         forall|p: &P, id: ObjectId| #[trigger] load.requires((p, id)),
         forall|key: &[u8]| #[trigger] validate.requires((key,)),
         forall|p: &P, id: ObjectId, record: ObjectRecord|
             #[trigger] load.ensures((p, id), Ok(record)) ==> recovered.records@.contains_key(id)
-                && media_record(image, (id, index[id]), scheme, record),
+                && media_record(*image, (id, (*index)[id]), scheme, record),
         forall|record: ObjectRecord|
-            #[trigger] retained_page(recovered, image, index, scheme, expected_leaf, record)
+            #[trigger] retained_page(recovered, *image, *index, scheme, expected_leaf, record)
                 && record.contents().0 == crate::ObjectKind::KvLeaf ==>
-                checkpoint_leaf_record::encoded(record, version, source)
-                && contains_watermark(source, namespace, minimum),
-    ensures out matches Ok((owner, sequence)) ==> owner == namespace && sequence >= minimum
-        && (exists|i: int| 0 <= i < source.len() && #[trigger] watermark_value(source[i], owner, sequence)),
+                checkpoint_leaf_record::encoded(record, version, *source)
+                && contains_watermark(*source, namespace, minimum),
+    ensures out matches Ok(bytes) ==>
+        mount_watermark_codec::decoded_mount_watermark(bytes@) matches Some((owner, sequence))
+        && owner == namespace && sequence >= minimum
+        && (exists|i: int| 0 <= i < source.len() && #[trigger] watermark_value((*source)[i], owner, sequence)),
 {
-    let ghost stable = &image;
-    let ghost locations = &index;
     let read = |_: Option<ObjectId>, id: ObjectId| -> (result: Result<(Option<ObjectId>, descent::Loaded), ()>)
         ensures result matches Ok((next, handle)) ==> next == Some(id)
-            && loaded_page(recovered, *stable, *locations, scheme, id, handle, validate)
+            && loaded_page(recovered, *image, *index, scheme, id, handle, validate)
             && physical::ordered(handle.node),
     {
         let record = load(system, id).map_err(|_| ())?;
@@ -567,9 +567,9 @@ fn read_retained_mount_slot<P: Ord, E, K, Load, F>(
         let refs = record.references();
         assert(record.contents().2.len() == bytes.len());
         assert(record.contents().3.len() == refs.len());
-        proof { certify_read(recovered, stable, locations, scheme, id, &record); }
+        proof { certify_read(recovered, image, index, scheme, id, &record); }
         let handle = physical::read(id, &record, version, validate).map_err(|_| ())?;
-        proof { certify_decoded(recovered, stable, locations, scheme, id, &record, handle, validate); }
+        proof { certify_decoded(recovered, image, index, scheme, id, &record, handle, validate); }
         Ok((Some(id), handle))
     };
     let result = descent::lookup_with_state(None, Some(root), key, read);
@@ -593,13 +593,13 @@ fn read_retained_mount_slot<P: Ord, E, K, Load, F>(
             && handle.node.contents() == Contents::Leaf(rows);
         assert(id == expected_leaf);
         let record = choose|record: ObjectRecord|
-            #[trigger] retained_page(recovered, image, index, scheme, id, record)
+            #[trigger] retained_page(recovered, *image, *index, scheme, id, record)
             && physical::parsed(&record, handle.node, validate);
         assert(handle.node is Leaf && handle.node->Leaf_0.entries == rows);
-        selected_watermark(&record, version, source, handle, slot, validate, namespace, minimum);
+        selected_watermark(&record, version, *source, handle, slot, validate, namespace, minimum);
     }
     let Some(ValueSlot::Inline(bytes)) = slot else { return Err(()); };
-    mount_watermark_codec::read_mount_watermark_bytes(&bytes).ok_or(())
+    Ok(bytes)
 }
 
 fn checkpoint_after_recovered_overlay<P: Ord, E, K, Load, Check>(
@@ -644,22 +644,34 @@ fn checkpoint_after_recovered_overlay<P: Ord, E, K, Load, Check>(
 }
 
 /// A retained checkpoint value must reach the same ingress boundary as a delta value.
-fn deny_retired_sync_from_checkpoint<P: Ord, E, K, Load, F>(
-    recovered: &Loaded<P>, system: &P, root: ObjectId, depth: u64, expected_leaf: ObjectId, key: &[u8],
+fn deny_retired_sync_from_checkpoint<'a, P: Ord, S, B, V, E, K, Load, F, Measure, Start, Lookup, Value, MapError>(
+    recovered: &Loaded<P>, system: &'a P, root: ObjectId, depth: u64, expected_leaf: ObjectId, key: &[u8],
     version: ObjectFormatVersion, scheme: Scheme, load: Load, validate: F,
     Ghost(image): Ghost<Seq<u8>>, Ghost(index): Ghost<Map<ObjectId, ArenaLocation>>,
     Ghost(source): Ghost<Seq<Row>>, namespace: u64, retired_id: u128, retired_sequence: u64,
+    measure: Measure, start: Start, values: (Lookup, Value), map_error: MapError,
     inspected: Result<(), u8>, claimed: bool, listener: Option<u64>,
     admissions: &[(u64, u128, u64, bool)], recovery_failed: u8, missing: u8, no_listener: u8,
 ) -> (out: Result<u64, u8>)
     where Load: Fn(&P, ObjectId) -> Result<ObjectRecord, E> + Copy,
         F: Fn(&[u8]) -> Result<(), K> + Copy,
+        Measure: FnOnce(&P, Option<ObjectId>) -> Result<crate::projection_recovery::Measured<B, V>, ()>,
+        Start: FnOnce(&'a P) -> S,
+        Lookup: Fn(S, Option<ObjectId>, &Vec<u8>) -> Result<(S, Option<Vec<u8>>), ()> + Copy,
+        Value: Fn(S, &ValueSlot) -> Result<(S, Vec<u8>), ()> + Copy,
+        MapError: Fn(ObjectId, crate::delta_totals::ApplyError<()>) -> (),
     requires
         hosted_recovered_roots::retained(recovered, image, index, scheme),
         vstd::laws_cmp::obeys_cmp::<P>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<P>(),
         vstd::laws_cmp::obeys_cmp::<ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
         vstd::laws_cmp::obeys_cmp::<Vec<u8>>(), vstd::laws_cmp::obeys_cmp_deep_eq::<Vec<u8>>(),
         key@ == mount_watermark_address(),
+        forall|tree: Option<ObjectId>| #[trigger] measure.requires((system, tree)),
+        start.requires((system,)),
+        forall|s: S, tree: Option<ObjectId>, address: &Vec<u8>| #[trigger] values.0.requires((s, tree, address)),
+        forall|s: S, slot: &ValueSlot| #[trigger] values.1.requires((s, slot)),
+        forall|id: ObjectId, error: crate::delta_totals::ApplyError<()>|
+            #[trigger] map_error.requires((id, error)),
         forall|p: &P, id: ObjectId| #[trigger] load.requires((p, id)),
         forall|key: &[u8]| #[trigger] validate.requires((key,)),
         forall|p: &P, id: ObjectId, record: ObjectRecord|
@@ -685,16 +697,29 @@ fn deny_retired_sync_from_checkpoint<P: Ord, E, K, Load, F>(
     },
 {
     let check = |address: &[u8]| -> (out: Option<K>) { validate(address).err() };
-    let (selected, _) = match checkpoint_after_recovered_overlay(
-        recovered, system, root, depth, key, version, scheme, load, check, Ghost(image), Ghost(index),
-    ) {
-        Ok(value) => value,
-        Err(()) => return Err(recovery_failed),
+    let ghost stable = &image;
+    let ghost locations = &index;
+    let ghost rows = &source;
+    let read = |tree: ObjectId, address: &[u8]| -> (out: Result<Option<Vec<u8>>, ()>)
+        requires address@ == mount_watermark_address(),
+        ensures out matches Ok(value) ==>
+            value matches Some(bytes)
+            && mount_watermark_codec::decoded_mount_watermark(bytes@) matches Some((owner, sequence))
+            && owner == namespace && sequence >= retired_sequence
+            && (exists|i: int| 0 <= i < rows.len() && #[trigger] watermark_value((*rows)[i], owner, sequence)),
+    {
+        let bytes = read_retained_mount_bytes::<P, E, K, Load, F>(
+            recovered, system, tree, expected_leaf, address, version, scheme, load, validate,
+            Ghost(stable), Ghost(locations), Ghost(rows), namespace, retired_sequence,
+        )?;
+        Ok(Some(bytes))
     };
-    let watermark = read_retained_mount_slot::<P, E, K, Load, F>(
-        recovered, system, selected, expected_leaf, key, version, scheme, load, validate,
-        Ghost(image), Ghost(index), Ghost(source), namespace, retired_sequence,
+    let out = read_checkpoint_from_retained_owner(
+        recovered, system, root, depth, key, version, scheme, load, check, Ghost(image), Ghost(index),
+        measure, start, values, map_error, read,
     );
+    let Ok(Some(bytes)) = out else { return Err(recovery_failed); };
+    let watermark = mount_watermark_codec::read_mount_watermark_bytes(&bytes).ok_or(());
     let (_, sequence) = match watermark {
         Ok(value) => value,
         Err(()) => return Err(recovery_failed),
