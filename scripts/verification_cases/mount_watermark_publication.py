@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "checkpoint branch inherits the second child's lower key",
+            Path("verification/hosted_watermark_leaf_rebuild.rs"),
+            lambda text: replace_once(
+                text,
+                "    assert(page.node.lower() == page.node->Branch_0.children@[0].lower_bound@);",
+                "    assert(page.node.lower() == page.node->Branch_0.children@[1].lower_bound@);",
+            ),
+        ),
+        (
             "durable watermark acknowledgement substitutes the sampled root for the committed root",
             Path("verification/hosted_kv_root_publication.rs"),
             lambda text: replace_once(

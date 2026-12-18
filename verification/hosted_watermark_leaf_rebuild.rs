@@ -205,6 +205,70 @@ proof fn level_child_prefix(parents: Seq<Loaded>, a: nat, b: nat)
     }
 }
 
+spec fn level_first_rows(pages: Seq<Loaded>, keys: Seq<Seq<u8>>) -> bool {
+    forall|i: int| 0 <= i < pages.len() ==> {
+        let page = #[trigger] pages[i];
+        let start = page_row_start(pages, i as nat);
+        &&& 0 <= start < keys.len()
+        &&& page.node.lower() == keys[start]
+    }
+}
+
+spec fn level_counts_valid(pages: Seq<Loaded>) -> bool {
+    forall|i: int| 0 <= i < pages.len() ==> {
+        let page = #[trigger] pages[i];
+        &&& page.node is Branch
+        &&& page.node.summary().entries as nat == crate::checkpoint_summary::counts(
+            page.node->Branch_0.children@, page.node->Branch_0.children@.len()).0
+    }
+}
+
+proof fn inherit_first_row_key(page: Loaded, keys: Seq<Seq<u8>>, start: int)
+    requires page.node is Branch, page.node->Branch_0.children.len() > 0,
+        0 <= start < keys.len(), page.node->Branch_0.children@[0].lower_bound@ == keys[start],
+    ensures page.node.lower() == keys[start],
+{
+    assert(page.node.lower() == page.node->Branch_0.children@[0].lower_bound@);
+}
+
+/// The root builder keeps the ordered child inventory at each lift. Extend
+/// the leaf first-row certificate to every constructed branch level.
+proof fn first_rows_at_built_level(
+    levels: Seq<Seq<Loaded>>, base: Seq<Loaded>, root: Loaded, keys: Seq<Seq<u8>>, depth: int,
+)
+    requires branch::rooted(levels, base, root), 0 <= depth < levels.len(),
+        level_first_rows(base, keys),
+        forall|i: int| 0 < i < levels.len() ==> level_counts_valid(#[trigger] levels[i]),
+    ensures level_first_rows(levels[depth], keys),
+    decreases depth,
+{
+    if depth > 0 {
+        let previous = depth - 1;
+        first_rows_at_built_level(levels, base, root, keys, previous);
+        let lower = levels[previous];
+        let parents = levels[depth];
+        assert(level_counts_valid(parents));
+        assert(branch::branch_level(parents));
+        assert(branch::level_children(parents, parents.len()) ==
+            lower.map(|_: int, p: Loaded| branch::page_pointer_image(p)));
+        assert forall|i: int| 0 <= i < parents.len() implies {
+            let page = #[trigger] parents[i];
+            let start = page_row_start(parents, i as nat);
+            &&& 0 <= start < keys.len()
+            &&& page.node.lower() == keys[start]
+        } by {
+            let parent = parents[i];
+            assert(parent.node is Branch);
+            assert(branch::page_children(parent).len() >= 2);
+            assert(parent.node->Branch_0.children.len() > 0);
+            first_row_at_built_child(parents, lower, i, 0, keys);
+            assert(child_start(parent.node->Branch_0.children@, page_row_start(parents, i as nat), 0)
+                == page_row_start(parents, i as nat));
+            inherit_first_row_key(parent, keys, page_row_start(parents, i as nat));
+        }
+    }
+}
+
 /// The production branch summary counts the entries preceding each child.
 /// Positive child counts make these adjacent intervals disjoint.
 proof fn child_intervals_from_summary(
