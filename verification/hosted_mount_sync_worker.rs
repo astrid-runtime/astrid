@@ -244,12 +244,22 @@ fn mount_sync_drain_witnesses(id: u64, allocation: u64)
         &mut accepted, 1, id, allocation, 2, 3, Some(&backing), 0, Ok(()), Ok(()),
         |_| (), || (),
     );
-    let still_active = accepted.observe_drain();
-    assert(still_active.is_none());
+    let mut connections = State::new();
+    connections.close();
+    let pending_receipt = crate::hosted_runtime_work::native_mount_revocation_receipt(
+        &accepted, &connections, true, true, true,
+        id, allocation, allocation, &Err::<(), ()>(()), Some(allocation),
+        String::new(), String::new(), Ok(()), true, String::new(),
+    );
+    assert(pending_receipt.is_err());
     let peer_released = accepted.release_and_notify(|| ());
     assert(peer_released.is_some());
-    let accepted_drain = accepted.observe_drain();
-    assert(accepted_drain.is_some());
+    let completed_receipt = crate::hosted_runtime_work::native_mount_revocation_receipt(
+        &accepted, &connections, true, true, true,
+        id, allocation, allocation, &Err::<(), ()>(()), Some(allocation),
+        String::new(), String::new(), Ok(()), true, String::new(),
+    );
+    assert(completed_receipt == Ok(id));
 
     let mut failed = State::new();
     let failed_callback = failed.admit();
