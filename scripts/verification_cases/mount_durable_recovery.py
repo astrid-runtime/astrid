@@ -8,6 +8,11 @@ from .common import replace_once
 def defects():
     return [
         (
+            "retained WAL root classification discards the historical observation",
+            Path("crates/astrid-storage/src/engine/durable/wal/root_descriptor.rs"),
+            lambda text: replace_once(text, "        Ok((bound,superseded))", "        Ok((bound,!superseded))"),
+        ),
+        (
             "retained WAL object reread skips the committed descriptor identity check",
             Path("crates/astrid-storage/src/engine/durable/wal/transaction.rs"),
             lambda text: replace_once(

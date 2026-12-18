@@ -44,6 +44,35 @@ impl WalRootDescriptor {
         },
     { self.transition.bind(self.offset,decode,recode) }
 
+    /// Determine whether the exact owner transition is already represented
+    /// by the captured canonical journal.
+    pub(super) fn classify_replay<'a,P:Ord,E,D,C,H>(
+        &'a self,decode:D,recode:C,historical:H,invalid:impl FnOnce(u64)->E,
+    ) -> (out:Result<(root_history::BoundJournal<'a,P>,bool),E>)
+        where D:FnOnce(&[u8])->Option<P>,C:FnOnce(&P)->Vec<u8>,
+            H:FnOnce(&root_history::BoundJournal<'a,P>)->Result<bool,E>,
+        requires
+            forall|n:&[u8]| n@==self.record().1.fields().0 ==> #[trigger] decode.requires((n,)),
+            forall|n:&[u8],p:P| n@==self.record().1.fields().0 && #[trigger] decode.ensures((n,),Some(p))
+                ==> recode.requires((&p,)),
+            forall|bound:&root_history::BoundJournal<'a,P>| #[trigger] historical.requires((bound,)),
+            invalid.requires((self.record().0,)),
+        ensures out matches Ok((bound,superseded)) ==> {
+            let (p,n,e,r,at)=bound.binding();
+            &&& at==self.record().0
+            &&& (n,e,r)==self.record().1.fields()
+            &&& exists|bytes:&[u8]| bytes@==n && #[trigger] super::journal_transition::named(bytes,p,decode,recode)
+            &&& historical.ensures((&bound,),Ok(superseded))
+        },
+    {
+        let bound=match self.bind(decode,recode) {
+            Some(bound)=>bound,
+            None=>return Err(invalid(self.offset())),
+        };
+        let superseded=historical(&bound)?;
+        Ok((bound,superseded))
+    }
+
     pub(super) fn admit<E,T,D,F>(progress:&mut ScanProgress,offset:u64,body:&[u8],previous:Option<&[u8]>,decode:D,update:F)
         -> (out:Result<(Self,T),RootError<E>>)
         where D:FnOnce(&[u8],u64)->Result<WalRootTransition,E>, F:FnOnce(&[u8],&[u8])->T,

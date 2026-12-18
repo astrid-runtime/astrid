@@ -339,18 +339,14 @@ where
     }
 
     let descriptors = transaction.roots.iter().map(|descriptor| {
-        let bound = descriptor
-            .bind(
-                |bytes| codec.decode(bytes),
-                |principal| codec.encode(principal),
-            )
-            .ok_or(DurableError::InvalidPrincipal {
-                offset: descriptor.offset(),
-            })?;
-        let superseded =
-            folded.is_superseded(roots_file, &bound, root_history, identity.scheme(), limits)?;
-
-        Ok((bound, superseded))
+        descriptor.classify_replay(
+            |bytes| codec.decode(bytes),
+            |principal| codec.encode(principal),
+            |bound| {
+                folded.is_superseded(roots_file, bound, root_history, identity.scheme(), limits)
+            },
+            |offset| DurableError::InvalidPrincipal { offset },
+        )
     });
     let (known, roots_to_publish) = preparation::prepare(
         descriptors,
