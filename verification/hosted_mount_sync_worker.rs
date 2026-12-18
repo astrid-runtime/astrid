@@ -415,4 +415,47 @@ fn cancelled_sync_with_live_peer(
     refused
 }
 
+// A later recovered root can contain other changes. Read the watermark
+// through its overlay/checkpoint selection before issuing a replacement.
+fn publish_after_projected_watermark_recovery<Checkpoint>(
+    roots: &crate::hosted_recovered_roots::Loaded<u64>, system: u64,
+    root: crate::RootState, overlay: &crate::overlay::OverlayMap, checkpoint: Checkpoint,
+    live: &mut std::collections::HashMap<u128, u64>, retired: u128,
+    namespace: u64, acknowledged: u64, allocation: u64,
+) -> (out: Result<Option<u128>, u8>)
+    where Checkpoint: FnOnce(crate::RootState, &[u8]) -> Result<Option<Vec<u8>>, u8>,
+    requires
+        vstd::std_specs::btree::btree_map_inv(&roots.roots),
+        vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+        vstd::std_specs::hash::hash_map_inv(old(live)),
+        !old(live)@.contains_key(retired),
+        namespace < (1u64 << 58),
+        ((retired >> 80) << 10) | ((retired >> 66) & 0x3ff) == namespace as u128,
+        (retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62)
+            == acknowledged as u128,
+        forall|key: &[u8]| key@ == crate::hosted_mount_generation::mount_watermark_address()
+            ==> #[trigger] checkpoint.requires((root, key)),
+        forall|key: &[u8], row: Vec<u8>|
+            key@ == crate::hosted_mount_generation::mount_watermark_address()
+            && #[trigger] checkpoint.ensures((root, key), Ok(Some(row)))
+            ==> exists|sequence: u64| sequence >= acknowledged
+                && crate::mount_watermark_codec::decoded_mount_watermark(row@) == Some((namespace, sequence)),
+        overlay.value_at(crate::hosted_mount_generation::mount_watermark_address())
+            matches Some(Some(row)) ==> exists|sequence: u64| sequence >= acknowledged
+                && crate::mount_watermark_codec::decoded_mount_watermark(row@) == Some((namespace, sequence)),
+    ensures
+        !final(live)@.contains_key(retired),
+        out matches Ok(Some(id)) ==> id != retired && final(live)@ == old(live)@.insert(id, allocation),
+        !(out matches Ok(Some(id))) ==> final(live)@ == old(live)@,
+{
+    let watermark = crate::hosted_mount_generation::read_later_mount_watermark(
+        roots, &system, root, overlay, checkpoint, namespace, acknowledged, 1u8, 2u8, 3u8, 4u8,
+    )?;
+    crate::hosted_mount_id_history::reserve_and_publish_after_recovery(
+        live, retired, namespace, acknowledged, watermark.namespace, watermark.sequence,
+        allocation, false, Ok(()), 5u8, |_, _| Ok(true),
+    )
+}
+
+
 }

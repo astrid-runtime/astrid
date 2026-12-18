@@ -35,9 +35,9 @@ fn reserve_mount_sequence<E, Commit>(
 // CAS compares the whole observation so a namespace replacement cannot
 // authorize issuance with a stale watermark read under another namespace.
 #[derive(Clone, Copy)]
-struct MountWatermark {
-    namespace: u64,
-    sequence: u64,
+pub(super) struct MountWatermark {
+    pub(super) namespace: u64,
+    pub(super) sequence: u64,
 }
 
 // Keep absence, a failed storage read and malformed contents separate.
@@ -354,7 +354,7 @@ fn read_recovered_mount_watermark<P: Ord, E, Read>(
 
 /// On a later System root, an overlay row shadows the checkpoint. A
 /// checkpoint-only row must establish the same monotonic watermark bound.
-fn read_later_mount_watermark<P: Ord, E: Copy, Checkpoint>(
+pub(super) fn read_later_mount_watermark<P: Ord, E: Copy, Checkpoint>(
     recovered: &crate::hosted_recovered_roots::Loaded<P>, system: &P,
     captured_root: crate::RootState, overlay: &crate::overlay::OverlayMap, checkpoint: Checkpoint,
     namespace: u64, acknowledged: u64, missing: E, mismatch: E, absent: E, malformed: E,
