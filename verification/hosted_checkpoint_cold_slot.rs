@@ -12,6 +12,85 @@ use vstd::prelude::*;
 
 verus! {
 
+spec fn touches(rows: Seq<crate::delta_mutation::Mutation>, count: nat, key: Seq<u8>) -> bool {
+    exists|i: int| 0 <= i < count && (#[trigger] rows[i]).key@ == key
+}
+
+proof fn replay_row_absence(
+    rows: Seq<crate::delta_mutation::Mutation>, count: nat, key: Seq<u8>, initial: Option<bool>,
+)
+    requires count <= rows.len(),
+    ensures crate::overlay_batch::after_rows(rows, count, key, initial).is_none()
+        == (!touches(rows, count, key) && initial.is_none()),
+    decreases count,
+{
+    if count > 0 {
+        replay_row_absence(rows, (count - 1) as nat, key, initial);
+        assert(touches(rows, count, key)
+            == (touches(rows, (count - 1) as nat, key) || rows[count - 1].key@ == key));
+    }
+}
+
+proof fn folded_absence_implies_replay_absence(steps: Seq<Step>, count: nat, key: Seq<u8>)
+    requires count <= steps.len(), !crate::checkpoint_fold::chain_slots(steps).contains_key(key),
+    ensures crate::projection_recovery::after_chain(steps, count, key).is_none(),
+    decreases steps.len() - count, count,
+{
+    use crate::checkpoint_fold::{chain_slots, retained_slot};
+    if count == 0 {
+        return;
+    }
+    let prefix = steps.drop_last();
+    let oldest = steps.last().mutations@;
+    retained_slot(chain_slots(prefix), oldest, oldest.len(), key);
+    assert(!chain_slots(prefix).contains_key(key));
+    assert(!touches(oldest, oldest.len(), key));
+    // Compare suffixes of the same length. The oldermost step contributes
+    // no entry, so every replay prefix starts with the same observation.
+    replay_without_oldest(steps, count, key);
+    folded_absence_implies_replay_absence(prefix, (count - 1) as nat, key);
+}
+
+proof fn replay_without_oldest(steps: Seq<Step>, count: nat, key: Seq<u8>)
+    requires 0 < count <= steps.len(),
+        !touches(steps.last().mutations@, steps.last().mutations@.len(), key),
+    ensures crate::projection_recovery::after_chain(steps, count, key)
+        == crate::projection_recovery::after_chain(steps.drop_last(), (count - 1) as nat, key),
+    decreases count,
+{
+    if count == 1 {
+        let rows = steps.last().mutations@;
+        replay_row_absence(rows, rows.len(), key, None);
+    } else {
+        replay_without_oldest(steps, (count - 1) as nat, key);
+        assert(steps.drop_last()[steps.len() - count] == steps[steps.len() - count]);
+    }
+}
+
+/// The production point-read selector consults this captured checkpoint
+/// when the recovered overlay and the retained fold describe the same steps.
+fn read_replayed_checkpoint<B, E, Read>(
+    projection: &crate::memo_projection::Projection<B>, key: &[u8],
+    Ghost(steps): Ghost<Seq<Step>>, root: ObjectId, read: Read,
+) -> (out: Result<Option<Vec<u8>>, E>)
+    where Read: FnOnce(ObjectId, &[u8]) -> Result<Option<Vec<u8>>, E>,
+    requires
+        projection.tree == Some(root),
+        projection.overlay.presence(key@) ==
+            crate::projection_recovery::after_chain(steps, steps.len() as nat, key@),
+        !crate::checkpoint_fold::chain_slots(steps).contains_key(key@),
+        read.requires((root, key)),
+    ensures read.ensures((root, key), out),
+{
+    proof { folded_absence_implies_replay_absence(steps, steps.len() as nat, key@); }
+    assert(projection.overlay.value_at(key@).is_none());
+    crate::related_selection::read_projected(&projection.overlay, key,
+        |address: &[u8]| -> (result: Result<Option<Vec<u8>>, E>)
+            requires address == key,
+            ensures read.ensures((root, address), result),
+        { read(root, address) })
+}
+
 spec fn retained_page<P: Ord>(
     recovered: &Loaded<P>, image: Seq<u8>, index: Map<ObjectId, ArenaLocation>,
     scheme: Scheme, id: ObjectId, record: ObjectRecord,
