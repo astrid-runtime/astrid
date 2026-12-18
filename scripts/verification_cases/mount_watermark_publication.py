@@ -147,6 +147,15 @@ def defects():
             ),
         ),
         (
+            "mount restart uses the pre-lag subscriber cursor",
+            Path("verification/hosted_mount_boot_recovery.rs"),
+            lambda text: replace_once(
+                text,
+                "    let effective = cursor.max(oldest);",
+                "    let effective = cursor;",
+            ),
+        ),
+        (
             "mount restart preserves the client sequence instead of stamping the bus sequence",
             Path("verification/hosted_mount_boot_recovery.rs"),
             lambda text: replace_once(

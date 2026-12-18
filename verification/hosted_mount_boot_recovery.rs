@@ -690,12 +690,31 @@ fn spawn_mount_ingress_with_boot_authority<K, Bus, Task, Select, Start>(
     Ok((task, Ghost((selected.0, selected.1, bus))))
 }
 
+/// At a receive snapshot, lag moves the cursor to the oldest retained slot.
+/// An overwritten or already consumed ordinal cannot be returned by this poll.
+fn next_ordinal(next: u64, capacity: u64, cursor: u64) -> (out: Option<u64>)
+    requires cursor <= next,
+    ensures out == {
+        let oldest = if next >= capacity { next as int - capacity } else { 0 };
+        let effective = if cursor >= oldest { cursor as int } else { oldest };
+        if effective < next { Some(effective as u64) } else { None }
+    },
+    out matches Some(ordinal) ==>
+        ordinal < next && cursor <= ordinal && next as int - capacity <= ordinal,
+{
+    let oldest = if next >= capacity { next - capacity } else { 0 };
+    let effective = cursor.max(oldest);
+    if effective < next { Some(effective) } else { None }
+}
+
+
 // The first sync dispatched for the retired ID must resolve against
 // the live table installed on the claimed kernel.
 fn first_retired_mount_sync_at_native_ingress<K, Uid: Copy, Device: Copy, Bus, Table, Lease, Permit, BusOf, TableOf, Lookup, Authorize, Live, Acquire>(
     boot: Result<K, u8>, claimed: bool, listener: Option<u64>, no_listener: u8,
     retired_id: u128, captured: Option<Option<Uid>>, grants: &crate::mount_management_authority::MountGrants,
-    device: Device, actual_topic: &str, expected_topic: &str, subscribed: bool, delivered: bool,
+    device: Device, actual_topic: &str, expected_topic: &str, subscribed: bool,
+    published: u64, next: u64, capacity: u64, cursor: u64,
     submitted_sequence: u64, allocated_sequence: u64, mismatched: u8,
     unauthorized: u8, missing: u8, stale: u8,
     bus_of: BusOf, table_of: TableOf, lookup: Lookup, authorize: Authorize, live: Live, acquire: Acquire,
@@ -705,6 +724,7 @@ fn first_retired_mount_sync_at_native_ingress<K, Uid: Copy, Device: Copy, Bus, T
         Authorize: FnOnce(Lease) -> Result<Lease, u8>, Live: FnOnce(&Lease) -> bool,
         Acquire: FnOnce(&Lease) -> Option<Permit>,
     requires
+        cursor <= next,
         forall|kernel: K| boot == Ok(kernel) ==> #[trigger] bus_of.requires((&kernel,)),
         forall|kernel: K, bus: Bus| boot == Ok(kernel) && #[trigger] bus_of.ensures((&kernel,), bus)
             ==> #[trigger] table_of.requires((kernel, bus)),
@@ -716,7 +736,8 @@ fn first_retired_mount_sync_at_native_ingress<K, Uid: Copy, Device: Copy, Bus, T
         boot matches Err(error) ==> out == Err(error),
         boot.is_ok() && (!claimed || listener.is_none()) ==> out == Err(no_listener),
         boot.is_ok() && claimed && listener.is_some() ==>
-            out == Err(if !delivered || !subscribed || actual_topic@ != expected_topic@ { mismatched }
+            out == Err(if !(published < next && published == if cursor >= next as int - capacity { cursor as int } else { next as int - capacity })
+                || !subscribed || actual_topic@ != expected_topic@ { mismatched }
                 else if captured.is_some() { missing } else { unauthorized }),
 {
     let (outcome, _) = spawn_mount_ingress_with_boot_authority(
@@ -724,7 +745,8 @@ fn first_retired_mount_sync_at_native_ingress<K, Uid: Copy, Device: Copy, Bus, T
         |kernel: K, endpoint: u64, bus: Bus| -> (result: Result<Lease, u8>)
             requires boot == Ok(kernel), claimed, listener == Some(endpoint),
                 bus_of.ensures((&kernel,), bus),
-            ensures result == Err(if !delivered || !subscribed || actual_topic@ != expected_topic@ { mismatched }
+            ensures result == Err(if !(published < next && published == if cursor >= next as int - capacity { cursor as int } else { next as int - capacity })
+                || !subscribed || actual_topic@ != expected_topic@ { mismatched }
                 else if captured.is_some() { missing } else { unauthorized }),
         {
             let session = (captured, device);
@@ -736,6 +758,7 @@ fn first_retired_mount_sync_at_native_ingress<K, Uid: Copy, Device: Copy, Bus, T
                 );
             let mut sequence = submitted_sequence;
             crate::bus_publication::stamp_sequence(&mut sequence, allocated_sequence);
+            let delivered = next_ordinal(next, capacity, cursor) == Some(published);
             let queued = crate::bus_publication::broadcast(
                 &bus, (sequence, envelope), (),
                 |_: &Bus, event: (u64, ((&str, u128), (Option<Option<Uid>>, Device)))|
@@ -834,7 +857,7 @@ pub(crate) fn fresh_mount_ingress_denies_retired_sync(
     first_retired_mount_sync_at_native_ingress(
         boot, claimed, listener, no_listener, retired_id, Some(Some(())), &grants,
         (), "astrid.v1.admin.storage.mount.sync", "astrid.v1.admin.storage.mount.sync",
-        true, true, u64::MAX, 1, missing, missing, missing, missing,
+        true, 0, 1, 1, 0, u64::MAX, 1, missing, missing, missing, missing,
         |kernel: &(u64, HashMap<u128, u64>)| -> (bus: u64) ensures bus == kernel.0 { kernel.0 },
         |(selected, mut live): (u64, HashMap<u128, u64>), bus: u64| -> (table: HashMap<u128, u64>)
             requires selected == watermark, hash_map_inv(&live), live@ == Map::empty(),
