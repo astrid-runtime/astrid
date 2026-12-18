@@ -192,6 +192,70 @@ proof fn success<P,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8
         snapshot::from_restored(img@,states[1],rows,table);
     }
 }
+/// A complete scan starts at the same offset and must consume the same
+/// frames as a certified retained prefix, in the same order.
+proof fn same_frame_body<H:Fn([u8;8],u64,&[u8])->[u8;32]>(
+    image:Seq<u8>,offset:u64,body:Seq<u8>,other:Seq<u8>,limit:u64,hash:H,
+)
+    requires
+        frame_scan::authentic(image,offset,body,frame::ROOT_MAGIC,frame::FRAME_VERSION,limit,hash),
+        frame_scan::authentic(image,offset,other,frame::ROOT_MAGIC,frame::FRAME_VERSION,limit,hash),
+    ensures body==other,
+{
+    let (a,sa)=choose|b:&[u8],sum:[u8;32]| b@==body
+        && #[trigger] hash.ensures((frame::ROOT_MAGIC,body.len() as u64,b),sum)
+        && image.subrange(offset as int,offset as int+52+body.len())
+            ==frame::header_bytes(frame::ROOT_MAGIC,frame::FRAME_VERSION,body.len() as u64,sum)+body;
+    let (b,sb)=choose|b:&[u8],sum:[u8;32]| b@==other
+        && #[trigger] hash.ensures((frame::ROOT_MAGIC,other.len() as u64,b),sum)
+        && image.subrange(offset as int,offset as int+52+other.len())
+            ==frame::header_bytes(frame::ROOT_MAGIC,frame::FRAME_VERSION,other.len() as u64,sum)+other;
+    frame_fields(image,offset,body,sa);
+    frame_fields(image,offset,other,sb);
+}
+
+#[verifier::spinoff_prover]
+proof fn cold_scan_contains_prefix(
+    calls:Seq<frame_scan::Call>,prefix:Seq<frame_scan::Call>,n:nat,end:int,retained_end:int,
+)
+    requires
+        n<=prefix.len(),retained_end<=end,
+        frame_scan::boundary(calls,calls.len(),0)==end,
+        frame_scan::boundary(prefix,prefix.len(),0)==retained_end,
+        forall|i:int| 0<=i<calls.len() ==> (#[trigger] calls[i]).0==frame_scan::boundary(calls,i as nat,0),
+        forall|i:int| 0<=i<prefix.len() ==> (#[trigger] prefix[i]).0==frame_scan::boundary(prefix,i as nat,0),
+        forall|i:int| 0<=i && i<calls.len() && i<prefix.len() && (#[trigger] calls[i]).0==prefix[i].0
+            ==> calls[i]==prefix[i],
+    ensures n<=calls.len(),forall|j:int| 0<=j<n ==> #[trigger] calls[j]==prefix[j],
+    decreases n,
+{
+    if n>0 {
+        let i=(n-1) as nat;
+        cold_scan_contains_prefix(calls,prefix,i,end,retained_end);
+        let (offset,body)=prefix[i as int];
+        if i>0 {
+            assert(calls[i-1]==prefix[i-1]);
+        }
+        assert(prefix[i as int].0==frame_scan::boundary(prefix,i,0));
+        assert(frame_scan::boundary(calls,i,0)==frame_scan::boundary(prefix,i,0));
+        assert(frame_scan::boundary(calls,i,0)==offset);
+        crate::hosted_journal_scan::within(prefix,n,prefix.len());
+        assert(offset as int+52+body.len()<=retained_end);
+        if i==calls.len() {
+            assert(frame_scan::boundary(calls,i,0)==end);
+            assert(offset as int==end);
+            assert(false);
+        }
+        assert(i<calls.len());
+        assert(calls[i as int].0==frame_scan::boundary(calls,i,0));
+        assert(calls[i as int].0==offset);
+        assert(calls[i as int]==prefix[i as int]);
+        assert forall|j:int| 0<=j<n implies #[trigger] calls[j]==prefix[j] by {
+            if j<i {assert(calls[j]==prefix[j]);}
+        }
+    }
+}
+
 /// Bind the retained publication to the exact callback in the cold scan.
 #[verifier::spinoff_prover]
 proof fn find_acknowledged_transition<P,D,C,H,W>(
@@ -223,6 +287,32 @@ proof fn find_acknowledged_transition<P,D,C,H,W>(
     transition_step(row,states[index],states[index+1],scheme,decode,recode);
 }
 
+#[verifier::spinoff_prover]
+proof fn certify_retained_scan_prefix<H:Fn([u8;8],u64,&[u8])->[u8;32]>(
+    prefix:Seq<frame_scan::Call>,published:Seq<u8>,image:Seq<u8>,retained_end:u64,limit:u64,hash:H,
+)
+    requires retained_end as int==published.len(),retained_end<=image.len(),
+        image.take(retained_end as int)==published,
+        frame_scan::traversed(prefix,0,retained_end as int,published,frame::ROOT_MAGIC,frame::FRAME_VERSION,limit,hash),
+    ensures frame_scan::traversed(prefix,0,retained_end as int,image,frame::ROOT_MAGIC,frame::FRAME_VERSION,limit,hash),
+{
+    assert forall|i:int| 0<=i<prefix.len() implies
+        (#[trigger] prefix[i]).0==frame_scan::boundary(prefix,i as nat,0)
+        && frame_scan::authentic(image,prefix[i].0,prefix[i].1,frame::ROOT_MAGIC,frame::FRAME_VERSION,limit,hash) by {
+        let (at,body)=prefix[i];
+        crate::hosted_journal_scan::within(prefix,(i+1) as nat,prefix.len());
+        let next=at as int+52+body.len();
+        assert(next<=retained_end);
+        assert(image.subrange(at as int,next) =~= published.subrange(at as int,next));
+        let (b,sum)=choose|b:&[u8],sum:[u8;32]| b@==body
+            && #[trigger] hash.ensures((frame::ROOT_MAGIC,body.len() as u64,b),sum)
+            && published.subrange(at as int,next)
+                ==frame::header_bytes(frame::ROOT_MAGIC,frame::FRAME_VERSION,body.len() as u64,sum)+body;
+        assert(image.subrange(at as int,next)
+            ==frame::header_bytes(frame::ROOT_MAGIC,frame::FRAME_VERSION,body.len() as u64,sum)+body);
+    }
+}
+
 /// Carry the acknowledged frame through the actual scan suffix even when
 /// its owner has a later root at startup.
 #[verifier::spinoff_prover]
@@ -230,7 +320,8 @@ proof fn recover_watermark_after_acknowledged_transition<P,D,C,H,W>(
     calls:Seq<frame_scan::Call>,states:Seq<Map<P,(RootState,u64)>>,table:Map<P,(RootState,u64)>,
     image:Seq<u8>,end:u64,scheme:root_wire::Scheme,limit:u64,decode:D,recode:C,hash:H,row:Row<P>,
     ack:crate::commit_outcome::Acknowledged<crate::group_receipt::Publication<crate::ArenaLocation,W>>,
-    index:int,namespace:u64,minimum:u64,values:Map<RootState,Seq<u8>>,
+    prefix:Seq<frame_scan::Call>,published:Seq<u8>,retained_end:u64,namespace:u64,minimum:u64,
+    values:Map<RootState,Seq<u8>>,
 )
     where D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8])->[u8;32],
     requires
@@ -238,12 +329,13 @@ proof fn recover_watermark_after_acknowledged_transition<P,D,C,H,W>(
         row.frames(image,scheme,limit,hash),
         ack.binding().0.binding().0==row.root,
         ack.binding().1==Some(crate::group_receipt::Publication::Journal(row.loc)),
-        0<=index<calls.len(),
-        frame_scan::boundary(calls,index as nat,0)==row.loc.offset,
+        retained_end as int==published.len(),end<=image.len(),image.take(retained_end as int)==published,
+        frame_scan::traversed(prefix,0,retained_end as int,published,frame::ROOT_MAGIC,frame::FRAME_VERSION,limit,hash),
+        retained_end<=end,prefix.len()>0,prefix.last().0==row.loc.offset,
         forall|b:&[u8],p:Option<P>| b@==row.name && #[trigger] decode.ensures((b,),p) ==> p==Some(row.key),
         values.contains_key(row.root),
         crate::mount_watermark_codec::decoded_mount_watermark(values[row.root])==Some((namespace,minimum)),
-        forall|i:int| index+1<=i<calls.len() ==>
+        forall|i:int| prefix.len()<=i<calls.len() ==>
             #[trigger] crate::hosted_journal_scan::watermark_preserved(
                 values,states[i][row.key].0,states[i+1][row.key].0,namespace),
     ensures
@@ -252,6 +344,14 @@ proof fn recover_watermark_after_acknowledged_transition<P,D,C,H,W>(
         exists|sequence:u64| #[trigger] crate::mount_watermark_codec::decoded_mount_watermark(
             values[table[row.key].0])==Some((namespace,sequence)) && minimum<=sequence,
 {
+    certify_retained_scan_prefix(prefix,published,image,retained_end,limit,hash);
+    assert forall|i:int| 0<=i && i<calls.len() && i<prefix.len()
+        && (#[trigger] calls[i]).0==prefix[i].0 implies calls[i]==prefix[i] by {
+        same_frame_body(image,calls[i].0,calls[i].1,prefix[i].1,limit,hash);
+    }
+    cold_scan_contains_prefix(calls,prefix,prefix.len(),end as int,retained_end as int);
+    let index=prefix.len()-1;
+    assert(calls[index]==prefix.last());
     find_acknowledged_transition(calls,states,table,image,end,scheme,limit,decode,recode,hash,row,ack,index);
     crate::hosted_journal_scan::recover_after_owner_acknowledgement(
         calls,states,table,image,end,limit,scheme,decode,recode,hash,row.key,index,ack,

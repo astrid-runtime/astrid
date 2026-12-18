@@ -391,7 +391,7 @@ pub(crate) fn recover<R:FrameReader,P:Ord,D,C,H>(reader:&mut R,end:u64,limit:u64
 }
 
 /// Physical boundaries grow strictly at every callback (including an empty payload).
-proof fn within(calls:Seq<Call>,i:nat,n:nat)
+pub(crate) proof fn within(calls:Seq<Call>,i:nat,n:nat)
     requires i<=n<=calls.len(),
         forall|j:int| 0<=j<calls.len() ==> (#[trigger] calls[j]).0==frame_scan::boundary(calls,j as nat,0),
     ensures frame_scan::boundary(calls,i,0)<=frame_scan::boundary(calls,n,0),
