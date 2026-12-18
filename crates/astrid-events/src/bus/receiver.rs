@@ -87,7 +87,9 @@ impl EventReceiver {
         loop {
             match self.receiver.recv().await {
                 Ok(event) => {
-                    if self.matches(&event) {
+                    if let Some(event) =
+                        super::publication::matching_event(event, |event| self.matches(event))
+                    {
                         return Some(event);
                     }
                     // Filtered-out event. Yield every `YIELD_AFTER_SKIPPED`
@@ -135,7 +137,9 @@ impl EventReceiver {
         loop {
             match self.receiver.try_recv() {
                 Ok(event) => {
-                    if self.matches(&event) {
+                    if let Some(event) =
+                        super::publication::matching_event(event, |event| self.matches(event))
+                    {
                         return Some(event);
                     }
                 },

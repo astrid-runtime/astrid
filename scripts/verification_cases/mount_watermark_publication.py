@@ -147,6 +147,15 @@ def defects():
             ),
         ),
         (
+            "mount restart admits an event the bus subscription skipped",
+            Path("crates/astrid-events/src/bus/publication.rs"),
+            lambda text: replace_once(
+                text,
+                "    if matches(&event) { Some(event) } else { None }",
+                "    Some(event)",
+            ),
+        ),
+        (
             "mount requester capture drops the signed transport UID",
             Path("crates/astrid-kernel/src/kernel_router/caller_uid.rs"),
             lambda text: replace_once(

@@ -14,4 +14,15 @@ pub(super) fn admit<E, G>(event: E, guard: Option<G>) -> (out: Option<(E, G)>)
     }
 }
 
+/// Return the exact received event when the subscription accepts it.
+pub(super) fn matching_event<E, Match>(event: E, matches: Match) -> (out: Option<E>)
+    where Match: FnOnce(&E) -> bool,
+    requires matches.requires((&event,)),
+    ensures
+        out.is_some() ==> out == Some(event) && matches.ensures((&event,), true),
+        out.is_none() ==> matches.ensures((&event,), false),
+{
+    if matches(&event) { Some(event) } else { None }
+}
+
 }
