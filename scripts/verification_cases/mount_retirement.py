@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "post-restart mount publication substitutes an ID for the durable reservation",
+            Path("verification/hosted_mount_id_history.rs"),
+            lambda text: replace_once(
+                text,
+                "    let Some(issued) = reserved else { return Ok(None); };",
+                "    let Some(_) = reserved else { return Ok(None); };\n    let issued = retired;",
+            ),
+        ),
+        (
             "mount watermark decode bypasses the selected checkpoint bytes",
             Path("verification/hosted_checkpoint_cold_slot.rs"),
             lambda text: replace_once(

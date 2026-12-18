@@ -7,6 +7,58 @@ verus! {
 
 broadcast use vstd::std_specs::hash::group_hash_axioms;
 
+use crate::mount_watermark_codec::decoded_mount_watermark;
+
+/// Publish only an ID backed by a successful full-row reservation. For the
+/// old namespace, recovery bounds the retired sequence. A fresh namespace
+/// excludes that ID independently of its starting sequence.
+fn reserve_and_publish_after_recovery<E, Commit>(
+    live: &mut HashMap<u128, u64>, retired: u128, retired_namespace: u64, retired_sequence: u64,
+    namespace: u64, sequence: u64, allocation: u64, pending: bool,
+    checked_registry: Result<(), E>, exhausted: E, commit: Commit,
+) -> (out: Result<Option<u128>, E>)
+    where Commit: FnOnce(Vec<u8>, Vec<u8>) -> Result<bool, E>,
+    requires
+        hash_map_inv(old(live)), !old(live)@.contains_key(retired),
+        namespace < (1u64 << 58),
+        (retired >> 76) & 0xf == 8 && namespace == retired_namespace ==> retired_sequence <= sequence,
+        (((retired >> 80) << 10) | ((retired >> 66) & 0x3ff)) == retired_namespace as u128,
+        ((retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62)) == retired_sequence as u128,
+        forall|expected: Vec<u8>, replacement: Vec<u8>|
+            decoded_mount_watermark(expected@) == Some((namespace, sequence))
+            && decoded_mount_watermark(replacement@) == Some((namespace, (sequence + 1) as u64))
+            ==> #[trigger] commit.requires((expected, replacement)),
+    ensures
+        hash_map_inv(final(live)), !final(live)@.contains_key(retired),
+        checked_registry matches Err(error) ==> out == Err(error),
+        match out {
+            Ok(Some(id)) => id != retired && final(live)@ == old(live)@.insert(id, allocation)
+                && (exists|expected: Vec<u8>, replacement: Vec<u8>|
+                    #[trigger] commit.ensures((expected, replacement), Ok(true))
+                    && decoded_mount_watermark(expected@) == Some((namespace, sequence))
+                    && decoded_mount_watermark(replacement@) == Some((namespace, (sequence + 1) as u64))),
+            _ => final(live)@ == old(live)@,
+        },
+{
+    checked_registry?;
+    let reserved = crate::hosted_mount_generation::reserve_from_native_watermark_rows(
+        namespace, sequence, exhausted, commit,
+    )?;
+    let Some(issued) = reserved else { return Ok(None); };
+    assert(issued != retired) by {
+        if issued == retired {
+            assert(namespace == retired_namespace);
+            assert(retired_sequence <= sequence);
+            assert(retired_sequence as u128 == (sequence + 1) as u128);
+        }
+    }
+    if publish_mount_without_reviving_retired_id(live, retired, issued, allocation, pending) {
+        Ok(Some(issued))
+    } else {
+        Ok(None)
+    }
+}
+
 // ID issuance supplies inequality with the retired full-width UUID.
 fn publish_mount_without_reviving_retired_id(
     live: &mut HashMap<u128, u64>, retired: u128, issued: u128,

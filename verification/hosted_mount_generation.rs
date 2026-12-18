@@ -378,7 +378,7 @@ fn reserve_observed_mount_watermark<E, Commit>(
 
 /// The async adapter gives CAS the exact current and next row bytes.
 /// An ID becomes available only after CAS confirms that replacement.
-fn reserve_from_native_watermark_rows<E, Commit>(
+pub(crate) fn reserve_from_native_watermark_rows<E, Commit>(
     namespace: u64, sequence: u64, exhausted: E, commit: Commit,
 ) -> (out: Result<Option<u128>, E>)
     where Commit: FnOnce(Vec<u8>, Vec<u8>) -> Result<bool, E>,
@@ -392,6 +392,8 @@ fn reserve_from_native_watermark_rows<E, Commit>(
         out matches Ok(Some(id)) ==> {
             &&& sequence < u64::MAX
             &&& (id & 0x3fff_ffff_ffff_ffff) | (((id >> 64) & 3) << 62) == (sequence + 1) as u128
+            &&& (((id >> 80) << 10) | ((id >> 66) & 0x3ff)) == namespace as u128
+            &&& (id >> 76) & 0xf == 8
             &&& exists|expected: Vec<u8>, replacement: Vec<u8>|
                 #[trigger] commit.ensures((expected, replacement), Ok(true))
                 && crate::mount_watermark_codec::decoded_mount_watermark(expected@) == Some((namespace, sequence))
