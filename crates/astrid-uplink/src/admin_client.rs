@@ -321,11 +321,38 @@ mod tests {
     use super::*;
     use astrid_core::PrincipalId;
 
-    #[test]
-    fn unknown_admin_outcome_preserves_the_receive_error() {
-        let error = anyhow::Error::new(AdminOutcomeUnknown {
-            source: std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into(),
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unknown_admin_outcome_preserves_the_receive_error() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let (stream, mut peer) = tokio::net::UnixStream::pair().unwrap();
+        let caller = PrincipalId::new("alice").unwrap();
+        let mut client = AdminClient {
+            inner: SocketClient::from_stream_for_test(
+                stream,
+                astrid_core::SessionId::new(),
+                caller.clone(),
+            ),
+            caller,
+            timeout: Duration::from_secs(5),
+        };
+        let server = tokio::spawn(async move {
+            let len = peer.read_u32().await.unwrap() as usize;
+            let mut bytes = vec![0; len];
+            peer.read_exact(&mut bytes).await.unwrap();
+            let request: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(request["topic"], "astrid.v1.admin.agent.list");
+
+            peer.write_u32(2).await.unwrap();
+            peer.write_all(b"{").await.unwrap();
+            peer.shutdown().await.unwrap();
         });
+        let error = client
+            .request(AdminRequestKind::AgentList)
+            .await
+            .unwrap_err();
+        server.await.unwrap();
         assert!(error.downcast_ref::<AdminOutcomeUnknown>().is_some());
         assert!(
             error
