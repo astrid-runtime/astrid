@@ -222,11 +222,26 @@ fn retire_wal<S:crate::group_frontier::ResizeWal,R:FnOnce(S)->Result<S,S::Error>
         })
 }
 
+/// A canonical sync can stabilize more WAL bytes but must preserve its durable prefix.
+pub(super) open spec fn stable_wal_prefix<S:crate::group_frontier::ResizeWal>(before:S,after:S) -> bool {
+    before.stable_image().len()<=after.stable_image().len()
+    && after.stable_image().take(before.stable_image().len() as int)==before.stable_image()
+}
+
+proof fn stable_wal_prefix_transitive<S:crate::group_frontier::ResizeWal>(a:S,b:S,c:S)
+    requires stable_wal_prefix(a,b),stable_wal_prefix(b,c),
+    ensures stable_wal_prefix(a,c),
+{
+    assert(c.stable_image().take(a.stable_image().len() as int)
+        =~= c.stable_image().take(b.stable_image().len() as int).take(a.stable_image().len() as int));
+}
+
 /// Every sync acts on the same checkpoint and keeps its pending root and arena images.
 pub(super) open spec fn same_fold<S:crate::group_frontier::ResizeWal>(before:S,after:S) -> bool {
     &&& after.arena_target()==before.arena_target() && after.roots_target()==before.roots_target()
     &&& after.wal_target()==before.wal_target() && after.volume_wal()==before.volume_wal()
     &&& after.canonical_pending()==before.canonical_pending() && after.buffered_image()==before.buffered_image()
+    &&& stable_wal_prefix(before,after)
 }
 
 /// File sync installs only the selected canonical image. Volume durability comes from container sync.
@@ -254,6 +269,75 @@ pub(super) open spec fn live_phases<S,A,R,J,V,Seek>(initial:S,arena:A,representa
         v.canonical_stable()==(if j.volume_wal() {j.canonical_pending()} else {j.canonical_stable()})
     &&& forall|s:S| #[trigger] rewind.requires((s,))
     &&& forall|s:S,r:S| #[trigger] rewind.ensures((s,),Ok(r)) ==> same_fold(s,r) && r.canonical_stable()==s.canonical_stable()
+}
+
+/// Identify the last completed barrier before WAL retirement.
+pub(super) open spec fn before_live_retirement<S,A,R,J,V>(
+    initial:S,observed:S,arena:A,representations:R,roots:J,volume:V,
+) -> bool
+    where S:crate::group_frontier::ResizeWal,A:FnOnce(S)->Result<S,S::Error>,
+        R:FnOnce(S)->Result<S,S::Error>,J:FnOnce(S)->Result<S,S::Error>,
+        V:FnOnce(S)->Result<S,S::Error>,
+{
+    observed==initial || exists|a:S| #[trigger] arena.ensures((initial,),Ok(a)) &&
+        (observed==a || exists|r:S| #[trigger] representations.ensures((a,),Ok(r)) &&
+            (observed==r || exists|j:S| #[trigger] roots.ensures((r,),Ok(j)) &&
+                (observed==j || volume.ensures((j,),Ok(observed)))))
+}
+
+/// Apply the physical observation of a retained prefix to the original
+/// acknowledged bytes and file identity, even between canonical syncs.
+pub(super) proof fn retained_wal_at_live_cut<S,A,R,J,V,Seek>(
+    initial:S,observed:S,arena:A,representations:R,roots:J,volume:V,rewind:Seek,
+    committed_end:nat,crash_wal:Seq<u8>,wal_target:(int,Seq<u8>),
+)
+    where S:crate::group_frontier::ResizeWal,A:FnOnce(S)->Result<S,S::Error>,
+        R:FnOnce(S)->Result<S,S::Error>,J:FnOnce(S)->Result<S,S::Error>,
+        V:FnOnce(S)->Result<S,S::Error>,Seek:FnOnce(S)->Result<S,S::Error>,
+    requires
+        live_phases(initial,arena,representations,roots,volume,rewind),
+        before_live_retirement(initial,observed,arena,representations,roots,volume),
+        wal_target==observed.wal_target(),
+        committed_end<=crash_wal.len()<=observed.stable_image().len(),
+        committed_end<=initial.stable_image().len(),
+        crash_wal==observed.stable_image().take(crash_wal.len() as int),
+    ensures
+        wal_target==initial.wal_target(),
+        crash_wal.take(committed_end as int)==initial.stable_image().take(committed_end as int),
+{
+    if observed!=initial {
+        let a=choose|a:S| #[trigger] arena.ensures((initial,),Ok(a)) &&
+            (observed==a || exists|r:S| #[trigger] representations.ensures((a,),Ok(r)) &&
+                (observed==r || exists|j:S| #[trigger] roots.ensures((r,),Ok(j)) &&
+                    (observed==j || volume.ensures((j,),Ok(observed)))));
+        assert(same_fold(initial,a));
+        if observed!=a {
+            let r=choose|r:S| #[trigger] representations.ensures((a,),Ok(r)) &&
+                (observed==r || exists|j:S| #[trigger] roots.ensures((r,),Ok(j)) &&
+                    (observed==j || volume.ensures((j,),Ok(observed))));
+            assert(same_fold(a,r));
+            stable_wal_prefix_transitive(initial,a,r);
+            if observed!=r {
+                let j=choose|j:S| #[trigger] roots.ensures((r,),Ok(j)) &&
+                    (observed==j || volume.ensures((j,),Ok(observed)));
+                assert(same_fold(r,j));
+                stable_wal_prefix_transitive(initial,r,j);
+                if observed!=j {
+                    assert(same_fold(j,observed));
+                    stable_wal_prefix_transitive(initial,j,observed);
+                }
+            }
+        }
+    } else {
+        assert(initial.stable_image().take(initial.stable_image().len() as int) =~= initial.stable_image());
+    }
+    assert(stable_wal_prefix(initial,observed));
+    assert(observed.stable_image().take(committed_end as int)
+        =~= observed.stable_image().take(initial.stable_image().len() as int).take(committed_end as int));
+    assert(crash_wal.take(committed_end as int)
+        =~= observed.stable_image().take(committed_end as int));
+    assert(crash_wal.take(committed_end as int)
+        =~= initial.stable_image().take(committed_end as int));
 }
 
 /// The I/O error came from one of these four ordered canonical operations.
@@ -300,6 +384,9 @@ pub(super) fn retire_live_fold<S,A,R,J,V,Seek>(initial:S,arena:A,representations
     proof {
         let (a,r,j)=choose|a:S,r:S,j:S| #[trigger] arena.ensures((initial,),Ok(a)) &&
             #[trigger] representations.ensures((a,),Ok(r)) && #[trigger] roots.ensures((r,),Ok(j)) && volume.ensures((j,),Ok(media));
+        stable_wal_prefix_transitive(initial,a,r);
+        stable_wal_prefix_transitive(initial,r,j);
+        stable_wal_prefix_transitive(initial,j,media);
         assert(same_fold(initial,media));
         assert(media.canonical_stable().get(Target::Roots)==initial.canonical_pending().get(Target::Roots));
     }

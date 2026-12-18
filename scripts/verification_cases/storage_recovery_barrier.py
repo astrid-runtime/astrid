@@ -6,6 +6,15 @@ from .common import replace_once
 
 
 def consumer_defects():
+    live = Path("verification/hosted_recovery_barrier.rs")
+    yield (
+        "canonical sync loses the committed WAL prefix before retirement",
+        live,
+        lambda s: replace_once(
+            s, "    &&& stable_wal_prefix(before,after)\n", "",
+        ),
+        live,
+    )
     append = Path("crates/astrid-storage/src/engine/durable/arena_frame.rs")
     readback = Path("verification/hosted_arena_append.rs")
     closure = Path("crates/astrid-storage/src/engine/durable/recovered_closure.rs")
