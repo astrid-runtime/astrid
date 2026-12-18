@@ -794,6 +794,13 @@ async fn check_mount_restart_with_retained_projection<Check: FnOnce()>(
             .await
             .is_err()
     );
+    let store = kernel.principal_store.as_ref().unwrap();
+    let recovered_watermark = store.mount_watermark().await.unwrap().unwrap();
+    let retired_bits = old.mount_id.as_uuid().as_u128();
+    let retired_sequence =
+        (retired_bits & 0x3fff_ffff_ffff_ffff) | (((retired_bits >> 64) & 3) << 62);
+    assert!(retired_sequence <= u128::from(recovered_watermark.sequence()));
+
     let fresh = issue(
         &kernel,
         root.path(),
@@ -806,6 +813,12 @@ async fn check_mount_restart_with_retained_projection<Check: FnOnce()>(
     )
     .await;
     assert_ne!(fresh.mount_id, old.mount_id);
+    let fresh_watermark = store.mount_watermark().await.unwrap().unwrap();
+    let fresh_bits = fresh.mount_id.as_uuid().as_u128();
+    let fresh_sequence = (fresh_bits & 0x3fff_ffff_ffff_ffff) | (((fresh_bits >> 64) & 3) << 62);
+    assert_eq!(fresh_watermark.namespace(), recovered_watermark.namespace());
+    assert!(fresh_watermark.sequence() > recovered_watermark.sequence());
+    assert_eq!(fresh_sequence, u128::from(fresh_watermark.sequence()));
     assert_ne!(fresh.callback_path, old.callback_path);
     assert!(
         astrid_core::local_transport::connect(&old.callback_path)
