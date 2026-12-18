@@ -173,6 +173,14 @@ or matching immutable requester identities. An unresolved requester
 confers no owner-local authority. The directory lookup and the capability
 observation still require production refinement.
 
+The administrative sync worker projects the public mount ID, lease, target
+and backing together from the destination it receives after admission.
+The checked sync step uses that target and backing for the flush. Success
+requires bookkeeping on the same projected lease and returns its mount
+ID. A flush error is returned unchanged. Native projection and permit
+ownership link this step to the exact registry allocation. The host
+barrier and restart proof still have separate obligations.
+
 For administrative sync, the checked audit contract preserves the captured
 requester UID even if the subsequent directory observation no longer admits
 lease selection. The production pre-dispatch durable append still resolves

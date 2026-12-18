@@ -122,6 +122,43 @@ pub(crate) fn sync_selected<I, E, Lease, Target, Backing, Flush, Complete>(
     receipt
 }
 
+/// Project the mount identity and backing together from the admitted worker destination.
+pub(crate) fn sync_destination<D,I,E,L,T,B,Project,Flush,Complete>(
+    destination: D, project: Project, flush: Flush, complete: Complete,
+) -> (receipt: Result<I,E>)
+    where Project: FnOnce(D) -> (I,L,T,B),
+        Flush: FnOnce(T,B) -> Result<(),E>, Complete: FnOnce(&L),
+    requires project.requires((destination,)),
+        forall|fields:(I,L,T,B)| #[trigger] project.ensures((destination,),fields)
+            ==> flush.requires((fields.2,fields.3)),
+        forall|fields:(I,L,T,B), completion:Result<(),E>|
+            project.ensures((destination,),fields)
+            && #[trigger] flush.ensures((fields.2,fields.3),completion)
+            && completion.is_ok() ==> complete.requires((&fields.1,)),
+    ensures exists|fields:(I,L,T,B)| #[trigger] project.ensures((destination,),fields)
+        && match receipt {
+            Ok(id) => id == fields.0
+                && flush.ensures((fields.2,fields.3),Ok(()))
+                && complete.ensures((&fields.1,),()),
+            Err(error) => flush.ensures((fields.2,fields.3),Err(error)),
+        },
+{
+    let fields=project(destination);
+    let ghost selected=fields;
+    assert(project.ensures((destination,),selected));
+    let (id,lease,target,backing)=fields;
+    let receipt=sync_selected(id,&lease,target,backing,flush,complete);
+    proof {
+        if receipt.is_ok() {
+            let out=choose|out:Result<(),E>| out.is_ok()
+                && #[trigger] flush.ensures((target,backing),out);
+            match out { Ok(value)=>assert(value==()), Err(_)=>assert(false) }
+        }
+        assert(project.ensures((destination,),selected));
+    }
+    receipt
+}
+
 /// The blocking worker owns the guard. The sink can borrow it during execution.
 pub(crate) struct Worker<G, E> {
     guard: G,

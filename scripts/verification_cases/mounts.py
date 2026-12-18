@@ -636,6 +636,15 @@ def defects():
             ),
         ),
         (
+            "mount sync destination drops successful lease bookkeeping",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
+            lambda text: replace_once(
+                text,
+                "sync_selected(id,&lease,target,backing,flush,complete)",
+                "sync_selected(id,&lease,target,backing,flush,|_: &L| ())",
+            ),
+        ),
+        (
             "a mount sync issues a receipt after the backend fails",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
             lambda text: replace_once(text, "        Err(error) => Err(error),", "        Err(_) => Ok(id),"),

@@ -541,17 +541,21 @@ pub(crate) async fn sync_admitted_lease(
                 |(destination, _, _)| destination.lease.admit_effect(),
                 |permit, (destination, _, _)| permit.belongs_to(&destination.lease.callbacks),
                 |_, _, (destination, _, _)| {
-                    let lease = destination.lease;
                     #[cfg(test)]
                     tokio::runtime::Handle::current()
-                        .block_on(pause_worker_for_test(&lease.effect_test_gate));
-                    lease_authority::worker::sync_selected(
-                        lease.issued.scope.id,
-                        lease,
-                        destination.target,
-                        destination.backing,
+                        .block_on(pause_worker_for_test(&destination.lease.effect_test_gate));
+                    lease_authority::worker::sync_destination(
+                        destination,
+                        |destination| {
+                            (
+                                destination.lease.issued.scope.id,
+                                destination.lease,
+                                destination.target,
+                                destination.backing,
+                            )
+                        },
                         sync_selected_backing,
-                        |lease: &StorageMountLeaseState| {
+                        |lease| {
                             lease.dirty.store(false, Ordering::Release);
                             lease.renew();
                         },
