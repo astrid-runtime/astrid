@@ -371,30 +371,42 @@ where
 {
     let mut arena = open_rw_capability(directory, Path::new(arena_name), false)?;
     let mut roots = open_rw_capability(directory, Path::new(root_name), false)?;
-    let (index, _) = recover_arena(&mut arena, identity, limits, 0)?;
-    let (roots_by_principal, _) =
-        recover_roots(&mut roots, &mut arena, &index, codec, identity, limits)?;
-    let arena_bytes = arena
-        .metadata()
-        .map_err(|source| io_error("read candidate arena metadata", source))?
-        .len();
-    let root_journal_bytes = roots
-        .metadata()
-        .map_err(|source| io_error("read candidate root metadata", source))?
-        .len();
-    let root_digest = root_journal_digest(&mut roots)?;
-    let record = evidence::placement_record(
-        &evidence::PlacementView {
-            operation_contract,
-            arena_bytes,
-            root_journal_bytes,
-            root_journal_digest: root_digest,
-            index: &index,
-            roots: &roots_by_principal,
+    let (placement, _) = super::pair_selection::observe_placement(
+        &mut arena,
+        &mut roots,
+        |arena| {
+            let (index, _) = recover_arena(arena, identity, limits, 0)?;
+            Ok((arena, index))
         },
-        codec,
+        |arena, roots, index| {
+            let (recovered, _) = recover_roots(roots, arena, index, codec, identity, limits)?;
+            Ok((arena, roots, recovered))
+        },
+        |arena, roots, index, recovered| {
+            let arena_bytes = arena
+                .metadata()
+                .map_err(|source| io_error("read candidate arena metadata", source))?
+                .len();
+            let root_journal_bytes = roots
+                .metadata()
+                .map_err(|source| io_error("read candidate root metadata", source))?
+                .len();
+            let root_digest = root_journal_digest(roots)?;
+            let record = evidence::placement_record(
+                &evidence::PlacementView {
+                    operation_contract,
+                    arena_bytes,
+                    root_journal_bytes,
+                    root_journal_digest: root_digest,
+                    index: &index,
+                    roots: &recovered,
+                },
+                codec,
+            )?;
+            Ok::<_, DurableError>(PlacementSetId::new(identity.identify(&record)))
+        },
     )?;
-    Ok(PlacementSetId::new(identity.identify(&record)))
+    Ok(placement)
 }
 
 fn install_candidate(

@@ -319,6 +319,40 @@ pub(super) fn digest_journal<F,E,H>(
     Ok((restored,digest,Ghost((saved,captured,start,end))))
 }
 
+/// Build a placement only after the journal has been recovered against
+/// the index from the selected arena. Both returned handles are retained.
+pub(super) fn observe_placement<A,J,I,R,P,E>(
+    arena:A,journal:J,
+    index:impl Fn(A)->Result<(A,I),E>,
+    roots:impl Fn(A,J,&I)->Result<(A,J,R),E>,
+    measure:impl Fn(A,J,I,R)->Result<P,E>,
+) -> (out:Result<(P,Ghost<(A,I,A,J,R)>),E>)
+    requires index.requires((arena,)),
+        forall|a:A,i:I| #[trigger] index.ensures((arena,),Ok((a,i)))
+            ==> roots.requires((a,journal,&i)),
+        forall|a:A,i:I,ra:A,rj:J,r:R|
+            #[trigger] roots.ensures((a,journal,&i),Ok((ra,rj,r)))
+            ==> measure.requires((ra,rj,i,r)),
+    ensures out matches Ok((placement,trace)) ==>
+        index.ensures((arena,),Ok((trace@.0,trace@.1)))
+        && roots.ensures((trace@.0,journal,&trace@.1),Ok((trace@.2,trace@.3,trace@.4)))
+        && measure.ensures((trace@.2,trace@.3,trace@.1,trace@.4),Ok(placement)),
+{
+    let (arena,indexed)=index(arena)?;
+    let ghost indexed_arena=arena;
+    let ghost measured_index=indexed;
+    let ghost original_journal=journal;
+    let (arena,journal,recovered)=roots(arena,journal,&indexed)?;
+    let ghost recovered_arena=arena;
+    let ghost recovered_journal=journal;
+    let ghost measured_roots=recovered;
+    proof {
+        assert(roots.ensures((indexed_arena,original_journal,&indexed),Ok((recovered_arena,recovered_journal,measured_roots))));
+    }
+    let placement=measure(arena,journal,indexed,recovered)?;
+    Ok((placement,Ghost((indexed_arena,measured_index,recovered_arena,recovered_journal,measured_roots))))
+}
+
 /// Enumerate the surviving names in recovery's probe order.
 pub(super) fn collect_candidates<N:Copy,E,Probe:Fn(N)->Result<bool,E>>(
     names:&[N],probe:Probe,

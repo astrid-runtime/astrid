@@ -8,6 +8,16 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "compaction placement measures a different index from the one used to recover roots",
+            Path("crates/astrid-storage/src/engine/durable/compaction/pair_selection.rs"),
+            lambda text: replace_once(
+                text,
+                "    let placement=measure(arena,journal,indexed,recovered)?;",
+                "    let (arena,replacement)=index(arena)?;\n"
+                "    let placement=measure(arena,journal,replacement,recovered)?;",
+            ),
+        ),
+        (
             "compaction placement hashes the journal without rewinding",
             Path("crates/astrid-storage/src/engine/durable/compaction/pair_selection.rs"),
             lambda text: replace_once(
