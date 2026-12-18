@@ -16,6 +16,15 @@ def defects():
     storage = "recovery_observes_acknowledged_markers"
     return [
         (
+            "containment acknowledgement accepts a predecessor after the directory barrier",
+            Path("verification/hosted_containment_crash.rs"),
+            lambda text: replace_once(
+                text,
+                "PublicationCut::AfterDirectoryBarrier => recovered == Some(staged),",
+                "PublicationCut::AfterDirectoryBarrier => recovered == predecessor || recovered == Some(staged),",
+            ),
+        ),
+        (
             "restart replaces the native Darwin mount table read error",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_snapshot.rs"),
             lambda text: replace_once(

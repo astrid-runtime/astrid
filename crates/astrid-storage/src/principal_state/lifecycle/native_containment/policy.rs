@@ -621,6 +621,19 @@ pub(super) trait JournalPublication<E> {
         ensures final(self).observations() == old(self).observations().push(Publication::DirectorySynced(out));
 }
 
+pub(super) open spec fn publication_acknowledged<E>(
+    prior: Seq<Publication<E>>,
+    staged: Seq<char>,
+    live: Seq<char>,
+    after: Seq<Publication<E>>,
+) -> bool {
+    after == prior
+        .push(Publication::Flushed(Ok(())))
+        .push(Publication::FileSynced(Ok(())))
+        .push(Publication::Renamed(staged, live, Ok(())))
+        .push(Publication::DirectorySynced(Ok(())))
+}
+
 pub(super) fn publish_staging<E, P: JournalPublication<E>>(
     publication: &mut P,
     staged: &str,

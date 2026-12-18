@@ -76,6 +76,14 @@ successful startup alone establish no profile. This contract also leaves
 rollback of the installation to an earlier valid image, arbitrary media
 corruption and dishonest barriers outside the declared fault model.
 
+The [containment crash refinement](hosted_containment_crash.rs) connects
+the successful production publication trace to its terminal barrier
+and exact successor image under the qualified filesystem law. For any
+replacement cut in that model, a previously committed name resolves
+to the predecessor or successor. The adapter still establishes which
+bytes were staged and which cut and image the native filesystem
+supplies, including the ancestor barriers for a first publication.
+
 ### Native persistence assumptions for hosted reclaim
 
 The installed volume adapter flushes the original container before acknowledging a journal update. Reclaim writes and flushes a separate rebuilt file before moving its name. On Unix it then syncs the parent directory. On Windows it uses same-volume write-through moves and flushes the retained file handle before deleting the predecessor. These operations impose distinct obligations on file contents and namespace recovery. The normal hosted commit now uses the checked footer-preparation and flush sequence. Success requires preparing the file and successfully flushing the same borrowed file handle before setting the confirmed state. A preparation or flush error preserves the previous confirmation state. The public volume sync also uses a checked sequence for namespace

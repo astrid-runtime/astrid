@@ -839,6 +839,7 @@ mod retirement_publication;
 mod mcp_supervision_policy;
 #[path = "../crates/astrid-storage/src/principal_state/lifecycle/native_containment/policy.rs"]
 mod native_containment_policy;
+mod hosted_containment_crash;
 #[path = "../crates/astrid-mcp/src/process_transport/linux_scope_policy.rs"]
 mod linux_scope_policy;
 #[path = "../crates/astrid-mcp/src/process_transport/linux_scope_wire.rs"]
