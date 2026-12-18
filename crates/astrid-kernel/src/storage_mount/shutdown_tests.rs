@@ -375,7 +375,8 @@ fn aborting_a_queued_mount_worker_releases_its_lock_and_permit() {
             gate: Arc::clone(&gate),
             still_counted: Arc::clone(&still_counted),
         };
-        let task = spawn_mount_worker((guard, probe), permit, |_, _| {
+        let work = Queued::prepare_sync(((guard, probe), permit), true, true, (), ()).unwrap();
+        let task = start_mount_worker(work, |_, _| {
             panic!("the blocking worker must be cancelled before it starts");
         });
         let mut drain = std::pin::pin!(gate.close_and_drain());
@@ -433,7 +434,8 @@ async fn mount_worker_unwind_releases_resources_before_drain() {
         gate: Arc::clone(&gate),
         still_counted: Some(observe),
     };
-    let worker = spawn_mount_worker((guard, probe), permit, |(guard, probe), permit| {
+    let work = Queued::prepare_sync(((guard, probe), permit), true, true, (), ()).unwrap();
+    let worker = start_mount_worker(work, |(guard, probe), permit| {
         let _resources = (guard, probe);
         stop_using_permit(permit);
         panic!("test worker unwinds before returning");
@@ -483,9 +485,10 @@ fn dropping_the_queued_waiter_retains_the_permit_until_the_sealed_worker_exits()
         let guard = Arc::clone(&serialization).lock_owned().await;
         let permit = gate.admit_owned_if(|| true).unwrap();
         let (finished, completion) = tokio::sync::oneshot::channel();
-        drop(spawn_mount_worker(
-            (guard, Arc::clone(&gate)),
-            permit,
+        let work =
+            Queued::prepare_sync(((guard, Arc::clone(&gate)), permit), true, true, (), ()).unwrap();
+        drop(start_mount_worker(
+            work,
             move |(guard, selected), queued| {
                 let (_, effect) = Worker::new((guard, queued), &selected).acquire_and_run(
                     |&gate| gate.admit_if(|| true),
