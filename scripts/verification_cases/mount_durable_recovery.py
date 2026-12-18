@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "retained WAL scanner releases descriptors before Commit",
+            Path("crates/astrid-storage/src/engine/durable/wal/transaction.rs"),
+            lambda text: replace_once(
+                text,
+                "            Step::Pending(batch) => {\n                scanner=advanced;\n                pending=Some(batch);\n            },",
+                "            Step::Pending(batch) => return Ok((advanced,Some(batch),Ghost((before,observed)))),",
+            ),
+        ),
+        (
             "retained WAL payload reread restores the scanner to the start of the file",
             Path("crates/astrid-storage/src/engine/durable/wal/transaction.rs"),
             lambda text: replace_once(

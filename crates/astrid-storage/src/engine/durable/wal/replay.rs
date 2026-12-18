@@ -19,7 +19,7 @@ use super::codec::{
 use super::folded_roots::FoldedRoots;
 use super::root_history::{self, BatchError, preparation, publication};
 use super::scan::{WalScanner, seek_start_exact};
-use super::transaction::{self, Batch, Event, Step};
+use super::transaction::{self, Batch, Event};
 use super::types::{WalEvent, WalObjectDescriptor, WalRootDescriptor};
 use super::{WalLimits, durable_error};
 use crate::engine::durable::format::{append_frames, canonical_record_bytes, encode_object_frame};
@@ -47,17 +47,20 @@ where
     I: PersistentObjectIdentity,
     C: PrincipalCodec<P>,
 {
-    let mut pending = None;
-    loop {
-        let event = match scanner.next_event().map_err(durable_error)? {
-            Some(WalEvent::Begin(begin)) => Event::Begin(begin.origin),
-            Some(WalEvent::Object(object)) => Event::Object(object),
-            Some(WalEvent::Root(root)) => Event::Root(root),
-            Some(WalEvent::Commit(tx)) => Event::Commit(tx.commit),
-            Some(WalEvent::Tail(_)) => Event::Tail,
-            None => Event::Eof,
-        };
-        match transaction::advance(pending, event).map_err(|error| {
+    let (_, batch, _) = transaction::collect_batch(
+        scanner,
+        |scanner| {
+            let event = match scanner.next_event().map_err(durable_error)? {
+                Some(WalEvent::Begin(begin)) => Event::Begin(begin.origin),
+                Some(WalEvent::Object(object)) => Event::Object(object),
+                Some(WalEvent::Root(root)) => Event::Root(root),
+                Some(WalEvent::Commit(tx)) => Event::Commit(tx.commit),
+                Some(WalEvent::Tail(_)) => Event::Tail,
+                None => Event::Eof,
+            };
+            Ok((scanner, event))
+        },
+        |error| {
             corrupt_wal(match error {
                 transaction::Error::Nested => "nested WAL transaction",
                 transaction::Error::ObjectBeforeBegin => "WAL object appeared before Begin",
@@ -66,12 +69,10 @@ where
                 transaction::Error::Mismatch => "WAL commit does not match pending transaction",
                 transaction::Error::Unfinished => "WAL scanner ended with an active transaction",
             })
-        })? {
-            Step::Pending(batch) => pending = Some(batch),
-            Step::Committed(batch) => return Ok(Some(batch)),
-            Step::End => return Ok(None),
-        }
-    }
+        },
+        vstd::prelude::Ghost::assume_new(),
+    )?;
+    Ok(batch)
 }
 
 #[cfg(test)]

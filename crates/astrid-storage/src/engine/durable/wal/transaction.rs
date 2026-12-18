@@ -78,6 +78,56 @@ pub(super) fn reread_payload<R,T,E>(
     Ok((restored,value,Ghost(after_read)))
 }
 
+/// Obtain the next complete transaction without exposing an unfinished batch.
+pub(super) fn collect_batch<S,O,R,E>(
+    scanner:S,
+    next:impl Fn(S)->Result<(S,Event<O,R>),E>,
+    invalid:impl Fn(Error)->E,
+    Ghost(remaining):Ghost<spec_fn(S)->nat>,
+) -> (out:Result<(S,Option<Batch<O,R>>,Ghost<(S,Event<O,R>)>),E>)
+    requires
+        forall|s:S| #[trigger] next.requires((s,)),
+        forall|e:Error| #[trigger] invalid.requires((e,)),
+        forall|s:S,n:S,e:Event<O,R>| #[trigger] next.ensures((s,),Ok((n,e)))
+            ==> remaining(n)<remaining(s),
+    ensures out matches Ok((scanner,batch,observed)) ==>
+        next.ensures((observed@.0,),Ok((scanner,observed@.1)))
+        && match batch {
+            Some(b) => observed@.1 matches Event::Commit(commit)
+                && matches_commit(b.contents(),Origin {
+                    offset:commit.begin(),sequence:commit.marker().counts.sequence,
+                },commit.marker().counts.objects,commit.marker().counts.roots),
+            None => (observed@.1 matches Event::Tail) || (observed@.1 matches Event::Eof),
+        },
+{
+    let mut scanner=scanner;
+    let mut pending=None;
+    loop
+        invariant
+            forall|s:S| #[trigger] next.requires((s,)),
+            forall|e:Error| #[trigger] invalid.requires((e,)),
+            forall|s:S,n:S,e:Event<O,R>| #[trigger] next.ensures((s,),Ok((n,e)))
+                ==> remaining(n)<remaining(s),
+        decreases remaining(scanner),
+    {
+        let ghost before=scanner;
+        let (advanced,event)=next(scanner)?;
+        let ghost observed=event;
+        let step=match advance(pending,event) {
+            Ok(step)=>step,
+            Err(error)=>return Err(invalid(error)),
+        };
+        match step {
+            Step::Pending(batch) => {
+                scanner=advanced;
+                pending=Some(batch);
+            },
+            Step::Committed(batch) => return Ok((advanced,Some(batch),Ghost((before,observed)))),
+            Step::End => return Ok((advanced,None,Ghost((before,observed)))),
+        }
+    }
+}
+
 pub(super) fn advance<O,R>(pending: Option<Batch<O,R>>, event: Event<O,R>)
     -> (result: Result<Step<O,R>,Error>)
     ensures
