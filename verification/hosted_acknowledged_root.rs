@@ -648,6 +648,10 @@ fn publish_native_journal_acknowledgement<S,H,MapError,Advance,P:Ord+Clone,R,B>(
         &&& ack.binding().0.binding().0==entry.prepared.binding().2
         &&& ack.binding().1==Some(JournalPublication::Journal(frame))
         &&& end==frame.offset as int+52+frame.payload_len<=durable.len()
+        &&& frame.payload_len==entry.prepared.binding().3@.len()
+        &&& durable.subrange(frame.offset as int,end)==arena_frame::header_bytes(
+            arena_frame::ROOT_MAGIC,arena_frame::FRAME_VERSION,frame.payload_len,frame.checksum)
+            +entry.prepared.binding().3@
         &&& crate::frame_scan::authentic(durable,frame.offset,entry.prepared.binding().3@,
             arena_frame::ROOT_MAGIC,arena_frame::FRAME_VERSION,limit,hash)
     },

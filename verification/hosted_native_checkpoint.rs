@@ -325,36 +325,54 @@ proof fn retained_transition_bytes(image:Seq<u8>,flushed:Seq<u8>,offset:u64,end:
     assert(image.subrange(offset as int,end as int) =~= flushed.subrange(offset as int,end as int));
 }
 
+spec fn retained_acknowledgement(
+    opened_target:(int,Seq<u8>),opened_bytes:Seq<u8>,flushed_target:(int,Seq<u8>),flushed:Seq<u8>,end:u64,
+) -> bool {
+    opened_target==flushed_target && end<=opened_bytes.len() && end<=flushed.len()
+        && opened_bytes.take(end as int)==flushed.take(end as int)
+}
+
+proof fn certify_reopened_acknowledgement<Reader:scan::FrameReader>(
+    reader:&Reader,flushed_target:(int,Seq<u8>),flushed:Seq<u8>,end:u64,
+)
+    requires reader.target()==flushed_target,
+        end<=reader.image().len(),end<=flushed.len(),
+        reader.image().take(end as int)==flushed.take(end as int),
+    ensures retained_acknowledgement(reader.target(),reader.image(),flushed_target,flushed,end),
+{
+}
+
 /// Carry the acknowledged frame through the actual scan suffix even when
 /// its owner has a later root at startup.
 #[verifier::spinoff_prover]
-proof fn recover_watermark_after_acknowledged_transition<'a,P,D,C,H,W>(
+proof fn recover_watermark_after_acknowledged_transition<P,D,C,H,W,Reader:scan::FrameReader>(
     calls:Seq<frame_scan::Call>,states:Seq<Map<P,(RootState,u64)>>,table:Map<P,(RootState,u64)>,
-    image:Seq<u8>,end:u64,scheme:root_wire::Scheme,limit:u64,decode:D,recode:C,hash:H,row:Row<P>,
+    reader:&Reader,end:u64,scheme:root_wire::Scheme,limit:u64,decode:D,recode:C,hash:H,row:Row<P>,
     ack:crate::commit_outcome::Acknowledged<crate::group_receipt::Publication<crate::ArenaLocation,W>>,
     before:Map<P,(RootState,u64)>,prior:Seq<u8>,flushed:Seq<u8>,retained_end:u64,namespace:u64,minimum:u64,
     values:Map<RootState,Seq<u8>>,
-    payloads:&'a [&'a [u8]],base:Seq<u8>,encoded:Seq<u8>,locations:Seq<crate::ArenaLocation>,batch_index:int,
+    flushed_target:(int,Seq<u8>),
 )
     where D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8])->[u8;32],
     requires
-        crate::hosted_journal_scan::reconstructs(calls,states,table,image,end,limit,scheme,decode,recode,hash),
+        crate::hosted_journal_scan::reconstructs(calls,states,table,reader.image(),end,limit,scheme,decode,recode,hash),
         row.name.len()<u64::MAX,
         row.prior_wire==prior_wire(row.prior),
         row.root_wire==wire_root(row.root),
         ack.binding().0.binding().0==row.root,
         ack.binding().1==Some(crate::group_receipt::Publication::Journal(row.loc)),
         retained_end as int==row.loc.offset as int+52+row.loc.payload_len,
-        row.loc.offset as int==prior.len(), retained_end<=end<=image.len(),
-        image.take(retained_end as int)==flushed.take(retained_end as int),
+        row.loc.offset as int==prior.len(), retained_end<=end<=reader.image().len(),
+        reader.target()==flushed_target,
+        reader.image().take(retained_end as int)==flushed.take(retained_end as int),
         flushed.take(row.loc.offset as int)==prior,
         crate::hosted_journal_scan::recovered(before,prior,row.loc.offset,limit,scheme,decode,recode,hash),
-        0<=batch_index<locations.len(),locations.len()==payloads.len(),
-        base.len()<=u64::MAX,flushed==base+encoded,
-        frame::packed(payloads,crate::hosted_acknowledged_root::select_body,hash,base.len() as u64,
-            frame::ROOT_MAGIC,frame::FRAME_VERSION,Seq::empty(),encoded,locations),
-        row.loc==locations[batch_index],row.loc.payload_len<=limit,
-        payloads@[batch_index]@==row.payload(scheme),
+        frame_scan::authentic(flushed,row.loc.offset,row.payload(scheme),frame::ROOT_MAGIC,
+            frame::FRAME_VERSION,limit,hash),
+        row.loc.payload_len==row.payload(scheme).len(),retained_end<=flushed.len(),
+        flushed.subrange(row.loc.offset as int,retained_end as int)
+            ==frame::header_bytes(frame::ROOT_MAGIC,frame::FRAME_VERSION,row.loc.payload_len,row.loc.checksum)
+                +row.payload(scheme),
         forall|b:&[u8],p:Option<P>| b@==row.name && #[trigger] decode.ensures((b,),p) ==> p==Some(row.key),
         values.contains_key(row.root),
         crate::mount_watermark_codec::decoded_mount_watermark(values[row.root])==Some((namespace,minimum)),
@@ -363,16 +381,33 @@ proof fn recover_watermark_after_acknowledged_transition<'a,P,D,C,H,W>(
                 values,states[i][row.key].0,states[i+1][row.key].0,namespace),
     ensures
         table.contains_key(row.key),
+        retained_acknowledgement(reader.target(),reader.image(),flushed_target,flushed,retained_end),
+        frame_scan::authentic(reader.image(),row.loc.offset,row.payload(scheme),frame::ROOT_MAGIC,
+            frame::FRAME_VERSION,limit,hash),
         values.contains_key(table[row.key].0),
         exists|sequence:u64| #[trigger] crate::mount_watermark_codec::decoded_mount_watermark(
             values[table[row.key].0])==Some((namespace,sequence)) && minimum<=sequence,
 {
-    let (location,finish,body)=crate::hosted_acknowledged_root::native_batch_frame(
-        payloads,hash,base,flushed,encoded,locations,batch_index,limit,
-    );
-    assert(location==row.loc && finish==retained_end && body==row.payload(scheme));
+    certify_reopened_acknowledgement(reader,flushed_target,flushed,retained_end);
+    let image=reader.image();
+    assert(frame::hashed(hash,frame::ROOT_MAGIC,row.payload(scheme),row.loc.checksum)) by {
+        let (bytes,sum)=choose|bytes:&[u8],sum:[u8;32]| bytes@==row.payload(scheme)
+            && #[trigger] hash.ensures((frame::ROOT_MAGIC,row.loc.payload_len,bytes),sum)
+            && flushed.subrange(row.loc.offset as int,retained_end as int)
+                ==frame::header_bytes(frame::ROOT_MAGIC,frame::FRAME_VERSION,row.loc.payload_len,sum)+bytes@;
+        vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
+        let actual=frame::header_bytes(frame::ROOT_MAGIC,frame::FRAME_VERSION,row.loc.payload_len,sum);
+        let expected=frame::header_bytes(frame::ROOT_MAGIC,frame::FRAME_VERSION,row.loc.payload_len,row.loc.checksum);
+        let full=flushed.subrange(row.loc.offset as int,retained_end as int);
+        assert(actual.len()==52 && expected.len()==52);
+        assert(full.take(52) =~= actual);
+        assert(full.take(52) =~= expected);
+        assert(actual.subrange(20,52) =~= sum@);
+        assert(expected.subrange(20,52) =~= row.loc.checksum@);
+        assert(sum==row.loc.checksum);
+    }
     certify_packed_transition(row,flushed,scheme,limit,hash);
-    retained_transition_bytes(image,flushed,location.offset,retained_end);
+    retained_transition_bytes(image,flushed,row.loc.offset,retained_end);
     certify_packed_transition(row,image,scheme,limit,hash);
     let published=flushed.take(retained_end as int);
     let prefix=crate::hosted_journal_scan::acknowledged_flush_prefix(

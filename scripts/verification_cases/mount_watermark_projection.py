@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "cold journal read accepts a different reopened region",
+            Path("verification/hosted_native_checkpoint.rs"),
+            lambda text: replace_once(
+                text,
+                "    requires reader.target()==flushed_target,\n",
+                "    requires\n",
+            ),
+        ),
+        (
             "native journal payload collection repeats the first accepted entry",
             Path("crates/astrid-storage/src/engine/durable/frontier.rs"),
             lambda text: replace_once(
