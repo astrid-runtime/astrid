@@ -172,8 +172,13 @@ fn finish_sync_before_revocation_drain<E: Copy, Notify: FnOnce(), Complete: FnOn
                 },
                 result == Ok(mount_id) ==> complete.ensures((&allocation,), ()),
         {
-            crate::worker::sync_selected(
-                selected.0, &selected.1, selected.2, selected.3,
+            crate::worker::sync_destination(
+                selected,
+                |destination: (u64, u64, u64, Option<&u64>)|
+                    -> (fields: (u64, u64, u64, Option<&u64>))
+                    requires destination == effect,
+                    ensures fields == effect,
+                { destination },
                 |selected_target: u64, selected_store: Option<&u64>| -> (flushed: Result<(), E>)
                     requires selected_target == target, selected_store == store,
                     ensures flushed == match store {
