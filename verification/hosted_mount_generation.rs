@@ -262,11 +262,17 @@ fn read_mount_watermark_at_live_root<E, Capture, Read>(
 }
 
 /// Tie a decoded row to the exact root and watermark key supplied to the reader.
-pub(super) fn read_mount_sequence_at_root<E, Read>(
-    root: crate::RootState, namespace: u64, sequence: u64, missing: E, malformed: E, read: Read,
+pub(super) fn read_mount_sequence_at_root<E: Copy, Read>(
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>, system: u64,
+    namespace: u64, sequence: u64, missing: E, malformed: E, read: Read,
+    Ghost(root): Ghost<crate::RootState>,
 ) -> (out: Result<u64, E>)
     where Read: FnOnce(crate::RootState, Vec<u8>) -> Result<Option<Vec<u8>>, E>,
     requires
+        vstd::std_specs::btree::btree_map_inv(&recovered.roots),
+        vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+        recovered.roots@.get(system) == Some(root),
+        recovered.history@.get(system) matches Some(entry) && entry.0 == root,
         forall|key: Vec<u8>| key@ == mount_watermark_address()
             ==> #[trigger] read.requires((root, key)),
         forall|key: Vec<u8>, row: Vec<u8>| key@ == mount_watermark_address()
@@ -285,7 +291,8 @@ pub(super) fn read_mount_sequence_at_root<E, Read>(
     let key = crate::encoding::composite(b"system:control:mount-watermark", b"sequence-v1");
     assert(key@ == mount_watermark_address());
     let ghost address = key;
-    let observed = read(root, key);
+    let selected = *recovered.roots.get(&system).ok_or(missing)?;
+    let observed = read(selected, key);
     let ghost result = observed;
     assert(read.ensures((root, address), result));
     let value = decode_recovered_mount_row(observed, missing, malformed)?;
