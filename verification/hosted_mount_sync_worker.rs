@@ -58,6 +58,30 @@ fn cancel_mount_sync_while_waiting_for_lock<Notify: FnOnce()>(
     state.observe_drain().is_some()
 }
 
+// A failed post-lock handoff produces no scheduler work. Once revocation
+// seals the gate, only the rejected request's release can remove its count.
+fn reject_mount_sync_after_lock<Notify: FnOnce()>(
+    state: &mut State, peers: usize, live: bool, retained: bool, notify: Notify,
+) -> (result: (u8, bool))
+    requires
+        old(state).parts() == (true, (peers + 1) as usize),
+        peers < usize::MAX,
+        !live || !retained,
+        peers == 0 ==> notify.requires(()),
+    ensures
+        result == (if live { 2u8 } else { 1u8 }, peers == 0),
+        final(state).parts() == (true, peers),
+        peers == 0 ==> notify.ensures((), ()),
+{
+    let work = crate::worker::Queued::prepare_sync(((), ()), live, retained, 1u8, 2u8);
+    let Err(error) = work else { proof { assert(false); } return (0, false); };
+    let before_release = state.observe_drain();
+    assert(before_release.is_none());
+    let released = state.release_and_notify(notify);
+    assert(released.is_some());
+    (error, state.observe_drain().is_some())
+}
+
 // A cancelled administrative sync can still start its queued worker.
 // The original callback keeps the sealed gate occupied until that worker refuses.
 fn refuse_cancelled_queued_mount_sync<E, Notify, Flush>(
