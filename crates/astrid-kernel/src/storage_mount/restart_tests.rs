@@ -436,7 +436,11 @@ async fn assert_mount_sync_through_router(kernel: &Kernel, id: StorageMountId) {
 
 async fn assert_stale_mount_management(kernel: &Arc<Kernel>, old_id: StorageMountId) {
     let missing = format!("storage mount lease {old_id} was not found");
-    let live_count = kernel.storage_mounts.len();
+    let live_before: Vec<_> = kernel
+        .storage_mounts
+        .iter()
+        .map(|entry| (*entry.key(), Arc::clone(entry.value())))
+        .collect();
     let pending_count = kernel.pending_mount_issues.lock().len();
     for request in [
         AdminRequestKind::StorageMountStatus { mount_id: old_id },
@@ -449,7 +453,11 @@ async fn assert_stale_mount_management(kernel: &Arc<Kernel>, old_id: StorageMoun
             "{reply:?}"
         );
         assert!(!kernel.storage_mounts.contains_key(&old_id));
-        assert_eq!(kernel.storage_mounts.len(), live_count);
+        assert_eq!(kernel.storage_mounts.len(), live_before.len());
+        for (id, lease) in &live_before {
+            let current = kernel.storage_mounts.get(id).unwrap();
+            assert!(Arc::ptr_eq(current.value(), lease));
+        }
         assert_eq!(kernel.pending_mount_issues.lock().len(), pending_count);
     }
 }
