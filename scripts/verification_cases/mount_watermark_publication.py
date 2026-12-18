@@ -147,6 +147,15 @@ def defects():
             ),
         ),
         (
+            "mount requester capture drops the signed transport UID",
+            Path("crates/astrid-kernel/src/kernel_router/caller_uid.rs"),
+            lambda text: replace_once(
+                text,
+                "        Some(uid) => Some(uid),",
+                "        Some(_) => None,",
+            ),
+        ),
+        (
             "mount restart discards the authenticated requester stamp",
             Path("verification/hosted_mount_boot_recovery.rs"),
             lambda text: replace_once(

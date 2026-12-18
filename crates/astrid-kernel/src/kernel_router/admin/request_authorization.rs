@@ -139,17 +139,16 @@ fn capture_mount_requester(
     context: &AdminAuthorizationContext<'_>,
     kind: &AdminRequestKind,
 ) -> Option<MountRequester> {
-    matches!(
-        kind,
-        AdminRequestKind::StorageMountSync { .. } | AdminRequestKind::StorageMountRevoke { .. }
+    super::super::caller_uid::capture_mount(
+        matches!(
+            kind,
+            AdminRequestKind::StorageMountSync { .. } | AdminRequestKind::StorageMountRevoke { .. }
+        ),
+        context.caller,
+        context.expected_uid,
+        |caller| kernel.principal_directory.uid_for(caller).ok(),
     )
-    .then(|| {
-        MountRequester(
-            context
-                .expected_uid
-                .or_else(|| kernel.principal_directory.uid_for(context.caller).ok()),
-        )
-    })
+    .map(MountRequester)
 }
 
 pub(super) async fn authorize_admin_request(

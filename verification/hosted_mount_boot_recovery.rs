@@ -737,8 +737,15 @@ fn first_retired_mount_sync_at_native_ingress<K, Uid: Copy, Device: Copy, Bus, T
             let Ok((requester, _, requested_id)) = crate::admin_request_route::select(
                 topic, expected_topic, (requester, stamp, requested),
             ) else { return Err(mismatched); };
+            let admitted = match requester {
+                Some(expected) => crate::management_caller_uid::capture_mount(
+                    true, &(), expected, |_: &()| -> (uid: Option<Uid>) ensures uid.is_none() { None },
+                ),
+                None => None,
+            };
+            assert(admitted == captured);
             let Some((_, mount_id, _)) =
-                crate::mount_management_authority::sync_inputs(requester, requested_id, grants)
+                crate::mount_management_authority::sync_inputs(admitted, requested_id, grants)
             else { return Err(unauthorized); };
             let table = table_of(kernel, bus);
             assert(mount_id == retired_id);

@@ -2,6 +2,26 @@
 use vstd::prelude::*;
 
 verus! {
+/// Preserve a captured transport UID and look up an alias only when it is absent.
+pub(super) fn capture_mount<P, U, Lookup>(
+    mount_operation: bool, caller: &P, expected: Option<U>, lookup: Lookup,
+) -> (out: Option<Option<U>>)
+    where Lookup: FnOnce(&P) -> Option<U>,
+    requires mount_operation && expected.is_none() ==> lookup.requires((caller,)),
+    ensures
+        !mount_operation ==> out.is_none(),
+        mount_operation && expected.is_some() ==> out == Some(expected),
+        mount_operation && expected.is_none() ==> (out matches Some(uid) && lookup.ensures((caller,), uid)),
+{
+    if !mount_operation {
+        return None;
+    }
+    Some(match expected {
+        Some(uid) => Some(uid),
+        None => lookup(caller),
+    })
+}
+
 pub(super) fn check<P,U,F>(caller:&P, expected:Option<U>, observe:F) -> (accepted:bool)
     where F:FnOnce(&P,U)->bool,
     requires expected matches Some(uid) ==> observe.requires((caller,uid)),
