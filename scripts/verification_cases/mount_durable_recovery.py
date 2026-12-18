@@ -422,6 +422,15 @@ def defects():
             ),
         ),
         (
+            "checkpoint fold rewrites the selected mount watermark",
+            Path("verification/hosted_mount_generation.rs"),
+            lambda text: replace_once(
+                text,
+                "    let cloned = bytes.clone();\n    assert(cloned@ == bytes@);",
+                "    let cloned = Vec::new();\n    assert(cloned@ == bytes@);",
+            ),
+        ),
+        (
             "retained projection certification omits the authenticated record check",
             Path("verification/hosted_checkpoint_compaction.rs"),
             lambda text: replace_once(

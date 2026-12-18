@@ -424,6 +424,19 @@ spec fn checkpoint_watermark_bound(
         && crate::mount_watermark_codec::decoded_mount_watermark(bytes) == Some((namespace, seq))
 }
 
+spec fn selected_checkpoint_watermark(
+    checkpoint: Result<Seq<u8>, (crate::ObjectId, u64)>,
+    retained: Option<Option<Result<Seq<u8>, (crate::ObjectId, u64)>>>,
+    incoming: Option<Result<Seq<u8>, (crate::ObjectId, u64)>>,
+) -> Result<Seq<u8>, (crate::ObjectId, u64)>
+    recommends retained != Some(None),
+{
+    match retained {
+        Some(Some(newest)) => newest,
+        _ => match incoming { Some(newest) => newest, None => checkpoint },
+    }
+}
+
 fn fold_watermark_checkpoint_slot(
     entries: &mut std::collections::BTreeMap<Vec<u8>, crate::checkpoint_value::ValueSlot>,
     updates: &mut std::collections::BTreeMap<Vec<u8>, Option<crate::checkpoint_value::ValueSlot>>,
@@ -442,6 +455,8 @@ fn fold_watermark_checkpoint_slot(
                 && checkpoint_watermark_bound(value, namespace, acknowledged)),
     ensures final(entries).deep_view().contains_key(key@),
         checkpoint_watermark_bound(final(entries).deep_view()[key@], namespace, acknowledged),
+        final(entries).deep_view()[key@] == selected_checkpoint_watermark(
+            old(entries).deep_view()[key@], old(updates).deep_view().get(key@), slot.deep_view()),
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
     let ghost address_bytes = key@;
@@ -454,10 +469,16 @@ fn fold_watermark_checkpoint_slot(
         updates.deep_view()[address_bytes] matches Some(value)
             && checkpoint_watermark_bound(value, namespace, acknowledged)));
     assert(key.deep_view() =~= address_bytes);
-    let Some(retained) = updates.get::<Vec<u8>>(&key) else { return; };
+    let ghost expected = selected_checkpoint_watermark(
+        old(entries).deep_view()[address_bytes], old(updates).deep_view().get(address_bytes), slot.deep_view());
+    let Some(retained) = updates.get::<Vec<u8>>(&key) else {
+        assert(expected == entries.deep_view()[address_bytes]);
+        return;
+    };
     assert(retained.deep_view() == updates.deep_view()[address_bytes]);
     let ghost selected = retained.deep_view();
     assert(selected matches Some(value) && checkpoint_watermark_bound(value, namespace, acknowledged));
+    assert(selected == Some(expected));
     let Some(original) = retained else {
         assert(retained.deep_view() is None);
         assert(false);
@@ -478,6 +499,7 @@ fn fold_watermark_checkpoint_slot(
     assert(value.deep_view() == original.deep_view());
     assert(checkpoint_watermark_bound(value.deep_view(), namespace, acknowledged));
     crate::checkpoint_fold::apply_slot(entries, key, Some(value));
+    assert(entries.deep_view()[address_bytes] == expected);
 }
 
 fn reserve_observed_mount_watermark<E, Commit>(
