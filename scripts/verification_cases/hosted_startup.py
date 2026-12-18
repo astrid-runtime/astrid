@@ -12,10 +12,8 @@ def defects():
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(
                 text,
-                "    let selected = *recovered.roots.get(&system).ok_or(missing)?;\n"
-                "    let observed = read(selected, key);",
-                "    let selected = *recovered.roots.get(&system.wrapping_add(1)).ok_or(missing)?;\n"
-                "    let observed = read(selected, key);",
+                "    let selected = *recovered.roots.get(&system).ok_or(missing)?;",
+                "    let selected = *recovered.roots.get(&system.wrapping_add(1)).ok_or(missing)?;",
             ),
         ),
         (

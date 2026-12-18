@@ -282,7 +282,7 @@ fn mount_sync_drain_witnesses(id: u64, allocation: u64)
 fn cancelled_sync_with_live_peer(
     id: u128, allocation: u64,
     namespace: u64, retired_sequence: u64, recovered: u64, admissions: &[(u64, u128, u64, bool)],
-    recovered_roots: &crate::hosted_recovered_roots::Loaded<u64>, system: u64,
+    recovered_roots: &crate::hosted_recovered_roots::Loaded<u64>, system: u64, component: crate::ObjectId,
     Ghost(recovered_root): Ghost<crate::RootState>, recovered_row: Vec<u8>,
     Ghost(arena): Ghost<(Seq<u8>, Map<crate::ObjectId, crate::ArenaLocation>,
         crate::root_wire::Scheme, crate::ObjectId, crate::ObjectId)>,
@@ -295,7 +295,7 @@ fn cancelled_sync_with_live_peer(
         crate::header_graph::kv_edge(recovered_roots.records@[arena.3])
             matches Some(edge) && edge.fields() == (b"kv"@, arena.4, crate::ReferenceKind::Owns),
         vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
-        recovered_roots.roots@.get(system) == Some(recovered_root),
+        recovered_roots.roots@.get(system) == Some(recovered_root), component == arena.4,
         recovered_roots.history@.get(system) matches Some(entry) && entry.0 == recovered_root,
         namespace < (1u64 << 58),
         ((id >> 80) << 10) | ((id >> 66) & 0x3ff) == namespace as u128,
@@ -369,9 +369,9 @@ fn cancelled_sync_with_live_peer(
     assert(restarted == Some(Ok(None)));
     let ghost row_bytes = recovered_row@;
     let sequence = crate::hosted_mount_generation::read_mount_sequence_at_root(
-        recovered_roots, system, namespace, recovered, 2u8, 3u8,
-        |root: crate::RootState, key: Vec<u8>| -> (row: Result<Option<Vec<u8>>, u8>)
-            requires root == recovered_root,
+        recovered_roots, system, namespace, recovered, component, 2u8, 3u8,
+        |root: crate::RootState, selected: crate::ObjectId, key: Vec<u8>| -> (row: Result<Option<Vec<u8>>, u8>)
+            requires root == recovered_root, selected == component,
                 key@ == crate::hosted_mount_generation::mount_watermark_address(),
             ensures row matches Ok(Some(bytes)) && bytes@ == row_bytes,
         { Ok(Some(recovered_row)) },

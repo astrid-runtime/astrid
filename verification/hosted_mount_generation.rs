@@ -264,14 +264,14 @@ fn read_mount_watermark_at_live_root<E, Capture, Read>(
 /// Tie a decoded row to the exact root and watermark key supplied to the reader.
 pub(super) fn read_mount_sequence_at_root<E: Copy, Read>(
     recovered: &crate::hosted_recovered_roots::Loaded<u64>, system: u64,
-    namespace: u64, sequence: u64, missing: E, malformed: E, read: Read,
+    namespace: u64, sequence: u64, component: crate::ObjectId, missing: E, malformed: E, read: Read,
     Ghost(root): Ghost<crate::RootState>, Ghost(committed_row): Ghost<Seq<u8>>,
     Ghost(arena): Ghost<(
         Seq<u8>, Map<crate::ObjectId, crate::ArenaLocation>, crate::root_wire::Scheme,
         crate::ObjectId, crate::ObjectId,
     )>,
 ) -> (out: Result<u64, E>)
-    where Read: FnOnce(crate::RootState, Vec<u8>) -> Result<Option<Vec<u8>>, E>,
+    where Read: FnOnce(crate::RootState, crate::ObjectId, Vec<u8>) -> Result<Option<Vec<u8>>, E>,
     requires
         crate::hosted_recovered_roots::retained(recovered, arena.0, arena.1, arena.2),
         crate::header_graph::state_edge(recovered.records@[root.commit])
@@ -279,23 +279,23 @@ pub(super) fn read_mount_sequence_at_root<E: Copy, Read>(
         crate::header_graph::kv_edge(recovered.records@[arena.3])
             matches Some(edge) && edge.fields() == (b"kv"@, arena.4, crate::ReferenceKind::Owns),
         vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
-        recovered.roots@.get(system) == Some(root),
+        recovered.roots@.get(system) == Some(root), component == arena.4,
         crate::mount_watermark_codec::decoded_mount_watermark(committed_row)
             == Some((namespace, sequence)),
         recovered.history@.get(system) matches Some(entry) && entry.0 == root,
         forall|key: Vec<u8>| key@ == mount_watermark_address()
-            ==> #[trigger] read.requires((root, key)),
+            ==> #[trigger] read.requires((root, component, key)),
         forall|key: Vec<u8>, row: Vec<u8>| key@ == mount_watermark_address()
-            && #[trigger] read.ensures((root, key), Ok(Some(row)))
+            && #[trigger] read.ensures((root, component, key), Ok(Some(row)))
             ==> row@ == committed_row,
     ensures
         (forall|key: Vec<u8>, result: Result<Option<Vec<u8>>, E>|
-            key@ == mount_watermark_address() && #[trigger] read.ensures((root, key), result)
+            key@ == mount_watermark_address() && #[trigger] read.ensures((root, component, key), result)
             ==> (result matches Ok(Some(row)) && crate::mount_watermark_codec::decoded_mount_watermark(row@).is_some()))
             ==> out == Ok(sequence),
         out matches Ok(found) ==> found == sequence
             && exists|key: Vec<u8>, row: Vec<u8>| key@ == mount_watermark_address()
-                && #[trigger] read.ensures((root, key), Ok(Some(row))) && row@ == committed_row,
+                && #[trigger] read.ensures((root, component, key), Ok(Some(row))) && row@ == committed_row,
         out.is_ok() ==> arena.1.contains_key(arena.4),
 {
     let key = crate::encoding::composite(b"system:control:mount-watermark", b"sequence-v1");
@@ -307,11 +307,11 @@ pub(super) fn read_mount_sequence_at_root<E: Copy, Read>(
             recovered, arena.0, arena.1, arena.2, system, arena.3, arena.4,
         );
     }
-    let observed = read(selected, key);
+    let observed = read(selected, component, key);
     let ghost result = observed;
-    assert(read.ensures((root, address), result));
+    assert(read.ensures((root, component, address), result));
     let value = decode_recovered_mount_row(observed, missing, malformed)?;
-    assert(result matches Ok(Some(row)) && read.ensures((root, address), Ok(Some(row))));
+    assert(result matches Ok(Some(row)) && read.ensures((root, component, address), Ok(Some(row))));
     Ok(value.sequence)
 }
 
