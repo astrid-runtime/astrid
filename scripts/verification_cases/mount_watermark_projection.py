@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "hosted recovered region selection refuses a present region",
+            Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
+            lambda text: replace_once(
+                text,
+                "    regions.get(key)\n",
+                "    None\n",
+            ),
+        ),
+        (
             "committed-prefix compaction applies its payload at a different offset",
             Path("verification/hosted_volume_compaction_replay.rs"),
             lambda text: replace_once(

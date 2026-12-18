@@ -1,4 +1,8 @@
 //! Checked reads from the recovered region and page index.
+use crate::hosted_volume_reclaim_region::{RegionLayers, read_layers, select_read_region};
+use crate::hosted_volume_region_key::VolumeRegion;
+use std::collections::BTreeMap;
+
 use super::{JournalRegions, read_reclaimed_window};
 use vstd::prelude::*;
 
@@ -212,6 +216,56 @@ fn read_visible_paged_entry<M:crate::hosted_volume_reclaim_region::ExtentInput,R
         }
     }
     result
+}
+
+pub(crate) enum SelectedRegionReadError<E> {
+    Missing,
+    Read(E),
+}
+
+/// Read one in-bounds recovered window using the production named
+/// selection and layer precedence. The layer adapter supplies the
+/// recovered base and overlay bytes for that selected region.
+pub(crate) fn read_recovered_region_window<'a,V,S,Layers>(
+    regions:&'a BTreeMap<VolumeRegion,V>,key:&VolumeRegion,offset:u64,buffer:&mut [u8],
+    layers:Layers,Ghost(bytes):Ghost<spec_fn(V)->Seq<u8>>,
+) -> (out:Result<(),SelectedRegionReadError<S::Error>>)
+    where S:RegionLayers, Layers:FnOnce(&'a V,u64)->S,
+    requires
+        vstd::std_specs::btree::btree_map_inv(regions),
+        vstd::laws_cmp::obeys_cmp::<VolumeRegion>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<VolumeRegion>(),
+        regions@.contains_key(*key) ==> offset as int+old(buffer).len()<=bytes(regions@[*key]).len(),
+        forall|selected:&'a V| *selected==regions@[*key] && regions@.contains_key(*key)
+            ==> #[trigger] layers.requires((selected,offset)),
+        forall|selected:&'a V,source:S,at:int|
+            *selected==regions@[*key] && regions@.contains_key(*key)
+            && 0<=at<old(buffer).len()
+            && #[trigger] layers.ensures((selected,offset),source)
+            && #[trigger] source.overlay_byte(at)
+                == source.overlay_byte(at)
+            ==> source.overlay_byte(at).unwrap_or(source.base_byte(at).unwrap_or(0))
+                ==bytes(*selected)[offset as int+at],
+    ensures
+        final(buffer).len()==old(buffer).len(),
+        out matches Err(SelectedRegionReadError::Missing) ==> final(buffer)@==old(buffer)@,
+        out.is_ok() ==> regions@.contains_key(*key)
+            && final(buffer)@==bytes(regions@[*key]).subrange(offset as int,offset as int+old(buffer).len()),
+{
+    let Some(selected)=select_read_region(regions,key) else {
+        return Err(SelectedRegionReadError::Missing);
+    };
+    let source=layers(selected,offset);
+    assert(layers.ensures((selected,offset),source));
+    if let Err(error)=read_layers(&source,buffer) {
+        return Err(SelectedRegionReadError::Read(error));
+    }
+    assert(buffer@ =~= bytes(*selected).subrange(offset as int,offset as int+buffer.len())) by {
+        assert forall|at:int| 0<=at<buffer.len() implies
+            #[trigger] buffer@[at]==bytes(*selected)[offset as int+at] by {
+            assert(source.overlay_byte(at)==source.overlay_byte(at));
+        }
+    }
+    Ok(())
 }
 
 }

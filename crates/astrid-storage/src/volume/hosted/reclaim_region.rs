@@ -688,6 +688,20 @@ pub(super) fn paged_base_window<R:Copy>(
     if offset<stop {Some((root,stop))} else {None}
 }
 
+/// Read only the region selected by the exact key from this namespace.
+pub(super) fn select_read_region<'a,K:Ord,V>(
+    regions:&'a BTreeMap<K,V>,key:&K,
+) -> (out:Option<&'a V>)
+    requires vstd::std_specs::btree::btree_map_inv(regions),
+        vstd::laws_cmp::obeys_cmp::<K>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<K>(),
+    ensures
+        out.is_some()==regions@.contains_key(*key),
+        out matches Some(selected) ==> *selected==regions@[*key],
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    regions.get(key)
+}
+
 /// Assemble sparse bytes, giving the overlay priority over the base.
 pub(super) fn read_layers<S:RegionLayers>(source:&S,buffer:&mut [u8])
     -> (out:Result<(),S::Error>)

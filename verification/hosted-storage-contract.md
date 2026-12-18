@@ -60,7 +60,12 @@ and on the staged region bindings they establish. The recovery
 opening sequence now has a consumer that binds both returned handles
 to one container and to the exact arena and journal bytes in the
 replayed namespace. Its native adapters must establish that readback
-relation against the hosted extent table. The checked composition
+relation against the hosted extent table. Native reads now use the
+checked exact-key region selector under the existing state lock. An
+in-bounds read proof joins that selected entry with the checked
+zero-fill, paged-base and overlay precedence. The layer adapter still
+must establish each byte from the actual recovered extent traversal.
+The checked composition
 now sends that opened journal directly to the snapshot scanner and
 derives the acknowledged watermark lower bound from the returned
 owner table. The committed-prefix case also applies the authenticated
