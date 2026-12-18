@@ -188,4 +188,122 @@ pub(super) proof fn watermark_child_interval(
     layout::watermark_fences_from_branch_summary(children, keys, start, child, row);
 }
 
+/// Find the unique child interval containing a row of this branch.
+proof fn containing_child(children: Seq<writer::Pointer>, start: int, row: int, count: nat)
+    -> (child: int)
+    requires count <= children.len(), start <= row < layout::child_start(children, start, count as int),
+    ensures 0 <= child < count,
+        layout::child_start(children, start, child) <= row < layout::child_start(children, start, child + 1),
+    decreases count,
+{
+    if count == 0 {
+        reveal_with_fuel(crate::checkpoint_summary::counts, 1);
+        assert(false);
+        0
+    } else {
+        let last = count as int - 1;
+        if row < layout::child_start(children, start, last) {
+            containing_child(children, start, row, (count - 1) as nat)
+        } else {
+            last
+        }
+    }
+}
+
+pub(super) open spec fn row_route(levels: Seq<Seq<Page>>, depth: nat, parent: int, path: Seq<int>) -> bool
+    decreases depth,
+{
+    &&& depth < levels.len() && 0 <= parent < levels[depth as int].len()
+    &&& path.len() == depth + 1 && path.last() == parent
+    &&& if depth == 0 { true } else {
+        let page = levels[depth as int][parent];
+        let lower = levels[depth as int - 1];
+        let first = writer::level_children(levels[depth as int], parent as nat).len() as int;
+        let next = path[depth as int - 1];
+        &&& page.node is Branch
+        &&& layout::watermark_fences(page.node->Branch_0.children@, next - first)
+        &&& crate::checkpoint_cache::pointer(page.node->Branch_0.children@[next - first])
+            == writer::page_pointer_image(lower[next])
+        &&& row_route(levels, (depth - 1) as nat, next, path.drop_last())
+    }
+}
+
+proof fn append_routed_parent(
+    levels: Seq<Seq<Page>>, depth: nat, parent: int, child: int, next: int, prior: Seq<int>,
+) -> (path: Seq<int>)
+    requires 0 < depth < levels.len(), 0 <= parent < levels[depth as int].len(),
+        row_route(levels, (depth - 1) as nat, next, prior),
+        next == writer::level_children(levels[depth as int], parent as nat).len() as int + child,
+        {
+            let page = levels[depth as int][parent];
+            &&& page.node is Branch
+            &&& layout::watermark_fences(page.node->Branch_0.children@, child)
+            &&& crate::checkpoint_cache::pointer(page.node->Branch_0.children@[child])
+                == writer::page_pointer_image(levels[depth as int - 1][next])
+        },
+    ensures row_route(levels, depth, parent, path), path.first() == prior.first(),
+{
+    reveal_with_fuel(row_route, 2);
+    let result = prior.push(parent);
+    assert(result.drop_last() =~= prior);
+    assert(result.first() == prior.first());
+    result
+}
+
+/// Starting from the root interval, follow the child containing the same
+/// global watermark row until the exact leaf interval is reached.
+#[verifier::spinoff_prover]
+pub(super) proof fn route_watermark_row(
+    levels: Seq<Seq<Page>>, leaves: Seq<Page>, root: Page, keys: Seq<Seq<u8>>,
+    depth: nat, parent: int, row: int,
+) -> (path: Seq<int>)
+    requires writer::rooted(levels, leaves, root),
+        depth < levels.len(), 0 <= parent < levels[depth as int].len(),
+        0 <= row < keys.len(), keys[row] == crate::hosted_mount_generation::mount_watermark_address(),
+        layout::page_row_start(levels[depth as int], parent as nat) <= row
+            < layout::page_row_start(levels[depth as int], (parent + 1) as nat),
+        forall|d: int| 0 <= d < levels.len() ==> {
+            let pages = #[trigger] levels[d];
+            &&& layout::level_first_rows(pages, keys)
+            &&& layout::page_row_start(pages, pages.len()) == keys.len()
+            &&& d > 0 ==> layout::level_counts_valid(pages)
+        },
+        forall|d: int, i: int, j: int| 0 < d < levels.len() && 0 <= i < levels[d].len()
+            && 0 <= j < levels[d][i].node->Branch_0.children.len() ==>
+                (#[trigger] levels[d][i].node->Branch_0.children@[j]).totals.entries > 0,
+        forall|i: int, j: int| 0 <= i < j < keys.len() ==>
+            crate::encoding::below(#[trigger] keys[i], #[trigger] keys[j]),
+    ensures row_route(levels, depth, parent, path),
+        0 <= path.first() < leaves.len(),
+        layout::page_row_start(leaves, path.first() as nat) <= row
+            < layout::page_row_start(leaves, (path.first() + 1) as nat),
+    decreases depth,
+{
+    hide(layout::page_row_start);
+    hide(crate::checkpoint_summary::counts);
+    hide(writer::level_children);
+    reveal_with_fuel(row_route, 2);
+    if depth == 0 {
+        seq![parent]
+    } else {
+        let parents = levels[depth as int];
+        let lower = levels[depth as int - 1];
+        let page = parents[parent];
+        assert(layout::level_counts_valid(parents));
+        let children = page.node->Branch_0.children@;
+        let start = layout::page_row_start(parents, parent as nat);
+        layout::page_rows_step(parents, parent as nat);
+        assert(row < layout::child_start(children, start, children.len() as int));
+        let child = containing_child(children, start, row, children.len());
+        let next = writer::level_children(parents, parent as nat).len() as int + child;
+        layout::first_row_at_built_child(parents, lower, parent, child, keys);
+        assert(children[child].totals.entries == lower[next].node.summary().entries);
+        layout::page_rows_step(lower, next as nat);
+        layout::child_rows_step(children, start, child);
+        watermark_child_interval(parents, lower, parent, child, keys, row);
+        let prior = route_watermark_row(levels, leaves, root, keys, (depth - 1) as nat, next, row);
+        append_routed_parent(levels, depth, parent, child, next, prior)
+    }
+}
+
 }

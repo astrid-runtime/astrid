@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "watermark descent substitutes a neighboring parent",
+            Path("verification/hosted_checkpoint_recovered_closure.rs"),
+            lambda text: replace_once(
+                text,
+                "    let result = prior.push(parent);",
+                "    let result = prior.push(parent + 1);",
+            ),
+        ),
+        (
             "cold watermark routing assigns the next subtree boundary to its predecessor",
             Path("verification/hosted_checkpoint_recovered_closure.rs"),
             lambda text: replace_once(
