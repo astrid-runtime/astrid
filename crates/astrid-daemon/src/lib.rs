@@ -279,6 +279,7 @@ fn claim_daemon_listener(
 fn start_native_uplink(
     kernel: &std::sync::Arc<astrid_kernel::Kernel>,
     listener: astrid_capsule::context::UplinkListener,
+    event_bus: std::sync::Arc<astrid_events::EventBus>,
     home: astrid_core::dirs::AstridHome,
     private_inputs: Option<
         std::sync::Arc<dyn astrid_uplink::native::private_elicit::PrivateElicitResponder>,
@@ -288,7 +289,7 @@ fn start_native_uplink(
         listener,
         session_token: std::sync::Arc::clone(&kernel.session_token),
         home,
-        event_bus: std::sync::Arc::clone(&kernel.event_bus),
+        event_bus,
         client_lifecycle: kernel.client_lifecycle_publisher(),
         shutdown: kernel.shutdown_tx.subscribe(),
     };
@@ -486,9 +487,18 @@ async fn run_with_args(
     // Astrid owns its baseline control plane. Start it before loading optional
     // distribution capsules so no capsule can race the canonical listener or
     // make a clean runtime unbootable by being absent or broken.
-    let native_uplink_task = native_ingress.start(|kernel, listener| {
-        start_native_uplink(kernel, listener, astrid_home.clone(), private_inputs)
-    });
+    let (native_uplink_task, _) = native_ingress.start_on_bus(
+        |kernel| std::sync::Arc::clone(&kernel.event_bus),
+        |kernel, listener, event_bus| {
+            start_native_uplink(
+                kernel,
+                listener,
+                event_bus,
+                astrid_home.clone(),
+                private_inputs,
+            )
+        },
+    );
 
     // Load the boot-critical default view. Non-default profile principals warm
     // after readiness so a large tenant set cannot make daemon restart health

@@ -138,6 +138,15 @@ def defects():
             ),
         ),
         (
+            "native restart substitutes a fixed bus for the recovered kernel bus",
+            Path("verification/hosted_mount_boot_recovery.rs"),
+            lambda text: replace_once(
+                text,
+                "        |kernel: &(u64, HashMap<u128, u64>)| -> (bus: u64) ensures bus == kernel.0 { kernel.0 },",
+                "        |kernel: &(u64, HashMap<u128, u64>)| -> (bus: u64) ensures bus == kernel.0 { 0 },",
+            ),
+        ),
+        (
             "mount restart ignores the delivered sync topic",
             Path("verification/hosted_mount_boot_recovery.rs"),
             lambda text: replace_once(

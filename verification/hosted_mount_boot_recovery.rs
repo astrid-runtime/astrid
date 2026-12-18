@@ -661,13 +661,17 @@ fn claim_listener_after_mount_boot<K>(
 
 // Start the native accept loop with the listener and authority from the
 // same successful boot. A reserved socket can exist before either step.
-fn spawn_mount_ingress_with_boot_authority<K, Task, Start>(
-    boot: Result<K, u8>, claimed: bool, listener: Option<u64>, missing: u8, start: Start,
-) -> (out: Result<(Task, Ghost<(K, u64)>), u8>)
-    where Start: FnOnce(K, u64) -> Task,
+fn spawn_mount_ingress_with_boot_authority<K, Bus, Task, Select, Start>(
+    boot: Result<K, u8>, claimed: bool, listener: Option<u64>, missing: u8,
+    select: Select, start: Start,
+) -> (out: Result<(Task, Ghost<(K, u64, Bus)>), u8>)
+    where Select: FnOnce(&K) -> Bus, Start: FnOnce(K, u64, Bus) -> Task,
     requires
-        forall|kernel: K, endpoint: u64| boot == Ok(kernel) && claimed
-            && listener == Some(endpoint) ==> #[trigger] start.requires((kernel, endpoint)),
+        forall|kernel: K| boot == Ok(kernel) && claimed
+            && listener.is_some() ==> #[trigger] select.requires((&kernel,)),
+        forall|kernel: K, endpoint: u64, bus: Bus| boot == Ok(kernel) && claimed
+            && listener == Some(endpoint) && #[trigger] select.ensures((&kernel,), bus)
+                ==> #[trigger] start.requires((kernel, endpoint, bus)),
     ensures
         boot matches Err(error) ==> out == Err(error),
         boot.is_ok() && (!claimed || listener.is_none()) ==> out == Err(missing),
@@ -676,31 +680,36 @@ fn spawn_mount_ingress_with_boot_authority<K, Task, Start>(
             &&& claimed
             &&& boot == Ok(selected@.0)
             &&& listener == Some(selected@.1)
+            &&& select.ensures((&selected@.0,), selected@.2)
             &&& start.ensures(selected@, task)
         },
 {
     let ingress = claim_listener_after_mount_boot(boot, claimed, listener, missing)?;
     let ghost selected = ingress.pair();
-    let task = ingress.start(start);
-    Ok((task, Ghost(selected)))
+    let (task, Ghost(bus)) = ingress.start_on_bus(select, start);
+    Ok((task, Ghost((selected.0, selected.1, bus))))
 }
 
 // The first sync dispatched for the retired ID must resolve against
 // the live table installed on the claimed kernel.
-fn first_retired_mount_sync_at_native_ingress<K, Uid, Device, Table, Lease, Permit, TableOf, Lookup, Authorize, Live, Acquire>(
+fn first_retired_mount_sync_at_native_ingress<K, Uid, Device, Bus, Table, Lease, Permit, BusOf, TableOf, Lookup, Authorize, Live, Acquire>(
     boot: Result<K, u8>, claimed: bool, listener: Option<u64>, no_listener: u8,
     retired_id: u128, captured: Option<Option<Uid>>, grants: &crate::mount_management_authority::MountGrants,
     device: Device, actual_topic: &str, expected_topic: &str, mismatched: u8,
     unauthorized: u8, missing: u8, stale: u8,
-    table_of: TableOf, lookup: Lookup, authorize: Authorize, live: Live, acquire: Acquire,
+    bus_of: BusOf, table_of: TableOf, lookup: Lookup, authorize: Authorize, live: Live, acquire: Acquire,
 ) -> (out: Result<Lease, u8>)
-    where TableOf: FnOnce(K) -> Table, Lookup: FnOnce(&Table, &u128) -> Option<Lease>,
+    where BusOf: FnOnce(&K) -> Bus, TableOf: FnOnce(K, Bus) -> Table,
+        Lookup: FnOnce(&Table, &u128) -> Option<Lease>,
         Authorize: FnOnce(Lease) -> Result<Lease, u8>, Live: FnOnce(&Lease) -> bool,
         Acquire: FnOnce(&Lease) -> Option<Permit>,
     requires
-        forall|kernel: K| boot == Ok(kernel) ==> #[trigger] table_of.requires((kernel,)),
-        forall|kernel: K, table: Table| boot == Ok(kernel)
-            && #[trigger] table_of.ensures((kernel,), table) ==> lookup.requires((&table, &retired_id))
+        forall|kernel: K| boot == Ok(kernel) ==> #[trigger] bus_of.requires((&kernel,)),
+        forall|kernel: K, bus: Bus| boot == Ok(kernel) && #[trigger] bus_of.ensures((&kernel,), bus)
+            ==> #[trigger] table_of.requires((kernel, bus)),
+        forall|kernel: K, bus: Bus, table: Table| boot == Ok(kernel)
+            && #[trigger] bus_of.ensures((&kernel,), bus)
+            && #[trigger] table_of.ensures((kernel, bus), table) ==> lookup.requires((&table, &retired_id))
                 && (forall|lease: Lease| !#[trigger] lookup.ensures((&table, &retired_id), Some(lease))),
     ensures
         boot matches Err(error) ==> out == Err(error),
@@ -710,9 +719,10 @@ fn first_retired_mount_sync_at_native_ingress<K, Uid, Device, Table, Lease, Perm
                 else if captured.is_some() { missing } else { unauthorized }),
 {
     let (outcome, _) = spawn_mount_ingress_with_boot_authority(
-        boot, claimed, listener, no_listener,
-        |kernel: K, endpoint: u64| -> (result: Result<Lease, u8>)
+        boot, claimed, listener, no_listener, bus_of,
+        |kernel: K, endpoint: u64, bus: Bus| -> (result: Result<Lease, u8>)
             requires boot == Ok(kernel), claimed, listener == Some(endpoint),
+                bus_of.ensures((&kernel,), bus),
             ensures result == Err(if actual_topic@ != expected_topic@ { mismatched }
                 else if captured.is_some() { missing } else { unauthorized }),
         {
@@ -722,7 +732,7 @@ fn first_retired_mount_sync_at_native_ingress<K, Uid, Device, Table, Lease, Perm
             let Some((_, mount_id, _)) =
                 crate::mount_management_authority::sync_inputs(requester, requested_id, grants)
             else { return Err(unauthorized); };
-            let table = table_of(kernel);
+            let table = table_of(kernel, bus);
             assert(mount_id == retired_id);
             let selected = crate::storage_lease_requester::resolve_from_live_table(
                 &table, &mount_id, lookup, authorize,
@@ -792,8 +802,10 @@ pub(crate) fn fresh_mount_ingress_denies_retired_sync(
         boot, claimed, listener, no_listener, retired_id, Some(Some(())), &grants,
         (), "astrid.v1.admin.storage.mount.sync", "astrid.v1.admin.storage.mount.sync",
         missing, missing, missing, missing,
-        |(selected, mut live): (u64, HashMap<u128, u64>)| -> (table: HashMap<u128, u64>)
+        |kernel: &(u64, HashMap<u128, u64>)| -> (bus: u64) ensures bus == kernel.0 { kernel.0 },
+        |(selected, mut live): (u64, HashMap<u128, u64>), bus: u64| -> (table: HashMap<u128, u64>)
             requires selected == watermark, hash_map_inv(&live), live@ == Map::empty(),
+                bus == selected,
             ensures hash_map_inv(&table), !table@.contains_key(retired_id),
         {
             crate::hosted_mount_id_history::publish_mount_history_without_reviving_retired_id(

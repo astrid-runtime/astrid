@@ -14,11 +14,19 @@ impl<K, L> ClaimedIngress<K, L> {
         (self.kernel, self.listener)
     }
 
-    pub(crate) fn start<T, Start: FnOnce(K, L) -> T>(self, start: Start) -> (out: T)
-        requires start.requires(self.pair()),
-        ensures start.ensures(self.pair(), out),
+    /// Select the bus from the same kernel that owns the claimed listener.
+    pub(crate) fn start_on_bus<B, T, Select, Start>(self, select: Select, start: Start) -> (out: (T, Ghost<B>))
+        where Select: FnOnce(&K) -> B, Start: FnOnce(K, L, B) -> T,
+        requires
+            select.requires((&self.pair().0,)),
+            forall|bus: B| #[trigger] select.ensures((&self.pair().0,), bus)
+                ==> start.requires((self.pair().0, self.pair().1, bus)),
+        ensures select.ensures((&self.pair().0,), out.1@)
+            && start.ensures((self.pair().0, self.pair().1, out.1@), out.0),
     {
-        start(self.kernel, self.listener)
+        let bus = select(&self.kernel);
+        let ghost selected = bus;
+        (start(self.kernel, self.listener, bus), Ghost(selected))
     }
 }
 
