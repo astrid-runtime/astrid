@@ -417,13 +417,14 @@ fn cancelled_sync_with_live_peer(
 
 // A later recovered root can contain other changes. Read the watermark
 // through its overlay/checkpoint selection before issuing a replacement.
-fn publish_after_projected_watermark_recovery<Checkpoint>(
+fn publish_after_projected_watermark_recovery<Checkpoint, Commit>(
     roots: &crate::hosted_recovered_roots::Loaded<u64>, system: u64,
     root: crate::RootState, overlay: &crate::overlay::OverlayMap, checkpoint: Checkpoint,
     live: &mut std::collections::HashMap<u128, u64>, retired: u128,
-    namespace: u64, acknowledged: u64, allocation: u64,
+    namespace: u64, acknowledged: u64, allocation: u64, commit: Commit,
 ) -> (out: Result<Option<u128>, u8>)
     where Checkpoint: FnOnce(crate::RootState, &[u8]) -> Result<Option<Vec<u8>>, u8>,
+        Commit: FnOnce(Vec<u8>, Vec<u8>) -> Result<bool, u8>,
     requires
         vstd::std_specs::btree::btree_map_inv(&roots.roots),
         vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
@@ -443,20 +444,34 @@ fn publish_after_projected_watermark_recovery<Checkpoint>(
         overlay.value_at(crate::hosted_mount_generation::mount_watermark_address())
             matches Some(Some(row)) ==> exists|sequence: u64| sequence >= acknowledged
                 && crate::mount_watermark_codec::decoded_mount_watermark(row@) == Some((namespace, sequence)),
+        forall|before: Vec<u8>, next: Vec<u8>|
+            (crate::mount_watermark_codec::decoded_mount_watermark(before@) matches Some((ns, sequence))
+                && ns == namespace && acknowledged <= sequence
+                && crate::mount_watermark_codec::decoded_mount_watermark(next@)
+                    == Some((namespace, (sequence + 1) as u64)))
+            ==> #[trigger] commit.requires((before, next)),
     ensures
         !final(live)@.contains_key(retired),
         roots.roots@.get(system) == Some(root)
             && overlay.value_at(crate::hosted_mount_generation::mount_watermark_address()) == Some(None)
             ==> out == Err(3u8) && final(live)@ == old(live)@,
-        out matches Ok(Some(id)) ==> id != retired && final(live)@ == old(live)@.insert(id, allocation),
+        out matches Ok(Some(id)) ==> id != retired && final(live)@ == old(live)@.insert(id, allocation)
+            && exists|before: Vec<u8>, next: Vec<u8>|
+                #[trigger] commit.ensures((before, next), Ok(true)),
         !(out matches Ok(Some(id))) ==> final(live)@ == old(live)@,
 {
     let watermark = crate::hosted_mount_generation::read_later_mount_watermark(
         roots, &system, root, overlay, checkpoint, namespace, acknowledged, 1u8, 2u8, 3u8, 4u8,
     )?;
+    assert forall|before: Vec<u8>, next: Vec<u8>|
+        crate::mount_watermark_codec::decoded_mount_watermark(before@)
+            == Some((watermark.namespace, watermark.sequence))
+        && crate::mount_watermark_codec::decoded_mount_watermark(next@)
+            == Some((watermark.namespace, (watermark.sequence + 1) as u64))
+        implies #[trigger] commit.requires((before, next)) by {};
     crate::hosted_mount_id_history::reserve_and_publish_after_recovery(
         live, retired, namespace, acknowledged, watermark.namespace, watermark.sequence,
-        allocation, false, Ok(()), 5u8, |_, _| Ok(true),
+        allocation, false, Ok(()), 5u8, commit,
     )
 }
 
