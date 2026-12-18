@@ -346,7 +346,8 @@ proof fn inherit_first_row_key(page: Loaded, keys: Seq<Seq<u8>>, start: int)
 
 /// The root builder keeps the ordered child inventory at each lift. Extend
 /// the leaf first-row certificate to every constructed branch level.
-#[verifier::rlimit(25)]
+#[verifier::spinoff_prover]
+#[verifier::rlimit(50)]
 proof fn first_rows_at_built_level(
     levels: Seq<Seq<Loaded>>, base: Seq<Loaded>, root: Loaded, keys: Seq<Seq<u8>>, depth: int,
 )
@@ -473,15 +474,74 @@ proof fn decoded_checkpoint_row_layout<E, Validate: Fn(&[u8]) -> Result<(), E>>(
     rebuilt_checkpoint_row_layout(levels, leaves, root, rows, depth);
 }
 
+proof fn transfer_page_reference(
+    source: Seq<crate::ObjectReference>, target: Seq<crate::ObjectReference>,
+    at: int, expected: (Seq<u8>, ObjectId, crate::ReferenceKind),
+)
+    requires 0 <= at < source.len(), at < target.len(),
+        source[at].fields() == target[at].fields(),
+        source[at].fields() == expected,
+    ensures target[at].fields() == expected,
+{
+}
+
+#[verifier::spinoff_prover]
 proof fn transfer_page_parse<E, Validate: Fn(&[u8]) -> Result<(), E>>(
     page: Loaded, from_disk: &crate::ObjectRecord, original: &crate::ObjectRecord, validate: Validate,
 )
     requires from_disk.contents().2 == original.contents().2,
-        from_disk.contents().3 == original.contents().3,
+        from_disk.contents().3.len() == original.contents().3.len(),
+        forall|i: int| 0 <= i < original.contents().3.len() ==>
+            #[trigger] original.contents().3[i].fields() == from_disk.contents().3[i].fields(),
         from_disk.contents().0 == original.contents().0,
         crate::checkpoint_record::parsed(original, page.node, validate),
     ensures crate::checkpoint_record::parsed(from_disk, page.node, validate),
 {
+    use crate::{checkpoint_branch, checkpoint_header as header, checkpoint_leaf_record as leaf};
+    let bytes = original.contents().2;
+    let source = original.contents().3;
+    let target = from_disk.contents().3;
+    match page.node {
+        crate::checkpoint_page::Node::Leaf(decoded) => {
+            let (h, start) = choose|h: checkpoint_branch::Header, start: usize|
+                #[trigger] header::present(bytes, header::Kind::Leaf, h, start)
+                && leaf::body(bytes, source, start, h, validate, Ok(decoded));
+            let rows = decoded.entries@;
+            let end = (bytes.len() as usize, source.len() as usize);
+            let paths = choose|paths: Seq<(usize, usize)>|
+                #[trigger] crate::checkpoint_entries::layout(bytes, source, start, end, rows, paths, validate);
+            assert forall|i: int| 0 <= i < rows.len() implies
+                crate::checkpoint_entries::row_at(bytes, target, i, paths[i], paths[i + 1], #[trigger] rows[i], validate)
+            by {
+                assert(crate::checkpoint_entries::row_at(bytes, source, i, paths[i], paths[i + 1], rows[i], validate));
+                if rows[i].value is Spilled {
+                    let at = paths[i].1 as int;
+                    assert(0 <= at < source.len());
+                    transfer_page_reference(source, target, at, source[at].fields());
+                }
+            }
+            assert(crate::checkpoint_entries::layout(bytes, target, start, end, rows, paths, validate));
+            assert(leaf::body(bytes, target, start, h, validate, Ok(decoded)));
+        },
+        crate::checkpoint_page::Node::Branch(decoded) => {
+            let (h, start) = choose|h: checkpoint_branch::Header, start: usize|
+                #[trigger] header::present(bytes, header::Kind::Branch, h, start)
+                && h.field_outcome(bytes, source, start, validate, Ok(decoded));
+            let rows = decoded.children@;
+            let end = bytes.len() as usize;
+            let paths = choose|paths: Seq<usize>|
+                #[trigger] checkpoint_branch::layout(bytes, source, start, end, decoded.level, rows, paths, validate);
+            assert forall|i: int| 0 <= i < rows.len() implies checkpoint_branch::row_at(
+                bytes, target, i, paths[i], paths[i + 1], decoded.level, #[trigger] rows[i], validate)
+            by {
+                assert(checkpoint_branch::row_at(bytes, source, i, paths[i], paths[i + 1], decoded.level, rows[i], validate));
+                assert(0 <= i < source.len());
+                transfer_page_reference(source, target, i, source[i].fields());
+            }
+            assert(checkpoint_branch::layout(bytes, target, start, end, decoded.level, rows, paths, validate));
+            assert(h.field_outcome(bytes, target, start, validate, Ok(decoded)));
+        },
+    }
 }
 
 /// Transfer the built-page certificates to the records actually recovered
@@ -501,7 +561,6 @@ proof fn recovered_checkpoint_row_layout<E, Validate: Fn(&[u8]) -> Result<(), E>
             &&& recovered.contains_key(page.object)
             &&& crate::checkpoint_record::parsed(&built[page.object], page.node, validate)
             &&& recovered[page.object].same_contents(&built[page.object])
-            &&& recovered[page.object].contents().3 == built[page.object].contents().3
         },
     ensures level_first_rows(levels[depth], rows.map(|_: int, row: Row| row.key@)),
         page_row_start(levels[depth], levels[depth].len()) == rows.len(),
@@ -518,6 +577,51 @@ proof fn recovered_checkpoint_row_layout<E, Validate: Fn(&[u8]) -> Result<(), E>
         transfer_page_parse(page, &from_disk, &original, validate);
     }
     decoded_checkpoint_row_layout(levels, leaves, root, rows, recovered, validate, depth);
+}
+
+/// Close the record comparison using the production arena wire format.
+#[verifier::spinoff_prover]
+proof fn checkpoint_layout_from_retained_frames<E, Validate: Fn(&[u8]) -> Result<(), E>>(
+    levels: Seq<Seq<Loaded>>, leaves: Seq<Loaded>, root: Loaded, rows: Seq<Row>,
+    built: Map<ObjectId, crate::ObjectRecord>, recovered: Map<ObjectId, crate::ObjectRecord>,
+    frames: Map<ObjectId, Seq<u8>>, scheme: crate::root_wire::Scheme, validate: Validate, depth: int,
+)
+    requires branch::rooted(levels, leaves, root), 0 <= depth < levels.len(),
+        coalesce::row_images(leaves) == window::images(rows),
+        forall|i: int| 0 <= i < leaves.len() ==> (#[trigger] leaves[i]).node is Leaf,
+        scheme.algorithm@ != seq![0u8, 0u8], scheme.construction@ != seq![0u8, 0u8],
+        forall|level: int, i: int| 0 <= level < levels.len() && 0 <= i < levels[level].len() ==> {
+            let page = #[trigger] levels[level][i];
+            let id = page.object;
+            &&& built.contains_key(id) && recovered.contains_key(id) && frames.contains_key(id)
+            &&& crate::checkpoint_record::parsed(&built[id], page.node, validate)
+            &&& crate::ObjectRecord::labels_ordered(built[id].contents().3)
+            &&& frames[id].len() <= usize::MAX
+            &&& frames[id] == crate::recovered_record::encoding(scheme, id, built[id])
+            &&& crate::verified_record::record_at(frames[id], 40, scheme, recovered[id])
+        },
+    ensures level_first_rows(levels[depth], rows.map(|_: int, row: Row| row.key@)),
+        page_row_start(levels[depth], levels[depth].len()) == rows.len(),
+{
+    hide(crate::checkpoint_record::parsed);
+    hide(crate::verified_record::record_at);
+    hide(crate::recovered_record::encoding);
+    assert forall|level: int, i: int| 0 <= level < levels.len() && 0 <= i < levels[level].len() implies {
+        let page = #[trigger] levels[level][i];
+        &&& built.contains_key(page.object)
+        &&& recovered.contains_key(page.object)
+        &&& crate::checkpoint_record::parsed(&built[page.object], page.node, validate)
+        &&& recovered[page.object].same_contents(&built[page.object])
+    } by {
+        let id = levels[level][i].object;
+        let bytes = frames[id];
+        let original = built[id];
+        let observed = recovered[id];
+        crate::hosted_record_roundtrip::canonical_shape(bytes, original, scheme, id);
+        crate::hosted_record_roundtrip::unique_record(bytes, scheme, observed, original);
+        assert(observed.same_contents(&original));
+    }
+    recovered_checkpoint_row_layout(levels, leaves, root, rows, built, recovered, validate, depth);
 }
 
 /// The production branch summary counts the entries preceding each child.

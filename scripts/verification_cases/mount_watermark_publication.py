@@ -12,8 +12,8 @@ def defects():
             Path("verification/hosted_watermark_leaf_rebuild.rs"),
             lambda text: replace_once(
                 text,
-                "        from_disk.contents().3 == original.contents().3,",
-                "        from_disk.contents().3.len() == original.contents().3.len(),",
+                "        source[at].fields() == target[at].fields(),",
+                "        source[at].fields().0.len() == target[at].fields().0.len(),",
             ),
         ),
         (
