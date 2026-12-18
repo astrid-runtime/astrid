@@ -338,8 +338,8 @@ async fn raw_json_terminal_response_surfaces_text_and_finalizes() {
     assert_eq!(text, "hello");
 }
 
-#[tokio::test]
-async fn daemon_close_before_terminal_response_is_an_error() {
+#[tokio::test(start_paused = true)]
+async fn daemon_close_after_a_partial_response_reports_what_was_accepted() {
     let session_id = SessionId::from_uuid(Uuid::new_v4());
     let mut source = DeterministicSource::new([ReadStep::Message(Box::new(response(
         "partial",
@@ -355,7 +355,141 @@ async fn daemon_close_before_terminal_response_is_an_error() {
     .await
     .unwrap_err();
 
-    assert!(matches!(error, HeadlessError::Disconnected));
+    assert!(
+        matches!(
+            error,
+            HeadlessError::Disconnected {
+                frames: 1,
+                partial_bytes: 7
+            }
+        ),
+        "{error:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn daemon_close_without_a_run_frame_is_an_error() {
+    let session_id = SessionId::from_uuid(Uuid::new_v4());
+    let mut source = DeterministicSource::new([]);
+    let error = collect_response(
+        &mut source,
+        &session_id,
+        formatter::OutputFormat::Json,
+        Duration::from_secs(1),
+    )
+    .await
+    .unwrap_err();
+
+    assert!(
+        matches!(
+            error,
+            HeadlessError::Disconnected {
+                frames: 0,
+                partial_bytes: 0
+            }
+        ),
+        "{error:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn frames_for_another_session_are_not_counted_for_this_run() {
+    let session_id = SessionId::from_uuid(Uuid::new_v4());
+    let other_session = SessionId::from_uuid(Uuid::new_v4());
+    let mut source = DeterministicSource::new([ReadStep::Message(Box::new(response(
+        "other",
+        true,
+        &other_session,
+    )))]);
+    let error = collect_response(
+        &mut source,
+        &session_id,
+        formatter::OutputFormat::Json,
+        Duration::from_secs(1),
+    )
+    .await
+    .unwrap_err();
+
+    assert!(
+        matches!(
+            error,
+            HeadlessError::Disconnected {
+                frames: 0,
+                partial_bytes: 0
+            }
+        ),
+        "{error:?}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn socket_eof_reports_the_production_source_as_disconnected() {
+    use tokio::io::AsyncWriteExt;
+
+    let session_id = SessionId::from_uuid(Uuid::new_v4());
+    let (stream, mut peer) = tokio::net::UnixStream::pair().unwrap();
+    let mut client = crate::socket_client::SocketClient::from_stream_for_test(
+        stream,
+        session_id.clone(),
+        astrid_core::PrincipalId::new("alice").unwrap(),
+    );
+    let frame = serde_json::to_vec(&response("partial", false, &session_id)).unwrap();
+    peer.write_u32(u32::try_from(frame.len()).unwrap())
+        .await
+        .unwrap();
+    peer.write_all(&frame).await.unwrap();
+    peer.shutdown().await.unwrap();
+
+    let error = collect_response(
+        &mut client,
+        &session_id,
+        formatter::OutputFormat::Json,
+        Duration::from_mins(1),
+    )
+    .await
+    .unwrap_err();
+
+    assert!(
+        matches!(
+            error,
+            HeadlessError::Disconnected {
+                frames: 1,
+                partial_bytes: 7
+            }
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn lost_response_is_an_error_that_names_the_session() {
+    let session_id = SessionId::from_uuid(Uuid::new_v4());
+    let error = collection_failure(
+        HeadlessError::Disconnected {
+            frames: 2,
+            partial_bytes: 11,
+        },
+        &session_id,
+    )
+    .unwrap_err();
+    let rendered = format!("{error:#}");
+
+    assert!(rendered.contains(&session_id.0.to_string()), "{rendered}");
+    assert!(
+        rendered.contains("accepted 2 run frame(s), collected 11 byte(s)"),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn idle_timeout_keeps_its_reported_exit_code() {
+    let session_id = SessionId::from_uuid(Uuid::new_v4());
+
+    assert_eq!(
+        collection_failure(HeadlessError::IdleTimeout { timeout_secs: 7 }, &session_id).unwrap(),
+        TIMEOUT_EXIT_CODE
+    );
 }
 
 #[tokio::test]
