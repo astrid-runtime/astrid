@@ -18,16 +18,12 @@ pub(crate) open spec fn compaction_moves(
     staged_journal:Seq<char>,active_journal:Seq<char>,
 ) -> bool {
     &&& items.len()>=2
-    &&& items[0].fields_spec().0==2
-    &&& items[0].fields_spec().1.name()==staged_arena
-    &&& items[0].fields_spec().2.name()==active_arena
-    &&& items[1].fields_spec().0==2
-    &&& items[1].fields_spec().1.name()==staged_journal
-    &&& items[1].fields_spec().2.name()==active_journal
+    &&& wire::move_view(items[0])==(2u8,staged_arena,active_arena)
+    &&& wire::move_view(items[1])==(2u8,staged_journal,active_journal)
     &&& forall|i:int| 2<=i<items.len() ==> {
-        let entry=(#[trigger] items[i]).fields_spec();
-        &&& entry.1.name()!=active_arena && entry.1.name()!=active_journal
-        &&& entry.2.name()!=active_arena && entry.2.name()!=active_journal
+        let (_,source,destination)=#[trigger] wire::move_view(items[i]);
+        &&& source!=active_arena && source!=active_journal
+        &&& destination!=active_arena && destination!=active_journal
     }
 }
 
@@ -60,8 +56,8 @@ proof fn preserve_active<V>(
     requires
         2<=n<states.len(),states.len()==items.len()+1,moves::metadata_trace(items,states),
         forall|i:int| 2<=i<items.len() ==> {
-            let entry=(#[trigger] items[i]).fields_spec();
-            entry.1.name()!=key.name() && entry.2.name()!=key.name()
+            let (_,source,destination)=#[trigger] wire::move_view(items[i]);
+            source!=key.name() && destination!=key.name()
         },
         states[2].contains_key(key),
     ensures states[n].contains_key(key),states[n][key]==states[2][key],
@@ -71,6 +67,8 @@ proof fn preserve_active<V>(
     if n>2 {
         preserve_active(items,states,key,n-1);
         let selected=move_keys(items,states,n-1);
+        let (_,source,destination)=wire::move_view(items[n-1]);
+        assert(source!=key.name() && destination!=key.name());
         assert(selected.0!=key && selected.1!=key);
     }
 }
@@ -110,6 +108,7 @@ proof fn selected_pair<V>(
 /// select the prepared pair after all of this compaction's moves are replayed.
 pub(crate) fn replay_compaction_pair<V>(
     regions:&mut BTreeMap<VolumeRegion,V>,bytes:&[u8],
+    Ghost(original):Ghost<Seq<VolumeMetadataMutation>>,Ghost(written):Ghost<Seq<int>>,
     Ghost(staged_arena):Ghost<Seq<char>>,Ghost(active_arena):Ghost<Seq<char>>,Ghost(arena):Ghost<V>,
     Ghost(staged_journal):Ghost<Seq<char>>,Ghost(active_journal):Ghost<Seq<char>>,Ghost(journal):Ghost<V>,
 ) -> (out:Result<(),ReplayError>)
@@ -121,9 +120,9 @@ pub(crate) fn replay_compaction_pair<V>(
             &&& key.name()==staged_arena ==> old(regions)@[key]==arena
             &&& key.name()==staged_journal ==> old(regions)@[key]==journal
         },
-        forall|items:Vec<VolumeMetadataMutation>|
-            #[trigger] wire::read_metadata.ensures((bytes,wire::MAX_METADATA_MUTATIONS),Ok(items))
-            ==> compaction_moves(items@,staged_arena,active_arena,staged_journal,active_journal),
+        wire::encoding_trace(original,bytes@,written,wire::describe_move),
+        written.len()==original.len()+1,original.len()<=u16::MAX,
+        compaction_moves(original,staged_arena,active_arena,staged_journal,active_journal),
     ensures
         btree_map_inv(final(regions)),
         out.is_ok() ==> exists|a:VolumeRegion,j:VolumeRegion|
@@ -135,11 +134,31 @@ pub(crate) fn replay_compaction_pair<V>(
     let out=hosted_volume_metadata_replay::apply_payload(regions,bytes);
     proof {
         if out.is_ok() {
-            let (items,states)=choose|items:Vec<VolumeMetadataMutation>,states:Seq<Map<VolumeRegion,V>>|
+            let (items,ends,states)=choose|items:Vec<VolumeMetadataMutation>,ends:Seq<usize>,states:Seq<Map<VolumeRegion,V>>|
                 #[trigger] wire::read_metadata.ensures((bytes,wire::MAX_METADATA_MUTATIONS),Ok(items))
+                && #[trigger] wire::move_list(bytes@,items@,ends,&wire::decode_key,wire::construct_move)
+                && ends.last()==bytes.len() && bytes.len()>=2
+                && items.len()==vstd::bytes::spec_u16_from_le_bytes(bytes@.take(2))
                 && #[trigger] moves::batch_trace(items@,states,before,moves::metadata_move_step)
                 && states.len()==items.len()+1 && states.last()==regions@
                 && moves::metadata_trace(items@,states);
+            wire::recovered_metadata_matches_writer(original,bytes@,written,items@,ends);
+            let view=|item:VolumeMetadataMutation| wire::move_view(item);
+            assert(items@.map_values(view).len()==items.len());
+            assert forall|i:int| 0<=i<items.len() implies
+                #[trigger] wire::move_view(items@[i])==wire::move_view(original[i]) by {
+                assert(items@.map_values(view)[i]==original.map_values(view)[i]);
+            }
+            assert forall|i:int| 2<=i<items.len() implies {
+                let (_,source,destination)=#[trigger] wire::move_view(items@[i]);
+                &&& source!=active_arena && source!=active_journal
+                &&& destination!=active_arena && destination!=active_journal
+            } by {
+                let (_,source,destination)=wire::move_view(original[i]);
+                assert(source!=active_arena && source!=active_journal
+                    && destination!=active_arena && destination!=active_journal);
+            }
+            assert(compaction_moves(items@,staged_arena,active_arena,staged_journal,active_journal));
             selected_pair(items@,states,staged_arena,active_arena,arena,staged_journal,active_journal,journal);
         }
     }

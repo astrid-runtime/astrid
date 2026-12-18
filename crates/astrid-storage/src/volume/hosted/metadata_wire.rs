@@ -61,7 +61,8 @@ pub(super) fn construct_move(kind:u8,source:VolumeRegion,destination:VolumeRegio
 
 pub(super) fn read_metadata(bytes:&[u8],max_count:usize)
     -> (out:Result<Vec<VolumeMetadataMutation>,TransactionReadError<MetadataFieldError>>)
-    ensures out matches Ok(items) ==> 0<items.len()<=max_count
+    ensures out matches Ok(items) ==> 0<items.len()<=max_count && bytes.len()>=2
+        && items.len()==vstd::bytes::spec_u16_from_le_bytes(bytes@.take(2))
         && exists|ends:Seq<usize>| #[trigger] move_list(bytes@,items@,ends,&decode_key,construct_move)
             && ends.last()==bytes.len(),
 {
@@ -667,6 +668,54 @@ fn read_emitted_transaction<'a,'b,T:'a,K,E,W,D,C,V>(
     out
 }
 
+proof fn preserve_move_view(
+    item:&VolumeMetadataMutation,wire:MoveBytes<'_>,entry:DecodedMove<'_,VolumeRegion>,result:VolumeMetadataMutation,
+)
+    requires
+            #[trigger] describe_move.ensures((item,),wire)
+            && #[trigger] construct_move.ensures((entry.kind,entry.source,entry.destination),Ok(result))
+            && decode_key.ensures((entry.source_bytes@,),Ok(entry.source))
+            && decode_key.ensures((entry.destination_bytes@,),Ok(entry.destination))
+            && entry.kind==wire.kind && (entry.source_bytes@)@==wire.source@
+            && (entry.destination_bytes@)@==wire.destination@,
+    ensures move_view(result)==move_view(*item),
+{
+    let (_,source,destination)=item.fields_spec();
+    region_key::journal_name_injective(source,&entry.source);
+    region_key::journal_name_injective(destination,&entry.destination);
+}
+
+/// Match recovery's existing decode trace to the original writer trace.
+#[cfg(verus_keep_ghost)]
+pub(super) proof fn recovered_metadata_matches_writer(
+    original:Seq<VolumeMetadataMutation>,bytes:Seq<u8>,written:Seq<int>,
+    recovered:Seq<VolumeMetadataMutation>,read:Seq<usize>,
+)
+    requires
+        encoding_trace(original,bytes,written,describe_move),
+        written.len()==original.len()+1, original.len()<=u16::MAX,
+        move_list(bytes,recovered,read,&decode_key,construct_move),
+        recovered.len()==vstd::bytes::spec_u16_from_le_bytes(bytes.take(2)),
+    ensures recovered.map_values(|item:VolumeMetadataMutation| move_view(item))
+        ==original.map_values(|item:VolumeMetadataMutation| move_view(item)),
+{
+    vstd::bytes::lemma_auto_spec_u16_to_from_le_bytes();
+    assert(bytes.take(2) =~= bytes.subrange(0,2));
+    assert forall|item:&VolumeMetadataMutation,wire:MoveBytes<'_>,entry:DecodedMove<'_,VolumeRegion>,result:VolumeMetadataMutation|
+        #[trigger] describe_move.ensures((item,),wire)
+        && #[trigger] construct_move.ensures((entry.kind,entry.source,entry.destination),Ok(result))
+        && decode_key.ensures((entry.source_bytes@,),Ok(entry.source))
+        && decode_key.ensures((entry.destination_bytes@,),Ok(entry.destination))
+        && entry.kind==wire.kind && (entry.source_bytes@)@==wire.source@
+        && (entry.destination_bytes@)@==wire.destination@ implies move_view(result)==move_view(*item) by {
+        preserve_move_view(item,wire,entry,result);
+    }
+    transaction_round_trip(
+        bytes,original,written,recovered,read,describe_move,&decode_key,construct_move,
+        |item:VolumeMetadataMutation| move_view(item),
+    );
+}
+
 /// Compose the native codec with a trace from the production writer.
 #[cfg(verus_keep_ghost)]
 fn read_emitted_metadata<'a>(
@@ -701,9 +750,7 @@ fn read_emitted_metadata<'a>(
             && decode_key.ensures((entry.destination_bytes@,),Ok(entry.destination))
             && entry.kind==wire.kind && (entry.source_bytes@)@==wire.source@
             && (entry.destination_bytes@)@==wire.destination@ implies move_view(result)==move_view(*item) by {
-            let (_,source,destination)=item.fields_spec();
-            region_key::journal_name_injective(source,&entry.source);
-            region_key::journal_name_injective(destination,&entry.destination);
+            preserve_move_view(item,wire,entry,result);
         }
     }
     let ghost view:spec_fn(VolumeMetadataMutation)->(u8,Seq<char>,Seq<char>)=|item| move_view(item);

@@ -33,7 +33,8 @@ pub(super) fn apply_payload<V>(
         out.is_ok() ==> exists|items:Vec<VolumeMetadataMutation>,ends:Seq<usize>,states:Seq<Map<VolumeRegion,V>>|
             #[trigger] metadata_wire::read_metadata.ensures((bytes,metadata_wire::MAX_METADATA_MUTATIONS),Ok(items))
             && #[trigger] metadata_wire::move_list(bytes@,items@,ends,&metadata_wire::decode_key,metadata_wire::construct_move)
-            && ends.last()==bytes.len()
+            && ends.last()==bytes.len() && bytes.len()>=2
+            && items.len()==vstd::bytes::spec_u16_from_le_bytes(bytes@.take(2))
             && #[trigger] region_move::batch_trace(items@,states,old(regions)@,region_move::metadata_move_step)
             && states.len()==items.len()+1 && states.last()==final(regions)@
             && region_move::metadata_trace(items@,states),

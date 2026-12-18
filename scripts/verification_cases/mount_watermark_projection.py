@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "volume compaction cold replay disregards the writer's move trace",
+            Path("verification/hosted_volume_compaction_replay.rs"),
+            lambda text: replace_once(
+                text,
+                "wire::recovered_metadata_matches_writer(original,bytes@,written,items@,ends);",
+                "wire::recovered_metadata_matches_writer(original,bytes@,Seq::empty(),items@,ends);",
+            ),
+        ),
+        (
             "volume compaction replay substitutes the staged arena for the journal",
             Path("verification/hosted_volume_compaction_replay.rs"),
             lambda text: replace_once(
