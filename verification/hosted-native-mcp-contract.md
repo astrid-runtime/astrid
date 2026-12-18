@@ -68,7 +68,7 @@ reconciliation or the journal publisher. A retry issues the barrier
 again even when the control directory already exists. This native
 startup barrier supplies a distinct observation from the checked
 journal publisher's inner directory sync. The
-[deployment persistence profile](hosted-storage-contract.md#hosted-deployment-persistence-profile)
+[deployment persistence profile](hosted-storage-persistence-contract.md#hosted-deployment-persistence-profile)
 specifies the storage premises needed to interpret both observations
 across power loss, including the durability of enclosing ancestors.
 
