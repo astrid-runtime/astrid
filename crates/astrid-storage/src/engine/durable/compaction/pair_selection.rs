@@ -115,6 +115,58 @@ pub(crate) proof fn recover_installation_cut<N>(
     if installation && applied { active } else { selected }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CleanupBarrier {
+    BeforeIntentRemoval,
+    AfterIntentRemoval,
+}
+
+/// Retire the intent only after cleanup and its directory barrier succeed.
+pub(super) fn finish_publication<D,N:Copy,E>(
+    directory:&D,names:&[N],intent:N,
+    remove:impl Fn(&D,N)->Result<(),E>,
+    sync:impl Fn(&D,CleanupBarrier)->Result<(),E>,
+    before_retire:impl Fn()->Result<(),E>,
+) -> (out:Result<(),E>)
+    requires
+        !names@.contains(intent),
+        forall|n:N| names@.contains(n) ==> #[trigger] remove.requires((directory,n)),
+        sync.requires((directory,CleanupBarrier::BeforeIntentRemoval)),
+        (forall|i:int| 0<=i<names.len() ==> #[trigger] remove.ensures((directory,names@[i]),Ok(())))
+            && sync.ensures((directory,CleanupBarrier::BeforeIntentRemoval),Ok(()))
+            ==> before_retire.requires(()),
+        before_retire.ensures((),Ok(()))
+            && sync.ensures((directory,CleanupBarrier::BeforeIntentRemoval),Ok(()))
+            ==> remove.requires((directory,intent)),
+        remove.ensures((directory,intent),Ok(()))
+            ==> sync.requires((directory,CleanupBarrier::AfterIntentRemoval)),
+    ensures out.is_ok() ==>
+        (forall|i:int| 0<=i<names.len() ==> #[trigger] remove.ensures((directory,names@[i]),Ok(())))
+        && sync.ensures((directory,CleanupBarrier::BeforeIntentRemoval),Ok(()))
+        && sync.ensures((directory,CleanupBarrier::AfterIntentRemoval),Ok(()))
+        && before_retire.ensures((),Ok(()))
+        && remove.ensures((directory,intent),Ok(())),
+{
+    let mut index=0usize;
+    while index<names.len()
+        invariant index<=names.len(),
+            !names@.contains(intent),
+            forall|n:N| names@.contains(n) ==> #[trigger] remove.requires((directory,n)),
+            forall|i:int| 0<=i<index ==> #[trigger] remove.ensures((directory,names@[i]),Ok(())),
+        decreases names.len()-index,
+    {
+        let name=names[index];
+        assert(names@.contains(name));
+        remove(directory,name)?;
+        index+=1;
+    }
+    sync(directory,CleanupBarrier::BeforeIntentRemoval)?;
+    before_retire()?;
+    remove(directory,intent)?;
+    sync(directory,CleanupBarrier::AfterIntentRemoval)?;
+    Ok(())
+}
+
 /// Enumerate the surviving names in recovery's probe order.
 pub(super) fn collect_candidates<N:Copy,E,Probe:Fn(N)->Result<bool,E>>(
     names:&[N],probe:Probe,

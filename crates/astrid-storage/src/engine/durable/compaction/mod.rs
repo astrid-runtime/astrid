@@ -44,8 +44,8 @@ use facts::{encode_current_roots, encode_retained_roots};
 pub use policy::{CompactionRetainedRoot, CompactionRetention, CompactionRootKind};
 pub use proof::{DeterministicCompactionProofVerifier, deterministic_compaction_proof};
 use recovery::{
-    backup_active, cleanup_without_intent, prepare_finish_compaction, promote_compacting,
-    remove_compaction_intent, write_compaction_intent,
+    backup_active, cleanup_without_intent, finish_compaction, promote_compacting,
+    write_compaction_intent,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -622,9 +622,9 @@ where
             ));
         }
         self.fail_if(FaultPoint::AfterCompactionEvidenceReady)?;
-        prepare_finish_compaction(self.hosted_directory()?)?;
-        self.fail_if(FaultPoint::BeforeCompactionIntentRemoval)?;
-        remove_compaction_intent(self.hosted_directory()?)?;
+        finish_compaction(self.hosted_directory()?, || {
+            self.fail_if(FaultPoint::BeforeCompactionIntentRemoval)
+        })?;
         Ok(CompactionReport {
             objects_before: prepared.objects_before,
             objects_after: prepared.objects_after,

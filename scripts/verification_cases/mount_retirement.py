@@ -8,6 +8,26 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "compaction cleanup removes the intent before the directory barrier",
+            Path("crates/astrid-storage/src/engine/durable/compaction/pair_selection.rs"),
+            lambda text: replace_once(
+                text,
+                "    sync(directory,CleanupBarrier::BeforeIntentRemoval)?;\n"
+                "    before_retire()?;\n    remove(directory,intent)?;",
+                "    remove(directory,intent)?;\n"
+                "    sync(directory,CleanupBarrier::BeforeIntentRemoval)?;\n    before_retire()?;",
+            ),
+        ),
+        (
+            "compaction cleanup skips the directory barrier before intent removal",
+            Path("crates/astrid-storage/src/engine/durable/compaction/pair_selection.rs"),
+            lambda text: replace_once(
+                text,
+                "    sync(directory,CleanupBarrier::BeforeIntentRemoval)?;\n",
+                "",
+            ),
+        ),
+        (
             "compaction retry renames the wrong source into the active name",
             Path("crates/astrid-storage/src/engine/durable/compaction/pair_selection.rs"),
             lambda text: replace_once(

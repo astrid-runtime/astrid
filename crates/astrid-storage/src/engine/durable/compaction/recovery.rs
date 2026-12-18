@@ -65,27 +65,24 @@ pub(super) fn promote_compacting(
         .map_err(|source| io_error("promote compacted generation", source))
 }
 
-pub(super) fn prepare_finish_compaction(directory: &cap_std::fs::Dir) -> Result<(), DurableError> {
-    for file in [
-        ARENA_PREVIOUS,
-        ROOTS_PREVIOUS,
-        ARENA_COMPACTING,
-        ROOTS_COMPACTING,
-        COMPACTION_INTENT_TEMP,
-    ] {
-        remove_capability_file_if_exists(directory, file)?;
-    }
-    sync_store_directory_capability(directory)
-}
-
-pub(super) fn remove_compaction_intent(directory: &cap_std::fs::Dir) -> Result<(), DurableError> {
-    remove_capability_file_if_exists(directory, COMPACTION_INTENT_FILE)?;
-    sync_store_directory_capability(directory)
-}
-
-fn finish_compaction(directory: &cap_std::fs::Dir) -> Result<(), DurableError> {
-    prepare_finish_compaction(directory)?;
-    remove_compaction_intent(directory)
+pub(super) fn finish_compaction(
+    directory: &cap_std::fs::Dir,
+    before_retire: impl Fn() -> Result<(), DurableError>,
+) -> Result<(), DurableError> {
+    super::pair_selection::finish_publication(
+        directory,
+        &[
+            ARENA_PREVIOUS,
+            ROOTS_PREVIOUS,
+            ARENA_COMPACTING,
+            ROOTS_COMPACTING,
+            COMPACTION_INTENT_TEMP,
+        ],
+        COMPACTION_INTENT_FILE,
+        remove_capability_file_if_exists,
+        |directory, _| sync_store_directory_capability(directory),
+        before_retire,
+    )
 }
 
 pub(super) fn cleanup_without_intent(directory: &cap_std::fs::Dir) -> Result<(), DurableError> {
@@ -156,7 +153,7 @@ where
             "recovered GC evidence differs from its prepared bundle",
         ));
     }
-    finish_compaction(store_root)
+    finish_compaction(store_root, || Ok(()))
 }
 
 fn rebase_representation_authority<I: PersistentObjectIdentity>(
