@@ -311,10 +311,14 @@ fn cancelled_sync_with_live_peer(id: u64, allocation: u64) -> (out: (Result<u64,
     use vstd::std_specs::hash::hash_map_inv;
     broadcast use vstd::std_specs::hash::group_hash_axioms;
 
+    let pending = HashMap::<u64, u64>::new();
     let live = HashMap::<u64, u64>::new();
     let restarted = crate::lease_model::fresh_boot_mount_lookup(
-        false, live, &retired_id,
-        |pending: &bool| -> (empty: bool) ensures empty == !*pending { !*pending },
+        pending, live, &retired_id,
+        |pending: &HashMap<u64, u64>| -> (empty: bool)
+            requires hash_map_inv(pending),
+            ensures empty == pending@.is_empty(),
+        { pending.is_empty() },
         |live: &HashMap<u64, u64>| -> (empty: bool)
             requires hash_map_inv(live),
             ensures empty == live@.is_empty(),
