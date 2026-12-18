@@ -265,20 +265,21 @@ fn read_mount_watermark_at_live_root<E, Capture, Read>(
 pub(super) fn read_mount_sequence_at_root<E: Copy, Read>(
     recovered: &crate::hosted_recovered_roots::Loaded<u64>, system: u64,
     namespace: u64, sequence: u64, missing: E, malformed: E, read: Read,
-    Ghost(root): Ghost<crate::RootState>,
+    Ghost(root): Ghost<crate::RootState>, Ghost(committed_row): Ghost<Seq<u8>>,
 ) -> (out: Result<u64, E>)
     where Read: FnOnce(crate::RootState, Vec<u8>) -> Result<Option<Vec<u8>>, E>,
     requires
         vstd::std_specs::btree::btree_map_inv(&recovered.roots),
         vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
         recovered.roots@.get(system) == Some(root),
+        crate::mount_watermark_codec::decoded_mount_watermark(committed_row)
+            == Some((namespace, sequence)),
         recovered.history@.get(system) matches Some(entry) && entry.0 == root,
         forall|key: Vec<u8>| key@ == mount_watermark_address()
             ==> #[trigger] read.requires((root, key)),
         forall|key: Vec<u8>, row: Vec<u8>| key@ == mount_watermark_address()
             && #[trigger] read.ensures((root, key), Ok(Some(row)))
-            ==> crate::mount_watermark_codec::decoded_mount_watermark(row@)
-                == Some((namespace, sequence)),
+            ==> row@ == committed_row,
     ensures
         (forall|key: Vec<u8>, result: Result<Option<Vec<u8>>, E>|
             key@ == mount_watermark_address() && #[trigger] read.ensures((root, key), result)
@@ -286,7 +287,7 @@ pub(super) fn read_mount_sequence_at_root<E: Copy, Read>(
             ==> out == Ok(sequence),
         out matches Ok(found) ==> found == sequence
             && exists|key: Vec<u8>, row: Vec<u8>| key@ == mount_watermark_address()
-                && #[trigger] read.ensures((root, key), Ok(Some(row))),
+                && #[trigger] read.ensures((root, key), Ok(Some(row))) && row@ == committed_row,
 {
     let key = crate::encoding::composite(b"system:control:mount-watermark", b"sequence-v1");
     assert(key@ == mount_watermark_address());

@@ -283,7 +283,8 @@ fn cancelled_sync_with_live_peer(
     id: u128, allocation: u64,
     namespace: u64, retired_sequence: u64, recovered: u64, admissions: &[(u64, u128, u64, bool)],
     recovered_roots: &crate::hosted_recovered_roots::Loaded<u64>, system: u64,
-    Ghost(recovered_root): Ghost<crate::RootState>, recovered_row: Vec<u8>, history: Ghost<Seq<(u64, u64)>>, indices: Ghost<(int, int)>,
+    Ghost(recovered_root): Ghost<crate::RootState>, recovered_row: Vec<u8>,
+    Ghost(rows_by_root): Ghost<Map<crate::RootState, Seq<u8>>>, history: Ghost<Seq<(u64, u64)>>, indices: Ghost<(int, int)>,
 ) -> (out: (Result<u64, u8>, bool))
     requires
         vstd::std_specs::btree::btree_map_inv(&recovered_roots.roots),
@@ -293,7 +294,9 @@ fn cancelled_sync_with_live_peer(
         namespace < (1u64 << 58),
         ((id >> 80) << 10) | ((id >> 66) & 0x3ff) == namespace as u128,
         recovered < u64::MAX,
-        crate::mount_watermark_codec::decoded_mount_watermark(recovered_row@)
+        rows_by_root.contains_key(recovered_root),
+        recovered_row@ == rows_by_root[recovered_root],
+        crate::mount_watermark_codec::decoded_mount_watermark(rows_by_root[recovered_root])
             == Some((namespace, recovered)),
         0 <= (indices@).0 <= (indices@).1 < (history@).len(),
         (history@)[(indices@).0] == (namespace, retired_sequence),
@@ -366,7 +369,7 @@ fn cancelled_sync_with_live_peer(
                 key@ == crate::hosted_mount_generation::mount_watermark_address(),
             ensures row matches Ok(Some(bytes)) && bytes@ == row_bytes,
         { Ok(Some(recovered_row)) },
-        Ghost(recovered_root),
+        Ghost(recovered_root), Ghost(rows_by_root[recovered_root]),
     );
     assert(sequence == Ok(recovered));
     let recovered = sequence.ok().unwrap();
