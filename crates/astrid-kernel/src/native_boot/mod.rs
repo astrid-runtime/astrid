@@ -10,15 +10,18 @@ use astrid_storage::{KvQuotaResolver, PrincipalDirectory, RuntimePrincipalStore,
 
 use crate::legacy_migration_barrier::{self, StartupLayout};
 
+type RecoveredNativeBoot =
+    recovered_store::InspectedRecovery<RuntimePrincipalStore, std::fs::File, AstridHome>;
+
 /// Home-bound singleton custody retained through recovery and assembly.
-pub(crate) struct NativeBootAdmission {
+struct NativeBootAdmission {
     home: AstridHome,
     layout: StartupLayout,
     singleton_lock: std::fs::File,
 }
 
 impl NativeBootAdmission {
-    pub(crate) fn acquire(home: &AstridHome) -> io::Result<Self> {
+    fn acquire(home: &AstridHome) -> io::Result<Self> {
         let layout = legacy_migration_barrier::classify_startup(home)?;
         prepare_home(home, layout)?;
         let singleton_lock = crate::socket::acquire_boot_singleton_lock(home)?;
@@ -32,23 +35,19 @@ impl NativeBootAdmission {
         })
     }
 
-    pub(crate) async fn open(
+    async fn open(
         self,
         quota: Arc<dyn KvQuotaResolver<StateOwner>>,
         principals: PrincipalDirectory,
-    ) -> io::Result<(
-        RuntimePrincipalStore,
-        std::fs::File,
-        legacy_migration_barrier::LayoutOrigin,
-    )> {
+    ) -> io::Result<(RecoveredNativeBoot, legacy_migration_barrier::LayoutOrigin)> {
         let recovered = open_state(&self.home, quota, principals, self.layout).await;
-        let (store, singleton_lock) = recovered_store::require_inspection_after_recovery(
+        let boot = recovered_store::recover_for_listener(
             recovered,
             self.singleton_lock,
-            &self.home.run_dir(),
-            |_, run| crate::storage_mount::inspect_previous_launches(run),
+            self.home,
+            |_, home| crate::storage_mount::inspect_previous_launches(&home.run_dir()),
         )?;
-        Ok((store, singleton_lock, self.layout.origin()))
+        Ok((boot, self.layout.origin()))
     }
 }
 

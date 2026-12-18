@@ -33,11 +33,12 @@ async fn fixture() -> (
     let directory = tempfile::tempdir().unwrap();
     let home = AstridHome::from_path(directory.path().join("home"));
     let principals = PrincipalDirectory::default();
-    let (store, singleton, origin) = NativeBootAdmission::acquire(&home)
+    let (boot, origin) = NativeBootAdmission::acquire(&home)
         .unwrap()
         .open(quota(), principals.clone())
         .await
         .unwrap();
+    let (store, singleton, ()) = boot.bind(|_| Ok::<_, io::Error>(())).unwrap();
     assert_eq!(origin, legacy_migration_barrier::LayoutOrigin::Fresh);
     let key = crate::load_or_generate_runtime_key(&home.keys_dir()).unwrap();
     let audit = Arc::new(astrid_audit::AuditLog::in_memory(key));
@@ -77,20 +78,30 @@ async fn open(
     std::fs::File,
     legacy_migration_barrier::LayoutOrigin,
 )> {
-    NativeBootAdmission::acquire(home)?
+    let (boot, origin) = NativeBootAdmission::acquire(home)?
         .open(quota(), PrincipalDirectory::default())
-        .await
+        .await?;
+    let (store, singleton, ()) = boot.bind(|_| Ok::<_, io::Error>(()))?;
+    Ok((store, singleton, origin))
 }
 
 #[tokio::test]
 async fn native_boot_refuses_an_uninspectable_projection_root() {
-    let (_directory, home, store, singleton, _ledger) = fixture().await;
+    let (directory, home, store, singleton, _ledger) = fixture().await;
     let projection_root = home.run_dir().join("process-storage");
     astrid_core::platform_fs::atomic_write_private_file(&projection_root, b"preserve").unwrap();
     drop(store);
     drop(singleton);
 
-    let result = open(&home).await;
+    let result = crate::Kernel::boot_configured_in_home(
+        home.clone(),
+        astrid_core::SessionId::new(),
+        directory.path().join("workspace"),
+        Default::default(),
+        WorkspaceLayout::default(),
+        |_| panic!("boot policy ran after retained-root inspection failed"),
+    )
+    .await;
     let Err(error) = result else {
         panic!("boot accepted an invalid projection root");
     };
@@ -100,6 +111,7 @@ async fn native_boot_refuses_an_uninspectable_projection_root() {
             .contains("inspect retained projection root")
     );
     assert_eq!(std::fs::read(&projection_root).unwrap(), b"preserve");
+    assert!(!home.socket_path().try_exists().unwrap());
 
     std::fs::remove_file(projection_root).unwrap();
     assert!(

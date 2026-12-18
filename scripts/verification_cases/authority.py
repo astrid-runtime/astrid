@@ -16,6 +16,17 @@ def defects():
     storage = "recovery_observes_acknowledged_markers"
     return [
         (
+            "native listener receives recovered custody before retained-root inspection",
+            Path("crates/astrid-kernel/src/native_boot/recovered_store.rs"),
+            lambda text: replace_once(
+                text,
+                "    let (store, custody) = require_inspection_after_recovery(\n"
+                "        recovered, custody, &home, inspect,\n"
+                "    )?;",
+                "    let store = recovered?;",
+            ),
+        ),
+        (
             "daemon boot receives lifecycle custody after failed containment reconciliation",
             Path("crates/astrid-daemon/src/native_lifecycle.rs"),
             lambda text: replace_once(

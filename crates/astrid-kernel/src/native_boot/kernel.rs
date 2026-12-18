@@ -107,10 +107,10 @@ impl Kernel {
 
         // Open the authoritative state store. First cutover imports and
         // verifies legacy SurrealKV under the singleton lock before serving.
-        let (principal_store, singleton_lock, layout_origin) = boot_admission
+        let (boot, layout_origin) = boot_admission
             .open(quota, principal_directory.clone())
             .await?;
-        let kv = principal_store.kv();
+        let kv = boot.store().kv();
         // TODO: clear ephemeral keys (e: prefix) on boot when the key
         // lifecycle tier convention is established.
 
@@ -122,22 +122,18 @@ impl Kernel {
         // `kernel.runtime_key` mint tokens the approval interceptor's validator
         // trusts as issuer.
         let runtime_key = Arc::new(load_or_generate_runtime_key(&home.keys_dir())?);
-        let audit_store = principal_store
+        let audit_store = boot
+            .store()
             .system_control_kv("audit")
             .map_err(|e| std::io::Error::other(format!("Failed to open audit projection: {e}")))?
             .backend();
-        let audit_log = open_audit_log(
-            &home,
-            audit_store,
-            &principal_store,
-            Arc::clone(&runtime_key),
-        )
-        .await?;
+        let audit_log =
+            open_audit_log(&home, audit_store, boot.store(), Arc::clone(&runtime_key)).await?;
 
         // The singleton is held while the native transport binds the endpoint.
         // The OS can queue connections here. No task accepts them until kernel
         // assembly and token publication complete and the listener is claimed.
-        let listener = socket::bind_listener(&home)?;
+        let (principal_store, singleton_lock, listener) = boot.bind(socket::bind_listener)?;
         // Record our PID immediately after acquiring the singleton lock, so the
         // PID on disk always belongs to the process that holds the state-db
         // lock. The CLI reads this to signal a wedged daemon that is no longer

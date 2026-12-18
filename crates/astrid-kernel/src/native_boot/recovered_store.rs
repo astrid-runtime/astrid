@@ -3,6 +3,61 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Recovered native state with a successful retained-root inspection.
+pub(super) struct InspectedRecovery<S, C, H> {
+    store: S,
+    custody: C,
+    home: H,
+}
+
+impl<S, C, H> InspectedRecovery<S, C, H> {
+    pub(super) closed spec fn parts(self) -> (S, C, H) {
+        (self.store, self.custody, self.home)
+    }
+
+    pub(super) fn store(&self) -> (store: &S)
+        ensures *store == self.parts().0,
+    {
+        &self.store
+    }
+
+    /// Bind using the inspected home while the same custody is still held.
+    pub(super) fn bind<L, E, Bind: FnOnce(&H) -> Result<L, E>>(
+        self, bind: Bind,
+    ) -> (out: Result<(S, C, L), E>)
+        requires bind.requires((&self.parts().2,)),
+        ensures match out {
+            Ok((store, custody, listener)) => store == self.parts().0
+                && custody == self.parts().1
+                && bind.ensures((&self.parts().2,), Ok(listener)),
+            Err(error) => bind.ensures((&self.parts().2,), Err(error)),
+        },
+    {
+        let listener = bind(&self.home)?;
+        Ok((self.store, self.custody, listener))
+    }
+}
+
+pub(super) fn recover_for_listener<S, C, H, E, Inspect>(
+    recovered: Result<S, E>, custody: C, home: H, inspect: Inspect,
+) -> (out: Result<InspectedRecovery<S, C, H>, E>)
+    where Inspect: FnOnce(&C, &H) -> Result<(), E>,
+    requires recovered.is_ok() ==> inspect.requires((&custody, &home)),
+    ensures match recovered {
+        Err(error) => out == Err(error),
+        Ok(store) => match out {
+            Err(error) => inspect.ensures((&custody, &home), Err(error)),
+            Ok(boot) => boot.parts() == (store, custody, home)
+                && inspect.ensures((&custody, &home), Ok(())),
+        },
+    },
+{
+    let (store, custody) = require_inspection_after_recovery(
+        recovered, custody, &home, inspect,
+    )?;
+    Ok(InspectedRecovery { store, custody, home })
+}
+
 /// Hand off the exact recovered store only after retained-root inspection succeeds.
 pub(super) fn require_inspection_after_recovery<S, C, P, E, Inspect>(
     recovered: Result<S, E>, custody: C, run: &P, inspect: Inspect,
