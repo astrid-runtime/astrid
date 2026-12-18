@@ -268,8 +268,12 @@ fn mount_sync_drain_witnesses(id: u64, allocation: u64)
         &mut failed, 0, id, allocation, 2, 3, Some(&backing), 0, Ok(()), Err(1),
         |_| (), || (),
     );
-    let failed_drain = failed.observe_drain();
-    assert(failed_drain.is_some());
+    let retired_after_failure = crate::hosted_runtime_work::native_mount_revocation_receipt(
+        &failed, &connections, true, true, true,
+        id, allocation, allocation, &Err::<(), ()>(()), Some(allocation),
+        String::new(), String::new(), Ok(()), true, String::new(),
+    );
+    assert(retired_after_failure == Ok(id));
     (success, refused)
 }
 
