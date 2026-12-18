@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "native journal payload collection repeats the first accepted entry",
+            Path("crates/astrid-storage/src/engine/durable/frontier.rs"),
+            lambda text: replace_once(
+                text,
+                "        frames.push(select(&group[i]));",
+                "        frames.push(select(&group[0]));",
+            ),
+        ),
+        (
             "journal publication returns a different submitter's completion",
             Path("verification/hosted_acknowledged_root.rs"),
             lambda text: replace_once(

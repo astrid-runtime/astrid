@@ -367,8 +367,8 @@ proof fn recover_watermark_after_acknowledged_transition<'a,P,D,C,H,W>(
         exists|sequence:u64| #[trigger] crate::mount_watermark_codec::decoded_mount_watermark(
             values[table[row.key].0])==Some((namespace,sequence)) && minimum<=sequence,
 {
-    let (location,finish,body)=crate::hosted_acknowledged_root::acknowledged_native_batch_frame(
-        payloads,hash,base,flushed,encoded,locations,batch_index,limit,ack,
+    let (location,finish,body)=crate::hosted_acknowledged_root::native_batch_frame(
+        payloads,hash,base,flushed,encoded,locations,batch_index,limit,
     );
     assert(location==row.loc && finish==retained_end && body==row.payload(scheme));
     certify_packed_transition(row,flushed,scheme,limit,hash);
