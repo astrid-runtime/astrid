@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "compaction watermark recovery scans the arena instead of the journal",
+            Path("verification/hosted_volume_compaction_replay.rs"),
+            lambda text: replace_once(
+                text,
+                "    let (_arena,mut journal)=match open_recovered_compaction_pair(",
+                "    let (mut journal,_arena)=match open_recovered_compaction_pair(",
+            ),
+        ),
+        (
             "compaction recovery swaps the opened arena and journal",
             Path("verification/hosted_volume_compaction_replay.rs"),
             lambda text: replace_once(

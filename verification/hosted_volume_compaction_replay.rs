@@ -7,6 +7,11 @@ use crate::hosted_volume_operation::{
 };
 use crate::hosted_volume_record::{RECORD_FIXED_BYTES, RECORD_MAGIC};
 use crate::positional_read::Media;
+use crate::{RootState, arena_frame, frame_repair::FrameReader, root_wire};
+use crate::hosted_cold_journal::{self as cold, Row, native_checkpoint};
+use crate::hosted_cold_snapshot as snapshot;
+use crate::hosted_journal_scan::{self, ScanError};
+use crate::mount_watermark_codec::decoded_mount_watermark;
 use crate::hosted_volume_metadata_mutation::VolumeMetadataMutation;
 use crate::hosted_volume_metadata_replay::{self, ReplayError};
 use crate::hosted_volume_metadata_wire as wire;
@@ -527,6 +532,8 @@ pub(crate) fn open_recovered_compaction_pair<V,F,E,A,J>(
     ensures out matches Ok((arena,journal)) ==> {
         &&& target(arena)==(container,"objects.arena"@) && image(arena)==arena_bytes
         &&& target(journal)==(container,"roots.journal"@) && image(journal)==journal_bytes
+        &&& open_arena.ensures((volume,),Ok(arena))
+        &&& open_journal.ensures((volume,),Ok(journal))
     },
 {
     let opened=crate::recovery_barrier::open_recovery_regions(volume,open_arena,open_journal);
@@ -542,6 +549,89 @@ pub(crate) fn open_recovered_compaction_pair<V,F,E,A,J>(
         }
     }
     opened
+}
+
+pub(crate) enum ReplacementRecoveryError<O,S> {
+    Open(O),
+    Scan(S),
+}
+
+/// Run snapshot recovery on the journal opened from the recovered
+/// volume, then carry the acknowledged logical watermark forward.
+pub(crate) fn recover_opened_compaction_watermark<V,R:FrameReader,P:Ord,E,A,J,D,C,H>(
+    volume:&V,open_arena:A,open_journal:J,end:u64,limit:u64,
+    scheme:root_wire::Scheme,decode:D,recode:C,hash:H,
+    regions:Ghost<Map<VolumeRegion,Seq<u8>>>,container:Ghost<int>,
+    arena_bytes:Ghost<Seq<u8>>,journal_bytes:Ghost<Seq<u8>>,
+    image:Ghost<snapshot::Image<P>>,rows:Ghost<Seq<Row<P>>>,names:Ghost<spec_fn(P)->Seq<u8>>,
+    Ghost(prior):Ghost<Map<P,(RootState,u64)>>,Ghost(owner):Ghost<P>,
+    Ghost(namespace):Ghost<u64>,Ghost(minimum):Ghost<u64>,Ghost(values):Ghost<Map<RootState,Seq<u8>>>,
+) -> (out:Result<BTreeMap<P,(RootState,u64)>,ReplacementRecoveryError<E,ScanError<P,R::Error>>>)
+    where A:FnOnce(&V)->Result<R,E>,J:FnOnce(&V)->Result<R,E>,
+        D:Fn(&[u8])->Option<P>+Copy,C:Fn(&P)->Vec<u8>+Copy,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
+    requires
+        open_arena.requires((volume,)),open_journal.requires((volume,)),
+        exists|a:VolumeRegion,j:VolumeRegion|
+            a.name()=="objects.arena"@ && j.name()=="roots.journal"@
+            && regions@.contains_key(a) && regions@.contains_key(j)
+            && regions@[a]==arena_bytes@ && regions@[j]==journal_bytes@,
+        forall|file:R| #[trigger] open_arena.ensures((volume,),Ok(file))
+            ==> file.target().0==container@
+            && file.target().1.map_values(|b:u8| b as char)=="objects.arena"@
+            && (forall|key:VolumeRegion| #[trigger] regions@.contains_key(key)
+                && key.name()=="objects.arena"@ ==> file.image()==regions@[key]),
+        forall|file:R| #[trigger] open_journal.ensures((volume,),Ok(file))
+            ==> file.target().0==container@ && file.position()==0
+            && file.target().1.map_values(|b:u8| b as char)=="roots.journal"@
+            && (forall|key:VolumeRegion| #[trigger] regions@.contains_key(key)
+                && key.name()=="roots.journal"@ ==> file.image()==regions@[key]),
+        end==journal_bytes@.len(),
+        cold::certified(Some(image),rows@,journal_bytes@,names@,scheme,limit,hash),
+        vstd::laws_cmp::obeys_cmp::<P>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<P>(),
+        forall|b:&[u8]| #[trigger] decode.requires((b,)),
+        forall|p:&P| #[trigger] recode.requires((p,)),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((arena_frame::ROOT_MAGIC,n,b)),
+        forall|p:P,b:&[u8],v:Option<P>| b@==#[trigger] (names@)(p) && #[trigger] decode.ensures((b,),v)
+            ==> v==Some(p),
+        snapshot::captures_roots(image@,prior),prior.contains_key(owner),
+        values.contains_key(prior[owner].0),
+        decoded_mount_watermark(values[prior[owner].0])==Some((namespace,minimum)),
+        forall|i:int| 0<=i<rows@.len() && (#[trigger] rows@[i].binding()).0==owner
+            && rows@[i].binding().1.is_some()
+            ==> hosted_journal_scan::watermark_preserved(
+                values,rows@[i].binding().1.unwrap(),rows@[i].binding().2,namespace),
+    ensures out matches Ok(table) ==> {
+        &&& hosted_journal_scan::recovered(table@,journal_bytes@,end,limit,scheme,decode,recode,hash)
+        &&& snapshot::matches_history(image@,rows@,table@)
+        &&& table@.contains_key(owner)
+        &&& prior[owner].0.generation.value()<=table@[owner].0.generation.value()
+        &&& values.contains_key(table@[owner].0)
+        &&& exists|next:u64|
+            #[trigger] decoded_mount_watermark(values[table@[owner].0])==Some((namespace,next))
+            && minimum<=next
+    },
+{
+    let target=Ghost(|file:R| (file.target().0,file.target().1.map_values(|b:u8| b as char)));
+    let readback=Ghost(|file:R| file.image());
+    let (_arena,mut journal)=match open_recovered_compaction_pair(
+        volume,open_arena,open_journal,regions,container,arena_bytes,journal_bytes,target,readback,
+    ) {
+        Ok(pair)=>pair,
+        Err(error)=>return Err(ReplacementRecoveryError::Open(error)),
+    };
+    assert(open_journal.ensures((volume,),Ok(journal)));
+    let table=match native_checkpoint::recover_checkpoint(
+        &mut journal,end,limit,scheme,decode,recode,hash,Some(image),rows,names,
+    ) {
+        Ok(table)=>table,
+        Err(error)=>return Err(ReplacementRecoveryError::Scan(error)),
+    };
+    proof {
+        snapshot::watermark_after_snapshot_replacement(
+            image@,prior,rows@,table@,owner,namespace,minimum,values,
+        );
+    }
+    Ok(table)
 }
 
 }

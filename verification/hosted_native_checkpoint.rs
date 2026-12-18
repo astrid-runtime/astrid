@@ -671,8 +671,9 @@ pub(crate) fn recover_checkpoint<R:scan::FrameReader,P:Ord,D,C,H>(reader:&mut R,
         forall|n:u64,b:&[u8]| #[trigger] hash.requires((frame::ROOT_MAGIC,n,b)),
         forall|p:P,b:&[u8],v:Option<P>| b@==#[trigger] names(p) && #[trigger] decode.ensures((b,),v) ==> v==Some(p),
     ensures final(reader).image()==old(reader).image(),final(reader).target()==old(reader).target(),
-        out matches Ok(t) ==> final(reader).position()==end && btree_map_inv(&t) &&
-            match first {None=>t@==prefix(rows,rows.len()) && consecutive(rows,rows.len()),
+        out matches Ok(t) ==> final(reader).position()==end && btree_map_inv(&t)
+            && crate::hosted_journal_scan::recovered(t@,old(reader).image(),end,limit,scheme,decode,recode,hash)
+            && match first {None=>t@==prefix(rows,rows.len()) && consecutive(rows,rows.len()),
                 Some(img)=>snapshot::matches_history(img@,rows,t@)},
         out matches Err(crate::hosted_journal_scan::ScanError::Frame(at,e,t)) ==> btree_map_inv(&t) &&
             crate::hosted_journal_scan::stopped(final(reader),at,end,e,limit,scheme,decode,recode,hash) &&
