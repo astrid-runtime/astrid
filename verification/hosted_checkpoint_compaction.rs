@@ -9,6 +9,155 @@ use vstd::{laws_cmp::{obeys_cmp, obeys_cmp_concrete_eq, obeys_cmp_deep_eq}, prel
 
 verus! {
 
+spec fn mutation_value(row: crate::delta_mutation::Mutation) -> Option<Result<Seq<u8>, (ObjectId, u64)>> {
+    match row.value { None => None, Some(slot) => Some(slot.slot_view()) }
+}
+
+spec fn same_row(a: crate::delta_mutation::Mutation, b: crate::delta_mutation::Mutation) -> bool {
+    a.key@ == b.key@ && mutation_value(a) == mutation_value(b)
+}
+
+spec fn same_head(a: Head, b: Head) -> bool {
+    match (a, b) {
+        (Head::Checkpoint { .. }, Head::Checkpoint { .. }) => a == b,
+        (Head::Delta { previous, depth, delta_bytes, mutations, totals },
+            Head::Delta { previous: other, depth: d, delta_bytes: bytes, mutations: rows, totals: t }) =>
+            previous == other && depth == d && delta_bytes == bytes && totals == t
+            && mutations@.len() == rows@.len()
+            && (forall|i: int| 0 <= i < mutations@.len() ==>
+                #[trigger] same_row(mutations@[i], rows@[i])),
+        _ => false,
+    }
+}
+
+proof fn same_delta_row<E, F, Left, Right>(
+    bytes: &[u8], other: &[u8], refs: &[crate::ObjectReference], other_refs: &[crate::ObjectReference],
+    start: int, index: usize, end: usize, other_end: usize,
+    left: Left, right: Right, a: crate::delta_mutation::Mutation, b: crate::delta_mutation::Mutation,
+)
+    where Left: FnOnce(&[u8]) -> Option<E>, Right: FnOnce(&[u8]) -> Option<F>,
+    requires
+        bytes@ == other@, refs.len() == other_refs.len(),
+        forall|i: int| 0 <= i < refs.len() ==>
+            (#[trigger] refs@[i]).fields() == (#[trigger] other_refs@[i]).fields(),
+        crate::delta_mutation::decoded(bytes, start, end, refs, index, left, Ok(a)),
+        crate::delta_mutation::decoded(other, start, other_end, other_refs, index, right, Ok(b)),
+    ensures end == other_end, same_row(a, b),
+{
+    if a.value matches Some(crate::checkpoint_value::ValueSlot::Spilled { .. }) {
+        crate::hosted_kv_root_publication::same_selected_reference(
+            refs@, other_refs@, crate::delta_mutation::label_bytes(index as u32), 0, refs.len() as int,
+        );
+    }
+}
+
+proof fn same_delta_rows<E, F, Left, Right>(
+    bytes: &[u8], other: &[u8], refs: &[crate::ObjectReference], other_refs: &[crate::ObjectReference],
+    left: Left, right: Right, rows: Seq<crate::delta_mutation::Mutation>, second: Seq<crate::delta_mutation::Mutation>,
+    path: Seq<usize>, second_path: Seq<usize>, i: nat,
+)
+    where Left: Fn(&[u8]) -> Option<E>, Right: Fn(&[u8]) -> Option<F>,
+    requires
+        bytes@ == other@, refs.len() == other_refs.len(), rows.len() == second.len(), i <= rows.len(),
+        forall|j: int| 0 <= j < refs.len() ==>
+            (#[trigger] refs@[j]).fields() == (#[trigger] other_refs@[j]).fields(),
+        crate::delta_batch::layout(bytes, refs, 37, bytes.len(), rows, path, left),
+        crate::delta_batch::layout(other, other_refs, 37, other.len(), second, second_path, right),
+    ensures path[i as int] == second_path[i as int],
+        forall|j: int| 0 <= j < i ==> #[trigger] same_row(rows[j], second[j]),
+    decreases i,
+{
+    if i > 0 {
+        let j = i - 1;
+        same_delta_rows(bytes, other, refs, other_refs, left, right, rows, second, path, second_path, j as nat);
+        same_delta_row(bytes, other, refs, other_refs, path[j] as int, j as usize,
+            path[i as int], second_path[i as int], left, right, rows[j], second[j]);
+    }
+}
+
+proof fn same_projection_decode<E, F, Left, Right>(
+    left_record: &ObjectRecord, right_record: &ObjectRecord, version: ObjectFormatVersion,
+    left: Left, right: Right, a: Head, b: Head,
+)
+    where Left: Fn(&[u8]) -> Option<E>, Right: Fn(&[u8]) -> Option<F>,
+    requires left_record.same_contents(right_record),
+        projection_record::valid(left_record, version, ROOT_LABEL, left, Ok(a)),
+        projection_record::valid(right_record, version, ROOT_LABEL, right, Ok(b)),
+    ensures same_head(a, b),
+{
+    use vstd::bytes::{lemma_auto_spec_u32_to_from_le_bytes, lemma_auto_spec_u64_to_from_le_bytes};
+    use crate::{delta_recovery::{admitted, Recovered}, delta_header::Header};
+    let aa = left_record.contents();
+    let bb = right_record.contents();
+    lemma_auto_spec_u32_to_from_le_bytes();
+    lemma_auto_spec_u64_to_from_le_bytes();
+    match a {
+        Head::Checkpoint { tree, totals } => {
+            assert(b is Checkpoint);
+            if let Head::Checkpoint { tree: other, totals: other_totals } = b {
+                if tree.is_some() {
+                    assert(aa.3[0].fields() == bb.3[0].fields());
+                }
+                let wire = projection_record::checkpoint_bytes(totals);
+                assert(wire.subrange(1, 9) =~= vstd::bytes::spec_u64_to_le_bytes(totals.entries));
+                assert(wire.subrange(9, 17) =~= vstd::bytes::spec_u64_to_le_bytes(totals.quota_bytes));
+                assert(wire.subrange(1, 9) =~= vstd::bytes::spec_u64_to_le_bytes(other_totals.entries));
+                assert(wire.subrange(9, 17) =~= vstd::bytes::spec_u64_to_le_bytes(other_totals.quota_bytes));
+                assert(totals == other_totals);
+            }
+        },
+        Head::Delta { previous, depth, delta_bytes, mutations, totals } => {
+            assert(b is Delta);
+            if let Head::Delta { previous: next, depth: other_depth, delta_bytes: other_bytes,
+                mutations: other_rows, totals: other_totals } = b {
+                let x = Recovered { previous, depth, delta_bytes, rows: mutations, totals };
+                let y = Recovered { previous: next, depth: other_depth, delta_bytes: other_bytes,
+                    rows: other_rows, totals: other_totals };
+                let (bytes, refs, path) = choose|bytes: &[u8], refs: &[crate::ObjectReference], path: Seq<usize>|
+                    #[trigger] admitted(left_record, left, x, bytes, refs, path);
+                let (second, other_refs, second_path) = choose|
+                    bytes: &[u8], refs: &[crate::ObjectReference], path: Seq<usize>|
+                    #[trigger] admitted(right_record, right, y, bytes, refs, path);
+                crate::hosted_kv_root_publication::same_selected_reference(
+                    refs@, other_refs@, crate::delta_header::PREVIOUS@, 0, refs.len() as int,
+                );
+                let xh = Header { depth, delta_bytes, entries: totals.entries, quota_bytes: totals.quota_bytes,
+                    count: mutations@.len() as u32 };
+                let yh = Header { depth: other_depth, delta_bytes: other_bytes, entries: other_totals.entries,
+                    quota_bytes: other_totals.quota_bytes, count: other_rows@.len() as u32 };
+                assert(xh.wire() == yh.wire());
+                same_delta_fields(xh, yh);
+                assert(mutations@.len() == other_rows@.len());
+                same_delta_rows(bytes, second, refs, other_refs, left, right, mutations@, other_rows@,
+                    path, second_path, mutations@.len());
+                assert(forall|i: int| 0 <= i < mutations@.len() ==>
+                    #[trigger] same_row(mutations@[i], other_rows@[i]));
+            }
+        },
+    }
+}
+
+proof fn same_delta_fields(a: crate::delta_header::Header, b: crate::delta_header::Header)
+    requires a.wire() == b.wire(),
+    ensures a == b,
+{
+    use vstd::bytes::{lemma_auto_spec_u32_to_from_le_bytes, lemma_auto_spec_u64_to_from_le_bytes, spec_u64_to_le_bytes};
+    lemma_auto_spec_u32_to_from_le_bytes();
+    lemma_auto_spec_u64_to_from_le_bytes();
+    let wire = a.wire();
+    assert(wire.subrange(0, 8) =~= spec_u64_to_le_bytes(a.depth));
+    assert(wire.subrange(0, 8) =~= spec_u64_to_le_bytes(b.depth));
+    assert(wire.subrange(8, 16) =~= spec_u64_to_le_bytes(a.delta_bytes));
+    assert(wire.subrange(8, 16) =~= spec_u64_to_le_bytes(b.delta_bytes));
+    assert(wire.subrange(16, 24) =~= spec_u64_to_le_bytes(a.entries));
+    assert(wire.subrange(16, 24) =~= spec_u64_to_le_bytes(b.entries));
+    assert(wire.subrange(24, 32) =~= spec_u64_to_le_bytes(a.quota_bytes));
+    assert(wire.subrange(24, 32) =~= spec_u64_to_le_bytes(b.quota_bytes));
+    assert(wire.subrange(32, 36) =~= crate::storage_words::word32(a.count));
+    assert(wire.subrange(32, 36) =~= crate::storage_words::word32(b.count));
+    crate::storage_words::unique_word32(a.count, b.count);
+}
+
 spec fn step_head(steps: Seq<Step>, end: Option<ObjectId>, i: int) -> Head {
     let step = steps[i];
     Head::Delta {
@@ -26,6 +175,29 @@ spec fn authenticated_head<P: Ord, K, F: Fn(&[u8]) -> Option<K>>(
         #[trigger] media_record(image, (id, index[id]), scheme, record)
         && record.same_contents(&recovered.records@[id])
         && projection_record::valid(&record, version, ROOT_LABEL, check, Ok(head))
+}
+
+proof fn same_authenticated_head<P: Ord, E, F, Left, Right>(
+    recovered: &Loaded<P>, image: Seq<u8>, index: Map<ObjectId, ArenaLocation>,
+    scheme: Scheme, id: ObjectId, version: ObjectFormatVersion, left: Left, right: Right,
+    a: Head, b: Head,
+)
+    where Left: Fn(&[u8]) -> Option<E>, Right: Fn(&[u8]) -> Option<F>,
+    requires
+        authenticated_head(recovered, image, index, scheme, id, version, left, a),
+        authenticated_head(recovered, image, index, scheme, id, version, right, b),
+    ensures same_head(a, b),
+{
+    let x = choose|record: ObjectRecord|
+        #[trigger] media_record(image, (id, index[id]), scheme, record)
+        && record.same_contents(&recovered.records@[id])
+        && projection_record::valid(&record, version, ROOT_LABEL, left, Ok(a));
+    let y = choose|record: ObjectRecord|
+        #[trigger] media_record(image, (id, index[id]), scheme, record)
+        && record.same_contents(&recovered.records@[id])
+        && projection_record::valid(&record, version, ROOT_LABEL, right, Ok(b));
+    crate::hosted_journal_history::same_media_record(image, (id, index[id]), scheme, x, y);
+    same_projection_decode(&x, &y, version, left, right, a, b);
 }
 
 proof fn certify_head<P: Ord, K, F: Fn(&[u8]) -> Option<K>>(
