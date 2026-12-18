@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "snapshot watermark recovery selects the old table after replacement",
+            Path("verification/hosted_cold_snapshot.rs"),
+            lambda text: replace_once(
+                text,
+                "        restored_capture(img,prior,base,owner);\n        base",
+                "        restored_capture(img,prior,base,owner);\n        prior",
+            ),
+        ),
+        (
             "compacted snapshot watermark proof skips the replacement image suffix",
             Path("verification/hosted_cold_snapshot.rs"),
             lambda text: replace_once(

@@ -55,6 +55,36 @@ pub(crate) open spec fn captures_roots<P>(img:Image<P>,prior:Map<P,(RootState,u6
         #[trigger] history::represents(img.wire[i].1,prior[img.keys[i]].0)
 }
 
+/// The compactor supplies its captured table and the order produced by
+/// sorting the encoded principal names. Bind the written bytes to that
+/// table independently of the old journal offsets.
+fn append_captured_checkpoint<S:frame::BatchFile,P,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy>(
+    file:&mut S, roots:&[Row], scheme:root_wire::Scheme, limit:u64, hash:H,
+    Ghost(keys):Ghost<Seq<P>>, Ghost(names):Ghost<spec_fn(P)->Seq<u8>>,
+    Ghost(prior):Ghost<Map<P,(RootState,u64)>>,
+) -> (out:Result<Ghost<Image<P>>,payload::WriteError<S::Error>>)
+    requires old(file).image().len()==0,keys.len()==roots.len(),keys.no_duplicates(),
+        keys.to_set()==prior.dom(),
+        forall|i:int| 0<=i<keys.len() ==> {
+            let row=#[trigger] roots@[i];
+            row.0@==names(keys[i]) && row.1==prior[keys[i]].0
+        },
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((frame::ROOT_MAGIC,n,b)),
+    ensures final(file).target()==old(file).target(),
+        out matches Ok(img) ==> captures_roots(img@,prior)
+            && certified(img@,final(file).image(),scheme,limit,hash,names),
+{
+    let img=append_checkpoint_snapshot::<S,P,H>(file,roots,scheme,limit,hash,Ghost(keys),Ghost(names))?;
+    proof {
+        assert forall|i:int| 0<=i<keys.len() implies
+            #[trigger] history::represents(img@.wire[i].1,prior[keys[i]].0) by {
+            assert(snapshot::row_matches(roots@[i],img@.wire[i]));
+        }
+        assert(captures_roots(img@,prior));
+    }
+    Ok(img)
+}
+
 /// Snapshot installation changes journal offsets to zero while preserving
 /// both the generation and the immutable commit of every captured owner.
 pub(crate) proof fn restored_capture<P>(
@@ -66,6 +96,30 @@ pub(crate) proof fn restored_capture<P>(
     let i=choose|i:int| 0<=i<img.keys.len() && img.keys[i]==owner;
     assert(history::represents(img.wire[i].1,base[img.keys[i]].0));
     history::unique(img.wire[i].1,base[owner].0,prior[owner].0);
+}
+
+/// The two valid journal choices at the replacement boundary may give
+/// different frame offsets. The selected System commit and watermark
+/// agree when the new image captures the old winning table.
+pub(crate) proof fn watermark_at_snapshot_choice<P>(
+    img:Image<P>,prior:Map<P,(RootState,u64)>,base:Map<P,(RootState,u64)>,owner:P,
+    choose_replacement:bool, namespace:u64, sequence:u64, rows:Map<RootState,Seq<u8>>,
+) -> (selected:Map<P,(RootState,u64)>)
+    requires captures_roots(img,prior),img.restored(base),prior.contains_key(owner),
+        rows.contains_key(prior[owner].0),
+        crate::mount_watermark_codec::decoded_mount_watermark(rows[prior[owner].0])==Some((namespace,sequence)),
+    ensures selected==if choose_replacement {base} else {prior},
+        selected.contains_key(owner),selected[owner].0==prior[owner].0,
+        selected[owner].1==if choose_replacement {0} else {prior[owner].1},
+        rows.contains_key(selected[owner].0),
+        crate::mount_watermark_codec::decoded_mount_watermark(rows[selected[owner].0])==Some((namespace,sequence)),
+{
+    if choose_replacement {
+        restored_capture(img,prior,base,owner);
+        base
+    } else {
+        prior
+    }
 }
 
 /// The first physical frame and the canonical names restored from its payload.
@@ -316,7 +370,8 @@ pub(crate) proof fn watermark_after_snapshot_replacement<P>(
                 ==Some((namespace,next)) && minimum<=next,
 {
     let base=applied_base(img,suffix,table);
-    restored_capture(img,prior,base,owner);
+    let initial=watermark_at_snapshot_choice(img,prior,base,owner,true,namespace,minimum,values);
+    assert(initial==base);
     watermark_after_snapshot_suffix(base,suffix,suffix.len(),owner,namespace,minimum,values);
 }
 
