@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "volume journal recovery allows repair before the acknowledged boundary",
+            Path("verification/hosted_native_checkpoint.rs"),
+            lambda text: replace_once(
+                text,
+                "        reader,media,end,ack_end,limit,scheme,decode,recode,hash,capture,",
+                "        reader,media,end,0,limit,scheme,decode,recode,hash,capture,",
+            ),
+        ),
+        (
             "cold journal read accepts a different reopened region",
             Path("verification/hosted_native_checkpoint.rs"),
             lambda text: replace_once(

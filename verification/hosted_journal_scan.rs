@@ -319,6 +319,7 @@ pub(crate) proof fn extend_recovered_image<P,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Ve
 /// retains the preceding bytes; every transition consumes the frame at that
 /// image's exact old end. This is the journal-side obligation for a group,
 /// before relating production writes and crash recovery to these images.
+#[verifier::spinoff_prover]
 pub(crate) proof fn extend_recovered_batch<P,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8])->[u8;32]>(
     states:Seq<Map<P,(RootState,u64)>>,images:Seq<Seq<u8>>,ends:Seq<u64>,bodies:Seq<Seq<u8>>,
     count:nat,limit:u64,scheme:root_wire::Scheme,decode:D,recode:C,hash:H)

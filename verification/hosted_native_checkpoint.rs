@@ -342,6 +342,57 @@ proof fn certify_reopened_acknowledgement<Reader:scan::FrameReader>(
 {
 }
 
+/// Protect the acknowledged boundary during real volume journal recovery,
+/// including a torn tail whose repair must cross the container fence.
+#[verifier::spinoff_prover]
+fn reopen_acknowledged_volume_journal<
+    R:scan::FrameReader,M:scan::Medium,V:crate::frontier::JournalContainer,
+    P:Ord,D,C,H,Capture,
+>(
+    reader:&mut R,media:&mut M,end:u64,ack_end:u64,limit:u64,scheme:root_wire::Scheme,
+    decode:D,recode:C,hash:H,capture:Capture,
+    Ghost(flush_target):Ghost<(int,Seq<u8>)>,Ghost(flushed):Ghost<Seq<u8>>,
+) -> (out:Option<(BTreeMap<P,(RootState,u64)>,Ghost<(u64,Seq<u8>)>)>)
+    where D:Fn(&[u8])->Option<P>+Copy,C:Fn(&P)->Vec<u8>+Copy,
+        H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,Capture:FnOnce(&M)->V,
+    requires
+        !old(media).syncs_file(),old(reader).target()==old(media).target(),
+        old(reader).image()==old(media).bytes(),old(reader).position()==0,
+        ack_end<=end==old(reader).image().len(),
+        retained_acknowledgement(old(reader).target(),old(reader).image(),flush_target,flushed,ack_end),
+        obeys_cmp::<P>(),obeys_cmp_concrete_eq::<P>(),
+        forall|b:&[u8]| #[trigger] decode.requires((b,)),
+        forall|p:&P| #[trigger] recode.requires((p,)),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((frame::ROOT_MAGIC,n,b)),
+        forall|m:&M| m.target()==old(media).target() && !m.syncs_file() ==> #[trigger] capture.requires((m,)),
+        forall|m:&M,v:V| #[trigger] capture.ensures((m,),v) ==>
+            (v.container_id(),v.region_id())==m.target() && v.journal_image()==m.bytes(),
+    ensures out matches Some((history,witness)) ==> {
+        let (recovered_end,image)=witness@;
+        &&& ack_end<=recovered_end<=end && recovered_end==image.len()
+        &&& image==final(media).bytes()
+        &&& retained_acknowledgement(final(media).target(),image,flush_target,flushed,ack_end)
+        &&& crate::hosted_journal_scan::recovered(history@,image,recovered_end,limit,scheme,decode,recode,hash)
+    },
+{
+    use crate::hosted_journal_scan::{self,VolumeRecovery};
+    let ghost opened=reader.image();
+    let outcome=hosted_journal_scan::recover_volume(
+        reader,media,end,ack_end,limit,scheme,decode,recode,hash,capture,
+    );
+    let (history,recovered_end)=match outcome {
+        VolumeRecovery::Unmodified(history)=>(history,end),
+        VolumeRecovery::Persisted(at,history,_)=>(history,at),
+        _=>return None,
+    };
+    let ghost image=media.bytes();
+    proof {
+        assert(image =~= opened.take(recovered_end as int));
+        assert(image.take(ack_end as int) =~= opened.take(ack_end as int));
+    }
+    Some((history,Ghost((recovered_end,image))))
+}
+
 /// Carry the acknowledged frame through the actual scan suffix even when
 /// its owner has a later root at startup.
 #[verifier::spinoff_prover]
