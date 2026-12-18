@@ -534,4 +534,79 @@ pub(crate) proof fn acknowledged_native_batch_frame<'a,H,W>(
     (location,prior.len()+finish,payload@)
 }
 
+type JournalPublication = crate::group_receipt::Publication<arena_frame::ArenaLocation,()>;
+type JournalAck = crate::commit_outcome::Acknowledged<JournalPublication>;
+type AcceptedJournal<P,R,B> = crate::group_receipt::Accepted<PreparedRoot<P,RootState>,R,B>;
+
+/// Release the frame coordinates to the same submitters that supplied the
+/// packed payloads, through the native descriptor pairing and receipt queue.
+#[verifier::spinoff_prover]
+fn release_journal_acknowledgements<P:Ord+Clone,R,B>(
+    group:crate::group_frontier::Published<Vec<AcceptedJournal<P,R,B>>>,
+    locations:Vec<arena_frame::ArenaLocation>,writer:BTreeMap<P,RootState>,
+) -> (out:Result<(BTreeMap<P,RootState>,Vec<(R,Result<JournalAck,()>)>),Vec<AcceptedJournal<P,R,B>>>)
+    requires btree_map_inv(&writer),obeys_cmp::<P>(),obeys_cmp_concrete_eq::<P>(),obeys_clone_eq::<P>(),
+    ensures match out {
+        Err(entries)=>entries==group.batch() && locations.len()!=entries.len(),
+        Ok((roots,done))=>{
+            let entries=group.batch();
+            &&& btree_map_inv(&roots)
+            &&& locations.len()==entries.len() && done.len()==entries.len()
+            &&& forall|i:int| 0<=i<entries.len() ==> {
+                let completed=#[trigger] done@[i];
+                &&& completed.0==entries@[i].receipt
+                &&& completed.1 matches Ok(ack)
+                &&& ack.binding().0.binding().0==entries@[i].prepared.binding().2
+                &&& ack.binding().1==Some(JournalPublication::Journal(locations@[i]))
+            }
+        },
+    },
+{
+    use crate::group_receipt::{self,Publications};
+    let ghost entries=group.batch();
+    let ghost frames=locations@;
+    let descriptors=Publications::<arena_frame::ArenaLocation,()>::Journal(locations).into_entries();
+    assert(descriptors@==frames.map_values(|frame:arena_frame::ArenaLocation| JournalPublication::Journal(frame)));
+    let paired=group_receipt::pair_publications(group,Some(descriptors))?;
+    let ghost bound=paired.batch();
+    let publish=|mut roots:BTreeMap<P,RootState>,(prepared,publication):(PreparedRoot<P,RootState>,Option<JournalPublication>)|
+        -> (out:(BTreeMap<P,RootState>,JournalAck))
+        requires btree_map_inv(&roots),
+        ensures btree_map_inv(&out.0),out.1.binding().0.binding().0==prepared.binding().2,
+            out.1.binding().1==publication,
+    {
+        let (ack,())=prepared.acknowledge(&mut roots,0,publication,|_,_,_|(),|_,_,_|());
+        (roots,ack)
+    };
+    let mut done:Vec<(R,Result<JournalAck,()>)>=Vec::new();
+    let ghost valid=|roots:BTreeMap<P,RootState>| btree_map_inv(&roots);
+    assert(group_receipt::preserves(valid,publish));
+    let roots=group_receipt::release(paired,&mut done,writer,publish);
+    proof {
+        assert(done@.skip(0) =~= done@);
+        let states=choose|states:Seq<BTreeMap<P,RootState>>|
+            #[trigger] group_receipt::completed(bound@,writer,states,done@,publish) && states.last()==roots;
+        assert forall|i:int| 0<=i<entries.len() implies {
+            let completed=#[trigger] done@[i];
+            &&& completed.0==entries@[i].receipt
+            &&& completed.1 matches Ok(ack)
+            &&& ack.binding().0.binding().0==entries@[i].prepared.binding().2
+            &&& ack.binding().1==Some(JournalPublication::Journal(frames[i]))
+        } by {
+            let row=bound@[i];
+            let ack=choose|ack:JournalAck| done@[i].1==Ok(ack);
+            assert(publish.ensures((states[i],row.prepared),(states[i+1],ack)));
+        }
+        if done.len()>0 {
+            let i=done.len() as int-1;
+            let ack=choose|ack:JournalAck| done@[i].1==Ok(ack);
+            assert(states[i+1]==roots);
+            assert(publish.ensures((states[i],bound@[i].prepared),(roots,ack)));
+        } else {
+            assert(states.len()==1 && roots==writer);
+        }
+    }
+    Ok((roots,done))
+}
+
 }

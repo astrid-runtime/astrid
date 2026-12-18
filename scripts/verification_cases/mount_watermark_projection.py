@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "native journal completion drops the submitter's descriptor",
+            Path("verification/hosted_acknowledged_root.rs"),
+            lambda text: replace_once(
+                text,
+                "let (ack,())=prepared.acknowledge(&mut roots,0,publication,|_,_,_|(),|_,_,_|());",
+                "let (ack,())=prepared.acknowledge(&mut roots,0,None,|_,_,_|(),|_,_,_|());",
+            ),
+        ),
+        (
             "native journal acknowledgement selects another batch member",
             Path("verification/hosted_acknowledged_root.rs"),
             lambda text: replace_once(
