@@ -9,6 +9,119 @@ broadcast use vstd::std_specs::hash::group_hash_axioms;
 
 use crate::mount_watermark_codec::decoded_mount_watermark;
 
+struct ReservationAttempt {
+    observed_namespace: u64,
+    observed_sequence: u64,
+    registry_checked: bool,
+    deliver: bool,
+}
+
+spec fn reservation_commits(attempt: ReservationAttempt, namespace: u64, frontier: u64) -> bool {
+    attempt.registry_checked && attempt.observed_namespace == namespace
+        && attempt.observed_sequence == frontier && frontier < u64::MAX
+}
+
+spec fn reservation_frontier(attempts: Seq<ReservationAttempt>, count: nat, namespace: u64, initial: u64) -> u64
+    decreases count,
+{
+    if count == 0 { initial } else {
+        let prior = reservation_frontier(attempts, (count - 1) as nat, namespace, initial);
+        if reservation_commits(attempts[count - 1], namespace, prior) {
+            (prior + 1) as u64
+        } else { prior }
+    }
+}
+
+spec fn reservation_receipts(attempts: Seq<ReservationAttempt>, count: nat, namespace: u64, initial: u64) -> Seq<u64>
+    decreases count,
+{
+    if count == 0 { Seq::empty() } else {
+        let prior = reservation_frontier(attempts, (count - 1) as nat, namespace, initial);
+        let receipts = reservation_receipts(attempts, (count - 1) as nat, namespace, initial);
+        let attempt = attempts[count - 1];
+        if reservation_commits(attempt, namespace, prior) && attempt.deliver {
+            receipts.push((prior + 1) as u64)
+        } else { receipts }
+    }
+}
+
+spec fn delivered_after(
+    issued: Seq<(u64, u128)>, namespace: u64, recovered: u64, frontier: u64,
+) -> bool {
+    &&& forall|i: int| 0 <= i < issued.len() ==> {
+        let (sequence, id) = #[trigger] issued[i];
+        &&& recovered < sequence <= frontier
+        &&& (id & 0x3fff_ffff_ffff_ffff) | (((id >> 64) & 3) << 62) == sequence as u128
+        &&& (((id >> 80) << 10) | ((id >> 66) & 0x3ff)) == namespace as u128
+    }
+    &&& forall|i: int, j: int| 0 <= i < j < issued.len() ==>
+        (#[trigger] issued[i]).0 < (#[trigger] issued[j]).0
+}
+
+/// Interleave checked attempts on one recovered store. An attempt can see
+/// a stale row while another commits. Losing a successful result consumes
+/// the sequence without producing an ID for publication.
+fn replay_reservations(
+    namespace: u64, recovered: u64, attempts: &[ReservationAttempt],
+) -> (out: (u64, Vec<(u64, u128)>))
+    requires namespace < (1u64 << 58),
+    ensures recovered <= out.0, delivered_after(out.1@, namespace, recovered, out.0),
+        out.0 == reservation_frontier(attempts@, attempts@.len(), namespace, recovered),
+        out.1@.map(|_, item: (u64, u128)| item.0)
+            == reservation_receipts(attempts@, attempts@.len(), namespace, recovered),
+{
+    use crate::mount_watermark_codec::{accept_mount_watermark_update, mount_namespaced_uuid, next_mount_watermark};
+    let mut frontier = recovered;
+    let mut issued = Vec::<(u64, u128)>::new();
+    let mut i = 0;
+    while i < attempts.len()
+        invariant i <= attempts.len(), namespace < (1u64 << 58), recovered <= frontier,
+            delivered_after(issued@, namespace, recovered, frontier),
+            frontier == reservation_frontier(attempts@, i as nat, namespace, recovered),
+            issued@.map(|_, item: (u64, u128)| item.0)
+                == reservation_receipts(attempts@, i as nat, namespace, recovered),
+        decreases attempts.len() - i,
+    {
+        let attempt = &attempts[i];
+        let ghost prior = issued@;
+        let ghost previous_frontier = frontier;
+        if attempt.registry_checked && attempt.observed_namespace == namespace
+            && attempt.observed_sequence == frontier
+        {
+            if let Some((_, next)) = next_mount_watermark(namespace, frontier) {
+                frontier = next;
+                if let Some(sequence) = accept_mount_watermark_update(next, attempt.deliver) {
+                    let id = mount_namespaced_uuid(sequence, namespace);
+                    issued.push((sequence, id));
+                    assert forall|k: int| 0 <= k < issued@.len() implies {
+                        let (seq, wire) = #[trigger] issued@[k];
+                        &&& recovered < seq <= frontier
+                        &&& (wire & 0x3fff_ffff_ffff_ffff) | (((wire >> 64) & 3) << 62) == seq as u128
+                        &&& (((wire >> 80) << 10) | ((wire >> 66) & 0x3ff)) == namespace as u128
+                    } by {
+                        if k < prior.len() { assert(issued@[k] == prior[k]); }
+                    }
+                    assert forall|j: int, k: int| 0 <= j < k < issued@.len() implies
+                        (#[trigger] issued@[j]).0 < (#[trigger] issued@[k]).0 by {
+                        assert(issued@[j] == prior[j]);
+                        if k < prior.len() { assert(issued@[k] == prior[k]); }
+                        else { assert(prior[j].0 <= previous_frontier); }
+                    }
+                }
+            }
+        }
+        proof {
+            reveal_with_fuel(reservation_frontier, 2);
+            reveal_with_fuel(reservation_receipts, 2);
+            assert(frontier == reservation_frontier(attempts@, i as nat + 1, namespace, recovered));
+            assert(issued@.map(|_, item: (u64, u128)| item.0) =~=
+                reservation_receipts(attempts@, i as nat + 1, namespace, recovered));
+        }
+        i += 1;
+    }
+    (frontier, issued)
+}
+
 /// Publish only an ID backed by a successful full-row reservation. For the
 /// old namespace, recovery bounds the retired sequence. A fresh namespace
 /// excludes that ID independently of its starting sequence.

@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "mount reservation delivers an ID after the caller loses the commit result",
+            Path("verification/hosted_mount_id_history.rs"),
+            lambda text: replace_once(
+                text,
+                "                if let Some(sequence) = accept_mount_watermark_update(next, attempt.deliver) {",
+                "                if let Some(sequence) = accept_mount_watermark_update(next, true) {",
+            ),
+        ),
+        (
             "mount watermark comparison miss returns an accepted sequence",
             Path("crates/astrid-storage/src/principal_state/mount_watermark/codec.rs"),
             lambda text: replace_once(
