@@ -14,6 +14,17 @@ pub(super) fn admit<E, G>(event: E, guard: Option<G>) -> (out: Option<(E, G)>)
     }
 }
 
+/// Submit the admitted event to the selected sender while retaining its guard.
+pub(super) fn broadcast<E, G, Sender, R, Send>(
+    sender: &Sender, event: E, _guard: G, send: Send,
+) -> (out: R)
+    where Send: FnOnce(&Sender, E) -> R,
+    requires send.requires((sender, event)),
+    ensures send.ensures((sender, event), out),
+{
+    send(sender, event)
+}
+
 /// Return the exact received event when the subscription accepts it.
 pub(super) fn matching_event<E, Match>(event: E, matches: Match) -> (out: Option<E>)
     where Match: FnOnce(&E) -> bool,

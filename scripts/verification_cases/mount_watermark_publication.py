@@ -147,6 +147,15 @@ def defects():
             ),
         ),
         (
+            "mount restart dispatches an envelope without a delivery observation",
+            Path("verification/hosted_mount_boot_recovery.rs"),
+            lambda text: replace_once(
+                text,
+                "                { if delivered { Some(event) } else { None } },",
+                "                { Some(event) },",
+            ),
+        ),
+        (
             "mount restart admits an event the bus subscription skipped",
             Path("crates/astrid-events/src/bus/publication.rs"),
             lambda text: replace_once(

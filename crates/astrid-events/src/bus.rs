@@ -446,8 +446,12 @@ impl EventBus {
 
         // Enqueue the broadcast before releasing the authority guard, then
         // allow tracing, metrics, and subscribers to call their own hooks.
-        let broadcast = self.sender.send(Arc::clone(&event));
-        drop(admission);
+        let broadcast = publication::broadcast(
+            &self.sender,
+            Arc::clone(&event),
+            admission,
+            |sender, event| sender.send(event),
+        );
 
         // Publish throughput by bounded event kind. `rate()` shows bus
         // load; paired with the per-subscriber lag counter it localises a

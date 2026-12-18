@@ -695,7 +695,7 @@ fn spawn_mount_ingress_with_boot_authority<K, Bus, Task, Select, Start>(
 fn first_retired_mount_sync_at_native_ingress<K, Uid: Copy, Device: Copy, Bus, Table, Lease, Permit, BusOf, TableOf, Lookup, Authorize, Live, Acquire>(
     boot: Result<K, u8>, claimed: bool, listener: Option<u64>, no_listener: u8,
     retired_id: u128, captured: Option<Option<Uid>>, grants: &crate::mount_management_authority::MountGrants,
-    device: Device, actual_topic: &str, expected_topic: &str, subscribed: bool, mismatched: u8,
+    device: Device, actual_topic: &str, expected_topic: &str, subscribed: bool, delivered: bool, mismatched: u8,
     unauthorized: u8, missing: u8, stale: u8,
     bus_of: BusOf, table_of: TableOf, lookup: Lookup, authorize: Authorize, live: Live, acquire: Acquire,
 ) -> (out: Result<Lease, u8>)
@@ -715,7 +715,7 @@ fn first_retired_mount_sync_at_native_ingress<K, Uid: Copy, Device: Copy, Bus, T
         boot matches Err(error) ==> out == Err(error),
         boot.is_ok() && (!claimed || listener.is_none()) ==> out == Err(no_listener),
         boot.is_ok() && claimed && listener.is_some() ==>
-            out == Err(if !subscribed || actual_topic@ != expected_topic@ { mismatched }
+            out == Err(if !delivered || !subscribed || actual_topic@ != expected_topic@ { mismatched }
                 else if captured.is_some() { missing } else { unauthorized }),
 {
     let (outcome, _) = spawn_mount_ingress_with_boot_authority(
@@ -723,7 +723,7 @@ fn first_retired_mount_sync_at_native_ingress<K, Uid: Copy, Device: Copy, Bus, T
         |kernel: K, endpoint: u64, bus: Bus| -> (result: Result<Lease, u8>)
             requires boot == Ok(kernel), claimed, listener == Some(endpoint),
                 bus_of.ensures((&kernel,), bus),
-            ensures result == Err(if !subscribed || actual_topic@ != expected_topic@ { mismatched }
+            ensures result == Err(if !delivered || !subscribed || actual_topic@ != expected_topic@ { mismatched }
                 else if captured.is_some() { missing } else { unauthorized }),
         {
             let session = (captured, device);
@@ -733,9 +733,17 @@ fn first_retired_mount_sync_at_native_ingress<K, Uid: Copy, Device: Copy, Bus, T
                         ensures out == *session,
                     { *session },
                 );
+            let queued = crate::bus_publication::broadcast(
+                &bus, envelope, (),
+                |_: &Bus, event: ((&str, u128), (Option<Option<Uid>>, Device))|
+                    -> (out: Option<((&str, u128), (Option<Option<Uid>>, Device))>)
+                    ensures out == if delivered { Some(event) } else { None },
+                { if delivered { Some(event) } else { None } },
+            );
+            let Some(observed) = queued else { return Err(mismatched); };
             let Some(((topic, requested), (requester, stamp))) =
                 crate::bus_publication::matching_event(
-                    envelope, |_: &((&str, u128), (Option<Option<Uid>>, Device))| -> (matched: bool)
+                    observed, |_: &((&str, u128), (Option<Option<Uid>>, Device))| -> (matched: bool)
                         ensures matched == subscribed,
                     { subscribed },
                 )
@@ -822,7 +830,7 @@ pub(crate) fn fresh_mount_ingress_denies_retired_sync(
     first_retired_mount_sync_at_native_ingress(
         boot, claimed, listener, no_listener, retired_id, Some(Some(())), &grants,
         (), "astrid.v1.admin.storage.mount.sync", "astrid.v1.admin.storage.mount.sync",
-        true, missing, missing, missing, missing,
+        true, true, missing, missing, missing, missing,
         |kernel: &(u64, HashMap<u128, u64>)| -> (bus: u64) ensures bus == kernel.0 { kernel.0 },
         |(selected, mut live): (u64, HashMap<u128, u64>), bus: u64| -> (table: HashMap<u128, u64>)
             requires selected == watermark, hash_map_inv(&live), live@ == Map::empty(),
