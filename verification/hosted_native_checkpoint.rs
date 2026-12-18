@@ -345,8 +345,8 @@ proof fn certify_reopened_acknowledgement<Reader:scan::FrameReader>(
 /// Reclaim can change the backing identity while preserving the exact
 /// named journal. Pair the selected new identity with the original prefix.
 #[verifier::spinoff_prover]
-fn select_reclaimed_acknowledged_journal(
-    active:bool,previous:bool,staging:bool,
+fn select_reclaimed_acknowledged_journal<R:scan::FrameReader,E,Open>(
+    active:bool,previous:bool,staging:bool,open:Open,
     Ghost(cut):Ghost<crate::hosted_reclaim_crash::Cut>,
     Ghost(trace):Ghost<Seq<crate::hosted_reclaim_crash::Names>>,
     Ghost(stable):Ghost<crate::hosted_reclaim_crash::StableReclaim>,
@@ -355,8 +355,18 @@ fn select_reclaimed_acknowledged_journal(
     Ghost(decode):Ghost<spec_fn(Seq<u8>)->Map<Seq<u8>,Seq<u8>>>,
     Ghost(flush_target):Ghost<(int,Seq<u8>)>,Ghost(flushed):Ghost<Seq<u8>>,
     end:u64,
-) -> (out:(crate::hosted_volume_reclaim_region::RecoveryArtifact,Ghost<((int,Seq<u8>),Seq<u8>)>))
+) -> (out:Result<(crate::hosted_volume_reclaim_region::RecoveryArtifact,R),E>)
+    where Open:FnOnce(&crate::hosted_volume_reclaim_region::RecoveryArtifact)->Result<R,E>,
     requires
+        forall|chosen:&crate::hosted_volume_reclaim_region::RecoveryArtifact|
+            (*chosen is Active || *chosen is Previous) ==> #[trigger] open.requires((chosen,)),
+        forall|chosen:&crate::hosted_volume_reclaim_region::RecoveryArtifact,r:R|
+            #[trigger] open.ensures((chosen,),Ok(r)) && (*chosen is Active || *chosen is Previous) ==> {
+                let opened=if *chosen is Active {active_image} else {previous_image};
+                &&& r.target()==(opened.identity,flush_target.1)
+                &&& r.image()==decode(opened.bytes)[flush_target.1]
+                &&& r.position()==0
+            },
         0<trace.len(),
         crate::hosted_reclaim_crash::recovered_names(cut,trace[0]),
         forall|i:int| 0<i<trace.len() ==> #[trigger] crate::hosted_reclaim_crash::recovery_restart(trace[i-1],trace[i]),
@@ -374,14 +384,17 @@ fn select_reclaimed_acknowledged_journal(
         end<=flushed.len(),
         end<=decode(stable.original.bytes)[flush_target.1].len(),
         decode(stable.original.bytes)[flush_target.1].take(end as int)==flushed.take(end as int),
-    ensures
-        out.0 is Active || out.0 is Previous,
-        retained_acknowledgement(out.1@.0,out.1@.1,out.1@.0,flushed,end),
-        out.1@.0.1==flush_target.1,
-        out.0 is Active ==> out.1@.0.0==active_image.identity
-            && out.1@.1==decode(active_image.bytes)[flush_target.1],
-        out.0 is Previous ==> out.1@.0.0==previous_image.identity
-            && out.1@.1==decode(previous_image.bytes)[flush_target.1],
+    ensures out matches Ok((selected,reader)) ==> {
+        &&& selected is Active || selected is Previous
+        &&& reader.position()==0
+        &&& retained_acknowledgement(reader.target(),reader.image(),reader.target(),flushed,end)
+        &&& reader.target().1==flush_target.1
+        &&& selected is Active ==> reader.target().0==active_image.identity
+            && reader.image()==decode(active_image.bytes)[flush_target.1]
+        &&& selected is Previous ==> reader.target().0==previous_image.identity
+            && reader.image()==decode(previous_image.bytes)[flush_target.1]
+        &&& open.ensures((&selected,),Ok(reader))
+    },
 {
     use crate::hosted_reclaim_crash as reclaim;
     let ghost recovers=|regions:Map<Seq<u8>,Seq<u8>>,_:Map<(),()>,_:()|
@@ -392,10 +405,9 @@ fn select_reclaimed_acknowledged_journal(
         Ghost(Map::<(),()>::empty()),Ghost(()),Ghost(recovers),active,previous,staging,
     );
     let ghost opened=if selected is Active {active_image} else {previous_image};
-    let ghost target=(opened.identity,flush_target.1);
-    let ghost bytes=decode(opened.bytes)[flush_target.1];
+    let reader=open(&selected)?;
     assert(recovers(decode(opened.bytes),Map::<(),()>::empty(),()));
-    (selected,Ghost((target,bytes)))
+    Ok((selected,reader))
 }
 
 /// A tail failure cannot describe a complete authenticated frame under
