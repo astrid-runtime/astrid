@@ -502,4 +502,64 @@ fn publish_preserved_mount_watermark<P:Ord,S:frame::BatchFile,H,A,E>(
     crate::wal_root_history::publication::write(history,rows,scheme,file,hash,reserve)
 }
 
+/// Carry the bounded System root into the stable journal before retiring WAL.
+fn retire_queue_preserving_mount_watermark<B,M,S,H,F,A,R>(history:&mut BTreeMap<u64,(crate::RootState,u64)>,
+    pending:Vec<crate::wal_root_history::BoundJournal<'_,u64>>,scheme:Scheme,file:&mut B,hash:H,
+    buffers:(Vec<u8>,Vec<ArenaLocation>),files:F,bind:A,rewind:R,wal_target:Ghost<(int,Seq<u8>)>,
+    Ghost(owner):Ghost<u64>,Ghost(values):Ghost<Map<crate::RootState,Seq<u8>>>,
+    namespace:u64,minimum:u64)
+    -> (out:Result<(S,Vec<ArenaLocation>),QueueFailure<B::Error,M,S>>)
+    where B:frame::BatchFile,M:crate::recovery_barrier::Files,S:crate::group_frontier::ResizeWal,
+        H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,F:FnOnce(&B)->M,A:FnOnce((),&M)->S,R:FnOnce(S)->Result<S,S::Error>,
+    requires btree_map_inv(old(history)),old(file).image().len()<=u64::MAX,buffers.0.len()==0,buffers.1.len()==0,
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((frame::ROOT_MAGIC,n,b)),
+        forall|b:&B| #[trigger] files.requires((b,)),
+        forall|b:&B,m:M| #[trigger] files.ensures((b,),m) ==> {
+            &&& Some(b.image())==m.pending().get(crate::recovery_barrier::Target::Roots) && b.target()==m.roots_target()
+            &&& m.pending().contains_key(crate::recovery_barrier::Target::Arena) && m.arena_target()!=b.target()
+            &&& wal_target@!=m.arena_target() && wal_target@!=b.target()
+            &&& m.has_representations() ==> m.pending().contains_key(crate::recovery_barrier::Target::Representations)
+        },
+        forall|m:&M| #[trigger] bind.requires(((),m)),
+        forall|m:&M,s:S| #[trigger] bind.ensures(((),m),s) ==> s.wal_target()==wal_target@ &&
+            s.roots_target()==m.roots_target() && s.arena_target()==m.arena_target() &&
+            s.volume_wal()==m.volume_id().is_some() && (m.volume_id() matches Some(id) ==> id==s.wal_target().0) &&
+            s.canonical_pending()==m.pending() && s.canonical_stable()==m.durable(),
+        forall|s:S| #[trigger] rewind.requires((s,)),
+        forall|s:S,r:S| #[trigger] rewind.ensures((s,),Ok(r)) ==>
+            r.roots_target()==s.roots_target() && r.arena_target()==s.arena_target() && r.wal_target()==s.wal_target() &&
+            r.volume_wal()==s.volume_wal() && r.canonical_pending()==s.canonical_pending() &&
+            r.canonical_stable()==s.canonical_stable() && r.buffered_image()==s.buffered_image(),
+        old(history)@.contains_key(owner),values.contains_key(old(history)@[owner].0),
+        crate::mount_watermark_codec::decoded_mount_watermark(values[old(history)@[owner].0])
+            matches Some((ns,sequence)) && ns==namespace && sequence>=minimum,
+        forall|i:int| 0<=i<pending.len() && (#[trigger] pending@[i].binding()).0==owner ==>
+            values.contains_key(pending@[i].binding().3)
+            && (crate::mount_watermark_codec::decoded_mount_watermark(values[pending@[i].binding().3])
+                matches Some((ns,sequence)) && ns==namespace && sequence>=minimum),
+    ensures out matches Ok((sink,rows)) ==> {
+        let roots=crate::recovery_barrier::Target::Roots;
+        let folded=crate::wal_root_history::batch::prefix(old(history)@,pending@,pending.len() as nat,scheme);
+        &&& final(history)@==folded.history
+        &&& final(history)@.contains_key(owner)
+        &&& values.contains_key(final(history)@[owner].0)
+        &&& (crate::mount_watermark_codec::decoded_mount_watermark(values[final(history)@[owner].0])
+            matches Some((ns,sequence)) && ns==namespace && sequence>=minimum)
+        &&& sink.roots_target()==old(file).target() && sink.wal_target()==wal_target@
+        &&& sink.stable_image()==Seq::<u8>::empty()
+        &&& sink.canonical_stable().get(roots)==Some(final(file).image())
+        &&& rows.len()==folded.journals.len()
+        &&& forall|i:int| 0<=i<rows.len() ==>
+            #[trigger] folded_journal(sink.canonical_stable()[roots],old(file).image().len() as int,
+                rows@,i,folded.journals[i],hash,frame::ROOT_MAGIC,frame::FRAME_VERSION)
+    },
+{
+    proof {
+        crate::wal_root_history::batch::preserves_owner_watermark(
+            history@,pending@,pending.len() as nat,scheme,owner,values,namespace,minimum);
+    }
+    retire_queue(history,pending,scheme,file,hash,buffers,files,bind,rewind,wal_target)
+}
+
+
 }

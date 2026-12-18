@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "retained WAL retirement loses the preserved watermark root table",
+            Path("verification/hosted_folded_writer.rs"),
+            lambda text: replace_once(
+                text,
+                "    retire_queue(history,pending,scheme,file,hash,buffers,files,bind,rewind,wal_target)\n",
+                "    retire_queue(history,Vec::new(),scheme,file,hash,buffers,files,bind,rewind,wal_target)\n",
+            ),
+        ),
+        (
             "retained WAL watermark proof omits journal publication",
             Path("verification/hosted_folded_writer.rs"),
             lambda text: replace_once(
