@@ -299,7 +299,7 @@ fn read_group_transition<'a,T:'a,F:Fn(&'a T)->&'a [u8],H:Fn([u8;8],u64,&[u8])->[
     (record,bytes)
 }
 
-pub(crate) fn select_body<'a>(body:&'a &'a [u8]) -> (out:&'a [u8]) ensures out@==(*body)@ { *body }
+pub(crate) fn select_body<'a>(body:&'a &'a [u8]) -> (out:&'a [u8]) ensures out==*body { *body }
 
 /// Model evidence for the journal-backed publication at its written offset.
 pub(crate) struct JournalCommit {
@@ -428,4 +428,68 @@ fn legacy_replay_published<J:crate::group_frontier::JournalSink,M:crate::positio
         payload:Ghost(payload@) };
     Ok((committed,result.is_ok(),media))
 }
+/// Compose the two production phases and retain the exact flush image with
+/// the frame coordinates used for journal acknowledgements.
+#[verifier::spinoff_prover]
+fn finish_native_journal_batch<'a,S,H,MapError,Advance>(
+    sink:&mut S,payloads:&'a [&'a [u8]],hash:H,buffers:(Vec<u8>,Vec<arena_frame::ArenaLocation>),
+    map_error:MapError,advance:Advance,
+) -> (out:Result<(Vec<arena_frame::ArenaLocation>,Ghost<((int,Seq<u8>),Seq<u8>,Seq<u8>)>),<S as crate::group_frontier::JournalSink>::Error>)
+    where S:crate::group_frontier::JournalSink+arena_frame::BatchFile<Error=<S as crate::group_frontier::JournalSink>::Error>,
+        H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
+        MapError:FnOnce(arena_frame::BatchError<<S as crate::group_frontier::JournalSink>::Error>)
+            -><S as crate::group_frontier::JournalSink>::Error,
+        Advance:FnOnce()->Result<(),<S as crate::group_frontier::JournalSink>::Error>,
+    requires
+        buffers.0.len()==0,buffers.1.len()==0,
+        old(sink).target()==old(sink).journal_target(),old(sink).image()==old(sink).pending(),old(sink).image().len()<=u64::MAX,
+        forall|s:S| s.target()==old(sink).target() && s.image()==old(sink).image()
+            && s.cursor()==old(sink).image().len() ==> s.journal_target()==old(sink).journal_target()
+                && s.pending()==old(sink).pending() && s.position()==s.cursor()
+                && s.journal_calls()==old(sink).journal_calls(),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((arena_frame::ROOT_MAGIC,n,b)),
+        forall|e:arena_frame::BatchError<<S as crate::group_frontier::JournalSink>::Error>|
+            #[trigger] map_error.requires((e,)),
+        advance.requires(()),
+    ensures out matches Ok((rows,witness)) ==> {
+        &&& witness@.0==old(sink).journal_target()
+        &&& advance.ensures((),Ok(()))
+        &&& rows.len()==payloads.len()
+        &&& arena_frame::packed(payloads,select_body,hash,
+            old(sink).image().len() as u64,arena_frame::ROOT_MAGIC,arena_frame::FRAME_VERSION,
+            Seq::empty(),witness@.2,rows@)
+        &&& witness@.1==old(sink).image()+witness@.2
+    },
+{
+    use crate::group_frontier::{self,JournalContainer};
+    let batch=group_frontier::persist_root_batch(
+        sink,payloads,arena_frame::ROOT_MAGIC,hash,buffers,map_error,select_body,
+    )?;
+    let ghost flush=batch.binding().0;
+    let ghost locations=batch.binding().1;
+    let (rows,stable)=group_frontier::finish_root_batch(batch,advance)?;
+    let ghost completed=match &stable {
+        Some(media)=>( (media.container_id(),media.region_id()),media.durable_image()),
+        None=>(sink.journal_target(),sink.durable()),
+    };
+    let ghost encoded=choose|encoded:Seq<u8>|
+            #[trigger] arena_frame::packed(payloads,select_body,hash,old(sink).image().len() as u64,
+                arena_frame::ROOT_MAGIC,arena_frame::FRAME_VERSION,Seq::empty(),encoded,locations)
+            && match flush {
+                JournalFlush::StableFile=>sink.durable()==old(sink).pending()+encoded,
+                JournalFlush::AwaitingContainer(c)=>
+                    (c.container_id(),c.region_id())==old(sink).journal_target()
+                    && c.journal_image()==old(sink).pending()+encoded,
+            };
+    proof {
+        assert(completed==(old(sink).journal_target(),old(sink).image()+encoded));
+        assert(rows@==locations);
+        assert(rows.len()==payloads.len());
+        assert(advance.ensures((),Ok(())));
+        assert(arena_frame::packed(payloads,select_body,hash,old(sink).image().len() as u64,
+            arena_frame::ROOT_MAGIC,arena_frame::FRAME_VERSION,Seq::empty(),encoded,rows@));
+    }
+    Ok((rows,Ghost((completed.0,completed.1,encoded))))
+}
+
 }

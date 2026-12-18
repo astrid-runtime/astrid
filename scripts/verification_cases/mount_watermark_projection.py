@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "native journal batch labels the container journal with the wrong region",
+            Path("verification/hosted_acknowledged_root.rs"),
+            lambda text: replace_once(
+                text,
+                "Some(media)=>( (media.container_id(),media.region_id()),media.durable_image()),",
+                "Some(media)=>( (media.container_id(),Seq::<u8>::empty()),media.durable_image()),",
+            ),
+        ),
+        (
             "journal flush prefix records the commit end as the frame start",
             Path("verification/hosted_journal_scan.rs"),
             lambda text: replace_once(
