@@ -14,6 +14,13 @@ pub(super) fn admit<E, G>(event: E, guard: Option<G>) -> (out: Option<(E, G)>)
     }
 }
 
+/// Replace the envelope's sequence with the value allocated by the bus.
+pub(super) fn stamp_sequence(sequence: &mut u64, allocated: u64)
+    ensures *final(sequence) == allocated,
+{
+    *sequence = allocated;
+}
+
 /// Submit the admitted event to the selected sender while retaining its guard.
 pub(super) fn broadcast<E, G, Sender, R, Send>(
     sender: &Sender, event: E, _guard: G, send: Send,

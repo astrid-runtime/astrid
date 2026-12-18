@@ -403,7 +403,10 @@ impl EventBus {
             ref mut message, ..
         } = event
         {
-            message.seq = self.ipc_seq.fetch_add(1, Ordering::Relaxed);
+            publication::stamp_sequence(
+                &mut message.seq,
+                self.ipc_seq.fetch_add(1, Ordering::Relaxed),
+            );
         }
         let event = Arc::new(event);
         let ordinary = delivery.is_none();

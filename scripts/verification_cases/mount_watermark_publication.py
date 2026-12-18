@@ -147,6 +147,15 @@ def defects():
             ),
         ),
         (
+            "mount restart preserves the client sequence instead of stamping the bus sequence",
+            Path("verification/hosted_mount_boot_recovery.rs"),
+            lambda text: replace_once(
+                text,
+                "            crate::bus_publication::stamp_sequence(&mut sequence, allocated_sequence);",
+                "",
+            ),
+        ),
+        (
             "mount restart dispatches an envelope without a delivery observation",
             Path("verification/hosted_mount_boot_recovery.rs"),
             lambda text: replace_once(
@@ -187,8 +196,8 @@ def defects():
             Path("verification/hosted_mount_boot_recovery.rs"),
             lambda text: replace_once(
                 text,
-                "                topic, expected_topic, (requester, stamp, requested),",
-                "                expected_topic, expected_topic, (requester, stamp, requested),",
+                "                topic, expected_topic, (observed_sequence, (requester, stamp, requested)),",
+                "                expected_topic, expected_topic, (observed_sequence, (requester, stamp, requested)),",
             ),
         ),
         (
