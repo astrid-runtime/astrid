@@ -365,4 +365,129 @@ pub(super) proof fn route_watermark_row(
     }
 }
 
+proof fn same_terminal_leaf<S>(
+    terminal: (S, crate::checkpoint_descent::Address), expected: ObjectId,
+)
+    requires crate::checkpoint_descent::id(terminal.1) == expected,
+    ensures crate::checkpoint_descent::id(terminal.1) == expected,
+{
+}
+
+/// A successful native trace and a certified route share the same terminal
+/// leaf when each accepted page has the certified decoded body.
+#[verifier::spinoff_prover]
+proof fn reconcile_point_trace_from<S, E, Read>(
+    levels: Seq<Seq<Page>>, route: Seq<int>, root: ObjectId, initial: S,
+    trace: Seq<crate::checkpoint_descent::Hop<S>>,
+    terminal: (S, crate::checkpoint_descent::Address), final_state: S,
+    rows: Vec<crate::checkpoint_entries::Row>, read: Read, remaining: nat, used: nat,
+)
+    where Read: Fn(S, ObjectId) -> Result<(S, Page), E>,
+    requires 0 < levels.len(), 0 < route.len(), levels.last().len() == 1,
+        levels.last()[0].object == root,
+        row_route(levels, (levels.len() - 1) as nat, 0, route),
+        levels[0][route.first()].node is Leaf,
+        used + remaining == levels.len() - 1, used <= trace.len(),
+        row_route(levels, remaining, route[remaining as int], route.take(remaining as int + 1)),
+        crate::checkpoint_descent::id(if used < trace.len() { trace[used as int].0.1 } else { terminal.1 })
+            == levels[remaining as int][route[remaining as int]].object,
+        crate::checkpoint_descent::reached(
+            trace, initial, root, terminal, crate::hosted_mount_generation::mount_watermark_address(), read,
+        ),
+        crate::checkpoint_descent::accepted(terminal, final_state, crate::checkpoint_walk::Contents::Leaf(rows), read),
+        forall|depth: int, state: S, next: S, page: Page| 0 <= depth < route.len()
+            && #[trigger] read.ensures((state, levels[depth][route[depth]].object), Ok((next, page))) ==>
+            page.node.contents() == levels[depth][route[depth]].node.contents(),
+    ensures crate::checkpoint_descent::id(terminal.1) == levels[0][route.first()].object,
+        rows == levels[0][route.first()].node->Leaf_0.entries,
+        trace.len() == levels.len() - 1,
+    decreases remaining,
+{
+    use crate::{checkpoint_descent as descent, checkpoint_walk::Contents};
+    reveal(descent::reached);
+    let key = crate::hosted_mount_generation::mount_watermark_address();
+    let path = route.take(remaining as int + 1);
+    if remaining > 0 {
+        let parent = path.last();
+        let current = levels[remaining as int][parent];
+        let children = current.node->Branch_0.children;
+        let first = writer::level_children(levels[remaining as int], parent as nat).len() as int;
+        let next = path[remaining as int - 1];
+        let child = next - first;
+        if used == trace.len() {
+            let page = choose|page: Page| #[trigger] read.ensures(
+                (terminal.0, current.object), Ok((final_state, page)),
+            ) && page.node.contents() == Contents::Leaf(rows);
+            assert(page.node.contents() == current.node.contents());
+            assert(false);
+        }
+        let hop = trace[used as int];
+        let after = if used + 1 < trace.len() { trace[used as int + 1].0 } else { terminal };
+        assert(descent::step(hop, after, key, read));
+        let page = choose|page: Page| #[trigger] read.ensures(
+            (hop.0.0, current.object), Ok((after.0, page)),
+        ) && page.node.contents() == Contents::Branch(hop.1, hop.2);
+        assert(page.node.contents() == current.node.contents());
+        assert(children == hop.2);
+        assert(hop.3 == child);
+        assert(descent::id(after.1) == children@[child].object);
+        assert(children@[child].object == levels[remaining as int - 1][next].object);
+        let prefix = path.drop_last();
+        assert(prefix =~= route.take(remaining as int));
+        assert(prefix.last() == next);
+        assert(prefix == route.take(remaining as int));
+        reconcile_point_trace_from(
+            levels, route, root, initial, trace, terminal, final_state, rows, read,
+            (remaining - 1) as nat, used + 1,
+        );
+        return;
+    }
+    let leaf = levels[0][route.first()];
+    assert(path.last() == route.first());
+    if used < trace.len() {
+        let hop = trace[used as int];
+        let after = if used + 1 < trace.len() { trace[used as int + 1].0 } else { terminal };
+        assert(descent::step(hop, after, key, read));
+        let page = choose|page: Page| #[trigger] read.ensures(
+            (hop.0.0, leaf.object), Ok((after.0, page)),
+        ) && page.node.contents() == Contents::Branch(hop.1, hop.2);
+        assert(page.node.contents() == leaf.node.contents());
+        assert(false);
+    }
+    same_terminal_leaf(terminal, leaf.object);
+    let page = choose|page: Page| #[trigger] read.ensures(
+        (terminal.0, leaf.object), Ok((final_state, page)),
+    ) && page.node.contents() == Contents::Leaf(rows);
+    assert(page.node.contents() == leaf.node.contents());
+}
+
+/// Reconcile the whole successful trace starting from the native root.
+pub(super) proof fn reconcile_point_trace<S, E, Read>(
+    levels: Seq<Seq<Page>>, route: Seq<int>, root: ObjectId, initial: S,
+    trace: Seq<crate::checkpoint_descent::Hop<S>>,
+    terminal: (S, crate::checkpoint_descent::Address), final_state: S,
+    rows: Vec<crate::checkpoint_entries::Row>, read: Read,
+)
+    where Read: Fn(S, ObjectId) -> Result<(S, Page), E>,
+    requires 0 < levels.len(), levels.last().len() == 1, levels.last()[0].object == root,
+        row_route(levels, (levels.len() - 1) as nat, 0, route),
+        levels[0][route.first()].node is Leaf,
+        crate::checkpoint_descent::reached(
+            trace, initial, root, terminal, crate::hosted_mount_generation::mount_watermark_address(), read,
+        ),
+        crate::checkpoint_descent::accepted(terminal, final_state, crate::checkpoint_walk::Contents::Leaf(rows), read),
+        forall|depth: int, state: S, next: S, page: Page| 0 <= depth < route.len()
+            && #[trigger] read.ensures((state, levels[depth][route[depth]].object), Ok((next, page))) ==>
+            page.node.contents() == levels[depth][route[depth]].node.contents(),
+    ensures crate::checkpoint_descent::id(terminal.1) == levels[0][route.first()].object,
+        rows == levels[0][route.first()].node->Leaf_0.entries,
+        trace.len() == levels.len() - 1,
+{
+    reveal(crate::checkpoint_descent::reached);
+    let top = (levels.len() - 1) as nat;
+    assert(route[top as int] == route.last() == 0);
+    assert(route.take(top as int + 1) =~= route);
+    reconcile_point_trace_from(levels, route, root, initial, trace, terminal, final_state, rows, read, top, 0);
+}
+
 }

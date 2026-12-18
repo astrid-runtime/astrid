@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "watermark trace accepts a different terminal object",
+            Path("verification/hosted_checkpoint_recovered_closure.rs"),
+            lambda text: replace_once(
+                text,
+                "    requires crate::checkpoint_descent::id(terminal.1) == expected,",
+                "    requires true,",
+            ),
+        ),
+        (
             "watermark binary search returns the child beyond the checked fence",
             Path("verification/hosted_checkpoint_recovered_closure.rs"),
             lambda text: replace_once(
