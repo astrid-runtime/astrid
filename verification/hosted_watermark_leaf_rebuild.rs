@@ -350,6 +350,39 @@ proof fn first_rows_at_built_level(
     }
 }
 
+/// Carry the exact physical leaf inventory through the branch builder's
+/// rooted levels. Every level accounts for the same number of rows and
+/// every page begins at the key named by its encoded lower bound.
+proof fn rebuilt_checkpoint_row_layout(
+    levels: Seq<Seq<Loaded>>, leaves: Seq<Loaded>, root: Loaded, rows: Seq<Row>, depth: int,
+)
+    requires branch::rooted(levels, leaves, root), 0 <= depth < levels.len(),
+        counted_leaves(leaves), coalesce::row_images(leaves) == window::images(rows),
+        forall|i: int| 0 < i < levels.len() ==> level_counts_valid(#[trigger] levels[i]),
+    ensures
+        level_first_rows(levels[depth], rows.map(|_: int, row: Row| row.key@)),
+        page_row_start(levels[depth], levels[depth].len()) == rows.len(),
+    decreases depth,
+{
+    let current = levels[depth];
+    if depth == 0 {
+        first_rows_of_rebuilt_leaves(leaves, rows);
+        counted_leaf_prefix(leaves, leaves.len());
+        assert(leaves.take(leaves.len() as int) =~= leaves);
+    } else {
+        let lower = levels[depth - 1];
+        rebuilt_checkpoint_row_layout(levels, leaves, root, rows, depth - 1);
+        first_rows_of_rebuilt_leaves(leaves, rows);
+        first_rows_at_built_level(levels, leaves, root, rows.map(|_: int, row: Row| row.key@), depth);
+        assert(level_counts_valid(current));
+        let children = branch::level_children(current, current.len());
+        assert(children == lower.map(|_: int, p: Loaded| branch::page_pointer_image(p)));
+        sum_built_level_prefix(current, current.len());
+        sum_page_pointer_prefix(lower, lower.len());
+        assert(children.len() == lower.len());
+    }
+}
+
 /// The production branch summary counts the entries preceding each child.
 /// Positive child counts make these adjacent intervals disjoint.
 proof fn child_intervals_from_summary(

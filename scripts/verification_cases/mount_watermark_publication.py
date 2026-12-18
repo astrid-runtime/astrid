@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "checkpoint layout claims an extra row after lifting the leaf inventory",
+            Path("verification/hosted_watermark_leaf_rebuild.rs"),
+            lambda text: replace_once(
+                text,
+                "        page_row_start(levels[depth], levels[depth].len()) == rows.len(),",
+                "        page_row_start(levels[depth], levels[depth].len()) == rows.len() + 1,",
+            ),
+        ),
+        (
             "checkpoint leaf certificate skips the first row of a rebuilt page",
             Path("verification/hosted_watermark_leaf_rebuild.rs"),
             lambda text: replace_once(
