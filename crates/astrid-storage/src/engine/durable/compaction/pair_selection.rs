@@ -202,6 +202,27 @@ pub(super) fn complete_recovery<N:Copy,E>(
     Ok(())
 }
 
+/// Select startup recovery from the observed durable intent name.
+pub(super) fn recover_by_intent<E>(
+    inspect:impl Fn()->Result<bool,E>,
+    recover:impl Fn()->Result<(),E>,
+    clean:impl Fn()->Result<(),E>,
+) -> (out:Result<(),E>)
+    requires inspect.requires(()),
+        inspect.ensures((),Ok(true)) ==> recover.requires(()),
+        inspect.ensures((),Ok(false)) ==> clean.requires(()),
+    ensures out.is_ok() ==>
+        (inspect.ensures((),Ok(true)) && recover.ensures((),Ok(())))
+        || (inspect.ensures((),Ok(false)) && clean.ensures((),Ok(()))),
+{
+    if inspect()? {
+        recover()?;
+    } else {
+        clean()?;
+    }
+    Ok(())
+}
+
 /// When no intent is present, discard stale names or restore the
 /// previous binding if the active name is missing.
 pub(super) fn clean_remnants<N:Copy,E>(

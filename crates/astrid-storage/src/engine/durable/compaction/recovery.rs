@@ -107,9 +107,24 @@ where
     I: PersistentObjectIdentity,
     C: PrincipalCodec<P>,
 {
-    if !capability_file_exists(store_root, COMPACTION_INTENT_FILE)? {
-        return cleanup_without_intent(store_root);
-    }
+    super::pair_selection::recover_by_intent(
+        || capability_file_exists(store_root, COMPACTION_INTENT_FILE),
+        || recover_durable_intent(store_root, codec, identity, limits),
+        || cleanup_without_intent(store_root),
+    )
+}
+
+fn recover_durable_intent<P, I, C>(
+    store_root: &cap_std::fs::Dir,
+    codec: &C,
+    identity: &I,
+    limits: RecoveryLimits,
+) -> Result<(), DurableError>
+where
+    P: Clone + Ord,
+    I: PersistentObjectIdentity,
+    C: PrincipalCodec<P>,
+{
     let intent_model = validate_intent(store_root, identity, limits)?;
     let bundle = outbox::load_prepared_or_ready(store_root, intent_model.commit, identity, limits)?;
     if bundle.placement_after_id(identity) != intent_model.placement_after {

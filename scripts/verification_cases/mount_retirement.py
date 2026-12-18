@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "compaction startup cleans remnants despite observing a durable intent",
+            Path("crates/astrid-storage/src/engine/durable/compaction/pair_selection.rs"),
+            lambda text: replace_once(
+                text,
+                "    if inspect()? {\n        recover()?;",
+                "    if !inspect()? {\n        recover()?;",
+            ),
+        ),
+        (
             "compaction cleanup restores the previous file over an active generation",
             Path("crates/astrid-storage/src/engine/durable/compaction/pair_selection.rs"),
             lambda text: replace_once(
