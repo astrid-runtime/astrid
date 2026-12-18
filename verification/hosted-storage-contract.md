@@ -104,6 +104,57 @@ journal offsets. Connecting the selected hosted volume metadata
 transaction to that exact snapshot, and the recovered root to its
 authenticated watermark bytes, remains part of the production proof.
 
+### Hosted deployment persistence profile
+
+The crash theorem takes a storage profile as input. Identify the OS and
+kernel, filesystem and mount options, device and cache stack, and every
+filesystem that carries authority. For the shipped native daemon, record
+the hosted volume, its containing directory, and the sibling lifecycle
+control directory returned by `AstridHome::lifecycle_lock_path`. The volume
+and the native containment journal have distinct publication protocols.
+Qualifying one file does not qualify the other, even on the same filesystem.
+
+A profile must establish these host obligations before the theorem can
+cover OS crash or power loss.
+
+1. A successful file barrier preserves the stated bytes, extent and backing
+   identity. Later interrupted writes can affect only the intervals allowed
+   by the declared cut model. An acknowledged prefix survives tail repair.
+2. A successful namespace barrier preserves the confirmed name and its
+   binding to the synchronized object. An interrupted replacement exposes
+   an allowed complete predecessor or successor that carries every earlier
+   acknowledgement. Include the cut before the first publication and
+   distinguish initial absence from loss of an acknowledged binding.
+3. For a newly created authority directory, a barrier on a file within it
+   and a barrier on that directory do not by themselves establish the
+   directory's name in its own parent. Qualify creation and publication of
+   the directory entry, or establish that the directory was already
+   durably installed before authority was issued.
+4. During recovery, inability to establish required authority withholds
+   admission. A missing record can mean empty history only where the
+   profile and publication proof establish that no acknowledged state
+   could have disappeared. In particular, an absent native containment
+   journal currently opens as empty under the lifecycle lock. Its
+   first-publication proof must account for the outer control-directory
+   binding as well as the journal's file and inner directory barriers.
+
+Record results separately for controlled shutdown, abrupt process exit,
+OS crash, and power interruption. Toolchain, filesystem and device
+documentation establish the requested operations. Tests and retained
+traces supply evidence about specific executions. The trace model needs
+its own justification for which independently issued writes can persist,
+which can tear, and which are ordered by each barrier. A successful reopen
+on a running host observes neither loss of OS cache nor a new device image.
+
+The Linux ext4 replay fixtures supply workload evidence for the recorded
+loop and device-mapper configuration. macOS APFS process-exit evidence
+and successful file and directory flushes are evidence for their
+respective boundaries. Qualification of the full crash-image laws for
+these and other deployed stacks remains open. Filesystem names and
+successful startup alone establish no profile. This contract also leaves
+rollback of the installation to an earlier valid image, arbitrary media
+corruption and dishonest barriers outside the declared fault model.
+
 ### Native persistence assumptions for hosted reclaim
 
 The installed volume adapter flushes the original container before acknowledging a journal update. Reclaim writes and flushes a separate rebuilt file before moving its name. On Unix it then syncs the parent directory. On Windows it uses same-volume write-through moves and flushes the retained file handle before deleting the predecessor. These operations impose distinct obligations on file contents and namespace recovery. The normal hosted commit now uses the checked footer-preparation and flush sequence. Success requires preparing the file and successfully flushing the same borrowed file handle before setting the confirmed state. A preparation or flush error preserves the previous confirmation state. The public volume sync also uses a checked sequence for namespace
