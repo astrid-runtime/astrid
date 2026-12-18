@@ -56,9 +56,13 @@ The staging composition now passes the exact replayed namespace and
 selected interval into buffered metadata replay. Only successful
 authentication and application return the replacement namespace.
 This still depends on faithful native staging read and apply callbacks
-and on the staged region bindings they establish. The subsequent
-journal open must consume the selected region. The committed-prefix
-case still needs the buffered replay handoff.
+and on the staged region bindings they establish. The recovery
+opening sequence now has a consumer that binds both returned handles
+to one container and to the exact arena and journal bytes in the
+replayed namespace. Its native adapters must establish that readback
+relation against the hosted extent table. The journal scan still
+needs to consume that opened handle. The committed-prefix case still
+needs the buffered replay handoff.
 
 A successful recovery scan over a certified replacement snapshot and its
 accepted suffix reconstructs the owner table from those bytes. If the

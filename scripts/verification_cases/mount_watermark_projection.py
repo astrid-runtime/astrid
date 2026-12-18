@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "compaction recovery swaps the opened arena and journal",
+            Path("verification/hosted_volume_compaction_replay.rs"),
+            lambda text: replace_once(
+                text,
+                "    opened\n}\n",
+                "    opened.map(|(arena, journal)| (journal, arena))\n}\n",
+            ),
+        ),
+        (
             "staged compaction returns the namespace without applying the selected payload",
             Path("verification/hosted_volume_compaction_replay.rs"),
             lambda text: replace_once(

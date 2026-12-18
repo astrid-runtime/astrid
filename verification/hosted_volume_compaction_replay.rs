@@ -501,4 +501,47 @@ pub(crate) fn replay_compaction_after_staging<M:Media,V,E,F,S,Verify>(
     }
 }
 
+/// Open the named recovery inputs from the same recovered volume. The
+/// adapter supplies each handle's view of the replayed region table.
+pub(crate) fn open_recovered_compaction_pair<V,F,E,A,J>(
+    volume:&V,open_arena:A,open_journal:J,
+    Ghost(regions):Ghost<Map<VolumeRegion,Seq<u8>>>,Ghost(container):Ghost<int>,
+    Ghost(arena_bytes):Ghost<Seq<u8>>,Ghost(journal_bytes):Ghost<Seq<u8>>,
+    Ghost(target):Ghost<spec_fn(F)->(int,Seq<char>)>,Ghost(image):Ghost<spec_fn(F)->Seq<u8>>,
+) -> (out:Result<(F,F),E>)
+    where A:FnOnce(&V)->Result<F,E>, J:FnOnce(&V)->Result<F,E>,
+    requires
+        open_arena.requires((volume,)),open_journal.requires((volume,)),
+        exists|a:VolumeRegion,j:VolumeRegion|
+            a.name()=="objects.arena"@ && j.name()=="roots.journal"@
+            && regions.contains_key(a) && regions.contains_key(j)
+            && regions[a]==arena_bytes && regions[j]==journal_bytes,
+        forall|file:F| #[trigger] open_arena.ensures((volume,),Ok(file))
+            ==> target(file)==(container,"objects.arena"@)
+            && (forall|key:VolumeRegion| #[trigger] regions.contains_key(key)
+                && key.name()==target(file).1 ==> image(file)==regions[key]),
+        forall|file:F| #[trigger] open_journal.ensures((volume,),Ok(file))
+            ==> target(file)==(container,"roots.journal"@)
+            && (forall|key:VolumeRegion| #[trigger] regions.contains_key(key)
+                && key.name()==target(file).1 ==> image(file)==regions[key]),
+    ensures out matches Ok((arena,journal)) ==> {
+        &&& target(arena)==(container,"objects.arena"@) && image(arena)==arena_bytes
+        &&& target(journal)==(container,"roots.journal"@) && image(journal)==journal_bytes
+    },
+{
+    let opened=crate::recovery_barrier::open_recovery_regions(volume,open_arena,open_journal);
+    proof {
+        if let Ok((arena,journal))=&opened {
+            let (a,j)=choose|a:VolumeRegion,j:VolumeRegion|
+                a.name()=="objects.arena"@ && j.name()=="roots.journal"@
+                && regions.contains_key(a) && regions.contains_key(j)
+                && regions[a]==arena_bytes && regions[j]==journal_bytes;
+            assert(open_arena.ensures((volume,),Ok(*arena)));
+            assert(open_journal.ensures((volume,),Ok(*journal)));
+            assert(image(*arena)==regions[a] && image(*journal)==regions[j]);
+        }
+    }
+    opened
+}
+
 }
