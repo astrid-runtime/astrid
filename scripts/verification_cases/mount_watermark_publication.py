@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "mount checkpoint recovery uses an arena payload with the wrong offset",
+            Path("verification/hosted_checkpoint_recovered_closure.rs"),
+            lambda text: replace_once(
+                text,
+                "    image.subrange(start, start + loc.payload_len)\n}",
+                "    image.subrange(start + 1, start + loc.payload_len + 1)\n}",
+            ),
+        ),
+        (
             "mount restart accepts a route that ends at a neighboring leaf",
             Path("verification/hosted_checkpoint_recovered_closure.rs"),
             lambda text: replace_once(

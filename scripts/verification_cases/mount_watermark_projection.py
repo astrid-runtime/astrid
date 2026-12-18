@@ -334,7 +334,7 @@ def defects():
             Path("verification/hosted_checkpoint_cold_slot.rs"),
             lambda text: replace_once(
                 text,
-                "        recovered, sink, image, index, scheme, *system, head@, journal, folded, prior_resizes,",
+                "        recovered, sink, image, index, scheme, *system, head, journal, folded, prior_resizes,",
                 "        recovered, sink, image, index, scheme, *system, root, journal, folded, prior_resizes,",
             ),
         ),

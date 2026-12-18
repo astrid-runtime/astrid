@@ -479,6 +479,94 @@ pub(super) closed spec fn retained_route_input<P: Ord, E, F: Fn(&[u8]) -> Result
     }
 }
 
+/// Evidence for the checkpoint pages after recovery has selected an arena.
+pub(super) closed spec fn checkpoint_payloads_preserved<P: Ord>(
+    levels: Seq<Seq<Page>>, recovered: &recovery::Loaded<P>, built: Map<ObjectId, ObjectRecord>,
+    image: Seq<u8>, index: Map<ObjectId, ArenaLocation>, scheme: Scheme,
+) -> bool {
+    forall|d: int, i: int| 0 <= d < levels.len() && 0 <= i < levels[d].len() ==> {
+        let page = #[trigger] levels[d][i];
+        let id = page.object;
+        &&& built.contains_key(id)
+        &&& ObjectRecord::labels_ordered(built[id].contents().3)
+        &&& recovered.records@.contains_key(id) ==> {
+            &&& index.contains_key(id)
+            &&& {
+                let loc = index[id];
+                let start = loc.offset as int + 52;
+                &&& loc.payload_len <= usize::MAX
+                &&& start + loc.payload_len <= image.len()
+                &&& image.subrange(start, start + loc.payload_len)
+                    == crate::recovered_record::encoding(scheme, id, built[id])
+            }
+        }
+    }
+}
+
+proof fn recovered_indexed_payload(image: Seq<u8>, loc: ArenaLocation) -> (bytes: Seq<u8>)
+    requires loc.offset as int + 52 + loc.payload_len <= image.len(),
+    ensures bytes == image.subrange(loc.offset as int + 52, loc.offset as int + 52 + loc.payload_len),
+{
+    let start = loc.offset as int + 52;
+    image.subrange(start, start + loc.payload_len)
+}
+
+/// Resolve the checkpoint root through the recovered System chain, expand its
+/// owning closure, and derive the reader's record premises from physical bytes.
+#[verifier::spinoff_prover]
+pub(super) proof fn retained_route_from_recovery<P: Ord, K, E, Check, Validate>(
+    recovered: &recovery::Loaded<P>, levels: Seq<Seq<Page>>, built: Map<ObjectId, ObjectRecord>,
+    rows: Seq<crate::checkpoint_entries::Row>, row: int, leaf: int,
+    image: Seq<u8>, index: Map<ObjectId, ArenaLocation>, scheme: Scheme,
+    owner: P, head: ObjectId, depth: u64, version: crate::ObjectFormatVersion,
+    check: Check, steps: Seq<crate::delta_chain::Step>, end: Option<ObjectId>, validate: Validate,
+)
+    where Check: Fn(&[u8]) -> Option<K>, Validate: Fn(&[u8]) -> Result<(), E>,
+    requires recovery::retained(recovered, image, index, scheme),
+        decoded_route_input(levels, rows, built, validate, row, leaf),
+        checkpoint_payloads_preserved(levels, recovered, built, image, index, scheme),
+        scheme.algorithm@ != seq![0u8, 0u8], scheme.construction@ != seq![0u8, 0u8],
+        crate::hosted_checkpoint_compaction::recovered_kv_head(recovered, owner, head),
+        crate::hosted_checkpoint_compaction::authenticated_chain(
+            recovered, image, index, scheme, head, Some(levels.last()[0].object), depth, version, check,
+            crate::checkpoint_fold::chain_slots(steps), steps, end,
+        ),
+    ensures retained_route_input(levels, recovered, built, validate),
+{
+    hide(crate::checkpoint_record::parsed);
+    hide(crate::verified_record::record_at);
+    hide(crate::recovered_record::encoding);
+    reveal(decoded_route_input);
+    reveal(checkpoint_payloads_preserved);
+    reveal(retained_route_input);
+    let root = levels.last()[0];
+    let (component, totals) = crate::hosted_checkpoint_compaction::authenticated_checkpoint_projection(
+        recovered, image, index, scheme, head, root.object, depth, version, check,
+        crate::checkpoint_fold::chain_slots(steps), steps, end,
+    );
+    retain_projection_root(recovered, image, index, scheme, component, root.object, version, totals);
+    assert forall|d: int, i: int| 0 <= d < levels.len() && 0 <= i < levels[d].len() implies {
+        let page = #[trigger] levels[d][i];
+        let id = page.object;
+        &&& recovered.records@.contains_key(id) && built.contains_key(id)
+        &&& recovered.records@[id].same_contents(&built[id])
+        &&& crate::checkpoint_record::parsed(&built[id], page.node, validate)
+    } by {
+        let page = levels[d][i];
+        let id = page.object;
+        retain_checkpoint_level(recovered, image, index, scheme, levels, levels[0], root, d, built, validate);
+        let loc = index[id];
+        let record = recovered.records@[id];
+        assert(crate::hosted_journal_history::media_record(image, (id, loc), scheme, record));
+        crate::hosted_journal_history::indexed_payload_record(image, (id, loc), scheme, record);
+        let bytes = recovered_indexed_payload(image, loc);
+        assert(bytes.len() == loc.payload_len);
+        let original = built[id];
+        crate::hosted_record_roundtrip::canonical_shape(bytes, original, scheme, id);
+        crate::hosted_record_roundtrip::unique_record(bytes, scheme, record, original);
+    }
+}
+
 pub(super) proof fn retained_route_pages<P: Ord, E, F: Fn(&[u8]) -> Result<(), E>>(
     levels: Seq<Seq<Page>>, route: Seq<int>, recovered: &recovery::Loaded<P>,
     built: Map<ObjectId, ObjectRecord>, validate: F,

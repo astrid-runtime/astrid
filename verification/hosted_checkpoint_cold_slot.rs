@@ -354,12 +354,12 @@ proof fn retained_adapters_agree<P: Ord, E, F, K, L, Left, Right, CheckLeft, Che
 
 /// Start both recovery readers at the component selected by the recovered
 /// owner's root. Use the production mutation applicator and point selector.
-fn read_checkpoint_from_retained_owner<'a, P: Ord, S, B, V, E, K, Load, Check, Measure, Start, Lookup, Value, MapError, Read>(
+fn read_checkpoint_from_retained_owner<'a, P: Ord, S, B, V, E, K, Load, Check, Measure, Start, Lookup, Value, MapError>(
     recovered: &Loaded<P>, owner: &'a P, root: ObjectId, depth: u64, key: &[u8],
     version: ObjectFormatVersion, scheme: Scheme, load: Load, check: Check,
     Ghost(image): Ghost<Seq<u8>>, Ghost(index): Ghost<Map<ObjectId, ArenaLocation>>,
-    measure: Measure, start: Start, values: (Lookup, Value), map_error: MapError, read: Read,
-) -> (out: Result<(Option<Vec<u8>>, Ghost<ObjectId>), ()>)
+    measure: Measure, start: Start, values: (Lookup, Value), map_error: MapError,
+) -> (out: Result<(crate::memo_projection::Projection<B>, Ghost<(ObjectId, Seq<Step>, Option<ObjectId>)>), ()>)
     where Load: Fn(&P, ObjectId) -> Result<ObjectRecord, E> + Copy,
         Check: Fn(&[u8]) -> Option<K> + Copy,
         Measure: FnOnce(&P, Option<ObjectId>) -> Result<crate::projection_recovery::Measured<B, V>, ()>,
@@ -367,7 +367,6 @@ fn read_checkpoint_from_retained_owner<'a, P: Ord, S, B, V, E, K, Load, Check, M
         Lookup: Fn(S, Option<ObjectId>, &Vec<u8>) -> Result<(S, Option<Vec<u8>>), ()> + Copy,
         Value: Fn(S, &ValueSlot) -> Result<(S, Vec<u8>), ()> + Copy,
         MapError: Fn(ObjectId, crate::delta_totals::ApplyError<()>) -> (),
-        Read: FnOnce(ObjectId, &[u8]) -> Result<Option<Vec<u8>>, ()>,
     requires
         hosted_recovered_roots::retained(recovered, image, index, scheme),
         vstd::laws_cmp::obeys_cmp::<P>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<P>(),
@@ -386,9 +385,13 @@ fn read_checkpoint_from_retained_owner<'a, P: Ord, S, B, V, E, K, Load, Check, M
         forall|s: S, slot: &ValueSlot| #[trigger] values.1.requires((s, slot)),
         forall|id: ObjectId, error: crate::delta_totals::ApplyError<()>|
             #[trigger] map_error.requires((id, error)),
-        read.requires((root, key)),
-    ensures out matches Ok((value, head)) ==>
-        read.ensures((root, key), Ok(value)) && compaction::recovered_kv_head(recovered, *owner, head@),
+    ensures out matches Ok((projection, chain)) ==>
+        projection.tree == Some(root) && projection.overlay.presence(key@).is_none()
+        && compaction::recovered_kv_head(recovered, *owner, chain@.0)
+        && compaction::authenticated_chain(
+            recovered, image, index, scheme, chain@.0, Some(root), depth, version, check,
+            crate::checkpoint_fold::chain_slots(chain@.1), chain@.1, chain@.2,
+        ),
 {
     use crate::{checkpoint_fold as fold, delta_chain, projection_recovery};
     broadcast use vstd::std_specs::btree::group_btree_axioms;
@@ -437,8 +440,13 @@ fn read_checkpoint_from_retained_owner<'a, P: Ord, S, B, V, E, K, Load, Check, M
         assert(captured.0.tree == Some(root));
         assert(captured.0.overlay.presence(key@).is_none());
     }
-    let value = read_projection_without_overlay(&captured.0, key, root, read)?;
-    Ok((value, Ghost(head)))
+    proof {
+        compaction::certify_folded_chain(
+            recovered, image, index, scheme, owner, head, Some(root), depth, version, check,
+            load_head, steps, end,
+        );
+    }
+    Ok((captured.0, Ghost((head, steps, end))))
 }
 
 pub(crate) closed spec fn retained_page<P: Ord>(
@@ -842,7 +850,8 @@ fn deny_retired_sync_from_checkpoint<'a, P: Ord, Sink: crate::group_frontier::Re
         crate::hosted_checkpoint_recovered_closure::decoded_route_input(
             levels, all_rows, built, validate, watermark_row, leaf_index,
         ),
-        crate::hosted_checkpoint_recovered_closure::retained_route_input(levels, recovered, built, validate),
+        crate::hosted_checkpoint_recovered_closure::checkpoint_payloads_preserved(levels, recovered, built, image, index, scheme),
+        scheme.algorithm@ != seq![0u8, 0u8], scheme.construction@ != seq![0u8, 0u8],
         0 <= leaf_index < levels[0].len(), levels[0][leaf_index].node is Leaf,
         built.contains_key(levels[0][leaf_index].object),
         checkpoint_leaf_record::encoded(built[levels[0][leaf_index].object], version, source),
@@ -872,6 +881,18 @@ fn deny_retired_sync_from_checkpoint<'a, P: Ord, Sink: crate::group_frontier::Re
         levels, all_rows, built, validate, watermark_row, leaf_index,
     );
     let check = |address: &[u8]| -> (out: Option<K>) { validate(address).err() };
+    let out = read_checkpoint_from_retained_owner(
+        recovered, system, root, depth, key, version, scheme, load, check, Ghost(image), Ghost(index),
+        measure, start, values, map_error,
+    );
+    let Ok((projection, chain)) = out else { return (Err(recovery_failed), Ghost(None)); };
+    let ghost (head, steps, end) = chain@;
+    proof {
+        crate::hosted_checkpoint_recovered_closure::retained_route_from_recovery(
+            recovered, levels, built, all_rows, watermark_row, leaf_index, image, index, scheme,
+            *system, head, depth, version, check, steps, end, validate,
+        );
+    }
     let ghost stable = &image;
     let ghost locations = &index;
     let ghost rows = &source;
@@ -898,11 +919,8 @@ fn deny_retired_sync_from_checkpoint<'a, P: Ord, Sink: crate::group_frontier::Re
         )?;
         Ok(Some(bytes))
     };
-    let out = read_checkpoint_from_retained_owner(
-        recovered, system, root, depth, key, version, scheme, load, check, Ghost(image), Ghost(index),
-        measure, start, values, map_error, read,
-    );
-    let Ok((Some(bytes), head)) = out else { return (Err(recovery_failed), Ghost(None)); };
+    let Ok(Some(bytes)) = read_projection_without_overlay(&projection, key, root, read)
+        else { return (Err(recovery_failed), Ghost(None)); };
     let watermark = mount_watermark_codec::read_mount_watermark_row(Some(bytes.as_slice()));
     let (_, sequence) = match watermark {
         Ok(Some(value)) => value,
@@ -915,13 +933,13 @@ fn deny_retired_sync_from_checkpoint<'a, P: Ord, Sink: crate::group_frontier::Re
         }
     }
     let ghost commit = compaction::bind_retired_mount_head(
-        recovered, sink, image, index, scheme, *system, head@, journal, folded, prior_resizes,
+        recovered, sink, image, index, scheme, *system, head, journal, folded, prior_resizes,
     );
     let result = crate::hosted_mount_boot_recovery::fresh_mount_ingress_denies_retired_sync(
         Ok(sequence), inspected, claimed, listener, retired_id, retired_sequence,
         admissions, missing, no_listener,
     );
-    (result, Ghost(Some((commit, head@))))
+    (result, Ghost(Some((commit, head))))
 }
 
 }

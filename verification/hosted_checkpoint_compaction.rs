@@ -266,6 +266,40 @@ pub(super) proof fn authenticated_checkpoint_projection<P: Ord, K, F: Fn(&[u8]) 
     (id, totals)
 }
 
+pub(super) proof fn certify_folded_chain<P: Ord, E, K, F, Read>(
+    recovered: &Loaded<P>, image: Seq<u8>, index: Map<ObjectId, ArenaLocation>, scheme: Scheme,
+    owner: &P, head: ObjectId, tree: Option<ObjectId>, depth: u64,
+    version: ObjectFormatVersion, check: F, read: Read, steps: Seq<Step>, end: Option<ObjectId>,
+)
+    where F: Fn(&[u8]) -> Option<K>, Read: Fn(&P, ObjectId) -> Result<Head, E>,
+    requires fold::follows(owner, Some(head), steps, end, read),
+        fold::ends_at(owner, steps, end, tree, read), steps.len() == depth,
+        forall|p: &P, id: ObjectId, decoded: Head| #[trigger] read.ensures((p, id), Ok(decoded)) ==>
+            authenticated_head(recovered, image, index, scheme, id, version, check, decoded),
+    ensures authenticated_chain(recovered, image, index, scheme, head, tree, depth,
+        version, check, fold::chain_slots(steps), steps, end),
+{
+    if steps.len() == 0 {
+        delta_chain::empty_end(owner, head, steps, end, read);
+    } else {
+        delta_chain::at(owner, head, steps, end, read, 0);
+    }
+    assert forall|i: int| 0 <= i < steps.len() implies
+        #[trigger] authenticated_head(recovered, image, index, scheme, steps[i].object,
+            version, check, step_head(steps, end, i)) by {
+        delta_chain::at(owner, head, steps, end, read, i);
+        assert(read.ensures((owner, steps[i].object), Ok(step_head(steps, end, i))));
+    }
+    if let Some(id) = end {
+        let totals = choose|totals: NodeTotals|
+            #[trigger] read.ensures((owner, id), Ok(Head::Checkpoint { tree, totals }));
+        assert(authenticated_head(recovered, image, index, scheme, id, version,
+            check, Head::Checkpoint { tree, totals }));
+    }
+    assert(authenticated_chain(recovered, image, index, scheme, head, tree, depth,
+        version, check, fold::chain_slots(steps), steps, end));
+}
+
 fn collect_retained_checkpoint_slots<P: Ord, E, K, F, Load>(
     recovered: &Loaded<P>, owner: &P, head: ObjectId, tree: Option<ObjectId>, depth: u64,
     version: ObjectFormatVersion, scheme: Scheme, load: Load, check: F,
@@ -304,25 +338,8 @@ fn collect_retained_checkpoint_slots<P: Ord, E, K, F, Load>(
             && fold::ends_at(owner, steps, end, tree, read)
             && steps.len() == depth && fold::chain_slots(steps) == updates.deep_view();
     proof {
-        if steps.len() == 0 {
-            delta_chain::empty_end(owner, head, steps, end, read);
-        } else {
-            delta_chain::at(owner, head, steps, end, read, 0);
-        }
-        assert forall|i: int| 0 <= i < steps.len() implies
-            #[trigger] authenticated_head(recovered, image, index, scheme, steps[i].object,
-                version, check, step_head(steps, end, i)) by {
-            delta_chain::at(owner, head, steps, end, read, i);
-            assert(read.ensures((owner, steps[i].object), Ok(step_head(steps, end, i))));
-        }
-        if let Some(id) = end {
-            let totals = choose|totals: NodeTotals|
-                #[trigger] read.ensures((owner, id), Ok(Head::Checkpoint { tree, totals }));
-            assert(authenticated_head(recovered, image, index, scheme, id, version,
-                check, Head::Checkpoint { tree, totals }));
-        }
-        assert(authenticated_chain(recovered, image, index, scheme, head, tree, depth,
-            version, check, updates.deep_view(), steps, end));
+        certify_folded_chain(recovered, image, index, scheme, owner, head, tree, depth, version,
+            check, read, steps, end);
     }
     Ok((updates, Ghost((steps, end))))
 }
