@@ -769,4 +769,99 @@ pub(crate) fn read_authenticated_terminal_leaf<M,E,Verify>(
     }
 }
 
+pub(crate) enum ReferencedLeafError<I,E> {
+    Identity,
+    Header(crate::positional_read::Error<I>),
+    Payload(AuthenticatedLeafError<I,E>),
+}
+
+/// Read the referenced header and its authenticated payload on one media view.
+/// The checksum adapter receives the exact reference digest and admitted sequence.
+pub(crate) fn read_referenced_terminal_leaf<M,E,V>(
+    media:&M,location:(u64,u64),parent:(u64,u64),checksum:&[u8;32],name_limit:usize,
+    path:&[(u8,u64,u64,u64)],verify:V,Ghost(target):Ghost<(int,Seq<u8>)>,
+) -> (out:Result<Vec<crate::hosted_volume_reclaim_region::ReadExtent>,ReferencedLeafError<M::Error,E>>)
+    where M:crate::positional_read::Media,
+        V:FnOnce(u64,&[u8;32],&Vec<u8>)->Result<(),E>,
+    requires media.target()==target,
+        forall|bytes:Vec<u8>| bytes.len()==crate::hosted_paged_checkpoint_wire::PAGE_BYTES
+            ==> #[trigger] verify.requires((location.1,checksum,&bytes)),
+    ensures out matches Ok(entries) ==> {
+        let start=location.0 as int;
+        let header=media.image().subrange(start,start+75);
+        let name_length=vstd::bytes::spec_u16_from_le_bytes(header.subrange(25,27)) as int;
+        let payload_start=start+75+name_length;
+        &&& 8<=start && 0<location.1<parent.1
+        &&& header.take(8)==crate::hosted_volume_record::RECORD_MAGIC@
+        &&& crate::hosted_volume_footer::record_word(header,16)==location.1
+        &&& header[24]==crate::hosted_volume_operation::Operation::IndexPage as u8
+        &&& crate::hosted_volume_footer::record_word(header,27)==0
+        &&& checksum@==header.subrange(43,75)
+        &&& name_length==crate::hosted_volume_operation::INDEX_PAGE_REGION_BYTES.len()
+        &&& media.image().subrange(start+75,payload_start)
+            ==crate::hosted_volume_operation::INDEX_PAGE_REGION_BYTES@
+        &&& payload_start+crate::hosted_paged_checkpoint_wire::PAGE_BYTES<=parent.0
+        &&& exists|bytes:Vec<u8>| #[trigger] verify.ensures((location.1,checksum,&bytes),Ok(()))
+            && bytes@==media.image().subrange(payload_start,
+                payload_start+crate::hosted_paged_checkpoint_wire::PAGE_BYTES)
+            && enclosed_leaf(path@,bytes@,entries@)
+    },
+{
+    use crate::hosted_paged_checkpoint_wire::{PAGE_BYTES, reference_precedes};
+    use crate::hosted_volume_footer as footer;
+    use crate::hosted_volume_operation::{INDEX_PAGE_REGION_BYTES, Operation, is_index_page_envelope};
+    use crate::hosted_volume_record::RECORD_MAGIC;
+    use crate::hosted_volume_region_key::identical_journal_bytes;
+    let (offset,sequence)=location;
+    let record_bytes=75+INDEX_PAGE_REGION_BYTES.len() as u64+PAGE_BYTES as u64;
+    if offset<8 || sequence==0 || !reference_precedes(offset,sequence,record_bytes,parent.0,parent.1) {
+        return Err(ReferencedLeafError::Identity);
+    }
+    let fixed=match footer::read_fixed_record(media,offset) {
+        Ok(fixed)=>fixed,
+        Err(error)=>return Err(ReferencedLeafError::Header(error)),
+    };
+    if !identical_journal_bytes(&fixed[..8],&RECORD_MAGIC) {
+        return Err(ReferencedLeafError::Identity);
+    }
+    let Some((record,(observed,operation,logical_offset,digest)))=
+        footer::decode_fixed_record(&fixed,offset,parent.0,name_limit)
+    else {return Err(ReferencedLeafError::Identity);};
+    if observed!=sequence || operation!=Operation::IndexPage as u8
+        || !identical_journal_bytes(&digest,checksum) {
+        return Err(ReferencedLeafError::Identity);
+    }
+    let name=match footer::read_record_name(media,&record) {
+        Ok(name)=>name,
+        Err(error)=>return Err(ReferencedLeafError::Header(error)),
+    };
+    let span=record.payload();
+    if !is_index_page_envelope(Operation::IndexPage,&name,logical_offset,span.length,PAGE_BYTES as u64) {
+        return Err(ReferencedLeafError::Identity);
+    }
+    let check=|bytes:&Vec<u8>| -> (result:Result<(),E>)
+        requires bytes.len()==span.length, span.length==PAGE_BYTES
+        ensures verify.ensures((sequence,checksum,bytes),result),
+    {
+        let result=verify(sequence,checksum,bytes);
+        assert(verify.ensures((sequence,checksum,bytes),result));
+        result
+    };
+    let result=read_authenticated_terminal_leaf(
+        media,span,Operation::IndexPage,&name,logical_offset,path,check,Ghost(target),
+    );
+    match result {
+        Ok(entries)=>{
+            proof {
+                let bytes=choose|bytes:Vec<u8>| #[trigger] check.ensures((&bytes,),Ok(()))
+                    && bytes@==media.image().subrange(span.offset as int,span.offset as int+span.length)
+                    && enclosed_leaf(path@,bytes@,entries@);
+                assert(verify.ensures((sequence,checksum,&bytes),Ok(())));
+            }
+            Ok(entries)
+        },
+        Err(error)=>Err(ReferencedLeafError::Payload(error)),
+    }
+}
+
 }

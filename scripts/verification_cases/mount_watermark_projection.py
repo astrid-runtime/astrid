@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "referenced index leaf omits the retained header digest comparison",
+            Path("verification/hosted_reclaim_crash/readback.rs"),
+            lambda text: replace_once(
+                text,
+                "        || !identical_journal_bytes(&digest,checksum) {",
+                "        {",
+            ),
+        ),
+        (
             "authenticated extent leaf reads from the start of the container",
             Path("verification/hosted_reclaim_crash/readback.rs"),
             lambda text: replace_once(

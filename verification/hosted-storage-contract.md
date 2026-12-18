@@ -86,9 +86,14 @@ extent against those inherited bounds. A checked consumer now
 validates the index-page envelope, reads the selected physical span
 through the production buffered reader, and decodes the same buffer
 that the checksum callback accepted. Each successful leaf extent is
-bound to its fields in that retained container interval. The native
-adapter must connect the selected child reference and decoded record
-header to this span, checksum and path, and compose the recursive result.
+bound to its fields in that retained container interval. A reference
+consumer now reads the fixed header from the same media view. It checks
+the record and sequence precede the parent, and matches the serialized
+sequence and digest to the supplied reference before selecting the
+canonical payload span. The checksum callback receives that reference
+identity and the bytes later decoded. Production still needs to bind
+the reference and path to the actual recursive traversal and refine
+the native checksum and file adapters.
 The checked composition
 now sends that opened journal directly to the snapshot scanner and
 derives the acknowledged watermark lower bound from the returned
