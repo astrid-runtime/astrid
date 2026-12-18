@@ -16,6 +16,15 @@ def defects():
     storage = "recovery_observes_acknowledged_markers"
     return [
         (
+            "daemon boot receives lifecycle custody after failed containment reconciliation",
+            Path("crates/astrid-daemon/src/native_lifecycle.rs"),
+            lambda text: replace_once(
+                text,
+                "    reconcile(&lifecycle)?;",
+                "    let _ = reconcile(&lifecycle);",
+            ),
+        ),
+        (
             "containment acknowledgement accepts a predecessor after the directory barrier",
             Path("verification/hosted_containment_crash.rs"),
             lambda text: replace_once(

@@ -67,11 +67,18 @@ fn acquire_native_lifecycle() -> Result<(
     let home = astrid_core::dirs::AstridHome::resolve()
         .context("Failed to resolve Astrid home")?
         .bind_runtime_dir()?;
-    let lifecycle = astrid_storage::principal_state::RuntimeLifecycleGuard::acquire(&home)?;
-    native_containment::reconcile(&lifecycle)
-        .context("Reconcile native containment before boot")?;
-    Ok((home, lifecycle))
+    native_lifecycle::acquire_for_boot(
+        home,
+        |home| Ok(astrid_storage::principal_state::RuntimeLifecycleGuard::acquire(home)?),
+        |lifecycle| {
+            native_containment::reconcile(lifecycle)
+                .context("Reconcile native containment before boot")
+        },
+    )
 }
+
+#[cfg(unix)]
+mod native_lifecycle;
 
 #[cfg(unix)]
 fn run_native_to_completion(args: Args) -> Result<()> {

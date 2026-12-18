@@ -833,6 +833,8 @@ mod fskit_name;
 mod native_listener_claim;
 #[path = "../crates/astrid-daemon/src/native_ingress.rs"]
 mod native_ingress;
+#[path = "../crates/astrid-daemon/src/native_lifecycle.rs"]
+mod native_lifecycle;
 #[path = "../crates/astrid-kernel/src/authority_recovery/publication.rs"]
 mod retirement_publication;
 #[path = "../crates/astrid-mcp/src/server/supervision_policy.rs"]
