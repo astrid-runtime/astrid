@@ -122,6 +122,30 @@ pub(crate) proof fn watermark_at_snapshot_choice<P>(
     }
 }
 
+/// Placement equality identifies the certified journal within the admitted
+/// candidate set, assuming the placement and digest collision contracts.
+proof fn placement_certifies_journal<P>(
+    pair:(u64,u64), intended:u64, original:Seq<u8>,
+    journal_bytes:Map<u64,Seq<u8>>, placements:Map<(u64,u64),u64>,
+    digests:Map<Seq<u8>,u64>, placement_digest:Map<u64,u64>,
+    image:Image<P>, prior:Map<P,(RootState,u64)>,
+)
+    requires
+        placements.contains_key(pair),placements[pair]==intended,
+        journal_bytes.contains_key(pair.1),
+        digests.contains_key(original),digests.contains_key(journal_bytes[pair.1]),
+        placement_digest.contains_key(placements[pair]),
+        placement_digest[intended]==digests[original],
+        placement_digest[placements[pair]]==digests[journal_bytes[pair.1]],
+        forall|a:Seq<u8>,b:Seq<u8>| digests.contains_key(a) && digests.contains_key(b)
+            && #[trigger] digests[a]==#[trigger] digests[b] ==> a==b,
+        captures_roots(image,prior),
+    ensures journal_bytes[pair.1]==original, captures_roots(image,prior),
+{
+    assert(digests[journal_bytes[pair.1]]==digests[original]);
+    assert(journal_bytes[pair.1]==original);
+}
+
 /// Recovery may observe names from different points in promotion. Only
 /// the pair certified together under the durable intent can feed replay.
 fn select_captured_compaction<P>(
@@ -129,6 +153,10 @@ fn select_captured_compaction<P>(
     Ghost(placements):Ghost<Map<(u64,u64),u64>>,
     Ghost(prior):Ghost<Map<P,(RootState,u64)>>,
     Ghost(snapshots):Ghost<Map<u64,Image<P>>>,
+    Ghost(journal_bytes):Ghost<Map<u64,Seq<u8>>>,
+    Ghost(digests):Ghost<Map<Seq<u8>,u64>>,
+    Ghost(placement_digest):Ghost<Map<u64,u64>>,
+    Ghost(original):Ghost<Seq<u8>>, Ghost(certified_image):Ghost<Image<P>>,
     Ghost(restored):Ghost<Map<(u64,u64),Map<P,(RootState,u64)>>>,
     owner:Ghost<P>, Ghost(values):Ghost<Map<RootState,Seq<u8>>>, namespace:u64, sequence:u64,
     observe:impl Fn(u64,u64)->Option<u64>,
@@ -145,11 +173,19 @@ fn select_captured_compaction<P>(
         !observe.ensures((arenas@[witness.0],journals@[witness.1]),None),
         forall|p:u64| #[trigger] observe.ensures((arenas@[witness.0],journals@[witness.1]),Some(p))
             ==> p==intended,
+        digests.contains_key(original),placement_digest.contains_key(intended),
+        placement_digest[intended]==digests[original],captures_roots(certified_image,prior),
+        forall|a:Seq<u8>,b:Seq<u8>| digests.contains_key(a) && digests.contains_key(b)
+            && #[trigger] digests[a]==#[trigger] digests[b] ==> a==b,
+        forall|j:u64| journal_bytes.contains_key(j) && journal_bytes[j]==original
+            ==> #[trigger] snapshots[j]==certified_image,
         forall|a:u64,j:u64| placements.contains_key((a,j)) && (#[trigger] placements[(a,j)])==intended
-            ==> snapshots.contains_key(j) && restored.contains_key((a,j))
-                && captures_roots(snapshots[j],prior) && snapshots[j].restored(restored[(a,j)]),
+            ==> journal_bytes.contains_key(j) && digests.contains_key(journal_bytes[j])
+                && placement_digest[placements[(a,j)]]==digests[journal_bytes[j]]
+                && restored.contains_key((a,j)) && snapshots[j].restored(restored[(a,j)]),
     ensures out.is_some(),out matches Some(pair) ==>
         placements.contains_key(pair) && placements[pair]==intended
+        && journal_bytes.contains_key(pair.1) && journal_bytes[pair.1]==original
         && restored.contains_key(pair) && restored[pair].contains_key(owner@)
         && restored[pair][owner@]==(prior[owner@].0,0u64)
         && crate::mount_watermark_codec::decoded_mount_watermark(values[restored[pair][owner@].0])
@@ -179,6 +215,9 @@ fn select_captured_compaction<P>(
     proof {
         assert(valid.ensures(pair,true));
         assert(placements[pair]==intended);
+        placement_certifies_journal(pair,intended,original,journal_bytes,placements,digests,
+            placement_digest,certified_image,prior);
+        assert(snapshots[pair.1]==certified_image);
         assert(captures_roots(snapshots[pair.1],prior));
         let chosen=watermark_at_snapshot_choice(snapshots[pair.1],prior,restored[pair],owner@,true,
             namespace,sequence,values);

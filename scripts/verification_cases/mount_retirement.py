@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "compaction placement accepts a journal without binding its digest",
+            Path("verification/hosted_cold_snapshot.rs"),
+            lambda text: replace_once(
+                text,
+                "        placement_digest[placements[pair]]==digests[journal_bytes[pair.1]],\n",
+                "",
+            ),
+        ),
+        (
             "compaction placement measures a different index from the one used to recover roots",
             Path("crates/astrid-storage/src/engine/durable/compaction/pair_selection.rs"),
             lambda text: replace_once(
