@@ -122,7 +122,9 @@ def defects():
     ]:
         yield (
             f"chunk range {name}", source,
-            lambda s, a=old, b=new: replace_once(s, a, b), tree,
+            lambda s, a=old, b=new: replace_once(s, a, b),
+            Path("verification/hosted_chunk_range_append.rs")
+            if name == "can refuse a representable tree" else tree,
         )
 
     trace = Path("verification/hosted_batch_slots.rs")

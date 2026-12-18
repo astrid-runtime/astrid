@@ -325,7 +325,7 @@ def audit_index_binding():
         lambda text: replace_once(
             text, "let prefix = key.split_at(index).0;", "let prefix = key.split_at(index).1;",
         ),
-        binding,
+        census,
     )
     yield (
         "audit session census can decode a substitute canonical session", census,
@@ -333,21 +333,21 @@ def audit_index_binding():
             text, "let out = astrid_core::uuid_text::decode_compatible(text,legacy);",
             "let out = Ok([0u8;16]);",
         ),
-        binding,
+        census,
     )
     yield (
         "audit session census can omit the chain-head index", census,
         lambda text: replace_once(
             text, "    collect_census_source(heads,&mut sessions,&decode);", "",
         ),
-        binding,
+        census,
     )
     yield (
         "audit session census can read the same namespace for every source", census,
         lambda text: replace_once(
             text, "    SESSION_CENSUS_NAMESPACES[index]\n", "    SESSION_CENSUS_NAMESPACES[0]\n",
         ),
-        binding,
+        census,
     )
     yield (
         "audit legacy census can discard successfully decoded IDs", consumer,
