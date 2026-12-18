@@ -365,6 +365,117 @@ pub(super) proof fn route_watermark_row(
     }
 }
 
+/// Allocation-independent evidence supplied by each authenticated page decode.
+pub(super) open spec fn same_page_contents(left: Page, right: Page) -> bool {
+    left.object == right.object && match (left.node, right.node) {
+        (crate::checkpoint_page::Node::Leaf(a), crate::checkpoint_page::Node::Leaf(b)) =>
+            a.totals == b.totals
+            && a.entries@.map(|_, row: crate::checkpoint_entries::Row| crate::checkpoint_cache::entry(row))
+                == b.entries@.map(|_, row: crate::checkpoint_entries::Row| crate::checkpoint_cache::entry(row)),
+        (crate::checkpoint_page::Node::Branch(a), crate::checkpoint_page::Node::Branch(b)) =>
+            a.level == b.level && a.totals == b.totals
+            && a.children.len() == b.children.len()
+            && writer::child_images(a.children@) == writer::child_images(b.children@),
+        _ => false,
+    }
+}
+
+/// Decode the same physical branch in two allocations. Byte offsets,
+/// reference targets and summaries determine every child in the result.
+proof fn same_branch_prefix<E, F: Fn(&[u8]) -> Result<(), E>>(
+    bytes: Seq<u8>, refs: Seq<crate::ObjectReference>, start: usize, level: u16,
+    a: Seq<writer::Pointer>, b: Seq<writer::Pointer>, pa: Seq<usize>, pb: Seq<usize>,
+    validate: F, n: nat,
+)
+    requires a.len() == b.len(), n <= a.len(), bytes.len() <= usize::MAX,
+        branch::layout(bytes, refs, start, bytes.len() as usize, level, a, pa, validate),
+        branch::layout(bytes, refs, start, bytes.len() as usize, level, b, pb, validate),
+    ensures pa[n as int] == pb[n as int],
+        writer::child_images(a).take(n as int) == writer::child_images(b).take(n as int),
+    decreases n,
+{
+    vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
+    if n == 0 {
+        assert(writer::child_images(a).take(0) =~= writer::child_images(b).take(0));
+    } else {
+        same_branch_prefix(bytes, refs, start, level, a, b, pa, pb, validate, (n - 1) as nat);
+        let i = n as int - 1;
+        let x = a[i];
+        let y = b[i];
+        assert(branch::row_at(bytes, refs, i, pa[i], pa[i + 1], level, x, validate));
+        assert(branch::row_at(bytes, refs, i, pb[i], pb[i + 1], level, y, validate));
+        let at = pa[i] as int + 4 + crate::checkpoint_key_field::length(bytes, pa[i] as int);
+        assert(crate::storage_fields::at(bytes, at, x.totals.wire()));
+        assert(crate::storage_fields::at(bytes, at, y.totals.wire()));
+        assert(x.totals.wire().len() == 24 && y.totals.wire().len() == 24);
+        assert(bytes.subrange(at, at + 24) == x.totals.wire());
+        assert(bytes.subrange(at, at + 24) == y.totals.wire());
+        crate::hosted_checkpoint_totals::same(x.totals, y.totals);
+        assert(crate::checkpoint_cache::pointer(x) == crate::checkpoint_cache::pointer(y));
+        assert(writer::child_images(a).take(n as int) =~= writer::child_images(b).take(n as int));
+    }
+}
+
+#[verifier::spinoff_prover]
+pub(super) proof fn same_decoded_branch<E, F: Fn(&[u8]) -> Result<(), E>>(
+    record: &ObjectRecord, left: Page, right: Page, validate: F,
+)
+    requires left.object == right.object, left.node is Branch, record.contents().2.len() <= usize::MAX,
+        crate::checkpoint_record::parsed(record, left.node, validate),
+        crate::checkpoint_record::parsed(record, right.node, validate),
+    ensures same_page_contents(left, right),
+{
+    vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
+    assert(right.node is Branch);
+    let a = left.node->Branch_0;
+    let b = right.node->Branch_0;
+    let fields = record.contents();
+    let (ha, sa) = choose|h: branch::Header, start: usize|
+        #[trigger] header::present(fields.2, header::Kind::Branch, h, start)
+        && h.field_outcome(fields.2, fields.3, start, validate, Ok(a));
+    let (hb, sb) = choose|h: branch::Header, start: usize|
+        #[trigger] header::present(fields.2, header::Kind::Branch, h, start)
+        && h.field_outcome(fields.2, fields.3, start, validate, Ok(b));
+    assert(header::present(fields.2, header::Kind::Branch, ha, sa));
+    assert(header::present(fields.2, header::Kind::Branch, hb, sb));
+    assert(header::wire(header::Kind::Branch, ha).len() == 54);
+    assert(header::wire(header::Kind::Branch, hb).len() == 54);
+    assert(sa == sb);
+    assert(header::wire(header::Kind::Branch, ha) == header::wire(header::Kind::Branch, hb));
+    crate::hosted_checkpoint_header::unique(header::Kind::Branch, ha, hb);
+    let pa = choose|p: Seq<usize>| #[trigger] branch::layout(
+        fields.2, fields.3, sa, fields.2.len() as usize, a.level, a.children@, p, validate,
+    );
+    let pb = choose|p: Seq<usize>| #[trigger] branch::layout(
+        fields.2, fields.3, sb, fields.2.len() as usize, b.level, b.children@, p, validate,
+    );
+    same_branch_prefix(fields.2, fields.3, sa, a.level, a.children@, b.children@, pa, pb, validate, a.children@.len());
+    assert(writer::child_images(a.children@).take(a.children@.len() as int) =~= writer::child_images(a.children@));
+    assert(writer::child_images(b.children@).take(b.children@.len() as int) =~= writer::child_images(b.children@));
+}
+
+/// The production binary search uses only the ordered lower-bound bytes.
+proof fn same_point_cut(
+    a: Seq<writer::Pointer>, b: Seq<writer::Pointer>, key: Seq<u8>, lo: int, hi: int,
+)
+    requires a.len() == b.len(), writer::child_images(a) == writer::child_images(b), 0 <= lo <= hi <= a.len(),
+    ensures crate::checkpoint_point::cut(a, key, lo, hi) == crate::checkpoint_point::cut(b, key, lo, hi),
+    decreases hi - lo,
+{
+    reveal_with_fuel(crate::checkpoint_point::cut, 2);
+    if lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        assert(lo <= mid < hi);
+        assert(writer::child_images(a)[mid] == writer::child_images(b)[mid]);
+        assert(a[mid].lower_bound@ == b[mid].lower_bound@);
+        if crate::encoding::below(key, a[mid].lower_bound@) {
+            same_point_cut(a, b, key, lo, mid);
+        } else {
+            same_point_cut(a, b, key, mid + 1, hi);
+        }
+    }
+}
+
 proof fn same_terminal_leaf<S>(
     terminal: (S, crate::checkpoint_descent::Address), expected: ObjectId,
 )
@@ -376,6 +487,7 @@ proof fn same_terminal_leaf<S>(
 /// A successful native trace and a certified route share the same terminal
 /// leaf when each accepted page has the certified decoded body.
 #[verifier::spinoff_prover]
+#[verifier::rlimit(25)]
 proof fn reconcile_point_trace_from<S, E, Read>(
     levels: Seq<Seq<Page>>, route: Seq<int>, root: ObjectId, initial: S,
     trace: Seq<crate::checkpoint_descent::Hop<S>>,
@@ -397,9 +509,12 @@ proof fn reconcile_point_trace_from<S, E, Read>(
         crate::checkpoint_descent::accepted(terminal, final_state, crate::checkpoint_walk::Contents::Leaf(rows), read),
         forall|depth: int, state: S, next: S, page: Page| 0 <= depth < route.len()
             && #[trigger] read.ensures((state, levels[depth][route[depth]].object), Ok((next, page))) ==>
-            page.node.contents() == levels[depth][route[depth]].node.contents(),
+            same_page_contents(page, levels[depth][route[depth]]),
     ensures crate::checkpoint_descent::id(terminal.1) == levels[0][route.first()].object,
-        rows == levels[0][route.first()].node->Leaf_0.entries,
+        rows@.map(|_, row: crate::checkpoint_entries::Row| crate::checkpoint_cache::entry(row))
+            == levels[0][route.first()].node->Leaf_0.entries@.map(
+                |_, row: crate::checkpoint_entries::Row| crate::checkpoint_cache::entry(row),
+            ),
         trace.len() == levels.len() - 1,
     decreases remaining,
 {
@@ -418,7 +533,7 @@ proof fn reconcile_point_trace_from<S, E, Read>(
             let page = choose|page: Page| #[trigger] read.ensures(
                 (terminal.0, current.object), Ok((final_state, page)),
             ) && page.node.contents() == Contents::Leaf(rows);
-            assert(page.node.contents() == current.node.contents());
+            assert(same_page_contents(page, current));
             assert(false);
         }
         let hop = trace[used as int];
@@ -427,9 +542,11 @@ proof fn reconcile_point_trace_from<S, E, Read>(
         let page = choose|page: Page| #[trigger] read.ensures(
             (hop.0.0, current.object), Ok((after.0, page)),
         ) && page.node.contents() == Contents::Branch(hop.1, hop.2);
-        assert(page.node.contents() == current.node.contents());
-        assert(children == hop.2);
+        assert(same_page_contents(page, current));
+        assert(writer::child_images(children@) == writer::child_images(hop.2@));
+        same_point_cut(children@, hop.2@, key, 0, children.len() as int);
         assert(hop.3 == child);
+        assert(writer::child_images(children@)[child] == writer::child_images(hop.2@)[child]);
         assert(descent::id(after.1) == children@[child].object);
         assert(children@[child].object == levels[remaining as int - 1][next].object);
         let prefix = path.drop_last();
@@ -451,14 +568,14 @@ proof fn reconcile_point_trace_from<S, E, Read>(
         let page = choose|page: Page| #[trigger] read.ensures(
             (hop.0.0, leaf.object), Ok((after.0, page)),
         ) && page.node.contents() == Contents::Branch(hop.1, hop.2);
-        assert(page.node.contents() == leaf.node.contents());
+        assert(same_page_contents(page, leaf));
         assert(false);
     }
     same_terminal_leaf(terminal, leaf.object);
     let page = choose|page: Page| #[trigger] read.ensures(
         (terminal.0, leaf.object), Ok((final_state, page)),
     ) && page.node.contents() == Contents::Leaf(rows);
-    assert(page.node.contents() == leaf.node.contents());
+    assert(same_page_contents(page, leaf));
 }
 
 /// Reconcile the whole successful trace starting from the native root.
@@ -478,9 +595,12 @@ pub(super) proof fn reconcile_point_trace<S, E, Read>(
         crate::checkpoint_descent::accepted(terminal, final_state, crate::checkpoint_walk::Contents::Leaf(rows), read),
         forall|depth: int, state: S, next: S, page: Page| 0 <= depth < route.len()
             && #[trigger] read.ensures((state, levels[depth][route[depth]].object), Ok((next, page))) ==>
-            page.node.contents() == levels[depth][route[depth]].node.contents(),
+            same_page_contents(page, levels[depth][route[depth]]),
     ensures crate::checkpoint_descent::id(terminal.1) == levels[0][route.first()].object,
-        rows == levels[0][route.first()].node->Leaf_0.entries,
+        rows@.map(|_, row: crate::checkpoint_entries::Row| crate::checkpoint_cache::entry(row))
+            == levels[0][route.first()].node->Leaf_0.entries@.map(
+                |_, row: crate::checkpoint_entries::Row| crate::checkpoint_cache::entry(row),
+            ),
         trace.len() == levels.len() - 1,
 {
     reveal(crate::checkpoint_descent::reached);

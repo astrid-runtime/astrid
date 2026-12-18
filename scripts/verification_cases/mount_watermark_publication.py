@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "checkpoint point search assumes equal lengths imply equal lower bounds",
+            Path("verification/hosted_checkpoint_recovered_closure.rs"),
+            lambda text: replace_once(
+                text,
+                "    requires a.len() == b.len(), writer::child_images(a) == writer::child_images(b), 0 <= lo <= hi <= a.len(),",
+                "    requires a.len() == b.len(), 0 <= lo <= hi <= a.len(),",
+            ),
+        ),
+        (
             "watermark trace accepts a different terminal object",
             Path("verification/hosted_checkpoint_recovered_closure.rs"),
             lambda text: replace_once(
