@@ -1,6 +1,9 @@
 //! Select the arena and journal installed by one recovered compaction record.
 
-use crate::hosted_volume_footer::{PayloadSpan, ScanPayloadError, read_scan_payload};
+use crate::hosted_volume_append_crash::{AppendCut, append_cut_retains_positioned_record, retained_at_append_cut};
+use crate::hosted_volume_footer::{self as footer, PayloadSpan, ScanPayloadError, read_scan_payload};
+use crate::hosted_volume_operation::Operation;
+use crate::hosted_volume_record::{RECORD_FIXED_BYTES, RECORD_MAGIC};
 use crate::positional_read::Media;
 use crate::hosted_volume_metadata_mutation::VolumeMetadataMutation;
 use crate::hosted_volume_metadata_replay::{self, ReplayError};
@@ -228,6 +231,70 @@ pub(crate) fn replay_retained_compaction<M:Media,V,E,Verify>(
         Ok(())=>Ok(()),
         Err(error)=>Err(CompactionReplayError::Replay(error)),
     }
+}
+
+pub(crate) enum CompactionHeaderError<I> {
+    Read(crate::positional_read::Error<I>),
+    InvalidEnvelope,
+}
+
+/// Derive the payload interval from the retained metadata record at the
+/// recovery cursor. The record barrier certifies those exact bytes even
+/// if the following footer was interrupted.
+pub(crate) fn select_retained_compaction_payload<M:Media>(
+    media:&M,physical_end:u64,offset:u64,previous:u64,expected:u64,name_limit:usize,
+    Ghost(cut):Ghost<AppendCut>,Ghost(prefix):Ghost<Seq<u8>>,
+    Ghost(record):Ghost<Seq<u8>>,Ghost(footer_bytes):Ghost<Seq<u8>>,
+    Ghost(payload):Ghost<Seq<u8>>,
+) -> (out:Result<PayloadSpan,CompactionHeaderError<M::Error>>)
+    requires
+        physical_end==media.image().len(),offset==prefix.len(), !(cut is WritingRecord), footer_bytes.len()==footer::WIDTH,
+        retained_at_append_cut(cut,prefix,prefix+record,footer_bytes,media.image()),
+        RECORD_FIXED_BYTES<=record.len(),record.take(8)==RECORD_MAGIC@,
+        footer::record_word(record.take(RECORD_FIXED_BYTES as int),8)==record.len(),
+        footer::record_word(record.take(RECORD_FIXED_BYTES as int),16)==expected,
+        expected as int==(if previous==u64::MAX {u64::MAX as int} else {previous as int+1}),
+        record[24]==Operation::MetadataTransaction as u8,
+        footer::record_word(record.take(RECORD_FIXED_BYTES as int),27)==0,
+        ({
+            let name=vstd::bytes::spec_u16_from_le_bytes(record.subrange(25,27));
+            &&& 0<name<=name_limit
+            &&& payload.len()==footer::record_word(record.take(RECORD_FIXED_BYTES as int),35)
+            &&& RECORD_FIXED_BYTES+name as int+payload.len()==record.len()
+            &&& crate::storage_fields::at(record,RECORD_FIXED_BYTES as int+name,payload)
+        }),
+    ensures out matches Ok(span) ==> {
+        &&& span.length==payload.len()
+        &&& span.offset as int==offset as int+RECORD_FIXED_BYTES
+            +vstd::bytes::spec_u16_from_le_bytes(record.subrange(25,27))
+        &&& crate::storage_fields::at(media.image(),span.offset as int,payload)
+    },
+{
+    proof {
+        append_cut_retains_positioned_record(
+            cut,prefix,record,footer_bytes,media.image(),offset as int,record,
+        );
+        crate::storage_fields::subfield(media.image(),offset as int,record,0,RECORD_FIXED_BYTES as int);
+    }
+    let fixed=match footer::read_fixed_record(media,offset) {
+        Ok(bytes)=>bytes,
+        Err(error)=>return Err(CompactionHeaderError::Read(error)),
+    };
+    assert(fixed@ =~= record.take(RECORD_FIXED_BYTES as int));
+    let Some((span,(sequence,operation,logical_offset,_)))=
+        footer::decode_fixed_record(&fixed,offset,physical_end,name_limit)
+    else { return Err(CompactionHeaderError::InvalidEnvelope); };
+    if sequence!=previous.saturating_add(1) || operation!=Operation::MetadataTransaction as u8
+        || logical_offset!=0 {
+        return Err(CompactionHeaderError::InvalidEnvelope);
+    }
+    proof {
+        assert(fixed@.subrange(25,27) =~= record.subrange(25,27));
+        crate::storage_fields::subfield(
+            media.image(),offset as int,record,RECORD_FIXED_BYTES as int+span.name_len,payload.len() as int,
+        );
+    }
+    Ok(span.payload())
 }
 
 }

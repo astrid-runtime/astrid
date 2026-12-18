@@ -38,9 +38,13 @@ determines that move list, including the operation tags, names and
 order, through the decode trace of native replay. The buffered recovery
 path reads the exact certified interval of the selected volume and
 authenticates that buffer before passing it to the decoder. A read or
-authentication error leaves the region map untouched. The scan still
-needs to bind its selected record span and predecessor region map to
-the interrupted publication.
+authentication error leaves the region map untouched. At a certified
+cursor after the record barrier, the recovery header decoder derives
+the metadata transaction payload interval from the retained fixed
+header, even when footer publication was interrupted. The remaining
+composition connects the preceding namespace replay to that cursor,
+checks the metadata region name, and threads the derived interval
+into the buffered replay and subsequent journal open.
 
 A successful recovery scan over a certified replacement snapshot and its
 accepted suffix reconstructs the owner table from those bytes. If the

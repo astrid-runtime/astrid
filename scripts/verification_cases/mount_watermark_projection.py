@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "retained compaction header is read from a different scan cursor",
+            Path("verification/hosted_volume_compaction_replay.rs"),
+            lambda text: replace_once(
+                text,
+                "    let fixed=match footer::read_fixed_record(media,offset) {",
+                "    let fixed=match footer::read_fixed_record(media,0) {",
+            ),
+        ),
+        (
             "retained compaction replay reads a different physical interval",
             Path("verification/hosted_volume_compaction_replay.rs"),
             lambda text: replace_once(
