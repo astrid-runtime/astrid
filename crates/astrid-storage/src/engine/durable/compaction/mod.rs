@@ -33,6 +33,7 @@ pub(super) const ROOTS_PREVIOUS: &str = "roots.journal.previous";
 mod evidence;
 mod facts;
 mod outbox;
+mod pair_selection;
 mod policy;
 mod proof;
 mod recovery;

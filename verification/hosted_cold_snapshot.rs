@@ -122,6 +122,53 @@ pub(crate) proof fn watermark_at_snapshot_choice<P>(
     }
 }
 
+/// Recovery may observe names from different points in promotion. Only
+/// the pair certified together under the durable intent can feed replay.
+fn select_captured_compaction<P>(
+    arenas:&[u64], journals:&[u64], intended:u64,
+    Ghost(placements):Ghost<Map<(u64,u64),u64>>,
+    Ghost(prior):Ghost<Map<P,(RootState,u64)>>,
+    Ghost(snapshots):Ghost<Map<u64,Image<P>>>,
+    Ghost(restored):Ghost<Map<(u64,u64),Map<P,(RootState,u64)>>>,
+    owner:Ghost<P>, Ghost(values):Ghost<Map<RootState,Seq<u8>>>, namespace:u64, sequence:u64,
+    observe:impl Fn(u64,u64)->Option<u64>,
+) -> (out:Option<(u64,u64)>)
+    requires
+        prior.contains_key(owner@),values.contains_key(prior[owner@].0),
+        crate::mount_watermark_codec::decoded_mount_watermark(values[prior[owner@].0])==Some((namespace,sequence)),
+        forall|a:u64,j:u64| arenas@.contains(a) && journals@.contains(j) ==> #[trigger] observe.requires((a,j)),
+        forall|a:u64,j:u64,p:u64| #[trigger] observe.ensures((a,j),Some(p))
+            ==> placements.contains_key((a,j)) && placements[(a,j)]==p,
+        forall|a:u64,j:u64| placements.contains_key((a,j)) && (#[trigger] placements[(a,j)])==intended
+            ==> snapshots.contains_key(j) && restored.contains_key((a,j))
+                && captures_roots(snapshots[j],prior) && snapshots[j].restored(restored[(a,j)]),
+    ensures out matches Some(pair) ==>
+        placements.contains_key(pair) && placements[pair]==intended
+        && restored.contains_key(pair) && restored[pair].contains_key(owner@)
+        && restored[pair][owner@]==(prior[owner@].0,0u64)
+        && crate::mount_watermark_codec::decoded_mount_watermark(values[restored[pair][owner@].0])
+            ==Some((namespace,sequence)),
+{
+    let ghost observed_placements=&placements;
+    let valid=|arena:u64,journal:u64| -> (yes:bool)
+        requires arenas@.contains(arena),journals@.contains(journal),
+        ensures yes ==> observed_placements.contains_key((arena,journal))
+            && (*observed_placements)[(arena,journal)]==intended,
+    {
+        match observe(arena,journal) { Some(id)=>id==intended, None=>false }
+    };
+    let pair=crate::compaction_pair_selection::find_pair(arenas,journals,valid)?;
+    proof {
+        assert(valid.ensures(pair,true));
+        assert(placements[pair]==intended);
+        assert(captures_roots(snapshots[pair.1],prior));
+        let chosen=watermark_at_snapshot_choice(snapshots[pair.1],prior,restored[pair],owner@,true,
+            namespace,sequence,values);
+        assert(chosen==restored[pair]);
+    }
+    Some(pair)
+}
+
 /// The first physical frame and the canonical names restored from its payload.
 pub(crate) closed spec fn certified<P,H:Fn([u8;8],u64,&[u8])->[u8;32]>(img:Image<P>,
     image:Seq<u8>,scheme:root_wire::Scheme,limit:u64,hash:H,names:spec_fn(P)->Seq<u8>) -> bool {

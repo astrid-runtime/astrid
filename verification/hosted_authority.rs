@@ -820,6 +820,8 @@ mod native_recovered_store;
 mod durable_explicit_flush;
 mod hosted_mount_boot_recovery;
 mod hosted_mount_id_history;
+#[path = "../crates/astrid-storage/src/engine/durable/compaction/pair_selection.rs"]
+mod compaction_pair_selection;
 mod hosted_mount_generation;
 #[path = "../crates/astrid-storage/src/principal_state/mount_watermark/codec.rs"]
 mod mount_watermark_codec;

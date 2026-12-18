@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "compaction recovery returns a different journal from the validated pair",
+            Path("crates/astrid-storage/src/engine/durable/compaction/pair_selection.rs"),
+            lambda text: replace_once(
+                text,
+                "                return Some((arena,journal));",
+                "                return Some((arena,journals[0]));",
+            ),
+        ),
+        (
             "snapshot watermark recovery selects the old table after replacement",
             Path("verification/hosted_cold_snapshot.rs"),
             lambda text: replace_once(

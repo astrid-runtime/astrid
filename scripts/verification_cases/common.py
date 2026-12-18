@@ -376,6 +376,7 @@ INPUTS = [
     Path("crates/astrid-core/src/fskit_name.rs"),
     Path("crates/astrid-storage/src/engine/durable/lifecycle/flush.rs"),
     Path("verification/hosted_reclaim_crash.rs"),
+    Path("crates/astrid-storage/src/engine/durable/compaction/pair_selection.rs"),
     Path("verification/hosted_reclaim_crash/readback.rs"),
     Path("verification/hosted_native_checkpoint.rs"),
     Path("verification/hosted_cold_snapshot.rs"),

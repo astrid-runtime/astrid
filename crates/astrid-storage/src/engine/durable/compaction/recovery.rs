@@ -318,25 +318,19 @@ where
     I: PersistentObjectIdentity,
     C: PrincipalCodec<P>,
 {
-    for arena in arenas {
-        for root in roots {
-            match placement_id(
-                directory,
-                arena,
-                root,
-                intent.operation_contract,
-                codec,
-                identity,
-                limits,
-            ) {
-                Ok(actual) if actual == intent.placement_after => {
-                    return Ok((*arena, *root));
-                },
-                Ok(_) | Err(_) => {},
-            }
-        }
-    }
-    Err(DurableError::InvalidCompactionEvidence(
+    super::pair_selection::find_pair(arenas, roots, |arena, root| {
+        placement_id(
+            directory,
+            arena,
+            root,
+            intent.operation_contract,
+            codec,
+            identity,
+            limits,
+        )
+        .is_ok_and(|actual| actual == intent.placement_after)
+    })
+    .ok_or(DurableError::InvalidCompactionEvidence(
         "no authority pair matches the receipted compacted placement",
     ))
 }
