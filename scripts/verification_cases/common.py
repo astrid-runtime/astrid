@@ -376,6 +376,7 @@ INPUTS = [
     Path("verification/hosted_mount_generation.rs"),
     Path("verification/hosted_watermark_leaf_rebuild.rs"),
     Path("verification/hosted_checkpoint_recovered_closure.rs"),
+    Path("verification/hosted_checkpoint_recovered_payload.rs"),
     Path("crates/astrid-storage/src/principal_state/mount_watermark/codec.rs"),
     Path("crates/astrid-core/src/fskit_name.rs"),
     Path("crates/astrid-storage/src/engine/durable/lifecycle/flush.rs"),

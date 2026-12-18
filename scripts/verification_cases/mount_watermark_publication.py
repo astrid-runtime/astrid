@@ -221,7 +221,7 @@ def defects():
         ),
         (
             "cached checkpoint read drops the final byte of the object encoding",
-            Path("verification/hosted_checkpoint_recovered_closure.rs"),
+            Path("verification/hosted_checkpoint_recovered_payload.rs"),
             lambda text: replace_once(
                 text,
                 "        &&& bytes@ == crate::recovered_record::encoding(format.scheme, id, r)",

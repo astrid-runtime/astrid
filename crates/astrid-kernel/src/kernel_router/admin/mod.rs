@@ -200,7 +200,6 @@ pub(crate) fn spawn_admin_router(kernel: Arc<crate::Kernel>) -> astrid_runtime::
                     };
                     let kernel = Arc::clone(&kernel);
                     let topic = message.topic.clone();
-
                     astrid_runtime::spawn(async move {
                         let device = device.as_stamp();
                         handle_admin_request(&kernel, topic, caller, device, req).await;
