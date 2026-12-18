@@ -42,7 +42,7 @@ proof fn certify_head<P: Ord, K, F: Fn(&[u8]) -> Option<K>>(
     hosted_recovered_roots::reread_retained_record(recovered, *image, *index, scheme, id, record);
 }
 
-spec fn authenticated_chain<P: Ord, K, F: Fn(&[u8]) -> Option<K>>(
+pub(crate) closed spec fn authenticated_chain<P: Ord, K, F: Fn(&[u8]) -> Option<K>>(
     recovered: &Loaded<P>, image: Seq<u8>, index: Map<ObjectId, ArenaLocation>,
     scheme: Scheme, head: ObjectId, tree: Option<ObjectId>, depth: u64,
     version: ObjectFormatVersion, check: F, slots: Map<Seq<u8>, Option<fold::SlotView>>,
@@ -80,7 +80,9 @@ fn collect_retained_checkpoint_slots<P: Ord, E, K, F, Load>(
             #[trigger] load.ensures((p, id), Ok(record)) ==> recovered.records@.contains_key(id)
                 && media_record(image, (id, index[id]), scheme, record),
     ensures out matches Ok((updates, witness)) ==>
-        authenticated_chain(recovered, image, index, scheme, head, tree, depth,
+        vstd::std_specs::btree::btree_map_inv(&updates)
+        && updates.deep_view() == fold::chain_slots(witness@.0)
+        && authenticated_chain(recovered, image, index, scheme, head, tree, depth,
             version, check, updates.deep_view(), witness@.0, witness@.1),
 {
     let ghost stable = &image;
@@ -130,7 +132,7 @@ fn collect_retained_checkpoint_slots<P: Ord, E, K, F, Load>(
     Ok((updates, Ghost((steps, end))))
 }
 
-spec fn recovered_kv_head<P: Ord>(recovered: &Loaded<P>, owner: P, head: ObjectId) -> bool {
+pub(crate) closed spec fn recovered_kv_head<P: Ord>(recovered: &Loaded<P>, owner: P, head: ObjectId) -> bool {
     &&& recovered.history@.contains_key(owner)
     &&& recovered.records@.contains_key(head)
     &&& exists|state: ObjectId|
@@ -146,7 +148,7 @@ spec fn recovered_kv_head<P: Ord>(recovered: &Loaded<P>, owner: P, head: ObjectI
 
 type Collected = (ObjectId, fold::SlotUpdates, Ghost<(Seq<Step>, Option<ObjectId>)>);
 
-fn collect_from_recovered_mount_root<P: Ord, E, K, F, Load>(
+pub(crate) fn collect_from_recovered_mount_root<P: Ord, E, K, F, Load>(
     recovered: &Loaded<P>, system: &P, tree: Option<ObjectId>, depth: u64,
     version: ObjectFormatVersion, scheme: Scheme, load: Load, check: F,
     Ghost(image): Ghost<Seq<u8>>, Ghost(index): Ghost<Map<ObjectId, ArenaLocation>>,
@@ -165,6 +167,8 @@ fn collect_from_recovered_mount_root<P: Ord, E, K, F, Load>(
                 && media_record(image, (id, index[id]), scheme, record),
     ensures out matches Ok((head, updates, witness)) ==>
         recovered_kv_head(recovered, *system, head)
+        && vstd::std_specs::btree::btree_map_inv(&updates)
+        && updates.deep_view() == fold::chain_slots(witness@.0)
         && authenticated_chain(recovered, image, index, scheme, head, tree, depth,
             version, check, updates.deep_view(), witness@.0, witness@.1),
 {

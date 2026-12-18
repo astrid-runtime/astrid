@@ -3,7 +3,8 @@ use crate::{
     ArenaLocation, ObjectFormatVersion, ObjectId, ObjectRecord,
     checkpoint_descent as descent, checkpoint_entries::Row, checkpoint_leaf_record,
     checkpoint_page::Node, checkpoint_record as physical, checkpoint_value::ValueSlot,
-    checkpoint_walk::Contents, hosted_checkpoint_leaf_roundtrip::{same_row, written_rows},
+    checkpoint_walk::Contents, delta_chain::Step, hosted_checkpoint_compaction as compaction,
+    hosted_checkpoint_leaf_roundtrip::{same_row, written_rows},
     hosted_journal_history::media_record, hosted_mount_generation::mount_watermark_address,
     hosted_recovered_roots::{self, Loaded}, mount_watermark_codec, root_wire::Scheme,
 };
@@ -174,9 +175,50 @@ fn read_retained_mount_slot<P: Ord, E, K, Load, F>(
     mount_watermark_codec::read_mount_watermark_bytes(&bytes).ok_or(())
 }
 
+fn checkpoint_after_recovered_overlay<P: Ord, E, K, Load, Check>(
+    recovered: &Loaded<P>, system: &P, root: ObjectId, depth: u64, key: &[u8],
+    version: ObjectFormatVersion, scheme: Scheme, load: Load, check: Check,
+    Ghost(image): Ghost<Seq<u8>>, Ghost(index): Ghost<Map<ObjectId, ArenaLocation>>,
+) -> (out: Result<(ObjectId, Ghost<(ObjectId, Seq<Step>, Option<ObjectId>)>), ()>)
+    where Load: Fn(&P, ObjectId) -> Result<ObjectRecord, E> + Copy,
+        Check: Fn(&[u8]) -> Option<K> + Copy,
+    requires
+        hosted_recovered_roots::retained(recovered, image, index, scheme),
+        key@ == mount_watermark_address(),
+        vstd::laws_cmp::obeys_cmp::<P>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<P>(),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        vstd::laws_cmp::obeys_cmp::<Vec<u8>>(), vstd::laws_cmp::obeys_cmp_deep_eq::<Vec<u8>>(),
+        forall|p: &P, id: ObjectId| #[trigger] load.requires((p, id)),
+        forall|key: &[u8]| #[trigger] check.requires((key,)),
+        forall|p: &P, id: ObjectId, record: ObjectRecord|
+            #[trigger] load.ensures((p, id), Ok(record)) ==> recovered.records@.contains_key(id)
+                && media_record(image, (id, index[id]), scheme, record),
+    ensures out matches Ok((selected, witness)) ==>
+        selected == root
+        && compaction::recovered_kv_head(recovered, *system, witness@.0)
+        && compaction::authenticated_chain(recovered, image, index, scheme, witness@.0,
+            Some(selected), depth, version, check,
+            crate::checkpoint_fold::chain_slots(witness@.1), witness@.1, witness@.2)
+        && !crate::checkpoint_fold::chain_slots(witness@.1).contains_key(key@),
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let (head, updates, witness) = compaction::collect_from_recovered_mount_root(
+        recovered, system, Some(root), depth, version, scheme, load, check, Ghost(image), Ghost(index),
+    )?;
+    let address = crate::encoding::composite(b"system:control:mount-watermark", b"sequence-v1");
+    if updates.contains_key(&address) {
+        return Err(());
+    }
+    proof {
+        assert(address.deep_view() =~= key@);
+        assert(!updates.deep_view().contains_key(address.deep_view()));
+    }
+    Ok((root, Ghost((head, witness@.0, witness@.1))))
+}
+
 /// A retained checkpoint value must reach the same ingress boundary as a delta value.
 fn deny_retired_sync_from_checkpoint<P: Ord, E, K, Load, F>(
-    recovered: &Loaded<P>, system: &P, root: ObjectId, expected_leaf: ObjectId, key: &[u8],
+    recovered: &Loaded<P>, system: &P, root: ObjectId, depth: u64, expected_leaf: ObjectId, key: &[u8],
     version: ObjectFormatVersion, scheme: Scheme, load: Load, validate: F,
     Ghost(image): Ghost<Seq<u8>>, Ghost(index): Ghost<Map<ObjectId, ArenaLocation>>,
     Ghost(source): Ghost<Seq<Row>>, namespace: u64, retired_id: u128, retired_sequence: u64,
@@ -187,6 +229,9 @@ fn deny_retired_sync_from_checkpoint<P: Ord, E, K, Load, F>(
         F: Fn(&[u8]) -> Result<(), K> + Copy,
     requires
         hosted_recovered_roots::retained(recovered, image, index, scheme),
+        vstd::laws_cmp::obeys_cmp::<P>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<P>(),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        vstd::laws_cmp::obeys_cmp::<Vec<u8>>(), vstd::laws_cmp::obeys_cmp_deep_eq::<Vec<u8>>(),
         key@ == mount_watermark_address(),
         forall|p: &P, id: ObjectId| #[trigger] load.requires((p, id)),
         forall|key: &[u8]| #[trigger] validate.requires((key,)),
@@ -212,8 +257,15 @@ fn deny_retired_sync_from_checkpoint<P: Ord, E, K, Load, F>(
         Ok(()) => if claimed && listener.is_some() { Err(missing) } else { Err(no_listener) },
     },
 {
+    let check = |address: &[u8]| -> (out: Option<K>) { validate(address).err() };
+    let (selected, _) = match checkpoint_after_recovered_overlay(
+        recovered, system, root, depth, key, version, scheme, load, check, Ghost(image), Ghost(index),
+    ) {
+        Ok(value) => value,
+        Err(()) => return Err(recovery_failed),
+    };
     let watermark = read_retained_mount_slot::<P, E, K, Load, F>(
-        recovered, system, root, expected_leaf, key, version, scheme, load, validate,
+        recovered, system, selected, expected_leaf, key, version, scheme, load, validate,
         Ghost(image), Ghost(index), Ghost(source), namespace, retired_sequence,
     );
     let (_, sequence) = match watermark {

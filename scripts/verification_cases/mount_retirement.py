@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "checkpoint watermark selection ignores the recovered overlay",
+            Path("verification/hosted_checkpoint_cold_slot.rs"),
+            lambda text: replace_once(
+                text,
+                "    if updates.contains_key(&address) {",
+                "    if false {",
+            ),
+        ),
+        (
             "checkpoint-backed mount lookup substitutes an unverified watermark",
             Path("verification/hosted_checkpoint_cold_slot.rs"),
             lambda text: replace_once(
