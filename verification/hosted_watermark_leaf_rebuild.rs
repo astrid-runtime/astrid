@@ -18,6 +18,90 @@ spec fn watermark_fences(children: Seq<branch::Pointer>, at: int) -> bool {
     &&& (at + 1 < children.len() ==> crate::encoding::below(mount_watermark_address(), children[at + 1].lower_bound@))
 }
 
+/// Physical child pointers name the first row of their subtrees in one
+/// ordered stream. The positions determine the key bounds for descent.
+spec fn child_row_starts(children: Seq<branch::Pointer>, starts: Seq<int>, keys: Seq<Seq<u8>>) -> bool {
+    &&& starts.len() == children.len()
+    &&& forall|i: int| 0 <= i < children.len() ==> {
+        let row = #[trigger] starts[i];
+        &&& 0 <= row < keys.len()
+        &&& children[i].lower_bound@ == keys[row]
+        &&& i + 1 < children.len() ==> row < starts[i + 1]
+    }
+}
+
+proof fn watermark_fences_from_row_starts(
+    children: Seq<branch::Pointer>, starts: Seq<int>, keys: Seq<Seq<u8>>, at: int, row: int,
+)
+    requires child_row_starts(children, starts, keys),
+        0 <= at < children.len(), starts[at] <= row < keys.len(),
+        at + 1 < children.len() ==> row < starts[at + 1],
+        keys[row] == mount_watermark_address(),
+        forall|i: int, j: int| 0 <= i < j < keys.len() ==>
+            crate::encoding::below(#[trigger] keys[i], #[trigger] keys[j]),
+    ensures watermark_fences(children, at),
+{
+    let lower = starts[at];
+    assert(children[at].lower_bound@ == keys[lower]);
+    if lower < row {
+        assert(crate::encoding::below(keys[lower], keys[row]));
+        crate::byte_order::strict_order(keys[lower], keys[row]);
+    } else {
+        assert(lower == row);
+        crate::byte_order::strict_order(keys[row], keys[row]);
+        assert(!crate::encoding::below(keys[row], keys[row]));
+    }
+    if at + 1 < children.len() {
+        let upper = starts[at + 1];
+        assert(children[at + 1].lower_bound@ == keys[upper]);
+        assert(crate::encoding::below(keys[row], keys[upper]));
+    }
+}
+
+spec fn path_row_starts(path: Seq<Loaded>, starts: Seq<Seq<int>>, keys: Seq<Seq<u8>>, row: int) -> bool {
+    &&& starts.len() + 1 == path.len()
+    &&& forall|i: int| 0 <= i < starts.len() ==> {
+        let rows = #[trigger] starts[i];
+        &&& path[i + 1].node is Branch
+        &&& child_row_starts(path[i + 1].node->Branch_0.children@, rows, keys)
+        &&& exists|j: int| 0 <= j < rows.len()
+            && crate::checkpoint_cache::pointer(#[trigger] path[i + 1].node->Branch_0.children@[j])
+                == branch::page_pointer_image(path[i])
+            && rows[j] <= row && (j + 1 < rows.len() ==> row < rows[j + 1])
+    }
+}
+
+/// Derive key fences for all hops from the physical subtree row ranges.
+proof fn watermark_fences_along_path(path: Seq<Loaded>, starts: Seq<Seq<int>>, keys: Seq<Seq<u8>>, row: int)
+    requires path_row_starts(path, starts, keys, row),
+        0 <= row < keys.len(), keys[row] == mount_watermark_address(),
+        forall|i: int, j: int| 0 <= i < j < keys.len() ==>
+            crate::encoding::below(#[trigger] keys[i], #[trigger] keys[j]),
+    ensures forall|i: int| 0 <= i < path.len() - 1 ==> {
+        let parent = #[trigger] path[i + 1];
+        &&& parent.node is Branch
+        &&& exists|j: int| #[trigger] watermark_fences(parent.node->Branch_0.children@, j)
+            && crate::checkpoint_cache::pointer(parent.node->Branch_0.children@[j])
+                == branch::page_pointer_image(path[i])
+    },
+{
+    assert forall|i: int| 0 <= i < path.len() - 1 implies {
+        let parent = #[trigger] path[i + 1];
+        &&& parent.node is Branch
+        &&& exists|j: int| #[trigger] watermark_fences(parent.node->Branch_0.children@, j)
+            && crate::checkpoint_cache::pointer(parent.node->Branch_0.children@[j])
+                == branch::page_pointer_image(path[i])
+    } by {
+        let rows = starts[i];
+        let children = path[i + 1].node->Branch_0.children@;
+        assert(child_row_starts(children, rows, keys));
+        let at = choose|j: int| 0 <= j < rows.len()
+            && crate::checkpoint_cache::pointer(#[trigger] children[j]) == branch::page_pointer_image(path[i])
+            && rows[j] <= row && (j + 1 < rows.len() ==> row < rows[j + 1]);
+        watermark_fences_from_row_starts(children, rows, keys, at, row);
+    }
+}
+
 /// Check that production's binary search chooses the fenced child and that
 /// the resulting descent address admits the exact rebuilt child page.
 fn select_watermark_child(children: &[branch::Pointer], key: &[u8],

@@ -458,6 +458,15 @@ def defects():
             ),
         ),
         (
+            "checkpoint watermark path allows its row to enter the next subtree",
+            Path("verification/hosted_watermark_leaf_rebuild.rs"),
+            lambda text: replace_once(
+                text,
+                "        at + 1 < children.len() ==> row < starts[at + 1],",
+                "        at + 1 < children.len() ==> row <= starts[at + 1],",
+            ),
+        ),
+        (
             "retained projection certification omits the authenticated record check",
             Path("verification/hosted_checkpoint_compaction.rs"),
             lambda text: replace_once(
