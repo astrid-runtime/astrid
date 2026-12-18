@@ -106,7 +106,7 @@ async fn run() -> Result<StorageProviderResponseV1> {
         Ok(success) => StorageProviderOutcomeV1::Success(success),
         Err(error) => StorageProviderOutcomeV1::Failure(StorageProviderFailureV1 {
             code: "provider-operation".to_owned(),
-            message: error.to_string().chars().take(4096).collect(),
+            message: format!("{error:#}").chars().take(4096).collect(),
         }),
     };
     Ok(StorageProviderResponseV1 {

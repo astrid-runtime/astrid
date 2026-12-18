@@ -35,14 +35,13 @@ use crate::socket_client::SocketClient;
 
 /// A request was sent, but no correlated outcome was received.
 ///
-/// The cause is the receive-side failure: the deadline elapsed, the daemon
-/// closed the connection, or a reply frame was truncated or unreadable. It is
-/// part of the message so that callers rendering only the outermost error
-/// still report why the outcome is unknown.
+/// The receive-side failure is the [`source`](std::error::Error::source): the
+/// deadline elapsed, the daemon closed the connection, or a reply frame was
+/// truncated or unreadable. Callers that render the error chain, such as
+/// `{:#}` on an `anyhow::Error`, report it. The message here leaves it out so
+/// those renderers do not print the cause twice.
 #[derive(Debug, thiserror::Error)]
-#[error(
-    "Admin request was sent, but its outcome is unknown. Check its result before retrying. Cause: {source}"
-)]
+#[error("Admin request was sent, but its outcome is unknown. Check its result before retrying.")]
 pub struct AdminOutcomeUnknown {
     #[source]
     source: anyhow::Error,
@@ -442,9 +441,14 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn lost_reply_reports_why_the_outcome_is_unknown() {
-        for (peer_closes, cause) in [(true, "closed the connection"), (false, "timed out")] {
-            let (mut client, mut peer) = socket_client(Duration::from_millis(200));
+    async fn lost_reply_keeps_its_cause_in_the_rendered_chain() {
+        // A silent peer must outlive the deadline. A closing peer only needs
+        // to be read, so it gets the same generous budget as the other tests.
+        for (peer_closes, cause, timeout) in [
+            (true, "closed the connection", Duration::from_secs(5)),
+            (false, "timed out", Duration::from_millis(200)),
+        ] {
+            let (mut client, mut peer) = socket_client(timeout);
             let server = tokio::spawn(async move {
                 let request_id = read_list_request(&mut peer).await;
                 if peer_closes {
@@ -464,7 +468,12 @@ mod tests {
                 error.downcast_ref::<AdminOutcomeUnknown>().is_some(),
                 "{error:#}"
             );
-            assert!(error.to_string().contains(cause), "{error}");
+            let rendered = format!("{error:#}");
+            assert!(
+                rendered.contains("Check its result before retrying"),
+                "{rendered}"
+            );
+            assert_eq!(rendered.matches(cause).count(), 1, "{rendered}");
             if peer_closes {
                 server.await.unwrap();
             } else {
@@ -488,20 +497,20 @@ mod tests {
 
             let response = client.request(AdminRequestKind::AgentList).await;
             server.await.unwrap();
-            let response = into_result(response.unwrap());
+            let response = response.unwrap();
 
             match denial {
                 None => assert!(
-                    matches!(response, Ok(AdminResponseBody::AgentList(_))),
+                    matches!(response, AdminResponseBody::AgentList(_)),
                     "{response:?}"
                 ),
                 Some(message) => {
-                    let error = response.unwrap_err();
-                    assert!(error.to_string().contains(message), "{error:#}");
                     assert!(
-                        error.downcast_ref::<AdminOutcomeUnknown>().is_none(),
-                        "{error:#}"
+                        matches!(response, AdminResponseBody::Error(_)),
+                        "{response:?}"
                     );
+                    let error = into_result(response).unwrap_err();
+                    assert!(error.to_string().contains(message), "{error:#}");
                 },
             }
         }
