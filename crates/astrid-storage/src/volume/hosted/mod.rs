@@ -342,7 +342,7 @@ impl HostedFileVolume {
 
     fn make_durable_with(
         state: &mut ContainerState,
-        flush: impl FnOnce(&File) -> io::Result<()>,
+        mut flush: impl FnMut(&File) -> io::Result<()>,
     ) -> io::Result<()> {
         if state.flush_state == FlushState::Confirmed {
             return Ok(());
@@ -372,6 +372,9 @@ impl HostedFileVolume {
             state.boundary_pending = true;
         }
         if state.footer_pending || state.boundary_pending {
+            // Persist every record named by the footer before making the
+            // footer itself eligible for persistence.
+            flush(&state.file)?;
             // A failed footer write leaves an unknown tail. Only a complete
             // write establishes that the next record may overwrite it in place.
             state.physical_tail = PhysicalTail::MayExceed;

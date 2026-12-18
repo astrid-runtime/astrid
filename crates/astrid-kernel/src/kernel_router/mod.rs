@@ -746,6 +746,10 @@ fn resolve_device_key_id(message: &IpcMessage) -> Option<String> {
     message.device_key_id.clone()
 }
 
+/// Captured storage identity, including an intentionally profile-only operator.
+#[derive(Clone, Copy, Debug)]
+struct MountRequester(Option<astrid_core::PrincipalUid>);
+
 /// Authorization inputs pinned at the request's policy decision point.
 #[derive(Debug)]
 struct AuthorizedRequest {
@@ -756,6 +760,7 @@ struct AuthorizedRequest {
     device_key_id: Option<astrid_core::profile::DeviceKeyId>,
     authenticated_public_key: Option<[u8; 32]>,
     profile_state_target: Option<admin::profile_state::ProfileStateTarget>,
+    mount_requester: Option<MountRequester>,
 }
 
 impl AuthorizedRequest {
@@ -897,6 +902,7 @@ fn authorize_request(
         device_key_id: authenticated_device_id,
         authenticated_public_key,
         profile_state_target: None,
+        mount_requester: None,
     })
 }
 
@@ -951,6 +957,14 @@ pub const AUDIT_TOPIC: &str = "astrid.v1.audit.entry";
 /// the request — the audit log degrades to "continue + alert" by
 /// design. A bus-publish failure is similarly best-effort.
 async fn record_admin_audit(kernel: &crate::Kernel, entry: AdminAuditEntry<'_>) {
+    record_admin_audit_with_attribution(kernel, entry, None).await;
+}
+
+async fn record_admin_audit_with_attribution(
+    kernel: &crate::Kernel,
+    entry: AdminAuditEntry<'_>,
+    captured: Option<MountRequester>,
+) {
     let AdminAuditEntry {
         caller,
         method,
@@ -968,17 +982,31 @@ async fn record_admin_audit(kernel: &crate::Kernel, entry: AdminAuditEntry<'_>) 
         params: params.clone(),
         device_key_id: device_key_id.map(str::to_owned),
     };
-    if let Err(e) = kernel
-        .audit_log
-        .append_with_principal(
-            kernel.session_id.clone(),
-            caller.clone(),
-            action,
-            authorization.clone(),
-            outcome.clone(),
-        )
-        .await
-    {
+    let appended = if let Some(MountRequester(uid)) = captured {
+        kernel
+            .audit_log
+            .append_with_pinned_attribution(
+                kernel.session_id.clone(),
+                caller.clone(),
+                uid,
+                action,
+                authorization,
+                outcome.clone(),
+            )
+            .await
+    } else {
+        kernel
+            .audit_log
+            .append_with_principal(
+                kernel.session_id.clone(),
+                caller.clone(),
+                action,
+                authorization,
+                outcome.clone(),
+            )
+            .await
+    };
+    if let Err(e) = appended {
         warn!(
             security_event = true,
             principal = %caller,

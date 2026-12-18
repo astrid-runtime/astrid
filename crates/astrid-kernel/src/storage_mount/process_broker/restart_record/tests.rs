@@ -10,7 +10,7 @@ fn windows_recovery_scanner_preserves_an_unclassified_root() {
     let root = directory.join(uuid::Uuid::new_v4().simple().to_string());
     astrid_core::platform_fs::ensure_private_directory(&root).unwrap();
 
-    inspect_previous_launches(run);
+    inspect_previous_launches(run).unwrap();
 
     assert!(root.is_dir());
 }
