@@ -131,6 +131,28 @@ pub(super) open spec fn after_rows(rows:Seq<Mutation>,n:nat,key:Seq<u8>,initial:
     else {after_rows(rows,(n-1) as nat,key,initial)}
 }
 
+/// Successful replay of a row for another key preserves the exact value,
+/// including the distinction between absence and a deletion marker.
+pub(super) proof fn untouched_value<C,E,L:Fn(C,Option<ObjectId>,&Vec<u8>)->Result<(C,Bytes),E>,
+    V:Fn(C,&ValueSlot)->Result<(C,Vec<u8>),E>>(
+    initial:State<C>,tree:Option<ObjectId>,id:ObjectId,rows:Seq<Mutation>,
+    lookup:L,value:V,h:Seq<State<C>>,n:nat,key:Seq<u8>,
+)
+    requires history(initial,tree,id,rows,lookup,value,h),n<h.len(),
+        forall|i:int| 0<=i<n ==> (#[trigger] rows[i]).key@!=key,
+    ensures traversal::lookup_spec(h[n as int].1,key)==traversal::lookup_spec(initial.1,key),
+    decreases n,
+{
+    if n==0 {return;}
+    untouched_value(initial,tree,id,rows,lookup,value,h,(n-1) as nat,key);
+    let before=h[n-1];let after=h[n as int];let row=rows[n-1];
+    assert(transition(before,tree,id,&row,lookup,value,Ok(after)));
+    let pair=choose|pair:(Bytes,Bytes)| #[trigger] installed(before,tree,&row,lookup,value,after,pair);
+    assert(update::changed(before.1,after.1,&row,before.2,after.2,pair,Ok(())));
+    assert(row.key@!=key);
+    assert(traversal::lookup_spec(after.1,key)==traversal::lookup_spec(before.1,key));
+}
+
 proof fn replay_presence<C,E,L:Fn(C,Option<ObjectId>,&Vec<u8>)->Result<(C,Bytes),E>,V:Fn(C,&ValueSlot)->Result<(C,Vec<u8>),E>>(
     initial:State<C>,tree:Option<ObjectId>,id:ObjectId,rows:Seq<Mutation>,lookup:L,value:V,h:Seq<State<C>>,n:nat,key:Seq<u8>)
     requires history(initial,tree,id,rows,lookup,value,h),n<h.len(),

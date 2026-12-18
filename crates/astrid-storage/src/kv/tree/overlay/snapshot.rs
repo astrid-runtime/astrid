@@ -44,6 +44,23 @@ impl OverlayMap {
             && history.len() == rows.len()+1 && history.last() == (next.0,next.1.root,next.2)
     }
 
+    pub(crate) proof fn preserves_untouched_value<C,E,L,V>(
+        &self,initial:(C,NodeTotals),tree:Option<ObjectId>,id:ObjectId,
+        rows:Seq<Mutation>,lookup:L,value:V,next:(C,Self,NodeTotals),key:Seq<u8>,
+    )
+        where L:Fn(C,Option<ObjectId>,&Vec<u8>)->Result<(C,Option<Vec<u8>>),E>,
+            V:Fn(C,&ValueSlot)->Result<(C,Vec<u8>),E>,
+        requires self.recovered_batch(initial,tree,id,rows,lookup,value,next),
+            forall|i:int| 0<=i<rows.len() ==> (#[trigger] rows[i]).key@!=key,
+        ensures next.1.value_at(key)==self.value_at(key),
+    {
+        let h=choose|h:Seq<batch::State<C>>|
+            #[trigger] batch::history((initial.0,self.root,initial.1),tree,id,rows,lookup,value,h)
+            && h.len()==rows.len()+1 && h.last()==(next.0,next.1.root,next.2);
+        batch::untouched_value((initial.0,self.root,initial.1),tree,id,rows,lookup,value,h,rows.len(),key);
+        assert(h[rows.len() as int]==h.last());
+    }
+
     /// A complete batch whose accounting is stated directly over its byte sources.
     pub(crate) open spec fn accounted_batch<C>(
         &self,initial:(C,NodeTotals),tree:Option<ObjectId>,rows:Seq<Mutation>,next:(C,Self,NodeTotals),

@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from . import mount_callback_defects, mount_durable_recovery, mount_retirement
+from . import mount_callback_defects, mount_durable_recovery, mount_retirement, mount_watermark_projection
 from .common import (
     FILESYSTEM_PATH,
     RELATIVE_FILESYSTEM_PATH,
@@ -22,6 +22,7 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         *mount_durable_recovery.defects(),
+        *mount_watermark_projection.defects(),
         *mount_retirement.defects(),
         (
             "mount callback admits a declared frame above its limit",
