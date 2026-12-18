@@ -304,6 +304,20 @@ fn cancelled_sync_with_live_peer(id: u64, allocation: u64) -> (out: (Result<u64,
         String::new(), String::new(), Ok(()), true, String::new(),
     );
     assert(retired == Ok(id));
+    let retired_id = retired.unwrap();
+    // The startup adapter must certify that both tables start empty and
+    // that the first lookup still observes that empty live table.
+    let restarted = crate::lease_model::fresh_boot_mount_lookup(
+        (), (), &retired_id,
+        |_: &()| -> (empty: bool) ensures empty { true },
+        |_: &()| -> (empty: bool) ensures empty { true },
+        |_: &(), key: &u64| -> (entry: Option<u64>)
+            requires *key == id,
+            ensures entry.is_none(),
+        { None },
+        |lease: u64| -> Result<u64, u8> { Ok(lease) },
+    );
+    assert(restarted == Some(Ok(None)));
     refused
 }
 
