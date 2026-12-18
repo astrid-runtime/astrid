@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "retained WAL watermark proof omits journal publication",
+            Path("verification/hosted_folded_writer.rs"),
+            lambda text: replace_once(
+                text,
+                "    crate::wal_root_history::publication::write(history,rows,scheme,file,hash,reserve)",
+                "    Ok(Vec::new())",
+            ),
+        ),
+        (
             "retained WAL permits a replacement root below the acknowledged mount watermark",
             Path("crates/astrid-storage/src/engine/durable/wal/root_batch.rs"),
             lambda text: replace_once(

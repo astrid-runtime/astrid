@@ -451,4 +451,55 @@ fn fold_preserving_mount_watermark<P:Ord>(
     crate::wal_root_history::fold_batch(history,rows,scheme)
 }
 
+/// Follow the folded watermark through the production journal append.
+/// Durability and a cold decoder are separate obligations.
+fn publish_preserved_mount_watermark<P:Ord,S:frame::BatchFile,H,A,E>(
+    history:&mut BTreeMap<P,(crate::RootState,u64)>,
+    rows:Vec<crate::wal_root_history::BoundJournal<'_,P>>,scheme:Scheme,
+    file:&mut S,hash:H,reserve:A,
+    Ghost(owner):Ghost<P>,Ghost(values):Ghost<Map<crate::RootState,Seq<u8>>>,
+    namespace:u64,minimum:u64,
+) -> (out:Result<Vec<ArenaLocation>,crate::wal_root_history::publication::Error<E,S::Error>>)
+    where H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
+        A:FnOnce(&[Vec<u8>])->Result<frame::FrameBatch,E>,
+    requires
+        vstd::laws_cmp::obeys_cmp::<P>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<P>(),
+        btree_map_inv(old(history)),old(file).image().len()<=u64::MAX,
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((frame::ROOT_MAGIC,n,b)),
+        forall|rows:&[Vec<u8>]| #[trigger] reserve.requires((rows,)),
+        forall|rows:&[Vec<u8>],scratch:frame::FrameBatch|
+            #[trigger] reserve.ensures((rows,),Ok(scratch)) ==> scratch.0.len()==0 && scratch.1.len()==0,
+        old(history)@.contains_key(owner),values.contains_key(old(history)@[owner].0),
+        crate::mount_watermark_codec::decoded_mount_watermark(values[old(history)@[owner].0])
+            matches Some((ns,sequence)) && ns==namespace && sequence>=minimum,
+        forall|i:int| 0<=i<rows.len() && (#[trigger] rows@[i].binding()).0==owner ==>
+            values.contains_key(rows@[i].binding().3)
+            && (crate::mount_watermark_codec::decoded_mount_watermark(values[rows@[i].binding().3])
+                matches Some((ns,sequence)) && ns==namespace && sequence>=minimum),
+    ensures out matches Ok(locations) ==> {
+        let folded=crate::wal_root_history::batch::prefix(old(history)@,rows@,rows.len() as nat,scheme);
+        &&& final(history)@==folded.history
+        &&& final(history)@.contains_key(owner)
+        &&& values.contains_key(final(history)@[owner].0)
+        &&& (crate::mount_watermark_codec::decoded_mount_watermark(values[final(history)@[owner].0])
+            matches Some((ns,sequence)) && ns==namespace && sequence>=minimum)
+        &&& final(file).target()==old(file).target()
+        &&& locations.len()==folded.journals.len()
+        &&& if locations.len()==0 {final(file).image()==old(file).image()}
+            else { exists|input:&[Vec<u8>],bytes:Seq<u8>|
+                input@.map_values(|v:Vec<u8>|v@)==folded.journals
+                && final(file).image()==old(file).image()+bytes
+                && #[trigger] frame::packed(input,crate::wal_root_history::publication::payload,hash,
+                    old(file).image().len() as u64,frame::ROOT_MAGIC,frame::FRAME_VERSION,
+                    Seq::empty(),bytes,locations@)
+            }
+    },
+{
+    proof {
+        crate::wal_root_history::batch::preserves_owner_watermark(
+            history@,rows@,rows.len() as nat,scheme,owner,values,namespace,minimum);
+    }
+    crate::wal_root_history::publication::write(history,rows,scheme,file,hash,reserve)
+}
+
 }
