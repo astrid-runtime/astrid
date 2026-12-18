@@ -174,7 +174,7 @@ def audit_intent_cases():
         "chunk recursion loses the paired visit and record",
         Path("crates/astrid-storage/src/content_dag/child_range.rs"),
         lambda text: replace_once(text, "ensures visit.ensures((pair.0,pair.1),out),", "ensures true,"),
-        Path("verification/hosted_chunk_tree_range.rs"),
+        Path("verification/hosted_chunk_range_append.rs"),
     )
     yield (
         "chunk recursion treats every child as the end of the file",
