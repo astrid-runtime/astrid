@@ -202,7 +202,10 @@ fn independent_handles_cannot_lose_concurrent_launch_records() {
 #[test]
 fn abrupt_writer_exit_leaves_committed_evidence_for_the_next_owner() {
     let fixture = tempfile::tempdir().unwrap();
-    let home = AstridHome::from_path(fixture.path().join("home"));
+    let home = AstridHome::from_path(fixture.path().join("first").join("second").join("home"));
+    let control = home.lifecycle_lock_path().unwrap();
+    let control = control.parent().unwrap();
+    assert!(!control.parent().unwrap().exists());
     let status = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
@@ -214,10 +217,21 @@ fn abrupt_writer_exit_leaves_committed_evidence_for_the_next_owner() {
         .status()
         .unwrap();
     assert_eq!(status.code(), Some(71));
+    assert!(control.join(LIVE).is_file());
 
     let lifecycle = RuntimeLifecycleGuard::acquire(&home).unwrap();
     let journal = lifecycle.native_containment_journal().unwrap();
     let record = NativeContainmentRecord::from_bytes([17; 48]);
+    assert_eq!(
+        journal
+            .reconcile(|prior| {
+                assert_eq!(prior, record);
+                Ok(false)
+            })
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::WouldBlock,
+    );
     let mut seen = Vec::new();
     journal
         .reconcile(|prior| {

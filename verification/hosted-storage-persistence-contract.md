@@ -38,6 +38,19 @@ cover OS crash or power loss.
    first-publication proof must account for the outer control-directory
    binding as well as the journal's file and inner directory barriers.
 
+The Unix daemon acquires its lifecycle lock before reconciling the
+containment journal. While holding that lock, it synchronizes the
+enclosing directories from the control directory's parent outward
+while their device ID matches the control directory's. It repeats the
+barriers on a subsequent acquisition even if the directories already
+exist. A metadata or barrier error withholds custody. Publication then
+synchronizes the staged journal file before renaming it within the
+control directory and synchronizing that directory. The deployment
+profile must establish the durability of the control filesystem mount
+and its backing storage, and the correspondence between the walked
+paths and the namespace recovered after a crash. The device ID check is
+a traversal boundary. Mount and alias configuration are profile inputs.
+
 Record results separately for controlled shutdown, abrupt process exit,
 OS crash, and power interruption. Toolchain, filesystem and device
 documentation establish the requested operations. Tests and retained
