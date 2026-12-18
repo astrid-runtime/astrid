@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "reclaimed journal keeps the acknowledgement's old backing identity",
+            Path("verification/hosted_native_checkpoint.rs"),
+            lambda text: replace_once(
+                text,
+                "    let ghost target=(opened.identity,flush_target.1);",
+                "    let ghost target=(flush_target.0,flush_target.1);",
+            ),
+        ),
+        (
             "journal tail ordering allows truncation of a certified frame",
             Path("verification/hosted_native_checkpoint.rs"),
             lambda text: replace_once(

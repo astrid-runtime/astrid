@@ -342,6 +342,62 @@ proof fn certify_reopened_acknowledgement<Reader:scan::FrameReader>(
 {
 }
 
+/// Reclaim can change the backing identity while preserving the exact
+/// named journal. Pair the selected new identity with the original prefix.
+#[verifier::spinoff_prover]
+fn select_reclaimed_acknowledged_journal(
+    active:bool,previous:bool,staging:bool,
+    Ghost(cut):Ghost<crate::hosted_reclaim_crash::Cut>,
+    Ghost(trace):Ghost<Seq<crate::hosted_reclaim_crash::Names>>,
+    Ghost(stable):Ghost<crate::hosted_reclaim_crash::StableReclaim>,
+    Ghost(active_image):Ghost<crate::hosted_reclaim_crash::VolumeImage>,
+    Ghost(previous_image):Ghost<crate::hosted_reclaim_crash::VolumeImage>,
+    Ghost(decode):Ghost<spec_fn(Seq<u8>)->Map<Seq<u8>,Seq<u8>>>,
+    Ghost(flush_target):Ghost<(int,Seq<u8>)>,Ghost(flushed):Ghost<Seq<u8>>,
+    end:u64,
+) -> (out:(crate::hosted_volume_reclaim_region::RecoveryArtifact,Ghost<((int,Seq<u8>),Seq<u8>)>))
+    requires
+        0<trace.len(),
+        crate::hosted_reclaim_crash::recovered_names(cut,trace[0]),
+        forall|i:int| 0<i<trace.len() ==> #[trigger] crate::hosted_reclaim_crash::recovery_restart(trace[i-1],trace[i]),
+        active == !(trace.last().active is Missing),
+        previous == (!active && !(trace.last().previous is Missing)),
+        active ==> crate::hosted_reclaim_crash::reopened_selected(
+            trace.last(),crate::hosted_volume_reclaim_region::RecoveryArtifact::Active,stable,active_image),
+        previous ==> crate::hosted_reclaim_crash::reopened_selected(
+            trace.last(),crate::hosted_volume_reclaim_region::RecoveryArtifact::Previous,stable,previous_image),
+        decode(stable.rebuilt.bytes).dom() =~= decode(stable.original.bytes).dom(),
+        forall|name:Seq<u8>| decode(stable.original.bytes).contains_key(name) ==>
+            #[trigger] decode(stable.rebuilt.bytes)[name] =~= #[trigger] decode(stable.original.bytes)[name],
+        flush_target.0==stable.original.identity,
+        decode(stable.original.bytes).contains_key(flush_target.1),
+        end<=flushed.len(),
+        end<=decode(stable.original.bytes)[flush_target.1].len(),
+        decode(stable.original.bytes)[flush_target.1].take(end as int)==flushed.take(end as int),
+    ensures
+        out.0 is Active || out.0 is Previous,
+        retained_acknowledgement(out.1@.0,out.1@.1,out.1@.0,flushed,end),
+        out.1@.0.1==flush_target.1,
+        out.0 is Active ==> out.1@.0.0==active_image.identity
+            && out.1@.1==decode(active_image.bytes)[flush_target.1],
+        out.0 is Previous ==> out.1@.0.0==previous_image.identity
+            && out.1@.1==decode(previous_image.bytes)[flush_target.1],
+{
+    use crate::hosted_reclaim_crash as reclaim;
+    let ghost recovers=|regions:Map<Seq<u8>,Seq<u8>>,_:Map<(),()>,_:()|
+        regions.contains_key(flush_target.1) && end<=regions[flush_target.1].len()
+            && regions[flush_target.1].take(end as int)==flushed.take(end as int);
+    let selected=reclaim::select_certified_regions_after_restarts(
+        Ghost(cut),Ghost(trace),Ghost(stable),Ghost(active_image),Ghost(previous_image),Ghost(decode),
+        Ghost(Map::<(),()>::empty()),Ghost(()),Ghost(recovers),active,previous,staging,
+    );
+    let ghost opened=if selected is Active {active_image} else {previous_image};
+    let ghost target=(opened.identity,flush_target.1);
+    let ghost bytes=decode(opened.bytes)[flush_target.1];
+    assert(recovers(decode(opened.bytes),Map::<(),()>::empty(),()));
+    (selected,Ghost((target,bytes)))
+}
+
 /// A tail failure cannot describe a complete authenticated frame under
 /// the same checksum function used by the production scanner.
 #[verifier::spinoff_prover]
