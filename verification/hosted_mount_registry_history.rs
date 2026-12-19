@@ -364,6 +364,41 @@ proof fn mount_registry_suffix_after_selected_removal<L>(
     };
 }
 
+// The production lookup adapter supplies the exact slot observed by
+// its read guard. Compose that observation with history after live retirement.
+fn live_retirement_refuses_later_registry_lookup<L, Table, Lookup, Authorize>(
+    retired: u128, allocation: L, table: &Table,
+    Ghost(before): Ghost<Map<u128, L>>, Ghost(after): Ghost<Map<u128, L>>,
+    Ghost(changes): Ghost<Seq<MountRegistryChange<L>>>, Ghost(observed_after): Ghost<int>,
+    lookup: Lookup, authorize: Authorize,
+) -> (result: Result<Option<L>, String>)
+    where Lookup: FnOnce(&Table, &u128) -> Option<L>, Authorize: FnOnce(L) -> Result<L, String>,
+    requires
+        before.get(retired) == Some(allocation),
+        after == mount_registry_after(
+            before, seq![MountRegistryChange::RemoveObserved(retired, allocation)],
+        ),
+        forall|i: int| 0 <= i < changes.len() ==> match #[trigger] changes[i] {
+            MountRegistryChange::Publish(key, _) => key != retired,
+            MountRegistryChange::RemoveObserved(..) => true,
+        },
+        0 <= observed_after <= changes.len(),
+        lookup.requires((table, &retired)),
+        forall|observed: Option<L>| #[trigger] lookup.ensures((table, &retired), observed)
+            ==> observed == mount_registry_after(after, changes.take(observed_after)).get(retired),
+    ensures result == Ok(None), lookup.ensures((table, &retired), None),
+{
+    proof {
+        mount_registry_suffix_after_selected_removal(before, after, retired, allocation, changes);
+        assert(!mount_registry_after(after, changes.take(observed_after)).contains_key(retired));
+        assert forall|entry: L| #[trigger] lookup.ensures((table, &retired), Some(entry))
+            implies false by {
+            assert(mount_registry_after(after, changes.take(observed_after)).get(retired).is_none());
+        };
+    }
+    crate::storage_lease_requester::resolve_from_live_table(table, &retired, lookup, authorize)
+}
+
 // A lookup after later registry changes must sample the shard of the
 // resulting live table, carrying the exact full-width retired key.
 fn retired_lookup_after_mount_registry_history<L, Table, Lookup, Authorize>(

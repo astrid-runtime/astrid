@@ -381,6 +381,15 @@ def defects():
             ),
         ),
         (
+            "mount retirement looks up a different published key",
+            Path("verification/hosted_mount_registry_history.rs"),
+            lambda text: replace_once(
+                text,
+                "    crate::storage_lease_requester::resolve_from_live_table(table, &retired, lookup, authorize)\n}\n\n// A lookup after later registry changes",
+                "    crate::storage_lease_requester::resolve_from_live_table(table, &(retired ^ 1), lookup, authorize)\n}\n\n// A lookup after later registry changes",
+            ),
+        ),
+        (
             "mount retirement confirms absence despite a present entry",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
             lambda text: replace_once(
