@@ -125,6 +125,17 @@ pub(super) enum WriteProgress {
     BeyondOffer,
 }
 
+/// Retain the exact encoded body with its corresponding length prefix.
+pub(super) fn prepare_wire_body(body: &[u8]) -> (prepared: Option<([u8; 4], &[u8])>)
+    ensures
+        prepared.is_some() == (body.len() <= u32::MAX),
+        prepared matches Some((prefix, original)) ==> original == body
+            && (prefix[0] as int * 16_777_216 + prefix[1] as int * 65_536
+                + prefix[2] as int * 256 + prefix[3] as int == body.len()),
+{
+    Some((body_prefix(body)?, body))
+}
+
 pub(super) struct FrameSegments<'a> {
     prefix: &'a [u8],
     body: &'a [u8],

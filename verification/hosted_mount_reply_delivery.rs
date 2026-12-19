@@ -498,7 +498,6 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
         return Ok(None);
     }
     let Some((payload, encoded)) = encode(&replies) else { return Ok(None); };
-    let Some(prefix) = crate::native_frame_segments::body_prefix(encoded.as_slice()) else { return Ok(None); };
     if !crate::native_topic_policy::requires_mount_reply_publisher(response_topic.as_bytes()) {
         return Ok(None);
     }
@@ -605,7 +604,9 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     if crate::native_topic_policy::reconciles_stream(response_topic.as_bytes()) {
         return Ok(None);
     }
-    let Some((frame, used)) = write_scoped_mount_reply(&prefix, encoded.as_slice(), write_polls)
+    let Some((prefix, body)) = crate::native_frame_segments::prepare_wire_body(encoded.as_slice())
+    else { return Ok(None); };
+    let Some((frame, used)) = write_scoped_mount_reply(&prefix, body, write_polls)
     else {
         return Ok(None);
     };

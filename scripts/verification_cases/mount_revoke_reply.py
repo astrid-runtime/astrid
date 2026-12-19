@@ -7,6 +7,11 @@ from .common import replace_once
 
 def defects():
     yield (
+        "native write preparation substitutes an empty body",
+        Path("crates/astrid-uplink/src/frame_segments.rs"),
+        lambda text: replace_once(text, "    Some((body_prefix(body)?, body))", "    Some((body_prefix(body)?, &[]))"),
+    )
+    yield (
         "native wire object builder drops the projected principal",
         Path("crates/astrid-uplink/src/frame_segments.rs"),
         lambda text: replace_once(

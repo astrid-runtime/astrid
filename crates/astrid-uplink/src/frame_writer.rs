@@ -1,13 +1,14 @@
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
-use crate::frame_segments::{FrameSegments, WriteProgress, body_prefix};
+use crate::frame_segments::{FrameSegments, WriteProgress, prepare_wire_body};
 
 /// Write one length-prefixed frame. A failed or cancelled write can leave a prefix.
 pub(super) async fn write_frame(
     writer: &mut (impl AsyncWrite + Unpin),
     body: &[u8],
 ) -> std::io::Result<()> {
-    let prefix = body_prefix(body).ok_or_else(|| std::io::Error::other("frame exceeds 4 GiB"))?;
+    let (prefix, body) =
+        prepare_wire_body(body).ok_or_else(|| std::io::Error::other("frame exceeds 4 GiB"))?;
     let mut frame = FrameSegments::new(&prefix, body);
     while let Some(bytes) = frame.next_write() {
         let count = writer.write(bytes).await?;
