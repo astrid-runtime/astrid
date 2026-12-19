@@ -86,3 +86,51 @@ impl LiveMountWriter<'_> {
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage_mount::{
+        PrincipalId, StorageFilesystemTargetV1, StorageProviderAccessV1, StorageProviderViewV1,
+        issue_lease, revoke_lease,
+    };
+    use dashmap::try_result::TryResult;
+
+    #[tokio::test]
+    async fn guarded_read_orders_removal_and_retains_its_selected_lease() {
+        let temporary = tempfile::tempdir().unwrap();
+        let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+        let kernel = crate::test_kernel_with_home(home).await;
+        let caller = PrincipalId::default();
+        let lease = issue_lease(
+            &kernel,
+            caller.clone(),
+            true,
+            StorageProviderViewV1::Admin,
+            StorageFilesystemTargetV1::OwnerRoot,
+            StorageProviderAccessV1::ReadOnly,
+            "test-provider".to_owned(),
+            temporary.path().join("mount"),
+        )
+        .await
+        .unwrap();
+        let table = &kernel.storage_mounts;
+        let id = lease.mount_id;
+        let observed = crate::storage_mount::lease_authority::observe_row(
+            table,
+            &id,
+            |table, id| table.get(id),
+            |entry| {
+                assert!(matches!(table.entries.try_get_mut(&id), TryResult::Locked));
+                Arc::clone(entry.value())
+            },
+            vstd::prelude::Ghost::assume_new(),
+        )
+        .unwrap();
+
+        revoke_lease(&kernel, &caller, true, id).await.unwrap();
+
+        assert_eq!(observed.issued.scope.id, id);
+        assert!(table.get(&id).is_none());
+    }
+}
