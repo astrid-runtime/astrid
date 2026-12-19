@@ -39,13 +39,14 @@ fn failed_transaction_lock_retirement_withholds_receipt<Manifest, Root, Remove>(
         Remove: FnOnce(&u64, &u64) -> Result<(), String>,
     ensures receipt == Err(failure),
 {
-    use crate::mount_retirement::{RegistryObservation, cleanup_and_acknowledge, finish_resource_cleanup};
+    use crate::mount_retirement::{RegistryObservation, cleanup_and_acknowledge, cleanup_mount_resources};
     cleanup_and_acknowledge(id, &root, RegistryObservation::Selected, String::new(),
         |selected: &u64| -> (outcome: Result<(), String>)
             requires *selected == root
             ensures outcome == Err(failure)
         {
-            finish_resource_cleanup(Ok(()), selected,
+            cleanup_mount_resources(selected, &root,
+                |_: &u64| -> (out: Result<(), String>) ensures out == Ok(()) { Ok(()) },
                 |path: &u64| -> (prepared: Result<(), String>)
                     requires *path == root
                     ensures prepared == Err(failure)
@@ -67,7 +68,7 @@ fn retry_acknowledges_only_the_selected_mount(
 {
     use crate::mount_retirement::{
         RegistryObservation, absent_is_removed, cleanup_and_acknowledge,
-        confirm_registry_removal, finish_resource_cleanup,
+        confirm_registry_removal, cleanup_mount_resources,
     };
     cleanup_and_acknowledge(
         id, &lease, RegistryObservation::Selected, String::new(),
@@ -75,9 +76,13 @@ fn retry_acknowledges_only_the_selected_mount(
             requires *selected == lease,
             ensures result == Ok(()),
         {
-            let endpoint = absent_is_removed(Err(String::new()), |_: &String| -> (out: bool) ensures out, { true });
-            finish_resource_cleanup(
-                endpoint, selected,
+            cleanup_mount_resources(
+                selected, &lease,
+                |endpoint: &u64| -> (result: Result<(), String>)
+                    requires *endpoint == lease, ensures result == Ok(()),
+                {
+                    absent_is_removed(Err(String::new()), |_: &String| -> (out: bool) ensures out, { true })
+                },
                 |root: &u64| -> (result: Result<(), String>)
                     requires *root == lease, ensures result == Ok(()) { Ok(()) },
                 |root: &u64| -> (result: Result<(), String>)

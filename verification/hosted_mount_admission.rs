@@ -783,13 +783,14 @@ fn endpoint_refusal_withholds_retirement_receipt(
     requires endpoint.is_err(),
     ensures receipt == Err(endpoint.unwrap_err()),
 {
-    use crate::mount_retirement::{RegistryObservation, cleanup_and_acknowledge, finish_resource_cleanup};
+    use crate::mount_retirement::{RegistryObservation, cleanup_and_acknowledge, cleanup_mount_resources};
     cleanup_and_acknowledge(mount, &root, RegistryObservation::Selected, String::new(),
         |path: &u64| -> (outcome: Result<(), String>)
             requires path == &root
             ensures outcome == endpoint
         {
-            finish_resource_cleanup(endpoint, path,
+            cleanup_mount_resources(path, &root,
+                |_: &u64| -> (result: Result<(), String>) ensures result == endpoint { endpoint },
                 |_: &u64| -> (result: Result<(), String>) ensures result == Ok(()) { Ok(()) },
                 |_: &u64| -> (result: Result<(), String>) ensures result == Ok(()) { Ok(()) },
                 |_: &u64| -> (result: Result<(), String>) ensures result == Ok(()) { Ok(()) },

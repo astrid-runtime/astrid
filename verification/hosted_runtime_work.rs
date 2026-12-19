@@ -337,8 +337,10 @@ fn failed_endpoint_preserves_mount_cleanup_error<E, Manifest, Directory>(
     where Manifest: FnOnce(&u64) -> Result<(), E>, Directory: FnOnce(&u64) -> Result<(), E>,
     ensures result == Err(error),
 {
-    crate::mount_retirement::finish_resource_cleanup(
-        Err(error), &root, |_: &u64| Ok(()), manifest, directory,
+    crate::mount_retirement::cleanup_mount_resources(
+        &root, &root,
+        |_: &u64| -> (out: Result<(), E>) ensures out == Err(error) { Err(error) },
+        |_: &u64| Ok(()), manifest, directory,
     )
 }
 
@@ -350,8 +352,9 @@ fn successful_endpoint_forwards_root_through_windows_cleanup(
         Ok(()) => match manifest { Err(error) => Err(error), Ok(()) => directory },
     },
 {
-    crate::mount_retirement::finish_resource_cleanup(
-        Ok(()), &root,
+    crate::mount_retirement::cleanup_mount_resources(
+        &root, &root,
+        |_: &u64| -> (out: Result<(), String>) ensures out == Ok(()) { Ok(()) },
         |selected: &u64| -> (out: Result<(), String>) requires *selected == root ensures out == lock { lock },
         |selected: &u64| -> (out: Result<(), String>) requires *selected == root ensures out == manifest { manifest },
         |selected: &u64| -> (out: Result<(), String>) requires *selected == root ensures out == directory { directory },

@@ -718,55 +718,6 @@ pub(crate) fn absent_is_removed<E, Absent: FnOnce(&E) -> bool>(
     result
 }
 
-/// Proceed with the next removal only when the preceding adapter succeeded.
-#[cfg(verus_keep_ghost)]
-pub(crate) fn remove_after<P: ?Sized, E, Remove: FnOnce(&P) -> Result<(), E>>(
-    previous: Result<(), E>, path: &P, remove: Remove,
-) -> (result: Result<(), E>)
-    requires previous.is_ok() ==> remove.requires((path,)),
-    ensures match previous {
-        Err(error) => result == Err(error),
-        Ok(()) => remove.ensures((path,), result),
-    },
-{
-    match previous {
-        Err(error) => Err(error),
-        Ok(()) => remove(path),
-    }
-}
-
-/// Continue resource cleanup after the endpoint result, keeping the original root.
-#[cfg(verus_keep_ghost)]
-pub(crate) fn finish_resource_cleanup<P: ?Sized, E, Prepare, Manifest, Root>(
-    endpoint: Result<(), E>, root: &P, prepare: Prepare, manifest: Manifest, directory: Root,
-) -> (result: Result<(), E>)
-    where Prepare: FnOnce(&P) -> Result<(), E>, Manifest: FnOnce(&P) -> Result<(), E>,
-        Root: FnOnce(&P) -> Result<(), E>,
-    requires
-        endpoint.is_ok() ==> prepare.requires((root,)),
-        forall|prepared: Result<(), E>| endpoint.is_ok() && prepare.ensures((root,), prepared) && prepared.is_ok()
-            ==> manifest.requires((root,)),
-        forall|prepared: Result<(), E>, removed: Result<(), E>| endpoint.is_ok()
-            && prepare.ensures((root,), prepared) && prepared.is_ok()
-            && manifest.ensures((root,), removed) && removed.is_ok() ==> directory.requires((root,)),
-    ensures match endpoint {
-        Err(error) => result == Err(error),
-        Ok(()) => exists|prepared: Result<(), E>| prepare.ensures((root,), prepared)
-            && match prepared {
-                Err(error) => result == Err(error),
-                Ok(()) => exists|removed: Result<(), E>| manifest.ensures((root,), removed)
-                    && match removed {
-                        Err(error) => result == Err(error),
-                        Ok(()) => directory.ensures((root,), result),
-                    },
-            },
-    },
-{
-    let prepared = remove_after(endpoint, root, prepare);
-    let removed = remove_after(prepared, root, manifest);
-    remove_after(removed, root, directory)
-}
-
 /// Retire the exact callback endpoint before touching the selected root.
 pub(crate) fn cleanup_mount_resources<P: ?Sized, E, Endpoint, Prepare, Manifest, Root>(
     root: &P, endpoint: &P, unlink: Endpoint, prepare: Prepare, manifest: Manifest, directory: Root,

@@ -84,10 +84,15 @@ mismatched listener or a missing callback or connection drain. A successful
 selected-slot receipt requires matching drain evidence, cleanup of the selected
 lease, and confirmation of that lease's removal. The native regression checks
 that each refusal preserves the registered allocation and manifest until all
-three observations match. After endpoint removal the native adapter uses the
-checked cleanup sequence for root preparation, manifest removal, and directory
-removal. The sequence carries the same root through each step and preserves
-the first failure. After listener and connection drain, Windows waits for
+three observations match. The native adapter runs one checked sequence:
+remove or confirm absence of the selected endpoint, prepare the selected root,
+unlink its manifest, and remove the directory. Each step must succeed before
+the next can start. The sequence preserves the first failure and supplies the
+same root to all three root operations. On Unix, endpoint removal unlinks the
+socket path and accepts an already absent path. On Windows, endpoint removal
+requires a successful absence probe and root preparation retires the private
+transaction lock. The platform and filesystem operations are trusted adapters
+at this boundary. After listener and connection drain, Windows waits for
 a fresh observation that the named pipe is absent. The wait is bounded and
 runs outside the reservation mutex. A checked gate forwards the exact
 listener and connection drain evidence on success and preserves a failed

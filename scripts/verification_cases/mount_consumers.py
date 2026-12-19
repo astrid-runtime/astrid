@@ -226,12 +226,7 @@ def consumer_defects():
     yield (
         "mount retirement may ignore a private transaction lock failure",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
-        lambda text: replace_once(
-            text,
-            "            && match prepared {\n                Err(error) => result == Err(error),",
-            "            && match prepared {\n                Err(_) => true,",
-        ),
-        Path("verification/hosted_mount_retirement_receipts.rs"),
+        lambda text: replace_once(text, "    prepared?;", "    let _ = prepared;"),
     )
     yield (
         "Windows in-flight mount receipt may erase a fresh lookup refusal",
@@ -311,20 +306,19 @@ def consumer_defects():
         Path("verification/hosted_mount_admission.rs"),
     )
     yield (
-        "mount retirement may acknowledge a failed endpoint observation",
+        "mount cleanup may erase a failed endpoint unlink error",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
         lambda text: replace_once(
             text,
-            "    ensures match endpoint {\n        Err(error) => result == Err(error),",
-            "    ensures match endpoint {\n        Err(_) => true,",
+            "        result matches Err(error) ==> unlink.ensures((endpoint,), Err(error))",
+            "        result matches Err(error) ==> unlink.ensures((endpoint,), Err(error))\n            || !unlink.ensures((endpoint,), Ok(()))",
         ),
         Path("verification/hosted_mount_admission.rs"),
     )
     yield (
         "Mount cleanup may ignore failure to remove the endpoint",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
-        lambda text: replace_once(text, "    let prepared = remove_after(endpoint, root, prepare);",
-                                  "    let prepared = remove_after(Ok(()), root, prepare);"),
+        lambda text: replace_once(text, "    unlinked?;", "    let _ = unlinked;"),
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
     )
     yield (
