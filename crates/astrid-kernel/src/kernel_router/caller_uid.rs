@@ -36,6 +36,24 @@ pub(super) fn check<P,U,F>(caller:&P, expected:Option<U>, observe:F) -> (accepte
         None => true,
     }
 }
+/// A policy approval still needs a live principal and the original binding.
+pub(super) fn finish_management<P,U,Observe>(
+    caller:&P,expected:Option<U>,retiring:bool,observe:Observe,
+) -> (out:Result<(),bool>)
+    where Observe:FnOnce(&P,U)->bool,
+    requires !retiring ==> (expected matches Some(uid) ==> observe.requires((caller,uid))),
+    ensures
+        retiring ==> out==Err(true),
+        !retiring ==> match expected {
+            Some(uid) => observe.ensures((caller,uid),out.is_ok()) && out!=Err(true),
+            None => out==Ok(()),
+        },
+{
+    if retiring { return Err(true); }
+    if !check(caller,expected,observe) { return Err(false); }
+    Ok(())
+}
+
 /// Reuse the captured UID only for the target named at admission.
 pub(super) fn target<P,U,F>(requested:&P, captured:&P, uid:U, matches:F) -> (owner:Option<U>)
     where F:FnOnce(&P,&P)->bool,

@@ -158,27 +158,28 @@ pub(super) async fn admit_management_request(
     device: astrid_events::ipc::DeviceStamp<'_>,
     required_cap: &str,
 ) -> Result<AuthorizedRequest, ManagementAdmissionError> {
-    let identity_matches = || {
-        super::caller_uid::check(caller, expected_uid, |alias, uid| {
-            kernel
-                .principal_directory
-                .bound_uid(alias, Some(uid))
-                .is_ok()
-        })
+    let observe_identity = |alias: &PrincipalId, uid| {
+        kernel
+            .principal_directory
+            .bound_uid(alias, Some(uid))
+            .is_ok()
     };
-    if !identity_matches() {
+    if !super::caller_uid::check(caller, expected_uid, observe_identity) {
         return Err(ManagementAdmissionError::Replaced(caller.clone()));
     }
     let mut authorization = super::authorize_with(kernel, caller, required_cap, |profile| {
         super::device_scope::resolve_stamp(profile, caller, device, required_cap)
     })
     .map_err(ManagementAdmissionError::Policy)?;
-    if kernel.capabilities.is_principal_retiring(caller).await {
-        return Err(ManagementAdmissionError::Retiring(caller.clone()));
-    }
-    if !identity_matches() {
-        return Err(ManagementAdmissionError::Replaced(caller.clone()));
-    }
+    let retiring = kernel.capabilities.is_principal_retiring(caller).await;
+    super::caller_uid::finish_management(caller, expected_uid, retiring, observe_identity)
+        .map_err(|retiring| {
+            if retiring {
+                ManagementAdmissionError::Retiring(caller.clone())
+            } else {
+                ManagementAdmissionError::Replaced(caller.clone())
+            }
+        })?;
     authorization.expected_uid = expected_uid;
     Ok(authorization)
 }

@@ -11,8 +11,10 @@ def defects():
         Path("verification/hosted_wal_mount_startup.rs"),
         lambda text: replace_once(
             text,
-            "        if admitted && !crate::management_caller_uid::check(caller,transport_uid,after_policy) {",
-            "        if false {",
+            "        if admitted {\n"
+            "            crate::management_caller_uid::finish_management(caller,transport_uid,retiring,after_policy)",
+            "        if false {\n"
+            "            crate::management_caller_uid::finish_management(caller,transport_uid,retiring,after_policy)",
         ),
     )
     yield (

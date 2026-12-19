@@ -355,7 +355,7 @@ impl ReplayedMountStartup {
         decode:Decode,header_root:HeaderRoot,read:Read,observed:(u64,u64),commit:Commit,
         retired:u128,retired_sequence:u64,lease:L,caller:&Principal,session:&Session,stamp:Stamp,
         submitted:u128,actual_topic:&str,expected_topic:&str,
-        admitted:bool,before_policy:BeforePolicy,after_policy:AfterPolicy,directory:Directory,
+        admitted:bool,retiring:bool,before_policy:BeforePolicy,after_policy:AfterPolicy,directory:Directory,
         grants:&crate::mount_management_authority::MountGrants,publish:Publish,advance:Advance,lookup:Lookup,authorize:Authorize,
         Ghost(later):Ghost<Seq<crate::hosted_mount_admission::hosted_mount_registry_history::MountRegistryChange<L>>>,
         Ghost(observed_after):Ghost<int>,
@@ -381,7 +381,7 @@ impl ReplayedMountStartup {
             forall|uid:[u8;32]| #[trigger] stamp.ensures((session,),Some(uid))
                 ==> before_policy.requires((caller,uid)),
             forall|uid:[u8;32]| stamp.ensures((session,),Some(uid))
-                && #[trigger] before_policy.ensures((caller,uid),true) && admitted
+                && #[trigger] before_policy.ensures((caller,uid),true) && admitted && !retiring
                 ==> after_policy.requires((caller,uid)),
             forall|uid:[u8;32]| !(#[trigger] before_policy.ensures((caller,uid),true)
                 && before_policy.ensures((caller,uid),false)),
@@ -433,15 +433,17 @@ impl ReplayedMountStartup {
                     ==> row==shard.get(retired)
             },
         ensures
+            admitted && retiring ==> out==Err(()),
             (submitted!=retired || actual_topic@!=expected_topic@) ==> out==Err(()),
             (exists|uid:[u8;32]| #[trigger] stamp.ensures((session,),Some(uid))
                 && (before_policy.ensures((caller,uid),false)
-                    || (admitted && after_policy.ensures((caller,uid),false))))
+                    || (admitted && !retiring && after_policy.ensures((caller,uid),false))))
                 ==> out==Err(()),
             out matches Ok((result,witness)) ==> regions@.contains_key(*key) && {
                 let selected=regions@[*key];
                 let captured=witness@.1;
                 let transport_uid=witness@.2;
+                &&& (!admitted || !retiring)
                 &&& submitted==retired && actual_topic@==expected_topic@
                 &&& stamp.ensures((session,),transport_uid)
                 &&& (match transport_uid {
@@ -474,8 +476,9 @@ impl ReplayedMountStartup {
         if !crate::management_caller_uid::check(caller,transport_uid,before_policy) {
             return Err(());
         }
-        if admitted && !crate::management_caller_uid::check(caller,transport_uid,after_policy) {
-            return Err(());
+        if admitted {
+            crate::management_caller_uid::finish_management(caller,transport_uid,retiring,after_policy)
+                .map_err(|_| ())?;
         }
         let namespace=self.floor.namespace;
         let sequence=self.floor.sequence;
