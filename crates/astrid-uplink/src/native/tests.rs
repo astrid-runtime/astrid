@@ -57,6 +57,57 @@ fn native_wire_frame_preserves_request_owner() {
     assert_eq!(frame["payload"]["request_owner"], owner.to_string());
 }
 
+#[tokio::test]
+async fn native_wire_frame_preserves_typed_mount_issuance_reply() {
+    use astrid_core::kernel_api::{AdminKernelResponse, AdminResponseBody};
+    use astrid_core::storage_filesystem::StorageMountLeaseV1;
+    use astrid_core::storage_provider::{
+        StorageMountId, StorageProviderAccessV1, StorageProviderViewV1,
+    };
+    use tokio::io::AsyncReadExt;
+
+    let owner = astrid_types::ipc::RequestOwnerId::generate();
+    let response = AdminKernelResponse {
+        request_id: Some("mount-request".to_owned()),
+        body: AdminResponseBody::StorageMountLease(Box::new(StorageMountLeaseV1 {
+            mount_id: StorageMountId::new(),
+            view: StorageProviderViewV1::Admin,
+            access: StorageProviderAccessV1::ReadOnly,
+            resource_path: "fixture-mount".into(),
+            callback_path: "fixture-callback".into(),
+            lease_token: "fixture-token".to_owned(),
+            expires_at_epoch_secs: 100,
+        })),
+    };
+    let payload = serde_json::to_value(response).unwrap();
+    let topic = Topic::admin_response("storage.mount.issue.mount-request");
+    let source = Uuid::new_v4();
+    let message = IpcMessage::new(topic.clone(), IpcPayload::RawJson(payload.clone()), source)
+        .with_principal("alice")
+        .with_request_owner(owner);
+    let (mut writer, mut reader) = tokio::io::duplex(1);
+    let send = async {
+        write_message(&mut writer, &message).await.unwrap();
+        drop(writer);
+    };
+    let receive = async {
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).await.unwrap();
+        let (header, body) = bytes.split_at(4);
+        assert_eq!(
+            u32::from_be_bytes(header.try_into().unwrap()) as usize,
+            body.len()
+        );
+        let frame: serde_json::Value = serde_json::from_slice(body).unwrap();
+        assert_eq!(frame["topic"], serde_json::to_value(topic).unwrap());
+        assert_eq!(frame["source_id"], source.to_string());
+        assert_eq!(frame["request_owner"], owner.to_string());
+        assert_eq!(frame["principal"], "alice");
+        assert_eq!(frame["payload"], payload);
+    };
+    tokio::join!(send, receive);
+}
+
 #[test]
 fn native_grant_results_require_the_exact_request_owner_and_envelope() {
     let bus = Arc::new(EventBus::new());
