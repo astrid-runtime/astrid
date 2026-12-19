@@ -141,7 +141,11 @@ pub(super) async fn forward_outbound(
     // then-current turn owner. Do not re-check mutable session state here:
     // terminal publication clears ownership after enqueueing, and a second
     // filter would discard that accepted terminal plus earlier queued deltas.
-    let mut message = message.clone();
-    routing::reconcile_stream(&mut message, stream_accumulators);
-    write_message(writer, &message).await
+    if super::topic_policy::reconciles_stream(message.topic.as_str().as_bytes()) {
+        let mut message = message.clone();
+        routing::reconcile_stream(&mut message, stream_accumulators);
+        write_message(writer, &message).await
+    } else {
+        write_message(writer, message).await
+    }
 }

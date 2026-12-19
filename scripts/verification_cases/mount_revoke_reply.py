@@ -7,6 +7,16 @@ from .common import replace_once
 
 def defects():
     yield (
+        "native mount replies enter chat payload reconciliation",
+        Path("crates/astrid-uplink/src/native/topic_policy.rs"),
+        lambda text: replace_once(
+            text,
+            '        || accepts_rule(b"agent.v1.stream.delta", topic, false)',
+            '        || accepts_rule(b"agent.v1.stream.delta", topic, false)\n'
+            '        || requires_mount_reply_publisher(topic)',
+        ),
+    )
+    yield (
         "native writer loses the rejected queue disposition",
         Path("crates/astrid-uplink/src/native/delivery_queue.rs"),
         lambda text: replace_once(

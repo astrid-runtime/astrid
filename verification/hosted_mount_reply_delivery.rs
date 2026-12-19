@@ -519,6 +519,10 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     };
     assert((encoded, published_stamp) == published);
     assert(retained + charged <= queue_budget);
+    // A mount reply reaches the wire encoder without chat-payload rewriting.
+    if crate::native_topic_policy::reconciles_stream(response_topic.as_bytes()) {
+        return Ok(None);
+    }
     let Some((frame, used)) = write_scoped_mount_reply(&prefix, encoded.as_slice(), write_polls)
     else {
         return Ok(None);

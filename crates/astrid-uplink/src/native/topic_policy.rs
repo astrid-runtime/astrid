@@ -64,6 +64,14 @@ pub(super) fn admits_mount_reply<E, Provenance>(
     !requires_mount_reply_publisher(topic) || provenance(event)
 }
 
+/// Only chat stream frames may enter the wire-payload reconciliation path.
+pub(super) fn reconciles_stream(topic: &[u8]) -> (reconciles: bool)
+    ensures reconciles == (topic@ == b"agent.v1.response"@ || topic@ == b"agent.v1.stream.delta"@),
+{
+    accepts_rule(b"agent.v1.response", topic, false)
+        || accepts_rule(b"agent.v1.stream.delta", topic, false)
+}
+
 /// Only a guest-produced kernel response requires a live producer ticket.
 pub(super) fn requires_guest_response_ticket(guest_origin: bool, topic: &[u8]) -> (required: bool)
     ensures required == (guest_origin && b"astrid.v1.response."@.is_prefix_of(topic@)),
