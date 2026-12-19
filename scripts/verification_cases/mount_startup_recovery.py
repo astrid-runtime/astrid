@@ -7,6 +7,18 @@ from .common import replace_once
 
 def defects():
     yield (
+        "paged journal startup loses the named region recovery witness",
+        Path("verification/hosted_reclaim_crash/reclaimed_frame_reader.rs"),
+        lambda text: replace_once(
+            text,
+            "        &&& crate::hosted_journal_scan::recovered(\n"
+            "            (history@)@,selected.logical(),selected.extent_len(),limit,scheme,decode,recode,hash,\n"
+            "        )",
+            "        &&& true",
+        ),
+        Path("verification/hosted_wal_mount_startup.rs"),
+    )
+    yield (
         "named paged journal startup accepts a different System root",
         Path("verification/hosted_reclaim_crash/reclaimed_frame_reader.rs"),
         lambda text: replace_once(

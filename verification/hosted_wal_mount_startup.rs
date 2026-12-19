@@ -224,6 +224,67 @@ impl ReplayedMountStartup {
         Ok((floor,witness))
     }
 
+    fn observe_from_paged_journal<X,H,M,D,C,Hash,Pin,Decode,HeaderRoot,Read,Acquire>(
+        self, regions:&BTreeMap<crate::hosted_volume_region_key::VolumeRegion,crate::hosted_reclaim_crash::PagedJournal<'_,X>>,
+        key:&crate::hosted_volume_region_key::VolumeRegion,limit:u64,scheme:root_wire::Scheme,
+        decode_owner:D,recode:C,hash:Hash,system:u64,
+        candidate:BTreeMap<u64,RootState>,acquire:Acquire,pin:Pin,
+        decode:Decode,header_root:HeaderRoot,read:Read,
+        Ghost(container):Ghost<int>,Ghost(region):Ghost<Seq<u8>>,
+    ) -> (out:Result<(crate::hosted_mount_generation::RecoveredMountFloor,Ghost<BTreeMap<u64,(RootState,u64)>>),()>)
+        where X:crate::hosted_volume_reclaim_region::ExtentInput,D:Fn(&[u8])->Option<u64>+Copy,
+            C:Fn(&u64)->Vec<u8>+Copy,Hash:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
+            Pin:FnOnce(&u64)->M,Decode:FnOnce(u64,RootState,M)->Result<H,()>,
+            Acquire:FnOnce(&BTreeMap<u64,RootState>)->Result<(),()>,
+            HeaderRoot:FnOnce(&H)->Option<RootState>,Read:FnOnce(&H,&[u8])->Result<Option<Vec<u8>>,()>,
+        requires
+            self.valid(), btree_map_inv(regions),
+            obeys_cmp::<crate::hosted_volume_region_key::VolumeRegion>(),
+            obeys_cmp_concrete_eq::<crate::hosted_volume_region_key::VolumeRegion>(),
+            obeys_cmp::<u64>(),obeys_cmp_concrete_eq::<u64>(),btree_map_inv(&candidate),
+            forall|b:&[u8]| #[trigger] decode_owner.requires((b,)),
+            forall|p:&u64| #[trigger] recode.requires((p,)),
+            forall|n:u64,b:&[u8]| #[trigger] hash.requires((crate::arena_frame::ROOT_MAGIC,n,b)),
+            forall|roots:&BTreeMap<u64,RootState>| #[trigger] acquire.requires((roots,)),
+            pin.requires((&system,)),
+            forall|memo:M| #[trigger] pin.ensures((&system,),memo) ==> decode.requires((system,self.root,memo)),
+            forall|memo:M,header:&H| #[trigger] decode.ensures((system,self.root,memo),Ok(*header))
+                ==> header_root.requires((header,)),
+            forall|header:&H,key:&[u8]| key@==crate::hosted_mount_generation::mount_watermark_address()
+                ==> #[trigger] read.requires((header,key)),
+        ensures
+            out matches Ok((floor,witness)) ==> regions@.contains_key(*key) && {
+                let scanned=witness@;
+                let selected=regions@[*key];
+                &&& floor.namespace==self.floor.namespace && floor.sequence==self.floor.sequence
+                &&& crate::hosted_journal_scan::recovered(scanned@,selected.logical(),selected.extent_len(),
+                    limit,scheme,decode_owner,recode,hash)
+                &&& exists|map:&BTreeMap<u64,RootState>|
+                    #[trigger] acquire.ensures((map,),Ok(()))
+                    && map@==scanned@.map_values(|entry:(RootState,u64)|entry.0)
+                    && scanned@.get(system).is_some() && scanned@[system].0==self.root
+            },
+    {
+        let ghost startup=self;
+        let expected=self.root;
+        let observe=|history:BTreeMap<u64,(RootState,u64)>|
+            -> (out:Result<crate::hosted_mount_generation::RecoveredMountFloor,()>)
+            requires btree_map_inv(&history), history@.get(system).is_some(), history@[system].0==expected,
+            ensures out matches Ok(floor) ==> floor.namespace==startup.floor.namespace
+                && floor.sequence==startup.floor.sequence
+                && exists|map:&BTreeMap<u64,RootState>| #[trigger] acquire.ensures((map,),Ok(()))
+                    && map@==history@.map_values(|entry:(RootState,u64)|entry.0),
+        {
+            self.observe_installed(system,&history,candidate,acquire,pin,decode,header_root,read,())
+        };
+        let (floor,witness)=crate::hosted_reclaim_crash::observe_named_paged_journal(
+            regions,key,limit,scheme,decode_owner,recode,hash,system,expected,observe,
+            Ghost(container),Ghost(region),
+        )?;
+        assert(observe.ensures((witness@,),Ok(floor)));
+        Ok((floor,witness))
+    }
+
 }
 
 }

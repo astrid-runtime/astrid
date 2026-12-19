@@ -8,6 +8,7 @@ use vstd::prelude::*;
 
 #[path = "reclaimed_frame_reader.rs"]
 mod reclaimed_frame_reader;
+pub(crate) use reclaimed_frame_reader::{PagedJournal, observe_named_paged_journal};
 
 verus! {
 

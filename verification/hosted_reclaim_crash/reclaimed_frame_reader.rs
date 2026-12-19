@@ -55,7 +55,7 @@ impl<L:RecoveredLayers> RegionInput for LayeredRegion<L> {
 }
 
 /// Bind each read to one physical image and the same recovered extent lists.
-struct PagedJournal<'a,M:ExtentInput> {
+pub(crate) struct PagedJournal<'a,M:ExtentInput> {
     media:&'a M,
     base:&'a [ReadExtent],
     overlay:&'a [ReadExtent],
@@ -82,7 +82,9 @@ impl<'a,M:ExtentInput> PagedJournal<'a,M> {
         overlay_byte_at(image,self.overlay@,self.overlay.len() as nat,base,at)
     }
 
-    spec fn logical(self) -> Seq<u8> {
+    pub(crate) closed spec fn extent_len(self) -> u64 { self.length }
+
+    pub(crate) closed spec fn logical(self) -> Seq<u8> {
         Seq::new(self.length as nat,|at:int| self.logical_byte(at))
     }
 }
@@ -294,14 +296,14 @@ fn scan_named_paged_journal<'a,M,P,D,C,H>(
     ensures out matches Ok(history) ==> regions@.contains_key(*key) && {
         let selected=regions@[*key];
         vstd::std_specs::btree::btree_map_inv(&history) && crate::hosted_journal_scan::recovered(
-            history@,selected.logical(),selected.length,limit,scheme,decode,recode,hash,
+            history@,selected.logical(),selected.extent_len(),limit,scheme,decode,recode,hash,
         )
     },
 {
     let read=|selected:&'a PagedJournal<'a,M>| -> (result:Result<BTreeMap<P,(crate::RootState,u64)>,()>)
         ensures result matches Ok(history) ==> vstd::std_specs::btree::btree_map_inv(&history)
             && crate::hosted_journal_scan::recovered(
-            history@,selected.logical(),selected.length,limit,scheme,decode,recode,hash,
+            history@,selected.logical(),selected.extent_len(),limit,scheme,decode,recode,hash,
         ),
     {
         scan_paged_root_history(selected,limit,scheme,decode,recode,hash,Ghost((container,region)))
@@ -317,7 +319,7 @@ fn scan_named_paged_journal<'a,M,P,D,C,H>(
 }
 
 /// Hand only the scanned history of the selected System root to startup.
-fn observe_named_paged_journal<'a,M,P,T,D,C,H,Observe>(
+pub(crate) fn observe_named_paged_journal<'a,M,P,T,D,C,H,Observe>(
     regions:&'a BTreeMap<crate::hosted_volume_region_key::VolumeRegion,PagedJournal<'a,M>>,
     key:&crate::hosted_volume_region_key::VolumeRegion,limit:u64,scheme:crate::root_wire::Scheme,
     decode:D,recode:C,hash:H,system:P,expected:crate::RootState,observe:Observe,
@@ -341,7 +343,7 @@ fn observe_named_paged_journal<'a,M,P,T,D,C,H,Observe>(
         &&& (history@)@.contains_key(system) && (history@)@[system].0==expected
         &&& observe.ensures((history@,),Ok(value))
         &&& crate::hosted_journal_scan::recovered(
-            (history@)@,selected.logical(),selected.length,limit,scheme,decode,recode,hash,
+            (history@)@,selected.logical(),selected.extent_len(),limit,scheme,decode,recode,hash,
         )
     },
 {

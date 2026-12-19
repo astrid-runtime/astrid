@@ -3,6 +3,7 @@ use vstd::prelude::*;
 
 #[path = "hosted_reclaim_crash/readback.rs"]
 mod readback;
+pub(crate) use readback::{PagedJournal, observe_named_paged_journal};
 use crate::hosted_volume_reclaim_cleanup::{CleanupError, cleanup_confirmed, promote_locked, sync_published};
 
 use crate::hosted_volume_reclaim_region::{RecoveryArtifact, SwapError, copy_region, install_reclaimed_extent, legacy_region_state, publish_prepared, read_reclaimed_window, select_artifact};
