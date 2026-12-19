@@ -805,23 +805,7 @@ async fn check_mount_restart_with_retained_projection<Check: FnOnce()>(
             .await
             .is_err()
     );
-    let store = kernel.principal_store.as_ref().unwrap();
-    let recovered_watermark = store.mount_watermark().await.unwrap().unwrap();
-    let startup = kernel.mount_startup_watermark.as_ref().unwrap();
-    let (recovered_root, _) = store.startup_mount_watermark().await.unwrap();
-    let startup_root = startup
-        .root
-        .expect("startup watermark retains its System root");
-    let live_root = recovered_root.expect("reopened store retains a System root");
-    assert!(startup_root.generation.get() <= live_root.generation.get());
-    if startup_root.generation == live_root.generation {
-        assert_eq!(startup_root, live_root);
-    }
-    assert_eq!(startup.watermark, recovered_watermark);
-    let retired_bits = old.mount_id.as_uuid().as_u128();
-    let retired_sequence =
-        (retired_bits & 0x3fff_ffff_ffff_ffff) | (((retired_bits >> 64) & 3) << 62);
-    assert!(retired_sequence <= u128::from(recovered_watermark.sequence()));
+    let recovered_watermark = check_recovered_mount_watermark(&kernel, &old).await;
 
     let fresh = issue(
         &kernel,
@@ -869,6 +853,31 @@ async fn check_mount_restart_with_retained_projection<Check: FnOnce()>(
     if let Some(check) = check_retained_projection {
         check();
     }
+}
+
+async fn check_recovered_mount_watermark(
+    kernel: &Kernel,
+    old: &StorageMountLeaseV1,
+) -> astrid_storage::principal_state::MountWatermark {
+    let store = kernel.principal_store.as_ref().unwrap();
+    let recovered_watermark = store.mount_watermark().await.unwrap().unwrap();
+    let startup = kernel.mount_startup_watermark.as_ref().unwrap();
+    let (recovered_root, _) = store.startup_mount_watermark().await.unwrap();
+    let startup_root = startup
+        .root
+        .expect("startup watermark retains its System root");
+    let live_root = recovered_root.expect("reopened store retains a System root");
+    assert!(startup_root.generation.get() <= live_root.generation.get());
+    if startup_root.generation == live_root.generation {
+        assert_eq!(startup_root, live_root);
+    }
+    assert_eq!(startup.watermark, recovered_watermark);
+    let retired_bits = old.mount_id.as_uuid().as_u128();
+    let retired_sequence =
+        (retired_bits & 0x3fff_ffff_ffff_ffff) | (((retired_bits >> 64) & 3) << 62);
+    assert!(retired_sequence <= u128::from(recovered_watermark.sequence()));
+
+    recovered_watermark
 }
 
 async fn assert_replacement_mount_registration(
