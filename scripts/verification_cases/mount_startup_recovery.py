@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "post-restart sync claims success for an absent retired mount",
+        Path("verification/hosted_wal_mount_startup.rs"),
+        lambda text: replace_once(
+            text,
+            "        Ok(((status,sync.map(|_| ()),revoke),witness))",
+            "        Ok(((status,Ok(()),revoke),witness))",
+        ),
+    )
+    yield (
         "post-restart lookup ignores registry changes after the first publication",
         Path("verification/hosted_wal_mount_startup.rs"),
         lambda text: replace_once(

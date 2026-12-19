@@ -346,7 +346,7 @@ impl ReplayedMountStartup {
         Ok((reserved,witness))
     }
 
-    /// Check a stale lookup after publication and a prefix of later registry changes.
+    /// Refuse mount management after publication and a prefix of later registry changes.
     fn reject_retired_after_paged_journal<X,H,M,D,C,Hash,Pin,Decode,HeaderRoot,Read,Acquire,Commit,L,Table,Publish,Advance,Lookup,Authorize>(
         self, regions:&BTreeMap<crate::hosted_volume_region_key::VolumeRegion,crate::hosted_reclaim_crash::PagedJournal<'_,X>>,
         key:&crate::hosted_volume_region_key::VolumeRegion,limit:u64,scheme:root_wire::Scheme,
@@ -358,7 +358,7 @@ impl ReplayedMountStartup {
         Ghost(observed_after):Ghost<int>,
         Ghost(shard):Ghost<Map<u128,L>>,
         Ghost(container):Ghost<int>,Ghost(region):Ghost<Seq<u8>>,
-    ) -> (out:Result<(Option<L>,Ghost<BTreeMap<u64,(RootState,u64)>>),()>)
+    ) -> (out:Result<((Result<L,()>,Result<(),()>,Result<L,()>),Ghost<BTreeMap<u64,(RootState,u64)>>),()>)
         where X:crate::hosted_volume_reclaim_region::ExtentInput,D:Fn(&[u8])->Option<u64>+Copy,
             C:Fn(&u64)->Vec<u8>+Copy,Hash:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
             Pin:FnOnce(&u64)->M,Decode:FnOnce(u64,RootState,M)->Result<H,()>,
@@ -414,7 +414,7 @@ impl ReplayedMountStartup {
         ensures
             out matches Ok((result,witness)) ==> regions@.contains_key(*key) && {
                 let selected=regions@[*key];
-                &&& result.is_none()
+                &&& result==(Err(()),Err(()),Err(()))
                 &&& exists|id:u128,first:&Table,table:&Table|
                     #![trigger publish.ensures((id,lease),Ok(*first)), advance.ensures((first,),Ok(*table))]
                     publish.ensures((id,lease),Ok(*first)) && advance.ensures((first,),Ok(*table))
@@ -441,16 +441,25 @@ impl ReplayedMountStartup {
         assert(publish.ensures((id,lease),Ok(first)));
         assert(advance.ensures((&first,),Ok(table)));
         assert(shard.get(retired)==mount_registry_after(initial,later.take(observed_after)).get(retired));
-        let result=retired_lookup_after_mount_registry_history(
+        let selected=retired_lookup_after_mount_registry_history(
             retired,namespace,retired_sequence,sequence,&table,
             Ghost(initial),Ghost(later),Ghost(observed_after),Ghost(shard),lookup,authorize,
-        )?;
+        );
         assert(exists|published:u128,first:&Table,live:&Table|
             #![trigger publish.ensures((published,lease),Ok(*first)), advance.ensures((first,),Ok(*live))]
             publish.ensures((published,lease),Ok(*first)) && advance.ensures((first,),Ok(*live))
             && lookup.ensures((live,&retired),None)
             && ((published & 0x3fff_ffff_ffff_ffff) | (((published >> 64) & 3) << 62)) > sequence as u128);
-        Ok((result,witness))
+        let Ok(None)=selected else { return Err(()); };
+        let status=crate::storage_lease_requester::require_live_entry(
+            Ok(None),|| (),(),|_:&L| -> (live:bool) requires false { false },
+        );
+        let sync=crate::storage_lease_requester::begin_sync(
+            Ok(None),|| (),(),|_:&L| -> (live:bool) requires false { false },
+            |_:&L| -> (permit:Option<()>) requires false { None },|| (),
+        );
+        let revoke=crate::mount_retirement::retirement_target(Ok(None),|| ());
+        Ok(((status,sync.map(|_| ()),revoke),witness))
     }
 
 }
