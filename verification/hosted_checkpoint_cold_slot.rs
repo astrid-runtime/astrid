@@ -531,7 +531,8 @@ proof fn selected_watermark<E, F: Fn(&[u8]) -> Result<(), E>>(
     ensures slot matches Some(ValueSlot::Inline(value))
         && mount_watermark_codec::decoded_mount_watermark(value@) matches Some((owner, sequence))
         && owner == namespace && sequence >= minimum
-        && (exists|i: int| 0 <= i < rows.len() && #[trigger] watermark_value(rows[i], owner, sequence)),
+        && (exists|i: int| 0 <= i < rows.len() && #[trigger] watermark_value(rows[i], owner, sequence)
+            && (rows[i].value matches ValueSlot::Inline(stored) && stored@ == value@)),
 {
     let leaf = handle.node->Leaf_0;
     written_rows(record, version, rows, leaf, validate);
@@ -542,7 +543,10 @@ proof fn selected_watermark<E, F: Fn(&[u8]) -> Result<(), E>>(
         rows[i].value->Inline_0@,
     ).unwrap().1;
     assert(watermark_value(rows[i], namespace, sequence));
-    assert(exists|j: int| 0 <= j < rows.len() && #[trigger] watermark_value(rows[j], namespace, sequence));
+    let selected = slot.unwrap()->Inline_0;
+    assert(rows[i].value->Inline_0@ == selected@);
+    assert(exists|j: int| 0 <= j < rows.len() && #[trigger] watermark_value(rows[j], namespace, sequence)
+        && (rows[j].value matches ValueSlot::Inline(stored) && stored@ == selected@));
 }
 
 fn matches_terminal_leaf(selected: ObjectId, expected: ObjectId) -> (matches: bool)
@@ -634,6 +638,22 @@ proof fn keep_routed_terminal<S>(terminal: (S, descent::Address), leaf: ObjectId
 {
 }
 
+proof fn bind_retained_load<P: Ord, E, K, Load, F>(
+    recovered: &Loaded<P>, image: &Seq<u8>, index: &Map<ObjectId, ArenaLocation>, scheme: Scheme,
+    system: &P, id: ObjectId, load: Load, record: ObjectRecord, handle: descent::Loaded, validate: F,
+)
+    where Load: Fn(&P, ObjectId) -> Result<ObjectRecord, E>,
+        F: Fn(&[u8]) -> Result<(), K>,
+    requires load.ensures((system, id), Ok(record)),
+        retained_page(recovered, *image, *index, scheme, id, record),
+        physical::parsed(&record, handle.node, validate),
+    ensures exists|actual: ObjectRecord| #[trigger] load.ensures((system, id), Ok(actual))
+        && retained_page(recovered, *image, *index, scheme, id, actual)
+        && physical::parsed(&actual, handle.node, validate),
+{
+    assert(load.ensures((system, id), Ok(record)));
+}
+
 /// For a certified route, derive the terminal leaf from the native read
 /// trace and recover the watermark bytes from that leaf.
 #[verifier::spinoff_prover]
@@ -670,7 +690,11 @@ fn read_routed_mount_bytes<P: Ord, E, K, Load, F>(
     ensures out matches Ok(bytes) ==>
         mount_watermark_codec::decoded_mount_watermark(bytes@) matches Some((owner, sequence))
         && owner == namespace && sequence >= minimum
-        && (exists|i: int| 0 <= i < source.len() && #[trigger] watermark_value(source[i], owner, sequence)),
+        && (exists|i: int| 0 <= i < source.len() && #[trigger] watermark_value(source[i], owner, sequence)
+            && (source[i].value matches ValueSlot::Inline(stored) && stored@ == bytes@))
+        && (exists|record: ObjectRecord|
+            #[trigger] load.ensures((system, levels[0][route.first()].object), Ok(record))
+            && checkpoint_leaf_record::encoded(record, version, source)),
 {
     use crate::hosted_checkpoint_recovered_closure as closure;
     let ghost leaf = levels[0][route.first()].object;
@@ -684,6 +708,9 @@ fn read_routed_mount_bytes<P: Ord, E, K, Load, F>(
     let read = |_: Option<ObjectId>, id: ObjectId| -> (result: Result<(Option<ObjectId>, descent::Loaded), ()>)
         ensures result matches Ok((next, handle)) ==> next == Some(id)
             && loaded_page(recovered, *image, *index, scheme, id, handle, validate)
+            && (exists|record: ObjectRecord| #[trigger] load.ensures((system, id), Ok(record))
+                && retained_page(recovered, *image, *index, scheme, id, record)
+                && physical::parsed(&record, handle.node, validate))
             && physical::ordered(handle.node)
             && forall|d: int| 0 <= d < route_indices.len() && (#[trigger] (*route_levels)[d][(*route_indices)[d]]).object == id ==>
                 closure::same_page_contents(handle, (*route_levels)[d][(*route_indices)[d]]),
@@ -705,6 +732,7 @@ fn read_routed_mount_bytes<P: Ord, E, K, Load, F>(
                 );
             }
         }
+        proof { bind_retained_load(recovered, image, index, scheme, system, id, load, record, handle, validate); }
         Ok((Some(id), handle))
     };
     let (last, slot) = descent::lookup_with_state(None, Some(root), key, read).map_err(|_| ())?;
@@ -724,9 +752,14 @@ fn read_routed_mount_bytes<P: Ord, E, K, Load, F>(
             && crate::checkpoint_page::agrees(terminal.1, handle)
             && handle.node.contents() == Contents::Leaf(rows);
         let record = choose|record: ObjectRecord|
-            #[trigger] retained_page(recovered, *image, *index, scheme, leaf, record)
+            #[trigger] load.ensures((system, leaf), Ok(record))
+            && retained_page(recovered, *image, *index, scheme, leaf, record)
             && physical::parsed(&record, handle.node, validate);
         assert(checkpoint_leaf_record::encoded(record, version, source));
+        assert(exists|actual: ObjectRecord| #[trigger] load.ensures((system, leaf), Ok(actual))
+            && checkpoint_leaf_record::encoded(actual, version, source)) by {
+            assert(load.ensures((system, leaf), Ok(record)));
+        }
         assert(handle.node is Leaf && handle.node->Leaf_0.entries == rows);
         selected_watermark(&record, version, source, handle, slot, validate, namespace, minimum);
     }
