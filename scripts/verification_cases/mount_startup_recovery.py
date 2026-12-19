@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "replacement mount lookup omits publication",
+        Path("verification/hosted_mount_registry_history.rs"),
+        lambda text: replace_once(
+            text,
+            "    let Ghost(published) = record_mount_publication(table, &replacement, &lease, insert, Ghost(live));",
+            "    let ghost published = live.insert(replacement, lease);",
+        ),
+    )
+    yield (
         "mount publication advances history without inserting the lease",
         Path("verification/hosted_mount_registry_history.rs"),
         lambda text: replace_once(

@@ -140,31 +140,36 @@ pub(crate) fn observe_mount_shard<L,Table,Guard,Get,CopyLease>(
 
 // Read the retired full-width key from the registry after moving the
 // replacement out of the preparing set and into the live map.
-fn retired_lookup_after_replacement_publication<L, R, Table, Lookup, Authorize>(
+fn retired_lookup_after_replacement_publication<L, R, Table, Insert, Lookup, Authorize>(
     retired: u128, replacement: u128, lease: L, table: &Table,
     Ghost(preparing): Ghost<Map<u128, R>>, Ghost(live): Ghost<Map<u128, L>>,
     Ghost(shard): Ghost<Map<u128, L>>,
-    lookup: Lookup, authorize: Authorize,
+    insert: Insert, lookup: Lookup, authorize: Authorize,
 ) -> (result: Result<Option<L>, String>)
-    where Lookup: FnOnce(&Table, &u128) -> Option<L>, Authorize: FnOnce(L) -> Result<L, String>,
+    where Insert: FnOnce(&Table, &u128, &L),
+        Lookup: FnOnce(&Table, &u128) -> Option<L>, Authorize: FnOnce(L) -> Result<L, String>,
     requires
         retired != replacement,
         preparing.contains_key(replacement),
         !live.contains_key(retired),
         forall|key: u128| #[trigger] preparing.contains_key(key) ==> !live.contains_key(key),
-        lookup.requires((table, &retired)),
+        insert.requires((table, &replacement, &lease)),
+        insert.ensures((table, &replacement, &lease), ()) ==> lookup.requires((table, &retired)),
         shard.contains_key(retired) == live.insert(replacement, lease).contains_key(retired),
         shard.contains_key(retired) ==> shard[retired] == live.insert(replacement, lease)[retired],
         forall|observed: Option<L>| #[trigger] lookup.ensures((table, &retired), observed)
             ==> observed == shard.get(retired),
     ensures result == Ok(None), lookup.ensures((table, &retired), None),
+        insert.ensures((table, &replacement, &lease), ()),
 {
+    let Ghost(published) = record_mount_publication(table, &replacement, &lease, insert, Ghost(live));
+    assert(insert.ensures((table, &replacement, &lease), ()));
     proof {
         publish_replacement_preserves_retired_mount(retired, replacement, lease, preparing, live);
         assert forall|entry: L| #[trigger] lookup.ensures((table, &retired), Some(entry))
             implies false by {
             mount_shard_lookup_refines_registry(
-                live.insert(replacement, lease), shard, retired, Some(entry),
+                published, shard, retired, Some(entry),
             );
         };
     }
@@ -173,29 +178,32 @@ fn retired_lookup_after_replacement_publication<L, R, Table, Lookup, Authorize>(
 
 // Status, sync and explicit revoke continue to refuse the retired
 // full-width key after the replacement publication.
-fn replacement_publication_preserves_retired_management_refusal<L, R, Table, Lookup, Authorize>(
+fn replacement_publication_preserves_retired_management_refusal<L, R, Table, Insert, Lookup, Authorize>(
     retired: u128, replacement: u128, lease: L, table: &Table,
     Ghost(preparing): Ghost<Map<u128, R>>, Ghost(live): Ghost<Map<u128, L>>,
     Ghost(shard): Ghost<Map<u128, L>>,
-    lookup: Lookup, authorize: Authorize,
+    insert: Insert, lookup: Lookup, authorize: Authorize,
     missing: String, revoke_missing: String, stale: String,
 ) -> (result: (Result<L, String>, Result<L, String>))
-    where Lookup: FnOnce(&Table, &u128) -> Option<L>, Authorize: FnOnce(L) -> Result<L, String>,
+    where Insert: FnOnce(&Table, &u128, &L),
+        Lookup: FnOnce(&Table, &u128) -> Option<L>, Authorize: FnOnce(L) -> Result<L, String>,
     requires
         retired != replacement,
         preparing.contains_key(replacement),
         !live.contains_key(retired),
         forall|key: u128| #[trigger] preparing.contains_key(key) ==> !live.contains_key(key),
-        lookup.requires((table, &retired)),
+        insert.requires((table, &replacement, &lease)),
+        insert.ensures((table, &replacement, &lease), ()) ==> lookup.requires((table, &retired)),
         shard.contains_key(retired) == live.insert(replacement, lease).contains_key(retired),
         shard.contains_key(retired) ==> shard[retired] == live.insert(replacement, lease)[retired],
         forall|observed: Option<L>| #[trigger] lookup.ensures((table, &retired), observed)
             ==> observed == shard.get(retired),
     ensures result == (Err(missing), Err(revoke_missing)),
         lookup.ensures((table, &retired), None),
+        insert.ensures((table, &replacement, &lease), ()),
 {
-    let selected = retired_lookup_after_replacement_publication::<L, R, Table, Lookup, Authorize>(
-        retired, replacement, lease, table, Ghost(preparing), Ghost(live), Ghost(shard), lookup, authorize,
+    let selected = retired_lookup_after_replacement_publication::<L, R, Table, Insert, Lookup, Authorize>(
+        retired, replacement, lease, table, Ghost(preparing), Ghost(live), Ghost(shard), insert, lookup, authorize,
     );
     refuse_missing_mount_management(selected, missing, revoke_missing, stale)
 }
