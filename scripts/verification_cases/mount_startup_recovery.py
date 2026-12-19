@@ -74,9 +74,11 @@ def defects():
         Path("verification/hosted_mount_registry_history.rs"),
         lambda text: replace_once(
             text,
-            "    let (removed, Ghost(after)) =\n"
-            "        record_selected_mount_removal(table, guard, &retired, &allocation, remove, Ghost(before));",
-            "    let (removed, Ghost(after)) = (true, Ghost(expected_after));",
+            "    let receipt = crate::hosted_mount_retirement_receipts::observed_native_retirement_leaves_key_absent(\n"
+            "        table, guard, retired, allocation, replaced, Ghost(before), Ghost(expected_after),\n"
+            "        lookup, cleanup, remove, missing, read_after,\n"
+            "    )?;",
+            "    let receipt: (u128, Option<u64>) = (retired, None);",
         ),
     )
     yield (

@@ -228,7 +228,7 @@ fn retire_observed_native_mount<Table, Guard, Lookup, Cleanup, Remove>(
 
 // Connect the successful receipt to an exact lookup after removal.
 // Removal and readback complete under the same guard before receipt issuance.
-fn observed_native_retirement_leaves_key_absent<Table, Guard, Lookup, Cleanup, Remove, Missing, ReadAfter>(
+pub(crate) fn observed_native_retirement_leaves_key_absent<Table, Guard, Lookup, Cleanup, Remove, Missing, ReadAfter>(
     table: &Table, guard: &Guard, id: u128, allocation: u64, replaced: String,
     Ghost(before): Ghost<Map<u128, u64>>, Ghost(after): Ghost<Map<u128, u64>>,
     lookup: Lookup, cleanup: Cleanup, remove: Remove, missing: Missing, read_after: ReadAfter,
@@ -253,13 +253,14 @@ fn observed_native_retirement_leaves_key_absent<Table, Guard, Lookup, Cleanup, R
     ensures
         result.is_ok() ==> result == Ok((id, None))
             && cleanup.ensures((table, guard, &allocation,), Ok(()))
+            && after == before.remove(id)
             && after.get(id).is_none()
             && read_after.ensures((table, guard, &id), None),
 {
     let remove_exact = |registry: &Table, held: &Guard, key: &u128, selected: &u64| -> (removed: Result<(), String>)
         requires *registry == *table, *held == *guard, *key == id, *selected == allocation,
             remove.requires((registry, held, key, selected)),
-        ensures removed.is_ok() ==> after.get(id).is_none()
+        ensures removed.is_ok() ==> after == before.remove(id) && after.get(id).is_none()
             && read_after.ensures((registry, held, key), None),
     {
         crate::mount_retirement::confirm_locked_registry_retirement(
