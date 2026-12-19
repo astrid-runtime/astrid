@@ -11,6 +11,7 @@ struct ObservedStream {
     reads: usize,
     seeks: usize,
     short_reads: bool,
+    wrong_rewind: bool,
     fail_after_reads: Option<usize>,
     eof_after_reads: Option<usize>,
     move_cursor_on_read_at: bool,
@@ -45,6 +46,9 @@ impl Write for ObservedStream {
 impl Seek for ObservedStream {
     fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
         self.seeks = self.seeks.strict_add(1);
+        if self.wrong_rewind && position == SeekFrom::Start(0) {
+            return self.file.seek(SeekFrom::Start(1));
+        }
         self.file.seek(position)
     }
 }
@@ -102,12 +106,41 @@ fn stream(hosted: bool) -> (tempfile::TempDir, ObservedStream) {
             reads: 0,
             seeks: 0,
             short_reads: false,
+            wrong_rewind: false,
             fail_after_reads: None,
             eof_after_reads: None,
             move_cursor_on_read_at: false,
             positional_reads: std::cell::RefCell::new(Vec::new()),
         },
     )
+}
+
+#[test]
+fn recovery_refuses_a_wrong_rewind_before_reading_the_journal() {
+    use crate::engine::durable::{journal_visitor::RootHistory, root_wire};
+
+    for hosted in [false, true] {
+        let (_dir, mut stream) = self::stream(hosted);
+        stream.wrong_rewind = true;
+        let scheme = root_wire::Scheme {
+            algorithm: [0; 2],
+            construction: [0; 2],
+        };
+        let mut history = RootHistory::new(scheme, |_: &[u8]| None::<u8>, |_: &u8| Vec::new());
+        let result = scan_recovery_file(
+            &mut stream,
+            RecoveryLimits::process_addressable(),
+            RecoveryFile::Roots,
+            &mut history,
+            |_, _, _| panic!("recovery must refuse the wrong seek before visiting a frame"),
+        );
+        assert!(matches!(
+            result,
+            Err(DurableError::Corrupt { offset: 0, .. })
+        ));
+        assert_eq!(stream.reads, 0);
+        assert!(history.finish().is_empty());
+    }
 }
 
 #[test]

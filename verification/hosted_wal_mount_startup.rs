@@ -77,7 +77,7 @@ fn observe_journal_on_volume<V,R,P,H,E:Copy,D,C,Hash,Open,Observe>(
     let mut reader=open(volume)?;
     let ghost original=reader;
     let window=crate::frame_repair::prepare_live_scan(&mut reader,0,
-        |_:u64| -> (error:E) ensures error==corrupt { corrupt },
+        |_:u64| -> (error:E) ensures error==corrupt { corrupt },corrupt,
     )?;
     let end=window.end;
     assert(original.scan_position()==original.position());

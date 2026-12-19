@@ -7,12 +7,12 @@ from .common import replace_once
 
 def defects():
     yield (
-        "live recovery starts scanning after the measured region's first byte",
+        "live recovery accepts a seek that reports the wrong position",
         Path("crates/astrid-storage/src/engine/durable/frame_repair.rs"),
         lambda text: replace_once(
             text,
-            "    media.seek_start(w.start)?;",
-            "    media.seek_start(1)?;",
+            "    if actual!=w.start { return Err(wrong_position); }",
+            "    if false { return Err(wrong_position); }",
         ),
     )
     yield (

@@ -281,10 +281,12 @@ where
             (super::ARENA_FILE, super::ARENA_MAGIC, protected_len)
         },
     };
-    let window =
-        frame_repair::prepare_live_scan(&mut RecoveryScanMedia(file), protected_len, |end| {
-            corrupt(file_name, end, "published durable prefix is truncated")
-        })?;
+    let window = frame_repair::prepare_live_scan(
+        &mut RecoveryScanMedia(file),
+        protected_len,
+        |end| corrupt(file_name, end, "published durable prefix is truncated"),
+        corrupt(file_name, 0, "durable recovery did not seek to the start"),
+    )?;
     let file_len = window.end;
     let policy = FrameScanPolicy {
         file_name,
@@ -333,10 +335,9 @@ impl<F: DurableIo> frame_repair::LiveScanMedia for RecoveryScanMedia<'_, F> {
             .map_err(|source| io_error("read principal-store metadata", source))
     }
 
-    fn seek_start(&mut self, at: u64) -> Result<(), Self::Error> {
+    fn seek_start(&mut self, at: u64) -> Result<u64, Self::Error> {
         self.0
             .seek(SeekFrom::Start(at))
-            .map(|_| ())
             .map_err(|source| io_error("seek durable frame", source))
     }
 }

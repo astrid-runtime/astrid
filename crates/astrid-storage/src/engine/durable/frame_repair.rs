@@ -35,14 +35,14 @@ pub(super) trait LiveScanMedia {
     spec fn scan_target(&self) -> (int,Seq<u8>);
     fn measure(&self) -> (out:Result<u64,Self::Error>)
         ensures out matches Ok(end) ==> end==self.size();
-    fn seek_start(&mut self,at:u64) -> (out:Result<(),Self::Error>)
+    fn seek_start(&mut self,at:u64) -> (out:Result<u64,Self::Error>)
         ensures final(self).size()==old(self).size(), final(self).scan_target()==old(self).scan_target(),
             final(self).scan_image()==old(self).scan_image(),
-            out.is_ok() ==> final(self).scan_position()==at;
+            out matches Ok(actual) ==> final(self).scan_position()==actual;
 }
 
 pub(super) fn prepare_live_scan<M:LiveScanMedia,Short>(
-    media:&mut M,protected:u64,short:Short,
+    media:&mut M,protected:u64,short:Short,wrong_position:M::Error,
 ) -> (out:Result<Window,M::Error>)
     where Short:FnOnce(u64)->M::Error,
     requires forall|len:u64| #[trigger] short.requires((len,)),
@@ -54,7 +54,8 @@ pub(super) fn prepare_live_scan<M:LiveScanMedia,Short>(
 {
     let physical=media.measure()?;
     let Some(w)=window(physical,Bound::Live(protected)) else { return Err(short(physical)); };
-    media.seek_start(w.start)?;
+    let actual=media.seek_start(w.start)?;
+    if actual!=w.start { return Err(wrong_position); }
     Ok(w)
 }
 
