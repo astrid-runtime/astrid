@@ -97,7 +97,7 @@ pub(crate) async fn dispatch(cli: Cli) -> Result<ExitCode> {
         }
     }
 
-    dispatch_subcommand(cli.command, output_format).await
+    Box::pin(dispatch_subcommand(cli.command, output_format)).await
 }
 
 fn ensure_headless_auto_approve_rejected(auto_approve: bool, headless_route: bool) -> Result<()> {
