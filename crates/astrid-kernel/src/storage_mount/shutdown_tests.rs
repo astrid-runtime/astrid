@@ -724,6 +724,10 @@ async fn shutdown_waits_for_mount_publication(reservation: PendingPublication) {
         .unwrap();
     let unpublished = kernel.storage_mounts.is_empty();
     let prepared_endpoint = local_transport::endpoint_is_present(&endpoint).unwrap();
+    let prepared_manifest = resource.join(LEASE_MANIFEST_NAME).is_file();
+    let sibling = tempfile::tempdir_in(resource.parent().unwrap()).unwrap();
+    let sibling_manifest = sibling.path().join(LEASE_MANIFEST_NAME);
+    std::fs::write(&sibling_manifest, b"unrelated mount").unwrap();
     match reservation {
         PendingPublication::Present => {},
         PendingPublication::Retired => {
@@ -755,7 +759,7 @@ async fn shutdown_waits_for_mount_publication(reservation: PendingPublication) {
     .await;
     let sealed = kernel.runtime_work.admit().is_none();
     publish.send(()).unwrap();
-    assert!(unpublished && prepared_endpoint && pending && sealed);
+    assert!(unpublished && prepared_endpoint && prepared_manifest && pending && sealed);
     let result = tokio::time::timeout(deadline, issue)
         .await
         .unwrap()
@@ -776,6 +780,7 @@ async fn shutdown_waits_for_mount_publication(reservation: PendingPublication) {
     assert!(kernel.storage_mounts.is_empty());
     assert!(!local_transport::endpoint_is_present(&endpoint).unwrap());
     assert!(!resource.exists());
+    assert_eq!(std::fs::read(sibling_manifest).unwrap(), b"unrelated mount");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
