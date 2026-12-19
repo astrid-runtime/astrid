@@ -992,6 +992,41 @@ fn verify_explicit_mount_reply_receipt<Reply, Render, Refuse>(
     crate::mount_retirement::render_management_result(checked, render, refuse)
 }
 
+// Carry the checked management result into the same request-correlated
+// envelope that production sends to the serializer.
+fn correlate_explicit_mount_retirement_reply<Body, Envelope, Render, Refuse, Wrap>(
+    requested: u128, retired: Result<u128, String>, wrong_receipt: String,
+    request_id: Option<u64>, render: Render, refuse: Refuse, wrap: Wrap,
+) -> (envelope: Envelope)
+    where Render: FnOnce(u128) -> Body, Refuse: FnOnce(String) -> Body,
+        Wrap: FnOnce(Option<u64>, Body) -> Envelope,
+    requires
+        retired == Ok(requested) ==> render.requires((requested,)),
+        retired matches Ok(id) && id != requested ==> refuse.requires((wrong_receipt,)),
+        retired matches Err(error) ==> refuse.requires((error,)),
+        forall|body: Body| wrap.requires((request_id, body)),
+    ensures exists|body: Body| #[trigger] wrap.ensures((request_id, body), envelope)
+        && match retired {
+            Ok(id) if id == requested => render.ensures((requested,), body),
+            Ok(_) => refuse.ensures((wrong_receipt,), body),
+            Err(error) => refuse.ensures((error,), body),
+        },
+{
+    let body = verify_explicit_mount_reply_receipt(requested, retired, wrong_receipt, render, refuse);
+    let envelope = wrap(request_id, body);
+    proof {
+        assert(exists|rendered: Body| #[trigger] wrap.ensures((request_id, rendered), envelope)
+            && match retired {
+                Ok(id) if id == requested => render.ensures((requested,), rendered),
+                Ok(_) => refuse.ensures((wrong_receipt,), rendered),
+                Err(error) => refuse.ensures((error,), rendered),
+            }) by {
+            assert(wrap.ensures((request_id, body), envelope));
+        }
+    }
+    envelope
+}
+
 // Compose the prefix classification and the production retirement gate.
 // This observes a supplied trace rather than modelling Tokio scheduling.
 fn windows_probe_history_gates_selected_retirement<'a, Retire>(
