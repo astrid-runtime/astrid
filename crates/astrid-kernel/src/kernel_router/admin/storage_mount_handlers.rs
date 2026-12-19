@@ -17,17 +17,8 @@ pub(super) async fn dispatch(
     request: AdminRequestKind,
 ) -> AdminResponseBody {
     let check = authorization.map(AuthorizedRequest::capability_check);
-    let grants = MountGrants {
-        full: check
-            .as_ref()
-            .is_some_and(|check| check.has("storage:mount")),
-        read: check.as_ref().is_some_and(|check| {
-            check.has("storage:mount:read") || check.has("storage:mount:system:read")
-        }),
-        write: check.as_ref().is_some_and(|check| {
-            check.has("storage:mount:write") || check.has("storage:mount:system:write")
-        }),
-    };
+    let grants =
+        MountGrants::from_capabilities(|name| check.as_ref().is_some_and(|check| check.has(name)));
     match request {
         AdminRequestKind::StorageMountIssue {
             view,

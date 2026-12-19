@@ -347,7 +347,7 @@ impl ReplayedMountStartup {
     }
 
     /// Refuse mount management after publication and a prefix of later registry changes.
-    fn reject_retired_after_paged_journal<X,H,M,D,C,Hash,Pin,Decode,HeaderRoot,Read,Acquire,Commit,L,Table,Publish,Advance,Lookup,Authorize,Principal,Session,Stamp,BeforePolicy,Policy,AfterPolicy,Directory>(
+    fn reject_retired_after_paged_journal<X,H,M,D,C,Hash,Pin,Decode,HeaderRoot,Read,Acquire,Commit,L,Table,Publish,Advance,Lookup,Authorize,Principal,Session,Stamp,BeforePolicy,Policy,Capabilities,AfterPolicy,Directory>(
         self, regions:&BTreeMap<crate::hosted_volume_region_key::VolumeRegion,crate::hosted_reclaim_crash::PagedJournal<'_,X>>,
         key:&crate::hosted_volume_region_key::VolumeRegion,limit:u64,scheme:root_wire::Scheme,
         decode_owner:D,recode:C,hash:Hash,system:u64,
@@ -361,7 +361,7 @@ impl ReplayedMountStartup {
         Ghost(observed_after):Ghost<int>,
         Ghost(shard):Ghost<Map<u128,L>>,
         Ghost(container):Ghost<int>,Ghost(region):Ghost<Seq<u8>>,
-    ) -> (out:Result<((Result<(),bool>,Result<(),bool>,Result<(),bool>),Ghost<(BTreeMap<u64,(RootState,u64)>,Option<Option<[u8;32]>>,Option<[u8;32]>)>),()>)
+    ) -> (out:Result<((Result<(),bool>,Result<(),bool>,Result<(),bool>),Ghost<(BTreeMap<u64,(RootState,u64)>,Option<Option<[u8;32]>>,Option<[u8;32]>,crate::mount_management_authority::MountGrants)>),()>)
         where X:crate::hosted_volume_reclaim_region::ExtentInput,D:Fn(&[u8])->Option<u64>+Copy,
             C:Fn(&u64)->Vec<u8>+Copy,Hash:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
             Pin:FnOnce(&u64)->M,Decode:FnOnce(u64,RootState,M)->Result<H,()>,
@@ -373,7 +373,8 @@ impl ReplayedMountStartup {
             Lookup:FnOnce(&Table,&u128)->Option<L>,Authorize:FnOnce(L)->Result<L,()>,
             Stamp:FnOnce(&Session)->Option<[u8;32]>,
             BeforePolicy:FnOnce(&Principal,[u8;32])->bool,
-            Policy:FnOnce(&Principal,u128,Option<[u8;32]>)->Result<crate::mount_management_authority::MountGrants,()>,
+            Policy:FnOnce(&Principal,u128,Option<[u8;32]>)->Result<Capabilities,()>,
+            Capabilities:Fn(&str)->bool,
             AfterPolicy:FnOnce(&Principal,[u8;32])->bool,
             Directory:FnOnce(&Principal)->Option<[u8;32]>,
         requires
@@ -381,9 +382,10 @@ impl ReplayedMountStartup {
             stamp.requires((session,)),
             forall|uid:Option<[u8;32]>| #[trigger] stamp.ensures((session,),uid)
                 ==> policy.requires((caller,retired,uid)),
-            forall|uid:Option<[u8;32]>,grants:crate::mount_management_authority::MountGrants|
-                #[trigger] policy.ensures((caller,retired,uid),Ok(grants))
-                    ==> !policy.ensures((caller,retired,uid),Err(())),
+            forall|uid:Option<[u8;32]>,capabilities:Capabilities|
+                #[trigger] policy.ensures((caller,retired,uid),Ok(capabilities))
+                    ==> !policy.ensures((caller,retired,uid),Err(()))
+                        && forall|name:&str| #[trigger] capabilities.requires((name,)),
             forall|uid:[u8;32]| #[trigger] stamp.ensures((session,),Some(uid))
                 ==> before_policy.requires((caller,uid)),
             forall|uid:[u8;32]| stamp.ensures((session,),Some(uid))
@@ -459,8 +461,15 @@ impl ReplayedMountStartup {
                         && after_policy.ensures((caller,uid),true),
                     None => true,
                 })
-                &&& exists|grants:crate::mount_management_authority::MountGrants|
-                    #[trigger] policy.ensures((caller,retired,transport_uid),Ok(grants))
+                &&& exists|capabilities:Capabilities| {
+                    let grants=witness@.3;
+                    &&& #[trigger] policy.ensures((caller,retired,transport_uid),Ok(capabilities))
+                    &&& capabilities.ensures(("storage:mount",),grants.full)
+                    &&& exists|write:bool,system:bool|
+                        capabilities.ensures(("storage:mount:write",),write)
+                        && capabilities.ensures(("storage:mount:system:write",),system)
+                        && grants.write==(write || system)
+                }
                 &&& result==(Err(false),Err(false),Err(false))
                 &&& (transport_uid.is_some() ==> captured==Some(transport_uid))
                 &&& (transport_uid.is_none() ==> (captured matches Some(uid)
@@ -485,7 +494,9 @@ impl ReplayedMountStartup {
         if !crate::management_caller_uid::check(caller,transport_uid,before_policy) {
             return Err(());
         }
-        let grants=policy(caller,requested,transport_uid)?;
+        let capabilities=policy(caller,requested,transport_uid)?;
+        assert(policy.ensures((caller,requested,transport_uid),Ok(capabilities)));
+        let grants=crate::mount_management_authority::MountGrants::from_capabilities(capabilities);
         crate::management_caller_uid::finish_management(caller,transport_uid,retiring,after_policy)
             .map_err(|_| ())?;
         let namespace=self.floor.namespace;
@@ -541,7 +552,11 @@ impl ReplayedMountStartup {
                 )
             },
         };
-        Ok(((status,sync,revoke),Ghost((witness@,captured,transport_uid))))
+        assert(exists|write:bool,system:bool|
+            #![trigger capabilities.ensures(("storage:mount:write",),write),capabilities.ensures(("storage:mount:system:write",),system)]
+            capabilities.ensures(("storage:mount:write",),write)
+                && capabilities.ensures(("storage:mount:system:write",),system) && grants.write==(write || system));
+        Ok(((status,sync,revoke),Ghost((witness@,captured,transport_uid,grants))))
     }
 
 }

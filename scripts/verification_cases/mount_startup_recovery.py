@@ -7,6 +7,11 @@ from .common import replace_once
 
 def defects():
     yield (
+        "mount grant collection drops the approved full mount capability",
+        Path("crates/astrid-kernel/src/kernel_router/admin/storage_mount_handlers/authority.rs"),
+        lambda text: replace_once(text, 'let full=has("storage:mount");', "let full=false;"),
+    )
+    yield (
         "restarted mount admits a principal replaced during policy evaluation",
         Path("verification/hosted_wal_mount_startup.rs"),
         lambda text: replace_once(
@@ -39,9 +44,12 @@ def defects():
         Path("verification/hosted_wal_mount_startup.rs"),
         lambda text: replace_once(
             text,
-            "        let grants=policy(caller,requested,transport_uid)?;",
-            "        let grants=policy(caller,requested,transport_uid).unwrap_or(\n"
-            "            crate::mount_management_authority::MountGrants {full:false,read:false,write:false});",
+            "        let capabilities=policy(caller,requested,transport_uid)?;",
+            "        let capabilities=match policy(caller,requested,transport_uid) {\n"
+            "            Ok(capabilities)=>capabilities,\n"
+            "            Err(())=>return Ok(((Err(false),Err(false),Err(false)),Ghost((BTreeMap::new(),None,\n"
+            "                transport_uid,crate::mount_management_authority::MountGrants {full:false,read:false,write:false})))),\n"
+            "        };",
         ),
     )
     yield (
@@ -49,8 +57,8 @@ def defects():
         Path("verification/hosted_wal_mount_startup.rs"),
         lambda text: replace_once(
             text,
-            "        Ok(((status,sync,revoke),Ghost((witness@,captured,transport_uid))))",
-            "        Ok(((status,Ok(()),revoke),Ghost((witness@,captured,transport_uid))))",
+            "        Ok(((status,sync,revoke),Ghost((witness@,captured,transport_uid,grants))))",
+            "        Ok(((status,Ok(()),revoke),Ghost((witness@,captured,transport_uid,grants))))",
         ),
     )
     yield (

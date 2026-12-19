@@ -11,6 +11,30 @@ pub(super) struct MountGrants {
 }
 
 impl MountGrants {
+    /// Collect mount grants from the same approved capability check.
+    pub(super) fn from_capabilities<Has:Fn(&str)->bool>(has:Has) -> (out:Self)
+        requires forall|name:&str| #[trigger] has.requires((name,)),
+        ensures
+            has.ensures(("storage:mount",),out.full),
+            (exists|read:bool,system:bool|
+                #![trigger has.ensures(("storage:mount:read",),read),has.ensures(("storage:mount:system:read",),system)]
+                has.ensures(("storage:mount:read",),read) && has.ensures(("storage:mount:system:read",),system)
+                && out.read==(read || system)),
+            (exists|write:bool,system:bool|
+                #![trigger has.ensures(("storage:mount:write",),write),has.ensures(("storage:mount:system:write",),system)]
+                has.ensures(("storage:mount:write",),write) && has.ensures(("storage:mount:system:write",),system)
+                && out.write==(write || system)),
+    {
+        let full=has("storage:mount");
+        let read=has("storage:mount:read");
+        let read_system=has("storage:mount:system:read");
+        let write=has("storage:mount:write");
+        let write_system=has("storage:mount:system:write");
+        assert(has.ensures(("storage:mount:read",),read) && has.ensures(("storage:mount:system:read",),read_system));
+        assert(has.ensures(("storage:mount:write",),write) && has.ensures(("storage:mount:system:write",),write_system));
+        Self {full,read:read || read_system,write:write || write_system}
+    }
+
     /// Write grants also permit status and read-only issue. Read grants
     /// alone cannot authorize a cross-owner sync or revoke.
     pub(super) fn allows_cross_owner(&self, writes: bool) -> (allowed: bool)
