@@ -956,9 +956,32 @@ fn selected_retirement_receipt_carries_filesystem_effects<'lease, 'work, Table, 
             || -> (error: String) ensures error == present { present },
         )
     };
-    crate::mount_retirement::cleanup_under_owning_registry_guard(
+    let retired = crate::mount_retirement::cleanup_under_owning_registry_guard(
         guard_matches, table, guard, confirmed_id, confirmed_lease, observe, replaced, clean, confirm,
         |_: &u128| -> (error: String) ensures error == foreign { foreign },
+    );
+    crate::mount_shutdown::check_retirement(
+        &id, retired,
+        |receipt: &u128| -> (subject: u128) ensures subject == *receipt { *receipt },
+        String::new,
+    )
+}
+
+// A delivery path can render success only for the requested mount ID.
+// An error from retirement is carried through the receipt identity check.
+fn verify_explicit_mount_reply_receipt(
+    requested: u128, retired: Result<u128, String>, wrong_receipt: String,
+) -> (reply: Result<u128, String>)
+    ensures reply == match retired {
+        Ok(id) if id == requested => Ok(id),
+        Ok(_) => Err(wrong_receipt),
+        Err(error) => Err(error),
+    },
+{
+    crate::mount_shutdown::check_retirement(
+        &requested, retired,
+        |receipt: &u128| -> (subject: u128) ensures subject == *receipt { *receipt },
+        || -> (error: String) ensures error == wrong_receipt { wrong_receipt },
     )
 }
 

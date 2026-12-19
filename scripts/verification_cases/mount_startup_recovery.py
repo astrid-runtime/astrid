@@ -25,6 +25,15 @@ def defects():
         ),
     )
     yield (
+        "explicit mount revoke accepts a receipt for another request",
+        Path("verification/hosted_mount_retirement_receipts.rs"),
+        lambda text: replace_once(
+            text,
+            "        &requested, retired,",
+            "        &requested, Ok(requested),",
+        ),
+    )
+    yield (
         "explicit revoke replaces its observed requester change error",
         Path("verification/hosted_mount_retirement_receipts.rs"),
         lambda text: replace_once(
