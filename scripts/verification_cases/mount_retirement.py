@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "mount restart accepts the delivered retirement after a failed listener claim",
+            Path("verification/hosted_broker_reply.rs"),
+            lambda text: replace_once(
+                text,
+                "            && listener.is_ok() && policy.is_ok()",
+                "            && listener.is_err() && policy.is_ok()",
+            ),
+        ),
+        (
             "mount restart accepts a reply without checking that the pending table was fresh",
             Path("verification/hosted_broker_reply.rs"),
             lambda text: replace_once(
@@ -21,8 +30,8 @@ def defects():
             Path("verification/hosted_broker_reply.rs"),
             lambda text: replace_once(
                 text,
-                "    let pending_row = probe(pending, &observed);",
-                "    let pending_row = probe(pending, &missing);",
+                "        { probe(selected, &observed) },",
+                "        { probe(selected, &missing) },",
             ),
         ),
         (

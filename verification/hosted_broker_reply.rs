@@ -667,7 +667,7 @@ fn restart_after_delivered_mount_revocation<'a, Decode, Table, PendingEmpty, Liv
     body: &'a [u8], wire: &'a [u8], counts: &[usize], limit: usize,
     topic: &'a str, request_id: &'a str, decode: Decode,
     pending: &Table, live: &Table, pending_empty: PendingEmpty, live_empty: LiveEmpty,
-    probe: Probe, lookup: Lookup, missing: u64,
+    probe: Probe, lookup: Lookup, listener: Result<u64, u8>, policy: Result<(), u8>, missing: u64,
 ) -> (result: Option<(u64, Result<u64, u64>)>)
     where Decode: FnOnce(&'a [u8]) -> Option<(&'a str, Option<&'a str>, Result<u64, u8>)>,
         PendingEmpty: FnOnce(&&Table) -> bool, LiveEmpty: FnOnce(&&Table) -> bool,
@@ -687,6 +687,7 @@ fn restart_after_delivered_mount_revocation<'a, Decode, Table, PendingEmpty, Liv
         result matches Some((observed, refusal)) ==> observed == requested
             && reply == Some(Ok(requested)) && scope_live && device_live
             && pending_empty.ensures((&pending,), true) && live_empty.ensures((&live,), true)
+            && listener.is_ok() && policy.is_ok()
             && probe.ensures((pending, &observed), None)
             && lookup.ensures((live, &observed), None) && refusal == Err(missing),
 {
@@ -694,8 +695,6 @@ fn restart_after_delivered_mount_revocation<'a, Decode, Table, PendingEmpty, Liv
         requested, reply, scope_live, device_live, body, wire, counts, limit,
         topic, request_id, decode,
     )?;
-    let pending_row = probe(pending, &observed);
-    assert(probe.ensures((pending, &observed), pending_row));
     let live_row = crate::lease_model::fresh_boot_mount_lookup(
         pending, live, &observed, pending_empty, live_empty,
         |table: &&Table, id: &u64| -> (entry: Option<u64>)
@@ -705,6 +704,22 @@ fn restart_after_delivered_mount_revocation<'a, Decode, Table, PendingEmpty, Liv
         |_entry: u64| -> (out: Result<u64, u64>) requires false { unreached() },
     )?;
     assert(live_row == Ok(None));
+    let claimed = crate::native_ingress::claim_for_ingress(
+        (pending, live),
+        |_: &(&Table, &Table)| -> (out: Result<u64, u8>) ensures out == listener { listener },
+    ).ok()?;
+    let configured = claimed.configure(
+        |_: &(&Table, &Table)| -> (out: Result<(), u8>) ensures out == policy { policy },
+    ).ok()?;
+    let (pending_row, Ghost(selected)) = configured.start_on_bus(
+        |tables: &(&Table, &Table)| -> (selected: &Table) ensures selected == tables.0 { tables.0 },
+        |tables: (&Table, &Table), _: u64, selected: &Table, _: ()| -> (row: Option<u64>)
+            requires tables == (pending, live), selected == pending,
+                probe.requires((selected, &observed)),
+            ensures probe.ensures((pending, &observed), row),
+        { probe(selected, &observed) },
+    );
+    assert(selected == pending);
     let refusal = crate::hosted_shutdown_collection::confirmed_mount_id_is_missing_on_fresh_boot(
         observed, pending_row, None::<u64>, missing,
         |entry: u64| -> (result: Result<u64, u64>) ensures result == Ok(entry) { Ok(entry) },
