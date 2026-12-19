@@ -4,11 +4,11 @@ use vstd::prelude::*;
 
 verus! {
 
-fn admin_body_with_exact_response_context(
+fn admin_body_with_exact_response_context<Body: Copy>(
     configured: u64, publisher: Option<u64>,
     source: u128, topic: &str, request_id: &str, actual_source: u128, actual_topic: &str,
-    payload: (Option<&str>, u64),
-) -> (out: Option<u64>)
+    payload: (Option<&str>, Body),
+) -> (out: Option<Body>)
     ensures out == if publisher == Some(configured) && source == actual_source && topic@ == actual_topic@
         && (payload.0 matches Some(id) && id@ == request_id@) {
         Some(payload.1)
@@ -25,10 +25,10 @@ fn admin_body_with_exact_response_context(
     let expected = ExpectedReply { source, topic, request_id };
     expected.select(
         native, actual_source, actual_topic, &payload,
-        |value: &(Option<&str>, u64)| -> (id: Option<&str>)
+        |value: &(Option<&str>, Body)| -> (id: Option<&str>)
             ensures id == value.0,
         { value.0 },
-        |value: &(Option<&str>, u64)| -> (body: Option<u64>)
+        |value: &(Option<&str>, Body)| -> (body: Option<Body>)
             ensures body == Some(value.1),
         { Some(value.1) },
     )
@@ -60,6 +60,38 @@ fn gateway_mount_sync_reply(
         ),
         _ => None,
     }
+}
+
+/// Both success and refusal remain bound to the exact kernel-published request.
+fn gateway_mount_revocation_reply<V>(
+    callbacks: &crate::runtime_work_state::State,
+    connections: &crate::runtime_work_state::State,
+    requested: u64, lease: u64, listener: u64, exit: &Result<V, ()>,
+    callback_matches: bool, connection_matches: bool, removed: bool, absent: bool,
+    current: Option<u64>, drain_error: String, replaced: String, cleanup: Result<(), String>,
+    removal_error: String, endpoint: Result<(), String>, endpoint_lease: u64,
+    configured: u64, publisher: Option<u64>, source: u128, topic: &str, request_id: &str,
+    actual_source: u128, actual_topic: &str, actual_id: Option<&str>,
+) -> (reply: Option<Result<u64, String>>)
+    ensures
+        reply.is_some() == (publisher == Some(configured) && source == actual_source
+            && topic@ == actual_topic@ && (actual_id matches Some(id) && id@ == request_id@)),
+        reply matches Some(Ok(id)) ==> id == requested
+            && endpoint.is_ok() && endpoint_lease == lease && listener == lease && exit.is_err()
+            && callbacks.parts() == (true, 0usize) && connections.parts() == (true, 0usize)
+            && callback_matches && connection_matches
+            && (current.is_none() || current == Some(lease) && cleanup.is_ok() && removed && absent),
+{
+    let body = crate::hosted_shutdown_collection::render_native_revocation(
+        callbacks, connections, requested, lease, listener, exit, callback_matches,
+        connection_matches, removed, absent, current, drain_error, replaced, cleanup,
+        removal_error, endpoint, endpoint_lease,
+    );
+    let admitted = admin_body_with_exact_response_context(
+        configured, publisher, source, topic, request_id, actual_source, actual_topic,
+        (actual_id, ()),
+    );
+    if admitted.is_some() { Some(body) } else { None }
 }
 
 }

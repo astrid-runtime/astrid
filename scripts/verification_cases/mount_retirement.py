@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "gateway revocation reply substitutes the expected request ID",
+            Path("verification/hosted_gateway_admin_reply.rs"),
+            lambda text: replace_once(
+                text,
+                "        (actual_id, ()),",
+                "        (Some(request_id), ()),",
+            ),
+        ),
+        (
             "administrative revocation renders success without registry absence",
             Path("verification/hosted_shutdown_collection.rs"),
             lambda text: replace_once(

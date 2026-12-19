@@ -100,7 +100,7 @@ fn render_explicit_revocation<E: Copy>(
 
 // Carry the native drain and registry observations through the production
 // receipt, request identity check, and administrative response selection.
-fn render_native_revocation<V>(
+pub(super) fn render_native_revocation<V>(
     callbacks: &crate::runtime_work_state::State,
     connections: &crate::runtime_work_state::State,
     requested: u64, lease: u64, listener: u64, exit: &Result<V, ()>,
