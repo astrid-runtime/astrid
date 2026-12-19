@@ -293,6 +293,43 @@ proof fn mount_registry_history_preserves_durable_retirement<L>(
     mount_registry_history_preserves_retired_absence(initial, changes, retired);
 }
 
+// Re-enrollment into a different mount namespace excludes the old key
+// even if that namespace starts at a lower durable sequence.
+proof fn mount_registry_history_preserves_retirement_across_namespaces<L>(
+    initial: Map<u128, L>, changes: Seq<MountRegistryChange<L>>,
+    retired: u128, retired_namespace: u64, retired_sequence: u64, recovered: u64,
+)
+    requires
+        !initial.contains_key(retired),
+        (((retired >> 80) << 10) | ((retired >> 66) & 0x3ff)) == retired_namespace as u128,
+        ((retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62))
+            == retired_sequence as u128,
+        (retired >> 76) & 0xf == 8 ==> retired_sequence <= recovered,
+        forall|i: int| 0 <= i < changes.len() ==> match #[trigger] changes[i] {
+            MountRegistryChange::Publish(key, _) =>
+                (key >> 76) & 0xf == 8
+                && ((((key >> 80) << 10) | ((key >> 66) & 0x3ff)) != retired_namespace as u128
+                    || ((key & 0x3fff_ffff_ffff_ffff) | (((key >> 64) & 3) << 62)) > recovered as u128),
+            MountRegistryChange::RemoveObserved(..) => true,
+        },
+    ensures !mount_registry_after(initial, changes).contains_key(retired),
+{
+    assert forall|i: int| 0 <= i < changes.len() implies match #[trigger] changes[i] {
+        MountRegistryChange::Publish(key, _) => key != retired,
+        MountRegistryChange::RemoveObserved(..) => true,
+    } by {
+        if let MountRegistryChange::Publish(key, _) = changes[i] {
+            if key == retired {
+                assert((retired >> 76) & 0xf == 8);
+                assert((((key >> 80) << 10) | ((key >> 66) & 0x3ff)) == retired_namespace as u128);
+                assert(((key & 0x3fff_ffff_ffff_ffff) | (((key >> 64) & 3) << 62))
+                    == retired_sequence as u128);
+            }
+        }
+    };
+    mount_registry_history_preserves_retired_absence(initial, changes, retired);
+}
+
 // Absence holds at every lookup point in the serialized history,
 // including before any later registry operation.
 proof fn mount_registry_prefixes_preserve_durable_retirement<L>(
