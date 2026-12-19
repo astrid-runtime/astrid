@@ -347,7 +347,7 @@ impl ReplayedMountStartup {
     }
 
     /// Refuse mount management after publication and a prefix of later registry changes.
-    fn reject_retired_after_paged_journal<X,H,M,D,C,Hash,Pin,Decode,HeaderRoot,Read,Acquire,Commit,L,Table,Publish,Advance,Lookup,Authorize,Principal,Session,Stamp,Directory>(
+    fn reject_retired_after_paged_journal<X,H,M,D,C,Hash,Pin,Decode,HeaderRoot,Read,Acquire,Commit,L,Table,Publish,Advance,Lookup,Authorize,Principal,Session,Stamp,BeforePolicy,AfterPolicy,Directory>(
         self, regions:&BTreeMap<crate::hosted_volume_region_key::VolumeRegion,crate::hosted_reclaim_crash::PagedJournal<'_,X>>,
         key:&crate::hosted_volume_region_key::VolumeRegion,limit:u64,scheme:root_wire::Scheme,
         decode_owner:D,recode:C,hash:Hash,system:u64,
@@ -355,7 +355,7 @@ impl ReplayedMountStartup {
         decode:Decode,header_root:HeaderRoot,read:Read,observed:(u64,u64),commit:Commit,
         retired:u128,retired_sequence:u64,lease:L,caller:&Principal,session:&Session,stamp:Stamp,
         submitted:u128,actual_topic:&str,expected_topic:&str,
-        admitted:bool,directory:Directory,
+        admitted:bool,before_policy:BeforePolicy,after_policy:AfterPolicy,directory:Directory,
         grants:&crate::mount_management_authority::MountGrants,publish:Publish,advance:Advance,lookup:Lookup,authorize:Authorize,
         Ghost(later):Ghost<Seq<crate::hosted_mount_admission::hosted_mount_registry_history::MountRegistryChange<L>>>,
         Ghost(observed_after):Ghost<int>,
@@ -372,10 +372,24 @@ impl ReplayedMountStartup {
             Advance:FnOnce(&Table)->Result<Table,()>,
             Lookup:FnOnce(&Table,&u128)->Option<L>,Authorize:FnOnce(L)->Result<L,()>,
             Stamp:FnOnce(&Session)->Option<[u8;32]>,
+            BeforePolicy:FnOnce(&Principal,[u8;32])->bool,
+            AfterPolicy:FnOnce(&Principal,[u8;32])->bool,
             Directory:FnOnce(&Principal)->Option<[u8;32]>,
         requires
             self.valid(), btree_map_inv(regions),
             stamp.requires((session,)),
+            forall|uid:[u8;32]| #[trigger] stamp.ensures((session,),Some(uid))
+                ==> before_policy.requires((caller,uid)),
+            forall|uid:[u8;32]| stamp.ensures((session,),Some(uid))
+                && #[trigger] before_policy.ensures((caller,uid),true) && admitted
+                ==> after_policy.requires((caller,uid)),
+            forall|uid:[u8;32]| !(#[trigger] before_policy.ensures((caller,uid),true)
+                && before_policy.ensures((caller,uid),false)),
+            forall|uid:[u8;32]| !(#[trigger] after_policy.ensures((caller,uid),true)
+                && after_policy.ensures((caller,uid),false)),
+            forall|uid:Option<[u8;32]>,other:Option<[u8;32]>|
+                #![trigger stamp.ensures((session,),uid), stamp.ensures((session,),other)]
+                stamp.ensures((session,),uid) && stamp.ensures((session,),other) ==> uid==other,
             admitted && stamp.ensures((session,),None) ==> directory.requires((caller,)),
             obeys_cmp::<crate::hosted_volume_region_key::VolumeRegion>(),
             obeys_cmp_concrete_eq::<crate::hosted_volume_region_key::VolumeRegion>(),
@@ -420,12 +434,21 @@ impl ReplayedMountStartup {
             },
         ensures
             (submitted!=retired || actual_topic@!=expected_topic@) ==> out==Err(()),
+            (exists|uid:[u8;32]| #[trigger] stamp.ensures((session,),Some(uid))
+                && (before_policy.ensures((caller,uid),false)
+                    || (admitted && after_policy.ensures((caller,uid),false))))
+                ==> out==Err(()),
             out matches Ok((result,witness)) ==> regions@.contains_key(*key) && {
                 let selected=regions@[*key];
                 let captured=witness@.1;
                 let transport_uid=witness@.2;
                 &&& submitted==retired && actual_topic@==expected_topic@
                 &&& stamp.ensures((session,),transport_uid)
+                &&& (match transport_uid {
+                    Some(uid) => before_policy.ensures((caller,uid),true)
+                        && (!admitted || after_policy.ensures((caller,uid),true)),
+                    None => true,
+                })
                 &&& result==(Err(false),Err(!admitted),Err(!admitted))
                 &&& (!admitted ==> captured.is_none())
                 &&& (admitted && transport_uid.is_some() ==> captured==Some(transport_uid))
@@ -448,6 +471,12 @@ impl ReplayedMountStartup {
             actual_topic,expected_topic,(submitted,transport_uid),
         ) else { return Err(()); };
         if requested!=retired { return Err(()); }
+        if !crate::management_caller_uid::check(caller,transport_uid,before_policy) {
+            return Err(());
+        }
+        if admitted && !crate::management_caller_uid::check(caller,transport_uid,after_policy) {
+            return Err(());
+        }
         let namespace=self.floor.namespace;
         let sequence=self.floor.sequence;
         let (reserved,witness)=self.reserve_after_paged_journal(

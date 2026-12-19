@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "restarted mount admits a principal replaced during policy evaluation",
+        Path("verification/hosted_wal_mount_startup.rs"),
+        lambda text: replace_once(
+            text,
+            "        if admitted && !crate::management_caller_uid::check(caller,transport_uid,after_policy) {",
+            "        if false {",
+        ),
+    )
+    yield (
         "restarted mount dispatch substitutes the retired ID for the submitted ID",
         Path("verification/hosted_wal_mount_startup.rs"),
         lambda text: replace_once(
