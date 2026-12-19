@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "restarted mount checks the device allow list for a deny",
+        Path("verification/hosted_wal_mount_startup.rs"),
+        lambda text: replace_once(
+            text,
+            "{match_recovered_capability(self.deny,name)}",
+            "{match_recovered_capability(self.allow,name)}",
+        ),
+    )
+    yield (
         "capability list search ignores a matching pattern",
         Path("crates/astrid-capabilities/src/policy/attenuation.rs"),
         lambda text: replace_once(text, "        if matches(&patterns[i],cap) {", "        if false {"),
@@ -66,8 +75,8 @@ def defects():
         Path("verification/hosted_wal_mount_startup.rs"),
         lambda text: replace_once(
             text,
-            "        let (revoked,direct,inherited,scoped,allow,deny)=policy(caller,requested,transport_uid)?;",
-            "        let (revoked,direct,inherited,scoped,allow,deny)=match policy(caller,requested,transport_uid) {\n"
+            "        let snapshot=policy(caller,requested,transport_uid)?;",
+            "        let snapshot=match policy(caller,requested,transport_uid) {\n"
             "            Ok(capabilities)=>capabilities,\n"
             "            Err(())=>return Ok(((Err(false),Err(false),Err(false)),Ghost((BTreeMap::new(),None,\n"
             "                transport_uid,crate::mount_management_authority::MountGrants {full:false,read:false,write:false})))),\n"

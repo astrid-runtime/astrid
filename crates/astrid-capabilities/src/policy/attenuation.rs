@@ -5,10 +5,10 @@ use vstd::prelude::*;
 verus! {
 
 /// Revocation takes precedence over direct and inherited grants.
-pub(super) fn principal_allows<Revoked,Direct,Inherited>(
-    cap:&str,revoked:Revoked,direct:Direct,inherited:Inherited,
+pub(super) fn principal_allows<K:?Sized,Revoked,Direct,Inherited>(
+    cap:&K,revoked:Revoked,direct:Direct,inherited:Inherited,
 ) -> (allowed:bool)
-    where Revoked:FnOnce(&str)->bool,Direct:FnOnce(&str)->bool,Inherited:FnOnce(&str)->bool,
+    where Revoked:FnOnce(&K)->bool,Direct:FnOnce(&K)->bool,Inherited:FnOnce(&K)->bool,
     requires revoked.requires((cap,)),
         revoked.ensures((cap,),false) ==> direct.requires((cap,)),
         revoked.ensures((cap,),false) && direct.ensures((cap,),false) ==> inherited.requires((cap,)),
@@ -55,8 +55,8 @@ pub(super) fn any_match<T,K:?Sized,Match>(patterns:&[T],cap:&K,matches:Match) ->
 }
 
 /// A scoped device must explicitly allow the capability and must not deny it.
-pub(super) fn device_allows<Allow,Deny>(cap:&str,scoped:bool,allow:Allow,deny:Deny) -> (allowed:bool)
-    where Allow:FnOnce(&str)->bool,Deny:FnOnce(&str)->bool,
+pub(super) fn device_allows<K:?Sized,Allow,Deny>(cap:&K,scoped:bool,allow:Allow,deny:Deny) -> (allowed:bool)
+    where Allow:FnOnce(&K)->bool,Deny:FnOnce(&K)->bool,
     requires scoped ==> allow.requires((cap,)),
         scoped && allow.ensures((cap,),true) ==> deny.requires((cap,)),
     ensures !scoped ==> allowed,
@@ -67,10 +67,10 @@ pub(super) fn device_allows<Allow,Deny>(cap:&str,scoped:bool,allow:Allow,deny:De
     !scoped || (allow(cap) && !deny(cap))
 }
 
-pub(super) fn intersect<Principal,Device>(
-    cap:&str,principal:Principal,device:Device,
+pub(super) fn intersect<K:?Sized,Principal,Device>(
+    cap:&K,principal:Principal,device:Device,
 ) -> (allowed:bool)
-    where Principal:FnOnce(&str)->bool,Device:FnOnce(&str)->bool,
+    where Principal:FnOnce(&K)->bool,Device:FnOnce(&K)->bool,
     requires principal.requires((cap,)),
         principal.ensures((cap,),true) ==> device.requires((cap,)),
     ensures if allowed {
