@@ -10,6 +10,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "retired mount ingress substitutes a listener when binding fails",
+            Path("verification/hosted_mount_boot_recovery.rs"),
+            lambda text: replace_once(
+                text,
+                "            listener.ok_or(no_listener)\n",
+                "            Ok(listener.unwrap_or(0))\n",
+            ),
+        ),
+        (
             "cold watermark decoding reads the first delta row instead of its packed interval",
             Path("verification/hosted_retired_watermark.rs"),
             lambda text: replace_once(text, "    let mut cursor=at;", "    let mut cursor=37usize;"),
