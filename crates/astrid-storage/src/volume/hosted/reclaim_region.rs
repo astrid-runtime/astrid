@@ -724,24 +724,34 @@ pub(super) fn read_layers<S:RegionLayers>(source:&S,buffer:&mut [u8])
     Ok(())
 }
 
+/// Read the exact bounded window selected from a logical region.
+pub(super) trait RegionWindowInput {
+    type Error;
+    spec fn image(&self) -> Seq<u8>;
+
+    fn read_window(&self,offset:u64,end:u64,part:&mut [u8]) -> (out:Result<(),Self::Error>)
+        requires offset<=end<=self.image().len(), old(part).len()==end as int-offset,
+        ensures out.is_ok() ==> final(part)@==self.image().subrange(offset as int,end as int);
+}
+
 /// Limit the native layer reader to the exact window and leave the buffer
 /// beyond the returned count untouched.
-pub(super) fn read_region_window<E,Read>(
-    length:u64,offset:u64,buffer:&mut [u8],read:Read,
-) -> (out:Result<usize,E>)
-    where Read:FnOnce(u64,u64,&mut [u8])->Result<(),E>,
-    requires forall|end:u64,part:&mut [u8]|
-        #[trigger] read.requires((offset,end,part)),
+pub(super) fn read_region_window<R:RegionWindowInput>(
+    length:u64,offset:u64,buffer:&mut [u8],read:&R,
+) -> (out:Result<usize,R::Error>)
+    requires length==read.image().len(),
     ensures final(buffer).len()==old(buffer).len(),
         out matches Ok(count) ==> final(buffer)@.skip(count as int)==old(buffer)@.skip(count as int)
             && count<=old(buffer).len()
+            && (count>0 ==> final(buffer)@.take(count as int)==read.image().subrange(offset as int,offset as int+count))
             && if offset>=length {count==0}
                 else {count as int==if length as int-offset<old(buffer).len()
                     {length as int-offset} else {old(buffer).len() as int}},
 {
     let Some((count,end))=region_read_window(length,offset,buffer.len()) else {return Ok(0);};
-    read(offset,end,&mut buffer[..count])?;
+    read.read_window(offset,end,&mut buffer[..count])?;
     assert(buffer@.skip(count as int) =~= old(buffer)@.skip(count as int));
+    assert(buffer@.take(count as int) =~= read.image().subrange(offset as int,end as int));
     Ok(count)
 }
 

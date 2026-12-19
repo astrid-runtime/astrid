@@ -5,8 +5,8 @@ use std::io;
 
 use super::extent_index::{records::RecordReader, reference::ExtentRange, traversal};
 use super::reclaim_region::{
-    CopyExtentError, ExtentError, ExtentInput, ReadExtent, RegionLayers, apply_overlay,
-    paged_base_window, read_layers, read_paged_extent, read_region_window,
+    CopyExtentError, ExtentError, ExtentInput, ReadExtent, RegionLayers, RegionWindowInput,
+    apply_overlay, paged_base_window, read_layers, read_paged_extent, read_region_window,
 };
 use super::{RegionState, overlapping_extents, recover};
 
@@ -16,17 +16,33 @@ pub(super) fn read(
     offset: u64,
     buffer: &mut [u8],
 ) -> io::Result<usize> {
-    read_region_window(region.length, offset, buffer, |offset, end, part| {
+    read_region_window(
+        region.length,
+        offset,
+        buffer,
+        &RegionSource { file, region },
+    )
+}
+
+struct RegionSource<'a> {
+    file: &'a File,
+    region: &'a RegionState,
+}
+
+impl RegionWindowInput for RegionSource<'_> {
+    type Error = io::Error;
+
+    fn read_window(&self, offset: u64, end: u64, part: &mut [u8]) -> io::Result<()> {
         read_layers(
             &RegionRead {
-                file,
-                region,
+                file: self.file,
+                region: self.region,
                 offset,
                 end,
             },
             part,
         )
-    })
+    }
 }
 
 struct RegionRead<'a> {

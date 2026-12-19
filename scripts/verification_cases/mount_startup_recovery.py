@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "hosted region read reports bytes without copying the bounded window",
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
+        lambda text: replace_once(
+            text,
+            "    read.read_window(offset,end,&mut buffer[..count])?;",
+            "    let _=end;",
+        ),
+    )
+    yield (
         "volume sequential read fetches from zero instead of its current position",
         Path("crates/astrid-storage/src/volume/read_cursor.rs"),
         lambda text: replace_once(

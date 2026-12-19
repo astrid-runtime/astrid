@@ -49,20 +49,28 @@ impl<'a,M:crate::hosted_volume_reclaim_region::ExtentInput> ReclaimedInput<'a,M>
     }
 }
 
+impl<M:crate::hosted_volume_reclaim_region::ExtentInput> crate::hosted_volume_reclaim_region::RegionWindowInput for ReclaimedInput<'_,M> {
+    type Error=();
+
+    closed spec fn image(&self) -> Seq<u8> { self.copied@ }
+
+    fn read_window(&self,offset:u64,end:u64,buffer:&mut [u8]) -> (out:Result<(),()>) {
+        proof { use_type_invariant(self); }
+        assert(self.copied@.len()==self.length);
+        read_reclaimed_window_from_media(self.media,self.physical,self.length,offset,end,buffer,self.copied)
+            .map_err(|_| ())
+    }
+}
+
 impl<M:crate::hosted_volume_reclaim_region::ExtentInput> crate::hosted_volume_read_cursor::RegionInput for ReclaimedInput<'_,M> {
     type Error=();
 
     closed spec fn image(&self) -> Seq<u8> { self.copied@ }
 
-    fn read_at(&self,offset:u64,buffer:&mut [u8]) -> (out:Result<usize,()>)
-    {
+    fn read_at(&self,offset:u64,buffer:&mut [u8]) -> (out:Result<usize,()>) {
         proof { use_type_invariant(self); }
-        if buffer.len()==0 { return Ok(0); }
-        let Some(end)=offset.checked_add(buffer.len() as u64) else { return Err(()); };
-        if end>self.length { return Err(()); }
-        read_reclaimed_window_from_media(self.media,self.physical,self.length,offset,end,buffer,self.copied)
-            .map_err(|_| ())?;
-        Ok(buffer.len())
+        assert(self.copied@.len()==self.length);
+        crate::hosted_volume_reclaim_region::read_region_window(self.length,offset,buffer,self)
     }
 }
 
@@ -72,7 +80,6 @@ fn read_reclaimed_at_recovery_cursor<M:crate::hosted_volume_reclaim_region::Exte
     Ghost(copied):Ghost<Seq<u8>>,
 ) -> (out:Result<usize,()>)
     requires 0<length,
-        *old(cursor) as int+old(buffer).len()<=length,
         physical as int+length<=media.image().len(),
         copied==media.image().subrange(physical as int,physical as int+length),
     ensures out matches Ok(count) ==> count<=old(buffer).len()
