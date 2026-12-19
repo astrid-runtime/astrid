@@ -487,12 +487,39 @@ fn read_recovered_wal_record(
     Ok(copied)
 }
 
+spec fn wal_mount_current(
+    pending: Map<u64, RootState>, published: Map<u64, RootState>, system: u64,
+) -> Option<RootState> {
+    if pending.contains_key(system) { pending.get(system) } else { published.get(system) }
+}
+
+fn admit_wal_mount_root(
+    pending: &BTreeMap<u64, RootState>, writer: &BTreeMap<u64, RootState>,
+    system: u64, previous: RootState,
+) -> (out: Result<(), u8>)
+    requires btree_map_inv(pending), btree_map_inv(writer),
+        obeys_cmp::<u64>(), obeys_cmp_concrete_eq::<u64>(),
+    ensures
+        out.is_ok() == (wal_mount_current(pending@, writer@, system) == Some(previous)
+            && previous.generation.value() != u64::MAX),
+        out == Err(4) <==> wal_mount_current(pending@, writer@, system) != Some(previous),
+        out == Err(5) <==> wal_mount_current(pending@, writer@, system) == Some(previous)
+            && previous.generation.value() == u64::MAX,
+{
+    match crate::root_transition::admit_current(pending, writer, &system, Some(previous)).1 {
+        crate::root_transition::Advance::Conflict => Err(4),
+        crate::root_transition::Advance::Overflow => Err(5),
+        crate::root_transition::Advance::Next(_) => Ok(()),
+    }
+}
+
 /// Release the advancing watermark only through the root and descriptor
 /// returned by the checked WAL publication.
 #[verifier::spinoff_prover]
 fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, K, Check, V, Validate>(
     publication: &Publication<M>, prepared: &crate::root_transition::PreparedRoot<u64, RootState>,
     owner_name: Ghost<spec_fn(u64) -> Seq<u8>>, writer: &mut BTreeMap<u64, RootState>,
+    pending: &BTreeMap<u64, RootState>,
     graph: &crate::hosted_kv_root_publication::Graph<u64>, system: u64, previous: RootState,
     namespace: u64, sequence: u64, delivered: bool,
     point: &WatermarkPoint, validate: Validate,
@@ -510,7 +537,7 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, K, Check, V
 ) -> (out: Result<Option<u64>, u8>)
     where Check: Fn(&[u8]) -> Option<K>, Validate: Fn(&[u8]) -> Result<(), V> + Copy,
     requires
-        old(writer)@.get(system) == Some(previous),
+        btree_map_inv(pending),
         match point.overlay.value_at(crate::hosted_mount_generation::mount_watermark_address()) {
             None => {
                 &&& retained.history@.get(system) matches Some(entry) && entry.0 == previous
@@ -598,16 +625,26 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, K, Check, V
             && decode_watermark_observation(projected) == Ok(Some((namespace, sequence))) {
             old(writer)@.insert(system, publication.journal.replacement)
         } else { old(writer)@ },
-        out == Err(3) || out == match decode_watermark_observation(projected) {
+        out == if wal_mount_current(pending@, old(writer)@, system) != Some(previous) {
+            Err(4)
+        } else if previous.generation.value() == u64::MAX {
+            Err(5)
+        } else if out == Err(3) {
+            Err(3)
+        } else { match decode_watermark_observation(projected) {
             Err(error) => Err(error),
             Ok(current) => if delivered && current == Some((namespace, sequence)) {
                 Ok(Some((sequence + 1) as u64))
             } else { Ok(None) },
-        },
+        } },
 {
     hide(crate::hosted_checkpoint_recovered_closure::row_route);
     hide(crate::checkpoint_record::parsed);
     hide(crate::hosted_checkpoint_cold_slot::retained_watermark_row);
+    match admit_wal_mount_root(pending, writer, system, previous) {
+        Ok(()) => {},
+        Err(error) => return Err(error),
+    }
     let address = crate::encoding::composite(b"system:control:mount-watermark", b"sequence-v1");
     assert(address@ == crate::hosted_mount_generation::mount_watermark_address());
     let key = address.as_slice();

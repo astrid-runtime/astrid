@@ -357,6 +357,15 @@ def defects():
             ),
         ),
         (
+            "WAL mount admission disregards a newer pending owner root",
+            Path("verification/hosted_wal_prepared_batch.rs"),
+            lambda text: replace_once(
+                text,
+                "admit_current(pending, writer, &system, Some(previous)).1",
+                "admit_current(writer, writer, &system, Some(previous)).1",
+            ),
+        ),
+        (
             "WAL mount writer advances despite a watermark comparison miss",
             Path("verification/hosted_wal_prepared_batch.rs"),
             lambda text: replace_once(
