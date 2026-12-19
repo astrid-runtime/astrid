@@ -34,6 +34,38 @@ fn read_reclaimed_window_from_media<M:crate::hosted_volume_reclaim_region::Exten
     out
 }
 
+struct ReclaimedInput<'a,M:crate::hosted_volume_reclaim_region::ExtentInput> {
+    media:&'a M,
+    physical:u64,
+    length:u64,
+    copied:Ghost<Seq<u8>>,
+}
+
+impl<'a,M:crate::hosted_volume_reclaim_region::ExtentInput> ReclaimedInput<'a,M> {
+    #[verifier::type_invariant]
+    spec fn valid(self) -> bool {
+        self.length>0 && self.physical as int+self.length<=self.media.image().len()
+            && self.copied@==self.media.image().subrange(self.physical as int,self.physical as int+self.length)
+    }
+}
+
+impl<M:crate::hosted_volume_reclaim_region::ExtentInput> crate::hosted_volume_read_cursor::RegionInput for ReclaimedInput<'_,M> {
+    type Error=();
+
+    closed spec fn image(&self) -> Seq<u8> { self.copied@ }
+
+    fn read_at(&self,offset:u64,buffer:&mut [u8]) -> (out:Result<usize,()>)
+    {
+        proof { use_type_invariant(self); }
+        if buffer.len()==0 { return Ok(0); }
+        let Some(end)=offset.checked_add(buffer.len() as u64) else { return Err(()); };
+        if end>self.length { return Err(()); }
+        read_reclaimed_window_from_media(self.media,self.physical,self.length,offset,end,buffer,self.copied)
+            .map_err(|_| ())?;
+        Ok(buffer.len())
+    }
+}
+
 /// Feed the sequential recovery cursor from the certified rebuilt extent.
 fn read_reclaimed_at_recovery_cursor<M:crate::hosted_volume_reclaim_region::ExtentInput>(
     media:&M,physical:u64,length:u64,cursor:&mut u64,buffer:&mut [u8],
@@ -43,28 +75,13 @@ fn read_reclaimed_at_recovery_cursor<M:crate::hosted_volume_reclaim_region::Exte
         *old(cursor) as int+old(buffer).len()<=length,
         physical as int+length<=media.image().len(),
         copied==media.image().subrange(physical as int,physical as int+length),
-    ensures out matches Ok(count) ==> count==old(buffer).len()
+    ensures out matches Ok(count) ==> count<=old(buffer).len()
         && *final(cursor) as int==*old(cursor) as int+count
-        && final(buffer)@==copied.subrange(*old(cursor) as int,*final(cursor) as int),
+        && (count>0 ==> final(buffer)@.take(count as int)==copied.subrange(*old(cursor) as int,*final(cursor) as int)),
         out.is_err() ==> *final(cursor)==*old(cursor),
 {
-    let start=*cursor;
-    let count=buffer.len();
-    let end=start+count as u64;
-    let result=read_reclaimed_window_from_media(media,physical,length,start,end,buffer,Ghost(copied));
-    if result.is_err() { return Err(()); }
-    let consume=|offset:u64| -> (out:Result<usize,()>)
-        ensures out==if offset==start {Ok(count)} else {Err(())},
-    {
-        if offset==start { Ok(count) } else { Err(()) }
-    };
-    let out=crate::hosted_volume_read_cursor::read(cursor,consume,|| ());
-    if let Ok(n)=out {
-        assert(consume.ensures((start,),Ok(n)));
-        assert(n==count);
-        assert(*cursor==end);
-    }
-    out
+    let input=ReclaimedInput {media,physical,length,copied:Ghost(copied)};
+    crate::hosted_volume_read_cursor::read(&input,cursor,buffer,|| ())
 }
 
 /// Read a journal and arena range through the rebuilt image's exact

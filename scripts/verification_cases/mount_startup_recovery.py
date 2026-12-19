@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "volume sequential read fetches from zero instead of its current position",
+        Path("crates/astrid-storage/src/volume/read_cursor.rs"),
+        lambda text: replace_once(
+            text,
+            "    let count=region.read_at(*cursor,buffer)?;",
+            "    let count=region.read_at(0,buffer)?;",
+        ),
+    )
+    yield (
         "volume recovery seek reports success without installing the position",
         Path("crates/astrid-storage/src/volume/read_cursor.rs"),
         lambda text: replace_once(text, "    *cursor=at;", "    let _=cursor;"),

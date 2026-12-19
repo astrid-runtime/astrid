@@ -356,13 +356,28 @@ impl VolumeFile {
     }
 }
 
+struct VolumeRegionInput<'a> {
+    volume: &'a dyn AstridVolume,
+    region: &'a VolumeRegion,
+}
+
+impl read_cursor::RegionInput for VolumeRegionInput<'_> {
+    type Error = io::Error;
+
+    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
+        self.volume.read_region_at(self.region, offset, buffer)
+    }
+}
+
 impl Read for VolumeFile {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        read_cursor::read(
-            &mut self.cursor,
-            |offset| self.volume.read_region_at(&self.region, offset, buffer),
-            || io::Error::other("volume cursor overflow"),
-        )
+        let region = VolumeRegionInput {
+            volume: self.volume.as_ref(),
+            region: &self.region,
+        };
+        read_cursor::read(&region, &mut self.cursor, buffer, || {
+            io::Error::other("volume cursor overflow")
+        })
     }
 }
 

@@ -19,18 +19,29 @@ pub(super) fn seek<E,Invalid:FnOnce()->E>(cursor:&mut u64,base:u64,delta:i64,inv
     Ok(at)
 }
 
-/// Read at the original cursor and advance by the returned count only on success.
-pub(super) fn read<R,E,Overflow>(
-    cursor:&mut u64,read_at:R,overflow:Overflow,
-) -> (out:Result<usize,E>)
-    where R:FnOnce(u64)->Result<usize,E>, Overflow:FnOnce()->E,
-    requires read_at.requires((*old(cursor),)), overflow.requires(()),
+/// Read from the selected region without changing its bytes.
+pub(super) trait RegionInput {
+    type Error;
+    spec fn image(&self) -> Seq<u8>;
+    fn read_at(&self,offset:u64,buffer:&mut [u8]) -> (out:Result<usize,Self::Error>)
+        ensures out matches Ok(count) ==> count<=old(buffer).len()
+            && (count>0 ==> offset as int+count<=self.image().len())
+            && (count>0 ==> final(buffer)@.take(count as int)==self.image().subrange(offset as int,offset as int+count));
+}
+
+/// Use the initial cursor and advance by exactly the copied byte count.
+pub(super) fn read<R:RegionInput,Overflow>(
+    region:&R,cursor:&mut u64,buffer:&mut [u8],overflow:Overflow,
+) -> (out:Result<usize,R::Error>)
+    where Overflow:FnOnce()->R::Error,
+    requires overflow.requires(()),
     ensures
-        out matches Ok(count) ==> read_at.ensures((*old(cursor),),Ok(count))
-            && *final(cursor) as int==*old(cursor) as int+count as int,
+        out matches Ok(count) ==> count<=old(buffer).len()
+            && *final(cursor) as int==*old(cursor) as int+count as int
+            && (count>0 ==> final(buffer)@.take(count as int)==region.image().subrange(*old(cursor) as int,*final(cursor) as int)),
         out.is_err() ==> *final(cursor)==*old(cursor),
 {
-    let count=read_at(*cursor)?;
+    let count=region.read_at(*cursor,buffer)?;
     let Some(end)=cursor.checked_add(count as u64) else {return Err(overflow());};
     *cursor=end;
     Ok(count)
