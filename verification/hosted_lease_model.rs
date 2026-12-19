@@ -919,6 +919,46 @@ fn publish_reserved_native_mount<E, L, S, T, P, Ensure, Create, Bind, Write, Ins
     publish_native_mount_after_preparation(prepared, install, rejected, install_rollback)
 }
 
+// Follow the production install adapter: carry the issued allocation
+// beside its prepared listener when claiming the locked requester row.
+fn install_prepared_mount_for_requester<R, L, S, Requester, Insert, Start>(
+    pending: Option<&mut crate::mount_reservation::Reservation<R>>,
+    same_mount: bool, same_registry: bool, state: S, listener: L,
+    same_requester: Requester, insert: Insert, start: Start,
+) -> (installed: Result<(), L>)
+    where Requester: FnOnce(&R) -> bool, Insert: FnOnce(&(S, L)), Start: FnOnce((S, L)),
+    requires
+        match pending {
+            Some(entry) => match *entry {
+                crate::mount_reservation::Reservation::Preparing(requester) =>
+                    same_requester.requires((&requester,)),
+                crate::mount_reservation::Reservation::Closed => true,
+            },
+            None => true,
+        },
+        insert.requires((&(state, listener),)),
+        insert.ensures((&(state, listener),), ()) ==> start.requires(((state, listener),)),
+    ensures
+        installed.is_ok() ==> same_mount && same_registry && match pending {
+            Some(entry) => match *entry {
+                crate::mount_reservation::Reservation::Preparing(requester) =>
+                    same_requester.ensures((&requester,), true),
+                crate::mount_reservation::Reservation::Closed => false,
+            },
+            None => false,
+        },
+        installed.is_ok() ==> insert.ensures((&(state, listener),), ())
+            && start.ensures(((state, listener),), ()),
+        installed.is_err() ==> installed == Err(listener),
+{
+    match crate::mount_reservation::publish_scoped(
+        pending, same_mount, same_registry, (state, listener), same_requester, insert, start,
+    ) {
+        Ok(()) => Ok(()),
+        Err((_, rejected_listener)) => Err(rejected_listener),
+    }
+}
+
 // A reservation refusal returns the exact listener even when retirement
 // races with publication. The checked publisher can therefore use that
 // same listener as its rollback subject.
