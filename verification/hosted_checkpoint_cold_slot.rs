@@ -685,6 +685,52 @@ pub(super) open spec fn retained_watermark_route<P: Ord, K, Validate>(
     }
 }
 
+proof fn parsed_retained_route_page<K, Validate>(
+    retained: &ObjectRecord, built: &ObjectRecord, page: descent::Loaded, validate: Validate,
+)
+    where Validate: Fn(&[u8]) -> Result<(), K>,
+    requires retained.same_contents(built), physical::parsed(built, page.node, validate),
+    ensures physical::parsed(retained, page.node, validate),
+{
+    assert forall|i: int| 0 <= i < built.contents().3.len() implies
+        #[trigger] built.contents().3[i].fields() == retained.contents().3[i].fields() by {
+        assert(retained.contents().3[i].fields() == built.contents().3[i].fields());
+    }
+    crate::hosted_watermark_leaf_rebuild::transfer_page_parse(page, retained, built, validate);
+}
+
+#[verifier::spinoff_prover]
+proof fn authenticate_retained_watermark_route<P: Ord, K, Validate>(
+    recovered: &Loaded<P>, tree: ObjectId, leaf: ObjectId,
+    levels: Seq<Seq<descent::Loaded>>, route: Seq<int>,
+    built: Map<ObjectId, ObjectRecord>, validate: Validate,
+)
+    where Validate: Fn(&[u8]) -> Result<(), K>,
+    requires
+        0 < levels.len(), levels.last().len() == 1, levels.last()[0].object == tree,
+        crate::hosted_checkpoint_recovered_closure::row_route(levels, (levels.len() - 1) as nat, 0, route),
+        levels[0][route.first()].object == leaf,
+        levels[0][route.first()].node is Leaf,
+        forall|d: int| 0 <= d < route.len() ==> {
+            let page = #[trigger] levels[d][route[d]];
+            let id = page.object;
+            &&& recovered.records@.contains_key(id) && built.contains_key(id)
+            &&& recovered.records@[id].same_contents(&built[id])
+            &&& physical::parsed(&built[id], page.node, validate)
+        },
+    ensures retained_watermark_route(recovered, tree, leaf, levels, route, validate),
+{
+    assert forall|d: int| 0 <= d < route.len() implies {
+        let page = #[trigger] levels[d][route[d]];
+        recovered.records@.contains_key(page.object)
+            && physical::parsed(&recovered.records@[page.object], page.node, validate)
+    } by {
+        let page = levels[d][route[d]];
+        let id = page.object;
+        parsed_retained_route_page(&recovered.records@[id], &built[id], page, validate);
+    }
+}
+
 /// For a certified route, derive the terminal leaf from the native read
 /// trace and recover the watermark bytes from that leaf.
 #[verifier::spinoff_prover]
@@ -723,6 +769,7 @@ fn read_routed_mount_bytes<P: Ord, E, K, Load, F>(
         && owner == namespace && sequence >= minimum
         && (exists|i: int| 0 <= i < source.len() && #[trigger] watermark_value(source[i], owner, sequence)
             && (source[i].value matches ValueSlot::Inline(stored) && stored@ == bytes@))
+        && retained_watermark_route(recovered, root, levels[0][route.first()].object, levels, route, validate)
         && retained_watermark_row(recovered, *image, *index, scheme, version, levels[0][route.first()].object, bytes@)
         && (exists|record: ObjectRecord|
             #[trigger] load.ensures((system, levels[0][route.first()].object), Ok(record))
@@ -779,6 +826,7 @@ fn read_routed_mount_bytes<P: Ord, E, K, Load, F>(
             && descent::slot(rows@, key@, slot);
         closure::reconcile_point_trace(levels, route, root, None, path, terminal, last, rows, read);
         keep_routed_terminal(terminal, leaf);
+        authenticate_retained_watermark_route(recovered, root, leaf, levels, route, built, validate);
         let handle = choose|handle: descent::Loaded|
             #[trigger] read.ensures((terminal.0, leaf), Ok((last, handle)))
             && crate::checkpoint_page::agrees(terminal.1, handle)
