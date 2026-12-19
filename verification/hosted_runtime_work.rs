@@ -456,7 +456,7 @@ fn acknowledge_mount_drains<T>(callback_gate: &State, connection_gate: &State, s
     connection.acknowledge_matching(callback, true, true, subject)
 }
 
-fn refuse_mismatched_mount_drain<T>(callback_gate: &State, connection_gate: &State,
+pub(super) fn refuse_mismatched_mount_drain<T>(callback_gate: &State, connection_gate: &State,
     callback_matches: bool, connection_matches: bool, subject: T) -> (receipt: Option<T>)
     ensures
         receipt.is_some() == (callback_gate.parts() == (true, 0usize)

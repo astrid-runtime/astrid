@@ -25,6 +25,15 @@ def defects():
         ),
     )
     yield (
+        "mount retirement accepts drain evidence without the selected endpoint observation",
+        Path("verification/hosted_mount_retirement_receipts.rs"),
+        lambda text: replace_once(
+            text,
+            "        endpoint_matches, (id, lease),",
+            "        true, (id, lease),",
+        ),
+    )
+    yield (
         "mount retirement enters guarded cleanup without matching drain evidence",
         Path("verification/hosted_mount_retirement_receipts.rs"),
         lambda text: replace_once(

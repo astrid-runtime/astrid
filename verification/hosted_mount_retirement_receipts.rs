@@ -588,9 +588,12 @@ fn cleanup_runs_on_the_retired_lease_paths<'a, Unlink, Prepare, Manifest, Direct
 
 // A success for a selected row requires filesystem completion for that row
 // before the guarded registry removal can issue the receipt.
-fn selected_retirement_receipt_carries_filesystem_effects<Table, Guard, Lookup, Unlink, Prepare, Manifest, Directory, Remove, IsAbsent>(
+fn selected_retirement_receipt_carries_filesystem_effects<Table, Guard, Lookup, Unlink, Prepare, Manifest, Directory, Remove, IsAbsent, Exit>(
     table: &Table, guard: &Guard, id: u128, lease: &(u64, u64, u64),
-    drained: Option<(u128, &(u64, u64, u64))>, drain_error: String, guard_matches: bool, replaced: String, foreign: String,
+    callbacks: &crate::runtime_work_state::State, connections: &crate::runtime_work_state::State,
+    callback_matches: bool, connection_matches: bool, endpoint_matches: bool,
+    listener: &(u64, u64, u64), exit: &Result<Exit, ()>,
+    drain_error: String, guard_matches: bool, replaced: String, foreign: String,
     lookup: Lookup, unlink: Unlink, prepare: Prepare, manifest: Manifest, directory: Directory, remove: Remove, is_absent: IsAbsent,
     missing: String, present: String,
 ) -> (receipt: Result<u128, String>)
@@ -600,7 +603,6 @@ fn selected_retirement_receipt_carries_filesystem_effects<Table, Guard, Lookup, 
         Remove: FnOnce(&Table, &Guard, &u128, &(u64, u64, u64)) -> bool,
         IsAbsent: FnOnce(&Table, &Guard, &u128) -> bool,
     requires
-        drained.is_some() ==> drained == Some((id, lease)),
         guard_matches ==> lookup.requires((table, guard, &id)),
         guard_matches ==> unlink.requires((&lease.2,)),
         guard_matches && unlink.ensures((&lease.2,), Ok(())) ==> prepare.requires((&lease.1,)),
@@ -613,9 +615,14 @@ fn selected_retirement_receipt_carries_filesystem_effects<Table, Guard, Lookup, 
         guard_matches && remove.ensures((table, guard, &id, lease), true)
             ==> is_absent.requires((table, guard, &id)),
     ensures
-        drained.is_none() ==> receipt == Err(drain_error),
-        drained.is_some() && !guard_matches ==> receipt == Err(foreign),
-        drained.is_some() && guard_matches ==> exists|row: Option<(u64, u64, u64)>|
+        !(callbacks.parts() == (true, 0usize) && connections.parts() == (true, 0usize)
+            && callback_matches && connection_matches && endpoint_matches && exit.is_err() && listener == lease) ==> receipt == Err(drain_error),
+        callbacks.parts() == (true, 0usize) && connections.parts() == (true, 0usize)
+            && callback_matches && connection_matches && endpoint_matches && exit.is_err() && listener == lease
+            && !guard_matches ==> receipt == Err(foreign),
+        callbacks.parts() == (true, 0usize) && connections.parts() == (true, 0usize)
+            && callback_matches && connection_matches && endpoint_matches && exit.is_err() && listener == lease
+            && guard_matches ==> exists|row: Option<(u64, u64, u64)>|
             #[trigger] lookup.ensures((table, guard, &id), row)
             && match row {
                 None => receipt == Ok(id),
@@ -643,7 +650,23 @@ fn selected_retirement_receipt_carries_filesystem_effects<Table, Guard, Lookup, 
                 },
             },
 {
-    use crate::mount_retirement::{RegistryObservation, retire_after_drain};
+    use crate::mount_retirement::{ListenerExited, RegistryObservation, acknowledge_observed_listener, retire_after_drain};
+    let listener_exit = ListenerExited::observe(listener, exit);
+    let drained = acknowledge_observed_listener(
+        listener_exit, &lease,
+        |observed: &(u64, u64, u64), expected: &&(u64, u64, u64)| -> (matched: bool)
+            ensures matched == (observed == *expected),
+        { observed == *expected },
+        endpoint_matches, (id, lease),
+        |subject: (u128, &(u64, u64, u64))| -> (out: Option<(u128, &(u64, u64, u64))>)
+            ensures out == if callbacks.parts() == (true, 0usize) && connections.parts() == (true, 0usize)
+                && callback_matches && connection_matches { Some(subject) } else { None },
+        {
+            crate::hosted_runtime_work::refuse_mismatched_mount_drain(
+                callbacks, connections, callback_matches, connection_matches, subject,
+            )
+        },
+    );
     let confirmed = retire_after_drain(
         drained,
         || -> (error: String) ensures error == drain_error { drain_error },
