@@ -470,7 +470,7 @@ def consumer_defects():
             "forall|receipt: Receipt| close.ensures((listener,), receipt)\n            ==> signal.requires((exit, receipt)),",
             "forall|receipt: Receipt| signal.requires((exit, receipt)),",
         ),
-        Path("verification/hosted_lease_model.rs"),
+        Path("verification/hosted_mount_listener.rs"),
     )
     for name, before, after in [
         ("can substitute the supplied credential", "id == request_id && credential == token", "id == request_id"),
