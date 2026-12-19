@@ -488,6 +488,25 @@ fn retired_mount_rollback_attempts_exact_native_paths<Remove, Manifest, Director
     )
 }
 
+// If the native directory preparation fails, the production driver
+// still attempts removal of the selected endpoint. Directory and manifest
+// adapters are inadmissible in this case.
+fn rollback_with_unready_mount_directory<Remove, Prepare, Manifest, Directory>(
+    root: u64, endpoint: u64, remove: Remove, prepare: Prepare, manifest: Manifest, directory: Directory,
+)
+    where Remove: FnOnce(u64) -> Result<(), u64>, Prepare: FnOnce(u64) -> bool,
+        Manifest: FnOnce(u64) -> Result<(), u64>, Directory: FnOnce(u64) -> Result<(), u64>,
+    requires
+        remove.requires((endpoint,)), prepare.requires((root,)),
+        !prepare.ensures((root,), true),
+        !manifest.requires((root,)), !directory.requires((root,)),
+    ensures
+        exists|result: Result<(), u64>| remove.ensures((endpoint,), result),
+        prepare.ensures((root,), false),
+{
+    crate::mount_retirement::rollback_mount_paths(root, endpoint, remove, prepare, manifest, directory);
+}
+
 // A reservation refusal returns the exact listener even when retirement
 // races with publication. The checked publisher can therefore use that
 // same listener as its rollback subject.

@@ -357,6 +357,15 @@ def defects():
             ),
         ),
         (
+            "mount rollback removes files after directory preparation fails",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+            lambda text: replace_once(
+                text,
+                "    if ready {\n        let _manifest = remove_manifest(root);",
+                "    if !ready {\n        let _manifest = remove_manifest(root);",
+            ),
+        ),
+        (
             "retired mount rollback cleans a different resource root",
             Path("verification/hosted_mount_publication.rs"),
             lambda text: replace_once(
