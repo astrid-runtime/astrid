@@ -599,8 +599,8 @@ def defects():
             Path("verification/hosted_runtime_work.rs"),
             lambda text: replace_once(
                 text,
-                "observe_cleanup_and_acknowledge(confirmed, &retired,",
-                "observe_cleanup_and_acknowledge(confirmed.wrapping_add(1), &retired,",
+                "observe_locked_cleanup_and_acknowledge(&lease, confirmed, &retired,",
+                "observe_locked_cleanup_and_acknowledge(&lease, confirmed.wrapping_add(1), &retired,",
             ),
         ),
         (

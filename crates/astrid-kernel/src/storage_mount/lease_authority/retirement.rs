@@ -526,6 +526,49 @@ pub(crate) fn observe_cleanup_and_acknowledge<I,L,Observe,Cleanup,Remove>(
     receipt
 }
 
+/// Keep the publication guard through initial registry observation, path
+/// cleanup and the final removal observation.
+pub(crate) fn observe_locked_cleanup_and_acknowledge<G, I, L, Observe, Cleanup, Remove>(
+    guard: &G, id: I, lease: &L, observe: Observe, replaced: String, cleanup: Cleanup, remove: Remove,
+) -> (receipt: Result<I, String>)
+    where Observe: FnOnce(&G, &I, &L) -> RegistryObservation,
+        Cleanup: FnOnce(&G, &L) -> Result<(), String>,
+        Remove: FnOnce(&G, &I, &L) -> Result<(), String>,
+    requires observe.requires((guard, &id, lease)), cleanup.requires((guard, lease)),
+        cleanup.ensures((guard, lease), Ok(())) ==> remove.requires((guard, &id, lease)),
+    ensures exists|observation: RegistryObservation|
+        #[trigger] observe.ensures((guard, &id, lease), observation)
+        && match observation {
+            RegistryObservation::Absent => receipt == Ok(id),
+            RegistryObservation::Replacement => receipt == Err(replaced),
+            RegistryObservation::Selected => match receipt {
+                Ok(confirmed) => confirmed == id && cleanup.ensures((guard, lease), Ok(()))
+                    && remove.ensures((guard, &id, lease), Ok(())),
+                Err(error) => cleanup.ensures((guard, lease), Err(error))
+                    || cleanup.ensures((guard, lease), Ok(()))
+                        && remove.ensures((guard, &id, lease), Err(error)),
+            },
+        },
+{
+    observe_cleanup_and_acknowledge(
+        id, lease,
+        |key: &I, selected: &L| -> (out: RegistryObservation)
+            requires *key == id, selected == lease,
+            ensures observe.ensures((guard, key, selected), out),
+        { observe(guard, key, selected) },
+        replaced,
+        |selected: &L| -> (out: Result<(), String>)
+            requires selected == lease,
+            ensures cleanup.ensures((guard, selected), out),
+        { cleanup(guard, selected) },
+        |key: &I, selected: &L| -> (out: Result<(), String>)
+            requires *key == id, selected == lease,
+                cleanup.ensures((guard, selected), Ok(())),
+            ensures remove.ensures((guard, key, selected), out),
+        { remove(guard, key, selected) },
+    )
+}
+
 /// Pass both cleanup paths from the retired lease to the same removal.
 pub(crate) fn remove_selected_paths<'a, L, P, R, Paths, Remove>(
     lease: &'a L, paths: Paths, remove: Remove,
