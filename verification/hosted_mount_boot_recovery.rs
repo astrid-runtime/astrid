@@ -707,7 +707,7 @@ fn next_ordinal(next: u64, capacity: u64, cursor: u64) -> (out: Option<u64>)
         let cycle = u64::MAX as int + 1;
         vstd::arithmetic::div_mod::lemma_small_mod(next as nat, cycle as nat);
         vstd::arithmetic::div_mod::lemma_small_mod(cursor as nat, cycle as nat);
-        wrapped_distance(next as int, cursor as int);
+        wrapped_poll_matches_logical(next, capacity, cursor, next as int, cursor as int);
     }
     next_wrapped_ordinal(next, capacity, cursor)
 }
@@ -793,6 +793,33 @@ proof fn wrapped_distance(tail: int, cursor: int)
             vstd::arithmetic::div_mod::lemma_small_mod(remainder as nat, cycle as nat);
             assert(cycle % cycle == 0);
         }
+    }
+}
+
+/// Relate one stable receive observation to logical ordinals even when
+/// the physical tail and cursor lie on opposite sides of counter wrap.
+proof fn wrapped_poll_matches_logical(
+    tail: u64, capacity: u64, cursor: u64, logical_tail: int, logical_cursor: int,
+)
+    requires
+        capacity > 0,
+        0 <= logical_cursor <= logical_tail,
+        logical_tail - logical_cursor <= u64::MAX,
+        tail == logical_tail % (u64::MAX as int + 1),
+        cursor == logical_cursor % (u64::MAX as int + 1),
+    ensures
+        tail.wrapping_sub(cursor) == logical_tail - logical_cursor,
+        logical_tail - logical_cursor > capacity ==>
+            tail.wrapping_sub(capacity) == (logical_tail - capacity) % (u64::MAX as int + 1),
+{
+    wrapped_distance(logical_tail, logical_cursor);
+    if logical_tail - logical_cursor > capacity {
+        let oldest = logical_tail - capacity as int;
+        let cycle = u64::MAX as int + 1;
+        wrapped_distance(logical_tail, oldest);
+        let encoded_oldest = (oldest % cycle) as u64;
+        assert(tail.wrapping_sub(encoded_oldest) == capacity);
+        assert(tail.wrapping_sub(capacity) == encoded_oldest);
     }
 }
 
