@@ -299,6 +299,61 @@ mod tests {
         }
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn missing_mount_reply_keeps_the_request_owner_and_id() {
+        use astrid_core::kernel_api::{
+            AdminKernelRequest, AdminKernelResponse, AdminRequestKind, AdminResponseBody,
+        };
+        use astrid_core::storage_provider::StorageMountId;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = astrid_core::dirs::AstridHome::from_path(dir.path());
+        let kernel = crate::test_kernel_with_home(home).await;
+        drop(super::super::spawn_kernel_router(Arc::clone(&kernel)));
+
+        let owner = RequestOwnerId::generate();
+        let mount_id = StorageMountId::new();
+        let request_id = "missing-mount-owner";
+        let kind = AdminRequestKind::StorageMountStatus { mount_id };
+        let payload = serde_json::to_value(AdminKernelRequest::with_request_id(
+            request_id.to_owned(),
+            kind,
+        ))
+        .expect("mount request");
+        let response_topic = Topic::admin_response("storage.mount.status");
+        let mut receiver = kernel.event_bus.subscribe_topic(response_topic.as_str());
+        let request = IpcMessage::new(
+            Topic::admin_request("storage.mount.status"),
+            IpcPayload::RawJson(payload),
+            kernel.session_id.0,
+        )
+        .with_principal("default")
+        .with_request_owner(owner)
+        .with_origin(astrid_events::ipc::MessageOrigin::LocalSocket);
+        kernel.event_bus.publish(astrid_events::AstridEvent::Ipc {
+            metadata: astrid_events::EventMetadata::new("test"),
+            message: request,
+        });
+
+        let event = astrid_runtime::time::timeout(Duration::from_secs(2), receiver.recv())
+            .await
+            .expect("mount reply within 2s")
+            .expect("mount reply event");
+        let astrid_events::AstridEvent::Ipc { message, .. } = &*event else {
+            panic!("expected IPC response");
+        };
+        assert_eq!(message.request_owner, Some(owner));
+        assert_eq!(message.topic, response_topic);
+        let IpcPayload::RawJson(value) = &message.payload else {
+            panic!("expected native JSON response");
+        };
+        let response: AdminKernelResponse =
+            serde_json::from_value(value.clone()).expect("typed mount response");
+        assert_eq!(response.request_id.as_deref(), Some(request_id));
+        assert!(matches!(response.body, AdminResponseBody::Error(error)
+            if error == format!("storage mount lease {mount_id} was not found")));
+    }
+
     #[tokio::test]
     async fn terminal_response_is_scoped_to_principal_and_device() {
         let dir = tempfile::tempdir().expect("tempdir");
