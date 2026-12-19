@@ -347,7 +347,7 @@ impl ReplayedMountStartup {
     }
 
     /// Refuse mount management after publication and a prefix of later registry changes.
-    fn reject_retired_after_paged_journal<X,H,M,D,C,Hash,Pin,Decode,HeaderRoot,Read,Acquire,Commit,L,Table,Publish,Advance,Lookup,Authorize,Principal,Session,Stamp,BeforePolicy,Policy,Revoked,Direct,Inherited,Device,AfterPolicy,Directory>(
+    fn reject_retired_after_paged_journal<X,H,M,D,C,Hash,Pin,Decode,HeaderRoot,Read,Acquire,Commit,L,Table,Publish,Advance,Lookup,Authorize,Principal,Session,Stamp,BeforePolicy,Policy,Revoked,Direct,Inherited,DeviceAllow,DeviceDeny,AfterPolicy,Directory>(
         self, regions:&BTreeMap<crate::hosted_volume_region_key::VolumeRegion,crate::hosted_reclaim_crash::PagedJournal<'_,X>>,
         key:&crate::hosted_volume_region_key::VolumeRegion,limit:u64,scheme:root_wire::Scheme,
         decode_owner:D,recode:C,hash:Hash,system:u64,
@@ -373,9 +373,9 @@ impl ReplayedMountStartup {
             Lookup:FnOnce(&Table,&u128)->Option<L>,Authorize:FnOnce(L)->Result<L,()>,
             Stamp:FnOnce(&Session)->Option<[u8;32]>,
             BeforePolicy:FnOnce(&Principal,[u8;32])->bool,
-            Policy:FnOnce(&Principal,u128,Option<[u8;32]>)->Result<(Revoked,Direct,Inherited,Device),()>,
+            Policy:FnOnce(&Principal,u128,Option<[u8;32]>)->Result<(Revoked,Direct,Inherited,bool,DeviceAllow,DeviceDeny),()>,
             Revoked:Fn(&str)->bool+Copy,Direct:Fn(&str)->bool+Copy,
-            Inherited:Fn(&str)->bool+Copy,Device:Fn(&str)->bool+Copy,
+            Inherited:Fn(&str)->bool+Copy,DeviceAllow:Fn(&str)->bool+Copy,DeviceDeny:Fn(&str)->bool+Copy,
             AfterPolicy:FnOnce(&Principal,[u8;32])->bool,
             Directory:FnOnce(&Principal)->Option<[u8;32]>,
         requires
@@ -383,13 +383,14 @@ impl ReplayedMountStartup {
             stamp.requires((session,)),
             forall|uid:Option<[u8;32]>| #[trigger] stamp.ensures((session,),uid)
                 ==> policy.requires((caller,retired,uid)),
-            forall|uid:Option<[u8;32]>,revoked:Revoked,direct:Direct,inherited:Inherited,device:Device|
-                #[trigger] policy.ensures((caller,retired,uid),Ok((revoked,direct,inherited,device)))
+            forall|uid:Option<[u8;32]>,revoked:Revoked,direct:Direct,inherited:Inherited,scoped:bool,allow:DeviceAllow,deny:DeviceDeny|
+                #[trigger] policy.ensures((caller,retired,uid),Ok((revoked,direct,inherited,scoped,allow,deny)))
                     ==> !policy.ensures((caller,retired,uid),Err(()))
                         && (forall|name:&str| #[trigger] revoked.requires((name,)))
                         && (forall|name:&str| #[trigger] direct.requires((name,)))
                         && (forall|name:&str| #[trigger] inherited.requires((name,)))
-                        && (forall|name:&str| #[trigger] device.requires((name,))),
+                        && (forall|name:&str| #[trigger] allow.requires((name,)))
+                        && (forall|name:&str| #[trigger] deny.requires((name,))),
             forall|uid:[u8;32]| #[trigger] stamp.ensures((session,),Some(uid))
                 ==> before_policy.requires((caller,uid)),
             forall|uid:[u8;32]| stamp.ensures((session,),Some(uid))
@@ -465,16 +466,16 @@ impl ReplayedMountStartup {
                         && after_policy.ensures((caller,uid),true),
                     None => true,
                 })
-                &&& exists|revoked:Revoked,direct:Direct,inherited:Inherited,device:Device| {
+                &&& exists|revoked:Revoked,direct:Direct,inherited:Inherited,scoped:bool,allow:DeviceAllow,deny:DeviceDeny| {
                     let grants=witness@.3;
-                    &&& #[trigger] policy.ensures((caller,retired,transport_uid),Ok((revoked,direct,inherited,device)))
+                    &&& #[trigger] policy.ensures((caller,retired,transport_uid),Ok((revoked,direct,inherited,scoped,allow,deny)))
                     &&& (grants.full ==> revoked.ensures(("storage:mount",),false)
-                        && device.ensures(("storage:mount",),true))
+                        && (!scoped || (allow.ensures(("storage:mount",),true) && deny.ensures(("storage:mount",),false))))
                     &&& (grants.write ==> (
                         revoked.ensures(("storage:mount:write",),false)
-                            && device.ensures(("storage:mount:write",),true)
+                            && (!scoped || (allow.ensures(("storage:mount:write",),true) && deny.ensures(("storage:mount:write",),false)))
                         || revoked.ensures(("storage:mount:system:write",),false)
-                            && device.ensures(("storage:mount:system:write",),true)
+                            && (!scoped || (allow.ensures(("storage:mount:system:write",),true) && deny.ensures(("storage:mount:system:write",),false)))
                     ))
                 }
                 &&& result==(Err(false),Err(false),Err(false))
@@ -501,16 +502,17 @@ impl ReplayedMountStartup {
         if !crate::management_caller_uid::check(caller,transport_uid,before_policy) {
             return Err(());
         }
-        let (revoked,direct,inherited,device)=policy(caller,requested,transport_uid)?;
-        assert(policy.ensures((caller,requested,transport_uid),Ok((revoked,direct,inherited,device))));
+        let (revoked,direct,inherited,scoped,allow,deny)=policy(caller,requested,transport_uid)?;
+        assert(policy.ensures((caller,requested,transport_uid),Ok((revoked,direct,inherited,scoped,allow,deny))));
         assert forall|name:&str| #[trigger] revoked.requires((name,)) by {};
         assert forall|name:&str| #[trigger] direct.requires((name,)) by {};
         assert forall|name:&str| #[trigger] inherited.requires((name,)) by {};
-        assert forall|name:&str| #[trigger] device.requires((name,)) by {};
+        assert forall|name:&str| #[trigger] allow.requires((name,)) by {};
+        assert forall|name:&str| #[trigger] deny.requires((name,)) by {};
         let effective=|name:&str| -> (allowed:bool)
             requires revoked.requires((name,)),direct.requires((name,)),
-                inherited.requires((name,)),device.requires((name,)),
-            ensures allowed ==> revoked.ensures((name,),false) && device.ensures((name,),true),
+                inherited.requires((name,)),allow.requires((name,)),deny.requires((name,)),
+            ensures allowed ==> revoked.ensures((name,),false) && (!scoped || (allow.ensures((name,),true) && deny.ensures((name,),false))),
         {
             crate::management_attenuation::intersect(
                 name,
@@ -530,13 +532,25 @@ impl ReplayedMountStartup {
                 },
                 |cap:&str| -> (allowed:bool)
                     requires cap==name,
-                    ensures device.ensures((cap,),allowed),
-                {device(cap)},
+                    ensures allowed && scoped ==> allow.ensures((cap,),true) && deny.ensures((cap,),false),
+                {
+                    crate::management_attenuation::device_allows(
+                        cap,scoped,
+                        |key:&str| -> (allowed:bool)
+                            requires key==cap,
+                            ensures allow.ensures((key,),allowed),
+                        {allow(key)},
+                        |key:&str| -> (denied:bool)
+                            requires key==cap,
+                            ensures deny.ensures((key,),denied),
+                        {deny(key)},
+                    )
+                },
             )
         };
         assert forall|name:&str| #[trigger] effective.requires((name,)) by {
             assert(revoked.requires((name,)) && direct.requires((name,))
-                && inherited.requires((name,)) && device.requires((name,)));
+                && inherited.requires((name,)) && allow.requires((name,)) && deny.requires((name,)));
         };
         let grants=crate::mount_management_authority::MountGrants::from_capabilities(effective);
         crate::management_caller_uid::finish_management(caller,transport_uid,retiring,after_policy)
@@ -599,9 +613,9 @@ impl ReplayedMountStartup {
             effective.ensures(("storage:mount:write",),write)
                 && effective.ensures(("storage:mount:system:write",),system) && grants.write==(write || system);
         assert(grants.write ==> (revoked.ensures(("storage:mount:write",),false)
-            && device.ensures(("storage:mount:write",),true)
+            && (!scoped || (allow.ensures(("storage:mount:write",),true) && deny.ensures(("storage:mount:write",),false)))
             || revoked.ensures(("storage:mount:system:write",),false)
-            && device.ensures(("storage:mount:system:write",),true)));
+            && (!scoped || (allow.ensures(("storage:mount:system:write",),true) && deny.ensures(("storage:mount:system:write",),false)))));
         Ok(((status,sync,revoke),Ghost((witness@,captured,transport_uid,grants))))
     }
 

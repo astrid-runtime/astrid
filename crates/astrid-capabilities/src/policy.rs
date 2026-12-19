@@ -292,10 +292,12 @@ impl<'a> CapabilityCheck<'a> {
     ) -> bool {
         match self.device_scope {
             None | Some(DeviceScope::Full) => true,
-            Some(DeviceScope::Scoped { allow, deny }) => {
-                allow.iter().any(|parent| allow_matches(parent, cap))
-                    && !matches_any(deny.iter().map(String::as_str), cap)
-            },
+            Some(DeviceScope::Scoped { allow, deny }) => attenuation::device_allows(
+                cap,
+                true,
+                |cap| allow.iter().any(|parent| allow_matches(parent, cap)),
+                |cap| matches_any(deny.iter().map(String::as_str), cap),
+            ),
         }
     }
 

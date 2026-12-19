@@ -25,6 +25,19 @@ pub(super) fn principal_allows<Revoked,Direct,Inherited>(
     direct(cap) || inherited(cap)
 }
 
+/// A scoped device must explicitly allow the capability and must not deny it.
+pub(super) fn device_allows<Allow,Deny>(cap:&str,scoped:bool,allow:Allow,deny:Deny) -> (allowed:bool)
+    where Allow:FnOnce(&str)->bool,Deny:FnOnce(&str)->bool,
+    requires scoped ==> allow.requires((cap,)),
+        scoped && allow.ensures((cap,),true) ==> deny.requires((cap,)),
+    ensures !scoped ==> allowed,
+        scoped && allowed ==> allow.ensures((cap,),true) && deny.ensures((cap,),false),
+        scoped && !allowed ==> allow.ensures((cap,),false)
+            || (allow.ensures((cap,),true) && deny.ensures((cap,),true)),
+{
+    !scoped || (allow(cap) && !deny(cap))
+}
+
 pub(super) fn intersect<Principal,Device>(
     cap:&str,principal:Principal,device:Device,
 ) -> (allowed:bool)

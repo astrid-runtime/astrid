@@ -7,6 +7,13 @@ from .common import replace_once
 
 def defects():
     yield (
+        "scoped device allows a capability despite a matching deny",
+        Path("crates/astrid-capabilities/src/policy/attenuation.rs"),
+        lambda text: replace_once(
+            text, "    !scoped || (allow(cap) && !deny(cap))", "    !scoped || allow(cap)",
+        ),
+    )
+    yield (
         "principal grant precedence ignores a matching revocation",
         Path("crates/astrid-capabilities/src/policy/attenuation.rs"),
         lambda text: replace_once(text, "    if revoked(cap) { return false; }", "    if revoked(cap) { return true; }"),
@@ -54,8 +61,8 @@ def defects():
         Path("verification/hosted_wal_mount_startup.rs"),
         lambda text: replace_once(
             text,
-            "        let (revoked,direct,inherited,device)=policy(caller,requested,transport_uid)?;",
-            "        let (revoked,direct,inherited,device)=match policy(caller,requested,transport_uid) {\n"
+            "        let (revoked,direct,inherited,scoped,allow,deny)=policy(caller,requested,transport_uid)?;",
+            "        let (revoked,direct,inherited,scoped,allow,deny)=match policy(caller,requested,transport_uid) {\n"
             "            Ok(capabilities)=>capabilities,\n"
             "            Err(())=>return Ok(((Err(false),Err(false),Err(false)),Ghost((BTreeMap::new(),None,\n"
             "                transport_uid,crate::mount_management_authority::MountGrants {full:false,read:false,write:false})))),\n"
