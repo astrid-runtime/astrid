@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "paged journal read drops the base extents",
+        Path("verification/hosted_reclaim_crash/reclaimed_frame_reader.rs"),
+        lambda text: replace_once(
+            text,
+            "read_recovered_paged_and_overlay(self.media,self.base,self.overlay,offset,end,base_end,buffer)",
+            "read_recovered_paged_and_overlay(self.media,&[],self.overlay,offset,end,base_end,buffer)",
+        ),
+    )
+    yield (
         "layered journal frame reader reports success without assembling the layers",
         Path("verification/hosted_reclaim_crash/reclaimed_frame_reader.rs"),
         lambda text: replace_once(text, "        read_layers(&layers,buffer)?;", "        let _=&layers;"),
