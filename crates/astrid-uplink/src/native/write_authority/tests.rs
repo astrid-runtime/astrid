@@ -125,6 +125,36 @@ fn frame_cannot_resume_writing_after_its_principal_loses_authority() {
     assert_eq!(poll_count.load(Ordering::Relaxed), 2);
 }
 
+#[tokio::test]
+async fn revoked_frame_leaves_only_the_accepted_prefix() {
+    use tokio::io::AsyncReadExt;
+
+    let uid = PrincipalUid::from_bytes([1; 32]);
+    let identity = identity(uid);
+    let live = Arc::new(Mutex::new(true));
+    let authority = authority(&live, uid);
+    let session = session_for(&DeviceSessions::default(), &identity);
+    let (socket, mut peer) = tokio::io::duplex(1);
+    {
+        let mut writer = ScopedWriter::new(socket, &identity, Some(&authority), Some(&session));
+        let mut frame = pin!(crate::native::framing::write_frame(&mut writer, b"reply"));
+        let mut cx = Context::from_waker(Waker::noop());
+        // Accept the four header bytes and the first body byte, one at a time.
+        for expected in [0, 0, 0, 5, b'r'] {
+            assert!(frame.as_mut().poll(&mut cx).is_pending());
+            assert_eq!(peer.read_u8().await.unwrap(), expected);
+        }
+        *live.try_lock().expect("no authority guard across Pending") = false;
+        let Poll::Ready(Err(error)) = frame.as_mut().poll(&mut cx) else {
+            panic!("retiring authority must terminate the partial frame");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    }
+    let mut remainder = Vec::new();
+    peer.read_to_end(&mut remainder).await.unwrap();
+    assert!(remainder.is_empty());
+}
+
 #[test]
 fn flush_and_shutdown_also_require_authority_and_poll_once() {
     let uid = PrincipalUid::from_bytes([1; 32]);
