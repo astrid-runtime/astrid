@@ -772,6 +772,63 @@ fn durable_history_after_delivered_revocation<'a, Decode>(
     Some(retired)
 }
 
+/// Read the watermark from the recovered System root before publishing any
+/// later mount whose identity must remain distinct from the delivered receipt.
+fn replay_reservations_after_delivered_revocation<'a, P: Ord, Decode, Checkpoint>(
+    requested: u128, reply: Option<Result<u128, String>>, scope_live: bool, device_live: bool,
+    body: &'a [u8], wire: &'a [u8], counts: &[usize], limit: usize,
+    topic: &'a str, request_id: &'a str, decode: Decode,
+    live: &mut std::collections::HashMap<u128, u64>,
+    recovered: &crate::hosted_recovered_roots::Loaded<P>, system: &P,
+    captured_root: crate::RootState, overlay: &crate::overlay::OverlayMap, checkpoint: Checkpoint,
+    namespace: u64, acknowledged: u64, frontier: u64, admissions: &[(u64, u128, u64, bool)],
+    missing: u8, mismatch: u8, absent: u8, malformed: u8,
+) -> (out: Option<u128>)
+    where Decode: FnOnce(&'a [u8]) -> Option<(&'a str, Option<&'a str>, Result<u128, u8>)>,
+        Checkpoint: FnOnce(crate::RootState, &[u8]) -> Result<Option<Vec<u8>>, u8>,
+    requires
+        vstd::std_specs::hash::hash_map_inv(old(live)), !old(live)@.contains_key(requested),
+        vstd::std_specs::btree::btree_map_inv(&recovered.roots),
+        vstd::laws_cmp::obeys_cmp::<P>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<P>(),
+        (requested & 0x3fff_ffff_ffff_ffff) | (((requested >> 64) & 3) << 62) == acknowledged as u128,
+        forall|key: &[u8]| key@ == crate::hosted_mount_generation::mount_watermark_address()
+            ==> #[trigger] checkpoint.requires((captured_root, key)),
+        forall|key: &[u8], row: Vec<u8>| key@ == crate::hosted_mount_generation::mount_watermark_address()
+            && #[trigger] checkpoint.ensures((captured_root, key), Ok(Some(row)))
+            ==> frontier >= acknowledged
+                && crate::mount_watermark_codec::decoded_mount_watermark(row@) == Some((namespace, frontier)),
+        overlay.value_at(crate::hosted_mount_generation::mount_watermark_address()) matches Some(Some(row))
+            ==> frontier >= acknowledged
+                && crate::mount_watermark_codec::decoded_mount_watermark(row@) == Some((namespace, frontier)),
+        forall|i: int| 0 <= i < admissions.len() ==>
+            frontier < (#[trigger] admissions@[i]).0
+            && ((admissions@[i].1 & 0x3fff_ffff_ffff_ffff)
+                | (((admissions@[i].1 >> 64) & 3) << 62)) == admissions@[i].0 as u128,
+        forall|input: &'a [u8]| input@ == body@ ==> #[trigger] decode.requires((input,)),
+        forall|input: &'a [u8], decoded: Option<(&'a str, Option<&'a str>, Result<u128, u8>)>|
+            input@ == body@ && #[trigger] decode.ensures((input,), decoded)
+                ==> decoded == Some((topic, Some(request_id), Ok(requested))),
+    ensures
+        out.is_none() ==> final(live)@ == old(live)@,
+        out matches Some(id) ==> id == requested && !final(live)@.contains_key(id)
+            && recovered.roots@.get(*system) == Some(captured_root)
+            && acknowledged <= frontier && reply == Some(Ok(requested)),
+{
+    let retired = deliver_mount_revocation_frame(
+        requested, reply, scope_live, device_live, body, wire, counts, limit,
+        topic, request_id, decode,
+    )?;
+    let watermark = crate::hosted_mount_generation::read_later_mount_watermark(
+        recovered, system, captured_root, overlay, checkpoint,
+        namespace, acknowledged, missing, mismatch, absent, malformed,
+    ).ok()?;
+    if watermark.sequence != frontier { return None; }
+    crate::hosted_mount_id_history::publish_mount_history_without_reviving_retired_id(
+        live, retired, acknowledged, watermark.sequence, admissions,
+    );
+    Some(retired)
+}
+
 /// Replay accepted writes for the exact encoded credential before
 /// admitting its final flush. Counts describe prior accepted writes.
 fn flush_encoded_mount_issuance<'a, Encode, Flush>(

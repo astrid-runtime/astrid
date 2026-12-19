@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "mount publication ignores the selected recovered watermark sequence",
+            Path("verification/hosted_broker_reply.rs"),
+            lambda text: replace_once(
+                text,
+                "        live, retired, acknowledged, watermark.sequence, admissions,",
+                "        live, retired, acknowledged, watermark.sequence.saturating_sub(1), admissions,",
+            ),
+        ),
+        (
             "delivered mount retirement uses an older reservation frontier after recovery",
             Path("verification/hosted_broker_reply.rs"),
             lambda text: replace_once(
