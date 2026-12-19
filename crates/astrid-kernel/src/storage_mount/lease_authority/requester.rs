@@ -83,10 +83,23 @@ pub(crate) fn observe_row<'a, Table, K, Guard, L, Get, CopyLease>(
         forall|guard: &Guard, lease: L| #[trigger] get.ensures((table, id), Some(*guard))
             && #[trigger] copy_lease.ensures((guard,), lease) ==> expected == Some(lease),
     ensures out == expected, out.is_none() ==> get.ensures((table, id), None),
+        out.is_some() ==> exists|guard: Guard, lease: L|
+            #[trigger] get.ensures((table, id), Some(guard)) && #[trigger] copy_lease.ensures((&guard,), lease)
+                && out == Some(lease),
 {
     let guard = get(table, id)?;
     let lease = copy_lease(&guard);
-    Some(lease)
+    let out = Some(lease);
+    proof {
+        assert(exists|observed: Guard, copied: L|
+            #[trigger] get.ensures((table, id), Some(observed))
+                && #[trigger] copy_lease.ensures((&observed,), copied)
+                && out == Some(copied)) by {
+            assert(get.ensures((table, id), Some(guard)));
+            assert(copy_lease.ensures((&guard,), lease));
+        }
+    }
+    out
 }
 
 /// Resolve the requested mount from the same live table supplied by the kernel.
