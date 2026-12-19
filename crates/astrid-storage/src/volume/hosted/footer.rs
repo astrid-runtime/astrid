@@ -21,16 +21,16 @@ pub(super) use prefix::{empty_commit_recoveries_agree, prefix_apply, prefix_row,
 mod record;
 
 pub(super) use record::{
-    AuthenticatedWrite, PayloadHash, PayloadReadError, PayloadSpan, RecordSpan, ScanPayloadError,
-    SelectedPayloadError, TailWriteSpanError, add_record_checksum_prefix, decode_fixed_record,
-    install_authenticated_write, read_fixed_record, read_record_name, read_scan_payload,
+    AuthenticatedWrite, FixedHeader, PayloadHash, PayloadReadError, PayloadSpan, RecordSpan,
+    ScanPayloadError, SelectedPayloadError, TailWriteSpanError, add_record_checksum_prefix,
+    install_authenticated_write, read_framed_header, read_record_name, read_scan_payload,
     select_tail_write_span, verify_buffered_payload, verify_streamed_payload,
 };
 
 #[cfg(verus_keep_ghost)]
 pub(super) use record::{
-    ReplayObservation, final_hash_prefix, record_checksum_prefix, record_fields, record_span,
-    record_word, replay_observation,
+    ReplayObservation, decode_fixed_record, final_hash_prefix, read_fixed_record,
+    record_checksum_prefix, record_fields, record_span, record_word, replay_observation,
 };
 
 #[path = "footer/replay.rs"]

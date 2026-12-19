@@ -114,6 +114,40 @@ pub(in super::super) fn decode_fixed_record(
     Some((span,record_fields(fixed)))
 }
 
+pub(in super::super) enum FixedHeader {
+    Short,
+    Magic,
+    Malformed([u8;75]),
+    Framed(RecordSpan,RecordFields),
+}
+
+/// Frame one positioned header within the supplied durable interval.
+pub(in super::super) fn read_framed_header<M:positional::Media>(
+    media:&M,offset:u64,limit:u64,name_limit:usize,magic:[u8;8],
+) -> (out:Result<FixedHeader,positional::Error<M::Error>>)
+    ensures limit as int-offset<75 ==> out==Ok(FixedHeader::Short),
+        out matches Ok(FixedHeader::Framed(span,fields)) ==> {
+            &&& span.start==offset
+            &&& span.payload_offset as int+span.payload_len==offset as int+span.total
+            &&& offset as int+span.total<=limit
+            &&& exists|fixed:[u8;75]| #[trigger] read_fixed_record.ensures((media,offset),Ok(fixed))
+                && fixed@.take(8)==magic@
+                && decode_fixed_record.ensures((&fixed,offset,limit,name_limit),Some((span,fields)))
+        },
+        out matches Ok(FixedHeader::Malformed(fixed)) ==> read_fixed_record.ensures(
+            (media,offset),Ok(fixed)) && fixed@.take(8)==magic@
+            && decode_fixed_record.ensures((&fixed,offset,limit,name_limit),None),
+{
+    if limit.saturating_sub(offset)<75 { return Ok(FixedHeader::Short); }
+    let fixed=read_fixed_record(media,offset)?;
+    if fixed[..8]!=magic { return Ok(FixedHeader::Magic); }
+    assert(fixed@.take(8) =~= magic@);
+    let Some((span,fields))=decode_fixed_record(&fixed,offset,limit,name_limit) else {
+        return Ok(FixedHeader::Malformed(fixed));
+    };
+    Ok(FixedHeader::Framed(span,fields))
+}
+
 /// Read the name interval from the same positioned media view as the header.
 pub(in super::super) fn read_record_name<M:positional::Media>(media:&M,span:&RecordSpan)
     -> (out:Result<Vec<u8>,positional::Error<M::Error>>)

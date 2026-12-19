@@ -7,6 +7,12 @@ from .common import replace_once
 
 def consumer_defects():
     footer = Path("crates/astrid-storage/src/volume/hosted/footer.rs")
+    record = Path("crates/astrid-storage/src/volume/hosted/footer/record.rs")
+    yield (
+        "volume framed header reads from a different offset",
+        record,
+        lambda s: replace_once(s, "let fixed=read_fixed_record(media,offset)?;", "let fixed=read_fixed_record(media,0)?;"),
+    )
     replay = Path("crates/astrid-storage/src/volume/hosted/footer/replay.rs")
     yield (
         "volume checkpoint loader admits an empty commit as a snapshot",

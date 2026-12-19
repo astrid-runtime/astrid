@@ -461,18 +461,27 @@ fn read_header(file: &File, offset: u64, physical_len: u64) -> io::Result<Option
     }
     #[cfg(test)]
     READ_HEADER_COUNT.with(|count| count.set(count.get().saturating_add(1)));
-    let fixed = read_fixed_record(file, offset)?;
-    if fixed[..RECORD_MAGIC.len()] != RECORD_MAGIC {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("invalid Astrid volume record magic at {offset}"),
-        ));
-    }
-    let Some((span, (sequence, operation, logical_offset, checksum))) =
-        footer::decode_fixed_record(&fixed, offset, physical_len, MAX_REGION_NAME_BYTES)
-    else {
-        let total_len = u64::from_le_bytes(read_array::<8>(&fixed[8..16])?);
-        return handle_bad_length(file, offset, physical_len, total_len, remaining);
+    let (span, (sequence, operation, logical_offset, checksum)) = match footer::read_framed_header(
+        &HostedPositionalFile(file),
+        offset,
+        physical_len,
+        MAX_REGION_NAME_BYTES,
+        RECORD_MAGIC,
+    )
+    .map_err(read_error)?
+    {
+        footer::FixedHeader::Short => return Ok(None),
+        footer::FixedHeader::Magic => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("invalid Astrid volume record magic at {offset}"),
+            ));
+        },
+        footer::FixedHeader::Malformed(fixed) => {
+            let total_len = u64::from_le_bytes(read_array::<8>(&fixed[8..16])?);
+            return handle_bad_length(file, offset, physical_len, total_len, remaining);
+        },
+        footer::FixedHeader::Framed(span, fields) => (span, fields),
     };
     let operation = Operation::decode(operation).ok_or_else(|| {
         io::Error::new(
@@ -868,16 +877,15 @@ fn read_header_without_tail_scan(
     offset: u64,
     physical_len: u64,
 ) -> io::Result<Option<RecordHeader>> {
-    let remaining = physical_len.saturating_sub(offset);
-    if remaining < RECORD_FIXED_BYTES as u64 {
-        return Ok(None);
-    }
-    let fixed = read_fixed_record(file, offset)?;
-    if fixed[..RECORD_MAGIC.len()] != RECORD_MAGIC {
-        return Ok(None);
-    }
-    let Some((span, (sequence, operation, logical_offset, checksum))) =
-        footer::decode_fixed_record(&fixed, offset, physical_len, MAX_REGION_NAME_BYTES)
+    let footer::FixedHeader::Framed(span, (sequence, operation, logical_offset, checksum)) =
+        footer::read_framed_header(
+            &HostedPositionalFile(file),
+            offset,
+            physical_len,
+            MAX_REGION_NAME_BYTES,
+            RECORD_MAGIC,
+        )
+        .map_err(read_error)?
     else {
         return Ok(None);
     };
@@ -922,10 +930,6 @@ impl crate::engine::hosted_positional::Media for HostedPositionalFile<'_> {
         READ_AT_COUNT.with(|count| count.set(count.get().strict_add(1)));
         file_read_at(self.0, buffer, offset)
     }
-}
-
-fn read_fixed_record(file: &File, offset: u64) -> io::Result<[u8; RECORD_FIXED_BYTES]> {
-    footer::read_fixed_record(&HostedPositionalFile(file), offset).map_err(read_error)
 }
 
 pub(super) fn read_exact_at(file: &File, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
