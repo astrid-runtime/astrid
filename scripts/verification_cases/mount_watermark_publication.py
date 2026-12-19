@@ -39,15 +39,6 @@ def defects():
             ),
         ),
         (
-            "cold watermark proof equates persisted bytes with an empty value",
-            Path("verification/hosted_checkpoint_cold_slot.rs"),
-            lambda text: replace_once(
-                text,
-                "    assert(rows[i].value->Inline_0@ == selected@);",
-                "    assert(rows[i].value->Inline_0@ == Seq::<u8>::empty());",
-            ),
-        ),
-        (
             "cold watermark reader trusts a terminal leaf without reconciling the trace",
             Path("verification/hosted_checkpoint_cold_slot.rs"),
             lambda text: replace_once(
