@@ -348,6 +348,15 @@ def defects():
             ),
         ),
         (
+            "WAL mount writer advances despite a watermark comparison miss",
+            Path("verification/hosted_wal_prepared_batch.rs"),
+            lambda text: replace_once(
+                text,
+                "    if current != Some((namespace, sequence)) { return Ok(None); }",
+                "    if false { return Ok(None); }",
+            ),
+        ),
+        (
             "mount watermark reports a reservation on a comparison miss",
             Path("verification/hosted_kv_root_publication.rs"),
             lambda text: replace_once(

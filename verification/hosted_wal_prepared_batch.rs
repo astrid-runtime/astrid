@@ -447,7 +447,7 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media>(
     publication: &Publication<M>, prepared: &crate::root_transition::PreparedRoot<u64, RootState>,
     owner_name: Ghost<spec_fn(u64) -> Seq<u8>>, writer: &mut BTreeMap<u64, RootState>,
     graph: &crate::hosted_kv_root_publication::Graph<u64>, system: u64, previous: RootState,
-    namespace: u64, sequence: u64, delivered: bool,
+    namespace: u64, sequence: u64, delivered: bool, observed: Option<Vec<u8>>,
     predecessor: &crate::delta_writer::DeltaPredecessor, totals: crate::checkpoint_totals::NodeTotals,
     version: crate::ObjectFormatVersion, Ghost(rows): Ghost<Seq<crate::delta_mutation::Mutation>>,
 ) -> (out: Result<Option<u64>, u8>)
@@ -472,9 +472,19 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media>(
                 == Some((namespace, (sequence + 1) as u64)),
     ensures
         btree_map_inv(final(writer)),
-        final(writer)@ == old(writer)@.insert(system, publication.journal.replacement),
-        out == if delivered { Ok(Some((sequence + 1) as u64)) } else { Ok(None) },
+        final(writer)@ == if crate::hosted_mount_generation::contains_native_watermark(observed, namespace, sequence) {
+            old(writer)@.insert(system, publication.journal.replacement)
+        } else { old(writer)@ },
+        out == if delivered && crate::hosted_mount_generation::contains_native_watermark(observed, namespace, sequence) {
+            Ok(Some((sequence + 1) as u64))
+        } else { Ok(None) },
 {
+    let current = match &observed {
+        Some(bytes) => crate::mount_watermark_codec::read_mount_watermark_bytes(bytes.as_slice()),
+        None => None,
+    };
+    if current != Some((namespace, sequence)) { return Ok(None); }
+
     let submissions = vec![crate::group_receipt::Accepted {
         prepared, receipt: system, observer: (),
     }];
@@ -489,7 +499,7 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media>(
     else { return Ok(None); };
     crate::hosted_kv_root_publication::finish_watermark_from_durable_ack(
         graph, &system, previous, namespace, sequence, received, descriptor,
-        true, Some(crate::mount_watermark_codec::encode_mount_watermark_bytes(namespace, sequence)),
+        true, observed,
         predecessor, totals, version, Ghost(rows),
     )
 }
