@@ -37,6 +37,12 @@ Invoke-NativeCargoTest -CargoArgs @(
 
 Invoke-NativeCargoTest -CargoArgs @(
     "test", "--locked", "--target", $Target,
+    "-p", "astrid-storage", "--lib", "principal_state::mount_watermark",
+    "--", "--nocapture"
+)
+
+Invoke-NativeCargoTest -CargoArgs @(
+    "test", "--locked", "--target", $Target,
     "-p", "astrid-storage", "--features", "legacy-surrealkv",
     "principal_state::legacy_snapshot",
     "--", "--nocapture"

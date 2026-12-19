@@ -34,10 +34,7 @@ fn socket_in_home(home: &Path, mount_id: StorageMountId) -> Result<PathBuf, Stri
     }
     crate::platform_fs::validate_private_directory(&directory)
         .map_err(|error| format!("validate private FSKit callback container: {error}"))?;
-    // Preserve all UUID bits while fitting more home-directory names into sun_path.
-    let name =
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(mount_id.as_uuid().as_bytes());
-    let socket = directory.join(name);
+    let socket = directory.join(callback_filename(mount_id));
     let address = nix::libc::sockaddr_un {
         sun_len: 0,
         sun_family: 0,
@@ -47,6 +44,24 @@ fn socket_in_home(home: &Path, mount_id: StorageMountId) -> Result<PathBuf, Stri
         return Err("FSKit callback container path exceeds the Unix socket path limit".to_owned());
     }
     Ok(socket)
+}
+
+fn callback_filename(mount_id: StorageMountId) -> String {
+    let uuid = mount_id.as_uuid();
+    if uuid.get_version_num() == 8 {
+        // Use one ASCII case in case the extension container folds case.
+        // The 26-symbol spelling is disjoint from the 22-symbol legacy names.
+        let mut remaining = uuid.as_u128();
+        let alphabet = b"0123456789abcdefghijklmnopqrstuv";
+        let mut bytes = [b'0'; 26];
+        for digit in bytes.iter_mut().rev() {
+            let index = usize::try_from(remaining & 31).expect("Base32 index fits usize");
+            *digit = alphabet[index];
+            remaining >>= 5;
+        }
+        return bytes.into_iter().map(char::from).collect();
+    }
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(uuid.as_bytes())
 }
 
 /// Validate the exact managed endpoint, including its native socket type and owner.
@@ -95,6 +110,20 @@ mod tests {
             path,
             socket_in_home(home.path(), StorageMountId::new()).unwrap()
         );
+    }
+
+    #[test]
+    fn durable_callback_name_preserves_uuid_under_ascii_case_folding() {
+        let version_and_variant = (8_u128 << 76) | (2_u128 << 62);
+        let legacy = callback_filename(StorageMountId::new());
+        assert_eq!(legacy.len(), 22);
+        for bit in (0..128).filter(|bit| !matches!(bit, 62 | 63 | 76..=79)) {
+            let id = version_and_variant | (1_u128 << bit);
+            let name = callback_filename(StorageMountId::from_uuid(uuid::Uuid::from_u128(id)));
+            assert_eq!(name.len(), 26);
+            assert_eq!(name, name.to_ascii_lowercase());
+            assert_eq!(u128::from_str_radix(&name, 32).unwrap(), id);
+        }
     }
 
     #[test]
