@@ -40,6 +40,47 @@ fn observe_reopened_journal<R,P,H,E,D,C,Hash,Observe>(
     Ok((observed,Ghost(scanned)))
 }
 
+/// Open the journal on the selected volume and use the length from that
+/// same open. The observer receives history only from the opened region.
+fn observe_journal_on_volume<V,R,P,H,E,D,C,Hash,Open,Observe>(
+    volume:&V,open:Open,limit:u64,scheme:root_wire::Scheme,
+    decode:D,recode:C,hash:Hash,system:P,expected:RootState,corrupt:E,observe:Observe,
+    Ghost(container):Ghost<int>,Ghost(region):Ghost<Seq<u8>>,Ghost(stable):Ghost<Seq<u8>>,
+) -> (out:Result<(H,Ghost<(R,u64,BTreeMap<P,(RootState,u64)>)>),E>)
+    where R:crate::frame_repair::FrameReader,P:Ord,
+        D:Fn(&[u8])->Option<P>+Copy,C:Fn(&P)->Vec<u8>+Copy,
+        Hash:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
+        Open:FnOnce(&V)->Result<(R,u64),E>,
+        Observe:FnOnce(BTreeMap<P,(RootState,u64)>)->Result<H,E>,
+    requires
+        open.requires((volume,)),obeys_cmp::<P>(),obeys_cmp_concrete_eq::<P>(),
+        forall|reader:R,end:u64| #[trigger] open.ensures((volume,),Ok((reader,end))) ==>
+            reader.target()==(container,region) && reader.position()==0
+                && reader.image()==stable && end==stable.len(),
+        forall|b:&[u8]| #[trigger] decode.requires((b,)),
+        forall|p:&P| #[trigger] recode.requires((p,)),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((crate::arena_frame::ROOT_MAGIC,n,b)),
+        forall|history:BTreeMap<P,(RootState,u64)>|
+            btree_map_inv(&history) && history@.get(system).is_some() && history@[system].0==expected
+                ==> #[trigger] observe.requires((history,)),
+    ensures
+        out matches Ok((floor,witness)) ==> {
+            let (reader,end,history)=witness@;
+            &&& open.ensures((volume,),Ok((reader,end)))
+            &&& reader.target()==(container,region) && reader.image()==stable && end==stable.len()
+            &&& observe.ensures((history,),Ok(floor))
+            &&& history@.get(system).is_some() && history@[system].0==expected
+            &&& crate::hosted_journal_scan::recovered(history@,stable,end,limit,scheme,decode,recode,hash)
+        },
+{
+    let (mut reader,end)=open(volume)?;
+    let ghost original=reader;
+    let (floor,Ghost(scanned))=observe_reopened_journal(
+        &mut reader,end,limit,scheme,decode,recode,hash,system,expected,corrupt,observe,Ghost(stable),
+    )?;
+    Ok((floor,Ghost((original,end,scanned))))
+}
+
 impl ReplayedMountStartup {
     fn observe_installed<H,M,E:Copy,Pin,Decode,HeaderRoot,Read,Acquire>(
         self, system:u64, history:&BTreeMap<u64,(RootState,u64)>, candidate:BTreeMap<u64,RootState>,

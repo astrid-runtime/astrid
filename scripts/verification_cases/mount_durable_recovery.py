@@ -134,6 +134,15 @@ def defects():
             "            && true,",
         ),
     )
+    yield (
+        "startup journal scan ignores its opened region length",
+        Path("verification/hosted_wal_mount_startup.rs"),
+        lambda text: replace_once(
+            text,
+            "        &mut reader,end,limit,scheme,decode,recode,hash,system,expected,corrupt,observe,Ghost(stable),",
+            "        &mut reader,0,limit,scheme,decode,recode,hash,system,expected,corrupt,observe,Ghost(stable),",
+        ),
+    )
     return [
         *mount_reservation_boot.defects(),
         (
