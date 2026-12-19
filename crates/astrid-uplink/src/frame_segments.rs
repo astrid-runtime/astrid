@@ -4,6 +4,31 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Encode the exact frame returned by the message projector.
+pub(super) fn encode_wire_frame<'a, Message, Frame, Bytes, Error, Project, Encode>(
+    message: &'a Message, project: Project, encode: Encode,
+) -> (encoded: Result<Bytes, Error>)
+    where Project: FnOnce(&'a Message) -> Result<Frame, Error>, Encode: FnOnce(Frame) -> Result<Bytes, Error>,
+    requires
+        project.requires((message,)),
+        forall|frame: Frame| #[trigger] project.ensures((message,), Ok(frame))
+            ==> encode.requires((frame,)),
+    ensures (encoded matches Err(error) && project.ensures((message,), Err(error)))
+        || (exists|frame: Frame| #[trigger] project.ensures((message,), Ok(frame))
+            && #[trigger] encode.ensures((frame,), encoded)),
+{
+    let frame = project(message)?;
+    let encoded = encode(frame);
+    proof {
+        assert(exists|projected: Frame| #[trigger] project.ensures((message,), Ok(projected))
+            && #[trigger] encode.ensures((projected,), encoded)) by {
+            assert(project.ensures((message,), Ok(frame)) && encode.ensures((frame,), encoded));
+        }
+    }
+    encoded
+}
+
+
 /// Construct the wire header for this body, rejecting unrepresentable lengths.
 #[expect(clippy::cast_possible_truncation, reason = "Verus checks exact representability of the four wire bytes")]
 pub(super) fn body_prefix(body: &[u8]) -> (prefix: Option<[u8; 4]>)

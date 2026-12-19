@@ -31,6 +31,35 @@ fn native_mount_owner_admission(stamp: Option<u128>, connection: u128, turn: Opt
 
 type EncodedMountReply = (Vec<u8>, Vec<u8>);
 
+// The adapter projects the exact admitted reply fields into the wire object.
+fn encode_admitted_mount_wire_frame<'a, Message, Frame, Fields, Project, Encode>(
+    message: &'a Message, Ghost(fields): Ghost<Fields>, project: Project, encode: Encode,
+    Ghost(wire_fields): Ghost<spec_fn(Frame) -> Fields>,
+) -> (encoded: Result<Vec<u8>, u8>)
+    where Project: FnOnce(&'a Message) -> Result<Frame, u8>, Encode: FnOnce(Frame) -> Result<Vec<u8>, u8>,
+    requires
+        project.requires((message,)),
+        forall|frame: Frame| #[trigger] project.ensures((message,), Ok(frame))
+            ==> wire_fields(frame) == fields && encode.requires((frame,)),
+    ensures encoded.is_ok() ==> exists|frame: Frame|
+        #[trigger] project.ensures((message,), Ok(frame))
+        && #[trigger] encode.ensures((frame,), encoded) && wire_fields(frame) == fields,
+{
+    let encoded = crate::native_frame_segments::encode_wire_frame(message, project, encode);
+    proof {
+        if encoded.is_ok() {
+            let frame = choose|frame: Frame| #[trigger] project.ensures((message,), Ok(frame))
+                && #[trigger] encode.ensures((frame,), encoded);
+            assert(wire_fields(frame) == fields);
+            assert(exists|projected: Frame| #[trigger] project.ensures((message,), Ok(projected))
+                && #[trigger] encode.ensures((projected,), encoded) && wire_fields(projected) == fields) by {
+                assert(project.ensures((message,), Ok(frame)) && encode.ensures((frame,), encoded));
+            }
+        }
+    }
+    encoded
+}
+
 spec fn mount_reply_frame_body(bytes: &[u8], limit: usize, body: &[u8]) -> bool {
     &&& bytes.len() >= 4
     &&& crate::native_frame_segments::declared(bytes@) <= limit

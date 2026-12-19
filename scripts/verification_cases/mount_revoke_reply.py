@@ -7,6 +7,11 @@ from .common import replace_once
 
 def defects():
     yield (
+        "native wire encoding has a reachable projected frame",
+        Path("crates/astrid-uplink/src/frame_segments.rs"),
+        lambda text: replace_once(text, "    let encoded = encode(frame);", "    assert(false);\n    let encoded = encode(frame);"),
+    )
+    yield (
         "native mount replies enter chat payload reconciliation",
         Path("crates/astrid-uplink/src/native/topic_policy.rs"),
         lambda text: replace_once(

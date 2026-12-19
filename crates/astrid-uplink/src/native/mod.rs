@@ -916,9 +916,10 @@ pub(super) async fn write_message(
     writer: &mut (impl AsyncWrite + Unpin),
     message: &IpcMessage,
 ) -> std::io::Result<()> {
-    let frame = message_frame(message)?;
-    let bytes = serde_json::to_vec(&frame)
-        .map_err(|error| std::io::Error::other(format!("serialize IPC message: {error}")))?;
+    let bytes = crate::frame_segments::encode_wire_frame(message, message_frame, |frame| {
+        serde_json::to_vec(&frame)
+            .map_err(|error| std::io::Error::other(format!("serialize IPC message: {error}")))
+    })?;
     tokio::time::timeout(WRITE_TIMEOUT, framing::write_frame(writer, &bytes))
         .await
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "IPC write timed out"))?
