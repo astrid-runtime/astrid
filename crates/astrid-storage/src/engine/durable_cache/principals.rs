@@ -20,18 +20,13 @@ impl<P: Ord> CachedPrincipals<P> {
     pub(super) fn insert(&mut self, principal: Arc<P>) {
         match self {
             Self::Inline(inline) => {
-                if inline.iter().flatten().any(|old| old == &principal) {
-                    return;
-                }
-                if let Some(slot) = inline.iter_mut().find(|slot| slot.is_none()) {
-                    *slot = Some(principal);
-                } else {
-                    let mut shared = BTreeSet::new();
-                    for old in inline.iter_mut().filter_map(Option::take) {
-                        shared.insert(old);
-                    }
-                    shared.insert(principal);
-                    *self = Self::Shared(shared);
+                use super::resident::{InlineInsert, inline_insert, promote_members};
+                match inline_insert(inline, &principal, |old, requested| old == requested) {
+                    InlineInsert::AlreadyPresent => {},
+                    InlineInsert::Vacant(index) => inline[index] = Some(principal),
+                    InlineInsert::Promote => {
+                        *self = Self::Shared(promote_members(std::mem::take(inline), principal));
+                    },
                 }
             },
             Self::Shared(shared) => {
@@ -51,17 +46,16 @@ impl<P: Ord> CachedPrincipals<P> {
     pub(super) fn remove(&mut self, principal: &P) {
         match self {
             Self::Inline(inline) => {
-                if let Some(slot) = inline
-                    .iter_mut()
-                    .find(|slot| slot.as_deref() == Some(principal))
-                {
-                    *slot = None;
-                }
+                *inline = super::resident::remove_inline_member(
+                    std::mem::take(inline),
+                    principal,
+                    |left, right| left == right,
+                );
             },
             Self::Shared(shared) => {
-                shared.remove(principal);
-                if shared.len() <= 1 {
-                    *self = Self::Inline([shared.pop_first(), None, None]);
+                super::resident::remove_shared_member(shared, principal);
+                if let Some(inline) = super::resident::inline_after_removal(shared) {
+                    *self = Self::Inline(inline);
                 }
             },
         }

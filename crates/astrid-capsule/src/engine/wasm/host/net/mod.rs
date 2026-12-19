@@ -46,8 +46,16 @@ use crate::engine::wasm::host_state::{
 pub(crate) mod client_lifecycle;
 mod dns;
 pub(crate) use client_lifecycle::disconnect_remaining_clients;
+mod bind_target;
+mod destinations;
+#[cfg(not(verus_keep_ghost))]
+pub(super) use destinations::{closed_stream, publish_inert_stream};
 pub(crate) mod handshake;
 mod ingress_frame;
+mod reservation;
+pub(crate) use ingress_frame::{
+    PublicationGuard, matches_publication, publication_guard, take_publication,
+};
 mod stream;
 mod tcp_listener;
 #[cfg(test)]
@@ -62,6 +70,9 @@ mod tcp_listener_device_tests;
 mod tcp_stream;
 mod udp_socket;
 mod unix_listener;
+
+mod readiness_table;
+pub(super) use readiness_table::register_pollable;
 
 use stream::CONNECT_TIMEOUT;
 
@@ -81,7 +92,7 @@ impl HostState {
         let reserved = self
             .capsule_net_stream_count
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                (count < MAX_ACTIVE_STREAMS).then_some(count + 1)
+                reservation::reserve(count, MAX_ACTIVE_STREAMS)
             })
             .is_ok();
         if reserved {
@@ -233,20 +244,22 @@ pub(super) struct PendingTcpAccepted {
 
 impl Drop for PendingTcpConnection {
     fn drop(&mut self) {
-        if self.connection.get_mut().is_some() {
-            let decremented =
-                self.stream_count
-                    .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                        count.checked_sub(1)
-                    });
-            debug_assert!(decremented.is_ok(), "pending TCP quota underflow");
-            let local = self.local_stream_count.fetch_update(
+        let stream_count = &self.stream_count;
+        let local_stream_count = &self.local_stream_count;
+        let _ = reservation::take_pending_for_release(self.connection.get_mut(), || {
+            let global = stream_count.fetch_update(
                 Ordering::AcqRel,
                 Ordering::Acquire,
-                |count| count.checked_sub(1),
+                reservation::release_count,
+            );
+            debug_assert!(global.is_ok(), "pending TCP quota underflow");
+            let local = local_stream_count.fetch_update(
+                Ordering::AcqRel,
+                Ordering::Acquire,
+                reservation::release_count,
             );
             debug_assert!(local.is_ok(), "pending local TCP quota underflow");
-        }
+        });
     }
 }
 
@@ -285,18 +298,32 @@ pub(super) fn validate_host(host: &str) -> Result<(), ErrorCode> {
     Ok(())
 }
 
-/// Whether a TCP-bind host names a loopback interface. Capsule-hosted
-/// servers are confined to loopback (see `bind_tcp`): `127.0.0.0/8`, `::1`,
-/// or the literal `localhost`. A hostname other than `localhost` is refused
-/// rather than resolved — binding must name a concrete local interface, and
-/// resolving arbitrary names for a bind target is an SSRF-shaped footgun.
-pub(super) fn is_loopback_bind_host(host: &str) -> bool {
-    if host.eq_ignore_ascii_case("localhost") {
-        return true;
+/// Parse a concrete loopback TCP bind target without consulting name service.
+fn bind_target(host: &str, port: u16) -> Option<bind_target::Target> {
+    let ip = if host.eq_ignore_ascii_case("localhost") {
+        std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+    } else {
+        host.parse().ok()?
+    };
+    bind_target::Target::admit(ip.into(), port)
+}
+
+impl From<std::net::IpAddr> for bind_target::Address {
+    fn from(ip: std::net::IpAddr) -> Self {
+        match ip {
+            std::net::IpAddr::V4(ip) => Self::V4(ip.to_bits()),
+            std::net::IpAddr::V6(ip) => Self::V6(ip.to_bits()),
+        }
     }
-    host.parse::<std::net::IpAddr>()
-        .map(|ip| ip.is_loopback())
-        .unwrap_or(false)
+}
+
+impl From<bind_target::Address> for std::net::IpAddr {
+    fn from(ip: bind_target::Address) -> Self {
+        match ip {
+            bind_target::Address::V4(bits) => Self::V4(std::net::Ipv4Addr::from_bits(bits)),
+            bind_target::Address::V6(bits) => Self::V6(std::net::Ipv6Addr::from_bits(bits)),
+        }
+    }
 }
 
 /// Classify a tokio io::Error into the typed `net::ErrorCode`.
@@ -580,11 +607,11 @@ impl net::Host for HostState {
         // mirrors `connect-tcp`, which runs its `is_safe_ip` airlock AFTER the
         // capability gate. A non-loopback bind is refused here, not silently
         // downgraded.
-        if !is_loopback_bind_host(&host) {
+        let Some(target) = bind_target(&host, port) else {
             let reason = "non-loopback TCP bind refused (capsule servers are loopback-only)";
             audit_net_bind(self, &bind_addr, HostAuditOutcome::Failed(reason));
             return Err(ErrorCode::AirlockRejected);
-        }
+        };
         admit_net(self, HostAuditEvent::NetBind { addr: &bind_addr })?;
 
         // Resolve the listener via the shared registry so a run-loop capsule's
@@ -610,11 +637,9 @@ impl net::Host for HostState {
         // map it to a non-loopback address. Bind a concrete loopback literal.
         // Normalized BEFORE the registry key so `localhost` and `127.0.0.1`
         // dedupe onto one entry rather than racing for the same OS port.
-        let host = if host.eq_ignore_ascii_case("localhost") {
-            "127.0.0.1".to_string()
-        } else {
-            host
-        };
+        let (ip, port) = target.endpoint();
+        let endpoint = std::net::SocketAddr::new(ip.into(), port);
+        let host = endpoint.ip().to_string();
         // Sharing is a worker-Store feature (`share_tcp_listeners`), not a
         // property of the port. N=1 and interceptor HostStates must attempt a
         // real OS bind so a second bind_tcp on the same state is AddressInUse
@@ -632,17 +657,16 @@ impl net::Host for HostState {
         let listener: Arc<tokio::net::TcpListener> = if !shareable {
             let rt = self.runtime_handle.clone();
             let sem = self.blocking_semaphore.clone();
-            let host_owned = host.clone();
             let bind_result: Result<tokio::net::TcpListener, std::io::Error> =
                 util::bounded_block_on(&rt, &sem, async move {
-                    tokio::net::TcpListener::bind((host_owned.as_str(), port)).await
+                    tokio::net::TcpListener::bind(endpoint).await
                 });
             match bind_result {
                 Ok(l) => {
                     if self
                         .tcp_listener_count
                         .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                            (count < MAX_ACTIVE_TCP_LISTENERS).then_some(count + 1)
+                            reservation::reserve(count, MAX_ACTIVE_TCP_LISTENERS)
                         })
                         .is_err()
                     {
@@ -682,10 +706,9 @@ impl net::Host for HostState {
                 dashmap::mapref::entry::Entry::Vacant(vacant) => {
                     let rt = self.runtime_handle.clone();
                     let sem = self.blocking_semaphore.clone();
-                    let host_owned = host.clone();
                     let bind_result: Result<tokio::net::TcpListener, std::io::Error> =
                         util::bounded_block_on(&rt, &sem, async move {
-                            tokio::net::TcpListener::bind((host_owned.as_str(), port)).await
+                            tokio::net::TcpListener::bind(endpoint).await
                         });
                     match bind_result {
                         Ok(l) => {
@@ -694,7 +717,7 @@ impl net::Host for HostState {
                             if self
                                 .tcp_listener_count
                                 .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                                    (count < MAX_ACTIVE_TCP_LISTENERS).then_some(count + 1)
+                                    reservation::reserve(count, MAX_ACTIVE_TCP_LISTENERS)
                                 })
                                 .is_err()
                             {
@@ -734,10 +757,15 @@ impl net::Host for HostState {
                 quota: Arc::clone(&self.tcp_listener_count),
             });
         }
-        let actual_addr = match listener.local_addr() {
-            Ok(addr) if addr.ip().is_loopback() => format!("tcp:{addr}"),
-            Ok(addr) => {
-                let reason = format!("resolved bind escaped loopback: {addr}");
+        let actual_addr = match listener
+            .local_addr()
+            .map(|addr| target.confirm(addr, |a| (a.ip().into(), a.port())))
+        {
+            Ok(Ok(addr)) => {
+                format!("tcp:{addr}")
+            },
+            Ok(Err(addr)) => {
+                let reason = format!("bound TCP endpoint {addr} differs from requested {endpoint}");
                 audit_net_bind(self, &bind_addr, HostAuditOutcome::Failed(&reason));
                 if let Some(share) = share {
                     share.release();
@@ -831,7 +859,8 @@ impl net::Host for HostState {
             audit_net_connect(self, &host, port, &result);
             return result;
         }
-        admit_net(self, HostAuditEvent::NetConnect { host: &host, port })?;
+        let audit = admit_net(self, HostAuditEvent::NetConnect { host: &host, port });
+        let (host, port) = destinations::audited_endpoint(host, port, audit)?;
 
         let rt_handle = self.runtime_handle.clone();
         let blocking_semaphore = self.blocking_semaphore.clone();
@@ -840,71 +869,20 @@ impl net::Host for HostState {
             &blocking_semaphore,
             &cancel_token,
             async {
-                tokio::time::timeout(CONNECT_TIMEOUT, async {
+                let deadline = tokio::time::Instant::now() + CONNECT_TIMEOUT;
+                stream::before_connect_deadline(deadline, async {
                     let addrs: Vec<std::net::SocketAddr> =
                         tokio::net::lookup_host((host.as_str(), port))
                             .await
                             .map_err(|_| ErrorCode::NameUnresolvable)?
                             .collect();
-                    if addrs.is_empty() {
-                        return Err(ErrorCode::NameUnresolvable);
-                    }
-                    for addr in &addrs {
-                        if !is_safe_ip(addr.ip()) {
-                            return Err(ErrorCode::AirlockRejected);
-                        }
-                    }
-                    tokio::net::TcpStream::connect(&addrs[..])
-                        .await
-                        .map_err(map_io_err)
+                    stream::connect_resolved(&addrs, port, is_safe_ip).await
                 })
                 .await
-                .map_err(|_| ErrorCode::Timeout)
-                .and_then(|inner| inner)
             },
         );
 
-        let stream = match connect_result {
-            Some(Ok(s)) => s,
-            Some(Err(e)) => {
-                let result: Result<Resource<TcpStream>, ErrorCode> = Err(e);
-                audit_net_connect(self, &host, port, &result);
-                return result;
-            },
-            None => {
-                let result: Result<Resource<TcpStream>, ErrorCode> = Err(ErrorCode::Closed);
-                audit_net_connect(self, &host, port, &result);
-                return result;
-            },
-        };
-
-        if !self.reserve_net_stream() {
-            drop(stream);
-            let result: Result<Resource<TcpStream>, ErrorCode> = Err(ErrorCode::Quota);
-            audit_net_connect(self, &host, port, &result);
-            return result;
-        }
-
-        let net_stream = NetStream::Tcp(TcpStreamSlot {
-            stream: Arc::new(tokio::sync::Mutex::new(stream)),
-            read_timeout: None,
-            write_timeout: None,
-        });
-        let res = match self.resource_table.push(net_stream) {
-            Ok(res) => res,
-            Err(e) => {
-                self.release_net_stream();
-                // The TCP connect ALREADY SUCCEEDED (the socket is open); the
-                // push consumes and drops the stream here, aborting the
-                // connection. Record the connect as having happened with a
-                // Failed outcome rather than returning silently via `?`.
-                let result: Result<Resource<TcpStream>, ErrorCode> =
-                    Err(ErrorCode::Unknown(format!("resource table: {e}")));
-                audit_net_connect(self, &host, port, &result);
-                return result;
-            },
-        };
-        let result: Result<Resource<TcpStream>, ErrorCode> = Ok(Resource::new_own(res.rep()));
+        let result = stream::finish_outbound(self, connect_result, &cancel_token);
         audit_net_connect(self, &host, port, &result);
         result
     }
@@ -912,7 +890,7 @@ impl net::Host for HostState {
     fn udp_bind(&mut self, _host: String, _port: u16) -> Result<Resource<UdpSocket>, ErrorCode> {
         // UDP bind needs the per-call SSRF airlock + capability gate +
         // capsule UDP socket cap. Port-back lands alongside TcpListener.
-        Err(ErrorCode::CapabilityDenied)
+        destinations::deny_udp(ErrorCode::CapabilityDenied)
     }
 
     fn lookup_host(&mut self, host: String) -> Result<Vec<String>, ErrorCode> {

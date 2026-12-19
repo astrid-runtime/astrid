@@ -12,6 +12,7 @@ use astrid_capsule::capsule::{Capsule, CapsuleId, CapsuleState};
 use astrid_capsule::context::CapsuleContext;
 use astrid_capsule::error::CapsuleResult;
 use astrid_capsule::manifest::CapsuleManifest;
+use astrid_capsule::registry::WasmHash;
 use astrid_core::dirs::AstridHome;
 use astrid_core::groups::{BUILTIN_ADMIN, BUILTIN_AGENT, BUILTIN_RESTRICTED};
 use astrid_core::principal::PrincipalId;
@@ -25,6 +26,9 @@ use tempfile::TempDir;
 
 use super::handlers;
 use crate::Kernel;
+
+#[path = "state_tests_agent_modify/projection_tests.rs"]
+mod projection_tests;
 
 async fn fixture() -> (TempDir, Arc<Kernel>) {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -66,16 +70,23 @@ impl Capsule for UnrestartableCapsule {
     }
 }
 
-async fn seed_unrestartable_capsule(kernel: &Arc<Kernel>, name: &str) {
+async fn seed_unrestartable_capsule(kernel: &Arc<Kernel>, principal: &PrincipalId, name: &str) {
     let id = CapsuleId::new(name).unwrap();
     let mut manifest = CapsuleManifest::default();
     manifest.package.name = name.to_owned();
     manifest.package.version = "1.0.0".to_owned();
+    let artifact = WasmHash::synthetic(id.as_str(), &manifest.package.version);
+    let uid = kernel.principal_directory.uid_for(principal).unwrap();
     kernel
         .capsules
         .write()
         .await
-        .register(Box::new(UnrestartableCapsule { id, manifest }))
+        .register_principal_runtime(
+            Box::new(UnrestartableCapsule { id, manifest }),
+            artifact,
+            principal,
+            uid,
+        )
         .unwrap();
 }
 
@@ -138,7 +149,8 @@ fn assert_success(res: &AdminResponseBody) {
         | AdminResponseBody::AuditAnchorMarked(_)
         | AdminResponseBody::AuditAnchorStatus(_)
         | AdminResponseBody::DistroLock(_)
-        | AdminResponseBody::PairDeviceRevoked { .. } => {},
+        | AdminResponseBody::PairDeviceRevoked { .. }
+        | AdminResponseBody::PairDeviceActivationCancelled { .. } => {},
         AdminResponseBody::Error(msg) => panic!("expected success, got Error: {msg}"),
     }
 }
@@ -153,6 +165,73 @@ fn assert_error_contains(res: &AdminResponseBody, needle: &str) {
         },
         other => panic!("expected Error, got: {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn agent_modify_rejects_a_different_delta_or_a_rebound_target() {
+    use super::{admin_request_method, request_authorization};
+    use astrid_core::PrincipalUid;
+
+    let (_dir, kernel) = fixture().await;
+    let operator = PrincipalId::default();
+    let target = pid("modify-bound-target");
+    let original_uid = PrincipalUid::from_bytes([91; 32]);
+    kernel
+        .principal_directory
+        .register(target.clone(), original_uid)
+        .unwrap();
+    PrincipalProfile::default()
+        .save(&kernel.astrid_home, &target)
+        .unwrap();
+    let request = |group: &str| AdminRequestKind::AgentModify {
+        principal: target.clone(),
+        add_groups: vec![group.to_owned()],
+        remove_groups: Vec::new(),
+        add_capsules: Vec::new(),
+        remove_capsules: Vec::new(),
+    };
+    let kind = request(BUILTIN_AGENT);
+    let missing = handlers::dispatch_with_device(&kernel, &operator, None, kind.clone()).await;
+    assert!(matches!(missing, AdminResponseBody::Error(error) if error.contains("no admission")));
+    let context = request_authorization::AdminAuthorizationContext {
+        caller: &operator,
+        expected_uid: None,
+        device: astrid_events::ipc::DeviceStamp::default(),
+        method: admin_request_method(&kind),
+        required_cap: "agent:modify",
+        target_principal: Some(&target),
+        audit_params: None,
+    };
+    let admitted = request_authorization::authorize_admin_request(&kernel, &context, &kind)
+        .await
+        .unwrap();
+    let wrong_delta =
+        handlers::dispatch_authorized(&kernel, &admitted, request(BUILTIN_RESTRICTED)).await;
+    assert!(
+        matches!(wrong_delta, AdminResponseBody::Error(error) if error.contains("differs from admission"))
+    );
+
+    kernel
+        .principal_directory
+        .rename(original_uid, &target, pid("former-modify-target"))
+        .unwrap();
+    kernel
+        .principal_directory
+        .register(target.clone(), PrincipalUid::from_bytes([92; 32]))
+        .unwrap();
+    let stale = handlers::dispatch_authorized(&kernel, &admitted, kind.clone()).await;
+    assert!(
+        matches!(stale, AdminResponseBody::Error(error) if error.contains("target binding changed"))
+    );
+    let profile = PrincipalProfile::load_required(&kernel.astrid_home, &target).unwrap();
+    assert!(profile.groups.is_empty());
+
+    let fresh = request_authorization::authorize_admin_request(&kernel, &context, &kind)
+        .await
+        .unwrap();
+    assert_success(&handlers::dispatch_authorized(&kernel, &fresh, kind).await);
+    let profile = PrincipalProfile::load_required(&kernel.astrid_home, &target).unwrap();
+    assert_eq!(profile.groups, [BUILTIN_AGENT]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -475,8 +554,8 @@ async fn agent_modify_adds_and_removes_capsules_idempotently() {
 async fn env_mutations_surface_reload_failure_for_loaded_capsule() {
     let (_dir, kernel) = fixture().await;
     let capsule = "env-reload";
-    seed_unrestartable_capsule(&kernel, capsule).await;
     let principal = PrincipalId::default();
+    seed_unrestartable_capsule(&kernel, &principal, capsule).await;
 
     let set = handlers::dispatch(
         &kernel,
@@ -871,76 +950,4 @@ async fn env_set_unloaded_capsule_accepts_sequential_writes() {
     )
     .await;
     assert_success(&second);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn agent_modify_projects_added_capsule_before_return() {
-    // #1972: after adding a published capsule, HTTP inventory must see
-    // Capsule.toml immediately. Do not call discovery helpers that
-    // lazily project, or the old race would still pass.
-    let (_dir, kernel) = fixture().await;
-    let capsule = "modify-visible";
-    publish_env_capsule(&kernel, capsule);
-
-    let principal = pid("modify-visible-agent");
-    let created = super::test_support::dispatch_as_operator(
-        &kernel,
-        &PrincipalId::default(),
-        AdminRequestKind::AgentCreate {
-            name: principal.to_string(),
-            groups: vec![BUILTIN_AGENT.into()],
-            grants: Vec::new(),
-            inherit_from: None,
-            clone_from: None,
-            allow_admin_clone: false,
-        },
-    )
-    .await;
-    assert_success(&created);
-
-    let assigned = handlers::dispatch(
-        &kernel,
-        &PrincipalId::default(),
-        AdminRequestKind::AgentModify {
-            principal: principal.clone(),
-            add_groups: Vec::new(),
-            remove_groups: Vec::new(),
-            add_capsules: vec![capsule.into()],
-            remove_capsules: Vec::new(),
-        },
-    )
-    .await;
-    assert_success(&assigned);
-
-    let uid = kernel.principal_directory.uid_for(&principal).unwrap();
-    let snapshot = kernel
-        .principal_store
-        .as_ref()
-        .expect("principal store")
-        .capsules()
-        .get_snapshot(&astrid_storage::StateOwner::Principal(uid), capsule)
-        .unwrap()
-        .expect("copied snapshot");
-    let digest = blake3::hash(&snapshot.package().archive)
-        .to_hex()
-        .to_string();
-    let target = astrid_capsule_install::resolve_cache_target_dir(
-        &kernel.astrid_home,
-        uid,
-        capsule,
-        &digest,
-        false,
-        None,
-        kernel.workspace_layout(),
-    )
-    .expect("cache target");
-    let manifest_path = target.join("Capsule.toml");
-    assert!(
-        manifest_path.is_file(),
-        "agent.modify must project added capsules before returning; missing {}",
-        manifest_path.display()
-    );
-    let manifest =
-        astrid_capsule::discovery::load_manifest(&manifest_path).expect("load projected manifest");
-    assert_eq!(manifest.package.name, capsule);
 }

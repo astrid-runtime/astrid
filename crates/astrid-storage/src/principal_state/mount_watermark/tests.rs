@@ -37,11 +37,110 @@ async fn mount_watermark_compares_namespace_and_survives_reopen() {
 
 #[test]
 fn mount_watermark_refuses_malformed_records() {
-    assert!(MountWatermark::decode(&[0; 15]).is_err());
-    assert!(MountWatermark::decode(&[0xff; 16]).is_err());
+    assert_eq!(MountWatermark::decode_row(None).unwrap(), None);
+    assert!(MountWatermark::decode_row(Some(vec![0; 15])).is_err());
+    assert!(MountWatermark::decode_row(Some(vec![0xff; 16])).is_err());
     let maximum = MountWatermark {
         namespace: NAMESPACE_LIMIT - 1,
         sequence: u64::MAX,
     };
-    assert_eq!(MountWatermark::decode(&maximum.encode()).unwrap(), maximum);
+    assert_eq!(
+        MountWatermark::decode_row(Some(maximum.encode())).unwrap(),
+        Some(maximum)
+    );
+}
+
+#[tokio::test]
+async fn system_content_publication_preserves_the_mount_watermark() {
+    use crate::filesystem::AstridFilesystem;
+    use crate::principal_state::StateOwner;
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = AstridHome::from_path(directory.path().join("home"));
+    let store = open_runtime_principal_store(&home, unlimited_quota())
+        .await
+        .unwrap();
+    assert!(store.initialize_mount_watermark(7).await.unwrap());
+    let before = store.mount_watermark().await.unwrap().unwrap();
+    let committed = store
+        .advance_mount_watermark(before)
+        .await
+        .unwrap()
+        .unwrap();
+    let content = AstridFilesystem::new(store.content(), StateOwner::System);
+    let path = crate::FilesystemPath::new("mount-watermark-peer").unwrap();
+    content.write(&path, b"system content").unwrap();
+    assert_eq!(store.mount_watermark().await.unwrap(), Some(committed));
+    drop(content);
+    drop(store);
+
+    let reopened = open_runtime_principal_store(&home, unlimited_quota())
+        .await
+        .unwrap();
+    assert_eq!(reopened.mount_watermark().await.unwrap(), Some(committed));
+}
+
+#[test]
+fn acknowledged_watermark_and_system_content_survive_process_exit() {
+    const CHILD_ROOT: &str = "ASTRID_MOUNT_WATERMARK_CRASH_FIXTURE_ROOT";
+    const ACKNOWLEDGED: i32 = 77;
+    const CONTENT: &[u8] = b"acknowledged";
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    if let Some(root) = std::env::var_os(CHILD_ROOT) {
+        runtime.block_on(async {
+            let home = AstridHome::from_path(std::path::Path::new(&root));
+            let store = open_runtime_principal_store(&home, unlimited_quota())
+                .await
+                .unwrap();
+            assert!(store.initialize_mount_watermark(7).await.unwrap());
+            let initial = store.mount_watermark().await.unwrap().unwrap();
+            let committed = store
+                .advance_mount_watermark(initial)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!((committed.namespace(), committed.sequence()), (7, 1));
+            let content = crate::AstridFilesystem::new(store.content(), crate::StateOwner::System);
+            let path = crate::FilesystemPath::new("mount-crash-peer").unwrap();
+            content.write(&path, CONTENT).unwrap();
+            std::process::exit(ACKNOWLEDGED);
+        });
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = AstridHome::from_path(directory.path().join("home"));
+    let test = concat!(
+        module_path!(),
+        "::acknowledged_watermark_and_system_content_survive_process_exit"
+    )
+    .strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
+    .unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test])
+        .env(CHILD_ROOT, home.root())
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(ACKNOWLEDGED),
+        "subprocess stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    runtime.block_on(async {
+        let store = open_runtime_principal_store(&home, unlimited_quota())
+            .await
+            .unwrap();
+        let recovered = store.mount_watermark().await.unwrap().unwrap();
+        assert_eq!((recovered.namespace(), recovered.sequence()), (7, 1));
+        let content = crate::AstridFilesystem::new(store.content(), crate::StateOwner::System);
+        let path = crate::FilesystemPath::new("mount-crash-peer").unwrap();
+        assert_eq!(
+            content.read(&path, 0, CONTENT.len() as u64).unwrap(),
+            CONTENT
+        );
+    });
 }

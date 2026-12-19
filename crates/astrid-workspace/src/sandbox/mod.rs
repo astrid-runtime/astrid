@@ -1,19 +1,40 @@
 use std::ffi::OsString;
+#[cfg(target_os = "linux")]
+use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-#[cfg(target_os = "linux")]
-use std::{fs::File, os::fd::AsRawFd};
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod ancestor;
+#[cfg(target_os = "linux")]
+mod bind_source;
 #[cfg(target_os = "linux")]
 mod bwrap;
+#[cfg(target_os = "linux")]
+mod bwrap_flags;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod command_payload;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod command_payload_native;
+#[cfg(any(target_os = "linux", all(test, unix)))]
+mod launch_report;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod mask_policy;
+mod path_literal;
+mod prefix_policy;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod runtime_media;
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 mod runtime_media_unsupported;
 #[cfg(target_os = "macos")]
 mod seatbelt;
+#[cfg(target_os = "macos")]
+mod seatbelt_profile;
+#[cfg(any(target_os = "linux", all(test, unix)))]
+pub use launch_report::LinuxSandboxLaunchReport;
 mod setup_probe;
+pub use prefix_policy::SandboxPolicy;
 
 #[cfg(target_os = "linux")]
 pub use bwrap::packaged_bwrap_path;
@@ -58,16 +79,15 @@ fn validate_sandbox_str<'a>(path: &'a Path, label: &str) -> io::Result<&'a str> 
             format!("sandbox {label} is not valid UTF-8: {}", path.display()),
         )
     })?;
-    if s.contains(['"', '\\', '\0']) {
-        return Err(io::Error::new(
+    path_literal::checked(s).ok_or_else(|| {
+        io::Error::new(
             io::ErrorKind::InvalidInput,
             format!(
                 "sandbox {label} contains forbidden characters (double-quote, backslash, or null): {}",
                 path.display()
             ),
-        ));
-    }
-    Ok(s)
+        )
+    })
 }
 
 /// A host-verified, read-only file the sandbox materializes inside a spawned
@@ -344,11 +364,12 @@ impl SandboxCommand {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let built_in_masks = Self::masked_paths()?;
         #[cfg(target_os = "linux")]
-        let opened_grants = extra_read_paths
-            .iter()
-            .chain(extra_write_paths)
-            .map(|path| bwrap::open_bind_source(path))
-            .collect::<io::Result<Vec<_>>>()?;
+        let opened_grants = {
+            let read: Vec<_> = extra_read_paths.iter().map(PathBuf::as_path).collect();
+            let write: Vec<_> = extra_write_paths.iter().map(PathBuf::as_path).collect();
+            let requests = bwrap_flags::grant_requests(&read, &write);
+            mask_policy::resolve_pairs(&requests, |request| bwrap::open_bind_source(request.path))?
+        };
         #[cfg(target_os = "linux")]
         if !opened_grants.is_empty() {
             bwrap::require_bind_fd_support()?;
@@ -357,73 +378,71 @@ impl SandboxCommand {
         {
             let home_root = astrid_core::dirs::AstridHome::resolve()?.home_dir();
             let resolved_home_root = resolve_sandbox_path(&home_root)?;
-            let resolved_masks = built_in_masks
-                .iter()
-                .map(|masked| resolve_sandbox_path(masked))
-                .collect::<io::Result<Vec<_>>>()?;
-            let resolved_extra_masks = extra_masks
-                .iter()
-                .map(|masked| resolve_sandbox_path(masked))
-                .collect::<io::Result<Vec<_>>>()?;
+            let extras = collect_mask_paths(extra_masks.iter().map(PathBuf::as_path))?;
+            let built_ins = collect_mask_paths(built_in_masks.iter().map(PathBuf::as_path))?;
             #[cfg(target_os = "linux")]
-            let resolved_grants = opened_grants
-                .iter()
-                .map(|(resolved, _)| Ok(resolved.clone()))
-                .chain(
+            let grants = {
+                let mut pairs: Vec<_> = opened_grants
+                    .iter()
+                    .map(|(request, (resolved, _))| (request.path, resolved.clone()))
+                    .collect();
+                pairs.extend(collect_mask_paths(
                     injections
                         .iter()
-                        .map(|injection| resolve_sandbox_path(&injection.target)),
-                )
-                .collect::<io::Result<Vec<_>>>()?;
+                        .map(|injection| injection.target.as_path()),
+                )?);
+                pairs
+            };
             #[cfg(target_os = "macos")]
-            let resolved_grants = extra_read_paths
-                .iter()
-                .chain(extra_write_paths)
-                .chain(injections.iter().map(|injection| &injection.target))
-                .map(|granted| resolve_sandbox_path(granted))
-                .collect::<io::Result<Vec<_>>>()?;
-            for (granted, resolved_grant) in extra_read_paths
-                .iter()
-                .chain(extra_write_paths)
-                .chain(injections.iter().map(|injection| &injection.target))
-                .zip(&resolved_grants)
-            {
-                if extra_masks
+            let grants = collect_mask_paths(
+                extra_read_paths
                     .iter()
-                    .zip(&resolved_extra_masks)
-                    .any(|(masked, resolved_mask)| {
-                        paths_overlap(granted, masked)
-                            || paths_overlap(resolved_grant, resolved_mask)
+                    .chain(extra_write_paths)
+                    .map(PathBuf::as_path)
+                    .chain(
+                        injections
+                            .iter()
+                            .map(|injection| injection.target.as_path()),
+                    ),
+            )?;
+            let home = mask_policy::PathPair {
+                lexical: home_root.as_path(),
+                resolved: resolved_home_root.as_path(),
+            };
+            mask_policy::check_all(&grants, |&(original, ref resolved)| {
+                let grant = mask_policy::PathPair {
+                    lexical: original,
+                    resolved: resolved.as_path(),
+                };
+                let check_mask = |&(mask, ref resolved_mask): &(&Path, PathBuf), home, kind| {
+                    let allowed = mask_policy::permits(
+                        grant,
+                        mask_policy::PathPair {
+                            lexical: mask,
+                            resolved: resolved_mask.as_path(),
+                        },
+                        home,
+                        paths_overlap,
+                        |left, right| left == right,
+                        Path::starts_with,
+                    );
+                    (!allowed).then(|| {
+                        io::Error::new(
+                            io::ErrorKind::PermissionDenied,
+                            format!("process path {} overlaps {kind}", original.display()),
+                        )
                     })
-                {
-                    return Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        format!(
-                            "process path {} overlaps a copy-on-write mask",
-                            granted.display()
-                        ),
-                    ));
-                }
-                if built_in_masks
-                    .iter()
-                    .zip(&resolved_masks)
-                    .any(|(masked, resolved_mask)| {
-                        (paths_overlap(granted, masked)
-                            || paths_overlap(resolved_grant, resolved_mask))
-                            && !(masked == &home_root
-                                && granted.starts_with(masked)
-                                && resolved_grant.starts_with(&resolved_home_root))
+                };
+                mask_policy::check_all(&extras, |mask| {
+                    check_mask(mask, None, "a copy-on-write mask")
+                })
+                .and_then(|()| {
+                    mask_policy::check_all(&built_ins, |mask| {
+                        check_mask(mask, Some(home), "a sensitive runtime path")
                     })
-                {
-                    return Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        format!(
-                            "process path {} overlaps a sensitive runtime path",
-                            granted.display()
-                        ),
-                    ));
-                }
-            }
+                })
+                .err()
+            })?;
         }
 
         #[cfg(target_os = "linux")]
@@ -435,9 +454,6 @@ impl SandboxCommand {
             // absolute path when the package is absent.
             let path = bwrap::packaged_bwrap_path().unwrap_or("/usr/bin/bwrap");
             let mut bwrap = Command::new(path);
-            if clear_env {
-                bwrap.env_clear();
-            }
             bwrap
                 .arg("--ro-bind").arg("/").arg("/") // Read-only access to host OS (for binaries like /usr/bin/node)
                 .arg("--dev").arg("/dev")           // Standard dev mounts
@@ -479,47 +495,17 @@ impl SandboxCommand {
             // cross-principal home container is masked above. Re-bind only the
             // authorized principal path, then punch through its explicitly
             // declared writable subpaths.
-            for (destination, file) in opened_grants.iter().take(extra_read_paths.len()) {
-                bwrap
-                    .arg("--ro-bind-fd")
-                    .arg(file.as_raw_fd().to_string())
-                    .arg(destination);
-            }
-            for (destination, file) in opened_grants.iter().skip(extra_read_paths.len()) {
-                bwrap
-                    .arg("--bind-fd")
-                    .arg(file.as_raw_fd().to_string())
-                    .arg(destination);
-            }
+            bwrap_flags::append_binds(&mut bwrap, &opened_grants);
 
             let held_grants = opened_grants
                 .into_iter()
-                .map(|(_, file)| std::sync::Arc::new(file))
+                .map(|(_, (_, file))| std::sync::Arc::new(file))
                 .collect();
             bwrap::inherit_bind_sources(&mut bwrap, held_grants);
 
-            bwrap
-                .arg("--unshare-all")               // Drop namespaces (network, pid, etc.)
-                .arg("--share-net")                 // Re-enable network so npm/cargo can fetch
-                .arg("--die-with-parent"); // Prevent orphan processes
+            bwrap.args(bwrap_flags::native_process_suffix(OsString::from));
 
-            // Extract the original command and args, and append them to bwrap
-            bwrap.arg(inner_cmd.get_program());
-            for arg in inner_cmd.get_args() {
-                bwrap.arg(arg);
-            }
-
-            // Inherit the env and current_dir from the original command
-            for (k, v) in inner_cmd.get_envs() {
-                if let Some(v) = v {
-                    bwrap.env(k, v);
-                } else {
-                    bwrap.env_remove(k);
-                }
-            }
-            if let Some(dir) = inner_cmd.get_current_dir() {
-                bwrap.current_dir(dir);
-            }
+            command_payload_native::append(&mut bwrap, inner_cmd, clear_env);
 
             Ok(bwrap)
         }
@@ -572,28 +558,9 @@ impl SandboxCommand {
             let prefix = config.build_seatbelt_prefix()?;
 
             let mut sb_cmd = Command::new(&prefix.program);
-            if clear_env {
-                sb_cmd.env_clear();
-            }
             sb_cmd.args(&prefix.args);
 
-            // Append the original program and its arguments.
-            sb_cmd.arg(inner_cmd.get_program());
-            for arg in inner_cmd.get_args() {
-                sb_cmd.arg(arg);
-            }
-
-            // Inherit env and working directory from the original command.
-            for (k, v) in inner_cmd.get_envs() {
-                if let Some(v) = v {
-                    sb_cmd.env(k, v);
-                } else {
-                    sb_cmd.env_remove(k);
-                }
-            }
-            if let Some(dir) = inner_cmd.get_current_dir() {
-                sb_cmd.current_dir(dir);
-            }
+            command_payload_native::append(&mut sb_cmd, inner_cmd, clear_env);
 
             Ok(sb_cmd)
         }
@@ -620,8 +587,23 @@ impl SandboxCommand {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+fn collect_mask_paths<'a>(
+    paths: impl Iterator<Item = &'a Path>,
+) -> io::Result<Vec<(&'a Path, PathBuf)>> {
+    let paths: Vec<_> = paths.collect();
+    mask_policy::resolve_pairs(&paths, resolve_sandbox_path)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn paths_overlap(left: &Path, right: &Path) -> bool {
     left.starts_with(right) || right.starts_with(left)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl mask_policy::SuffixPath<OsString> for PathBuf {
+    fn append_component(&mut self, component: OsString) {
+        self.push(component);
+    }
 }
 
 /// Resolve symlink aliases before deciding whether a grant reopens a mask.
@@ -629,22 +611,33 @@ fn paths_overlap(left: &Path, right: &Path) -> bool {
 /// canonicalizing the nearest existing ancestor.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn resolve_sandbox_path(path: &Path) -> io::Result<PathBuf> {
-    let mut cursor = path;
-    let mut missing = Vec::new();
-    loop {
-        match cursor.canonicalize() {
-            Ok(mut resolved) => {
-                for component in missing.into_iter().rev() {
-                    resolved.push(component);
-                }
-                return Ok(resolved);
-            },
+    let (mut resolved, missing) = ancestor::find(path, &NativeAncestor)?;
+    mask_policy::restore_suffix(&mut resolved, missing);
+    Ok(resolved)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+struct NativeAncestor;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl<'a> ancestor::Pathfinder<&'a Path, PathBuf, OsString, io::Error> for NativeAncestor {
+    fn observe(
+        &self,
+        path: &'a Path,
+    ) -> ancestor::Observation<&'a Path, PathBuf, OsString, io::Error> {
+        use ancestor::Observation;
+        match path.canonicalize() {
+            Ok(resolved) => Observation::Resolved(resolved),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let name = cursor.file_name().ok_or(error.kind())?;
-                missing.push(name.to_os_string());
-                cursor = cursor.parent().ok_or(error.kind())?;
+                match (path.file_name(), path.parent()) {
+                    (Some(name), Some(parent)) => Observation::Missing {
+                        parent,
+                        component: name.to_os_string(),
+                    },
+                    _ => Observation::Refused(error.kind().into()),
+                }
             },
-            Err(error) => return Err(error),
+            Err(error) => Observation::Refused(error),
         }
     }
 }
@@ -701,40 +694,6 @@ fn unsupported_os_hint() -> &'static str {
     "Astrid currently supports OS-level sandboxing on Linux (bwrap) and \
      macOS (Seatbelt). On other platforms there is no sandbox layer \
      available — native subprocess capsules cannot be safely contained."
-}
-
-/// Operator-side policy controlling what happens when OS-level
-/// sandboxing is unavailable (e.g. `bwrap` missing or
-/// `kernel.apparmor_restrict_unprivileged_userns=1` on Ubuntu 24.04+).
-///
-/// Two-state on purpose. The default is [`SandboxPolicy::Required`] —
-/// refuse to launch unsandboxed subprocesses, matching the security
-/// guarantee the README documents. The only escape hatch is
-/// [`SandboxPolicy::Off`], which silently launches without a sandbox.
-///
-/// There is **no** "warn and fall through" middle state. That was the
-/// pre-#655 behaviour and it is exactly the bug: a soft fallback hides
-/// the fact that the security model isn't applying. Either the sandbox
-/// works (`Required`) or the operator explicitly opted out (`Off`). On
-/// a clean target system the kernel sandbox should always be available;
-/// if it isn't, that's a deployment problem to surface, not paper over.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SandboxPolicy {
-    /// Refuse to launch if the OS-level sandbox cannot be applied.
-    /// [`ProcessSandboxConfig::sandbox_prefix`] returns an error with
-    /// an actionable hint (typically the `sysctl` command on Ubuntu
-    /// 24.04+). This is the default — fail loudly rather than silently
-    /// weaken isolation. Production deployments should always run with
-    /// this policy on a properly configured system.
-    #[default]
-    Required,
-    /// Always launch without an OS-level sandbox, no warning. The
-    /// operator has explicitly accepted that subprocess capsules will
-    /// run with the host user's full reach. Use only for trusted dev
-    /// environments, CI runners where the kernel can't be configured
-    /// for unprivileged namespaces, or other situations where the
-    /// trade-off is documented elsewhere.
-    Off,
 }
 
 impl SandboxPolicy {
@@ -799,6 +758,8 @@ pub struct ProcessSandboxConfig {
     /// Paths to overlay with empty tmpfs (Linux) or exclude (macOS), blocking access.
     hidden_paths: Vec<PathBuf>,
     protected_runtime_home: Option<PathBuf>,
+    #[cfg(target_os = "linux")]
+    protected_lifecycle_control: Option<PathBuf>,
     /// Read-only file injections: host-verified bytes exposed at an in-sandbox
     /// `target`. On macOS the snapshot is materialized at `target` (so
     /// `source == target`) and the profile gets a read-allow plus a trailing
@@ -825,6 +786,8 @@ impl ProcessSandboxConfig {
             allow_network: true,
             hidden_paths: Vec::new(),
             protected_runtime_home: None,
+            #[cfg(target_os = "linux")]
+            protected_lifecycle_control: None,
             ro_injections: Vec::new(),
             policy: SandboxPolicy::from_env(),
         }
@@ -914,63 +877,20 @@ impl ProcessSandboxConfig {
     ///   on Ubuntu 24.04+) and the remediation (`sysctl` command or
     ///   explicit policy override).
     pub fn sandbox_prefix(&self) -> io::Result<Option<SandboxPrefix>> {
-        // Validate before building any platform profile.
-        self.validate_all_paths()?;
-
-        // `Off` short-circuits before any probe so the no-warn contract
-        // is honoured: the operator has explicitly opted out of
-        // subprocess containment and shouldn't see diagnostic noise.
-        if self.policy == SandboxPolicy::Off {
-            return Ok(None);
-        }
-
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        self.validate_protected_runtime_grants()?;
-
-        #[cfg(target_os = "linux")]
-        {
-            if bwrap::bwrap_available() {
-                return self.build_pinned_bwrap_prefix().map(Some);
-            }
-            self.handle_unavailable_sandbox(linux_unavailable_hint())
-        }
-
-        #[cfg(target_os = "macos")]
-        {
-            // Seatbelt is shipped with macOS and effectively always
-            // available; a failure here is genuinely exceptional (e.g.
-            // path validation tripping a sub-builder), so it surfaces
-            // through `build_seatbelt_prefix` regardless of policy.
-            self.build_seatbelt_prefix().map(Some)
-        }
-
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        {
-            self.handle_unavailable_sandbox(unsupported_os_hint())
-        }
+        prefix_policy::select(&mut NativePlatform, self, self.policy)
     }
 
-    /// Apply the configured `SandboxPolicy` when the OS-level sandbox is
-    /// unavailable. Returns `Err` for `Required`, and never called for
-    /// `Off` (handled upstream in [`Self::sandbox_prefix`]).
-    #[cfg(any(
-        target_os = "linux",
-        not(any(target_os = "linux", target_os = "macos"))
-    ))]
-    fn handle_unavailable_sandbox(&self, hint: &str) -> io::Result<Option<SandboxPrefix>> {
-        match self.policy {
-            SandboxPolicy::Required => Err(io::Error::other(format!(
-                "OS-level sandbox unavailable and policy is `required` — \
+    #[cfg(not(target_os = "macos"))]
+    fn unavailable_error(hint: &str) -> io::Error {
+        io::Error::other(format!(
+            "OS-level sandbox unavailable and policy is `required` — \
                  refusing to launch native subprocess capsule without \
                  containment. {hint} To run without the sandbox anyway \
                  (trusted dev environments, CI runners where the kernel \
                  can't be configured), set `ASTRID_SANDBOX_POLICY=off`. \
                  The `required` default exists to keep the security \
                  guarantee documented in the README — see issue #655."
-            ))),
-            // Unreachable: `Off` short-circuits in `sandbox_prefix`.
-            SandboxPolicy::Off => Ok(None),
-        }
+        ))
     }
 
     /// Validate all configured paths for safe use in sandbox profiles.
@@ -990,6 +910,46 @@ impl ProcessSandboxConfig {
             validate_sandbox_str(&inj.target, "injection target")?;
         }
         Ok(())
+    }
+}
+
+struct NativePlatform;
+
+impl prefix_policy::Platform<ProcessSandboxConfig, SandboxPrefix, io::Error> for NativePlatform {
+    fn path_error(&mut self, config: &ProcessSandboxConfig) -> Option<io::Error> {
+        config.validate_all_paths().err()
+    }
+
+    fn prefix(&mut self, config: &ProcessSandboxConfig) -> io::Result<SandboxPrefix> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        config.validate_protected_runtime_grants()?;
+
+        #[cfg(target_os = "linux")]
+        {
+            if bwrap::bwrap_available() {
+                return config.build_pinned_bwrap_prefix();
+            }
+            Err(ProcessSandboxConfig::unavailable_error(
+                linux_unavailable_hint(),
+            ))
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            // Seatbelt is shipped with macOS and effectively always
+            // available; a failure here is genuinely exceptional (e.g.
+            // path validation tripping a sub-builder), so it surfaces
+            // through `build_seatbelt_prefix` regardless of policy.
+            config.build_seatbelt_prefix()
+        }
+
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let _ = config;
+            Err(ProcessSandboxConfig::unavailable_error(
+                unsupported_os_hint(),
+            ))
+        }
     }
 }
 

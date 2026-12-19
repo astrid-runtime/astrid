@@ -1,5 +1,5 @@
 use super::*;
-use crate::content_dag::verified_content_from_certified_membership;
+use crate::content_dag::read_certified_member;
 use crate::engine::InMemoryEngine;
 use crate::kv::tree::header::TreeHeader;
 use crate::kv::tree_tests::TestIdentity;
@@ -29,8 +29,17 @@ fn membership_cannot_authorize_an_unrelated_opened_file() {
     let membership = certificate
         .membership_for_retrieved_file(first.descriptor().file())
         .unwrap();
-    assert!(verified_content_from_certified_membership(first, membership).is_some());
-    assert!(verified_content_from_certified_membership(second, membership).is_none());
+    let read = |opened| {
+        read_certified_member(
+            &context,
+            opened,
+            membership,
+            |_| "read failed",
+            || "wrong member",
+        )
+    };
+    assert_eq!(read(first).unwrap(), vec![0x42; 512 * 1024]);
+    assert_eq!(read(second), Err("wrong member"));
     assert!(
         ValidatedCheckpoint::empty()
             .membership_for_retrieved_file(first.descriptor().file())

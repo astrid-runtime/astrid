@@ -23,8 +23,8 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow};
 use astrid_core::PrincipalId;
 use astrid_core::kernel_api::{
-    AdminKernelRequest, AdminKernelResponse, AdminRequestKind, AdminResponseBody,
-    AgentDeriveKernelRequest, AgentDeriveRequest,
+    AGENT_DERIVE_TOPIC_SUFFIX, AdminKernelRequest, AdminKernelResponse, AdminRequestKind,
+    AdminResponseBody, AgentDeriveKernelRequest, AgentDeriveRequest,
 };
 use astrid_types::Topic;
 use astrid_types::ipc::{IpcMessage, IpcPayload};
@@ -47,65 +47,7 @@ pub struct AdminOutcomeUnknown {
     source: anyhow::Error,
 }
 
-/// Stable wire-name suffix for an [`AdminRequestKind`].
-///
-/// Mirrors `admin_request_method` on the kernel side — the suffix is
-/// the part after `astrid.v1.admin.`. This is the exact string the
-/// kernel router uses to derive the response topic, so the suffix MUST
-/// match between sides.
-#[must_use]
-pub const fn topic_suffix(req: &AdminRequestKind) -> &'static str {
-    match req {
-        AdminRequestKind::AgentCreate { .. } => "agent.create",
-        AdminRequestKind::AgentDelete { .. } => "agent.delete",
-        AdminRequestKind::AgentEnable { .. } => "agent.enable",
-        AdminRequestKind::AgentDisable { .. } => "agent.disable",
-        AdminRequestKind::AgentModify { .. } => "agent.modify",
-        AdminRequestKind::AgentList => "agent.list",
-        AdminRequestKind::UserPrincipalList => "user.principals",
-        AdminRequestKind::UserPrincipalClaim { .. } => "user.principal.claim",
-        AdminRequestKind::QuotaSet { .. } => "quota.set",
-        AdminRequestKind::QuotaAssignUser { .. } => "quota.assign_user",
-        AdminRequestKind::QuotaUserList => "quota.user_list",
-        AdminRequestKind::QuotaGet { .. } => "quota.get",
-        AdminRequestKind::UsageGet { .. } => "usage.get",
-        AdminRequestKind::EnvSet { .. } => "env.set",
-        AdminRequestKind::EnvSetIfAbsent { .. } => "env.set_if_absent",
-        AdminRequestKind::EnvList { .. } => "env.list",
-        AdminRequestKind::EnvDelete { .. } => "env.delete",
-        AdminRequestKind::DistroLockGet { .. } => "distro.lock.get",
-        AdminRequestKind::DistroLockSet { .. } => "distro.lock.set",
-        AdminRequestKind::DistroSelfGrant => "distro.self.grant",
-        AdminRequestKind::GroupCreate { .. } => "group.create",
-        AdminRequestKind::GroupDelete { .. } => "group.delete",
-        AdminRequestKind::GroupModify { .. } => "group.modify",
-        AdminRequestKind::GroupList => "group.list",
-        AdminRequestKind::CapsGrant { .. } => "caps.grant",
-        AdminRequestKind::CapsRevoke { .. } => "caps.revoke",
-        AdminRequestKind::CapsTokenMint { .. } => "caps.token.mint",
-        AdminRequestKind::CapsTokenRevoke { .. } => "caps.token.revoke",
-        AdminRequestKind::CapsTokenList { .. } => "caps.token.list",
-        AdminRequestKind::InviteIssue { .. } => "invite.issue",
-        AdminRequestKind::InviteRedeem { .. } => "invite.redeem",
-        AdminRequestKind::InviteList => "invite.list",
-        AdminRequestKind::InviteRevoke { .. } => "invite.revoke",
-        AdminRequestKind::PairDeviceIssue { .. } => "auth.pair.issue",
-        AdminRequestKind::PairDeviceRedeem { .. } => "auth.pair.redeem",
-        AdminRequestKind::PairDeviceList { .. } => "auth.pair.list",
-        AdminRequestKind::PairDeviceRevoke { .. } => "auth.pair.revoke",
-        AdminRequestKind::AuditStats => "audit.stats",
-        AdminRequestKind::AuditPrune { .. } => "audit.prune",
-        AdminRequestKind::AuditHealth => "audit.health",
-        AdminRequestKind::AuditHeads => "audit.heads",
-        AdminRequestKind::AuditExport(_) => "audit.export",
-        AdminRequestKind::AuditAnchorMark(_) => "audit.anchor_mark",
-        AdminRequestKind::AuditAnchorStatus => "audit.anchor_status",
-        AdminRequestKind::StorageMountIssue { .. } => "storage.mount.issue",
-        AdminRequestKind::StorageMountStatus { .. } => "storage.mount.status",
-        AdminRequestKind::StorageMountSync { .. } => "storage.mount.sync",
-        AdminRequestKind::StorageMountRevoke { .. } => "storage.mount.revoke",
-    }
-}
+pub use astrid_core::kernel_api::admin_topic_suffix as topic_suffix;
 
 /// Build the request topic for an [`AdminRequestKind`].
 #[must_use]
@@ -234,12 +176,8 @@ impl AdminClient {
                 },
             };
 
-            // The host serializes IPC envelopes through `to_guest_bytes`
-            // which strips the `type` tag for `IpcPayload::RawJson`, so
-            // the bytes the uplink sees from the proxy embed the
-            // response directly under `payload` (no `IpcPayload`
-            // wrapper). Match by topic, then deserialize
-            // `AdminKernelResponse` straight out of the `payload` field.
+            // Native RawJson replies embed the typed response directly in
+            // payload. Check the topic before decoding the admin response.
             let raw: Value = match serde_json::from_slice(&frame) {
                 Ok(v) => v,
                 Err(e) => {
@@ -251,7 +189,7 @@ impl AdminClient {
                 .get("topic")
                 .and_then(|t| t.as_str())
                 .unwrap_or_default();
-            if topic != want_response {
+            if !crate::admin_reply::matches_topic(want_response.as_str(), topic) {
                 tracing::debug!(topic = %topic, "ignoring non-matching message");
                 continue;
             }
@@ -273,11 +211,17 @@ impl AdminClient {
             };
             match serde_json::from_value::<AdminKernelResponse>(response_value) {
                 Ok(resp) => {
-                    if resp.request_id.as_deref() == Some(&request_id) {
-                        return Ok(resp.body);
+                    let AdminKernelResponse {
+                        request_id: echoed,
+                        body,
+                    } = resp;
+                    if let Some(body) =
+                        crate::admin_reply::select_body(&request_id, echoed.as_deref(), body)
+                    {
+                        return Ok(body);
                     }
                     tracing::debug!(
-                        echoed = ?resp.request_id,
+                        echoed = ?echoed,
                         expected = %request_id,
                         "ignoring response with non-matching request_id"
                     );
@@ -303,8 +247,8 @@ impl AdminClient {
         request: AgentDeriveRequest,
     ) -> Result<AdminResponseBody> {
         let request_id = Uuid::new_v4().to_string();
-        let topic = Topic::admin_request("agent.derive");
-        let want_response = Topic::admin_response("agent.derive");
+        let topic = Topic::admin_request(AGENT_DERIVE_TOPIC_SUFFIX);
+        let want_response = Topic::admin_response(AGENT_DERIVE_TOPIC_SUFFIX);
         let payload = serde_json::to_value(AgentDeriveKernelRequest {
             request_id: Some(request_id.clone()),
             request,
@@ -484,6 +428,66 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn native_retirement_reply_reaches_only_the_matching_admin_request() {
+        use astrid_core::kernel_api::AdminRetirementReply;
+        use astrid_core::storage_provider::StorageMountId;
+        use tokio::io::AsyncReadExt;
+
+        let (mut client, mut peer) = socket_client(Duration::from_secs(5));
+        let retired = StorageMountId::new();
+        let server = tokio::spawn(async move {
+            let len = peer.read_u32().await.unwrap() as usize;
+            let mut bytes = vec![0; len];
+            peer.read_exact(&mut bytes).await.unwrap();
+            let request: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(request["topic"], "astrid.v1.admin.storage.mount.revoke");
+            let request_id = request["payload"]["request_id"].as_str().unwrap();
+            let expected_topic =
+                response_topic(&AdminRequestKind::StorageMountRevoke { mount_id: retired });
+
+            for (topic, id, mount_id) in [
+                (
+                    response_topic(&AdminRequestKind::StorageMountSync { mount_id: retired }),
+                    Some(request_id),
+                    StorageMountId::new(),
+                ),
+                (
+                    expected_topic.clone(),
+                    Some("stale-request"),
+                    StorageMountId::new(),
+                ),
+                (expected_topic.clone(), None, StorageMountId::new()),
+                (expected_topic, Some(request_id), retired),
+            ] {
+                let response = AdminRetirementReply {
+                    response: AdminKernelResponse::for_request(
+                        id.map(str::to_owned),
+                        AdminResponseBody::Success(serde_json::json!({ "mount_id": mount_id })),
+                    ),
+                    self_retirement: None,
+                };
+                let message = IpcMessage::new(
+                    topic,
+                    IpcPayload::RawJson(serde_json::to_value(response).unwrap()),
+                    Uuid::nil(),
+                );
+                crate::native::write_message(&mut peer, &message)
+                    .await
+                    .unwrap();
+            }
+        });
+
+        let reply = client
+            .request(AdminRequestKind::StorageMountRevoke { mount_id: retired })
+            .await
+            .unwrap();
+        server.await.unwrap();
+        assert!(matches!(reply, AdminResponseBody::Success(value)
+            if value["mount_id"] == serde_json::json!(retired)));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn correlated_replies_stay_on_their_own_paths() {
         let denied = AdminResponseBody::Error("permission denied".into());
         let listed = AdminResponseBody::AgentList(vec![]);
@@ -514,6 +518,71 @@ mod tests {
                 },
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn mount_issue_accepts_only_the_correlated_typed_lease() {
+        use astrid_core::storage_filesystem::StorageMountLeaseV1;
+        use astrid_core::storage_provider::{
+            StorageMountId, StorageProviderAccessV1, StorageProviderViewV1,
+        };
+        use tokio::io::AsyncReadExt;
+
+        let (mut client, mut peer) = socket_client(Duration::from_secs(5));
+        let request = AdminRequestKind::StorageMountIssue {
+            view: StorageProviderViewV1::Admin,
+            access: StorageProviderAccessV1::ReadOnly,
+            provider: "fixture-provider".to_owned(),
+            mountpoint: "/fixture-mount".into(),
+        };
+        let topic = response_topic(&request);
+        let expected = StorageMountLeaseV1 {
+            mount_id: StorageMountId::new(),
+            view: StorageProviderViewV1::Admin,
+            access: StorageProviderAccessV1::ReadOnly,
+            resource_path: "fixture-mount".into(),
+            callback_path: "fixture-callback".into(),
+            lease_token: "fixture-token".to_owned(),
+            expires_at_epoch_secs: 100,
+        };
+        let issued = expected.clone();
+        let server = tokio::spawn(async move {
+            let len = peer.read_u32().await.unwrap() as usize;
+            let mut bytes = vec![0; len];
+            peer.read_exact(&mut bytes).await.unwrap();
+            let wire: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(wire["topic"], "astrid.v1.admin.storage.mount.issue");
+            let request_id = wire["payload"]["request_id"].as_str().unwrap().to_owned();
+
+            let mut unrelated = issued.clone();
+            unrelated.lease_token = "unrelated-token".to_owned();
+            for (id, lease) in [
+                ("unrelated-request".to_owned(), unrelated),
+                (request_id, issued),
+            ] {
+                let frame = serde_json::to_vec(&serde_json::json!({
+                    "topic": &topic,
+                    "payload": AdminKernelResponse {
+                        request_id: Some(id),
+                        body: AdminResponseBody::StorageMountLease(Box::new(lease)),
+                    },
+                }))
+                .unwrap();
+                crate::frame_writer::write_frame(&mut peer, &frame)
+                    .await
+                    .unwrap();
+            }
+        });
+        let response = client.request(request).await.unwrap();
+        server.await.unwrap();
+        let AdminResponseBody::StorageMountLease(lease) = response else {
+            panic!("expected a typed mount lease");
+        };
+        assert_eq!(
+            serde_json::to_value(lease).unwrap(),
+            serde_json::to_value(expected).unwrap()
+        );
     }
 
     #[test]

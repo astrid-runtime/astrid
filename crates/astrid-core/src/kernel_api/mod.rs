@@ -8,9 +8,12 @@
 //! has no dependency on `astrid-core` — it must compile on
 //! `wasm32-unknown-unknown` without dragging in the kernel).
 
+mod admin_route;
 mod agent;
 mod audit_anchor;
 mod audit_export;
+mod audit_reply_capability;
+pub use audit_reply_capability::audit_reply_capability;
 mod capsule_metadata;
 mod impls;
 mod install;
@@ -21,7 +24,8 @@ mod projection_names;
 mod readiness;
 mod response_types;
 mod status;
-pub use agent::{AgentDeriveKernelRequest, AgentDeriveRequest};
+pub use admin_route::{admin_request_method, admin_topic_suffix};
+pub use agent::{AGENT_DERIVE_TOPIC_SUFFIX, AgentDeriveKernelRequest, AgentDeriveRequest};
 pub use audit_anchor::{
     AUDIT_ANCHOR_MARK_MAX_CHAINS, AuditAnchorChainStatus, AuditAnchorEvidence,
     AuditAnchorMarkChain, AuditAnchorMarkOutcome, AuditAnchorMarkRequest, AuditAnchorMarkResult,
@@ -45,9 +49,10 @@ pub use projection_names::{
 };
 pub use readiness::{AgentLoopReadiness, AgentReadinessProbe, CapsuleTopicProbe, MissingImport};
 pub use response_types::{
-    AdminKernelResponse, AdminResponseBody, AgentSummary, AuditHealth, AuditPruneResult,
-    AuditStats, DeviceKeyInfo, DistroCapsuleProvenance, DistroProvenance, GroupSummary,
-    InviteIssued, InviteRedeemed, InviteSummary, PairTokenIssued, PairTokenRedeemed, ResourceUsage,
+    AdminKernelResponse, AdminResponseBody, AdminRetirementReply, AgentSummary, AuditHealth,
+    AuditPruneResult, AuditStats, DeviceKeyInfo, DistroCapsuleProvenance, DistroProvenance,
+    GroupSummary, InviteIssued, InviteRedeemed, InviteSummary, PairTokenIssued, PairTokenRedeemed,
+    ResourceUsage, SelfDeviceRetirement,
 };
 pub use status::{DaemonStatus, PrincipalConnectionCount};
 

@@ -1,68 +1,33 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::convert::Infallible;
+use std::collections::BTreeMap;
 
-use crate::content_dag::{ContentReadError, ContentSource, describe_content};
+use crate::content_dag::{ChunkingProfile, FORMAT_VERSION, file_wire};
 use crate::storage_model::{
     ObjectClass, ObjectFormatVersion, ObjectId, ObjectKind, ObjectRecord, ObjectReference,
-    ReferenceKind, ReferenceLabel,
+    ReferenceLabel,
 };
 
 use super::super::{ContentEntry, ContentName, PrincipalContentError};
+
+use super::leaf_reference::{
+    BRANCH_BYTES, BRANCH_TAG, BranchDecodeError, BranchEntryError, BranchExitError, CatalogState,
+    CheckedEnter, EnterError, EntryDriver, LEAF_FIXED_BYTES, LEAF_TAG, LeafDecodeError,
+    LeafEntryError, LoadEntryError, LookupStep, NodeDecodeError, NodeEntryError, NodeFields,
+    RootValidationError, ValidationError, VisitError, lookup_step, validate_from_driver,
+};
+use super::{CatalogRoot, CatalogSummary, CatalogValidation};
 
 const CATALOG_VERSION: ObjectFormatVersion = match ObjectFormatVersion::new(2) {
     Some(version) => version,
     None => unreachable!(),
 };
-const LEAF_TAG: u8 = 0;
-const BRANCH_TAG: u8 = 1;
-const LEAF_FIXED_BYTES: usize = 17;
-const BRANCH_BYTES: usize = 57;
 const FILE_LABEL: &[u8] = b"file";
 const LEFT_LABEL: &[u8] = b"left";
 const RIGHT_LABEL: &[u8] = b"right";
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct CatalogSummary {
-    pub(crate) logical_bytes: u64,
-    pub(crate) quota_bytes: u64,
-    pub(crate) entries: u64,
-}
-
-impl CatalogSummary {
-    fn combine(left: Self, right: Self) -> Result<Self, PrincipalContentError> {
-        Ok(Self {
-            logical_bytes: left
-                .logical_bytes
-                .checked_add(right.logical_bytes)
-                .ok_or(PrincipalContentError::AccountingOverflow)?,
-            quota_bytes: left
-                .quota_bytes
-                .checked_add(right.quota_bytes)
-                .ok_or(PrincipalContentError::AccountingOverflow)?,
-            entries: left
-                .entries
-                .checked_add(right.entries)
-                .ok_or(PrincipalContentError::AccountingOverflow)?,
-        })
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CatalogValue {
     pub(crate) file: ObjectId,
     pub(crate) logical_bytes: u64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct CatalogRoot {
-    pub(crate) object: ObjectId,
-    pub(crate) summary: CatalogSummary,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct CatalogValidation {
-    pub(crate) root: Option<ObjectId>,
-    pub(crate) summary: CatalogSummary,
 }
 
 #[derive(Debug)]
@@ -89,9 +54,8 @@ impl Node {
     fn summary(&self) -> Result<CatalogSummary, PrincipalContentError> {
         match self {
             Self::Leaf { name, value } => leaf_summary(name, *value),
-            Self::Branch { left, right, .. } => {
-                CatalogSummary::combine(left.summary, right.summary)
-            },
+            Self::Branch { left, right, .. } => CatalogSummary::join(left.summary, right.summary)
+                .ok_or(PrincipalContentError::AccountingOverflow),
         }
     }
 }
@@ -127,26 +91,12 @@ enum BuildTask {
     Join(u64),
 }
 
-enum ValidationVisit {
-    Enter(CatalogRoot, Option<u64>),
-    Exit(ObjectId, Node),
-}
-
-struct ValidatedRange {
-    summary: CatalogSummary,
-    min: ContentName,
-    max: ContentName,
-}
-
 pub(crate) fn root_from_record(
     object: ObjectId,
     record: &ObjectRecord,
 ) -> Result<CatalogRoot, PrincipalContentError> {
     let node = decode_node(object, record)?;
-    Ok(CatalogRoot {
-        object,
-        summary: node.summary()?,
-    })
+    Ok(CatalogRoot::from_summary(object, node.summary()?))
 }
 
 pub(crate) fn lookup(
@@ -158,16 +108,23 @@ pub(crate) fn lookup(
         return Ok(None);
     };
     loop {
-        match decode_node(current.object, &load(current.object)?)? {
-            Node::Leaf {
-                name: existing,
-                value,
-            } => return Ok((existing == *name).then_some(value)),
-            Node::Branch {
-                bit, left, right, ..
-            } => {
-                current = if key_bit(name, bit)? { right } else { left };
-            },
+        let step = lookup_step(current.object, name, |object, name| {
+            match decode_node(object, &load(object)?)? {
+                Node::Leaf {
+                    name: existing,
+                    value,
+                } => Ok(LookupStep::Done(existing.select_value(name, value))),
+                Node::Branch {
+                    bit, left, right, ..
+                } => name
+                    .catalog_child(bit, left, right)
+                    .map(LookupStep::Branch)
+                    .ok_or(PrincipalContentError::AccountingOverflow),
+            }
+        })?;
+        match step {
+            LookupStep::Done(value) => return Ok(value),
+            LookupStep::Branch(next) => current = next,
         }
     }
 }
@@ -451,172 +408,104 @@ fn validate_catalog_root(
     root: CatalogRoot,
     load: &mut impl FnMut(ObjectId) -> Result<ObjectRecord, PrincipalContentError>,
 ) -> Result<CatalogValidation, PrincipalContentError> {
-    let mut stack = vec![ValidationVisit::Enter(root, None)];
-    let mut seen = BTreeSet::new();
-    let mut values = BTreeMap::<ObjectId, ValidatedRange>::new();
-    while let Some(visit) = stack.pop() {
-        match visit {
-            ValidationVisit::Enter(current, parent_bit) => validate_enter(
-                current,
-                parent_bit,
-                load,
-                &mut seen,
-                &mut stack,
-                &mut values,
-            )?,
-            ValidationVisit::Exit(object, node) => {
-                validate_exit(object, &node, &mut values)?;
+    let load = std::cell::RefCell::new(load);
+    let driver = EntryDriver {
+        state: CatalogState::new(),
+        check: |node| check_enter(node, &mut **load.borrow_mut()),
+    };
+    validate_from_driver(root, driver).map_err(|error| match error {
+        ValidationError::Visit(VisitError::Enter(object, error)) => match error {
+            EnterError::Repeated => {
+                invalid(object, "content catalog reuses a node or contains a cycle")
             },
-        }
-    }
-    let validated = values
-        .remove(&root.object)
-        .ok_or_else(|| invalid(root.object, "content catalog root was not validated"))?;
-    if !values.is_empty() || validated.summary != root.summary {
-        return Err(invalid(
-            root.object,
-            "content catalog validation is incomplete",
-        ));
-    }
-    Ok(CatalogValidation {
-        root: Some(root.object),
-        summary: validated.summary,
+            EnterError::Check(error) => error,
+            EnterError::Split => invalid(object, "content catalog branch bits do not increase"),
+        },
+        ValidationError::Visit(VisitError::Exit(object, error)) => branch_exit_error(object, error),
+        ValidationError::Root(RootValidationError::MissingRoot) => {
+            invalid(root.object, "content catalog root was not validated")
+        },
+        ValidationError::Root(RootValidationError::Incomplete) => {
+            invalid(root.object, "content catalog validation is incomplete")
+        },
     })
 }
 
-fn validate_enter(
+fn check_enter(
     current: CatalogRoot,
-    parent_bit: Option<u64>,
     load: &mut impl FnMut(ObjectId) -> Result<ObjectRecord, PrincipalContentError>,
-    seen: &mut BTreeSet<ObjectId>,
-    stack: &mut Vec<ValidationVisit>,
-    values: &mut BTreeMap<ObjectId, ValidatedRange>,
-) -> Result<(), PrincipalContentError> {
-    if !seen.insert(current.object) {
-        return Err(invalid(
-            current.object,
-            "content catalog reuses a node or contains a cycle",
-        ));
-    }
-    let node = decode_node(current.object, &load(current.object)?)?;
-    if node.summary()? != current.summary {
-        return Err(invalid(
-            current.object,
-            "content catalog parent summary disagrees",
-        ));
-    }
-    match &node {
-        Node::Leaf { name, value } => {
-            validate_file_length(*value, load)?;
-            values.insert(
-                current.object,
-                ValidatedRange {
-                    summary: current.summary,
-                    min: name.clone(),
-                    max: name.clone(),
+) -> Result<CheckedEnter, PrincipalContentError> {
+    super::leaf_reference::load_node_entry(
+        current,
+        load,
+        CATALOG_VERSION,
+        |load, object| {
+            let record = load(object)?;
+            Ok((load, record))
+        },
+        |bytes| std::str::from_utf8(bytes).ok(),
+        |load, file, logical_bytes| {
+            validate_file_length(
+                CatalogValue {
+                    file,
+                    logical_bytes,
                 },
-            );
+                load,
+            )
         },
-        Node::Branch {
-            bit, left, right, ..
-        } => {
-            if parent_bit.is_some_and(|parent| *bit <= parent) {
-                return Err(invalid(
-                    current.object,
-                    "content catalog branch bits do not increase",
-                ));
-            }
-            stack.push(ValidationVisit::Exit(current.object, node.clone()));
-            stack.push(ValidationVisit::Enter(*right, Some(*bit)));
-            stack.push(ValidationVisit::Enter(*left, Some(*bit)));
-        },
-    }
-    Ok(())
+    )
+    .map_err(|error| {
+        let error = match error {
+            LoadEntryError::Read(error) => return error,
+            LoadEntryError::Check(error) => error,
+        };
+        match error {
+            NodeEntryError::Decode(error) => decode_node_error(current.object, error),
+            NodeEntryError::Name(error) => PrincipalContentError::InvalidName(error),
+            NodeEntryError::Leaf(LeafEntryError::Overflow)
+            | NodeEntryError::Branch(BranchEntryError::Overflow) => {
+                PrincipalContentError::AccountingOverflow
+            },
+            NodeEntryError::Leaf(LeafEntryError::Summary)
+            | NodeEntryError::Branch(BranchEntryError::Summary) => {
+                invalid(current.object, "content catalog parent summary disagrees")
+            },
+            NodeEntryError::Leaf(LeafEntryError::File(error)) => error,
+        }
+    })
 }
 
-fn validate_exit(
-    object: ObjectId,
-    node: &Node,
-    values: &mut BTreeMap<ObjectId, ValidatedRange>,
-) -> Result<(), PrincipalContentError> {
-    let Node::Branch {
-        bit, left, right, ..
-    } = node
-    else {
-        return Err(invalid(object, "invalid content catalog traversal state"));
-    };
-    let right_value = values
-        .remove(&right.object)
-        .ok_or_else(|| invalid(object, "content catalog right child is missing"))?;
-    let left_value = values
-        .remove(&left.object)
-        .ok_or_else(|| invalid(object, "content catalog left child is missing"))?;
-    if left_value.summary != left.summary || right_value.summary != right.summary {
-        return Err(invalid(object, "content catalog child totals disagree"));
+fn branch_exit_error(object: ObjectId, error: BranchExitError) -> PrincipalContentError {
+    match error {
+        BranchExitError::MissingRight => invalid(object, "content catalog right child is missing"),
+        BranchExitError::MissingLeft => invalid(object, "content catalog left child is missing"),
+        BranchExitError::ChildTotals => invalid(object, "content catalog child totals disagree"),
+        BranchExitError::Partition => invalid(object, "content catalog branch is not canonical"),
+        BranchExitError::Overflow => PrincipalContentError::AccountingOverflow,
     }
-    validate_partition(object, *bit, &left_value, &right_value)?;
-    values.insert(
-        object,
-        ValidatedRange {
-            summary: CatalogSummary::combine(left_value.summary, right_value.summary)?,
-            min: left_value.min,
-            max: right_value.max,
-        },
-    );
-    Ok(())
-}
-
-fn validate_partition(
-    object: ObjectId,
-    bit: u64,
-    left: &ValidatedRange,
-    right: &ValidatedRange,
-) -> Result<(), PrincipalContentError> {
-    if left.max >= right.min
-        || key_bit(&left.min, bit)?
-        || key_bit(&left.max, bit)?
-        || !key_bit(&right.min, bit)?
-        || !key_bit(&right.max, bit)?
-        || first_differing_bit(&left.max, &right.min)? != bit
-    {
-        return Err(invalid(object, "content catalog branch is not canonical"));
-    }
-    Ok(())
 }
 
 fn validate_file_length(
     value: CatalogValue,
     load: &mut impl FnMut(ObjectId) -> Result<ObjectRecord, PrincipalContentError>,
 ) -> Result<(), PrincipalContentError> {
-    let record = load(value.file)?;
-    let source = SingleObjectSource {
-        object: value.file,
-        record,
-    };
-    let descriptor = describe_content(&source, value.file).map_err(|error| match error {
-        ContentReadError::Content(error) => PrincipalContentError::Content(error),
-        ContentReadError::Source(error) => match error {},
-    })?;
-    if descriptor.logical_bytes() != value.logical_bytes {
-        return Err(invalid(
+    file_wire::check_length(
+        value.file,
+        value.logical_bytes,
+        FORMAT_VERSION,
+        load,
+        ChunkingProfile::fastcdc_v2020,
+    )
+    .map_err(|error| match error {
+        file_wire::LengthError::Load(error) => error,
+        file_wire::LengthError::Decode(error) => {
+            PrincipalContentError::Content(error.at(value.file))
+        },
+        file_wire::LengthError::Mismatch => invalid(
             value.file,
             "content catalog and file logical lengths disagree",
-        ));
-    }
-    Ok(())
-}
-
-struct SingleObjectSource {
-    object: ObjectId,
-    record: ObjectRecord,
-}
-
-impl ContentSource for SingleObjectSource {
-    type Error = Infallible;
-
-    fn load_content_object(&self, id: ObjectId) -> Result<Option<ObjectRecord>, Self::Error> {
-        Ok((id == self.object).then(|| self.record.clone()))
-    }
+        ),
+    })
 }
 
 fn descend(
@@ -700,7 +589,8 @@ fn intern_branch(
     identify: &impl Fn(&ObjectRecord) -> ObjectId,
     records: &mut BTreeMap<ObjectId, ObjectRecord>,
 ) -> Result<CatalogRoot, PrincipalContentError> {
-    let summary = CatalogSummary::combine(left.summary, right.summary)?;
+    let summary = CatalogSummary::join(left.summary, right.summary)
+        .ok_or(PrincipalContentError::AccountingOverflow)?;
     let mut bytes = Vec::with_capacity(BRANCH_BYTES);
     bytes.push(BRANCH_TAG);
     bytes.extend_from_slice(&bit.to_le_bytes());
@@ -727,122 +617,63 @@ fn intern(
     identify: &impl Fn(&ObjectRecord) -> ObjectId,
     records: &mut BTreeMap<ObjectId, ObjectRecord>,
 ) -> Result<CatalogRoot, PrincipalContentError> {
-    let object = identify(&record);
-    match records.get(&object) {
-        Some(existing) if existing == &record => {},
-        Some(_) => return Err(invalid(object, "content catalog identity collision")),
-        None => {
-            records.insert(object, record);
-        },
-    }
+    let object = crate::engine::transaction_records::stage(records, record, identify)
+        .map_err(|id| invalid(id, "content catalog identity collision"))?;
     Ok(CatalogRoot { object, summary })
 }
 
 fn decode_node(object: ObjectId, record: &ObjectRecord) -> Result<Node, PrincipalContentError> {
-    if record.kind() != ObjectKind::Directory
-        || record.format_version() != CATALOG_VERSION
-        || record.class() != ObjectClass::Metadata
-    {
-        return Err(invalid(object, "invalid content catalog node type"));
-    }
-    match record.canonical_bytes().first().copied() {
-        Some(LEAF_TAG) => decode_leaf(object, record),
-        Some(BRANCH_TAG) => decode_branch(object, record),
-        _ => Err(invalid(object, "invalid content catalog node tag")),
+    let fields = super::leaf_reference::decode_node_fields(record, CATALOG_VERSION)
+        .map_err(|error| decode_node_error(object, error))?;
+    match fields {
+        NodeFields::Leaf(name_bytes, file, logical_bytes) => Ok(Node::Leaf {
+            name: ContentName::from_bytes(name_bytes)?,
+            value: CatalogValue {
+                file,
+                logical_bytes,
+            },
+        }),
+        NodeFields::Branch((left, right, bit)) => Ok(Node::Branch { bit, left, right }),
     }
 }
 
-fn decode_leaf(object: ObjectId, record: &ObjectRecord) -> Result<Node, PrincipalContentError> {
-    let bytes = record.canonical_bytes();
-    if bytes.len() < LEAF_FIXED_BYTES || record.references().len() != 1 {
-        return Err(invalid(object, "invalid content catalog leaf"));
-    }
-    let logical_bytes = read_u64(bytes, 1)?;
-    let name_len = usize::try_from(read_u64(bytes, 9)?)
-        .map_err(|_| PrincipalContentError::AccountingOverflow)?;
-    if bytes.len() != LEAF_FIXED_BYTES.saturating_add(name_len) {
-        return Err(invalid(
-            object,
-            "content catalog leaf name length disagrees",
-        ));
-    }
-    let reference = &record.references()[0];
-    if reference.kind() != ReferenceKind::Owns || reference.label().as_bytes() != FILE_LABEL {
-        return Err(invalid(
-            object,
-            "content catalog leaf has invalid file reference",
-        ));
-    }
-    if record.logical_bytes() != logical_bytes {
-        return Err(invalid(
-            object,
-            "content catalog leaf logical length disagrees",
-        ));
-    }
-    let name = ContentName::from_bytes(&bytes[LEAF_FIXED_BYTES..])?;
-    Ok(Node::Leaf {
-        name,
-        value: CatalogValue {
-            file: reference.target(),
-            logical_bytes,
+fn decode_node_error(object: ObjectId, error: NodeDecodeError) -> PrincipalContentError {
+    match error {
+        NodeDecodeError::Type => invalid(object, "invalid content catalog node type"),
+        NodeDecodeError::Tag => invalid(object, "invalid content catalog node tag"),
+        NodeDecodeError::Leaf(error) => match error {
+            LeafDecodeError::Shape => invalid(object, "invalid content catalog leaf"),
+            LeafDecodeError::Overflow => PrincipalContentError::AccountingOverflow,
+            LeafDecodeError::NameLength => {
+                invalid(object, "content catalog leaf name length disagrees")
+            },
+            LeafDecodeError::Reference => {
+                invalid(object, "content catalog leaf has invalid file reference")
+            },
+            LeafDecodeError::LogicalLength => {
+                invalid(object, "content catalog leaf logical length disagrees")
+            },
         },
-    })
-}
-
-fn decode_branch(object: ObjectId, record: &ObjectRecord) -> Result<Node, PrincipalContentError> {
-    let bytes = record.canonical_bytes();
-    if bytes.len() != BRANCH_BYTES || record.references().len() != 2 {
-        return Err(invalid(object, "invalid content catalog branch"));
-    }
-    let left_reference = &record.references()[0];
-    let right_reference = &record.references()[1];
-    if left_reference.kind() != ReferenceKind::Owns
-        || left_reference.label().as_bytes() != LEFT_LABEL
-        || right_reference.kind() != ReferenceKind::Owns
-        || right_reference.label().as_bytes() != RIGHT_LABEL
-    {
-        return Err(invalid(
-            object,
-            "content catalog branch has invalid child references",
-        ));
-    }
-    let bit = read_u64(bytes, 1)?;
-    let left_summary = decode_summary(bytes, 9)?;
-    let right_summary = decode_summary(bytes, 33)?;
-    CatalogSummary::combine(left_summary, right_summary)?;
-    if record.logical_bytes() != 0 {
-        return Err(invalid(
-            object,
-            "content catalog branch contributes visible bytes",
-        ));
-    }
-    Ok(Node::Branch {
-        bit,
-        left: CatalogRoot {
-            object: left_reference.target(),
-            summary: left_summary,
+        NodeDecodeError::Branch(error) => match error {
+            BranchDecodeError::Shape => invalid(object, "invalid content catalog branch"),
+            BranchDecodeError::References => invalid(
+                object,
+                "content catalog branch has invalid child references",
+            ),
+            BranchDecodeError::Overflow => PrincipalContentError::AccountingOverflow,
+            BranchDecodeError::VisibleBytes => {
+                invalid(object, "content catalog branch contributes visible bytes")
+            },
         },
-        right: CatalogRoot {
-            object: right_reference.target(),
-            summary: right_summary,
-        },
-    })
+    }
 }
 
 fn leaf_summary(
     name: &ContentName,
     value: CatalogValue,
 ) -> Result<CatalogSummary, PrincipalContentError> {
-    let name_bytes = u64::try_from(name.as_str().len())
-        .map_err(|_| PrincipalContentError::AccountingOverflow)?;
-    Ok(CatalogSummary {
-        logical_bytes: value.logical_bytes,
-        quota_bytes: value
-            .logical_bytes
-            .checked_add(name_bytes)
-            .ok_or(PrincipalContentError::AccountingOverflow)?,
-        entries: 1,
-    })
+    CatalogSummary::leaf(name.as_str().as_bytes(), value.logical_bytes)
+        .ok_or(PrincipalContentError::AccountingOverflow)
 }
 
 fn encode_summary(bytes: &mut Vec<u8>, summary: CatalogSummary) {
@@ -851,62 +682,17 @@ fn encode_summary(bytes: &mut Vec<u8>, summary: CatalogSummary) {
     bytes.extend_from_slice(&summary.entries.to_le_bytes());
 }
 
-fn decode_summary(bytes: &[u8], offset: usize) -> Result<CatalogSummary, PrincipalContentError> {
-    Ok(CatalogSummary {
-        logical_bytes: read_u64(bytes, offset)?,
-        quota_bytes: read_u64(bytes, offset.saturating_add(8))?,
-        entries: read_u64(bytes, offset.saturating_add(16))?,
-    })
-}
-
-fn read_u64(bytes: &[u8], offset: usize) -> Result<u64, PrincipalContentError> {
-    Ok(u64::from_le_bytes(
-        bytes
-            .get(offset..offset.saturating_add(8))
-            .ok_or(PrincipalContentError::AccountingOverflow)?
-            .try_into()
-            .map_err(|_| PrincipalContentError::AccountingOverflow)?,
-    ))
-}
-
 fn first_differing_bit(
     left: &ContentName,
     right: &ContentName,
 ) -> Result<u64, PrincipalContentError> {
-    let limit = left
-        .as_str()
-        .len()
-        .max(right.as_str().len())
-        .checked_add(1)
-        .ok_or(PrincipalContentError::AccountingOverflow)?;
-    for byte_index in 0..limit {
-        let left_byte = terminated_byte(left, byte_index);
-        let right_byte = terminated_byte(right, byte_index);
-        let difference = left_byte ^ right_byte;
-        if difference != 0 {
-            let leading = u64::from(difference.leading_zeros());
-            let byte_bits = u64::try_from(byte_index)
-                .map_err(|_| PrincipalContentError::AccountingOverflow)?
-                .checked_mul(8)
-                .ok_or(PrincipalContentError::AccountingOverflow)?;
-            return byte_bits
-                .checked_add(leading)
-                .ok_or(PrincipalContentError::AccountingOverflow);
-        }
-    }
-    Err(PrincipalContentError::AccountingOverflow)
+    super::leaf_reference::first_key_difference(left.as_str().as_bytes(), right.as_str().as_bytes())
+        .ok_or(PrincipalContentError::AccountingOverflow)
 }
 
 fn key_bit(name: &ContentName, bit: u64) -> Result<bool, PrincipalContentError> {
-    let byte_index =
-        usize::try_from(bit / 8).map_err(|_| PrincipalContentError::AccountingOverflow)?;
-    let within = u8::try_from(bit % 8).map_err(|_| PrincipalContentError::AccountingOverflow)?;
-    let mask = 0x80_u8 >> within;
-    Ok(terminated_byte(name, byte_index) & mask != 0)
-}
-
-fn terminated_byte(name: &ContentName, index: usize) -> u8 {
-    name.as_str().as_bytes().get(index).copied().unwrap_or(0)
+    name.catalog_bit(bit)
+        .ok_or(PrincipalContentError::AccountingOverflow)
 }
 
 fn invalid(object: ObjectId, detail: &'static str) -> PrincipalContentError {

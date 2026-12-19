@@ -26,9 +26,12 @@ use astrid_core::principal::PrincipalId;
 use crate::PrincipalDirectory;
 use crate::kv::ScopedKvStore;
 
+mod create_commit;
 mod deletion;
 mod links;
 mod persistence;
+mod record_binding;
+mod snapshot_address;
 use persistence::PersistedUser;
 
 // Keep these established public items nominally in `identity` while their
@@ -104,12 +107,16 @@ impl KvIdentityStore {
 
     /// Build the KV key for a user record.
     fn user_key(id: Uuid) -> String {
-        format!("user/{id}")
+        Self::user_key_text(snapshot_address::encode_user_key(id.as_bytes()))
+    }
+
+    fn user_key_text(key: Vec<u8>) -> String {
+        String::from_utf8(key).expect("the canonical UUID key contains only ASCII")
     }
 
     /// Build the KV key for a platform link.
     fn link_key(platform: &str, platform_user_id: &str) -> String {
-        format!("link/{platform}/{platform_user_id}")
+        record_binding::link_key(platform, platform_user_id)
     }
 
     /// Build the KV key for a name-to-UUID index entry.
@@ -399,14 +406,24 @@ impl IdentityStore for KvIdentityStore {
         let normalized = normalize_platform(platform);
         let key = Self::link_key(&normalized, platform_user_id);
 
+        match self.resolve_link_snapshot(&key).await? {
+            snapshot_address::RelatedIdentity::Snapshot(user) => return Ok(user),
+            snapshot_address::RelatedIdentity::Compatibility => {},
+        }
+
         let link: Option<FrontendLink> = self
             .kv
             .get_json(&key)
             .await
             .map_err(|e| IdentityError::Storage(e.to_string()))?;
 
-        match link {
-            Some(l) => self.get_user(l.astrid_user_id).await,
+        let bound = link
+            .map(|link| Self::bind_link_address(&key, link))
+            .transpose()
+            .map_err(|error| IdentityError::Storage(error.to_string()));
+        match record_binding::resolve_link(bound, |row| row.astrid_user_id, |id| self.get_user(id))?
+        {
+            Some(work) => work.await,
             None => Ok(None),
         }
     }
@@ -527,6 +544,18 @@ mod principal_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn canonical_user_keys_match_existing_storage_spelling() {
+        let mut bytes = [0; 16];
+        for byte in u8::MIN..=u8::MAX {
+            for (index, position) in bytes.iter_mut().enumerate() {
+                *position = byte.wrapping_add(u8::try_from(index).unwrap());
+            }
+            let id = Uuid::from_bytes(bytes);
+            assert_eq!(KvIdentityStore::user_key(id), format!("user/{id}"));
+        }
+    }
+
     use std::sync::Arc;
 
     use super::*;

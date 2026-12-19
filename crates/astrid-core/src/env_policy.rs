@@ -8,6 +8,9 @@
 //! All enforcement points (hooks, MCP servers, plugins) MUST use this module
 //! rather than maintaining their own inline blocklists.
 
+#[doc(hidden)]
+pub mod native_payload;
+
 /// Env vars that must never be set by untrusted configuration on spawned
 /// child processes.
 const BLOCKED_SPAWN_ENV: &[&str] = &[

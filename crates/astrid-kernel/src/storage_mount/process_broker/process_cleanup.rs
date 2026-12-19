@@ -3,8 +3,8 @@
 use std::path::Path;
 use std::time::Duration;
 
-use super::process_stop::stop_process_provider;
 use super::{Arc, Kernel, PathBuf, PrincipalId, StorageMountId};
+use super::{cleanup_progress, process_stop::stop_process_provider};
 use crate::storage_mount::retire_projection_mounts;
 
 #[cfg(test)]
@@ -68,6 +68,16 @@ impl ProjectionCleanupState {
     }
 }
 
+struct ProjectionRetirementSubject {
+    root: PathBuf,
+    branch: StorageMountId,
+    owner: Option<StorageMountId>,
+    shared: Option<StorageMountId>,
+    workspace_mountpoint: PathBuf,
+    owner_mountpoint: PathBuf,
+    shared_mountpoint: Option<PathBuf>,
+}
+
 pub(super) async fn cleanup_projection_state(
     cleanup_state: Arc<tokio::sync::Mutex<ProjectionCleanupState>>,
 ) -> bool {
@@ -75,44 +85,78 @@ pub(super) async fn cleanup_projection_state(
     if state.cleaned {
         return true;
     }
-    if !stop_projection_providers(&mut state).await {
+    let Some(providers) = stop_projection_providers(&mut state).await else {
         return false;
-    }
-    if !unmount_projection_mounts(&state).await {
+    };
+    let Some(unmounted) = unmount_projection_mounts(providers).await else {
         return false;
-    }
+    };
     let Some(kernel) = state.kernel.upgrade() else {
         tracing::error!("kernel shut down before process storage projection leases were revoked");
         return false;
     };
-    if !revoke_projection_leases(&kernel, &state).await {
-        return false;
-    }
-    if let Err(error) = std::fs::remove_dir_all(&state.mount_root) {
+    let revocation = unmounted
+        .retirement_request(|subject| {
+            retire_projection_mounts(&kernel, subject.branch, subject.owner, subject.shared)
+        })
+        .await;
+    let revoked = match cleanup_progress::revoked(unmounted, revocation) {
+        Ok(receipt) => receipt,
+        Err(error) => {
+            tracing::error!(
+                principal = %state.principal,
+                %error,
+                "failed to retire process storage projection leases; retaining resources"
+            );
+            return false;
+        },
+    };
+    if let Err(error) =
+        cleanup_progress::remove_and_record(revoked, &mut state.cleaned, |subject| {
+            std::fs::remove_dir_all(subject.root)
+        })
+    {
         tracing::error!(%error, "failed to remove process storage projection root");
         return false;
     }
-    state.cleaned = true;
-    true
+    state.cleaned
 }
 
-async fn stop_projection_providers(state: &mut ProjectionCleanupState) -> bool {
+async fn stop_projection_providers(
+    state: &mut ProjectionCleanupState,
+) -> Option<cleanup_progress::StoppedProviders<ProjectionRetirementSubject>> {
     let branch_stopped = stop_running_provider(&mut state.branch).await;
     let owner_stopped = stop_running_provider(&mut state.owner).await;
     let shared_stopped = match state.shared.as_mut() {
-        Some(shared) => stop_running_provider(shared).await,
-        None => true,
+        Some(shared) => Some(stop_running_provider(shared).await),
+        None => None,
     };
-    if branch_stopped && owner_stopped && shared_stopped {
-        return true;
-    }
-    tracing::error!(
+    let stopped = cleanup_progress::stopped(
+        ProjectionRetirementSubject {
+            root: state.mount_root.clone(),
+            branch: state.branch_id,
+            owner: state.owner_id,
+            shared: state.shared_id,
+            workspace_mountpoint: state.branch.mountpoint.clone(),
+            owner_mountpoint: state.owner.mountpoint.clone(),
+            shared_mountpoint: state
+                .shared
+                .as_ref()
+                .map(|provider| provider.mountpoint.clone()),
+        },
         branch_stopped,
         owner_stopped,
         shared_stopped,
-        "native process storage provider teardown failed; retaining private mount resources"
     );
-    false
+    if stopped.is_none() {
+        tracing::error!(
+            branch_stopped,
+            owner_stopped,
+            ?shared_stopped,
+            "native process storage provider teardown failed; retaining private mount resources"
+        );
+    }
+    stopped
 }
 
 async fn stop_running_provider(provider: &mut RunningProvider) -> bool {
@@ -131,56 +175,29 @@ async fn stop_running_provider(provider: &mut RunningProvider) -> bool {
     stopped
 }
 
-async fn unmount_projection_mounts(state: &ProjectionCleanupState) -> bool {
-    let mut ok = true;
-    for mountpoint in projection_mountpoints(state) {
-        if let Err(error) = ensure_unmounted(mountpoint).await {
-            cfg_select! {
-                windows => {
-                    tracing::error!(
-                        %error,
-                        mountpoint = %mountpoint.display(),
-                        "projection mountpoint is still a reparse point after the unmount step"
-                    );
-                }
-                _ => {
-                    tracing::error!(
-                        %error,
-                        mountpoint = %mountpoint.display(),
-                        "failed to unmount process storage projection"
-                    );
-                }
-            }
-            ok = false;
-        }
-    }
-    ok
+async fn unmount_projection_mounts(
+    stopped: cleanup_progress::StoppedProviders<ProjectionRetirementSubject>,
+) -> Option<cleanup_progress::UnmountedProjection<ProjectionRetirementSubject>> {
+    let subject = stopped.subject();
+    let workspace = unmount_projection_mountpoint(&subject.workspace_mountpoint).await;
+    let owner = unmount_projection_mountpoint(&subject.owner_mountpoint).await;
+    let shared = match subject.shared_mountpoint.as_deref() {
+        Some(mountpoint) => Some(unmount_projection_mountpoint(mountpoint).await),
+        None => None,
+    };
+    cleanup_progress::unmounted(stopped, &workspace, &owner, shared.as_ref())
 }
 
-fn projection_mountpoints(state: &ProjectionCleanupState) -> impl Iterator<Item = &Path> {
-    std::iter::once(state.branch.mountpoint.as_path())
-        .chain(std::iter::once(state.owner.mountpoint.as_path()))
-        .chain(
-            state
-                .shared
-                .as_ref()
-                .map(|provider| provider.mountpoint.as_path()),
-        )
-}
-
-async fn revoke_projection_leases(kernel: &Kernel, state: &ProjectionCleanupState) -> bool {
-    let mounts = [Some(state.branch_id), state.owner_id, state.shared_id];
-    match retire_projection_mounts(kernel, mounts.into_iter().flatten()).await {
-        Ok(()) => true,
-        Err(error) => {
-            tracing::error!(
-                principal = %state.principal,
-                %error,
-                "failed to retire process storage projection leases; retaining resources"
-            );
-            false
-        },
+async fn unmount_projection_mountpoint(mountpoint: &Path) -> Result<(), String> {
+    let outcome = ensure_unmounted(mountpoint).await;
+    if let Err(error) = &outcome {
+        tracing::error!(
+            %error,
+            mountpoint = %mountpoint.display(),
+            "failed to unmount process storage projection"
+        );
     }
+    outcome
 }
 
 async fn ensure_unmounted(mountpoint: &Path) -> Result<(), String> {
@@ -188,31 +205,37 @@ async fn ensure_unmounted(mountpoint: &Path) -> Result<(), String> {
         return Ok(());
     }
     if let Err(error) = unmount_known_projection_path(mountpoint).await {
-        if !native_projection_mount_is_active(mountpoint)? {
-            return Ok(());
-        }
-        return Err(error);
+        return cleanup_progress::after_unmount_error(
+            native_projection_mount_is_active(mountpoint)?,
+            error,
+        );
     }
     let deadline = tokio::time::Instant::now()
         .checked_add(UNMOUNT_CONFIRM_TIMEOUT)
         .unwrap_or_else(tokio::time::Instant::now);
     loop {
-        if !native_projection_mount_is_active(mountpoint)? {
-            return Ok(());
+        match cleanup_progress::inspect_unmount(
+            mountpoint,
+            native_projection_mount_is_active,
+            || tokio::time::Instant::now() >= deadline,
+        )? {
+            cleanup_progress::UnmountPoll::Complete => return Ok(()),
+            cleanup_progress::UnmountPoll::Expired => {
+                return Err(cfg_select! {
+                    windows => format!(
+                        "projection mountpoint is still a reparse point after the unmount step: {}",
+                        mountpoint.display()
+                    ),
+                    _ => format!(
+                        "projection mountpoint remains mounted: {}",
+                        mountpoint.display()
+                    ),
+                });
+            },
+            cleanup_progress::UnmountPoll::Pending => {
+                tokio::time::sleep(UNMOUNT_CONFIRM_INTERVAL).await;
+            },
         }
-        if tokio::time::Instant::now() >= deadline {
-            return Err(cfg_select! {
-                windows => format!(
-                    "projection mountpoint is still a reparse point after the unmount step: {}",
-                    mountpoint.display()
-                ),
-                _ => format!(
-                    "projection mountpoint remains mounted: {}",
-                    mountpoint.display()
-                ),
-            });
-        }
-        tokio::time::sleep(UNMOUNT_CONFIRM_INTERVAL).await;
     }
 }
 
@@ -332,14 +355,13 @@ fn unmount_known_projection_path(mountpoint: &Path) -> std::future::Ready<Result
 /// its target in place. Any other removal error fails cleanup.
 #[cfg(windows)]
 fn unlink_residual_projection_junction(mountpoint: &Path) -> Result<(), String> {
-    if !native_projection_mount_is_active(mountpoint)? {
-        return Ok(());
-    }
-    std::fs::remove_dir(mountpoint).map_err(|error| {
-        format!(
-            "unlink residual projection junction {}: {error}",
-            mountpoint.display()
-        )
+    cleanup_progress::unlink_if_active(mountpoint, native_projection_mount_is_active, |selected| {
+        std::fs::remove_dir(selected).map_err(|error| {
+            format!(
+                "unlink residual projection junction {}: {error}",
+                selected.display()
+            )
+        })
     })
 }
 
@@ -388,4 +410,5 @@ fn decode_mountinfo_path(raw: &str) -> Option<PathBuf> {
 }
 
 #[cfg(test)]
+#[path = "process_cleanup/tests.rs"]
 mod tests;

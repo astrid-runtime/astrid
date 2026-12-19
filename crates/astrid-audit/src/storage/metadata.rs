@@ -192,6 +192,7 @@ impl super::KvAuditStorage {
             complete: true,
             segment_key: None,
             segment_accounted: false,
+            http_checked: true,
         };
         let bytes = serde_json::to_vec(&plan)
             .map_err(|error| AuditError::SerializationError(error.to_string()))?;

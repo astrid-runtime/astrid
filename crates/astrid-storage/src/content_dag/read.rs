@@ -322,20 +322,7 @@ pub fn read_opened_content_and_verify<S: ContentSource>(
     source: &S,
     opened: OpenedContent,
 ) -> Result<(Vec<u8>, VerifiedContent), ContentReadError<S::Error>> {
-    let descriptor = opened.descriptor();
-    let (bytes, _) = read_decoded_range(
-        source,
-        descriptor.file(),
-        (
-            descriptor.profile(),
-            descriptor.logical_bytes(),
-            descriptor.chunk_count(),
-            opened.content_root(),
-        ),
-        0,
-        descriptor.logical_bytes(),
-        BoundaryMode::Validate,
-    )?;
+    let bytes = read_full_opened(source, opened, BoundaryMode::Validate)?;
     Ok((bytes, VerifiedContent::new(opened)))
 }
 
@@ -351,22 +338,34 @@ pub fn read_verified_content<S: ContentSource>(
     source: &S,
     verified: VerifiedContent,
 ) -> Result<Vec<u8>, ContentReadError<S::Error>> {
-    let opened = verified.opened_content();
-    let descriptor = opened.descriptor();
-    read_decoded_range(
-        source,
-        descriptor.file(),
-        (
-            descriptor.profile(),
-            descriptor.logical_bytes(),
-            descriptor.chunk_count(),
-            opened.content_root(),
-        ),
-        0,
-        descriptor.logical_bytes(),
-        BoundaryMode::Skip,
+    read_full_opened(source, verified.opened_content(), BoundaryMode::Skip)
+}
+
+fn read_full_opened<S: ContentSource>(
+    source: &S,
+    opened: OpenedContent,
+    boundary_mode: BoundaryMode<'_>,
+) -> Result<Vec<u8>, ContentReadError<S::Error>> {
+    super::file_wire::read_full_bytes(
+        opened,
+        |opened| opened.descriptor().logical_bytes(),
+        |opened, offset, length| {
+            let descriptor = opened.descriptor();
+            read_decoded_range(
+                source,
+                descriptor.file(),
+                (
+                    descriptor.profile(),
+                    descriptor.logical_bytes(),
+                    descriptor.chunk_count(),
+                    opened.content_root(),
+                ),
+                offset,
+                length,
+                boundary_mode,
+            )
+        },
     )
-    .map(|(bytes, _)| bytes)
 }
 
 /// Reconstruct an exact byte range while traversing only overlapping chunks.

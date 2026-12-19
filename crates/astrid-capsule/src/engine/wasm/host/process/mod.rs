@@ -26,6 +26,7 @@
 
 mod audit;
 mod authority;
+mod command;
 mod compat;
 mod context;
 mod handle;
@@ -33,8 +34,12 @@ mod inject;
 mod managed;
 mod persistent;
 mod persistent_command;
+mod process_batch;
+use crate::registry_keys;
+mod spawn_admission;
 mod synchronous;
 mod tracker;
+mod tracker_registry;
 
 use std::collections::VecDeque;
 use std::process::Stdio;
@@ -112,6 +117,15 @@ fn prepare_process_storage_mount(
     op: &str,
     command: &str,
 ) -> Result<Option<ProcessStorageMount>, ErrorCode> {
+    prepare_process_storage_mount_for(state, op, command, || state.effective_principal())
+}
+
+fn prepare_process_storage_mount_for(
+    state: &HostState,
+    op: &str,
+    command: &str,
+    owner: impl FnOnce() -> astrid_core::principal::PrincipalId,
+) -> Result<Option<ProcessStorageMount>, ErrorCode> {
     let pathless = state.effective_workspace().is_some_and(|mount| {
         matches!(
             &mount.location,
@@ -143,7 +157,7 @@ fn prepare_process_storage_mount(
             );
             ErrorCode::CapabilityDenied
         })?;
-    let principal = state.effective_principal();
+    let principal = owner();
     util::bounded_block_on(
         &state.runtime_handle,
         &state.io_semaphore,
@@ -172,8 +186,6 @@ impl process::Host for HostState {
             audit_process(self, "astrid:process/host.spawn", &cmd_for_audit, &result);
             return result;
         }
-        let security = self.security.clone();
-        let capsule_id = self.capsule_id.as_str().to_owned();
         let handle = self.runtime_handle.clone();
         let semaphore = self.blocking_semaphore.clone();
         let cancel_token = self.effective_cancel_token();
@@ -192,25 +204,8 @@ impl process::Host for HostState {
             return Err(ErrorCode::CapabilityDenied);
         }
 
-        if let Some(sec) = security {
-            let cmd = request.cmd.to_string();
-            let check = util::bounded_block_on(&handle, &semaphore, async move {
-                sec.check_host_process(&capsule_id, &cmd).await
-            });
-            if let Err(reason) = check {
-                // Gate-denied spawn: record the denial as `Denied` (exactly
-                // once) and fail closed before any exec.
-                record_process_denied(self, "astrid:process/host.spawn", &cmd_for_audit, &reason);
-                return Err(ErrorCode::CapabilityDenied);
-            }
-        } else {
-            // No security gate configured → spawn is denied fail-closed.
-            record_process_denied(
-                self,
-                "astrid:process/host.spawn",
-                &cmd_for_audit,
-                "no security gate configured",
-            );
+        if let Some(reason) = self.process_host_refusal(self.capsule_id.as_str(), &request.cmd) {
+            record_process_denied(self, "astrid:process/host.spawn", &cmd_for_audit, &reason);
             return Err(ErrorCode::CapabilityDenied);
         }
 
@@ -299,13 +294,16 @@ impl process::Host for HostState {
             Stdio::null()
         });
 
-        self.ensure_audited_process_launch("astrid:process/host.spawn", &cmd_for_audit)?;
-        let mut sandboxed_cmd = tokio::process::Command::from(sandboxed_cmd);
-        sandboxed_cmd.kill_on_drop(true);
-        let spawned = {
-            let _runtime = handle.enter();
-            sandboxed_cmd.spawn()
-        };
+        let spawned = spawn_admission::spawn_authorized(
+            sandboxed_cmd,
+            || self.ensure_audited_process_launch("astrid:process/host.spawn", &cmd_for_audit),
+            |sandboxed_cmd| {
+                let mut command = TokioCommand::from(sandboxed_cmd);
+                command.kill_on_drop(true);
+                let _runtime = handle.enter();
+                command.spawn()
+            },
+        )?;
         let child = match spawned {
             Ok(child) => child,
             Err(e) => {
@@ -379,17 +377,18 @@ impl process::Host for HostState {
         // The per-principal concurrent cap is SHARED with the persistent tier:
         // count this principal's live persistent processes too, so mixing the
         // two tiers cannot exceed the cap.
-        let persistent_live = self.persistent_processes.live_count(&principal);
-        if by_principal + persistent_live >= effective_cap
-            || self.process_count_total >= MAX_BACKGROUND_PROCESSES
-        {
+        if !spawn_admission::background_quota_allows(
+            &principal,
+            by_principal,
+            self.process_count_total,
+            effective_cap,
+            MAX_BACKGROUND_PROCESSES,
+            |creator| self.persistent_processes.live_count(creator),
+        ) {
             return Err(ErrorCode::Quota);
         }
 
-        let security = self.security.clone();
-        let capsule_id = self.capsule_id.as_str().to_owned();
         let handle = self.runtime_handle.clone();
-        let semaphore = self.blocking_semaphore.clone();
 
         if !self.principal_process_allows(&request.cmd) {
             record_process_denied(
@@ -401,26 +400,12 @@ impl process::Host for HostState {
             return Err(ErrorCode::CapabilityDenied);
         }
 
-        if let Some(sec) = security {
-            let cmd = request.cmd.to_string();
-            let check = util::bounded_block_on(&handle, &semaphore, async move {
-                sec.check_host_process(&capsule_id, &cmd).await
-            });
-            if let Err(reason) = check {
-                record_process_denied(
-                    self,
-                    "astrid:process/host.spawn-background",
-                    &cmd_for_audit,
-                    &reason,
-                );
-                return Err(ErrorCode::CapabilityDenied);
-            }
-        } else {
+        if let Some(reason) = self.process_host_refusal(self.capsule_id.as_str(), &request.cmd) {
             record_process_denied(
                 self,
                 "astrid:process/host.spawn-background",
                 &cmd_for_audit,
-                "no security gate configured",
+                &reason,
             );
             return Err(ErrorCode::CapabilityDenied);
         }
@@ -534,8 +519,17 @@ impl process::Host for HostState {
         tokio_cmd.kill_on_drop(true);
 
         let command_str = format!("{} {}", request.cmd, request.args.join(" "));
-        self.ensure_audited_process_launch("astrid:process/host.spawn-background", &cmd_for_audit)?;
-        let child = match tokio_cmd.spawn() {
+        let spawned = spawn_admission::spawn_authorized(
+            tokio_cmd,
+            || {
+                self.ensure_audited_process_launch(
+                    "astrid:process/host.spawn-background",
+                    &cmd_for_audit,
+                )
+            },
+            |mut command| command.spawn(),
+        )?;
+        let child = match spawned {
             Ok(child) => child,
             Err(e) => {
                 // Fork/exec failed — audit the attempt as Failed before
@@ -582,29 +576,23 @@ impl process::Host for HostState {
         self.process_tracker
             .register_for_principal(pid, principal.clone(), None);
 
-        let res = match self.resource_table.push(managed) {
-            Ok(res) => res,
-            Err(e) => {
-                // ManagedProcess already transferred the child to the
-                // reaper. The fork occurred, so the audit records failure.
-                let result: Result<Resource<ProcessHandle>, ErrorCode> =
-                    Err(ErrorCode::Unknown(format!("resource table: {e}")));
-                audit_spawn_result(
-                    self,
-                    "astrid:process/host.spawn-background",
-                    &cmd_for_audit,
-                    &injection_audit,
-                    &result,
-                );
-                return result;
+        let result = spawn_admission::publish_background(
+            principal,
+            managed,
+            |managed| {
+                self.resource_table
+                    .push(managed)
+                    .map(|handle| Resource::new_own(handle.rep()))
+                    .map_err(|error| ErrorCode::Unknown(format!("resource table: {error}")))
             },
-        };
-        self.process_count_total += 1;
-        *self
-            .process_count_by_principal
-            .entry(principal)
-            .or_insert(0) += 1;
-        let result: Result<Resource<ProcessHandle>, ErrorCode> = Ok(Resource::new_own(res.rep()));
+            |principal| {
+                self.process_count_total += 1;
+                *self
+                    .process_count_by_principal
+                    .entry(principal)
+                    .or_insert(0) += 1;
+            },
+        );
         audit_spawn_result(
             self,
             "astrid:process/host.spawn-background",
@@ -639,86 +627,8 @@ impl process::Host for HostState {
         let handle = self.runtime_handle.clone();
         let semaphore = self.blocking_semaphore.clone();
 
-        if !self.principal_process_allows(&request.cmd) {
-            record_process_denied(
-                self,
-                "astrid:process/host.spawn-persistent",
-                &cmd_for_audit,
-                "restricted principal process policy denied executable",
-            );
-            return Err(ErrorCode::CapabilityDenied);
-        }
-
-        // Capability gate FIRST — a capsule lacking `host_process` gets
-        // `capability-denied` (consistent with `spawn` / `spawn-background`
-        // and the WIT "Security-gated" header), BEFORE any persistence-
-        // feasibility checks. Otherwise an ungranted capsule with no caller in
-        // scope would observe `persist-unsupported` instead of the capability
-        // error.
-        let Some(sec) = self.security.clone() else {
-            record_process_denied(
-                self,
-                "astrid:process/host.spawn-persistent",
-                &cmd_for_audit,
-                "no security gate configured",
-            );
-            return Err(ErrorCode::CapabilityDenied);
-        };
-        {
-            let cmd = request.cmd.to_string();
-            let cid = self.capsule_id.as_str().to_owned();
-            let check = util::bounded_block_on(&handle, &semaphore, async move {
-                sec.check_host_process(&cid, &cmd).await
-            });
-            if let Err(reason) = check {
-                record_process_denied(
-                    self,
-                    "astrid:process/host.spawn-persistent",
-                    &cmd_for_audit,
-                    &reason,
-                );
-                return Err(ErrorCode::CapabilityDenied);
-            }
-        }
-
-        // Persistent exec is an operator sub-grant ON TOP of `host_process`:
-        // the capsule must also declare `allow_persistent` to spawn a child
-        // that OUTLIVES the instance. `host_process` alone keeps only the
-        // ephemeral `spawn` / `spawn-background`. Manifest-derived, so it's the
-        // same capability set `enumerate-capabilities` reports.
-        if !self
-            .capability_names
-            .iter()
-            .any(|c| c == "allow_persistent")
-        {
-            record_process_denied(
-                self,
-                "astrid:process/host.spawn-persistent",
-                &cmd_for_audit,
-                "persistent exec requires the allow_persistent capability",
-            );
-            return Err(ErrorCode::CapabilityDenied);
-        }
-
-        // Persistence feasibility: refuse the owner-fallback principal — a
-        // persistent id must be scoped to an authenticated principal, else
-        // unauthenticated paths would share a `default` namespace that
-        // `list-processes` enumerates.
-        let Some(principal) = authenticated_principal(self) else {
-            return Err(ErrorCode::PersistUnsupported);
-        };
-        // `some(0)` idle timeout is rejected per the WIT.
-        if request.idle_timeout_ms == Some(0) {
-            return Err(ErrorCode::InvalidInput);
-        }
-        self.ensure_audited_process_launch("astrid:process/host.spawn-persistent", &cmd_for_audit)?;
-
-        admit_spawn(self, &cmd_for_audit)?;
-        let process_mount = prepare_process_storage_mount(
-            self,
-            "astrid:process/host.spawn-persistent",
-            request.cmd.as_str(),
-        )?;
+        let (principal, process_mount) =
+            persistent::admit_and_prepare(self, &request.cmd, request.idle_timeout_ms)?;
         let workspace_root = process_mount.as_ref().map_or_else(
             || self.workspace_root.clone(),
             |mount| mount.workspace_root.clone(),
@@ -806,7 +716,10 @@ impl process::Host for HostState {
             return result;
         }
 
-        let want_stdin = request.keep_stdin_open.unwrap_or(false) || request.stdin.is_some();
+        let want_stdin = persistent::stdin_custody::requires_pipe(
+            request.keep_stdin_open,
+            request.stdin.is_some(),
+        );
         let command = persistent_command::build(
             &request,
             &workspace_root,
@@ -816,24 +729,17 @@ impl process::Host for HostState {
             &prepared.env,
             &self.spawn_mask_paths,
         );
-        let launch = self
-            .persistent_processes
-            .reserve_launch()
-            .inspect_err(|error| {
-                audit_process(
-                    self,
-                    "astrid:process/host.spawn-persistent",
-                    &cmd_for_audit,
-                    &Err::<String, _>(error.clone()),
-                );
-            })?;
-        let mut child = match command.and_then(|mut command| {
-            self.ensure_process_launch_authority()?;
-            command
-                .spawn()
-                .map_err(|e| ErrorCode::Unknown(format!("spawn-persistent failed: {e}")))
-        }) {
-            Ok(c) => c,
+        let (launch, mut child) = match spawn_admission::spawn_reserved(
+            self.persistent_processes.reserve_launch(),
+            command,
+            || self.ensure_process_launch_authority(),
+            |mut command| {
+                command
+                    .spawn()
+                    .map_err(|e| ErrorCode::Unknown(format!("spawn-persistent failed: {e}")))
+            },
+        ) {
+            Ok(launched) => launched,
             Err(e) => {
                 let result: Result<String, ErrorCode> = Err(e);
                 audit_process(
@@ -845,74 +751,67 @@ impl process::Host for HostState {
                 return result;
             },
         };
-        // Reject a missing/zero pid: `killpg(0)` / `kill(0)` would target the
-        // daemon's OWN process group. A reaped child surfaces `None`.
-        // Hand it to retirement rather than publish an unsignalable entry.
-        let Some(os_pid) = child.id().filter(|&p| p != 0) else {
-            let result: Result<String, ErrorCode> = Err(ErrorCode::Unknown(
-                "spawn-persistent: child has no usable pid".to_string(),
-            ));
-            audit_process(
-                self,
-                "astrid:process/host.spawn-persistent",
-                &cmd_for_audit,
-                &result,
-            );
-            launch.retire(
-                child,
-                persistent::ExitCleanup {
-                    injection: Some(prepared.guard),
-                    storage_mount: process_mount,
-                },
-            );
-            return result;
-        };
-        let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
-            launch.retire(
-                child,
-                persistent::ExitCleanup {
-                    injection: Some(prepared.guard),
-                    storage_mount: process_mount,
-                },
-            );
-            return Err(ErrorCode::Unknown(
-                "spawn-persistent: missing stdio pipes".to_string(),
-            ));
-        };
-        let mut stdin = child.stdin.take();
+        let prepublication = (|| {
+            // A zero PID would target the daemon's own process group.
+            let Some(os_pid) =
+                spawn_admission::persistent_child_pid(&child, tokio::process::Child::id)
+            else {
+                let error =
+                    ErrorCode::Unknown("spawn-persistent: child has no usable pid".to_string());
+                audit_process(
+                    self,
+                    "astrid:process/host.spawn-persistent",
+                    &cmd_for_audit,
+                    &Err::<String, _>(error.clone()),
+                );
+                return Err(error);
+            };
+            let Some((stdout, stderr)) =
+                persistent::log_window::pipe_pair(child.stdout.take(), child.stderr.take())
+            else {
+                return Err(ErrorCode::Unknown(
+                    "spawn-persistent: missing stdio pipes".to_string(),
+                ));
+            };
+            let mut stdin = child.stdin.take();
 
-        // Write the optional stdin prelude before registry publication.
-        // The helper kills the whole group on failure or cancellation.
-        if let (Some(prelude), Some(pipe)) = (request.stdin.clone(), stdin.take()) {
-            let cancel = self.effective_cancel_token();
-            match persistent_command::write_prelude(
-                &mut child, pipe, prelude, &handle, &semaphore, &cancel,
-            ) {
-                Ok(pipe) => stdin = Some(pipe),
-                Err(error) => {
-                    let result: Result<String, ErrorCode> = Err(error);
-                    audit_process(
-                        self,
-                        "astrid:process/host.spawn-persistent",
-                        &cmd_for_audit,
-                        &result,
-                    );
-                    launch.retire(
-                        child,
-                        persistent::ExitCleanup {
-                            injection: Some(prepared.guard),
-                            storage_mount: process_mount,
-                        },
-                    );
-                    return result;
-                },
+            // Write the optional stdin prelude before registry publication.
+            // The helper kills the whole group on failure or cancellation.
+            if let (Some(prelude), Some(pipe)) = (request.stdin.clone(), stdin.take()) {
+                let cancel = self.effective_cancel_token();
+                stdin = Some(
+                    persistent_command::write_prelude(
+                        &mut child, pipe, prelude, &handle, &semaphore, &cancel,
+                    )
+                    .inspect_err(|error| {
+                        audit_process(
+                            self,
+                            "astrid:process/host.spawn-persistent",
+                            &cmd_for_audit,
+                            &Err::<String, _>(error.clone()),
+                        );
+                    })?,
+                );
             }
-        }
-        let stdin_for_registry = if request.keep_stdin_open.unwrap_or(false) {
-            stdin
-        } else {
-            None
-        };
+            let stdin = persistent::stdin_custody::retain_pipe(request.keep_stdin_open, stdin);
+            Ok((os_pid, stdout, stderr, stdin))
+        })();
+        let custody = (
+            launch,
+            child,
+            persistent::ExitCleanup {
+                injection: Some(prepared.guard),
+                storage_mount: process_mount,
+            },
+        );
+        let ((launch, child, cleanup), (os_pid, stdout, stderr, stdin)) =
+            spawn_admission::finish_prepublication(
+                custody,
+                prepublication,
+                |(launch, child, cleanup)| {
+                    launch.retire(child, cleanup);
+                },
+            )?;
 
         let command = format!("{} {}", request.cmd, request.args.join(" "));
         let injection_audit = prepared.audit;
@@ -924,7 +823,7 @@ impl process::Host for HostState {
             child,
             stdout,
             stderr,
-            stdin: stdin_for_registry,
+            stdin,
             concurrent_cap: effective_cap,
             label: request.label.clone(),
             overflow: request.overflow,
@@ -932,8 +831,8 @@ impl process::Host for HostState {
             max_lifetime_ms: request.max_lifetime_ms,
             idle_timeout_ms: request.idle_timeout_ms,
             exit_retention_ms: request.exit_retention_ms,
-            injection_guard: Some(prepared.guard),
-            process_storage_mount: process_mount,
+            injection_guard: cleanup.injection,
+            process_storage_mount: cleanup.storage_mount,
         });
         if !injection_audit.is_empty() {
             audit_process_injections(

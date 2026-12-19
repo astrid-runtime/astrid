@@ -34,14 +34,15 @@ async fn mount_sync_authorization_records_the_captured_uid() {
 
     let context = AdminAuthorizationContext {
         caller: &caller,
-        device_key_id: None,
+        expected_uid: Some(captured),
+        device: astrid_events::ipc::DeviceStamp::default(),
         method: "storage.mount.sync",
         required_cap: "storage:mount:write",
         target_principal: None,
         audit_params: None,
     };
     let request = AdminRequestKind::StorageMountSync {
-        mount_id: StorageMountId::new(),
+        mount_id: StorageMountId::from_uuid(uuid::Uuid::new_v4()),
     };
     let authorization = authorize_admin_request(&kernel, &context, &request)
         .await

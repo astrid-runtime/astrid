@@ -8,7 +8,7 @@ use async_trait::async_trait;
 
 use super::{
     KvBatchCondition, KvBatchMutation, KvBatchOutcome, KvConditionResult, KvMutationBatch, KvStore,
-    validate_key, validate_namespace, validate_prefix,
+    KvWriteAdmission, validate_key, validate_namespace, validate_prefix,
 };
 use crate::error::{StorageError, StorageResult};
 
@@ -57,6 +57,24 @@ impl KvStore for MemoryKvStore {
             .map_err(|e| StorageError::Internal(e.to_string()))?;
         data.insert(Self::full_key(namespace, key), value);
         Ok(())
+    }
+
+    async fn set_with_admission(
+        &self,
+        namespace: &str,
+        key: &str,
+        value: Vec<u8>,
+        admit: KvWriteAdmission,
+    ) -> StorageResult<bool> {
+        validate_namespace(namespace)?;
+        validate_key(key)?;
+        let Some(permit) = admit() else {
+            return Ok(false);
+        };
+        // This backend's set completes in the current poll and has no detached worker.
+        let result = self.set(namespace, key, value).await;
+        drop(permit);
+        result.map(|()| true)
     }
 
     async fn delete(&self, namespace: &str, key: &str) -> StorageResult<bool> {
@@ -217,6 +235,17 @@ impl KvStore for MemoryKvStore {
             applied: true,
             conditions,
         })
+    }
+
+    async fn apply_batch_with_admission(
+        &self,
+        batch: &KvMutationBatch,
+        admit: KvWriteAdmission,
+    ) -> StorageResult<Option<KvBatchOutcome>> {
+        let Some(_permit) = admit() else {
+            return Ok(None);
+        };
+        self.apply_batch(batch).await.map(Some)
     }
 
     async fn clear_namespace(&self, namespace: &str) -> StorageResult<u64> {

@@ -3,6 +3,9 @@
 #[cfg(test)]
 mod tests;
 
+#[path = "index/rebuild.rs"]
+mod rebuild;
+
 use super::wal::{durable_error as wal_durable_error, recover_wal};
 use super::{
     ARENA_FILE, ArenaReader, DurableEngine, DurableError, DurableFiles, DurableInner, DurableWal,
@@ -20,20 +23,8 @@ type RecoveredWal<P, I, C> = (RecoveredStore<P>, Option<DurableWal<P, I, C>>);
 use std::path::Path;
 use std::sync::Arc;
 
-#[derive(Default)]
-pub(super) struct RecoveryScope {
-    entered: bool,
-}
-
-impl RecoveryScope {
-    fn enter(&mut self) -> Result<(), DurableError> {
-        if self.entered {
-            return Err(DurableError::RequiresRecovery);
-        }
-        self.entered = true;
-        Ok(())
-    }
-}
+use super::frontier::{WalBindingError, bind_recovery_wal};
+use super::read_admission::RecoveryScope;
 
 pub(super) fn recover_store<P, I, C>(
     store_root: &cap_std::fs::Dir,
@@ -41,6 +32,7 @@ pub(super) fn recover_store<P, I, C>(
     identity: &SharedIdentity<I>,
     limits: RecoveryLimits,
     create_wal: bool,
+    expected_wal: Option<&same_file::Handle>,
     faults: &dyn FaultInjector,
 ) -> Result<RecoveredWal<P, I, C>, DurableError>
 where
@@ -48,6 +40,12 @@ where
     I: PersistentObjectIdentity,
     C: PrincipalCodec<P>,
 {
+    let bound_wal = if let Some(expected) = expected_wal {
+        let wal = open_optional_native_wal(store_root, false)?;
+        Some(require_native_wal_binding(wal, expected)?)
+    } else {
+        None
+    };
     recover_interrupted_compaction(store_root, principal_codec, identity, limits)?;
     let recovered =
         super::representations::RepresentationStore::open_for_recovery(store_root, limits)?;
@@ -60,7 +58,11 @@ where
     let mut roots = open_rw_capability(store_root, Path::new(ROOT_FILE), true)?;
     let mut index_cache = open_rw_capability(store_root, Path::new(INDEX_FILE), true).ok();
     sync_store_directory_capability(store_root)?;
-    let wal_file = open_optional_native_wal(store_root, create_wal)?;
+    let wal_file = if expected_wal.is_some() {
+        bound_wal
+    } else {
+        open_optional_native_wal(store_root, create_wal)?
+    };
     if wal_file.is_some() {
         sync_store_directory_capability(store_root)?;
     }
@@ -72,22 +74,16 @@ where
     let cached = index_cache
         .as_mut()
         .and_then(|file| recover_index(file, &mut arena, scheme, limits, arena_len));
-    let (index, arena_tail) = if let Some(state) = cached {
-        (state.objects, state.arena_tail)
-    } else {
-        let (index, arena_tail) = recover_arena(&mut arena, identity, limits, protected_arena_len)?;
-        let state = IndexState {
-            arena_len: arena
-                .metadata()
-                .map_err(|source| io_error("read recovered arena metadata", source))?
-                .len(),
-            arena_tail,
-            objects: index,
-        };
-        drop(index_cache.take());
-        index_cache = Some(replace_index(store_root, &state, scheme, faults)?);
-        (state.objects, state.arena_tail)
-    };
+    let state = rebuild::select(
+        cached,
+        || scan_index_state(&mut arena, identity, limits, protected_arena_len),
+        |state| {
+            drop(index_cache.take());
+            index_cache = Some(replace_index(store_root, state, scheme, faults)?);
+            Ok(())
+        },
+    )?;
+    let (index, arena_tail) = (state.objects, state.arena_tail);
     generation_zero.validate(&index)?;
     let mut index = index;
     let wal_writer = if let Some(wal_file) = wal_file {
@@ -157,10 +153,20 @@ where
     I: PersistentObjectIdentity,
     C: PrincipalCodec<P>,
 {
-    let mut arena = super::File::volume(Arc::clone(volume), ARENA_FILE, true)?;
-    let mut roots = super::File::volume(Arc::clone(volume), ROOT_FILE, true)?;
-    let mut index_cache = super::File::volume(Arc::clone(volume), INDEX_FILE, true).ok();
-    let wal_file = open_optional_volume_wal(volume, create_wal)?;
+    volume
+        .check_backing()
+        .map_err(|source| io_error("validate recovery volume backing", source))?;
+    let (mut arena, mut roots, (mut index_cache, wal_file)) =
+        super::recovery_barrier::open_recovery_regions_with_wal(
+            volume,
+            |selected| super::File::volume(Arc::clone(selected), ARENA_FILE, true),
+            |selected| super::File::volume(Arc::clone(selected), ROOT_FILE, true),
+            |selected| {
+                let index_cache = super::File::volume(Arc::clone(selected), INDEX_FILE, true).ok();
+                let wal = open_optional_volume_wal(selected, create_wal)?;
+                Ok((index_cache, wal))
+            },
+        )?;
     volume
         .sync()
         .map_err(|source| io_error("flush Astrid volume namespace", source))?;
@@ -259,33 +265,70 @@ where
         .metadata()
         .map_err(|source| io_error("read object-arena metadata", source))?
         .len();
-    if let Some(state) = index_cache
+    let cached = index_cache
         .as_mut()
-        .and_then(|file| recover_index(file, arena, scheme, limits, arena_len))
-    {
-        return Ok((state.objects, state.arena_tail));
+        .and_then(|file| recover_index(file, arena, scheme, limits, arena_len));
+    if cached.is_none() {
+        drop(index_cache.take());
     }
+    let state = rebuild::select(
+        cached,
+        || scan_index_state(arena, identity, limits, protected_arena_len),
+        |state| {
+            *index_cache = Some(replace_volume_index(
+                Arc::clone(volume),
+                state,
+                scheme,
+                faults,
+            )?);
+            volume
+                .sync()
+                .map_err(|source| io_error("flush rebuilt volume index", source))
+        },
+    )?;
+    Ok((state.objects, state.arena_tail))
+}
 
-    drop(index_cache.take());
-    let (index, arena_tail) = recover_arena(arena, identity, limits, protected_arena_len)?;
-    let state = IndexState {
-        arena_len: arena
-            .metadata()
-            .map_err(|source| io_error("read recovered arena metadata", source))?
-            .len(),
+fn scan_index_state<I: PersistentObjectIdentity>(
+    arena: &mut super::File,
+    identity: &SharedIdentity<I>,
+    limits: RecoveryLimits,
+    protected_arena_len: u64,
+) -> Result<IndexState, DurableError> {
+    let (objects, arena_tail) = recover_arena(arena, identity, limits, protected_arena_len)?;
+    let arena_len = arena
+        .metadata()
+        .map_err(|source| io_error("read recovered arena metadata", source))?
+        .len();
+    Ok(IndexState {
+        arena_len,
         arena_tail,
-        objects: &index,
+        objects,
+    })
+}
+
+fn require_native_wal_binding(
+    wal: Option<super::File>,
+    expected: &same_file::Handle,
+) -> Result<super::File, DurableError> {
+    let native = match wal {
+        Some(super::File::Native(file)) => Some(file),
+        _ => None,
     };
-    *index_cache = Some(replace_volume_index(
-        Arc::clone(volume),
-        &state,
-        scheme,
-        faults,
-    )?);
-    volume
-        .sync()
-        .map_err(|source| io_error("flush rebuilt volume index", source))?;
-    Ok((index, arena_tail))
+    bind_recovery_wal(native, |file| {
+        let current = same_file::Handle::from_file(file.try_clone()?)?;
+        Ok(&current == expected)
+    })
+    .map(super::File::Native)
+    .map_err(|error| match error {
+        WalBindingError::Missing => {
+            DurableError::InvalidRepresentationState("native WAL disappeared before recovery")
+        },
+        WalBindingError::Changed => {
+            DurableError::InvalidRepresentationState("native WAL backing changed before recovery")
+        },
+        WalBindingError::Identify(source) => io_error("identify reopened native WAL", source),
+    })
 }
 
 fn open_optional_native_wal(
@@ -336,15 +379,14 @@ where
     C: PrincipalCodec<P>,
 {
     let mut wal_validated = BTreeSet::new();
-    let mut root_history =
-        recover_root_history::<P, _, _>(roots, codec, identity.scheme(), limits)?;
+    let root_history = recover_root_history::<P, _, _>(roots, codec, identity.scheme(), limits)?;
     recover_wal(
         wal_file,
         arena,
         roots,
         index,
         &mut wal_validated,
-        &mut root_history,
+        root_history,
         representations,
         identity.clone(),
         codec.clone(),
@@ -352,50 +394,124 @@ where
     )
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static WAL_RETIREMENT_TEST_HOOK: std::cell::Cell<Option<fn(bool)>> =
+        const { std::cell::Cell::new(None) };
+}
+
 pub(super) fn checkpoint_recovered_wal<P, I, C>(
-    (recovered, mut wal): RecoveredWal<P, I, C>,
+    (recovered, wal): RecoveredWal<P, I, C>,
+    volume: Option<&Arc<dyn AstridVolume>>,
 ) -> Result<RecoveredWal<P, I, C>, DurableError>
 where
     P: Clone + Ord,
     I: PersistentObjectIdentity,
     C: PrincipalCodec<P>,
 {
-    if let Some(writer) = &mut wal {
-        writer.checkpoint().map_err(wal_durable_error)?;
-    }
-    Ok((recovered, wal))
+    super::lifecycle::validate_flush_backing(
+        &recovered.files,
+        recovered.representations.as_ref(),
+        volume,
+    )?;
+    super::recovery_barrier::retire_recovered_wal(recovered, wal, |writer| {
+        let matches = writer.backing().get_ref().matches_volume(volume);
+        super::recovery_barrier::checkpoint_matching_wal(
+            writer,
+            matches,
+            DurableError::InvalidRepresentationState(
+                "recovered WAL disagrees with the recovery volume",
+            ),
+            |mut writer| {
+                #[cfg(test)]
+                WAL_RETIREMENT_TEST_HOOK.with(|hook| {
+                    if let Some(hook) = hook.get() {
+                        hook(false);
+                    }
+                });
+                writer.checkpoint().map_err(wal_durable_error)?;
+                #[cfg(test)]
+                WAL_RETIREMENT_TEST_HOOK.with(|hook| {
+                    if let Some(hook) = hook.get() {
+                        hook(true);
+                    }
+                });
+                Ok(writer)
+            },
+        )
+    })
 }
 
-fn stabilize_recovered_store<P: Ord>(
-    recovered: &mut RecoveredStore<P>,
-    faults: &dyn FaultInjector,
-) -> Result<(), DurableError> {
-    if faults.should_fail(FaultPoint::BeforeInProcessRecoveryArenaFlush) {
-        return Err(io_error(
-            "flush recovered object arena",
-            io::Error::other("injected recovery arena-flush I/O failure"),
-        ));
+struct CanonicalFiles<'a> {
+    arena: &'a mut super::File,
+    roots: &'a mut super::File,
+    representations: Option<&'a mut super::representations::RepresentationStore>,
+    faults: Option<&'a dyn FaultInjector>,
+}
+
+impl super::recovery_barrier::Files for CanonicalFiles<'_> {
+    type Error = DurableError;
+
+    fn representations_present(&self) -> bool {
+        self.representations.is_some()
     }
-    recovered
-        .files
-        .arena
-        .sync_data()
-        .map_err(|source| io_error("flush recovered object arena", source))?;
-    if faults.should_fail(FaultPoint::BeforeInProcessRecoveryRootFlush) {
-        return Err(io_error(
-            "flush recovered root journal",
-            io::Error::other("injected recovery root-flush I/O failure"),
-        ));
+
+    fn sync(&mut self, target: super::recovery_barrier::Target) -> Result<(), DurableError> {
+        use super::recovery_barrier::Target;
+        let (file, replay_label, recovery_label, point, injected) = match target {
+            Target::Arena => (
+                &mut self.arena,
+                "flush WAL-replayed object arena",
+                "flush recovered object arena",
+                FaultPoint::BeforeInProcessRecoveryArenaFlush,
+                "injected recovery arena-flush I/O failure",
+            ),
+            Target::Roots => (
+                &mut self.roots,
+                "flush WAL-replayed root journal",
+                "flush recovered root journal",
+                FaultPoint::BeforeInProcessRecoveryRootFlush,
+                "injected recovery root-flush I/O failure",
+            ),
+            Target::Representations => {
+                if let Some(representations) = self.representations.as_deref_mut() {
+                    representations.flush()?;
+                }
+                return Ok(());
+            },
+        };
+        let label = if let Some(faults) = self.faults {
+            if faults.should_fail(point) {
+                return Err(io_error(recovery_label, io::Error::other(injected)));
+            }
+            recovery_label
+        } else {
+            replay_label
+        };
+        file.sync_data().map_err(|source| io_error(label, source))
     }
-    recovered
-        .files
-        .roots
-        .sync_data()
-        .map_err(|source| io_error("flush recovered root journal", source))?;
-    if let Some(representations) = &mut recovered.representations {
-        representations.flush()?;
-    }
-    Ok(())
+}
+
+pub(super) fn prepare_recovered_files<W>(
+    arena: &mut super::File,
+    roots: &mut super::File,
+    representations: Option<&mut super::representations::RepresentationStore>,
+    faults: Option<&dyn FaultInjector>,
+    wal: W,
+) -> Result<super::recovery_barrier::Prepared<W>, DurableError> {
+    use super::recovery_barrier::{Error, stabilize};
+    stabilize(
+        &mut CanonicalFiles {
+            arena,
+            roots,
+            representations,
+            faults,
+        },
+        wal,
+    )
+    .map_err(|error| match error {
+        Error::Arena(e) | Error::Roots(e) | Error::Representations(e) => e,
+    })
 }
 
 impl<P, I, C> DurableEngine<P, I, C>
@@ -462,12 +578,26 @@ where
             return Err(DurableError::Closed);
         }
 
-        drop(self.wal.lock().take());
+        let mut wal = self.wal.lock();
+        if let Some(super::File::Native(file)) = wal.as_ref().map(|wal| wal.backing().get_ref()) {
+            let expected = file
+                .try_clone()
+                .and_then(same_file::Handle::from_file)
+                .map_err(|source| io_error("identify previous native WAL", source))?;
+            inner.recovery_native_wal = Some(expected);
+            if let Some(previous) = wal.take() {
+                // Drop a poisoned writer without flushing staged bytes into recovery.
+                drop(previous.into_inner().into_parts());
+            }
+        } else {
+            drop(wal.take());
+        }
+        drop(wal);
         drop(inner.files.take());
         drop(inner.representations.take());
         drop(self.arena_reader.write().take());
         self.object_cache.clear();
-        let next_generation = inner.arena_generation.wrapping_add(1);
+        let previous_generation = inner.arena_generation;
         let attempts = self.recovery_policy.attempts().get();
         let mut last_error = None;
         for attempt in 0..attempts {
@@ -480,15 +610,28 @@ where
                     io::Error::other("injected recovery I/O failure"),
                 ))
             } else {
-                self.recover_media().and_then(|(mut recovered, wal)| {
-                    stabilize_recovered_store(&mut recovered, self.faults.as_ref())?;
-                    checkpoint_recovered_wal((recovered, wal))
-                })
+                self.recover_media(inner.recovery_native_wal.as_ref())
+                    .and_then(|(mut recovered, wal)| {
+                        let prepared = prepare_recovered_files(
+                            &mut recovered.files.arena,
+                            &mut recovered.files.roots,
+                            recovered.representations.as_mut(),
+                            Some(self.faults.as_ref()),
+                            wal,
+                        )?;
+                        let volume = self.volume.read().clone();
+                        prepared.finish(|wal| {
+                            checkpoint_recovered_wal((recovered, wal), volume.as_ref())
+                        })
+                    })
             };
-            match recovered {
-                Ok((recovered, wal)) => {
+            let recovered = super::recovery_barrier::publish_recovered(recovered, |(state, _)| {
+                self.published_roots.replace(&state.roots_by_principal)
+            });
+            let installed = super::recovery_barrier::install_before_ready(
+                recovered,
+                |(recovered, wal)| {
                     inner.roots_by_principal = recovered.roots_by_principal;
-                    self.published_roots.replace(&inner.roots_by_principal);
                     inner.index = recovered.index;
                     inner.pending_index_locations.clear();
                     inner.pending_direct_objects.clear();
@@ -499,16 +642,20 @@ where
                         .representations
                         .map(super::checkpoint_worker::wrap_representations);
                     *self.wal.lock() = wal;
+                    inner.recovery_native_wal = None;
                     inner.poisoned = false;
-                    inner.arena_generation = next_generation;
-                    *self.arena_reader.write() = Some(ArenaReader {
-                        file: recovered.arena_reader,
-                        generation: next_generation,
-                    });
+                    let reader =
+                        ArenaReader::recovered(recovered.arena_reader, previous_generation);
+                    inner.arena_generation = reader.generation();
+                    *self.arena_reader.write() = Some(reader);
+                },
+                |()| {
                     self.lifecycle
                         .store(LIFECYCLE_USABLE, std::sync::atomic::Ordering::Release);
-                    return Ok(true);
                 },
+            );
+            match installed {
+                Ok(()) => return Ok(true),
                 Err(error) => {
                     let retryable = matches!(error, DurableError::Io { .. });
                     last_error = Some(error);
@@ -524,7 +671,10 @@ where
         Err(last_error.unwrap_or(DurableError::RequiresRecovery))
     }
 
-    fn recover_media(&self) -> Result<RecoveredWal<P, I, C>, DurableError> {
+    fn recover_media(
+        &self,
+        expected_wal: Option<&same_file::Handle>,
+    ) -> Result<RecoveredWal<P, I, C>, DurableError> {
         let volume = self.volume.read();
         match (
             self.directory.as_deref(),
@@ -537,6 +687,7 @@ where
                 &self.identity,
                 self.limits,
                 self.transaction_wal.is_enabled(),
+                expected_wal,
                 self.faults.as_ref(),
             ),
             (None, None, Some(volume)) => recover_volume(
@@ -554,21 +705,33 @@ where
     }
 
     pub(super) fn lock_usable(&self) -> Result<MutexGuard<'_, DurableInner<P>>, DurableError> {
-        self.lock_usable_with(&mut RecoveryScope::default())
+        self.lock_usable_with(&mut RecoveryScope::new())
     }
 
     pub(super) fn lock_usable_with(
         &self,
         recovery: &mut RecoveryScope,
     ) -> Result<MutexGuard<'_, DurableInner<P>>, DurableError> {
+        use super::root_transition::{GuardState, guard_state};
+
+        let state = |inner: &DurableInner<P>| {
+            let lifecycle = self.lifecycle.load(std::sync::atomic::Ordering::Acquire);
+            guard_state(
+                lifecycle == super::LIFECYCLE_CLOSED,
+                lifecycle == super::LIFECYCLE_REQUIRES_RECOVERY,
+                inner.poisoned,
+            )
+        };
         let inner = self.inner.lock();
-        let lifecycle = self.lifecycle.load(std::sync::atomic::Ordering::Acquire);
-        if lifecycle == super::LIFECYCLE_CLOSED {
-            return Err(DurableError::Closed);
-        }
-        let needs_recovery = inner.poisoned || lifecycle == super::LIFECYCLE_REQUIRES_RECOVERY;
+        let needs_recovery = match state(&inner) {
+            GuardState::Closed => return Err(DurableError::Closed),
+            GuardState::Recover => true,
+            GuardState::Ready => false,
+        };
         if needs_recovery {
-            recovery.enter()?;
+            if !recovery.try_enter() {
+                return Err(DurableError::RequiresRecovery);
+            }
             // Never join a checkpoint worker while holding `inner`: the worker only
             // try_locks the arbiter, but may hold the physical mutex. Release inner,
             // cancel/join under the arbiter, then re-lock and recheck before recovering.
@@ -579,13 +742,13 @@ where
             );
             arbiter.bump_custody()?;
             let mut inner = self.inner.lock();
-            let lifecycle = self.lifecycle.load(std::sync::atomic::Ordering::Acquire);
-            if lifecycle == super::LIFECYCLE_CLOSED {
-                return Err(DurableError::Closed);
-            }
-            if inner.poisoned || lifecycle == super::LIFECYCLE_REQUIRES_RECOVERY {
-                inner.poisoned = true;
-                self.recover_locked(&mut inner)?;
+            match state(&inner) {
+                GuardState::Closed => return Err(DurableError::Closed),
+                GuardState::Recover => {
+                    inner.poisoned = true;
+                    self.recover_locked(&mut inner)?;
+                },
+                GuardState::Ready => {},
             }
             drop(arbiter);
             super::ensure_usable(&inner)?;

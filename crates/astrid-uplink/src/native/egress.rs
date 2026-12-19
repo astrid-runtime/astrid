@@ -1,58 +1,55 @@
 //! Per-connection egress queues for the native local transport.
 
-use std::collections::{HashMap, VecDeque};
+use astrid_core::PrincipalUid;
+use astrid_events::ipc::DeviceStamp;
+use std::collections::HashMap;
+
+use super::delivery_queue::{DeliveryQueue, Receipt};
+use super::reply_claim::Phase;
 use std::sync::{Arc, Mutex, RwLock, Weak};
 
-use astrid_events::ipc::{IpcMessage, IpcPayload, RequestOwnerId, Topic};
-use astrid_events::{AstridEvent, EventBus};
+use astrid_events::ipc::{IpcMessage, RequestOwnerId, Topic};
+use astrid_events::{AstridEvent, EventBus, NativePromptLease};
 
 use super::{CLIENT_EGRESS_CAPACITY, EVENT_SOURCE, MAX_PAYLOAD_BYTES, event_topic, routing};
 
 const CLIENT_EGRESS_BYTE_BUDGET: usize = 4 * MAX_PAYLOAD_BYTES;
 
-struct QueuedEvent {
-    event: Arc<AstridEvent>,
-    bytes: usize,
-}
-
 fn request_owner_allows(message: &IpcMessage, client_owner: RequestOwnerId) -> bool {
-    let grant_result_id = message.topic.grant_result_request_id();
-    if let IpcPayload::GrantResult {
-        request_id,
-        request_owner,
-        principal,
-        ..
-    } = &message.payload
-    {
-        return grant_result_id == Some(request_id.as_str())
-            && message.source_id.is_nil()
-            && message.request_owner == Some(client_owner)
-            && request_owner == &client_owner.to_string()
-            && message.principal.as_deref() == Some(principal.as_str());
-    }
-    if grant_result_id.is_some() {
-        return false;
+    if astrid_events::grant_result::is_reserved(message) {
+        return astrid_events::grant_result::matches_recipient(message, client_owner);
     }
     if message.topic == Topic::approval_request() {
         let expected_owner = client_owner.to_string();
         return match &message.payload {
             astrid_types::ipc::IpcPayload::ApprovalRequired { request_owner, .. }
             | astrid_types::ipc::IpcPayload::GrantRequired { request_owner, .. } => {
-                message.source_id == uuid::Uuid::nil()
-                    && message.request_owner == Some(client_owner)
-                    && request_owner.as_str() == expected_owner.as_str()
+                super::recipient::approval_owner(
+                    message.source_id.as_u128(),
+                    message.request_owner.map(RequestOwnerId::as_u128),
+                    client_owner.as_u128(),
+                    request_owner.as_bytes(),
+                    expected_owner.as_bytes(),
+                )
             },
             _ => false,
         };
     }
-    // Management responses always have one requesting connection. An ownerless
-    // in-process publication must not become a same-principal broadcast.
-    if routing::management_response_topic(message.topic.as_str()) {
-        return message.request_owner == Some(client_owner);
+    let stamp = message.request_owner.map(RequestOwnerId::as_u128);
+    if message.topic.as_str().starts_with("astrid.v1.response.")
+        || message
+            .topic
+            .as_str()
+            .starts_with("astrid.v1.admin.response.")
+    {
+        return super::recipient::management_owner(stamp, client_owner.as_u128());
     }
-    message
-        .request_owner
-        .is_none_or(|owner| owner == client_owner)
+    super::recipient::ordinary_owner(stamp, client_owner.as_u128())
+}
+
+struct PendingReply {
+    owner: RequestOwnerId,
+    phase: Phase,
 }
 
 /// The guest host may emit a native response only with the dispatch-selected
@@ -75,7 +72,8 @@ fn response_producer_allows(event: &AstridEvent) -> bool {
     }
     message.response_ticket.as_ref().is_some_and(|ticket| {
         message.principal.as_deref().is_some_and(|principal| {
-            ticket.matches_frame(
+            astrid_events::ipc::ticket_matches_frame(
+                ticket,
                 &message.topic,
                 principal,
                 message.request_owner,
@@ -91,12 +89,9 @@ fn queued_response_producer_allows(event: &AstridEvent) -> bool {
 
 #[derive(Default)]
 struct QueueState {
-    events: VecDeque<QueuedEvent>,
-    human_replies: HashMap<ReplyKey, RequestOwnerId>,
-    claimed_replies: std::collections::HashSet<ReplyKey>,
+    events: DeliveryQueue<QueuedFrame>,
+    human_replies: HashMap<ReplyKey, PendingReply>,
     human_reply_bytes: usize,
-    bytes: usize,
-    overflowed: bool,
 }
 
 #[derive(Clone, Hash, Eq, PartialEq)]
@@ -133,7 +128,41 @@ impl ReplyKey {
     }
 }
 
+pub(super) struct QueuedFrame {
+    pub(super) event: Arc<AstridEvent>,
+    pub(super) prompt: Option<NativePromptLease>,
+}
+
+/// A frame that passed the producer check while leaving this connection's
+/// queue. Only the queue can construct this value in production. The native
+/// writer consumes it without reconstructing or replacing the checked event.
+pub(super) struct AdmittedFrame(QueuedFrame);
+
+impl AdmittedFrame {
+    pub(super) fn event(&self) -> &Arc<AstridEvent> {
+        &self.0.event
+    }
+
+    pub(super) fn prompt(&self) -> Option<&NativePromptLease> {
+        self.0.prompt.as_ref()
+    }
+
+    pub(super) fn into_event(self) -> Arc<AstridEvent> {
+        self.0.event
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_test(frame: QueuedFrame) -> Self {
+        assert!(queued_response_producer_allows(&frame.event));
+        Self(frame)
+    }
+}
+
 pub(super) struct EgressQueue {
+    principal: String,
+    principal_uid: Option<PrincipalUid>,
+    device: astrid_events::ipc::OwnedDeviceStamp,
+    owner: RequestOwnerId,
     state: Mutex<QueueState>,
     ready: tokio::sync::Notify,
 }
@@ -175,9 +204,6 @@ pub(super) enum TryRecvError {
 }
 
 struct ClientQueue {
-    principal: String,
-    device_key_id: Option<String>,
-    request_owner: RequestOwnerId,
     session: Arc<RwLock<Option<ActiveTurn>>>,
     queue: Arc<EgressQueue>,
 }
@@ -185,7 +211,7 @@ struct ClientQueue {
 struct ActiveTurn {
     session_id: String,
     request_owner: RequestOwnerId,
-    correlation: Option<super::turn_correlation::ResponseCorrelation>,
+    correlation: Option<super::recipient::ResponseCorrelation>,
 }
 
 impl ClientQueue {
@@ -206,7 +232,7 @@ impl ClientQueue {
                 )
             });
         }
-        request_owner_allows(message, self.request_owner)
+        request_owner_allows(message, self.queue.owner)
             || session
                 .as_ref()
                 .is_some_and(|turn| request_owner_allows(message, turn.request_owner))
@@ -226,7 +252,6 @@ pub(super) struct Registry {
 pub(super) struct Subscription {
     id: uuid::Uuid,
     registry: Weak<Registry>,
-    principal: String,
     session: Arc<RwLock<Option<ActiveTurn>>>,
     queue: Arc<EgressQueue>,
 }
@@ -240,7 +265,8 @@ pub(super) struct HumanReplyClaim<'a> {
 
 impl HumanReplyClaim<'_> {
     pub(super) fn complete(mut self) {
-        self.receiver.complete_human_reply(&self.key, self.owner);
+        self.receiver
+            .finish_human_reply(&self.key, self.owner, true);
         self.completed = true;
     }
 }
@@ -251,12 +277,7 @@ impl Drop for HumanReplyClaim<'_> {
             return;
         }
         self.receiver
-            .queue
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .claimed_replies
-            .remove(&self.key);
+            .finish_human_reply(&self.key, self.owner, false);
     }
 }
 
@@ -267,21 +288,45 @@ impl Registry {
             active_turns: Mutex::new(HashMap::new()),
         });
         let weak_registry = Arc::downgrade(&registry);
+        let weak_bus = Arc::downgrade(event_bus);
         event_bus.observe_permanently(EVENT_SOURCE, move |event| {
+            let Some(bus) = weak_bus.upgrade() else {
+                return;
+            };
+            if bus.has_hosted_elicitation()
+                && let Some(message) = event_message(event)
+                && astrid_core::kernel_api::audit_reply_capability(message.topic.as_str()).is_some()
+            {
+                if !bus.is_kernel_reply(event) {
+                    return;
+                }
+                if super::output::protected_audit_capability(message).is_some()
+                    && (message.transport_principal_uid.is_none()
+                        || message.request_owner.is_none())
+                {
+                    return;
+                }
+            }
             if let Some(registry) = weak_registry.upgrade() {
-                registry.route_event(event);
+                registry.route_event(event, None);
             }
         });
         let weak_registry = Arc::downgrade(&registry);
-        event_bus.observe_native_prompts(move |event| {
+        event_bus.observe_native_prompts(move |event, lease| {
             if let Some(registry) = weak_registry.upgrade() {
-                registry.route_event(event);
+                registry.route_event(event, Some(lease));
+            }
+        });
+        let weak_registry = Arc::downgrade(&registry);
+        event_bus.observe_native_grant_results(move |event| {
+            if let Some(registry) = weak_registry.upgrade() {
+                registry.route_event(event, None);
             }
         });
         registry
     }
 
-    fn route_event(&self, event: &AstridEvent) {
+    fn route_event(&self, event: &AstridEvent, prompt: Option<&NativePromptLease>) {
         let Some(message) = event_message(event) else {
             return;
         };
@@ -333,10 +378,11 @@ impl Registry {
                 .session
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !routing::should_deliver(
+            if !routing::should_deliver_to(
                 message,
-                &client.principal,
-                client.device_key_id.as_deref(),
+                &client.queue.principal,
+                client.queue.principal_uid,
+                client.queue.device.as_stamp(),
                 session.as_ref().map(|turn| turn.session_id.as_str()),
             ) {
                 continue;
@@ -353,14 +399,20 @@ impl Registry {
             // Legacy kernel elicitation has principal authority but
             // no invocation owner. Bind its delivered copy to this
             // authenticated connection, never to an unrelated chat.
-            let mut delivered = connection_owned_elicitation(&event, client.request_owner);
+            let mut delivered = connection_owned_elicitation(&event, client.queue.owner);
             if turn_key.is_some()
                 && message.request_owner.is_none()
                 && let AstridEvent::Ipc { message, .. } = Arc::make_mut(&mut delivered)
             {
                 super::turn_correlation::bind_terminal(message, active_owner);
             }
-            client.queue.enqueue(delivered, event_bytes);
+            client.queue.enqueue_frame(
+                QueuedFrame {
+                    event: delivered,
+                    prompt: prompt.cloned(),
+                },
+                event_bytes,
+            );
             if completed {
                 finished_owner = Some(*id);
             }
@@ -386,24 +438,41 @@ impl Registry {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn subscribe_principal(
+        self: &Arc<Self>,
+        principal: String,
+        owner: RequestOwnerId,
+    ) -> Subscription {
+        self.subscribe(principal, DeviceStamp::default(), owner)
+    }
+
+    #[cfg(test)]
     pub(super) fn subscribe(
         self: &Arc<Self>,
         principal: String,
-        device_key_id: Option<String>,
+        device: DeviceStamp<'_>,
+        request_owner: RequestOwnerId,
+    ) -> Subscription {
+        self.subscribe_bound(principal, None, device, request_owner)
+    }
+
+    pub(super) fn subscribe_bound(
+        self: &Arc<Self>,
+        principal: String,
+        uid: Option<PrincipalUid>,
+        device: DeviceStamp<'_>,
         request_owner: RequestOwnerId,
     ) -> Subscription {
         let id = uuid::Uuid::new_v4();
         let session = Arc::new(RwLock::new(None));
-        let queue = Arc::new(EgressQueue::new());
+        let queue = Arc::new(EgressQueue::new(principal, uid, device, request_owner));
         self.clients
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(
                 id,
                 ClientQueue {
-                    principal: principal.clone(),
-                    device_key_id,
-                    request_owner,
                     session: Arc::clone(&session),
                     queue: Arc::clone(&queue),
                 },
@@ -411,7 +480,6 @@ impl Registry {
         Subscription {
             id,
             registry: Arc::downgrade(self),
-            principal,
             session,
             queue,
         }
@@ -432,10 +500,12 @@ impl Subscription {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.overflowed
-            || state.human_replies.get(&key) != Some(&owner)
-            || !state.claimed_replies.insert(key.clone())
-        {
+        let closed = state.events.is_closed();
+        if !state.human_replies.get_mut(&key).is_some_and(|reply| {
+            reply
+                .phase
+                .claim(reply.owner.as_u128(), owner.as_u128(), closed)
+        }) {
             return Err("human reply is no longer available on this connection");
         }
         Ok(Some(HumanReplyClaim {
@@ -459,17 +529,17 @@ impl Subscription {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let key = ReplyKey::from_reply(message);
-            let Some(owner) = state.human_replies.get(&key) else {
+            let Some(reply) = state.human_replies.get(&key) else {
                 return if key.selection_id.is_some() {
                     Err("selection reply does not match a request on this connection")
                 } else {
                     Ok(None) // Standalone model-selection command.
                 };
             };
-            if state.overflowed || state.claimed_replies.contains(&key) {
+            if state.events.is_closed() || reply.phase != Phase::Available {
                 return Err("selection reply does not match the delivered request");
             }
-            return Ok(Some(*owner));
+            return Ok(Some(reply.owner));
         }
         if !topic.starts_with("astrid.v1.approval.response.")
             && !topic.starts_with("astrid.v1.elicit.response.")
@@ -489,45 +559,76 @@ impl Subscription {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.overflowed {
+        if state.events.is_closed() {
             return Err("human request delivery overflowed");
         }
-        if state
-            .claimed_replies
-            .contains(&ReplyKey::from_reply(message))
-        {
-            return Err("human reply is already awaiting runtime delivery");
-        }
-        state
+        let reply = state
             .human_replies
             .get(&ReplyKey {
                 topic: expected,
                 selection_id: None,
             })
-            .copied()
-            .map(Some)
-            .ok_or("human reply does not match a request on this connection")
+            .ok_or("human reply does not match a request on this connection")?;
+        if reply.phase != Phase::Available {
+            return Err("human reply is already awaiting runtime delivery");
+        }
+        Ok(Some(reply.owner))
     }
 
-    pub(super) fn complete_human_reply(&self, key: &ReplyKey, owner: RequestOwnerId) {
+    fn finish_human_reply(&self, key: &ReplyKey, owner: RequestOwnerId, committed: bool) {
         let mut state = self
             .queue
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state
-            .human_replies
-            .get(key)
-            .is_some_and(|existing| *existing == owner)
-            && state.human_replies.remove(key).is_some()
-        {
+        if state.human_replies.get_mut(key).is_some_and(|reply| {
+            reply
+                .phase
+                .finish(reply.owner.as_u128(), owner.as_u128(), committed)
+        }) {
+            state.human_replies.remove(key);
             state.human_reply_bytes = state.human_reply_bytes.saturating_sub(key.bytes());
-            state.claimed_replies.remove(key);
         }
     }
 
-    pub(super) fn egress_queue(&self) -> Arc<EgressQueue> {
-        Arc::clone(&self.queue)
+    pub(super) fn egress_queue(
+        &self,
+        owner: RequestOwnerId,
+        principal: &str,
+        uid: Option<PrincipalUid>,
+        device: DeviceStamp<'_>,
+    ) -> Option<Arc<EgressQueue>> {
+        fn writer<'a>(
+            owner: RequestOwnerId,
+            principal: &'a str,
+            device: DeviceStamp<'a>,
+        ) -> super::delivery_queue::Writer<'a> {
+            super::delivery_queue::Writer {
+                owner: owner.as_u128(),
+                principal,
+                fingerprint: device.fingerprint,
+                registration: device.registration.map(|id| id.as_u128()),
+            }
+        }
+        if !super::transport_identity::same_captured_uid(
+            self.queue
+                .principal_uid
+                .as_ref()
+                .map(PrincipalUid::as_bytes),
+            uid.as_ref().map(PrincipalUid::as_bytes),
+        ) {
+            return None;
+        }
+        super::delivery_queue::bind_writer(
+            writer(
+                self.queue.owner,
+                &self.queue.principal,
+                self.queue.device.as_stamp(),
+            ),
+            writer(owner, principal, device),
+            &self.queue,
+        )
+        .map(Arc::clone)
     }
     pub(super) fn begin_turn(&self, session: &str) -> bool {
         let Some(registry) = self.registry.upgrade() else {
@@ -544,7 +645,7 @@ impl Subscription {
             .active_turns
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .entry((self.principal.clone(), session.to_owned()))
+            .entry((self.queue.principal.clone(), session.to_owned()))
         {
             std::collections::hash_map::Entry::Vacant(entry) => {
                 entry.insert(self.id);
@@ -589,7 +690,7 @@ impl Subscription {
                 .active_turns
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let key = (self.principal.clone(), turn.session_id);
+            let key = (self.queue.principal.clone(), turn.session_id);
             if active.get(&key) == Some(&self.id) {
                 active.remove(&key);
             }
@@ -606,32 +707,52 @@ impl Subscription {
 
     #[cfg(test)]
     pub(super) async fn recv(&mut self) -> Result<Arc<AstridEvent>, RecvError> {
-        self.queue.recv().await
+        self.queue.recv().await.map(AdmittedFrame::into_event)
     }
 
     #[cfg(test)]
     pub(super) fn try_recv(&mut self) -> Result<Arc<AstridEvent>, TryRecvError> {
-        self.queue.try_recv()
+        self.queue.try_recv().map(AdmittedFrame::into_event)
     }
 }
 
 impl EgressQueue {
-    fn new() -> Self {
+    fn new(
+        principal: String,
+        principal_uid: Option<PrincipalUid>,
+        device: DeviceStamp<'_>,
+        owner: RequestOwnerId,
+    ) -> Self {
         Self {
+            principal,
+            principal_uid,
+            device: device.into(),
+            owner,
             state: Mutex::new(QueueState::default()),
             ready: tokio::sync::Notify::new(),
         }
     }
 
+    #[cfg(test)]
     fn enqueue(&self, event: Arc<AstridEvent>, bytes: usize) {
+        self.enqueue_frame(
+            QueuedFrame {
+                event,
+                prompt: None,
+            },
+            bytes,
+        );
+    }
+
+    fn enqueue_frame(&self, frame: QueuedFrame, bytes: usize) {
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.overflowed {
+        if state.events.is_closed() {
             return;
         }
-        let human_reply = event_message(&event).and_then(|message| {
+        let human_reply = event_message(&frame.event).and_then(|message| {
             use astrid_types::ipc::IpcPayload;
             let owner = message.request_owner?;
             let mut selection_id = None;
@@ -672,25 +793,21 @@ impl EgressQueue {
             state
                 .human_replies
                 .get(topic)
-                .is_some_and(|existing| existing != owner)
+                .is_some_and(|existing| existing.owner != *owner)
                 || (!state.human_replies.contains_key(topic)
                     && (state.human_replies.len() >= CLIENT_EGRESS_CAPACITY
                         || topic.bytes()
                             > CLIENT_EGRESS_BYTE_BUDGET.saturating_sub(state.human_reply_bytes)))
         });
-        if state.events.len() >= CLIENT_EGRESS_CAPACITY
-            || bytes > CLIENT_EGRESS_BYTE_BUDGET.saturating_sub(state.bytes)
-            || reply_overflow
-        {
-            // Release retained frames immediately. The affected connection
-            // observes Lagged and fail-closes; other clients have independent
-            // queues and remain available.
-            state.events.clear();
+        if !state.events.enqueue(
+            frame,
+            bytes,
+            CLIENT_EGRESS_CAPACITY,
+            CLIENT_EGRESS_BYTE_BUDGET,
+            reply_overflow,
+        ) {
             state.human_replies.clear();
-            state.claimed_replies.clear();
             state.human_reply_bytes = 0;
-            state.bytes = 0;
-            state.overflowed = true;
             drop(state);
             self.ready.notify_one();
             return;
@@ -699,15 +816,16 @@ impl EgressQueue {
             if !state.human_replies.contains_key(&topic) {
                 state.human_reply_bytes = state.human_reply_bytes.saturating_add(topic.bytes());
             }
-            state.human_replies.insert(topic, owner);
+            state.human_replies.entry(topic).or_insert(PendingReply {
+                owner,
+                phase: Phase::Available,
+            });
         }
-        state.bytes = state.bytes.saturating_add(bytes);
-        state.events.push_back(QueuedEvent { event, bytes });
         drop(state);
         self.ready.notify_one();
     }
 
-    pub(super) async fn recv(&self) -> Result<Arc<AstridEvent>, RecvError> {
+    pub(super) async fn recv(&self) -> Result<AdmittedFrame, RecvError> {
         loop {
             // Register before inspecting state so a publisher cannot notify
             // between the empty check and this task beginning to wait.
@@ -717,36 +835,37 @@ impl EgressQueue {
                     .state
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if state.overflowed {
-                    return Err(RecvError::Lagged);
-                }
-                if let Some(queued) = state.events.pop_front() {
-                    state.bytes = state.bytes.saturating_sub(queued.bytes);
-                    if queued_response_producer_allows(&queued.event) {
-                        return Ok(queued.event);
-                    }
-                    continue;
+                match state.events.receive() {
+                    Receipt::Event(event) => {
+                        if queued_response_producer_allows(&event.event) {
+                            return Ok(AdmittedFrame(event));
+                        }
+                        continue;
+                    },
+                    Receipt::Closed => return Err(RecvError::Lagged),
+                    Receipt::Empty => {},
                 }
             }
             ready.await;
         }
     }
 
-    pub(super) fn try_recv(&self) -> Result<Arc<AstridEvent>, TryRecvError> {
+    pub(super) fn try_recv(&self) -> Result<AdmittedFrame, TryRecvError> {
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.overflowed {
-            return Err(TryRecvError::Lagged);
-        }
-        while let Some(queued) = state.events.pop_front() {
-            state.bytes = state.bytes.saturating_sub(queued.bytes);
-            if queued_response_producer_allows(&queued.event) {
-                return Ok(queued.event);
+        loop {
+            match state.events.receive() {
+                Receipt::Event(event) => {
+                    if queued_response_producer_allows(&event.event) {
+                        return Ok(AdmittedFrame(event));
+                    }
+                },
+                Receipt::Closed => return Err(TryRecvError::Lagged),
+                Receipt::Empty => return Err(TryRecvError::Empty),
             }
         }
-        Err(TryRecvError::Empty)
     }
 }
 
@@ -761,7 +880,7 @@ impl Drop for Subscription {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&self.id);
         if let Some(session) = self.session() {
-            let key = (self.principal.clone(), session);
+            let key = (self.queue.principal.clone(), session);
             let mut active = registry
                 .active_turns
                 .lock()

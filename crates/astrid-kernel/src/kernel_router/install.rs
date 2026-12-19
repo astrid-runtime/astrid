@@ -23,12 +23,12 @@
 //! [`InstallOutput`]: astrid_capsule_install::InstallOutput
 
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use astrid_capsule_install::{
-    AuthorityDecision, InstallOptions, InstallOutput, InstallPhase,
-    inspect_archive_for_principal_with_layout, inspect_directory_for_principal_with_layout,
-    read_archive_manifest,
+    AuthorityDecision, InstallAdmission, InstallOptions, InstallOutput, InstallPhase,
+    inspect_directory_for_principal_with_layout,
 };
 use astrid_core::kernel_api::{
     CapsuleInstallAuthority, CapsuleInstallBatchMember, CapsuleInstallEnv,
@@ -37,29 +37,75 @@ use astrid_core::kernel_api::{
 use astrid_events::kernel_api::KernelResponse;
 use astrid_storage::{KvBatchCondition, KvBatchMutation, KvEntryKey, KvMutationBatch};
 
+mod directory_source;
+pub(super) mod env_edit;
+pub(super) mod env_journal;
+pub(super) mod policy;
+mod transaction_owner;
+
 use crate::principal_install_gate::PrincipalInstallGuard;
 
-#[derive(Clone)]
+use super::install_batch_archive::{self, ArchiveSnapshot};
+use directory_source::DirectorySource;
+use env_edit::EnvEdit;
+
 struct EnvSnapshot {
-    kind: EnvValueKind,
     scope: EnvStorageScope,
-    key: String,
+    key: KvEntryKey,
     previous: Option<Vec<u8>>,
     staged: Option<Vec<u8>>,
 }
 
 struct EnvTransaction {
-    uid: astrid_core::identity::PrincipalUid,
-    capsule: String,
-    snapshots: Vec<EnvSnapshot>,
+    journal: Option<tokio::sync::Mutex<env_journal::Journal>>,
     _default_fence: tokio::sync::OwnedRwLockWriteGuard<()>,
 }
 
 impl EnvTransaction {
-    async fn rollback(self, kernel: &Arc<crate::Kernel>) {
-        let (agent, shared) = partition_env_snapshots(self.snapshots);
-        rollback_env_snapshot_group(kernel, self.uid, &self.capsule, agent).await;
-        rollback_env_snapshot_group(kernel, self.uid, &self.capsule, shared).await;
+    async fn rollback(self, kernel: &Arc<crate::Kernel>) -> Result<(), String> {
+        if let Some(journal) = self.journal {
+            journal
+                .into_inner()
+                .rollback(kernel.kv.as_ref(), kernel.principal_store.as_ref())
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+
+    async fn prepare_activation(
+        &mut self,
+        kernel: &crate::Kernel,
+        owner: astrid_core::PrincipalUid,
+        output: &InstallOutput,
+    ) -> Result<(), String> {
+        if let Some(journal) = &mut self.journal {
+            let publication = output.publication.ok_or_else(|| {
+                "install with environment intent returned no publication receipt".to_owned()
+            })?;
+            journal
+                .get_mut()
+                .prepare_activation(
+                    kernel.kv.as_ref(),
+                    owner,
+                    output.capsule_id.as_str(),
+                    publication,
+                )
+                .await
+                .map_err(|error| format!("prepare install environment activation: {error}"))?;
+        }
+        Ok(())
+    }
+
+    async fn finish_activation(self, kernel: &crate::Kernel) {
+        if let Some(journal) = self.journal
+            && let Err(error) = journal
+                .into_inner()
+                .finish_with_store(kernel.kv.as_ref(), kernel.principal_store.as_ref())
+                .await
+        {
+            tracing::error!(%error, "activated install environment journal still requires cleanup");
+        }
     }
 }
 
@@ -68,6 +114,8 @@ impl EnvTransaction {
 pub(super) struct InstallCapsuleRequest<'a> {
     pub(super) caller: &'a astrid_core::principal::PrincipalId,
     pub(super) requested_target: Option<&'a astrid_core::principal::PrincipalId>,
+    pub(super) captured_target_uid: astrid_core::PrincipalUid,
+    pub(super) admission: Option<InstallAdmission>,
     pub(super) source: &'a str,
     pub(super) workspace: bool,
     pub(super) provenance: Option<&'a CapsuleInstallProvenance>,
@@ -91,6 +139,8 @@ pub(super) async fn handle_install_capsule(
     let InstallCapsuleRequest {
         caller,
         requested_target,
+        captured_target_uid,
+        admission,
         source,
         workspace,
         provenance,
@@ -107,46 +157,32 @@ pub(super) async fn handle_install_capsule(
         );
     }
 
-    let path = match local_install_path(source) {
-        Ok(path) => path,
-        Err(error) => return KernelResponse::Error(error),
-    };
-
-    // Batch callers control the source pathname. Copy its one safely-opened
-    // file description into memory before any digest, manifest, authority,
-    // environment, or install work. Every later archive stage consumes these
-    // immutable bytes and never reopens a temporary pathname.
-    let batch_archive =
-        match super::install_batch_archive::prepare_batch_archive(&path, batch_member) {
-            Ok(archive) => archive,
+    let target = requested_target.unwrap_or(caller);
+    let admitted_uid =
+        match validate_install_target(kernel, target, captured_target_uid, admission.as_ref()) {
+            Ok(uid) => uid,
             Err(error) => return KernelResponse::Error(error),
         };
 
-    let target = requested_target.unwrap_or(caller);
-    if let Err(error) = validate_install_provenance(
-        &path,
-        batch_archive
-            .as_ref()
-            .map(|archive| archive.bytes.as_slice()),
-        provenance,
-    ) {
-        return KernelResponse::Error(error);
-    }
     let install_guard = match admit_install(kernel, target).await {
         Ok(guard) => guard,
         Err(error) => return KernelResponse::Error(error),
     };
-    // Resolve the immutable UID before any environment or package mutation.
-    // A caller may name only a principal already present in the authenticated
-    // directory; aliases never become durable package authorities.
-    if let Err(error) = kernel
-        .principal_directory
-        .uid_for(target)
-        .map_err(|error| format!("resolve target principal {target}: {error}"))
+    let package = match prepare_install_source(
+        source,
+        kernel.astrid_home.root(),
+        admitted_uid,
+        admission.as_ref(),
+        batch_member,
+    )
+    .await
     {
+        Ok(package) => package,
+        Err(error) => return KernelResponse::Error(error),
+    };
+    if let Err(error) = validate_install_provenance(package.archive_bytes(), provenance) {
         return KernelResponse::Error(error);
     }
-
     let lifecycle_cpu = match crate::user_resources::execution_throttle(
         &kernel.user_cpu,
         &kernel.profile_cache,
@@ -158,36 +194,43 @@ pub(super) async fn handle_install_capsule(
         Ok(throttle) => throttle,
         Err(error) => return KernelResponse::Error(error),
     };
-    let env_transaction = match stage_env_values(
+    let mut options = daemon_install_options(
         kernel,
-        target,
-        &path,
-        batch_archive.as_ref().map(|archive| &archive.manifest),
-        env,
-    )
-    .await
-    {
-        Ok(transaction) => transaction,
-        Err(error) => return KernelResponse::Error(error),
-    };
-
-    match install_and_activate(
-        kernel,
-        target,
+        admitted_uid,
         source,
-        path,
-        batch_archive,
         provenance,
-        authority,
-        env_transaction,
         expected_package_generation,
         lifecycle_cpu,
-        &install_guard,
-    )
+    );
+    options.hosted_admission = admission;
+    let transaction = InstallTransaction {
+        target: target.clone(),
+        owner: admitted_uid,
+        package,
+        authority,
+        env: env.to_vec(),
+        options,
+        install_guard,
+    };
+    let Some((transaction, work)) =
+        transaction_owner::attach(transaction, kernel.runtime_work.admit_owned())
+    else {
+        return KernelResponse::Error("runtime is shutting down".to_owned());
+    };
+
+    let kernel = Arc::clone(kernel);
+    // The observer may be dropped while a storage or install worker is
+    // outstanding. The task retains the shutdown permit and rollback duty
+    // until the transaction commits or concludes its compensation.
+    match tokio::spawn(async move {
+        let _work = work;
+        execute_install_transaction(&kernel, transaction).await
+    })
     .await
     {
-        Ok(output) => KernelResponse::Success(install_output_json(&output)),
-        Err(error) => KernelResponse::Error(error),
+        Ok(Ok(output)) => KernelResponse::Success(install_output_json(&output)),
+        Ok(Err(error)) => KernelResponse::Error(error),
+        Err(error) => KernelResponse::Error(format!("install transaction task failed: {error}")),
     }
 }
 
@@ -222,51 +265,87 @@ pub(super) async fn admit_install(
     Ok(guard)
 }
 
-/// Install against the kernel-bound home, then activate once, rolling env back on failure.
-#[allow(clippy::too_many_arguments)]
-async fn install_and_activate(
-    kernel: &Arc<crate::Kernel>,
-    target: &astrid_core::principal::PrincipalId,
-    source: &str,
-    path: std::path::PathBuf,
-    batch_archive: Option<super::install_batch_archive::BatchArchive>,
-    provenance: Option<&CapsuleInstallProvenance>,
+struct InstallTransaction {
+    target: astrid_core::PrincipalId,
+    owner: astrid_core::PrincipalUid,
+    package: InstallSource,
     authority: CapsuleInstallAuthority,
-    env_transaction: Option<EnvTransaction>,
-    expected_package_generation: Option<astrid_storage::CapsulePackageGeneration>,
-    lifecycle_cpu: Option<astrid_capsule::user_cpu::throttle::ExecutionThrottle>,
-    install_guard: &Arc<PrincipalInstallGuard>,
+    env: Vec<CapsuleInstallEnv>,
+    options: InstallOptions,
+    /// Alias exclusion held through compensation. Workers keep a clone.
+    install_guard: Arc<PrincipalInstallGuard>,
+}
+
+/// Validate the captured directory binding before reading or staging the source.
+fn validate_install_target(
+    kernel: &crate::Kernel,
+    target: &astrid_core::PrincipalId,
+    captured_uid: astrid_core::PrincipalUid,
+    admission: Option<&astrid_capsule_install::InstallAdmission>,
+) -> Result<astrid_core::PrincipalUid, String> {
+    let uid = kernel
+        .principal_directory
+        .bound_uid(target, Some(captured_uid))
+        .map_err(|error| format!("resolve target principal {target}: {error}"))?;
+    if let Some(admission) = admission {
+        admission.check(uid).map_err(|error| error.to_string())?;
+    }
+    Ok(uid)
+}
+
+/// Stage, install and activate on the same task, compensating on failure.
+async fn execute_install_transaction(
+    kernel: &Arc<crate::Kernel>,
+    transaction: InstallTransaction,
 ) -> Result<InstallOutput, String> {
+    let InstallTransaction {
+        target,
+        owner,
+        package,
+        authority,
+        env,
+        mut options,
+        install_guard,
+    } = transaction;
+    let target = &target;
+    let admitted_uid = owner;
     let home = kernel.astrid_home.clone();
-    let options = daemon_install_options(
+    let admission = options.hosted_admission.clone();
+    let mut env_transaction = stage_env_values(
         kernel,
-        source,
-        provenance,
-        expected_package_generation,
-        lifecycle_cpu,
-    );
-    let install = match batch_archive {
-        Some(archive) => {
-            super::install_batch_archive::run_authorized_archive_install(
+        target,
+        admitted_uid,
+        package.manifest(),
+        &env,
+        admission.as_ref(),
+    )
+    .await?;
+    options.publication_attempt = env_transaction
+        .as_mut()
+        .and_then(|transaction| transaction.journal.as_mut())
+        .and_then(|journal| journal.get_mut().package_attempt());
+    let install = match package {
+        InstallSource::Archive(archive) => {
+            install_batch_archive::run_authorized_archive_install(
                 kernel,
                 target,
-                archive.bytes,
+                *archive,
                 home,
                 options,
                 authority,
-                Arc::clone(install_guard),
+                Arc::clone(&install_guard),
             )
             .await
         },
-        None => {
-            run_authorized_install(
+        InstallSource::Directory(snapshot) => {
+            run_authorized_directory_install(
                 kernel,
                 target,
-                path,
+                *snapshot,
                 home,
                 options,
                 authority,
-                Arc::clone(install_guard),
+                Arc::clone(&install_guard),
             )
             .await
         },
@@ -274,29 +353,59 @@ async fn install_and_activate(
     let output = match install {
         Ok(output) => output,
         Err(error) => {
-            if let Some(transaction) = env_transaction {
-                transaction.rollback(kernel).await;
-            }
-            return Err(error);
+            return Err(rollback_failed_install(kernel, env_transaction, error).await);
         },
     };
+
+    if let Some(transaction) = &mut env_transaction
+        && let Err(error) = transaction
+            .prepare_activation(kernel, admitted_uid, &output)
+            .await
+    {
+        return Err(rollback_failed_install(kernel, env_transaction, error).await);
+    }
 
     // Reconcile the exact installed capsule into the live runtime. An upgrade
     // must create a new runtime generation even when its bytes/hash are
     // unchanged (configuration and lifecycle state may have changed); merely
     // calling `ensure_principal_loaded` would return early on the old view.
-    if let Err(error) = activate_installed_capsule(kernel, target, &output).await {
-        if let Some(transaction) = env_transaction {
-            transaction.rollback(kernel).await;
-        }
-        return Err(error);
+    if let Err(error) = activate_installed_capsule(
+        kernel,
+        target,
+        admitted_uid,
+        &output,
+        admission.as_ref(),
+        env_transaction
+            .as_ref()
+            .and_then(|transaction| transaction.journal.as_ref()),
+    )
+    .await
+    {
+        return Err(rollback_failed_install(kernel, env_transaction, error).await);
+    }
+    if let Some(transaction) = env_transaction {
+        transaction.finish_activation(kernel).await;
     }
     crate::capsule_audit::record_capsule_installed(kernel, target, &output).await;
     Ok(output)
 }
 
+async fn rollback_failed_install(
+    kernel: &Arc<crate::Kernel>,
+    transaction: Option<EnvTransaction>,
+    error: String,
+) -> String {
+    if let Some(transaction) = transaction
+        && let Err(rollback) = transaction.rollback(kernel).await
+    {
+        return format!("{error}; install environment recovery pending: {rollback}");
+    }
+    error
+}
+
 fn daemon_install_options(
     kernel: &Arc<crate::Kernel>,
+    admitted_uid: astrid_core::PrincipalUid,
     source: &str,
     provenance: Option<&CapsuleInstallProvenance>,
     expected_package_generation: Option<astrid_storage::CapsulePackageGeneration>,
@@ -310,6 +419,9 @@ fn daemon_install_options(
         // elicitation must receive configuration through the request env.
         lifecycle_bus: None,
         storage: kernel.principal_store.clone().map(Arc::new),
+        admitted_uid: Some(admitted_uid),
+        hosted_admission: None,
+        publication_attempt: None,
         provenance_distro: provenance.and_then(|value| value.distro.clone()),
         provenance_source_digest: provenance.and_then(|value| value.source_digest.clone()),
         expected_package_generation,
@@ -320,7 +432,29 @@ fn daemon_install_options(
     }
 }
 
-fn local_install_path(source: &str) -> Result<std::path::PathBuf, String> {
+enum InstallSource {
+    Archive(Box<ArchiveSnapshot>),
+    Directory(Box<DirectorySource>),
+}
+
+impl InstallSource {
+    fn manifest(&self) -> &astrid_capsule::manifest::CapsuleManifest {
+        match self {
+            Self::Archive(archive) => archive.manifest(),
+            Self::Directory(snapshot) => snapshot.manifest(),
+        }
+    }
+
+    fn archive_bytes(&self) -> Option<&[u8]> {
+        match self {
+            Self::Archive(archive) => Some(archive.bytes()),
+            Self::Directory(_) => None,
+        }
+    }
+}
+
+/// Parse the transport spelling without performing a pathname operation.
+fn local_install_path(source: &str) -> Result<PathBuf, String> {
     let is_remote = source.starts_with("https://")
         || source.starts_with("http://")
         || source.starts_with("github.com/")
@@ -332,18 +466,68 @@ fn local_install_path(source: &str) -> Result<std::path::PathBuf, String> {
              gateway registry route first (the daemon never fetches URLs)"
         ));
     }
-    let path = std::path::PathBuf::from(source.strip_prefix("file://").unwrap_or(source));
-    if path.exists() {
-        Ok(path)
-    } else {
-        Err(format!("source path does not exist: {}", path.display()))
-    }
+    Ok(PathBuf::from(
+        source.strip_prefix("file://").unwrap_or(source),
+    ))
 }
 
-async fn run_authorized_install(
+/// A replay may disclose the completed package only after reading and
+/// verifying the declared source with a fresh receipt. Re-observe the package
+/// under a separate live receipt after this potentially slow read.
+pub(super) async fn verify_completed_batch_install(
+    kernel: &Arc<crate::Kernel>,
+    owners: &super::install_batch::InstallOwners,
+    source: &str,
+    member: &CapsuleInstallBatchMember,
+    admission: InstallAdmission,
+) -> Result<Option<super::install_batch::VerifiedInstalledBatchMember>, String> {
+    let path = local_install_path(source)?;
+    let owner = owners.target_uid();
+    let declared = member.clone();
+    install_batch_archive::read_source(owner, Some(admission.clone()), move || {
+        super::install_batch::verify_completed_archive_source(&path, &declared)
+    })
+    .await?;
+    let _permit = admission.permit(owner).map_err(|error| error.to_string())?;
+    owners.ensure_current(&kernel.principal_directory)?;
+    let observed = super::install_batch::verified_installed_member(kernel, owner, member)?;
+    owners.ensure_current(&kernel.principal_directory)?;
+    Ok(observed)
+}
+
+async fn prepare_install_source(
+    source: &str,
+    private_home: &Path,
+    owner: astrid_core::PrincipalUid,
+    admission: Option<&InstallAdmission>,
+    member: Option<&CapsuleInstallBatchMember>,
+) -> Result<InstallSource, String> {
+    let path = local_install_path(source)?;
+    let admission = admission.cloned();
+    let member = member.cloned();
+    let private_home = private_home.to_path_buf();
+    install_batch_archive::read_source(owner, admission, move || {
+        if member.is_some()
+            || path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("capsule"))
+        {
+            return install_batch_archive::prepare_archive(&path, member.as_ref())
+                .map(Box::new)
+                .map(InstallSource::Archive);
+        }
+        DirectorySource::capture(&path, &private_home)
+            .map(Box::new)
+            .map(InstallSource::Directory)
+            .map_err(|error| format!("prepare capsule directory: {error:#}"))
+    })
+    .await
+}
+
+async fn run_authorized_directory_install(
     kernel: &Arc<crate::Kernel>,
     principal: &astrid_core::principal::PrincipalId,
-    path: std::path::PathBuf,
+    snapshot: DirectorySource,
     home: astrid_core::dirs::AstridHome,
     options: InstallOptions,
     authority: CapsuleInstallAuthority,
@@ -352,67 +536,41 @@ async fn run_authorized_install(
     let workspace_layout = kernel.workspace_layout.clone();
     let workspace_root = kernel.workspace_root.clone();
     let principal = principal.clone();
-    let is_archive = path.is_file()
-        && path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("capsule"));
-    let source_display = path.display().to_string();
-    let authority =
-        daemon_authority_decision(&path, &home, &principal, &workspace_layout, authority)?;
-    let task = if is_archive {
-        tokio::task::spawn_blocking(move || {
-            let _guard = install_guard;
-            astrid_capsule_install::unpack_and_install_authorized_for_principal_in_workspace(
-                &path,
-                &home,
-                options,
-                &principal,
-                Some(&workspace_root),
-                &authority,
-                &workspace_layout,
-            )
-        })
-    } else if path.is_dir() {
-        tokio::task::spawn_blocking(move || {
-            let _guard = install_guard;
-            astrid_capsule_install::install_from_local_path_authorized_for_principal_in_workspace(
-                &path,
-                &home,
-                options,
-                &principal,
-                Some(&workspace_root),
-                &authority,
-                &workspace_layout,
-            )
-        })
-    } else {
-        return Err(format!(
-            "source must be a directory containing Capsule.toml or a *.capsule archive: \
-             {source_display}"
-        ));
-    };
-    task.await
-        .map_err(|error| format!("install task panicked: {error}"))?
-        .map_err(|error| format!("install failed: {error:#}"))
+    tokio::task::spawn_blocking(move || {
+        // Transaction keeps its Arc. This clone outlives a cancelled async waiter.
+        let _install_guard = install_guard;
+        let _worker_permit = options.worker_admission()?;
+        let path = snapshot.path();
+        let authority =
+            daemon_directory_authority(&path, &home, &principal, &workspace_layout, authority)?;
+        astrid_capsule_install::install_from_local_path_authorized_for_principal_in_workspace(
+            &path,
+            &home,
+            options,
+            &principal,
+            Some(&workspace_root),
+            &authority,
+            &workspace_layout,
+        )
+    })
+    .await
+    .map_err(|error| format!("install task panicked: {error}"))?
+    .map_err(|error| format!("install failed: {error:#}"))
 }
 
-fn daemon_authority_decision(
-    path: &std::path::Path,
+fn daemon_directory_authority(
+    path: &Path,
     home: &astrid_core::dirs::AstridHome,
     principal: &astrid_core::principal::PrincipalId,
     workspace_layout: &astrid_core::dirs::WorkspaceLayout,
     authority: CapsuleInstallAuthority,
-) -> Result<AuthorityDecision, String> {
+) -> anyhow::Result<AuthorityDecision> {
     if authority == CapsuleInstallAuthority::Automatic {
         return Ok(AuthorityDecision::Automatic);
     }
-    let inspection = if path.is_file() {
-        inspect_archive_for_principal_with_layout(path, home, principal, false, workspace_layout)
-    } else {
+    let inspection =
         inspect_directory_for_principal_with_layout(path, home, principal, false, workspace_layout)
-    }
-    .map_err(|error| format!("inspect capsule install authority: {error:#}"))?;
+            .map_err(|error| anyhow::anyhow!("inspect capsule install authority: {error:#}"))?;
     Ok(match authority {
         CapsuleInstallAuthority::Automatic => AuthorityDecision::Automatic,
         CapsuleInstallAuthority::ExplicitApproval => AuthorityDecision::ExplicitApproval {
@@ -425,14 +583,13 @@ fn daemon_authority_decision(
 }
 
 const MAX_PROVENANCE_TEXT_BYTES: usize = 128;
-const MAX_SOURCE_DIGEST_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_SOURCE_DIGEST_BYTES: u64 = install_batch_archive::MAX_SOURCE_BYTES;
 
 /// Validate and, when supplied, bind source provenance to the exact local
 /// archive bytes before the install transaction stages env or publishes a
 /// durable package. The wire accepts only canonical lowercase BLAKE3 text;
 /// callers cannot use a path or an arbitrary label as a digest.
 fn validate_install_provenance(
-    source: &std::path::Path,
     archive: Option<&[u8]>,
     provenance: Option<&CapsuleInstallProvenance>,
 ) -> Result<(), String> {
@@ -463,33 +620,15 @@ fn validate_install_provenance(
                 .to_owned(),
         );
     }
-    let bytes = if let Some(bytes) = archive {
-        std::borrow::Cow::Borrowed(bytes)
-    } else {
-        let metadata = std::fs::metadata(source)
-            .map_err(|error| format!("inspect provenance source {}: {error}", source.display()))?;
-        if !metadata.is_file() {
-            return Err(
-                "install provenance source_digest is supported only for a local capsule archive"
-                    .to_owned(),
-            );
-        }
-        if metadata.len() > MAX_SOURCE_DIGEST_BYTES {
-            return Err(format!(
-                "install provenance source exceeds {MAX_SOURCE_DIGEST_BYTES}-byte digest limit"
-            ));
-        }
-        std::borrow::Cow::Owned(
-            std::fs::read(source)
-                .map_err(|error| format!("read provenance source {}: {error}", source.display()))?,
-        )
-    };
+    let bytes = archive.ok_or_else(|| {
+        "install provenance source_digest is supported only for a local capsule archive".to_owned()
+    })?;
     if bytes.len() as u64 > MAX_SOURCE_DIGEST_BYTES {
         return Err(format!(
             "install provenance source exceeds {MAX_SOURCE_DIGEST_BYTES}-byte digest limit"
         ));
     }
-    let actual = format!("blake3:{}", blake3::hash(bytes.as_ref()).to_hex());
+    let actual = format!("blake3:{}", blake3::hash(bytes).to_hex());
     if actual != expected {
         return Err(format!(
             "install provenance source_digest mismatch: expected {expected}, got {actual}"
@@ -500,29 +639,13 @@ fn validate_install_provenance(
 
 async fn stage_env_values(
     kernel: &Arc<crate::Kernel>,
-    caller: &astrid_core::principal::PrincipalId,
-    source: &std::path::Path,
-    batch_manifest: Option<&astrid_capsule::manifest::CapsuleManifest>,
+    target: &astrid_core::principal::PrincipalId,
+    admitted_uid: astrid_core::PrincipalUid,
+    manifest: &astrid_capsule::manifest::CapsuleManifest,
     values: &[CapsuleInstallEnv],
+    admission: Option<&astrid_capsule_install::InstallAdmission>,
 ) -> Result<Option<EnvTransaction>, String> {
-    let loaded_manifest;
-    let manifest = if let Some(manifest) = batch_manifest {
-        manifest
-    } else {
-        loaded_manifest = if source.is_dir() {
-            astrid_capsule::discovery::load_manifest(&source.join("Capsule.toml"))
-                .map_err(|error| format!("validate capsule manifest: {error}"))?
-        } else {
-            read_archive_manifest(source)
-                .map_err(|error| format!("validate capsule manifest: {error:#}"))?
-        };
-        &loaded_manifest
-    };
     let capsule = manifest.package.name.clone();
-    let uid = kernel
-        .principal_directory
-        .uid_for(caller)
-        .map_err(|error| format!("resolve durable principal UID: {error}"))?;
     validate_env_values(manifest, values)?;
 
     // Keep defaults, inherited grants and other installs out through commit/rollback,
@@ -537,20 +660,23 @@ async fn stage_env_values(
     // Keep the lock only for the KV transaction, never capsule activation.
     let _env_guard = kernel.admin_write_lock.lock().await;
 
+    let uid = kernel
+        .principal_directory
+        .bound_uid(target, Some(admitted_uid))
+        .map_err(|error| format!("validate install environment owner: {error}"))?;
+    // Snapshot values are observations of privileged principal and site
+    // state. Retain the original authority's drain receipt until the reads
+    // finish. Each staged write acquires its own fresh receipt at the writer.
+    let read_permit = admission
+        .map(|gate| gate.permit(uid))
+        .transpose()
+        .map_err(|error| error.to_string())?;
     let mut snapshots = Vec::with_capacity(values.len());
     for value in values {
-        // Install secrets are the site credential. Every assigned principal
-        // reads them via Shared fallback unless they set their own Agent secret.
-        // Non-secret values stay Agent-scoped so AgentModify can copy `__env:`.
-        let scope = match value.kind {
-            EnvValueKind::Secret => EnvStorageScope::Shared,
-            EnvValueKind::Text => EnvStorageScope::Agent,
-        };
-        let namespace = env_namespace(uid, &capsule, value.kind, scope);
-        let key = env_storage_key(value);
+        let (scope, key) = install_env_address(uid, &capsule, value)?;
         let previous = kernel
             .kv
-            .get(&namespace, &key)
+            .get(key.namespace(), key.key())
             .await
             .map_err(|error| format!("read previous environment value: {error}"))?;
         let staged = if value.kind == EnvValueKind::Secret && value.value.is_empty() {
@@ -562,42 +688,82 @@ async fn stage_env_values(
             continue;
         }
         snapshots.push(EnvSnapshot {
-            kind: value.kind,
             scope,
             key,
             previous,
             staged,
         });
     }
+    drop(read_permit);
     let (agent, shared) = partition_env_snapshots(snapshots);
-    if !apply_env_snapshot_group(kernel, uid, &capsule, &agent, false).await? {
-        return Err(
-            "stage install environment values lost a concurrent update; retry the install"
-                .to_owned(),
-        );
-    }
-    match apply_env_snapshot_group(kernel, uid, &capsule, &shared, false).await {
-        Ok(true) => {},
-        Ok(false) => {
-            rollback_env_snapshot_group(kernel, uid, &capsule, agent.clone()).await;
-            return Err(
-                "stage install environment values lost a concurrent update; retry the install"
-                    .to_owned(),
-            );
-        },
-        Err(error) => {
-            rollback_env_snapshot_group(kernel, uid, &capsule, agent.clone()).await;
-            return Err(error);
-        },
-    }
-    let mut snapshots = agent;
-    snapshots.extend(shared);
+    let journal = stage_env_groups(kernel, uid, &capsule, admission, &agent, &shared).await?;
     Ok(Some(EnvTransaction {
-        uid,
-        capsule,
-        snapshots,
+        journal: Some(tokio::sync::Mutex::new(journal)),
         _default_fence: default_fence,
     }))
+}
+
+async fn stage_env_groups(
+    kernel: &Arc<crate::Kernel>,
+    uid: astrid_core::PrincipalUid,
+    capsule: &str,
+    admission: Option<&InstallAdmission>,
+    agent: &[EnvSnapshot],
+    shared: &[EnvSnapshot],
+) -> Result<env_journal::Journal, String> {
+    let journal = env_journal::Journal::begin(
+        kernel.kv.as_ref(),
+        uid,
+        capsule,
+        !agent.is_empty(),
+        !shared.is_empty(),
+        env_write_admission(admission, uid),
+        true,
+    )
+    .await
+    .map_err(|error| format!("begin install environment intent: {error}"))?;
+    for (scope, group) in [
+        (EnvStorageScope::Agent, agent),
+        (EnvStorageScope::Shared, shared),
+    ] {
+        let result = apply_env_snapshot_group(
+            kernel,
+            group,
+            env_write_admission(admission, uid),
+            &journal,
+            scope,
+        )
+        .await;
+        let error = match result {
+            Ok(true) => continue,
+            Ok(false) => {
+                "stage install environment values lost a concurrent update; retry the install"
+                    .to_owned()
+            },
+            Err(error) => error,
+        };
+        if let Err(recovery) = journal.finish(kernel.kv.as_ref()).await {
+            return Err(format!(
+                "{error}; install environment recovery pending: {recovery}"
+            ));
+        }
+        return Err(error);
+    }
+    Ok(journal)
+}
+
+fn env_write_admission(
+    admission: Option<&InstallAdmission>,
+    uid: astrid_core::PrincipalUid,
+) -> Option<astrid_storage::kv::KvWriteAdmission> {
+    admission.cloned().map(|gate| {
+        let admit: astrid_storage::kv::KvWriteAdmission = Box::new(move || {
+            gate.permit(uid)
+                .ok()
+                .map(|permit| Box::new(permit) as Box<dyn Send>)
+        });
+        admit
+    })
 }
 
 fn validate_env_values(
@@ -650,6 +816,38 @@ fn validate_env_values(
     Ok(())
 }
 
+fn install_env_address(
+    uid: astrid_core::PrincipalUid,
+    capsule: &str,
+    value: &CapsuleInstallEnv,
+) -> Result<(EnvStorageScope, KvEntryKey), String> {
+    // Install secrets are the site credential. Every assigned principal
+    // reads them via Shared fallback unless they set their own Agent secret.
+    // Non-secret values stay Agent-scoped so AgentModify can copy `__env:`.
+    let destination =
+        env_edit::destination(value.kind == EnvValueKind::Secret, uid, capsule, &value.key);
+    let (scope, namespace, key) = match destination {
+        env_edit::Destination::PrincipalText {
+            owner,
+            capsule,
+            field,
+        } => (
+            EnvStorageScope::Agent,
+            astrid_storage::env::principal_capsule_namespace(owner, capsule),
+            astrid_storage::env::env_key(field),
+        ),
+        env_edit::Destination::SharedSecret { capsule, field } => (
+            EnvStorageScope::Shared,
+            astrid_storage::env::system_secret_namespace(capsule),
+            format!("{}{field}", astrid_storage::env::SECRET_KEY_PREFIX),
+        ),
+    };
+    let key = KvEntryKey::new(namespace, key)
+        .map_err(|error| format!("create environment batch key: {error}"))?;
+    Ok((scope, key))
+}
+
+#[cfg(test)]
 fn env_namespace(
     uid: astrid_core::identity::PrincipalUid,
     capsule: &str,
@@ -672,6 +870,7 @@ fn env_namespace(
     }
 }
 
+#[cfg(test)]
 fn env_storage_key(value: &CapsuleInstallEnv) -> String {
     match value.kind {
         EnvValueKind::Text => astrid_storage::env::env_key(&value.key),
@@ -693,10 +892,10 @@ fn partition_env_snapshots(snapshots: Vec<EnvSnapshot>) -> (Vec<EnvSnapshot>, Ve
 
 async fn apply_env_snapshot_group(
     kernel: &Arc<crate::Kernel>,
-    uid: astrid_core::identity::PrincipalUid,
-    capsule: &str,
     snapshots: &[EnvSnapshot],
-    rollback: bool,
+    admission: Option<astrid_storage::kv::KvWriteAdmission>,
+    journal: &env_journal::Journal,
+    scope: EnvStorageScope,
 ) -> Result<bool, String> {
     if snapshots.is_empty() {
         return Ok(true);
@@ -704,14 +903,11 @@ async fn apply_env_snapshot_group(
     let mut conditions = Vec::with_capacity(snapshots.len());
     let mut mutations = Vec::with_capacity(snapshots.len());
     for snapshot in snapshots {
-        let namespace = env_namespace(uid, capsule, snapshot.kind, snapshot.scope);
-        let key = KvEntryKey::new(namespace, snapshot.key.clone())
-            .map_err(|error| format!("create environment batch key: {error}"))?;
-        let (expected, replacement) = if rollback {
-            (snapshot.staged.clone(), snapshot.previous.clone())
-        } else {
-            (snapshot.previous.clone(), snapshot.staged.clone())
-        };
+        let (key, expected, replacement) = EnvEdit::Stage.operands(
+            snapshot.key.clone(),
+            snapshot.previous.clone(),
+            snapshot.staged.clone(),
+        );
         conditions.push(KvBatchCondition::ValueEquals {
             key: key.clone(),
             expected,
@@ -721,50 +917,46 @@ async fn apply_env_snapshot_group(
             None => KvBatchMutation::Delete { key },
         });
     }
+    journal
+        .record_scope(scope, snapshots, &mut conditions, &mut mutations)
+        .map_err(|error| format!("record install environment undo: {error}"))?;
     let batch = KvMutationBatch::new(conditions, mutations)
         .map_err(|error| format!("construct environment mutation batch: {error}"))?;
-    let outcome = kernel
-        .kv
-        .apply_batch(&batch)
-        .await
-        .map_err(|error| format!("stage install environment values atomically: {error}"))?;
-    Ok(outcome.applied)
-}
-
-async fn rollback_env_snapshot_group(
-    kernel: &Arc<crate::Kernel>,
-    uid: astrid_core::identity::PrincipalUid,
-    capsule: &str,
-    snapshots: Vec<EnvSnapshot>,
-) {
-    // Staging is all-or-nothing, but rollback must preserve each later edit
-    // independently. One changed key must not strand unrelated staged values.
-    // Each single-key batch still atomically compares and restores its snapshot.
-    for snapshot in snapshots {
-        match apply_env_snapshot_group(kernel, uid, capsule, std::slice::from_ref(&snapshot), true)
-            .await
-        {
-            Ok(true) => {},
-            Ok(false) => tracing::warn!(
-                capsule = %capsule,
-                "environment rollback preserved a concurrently changed key"
-            ),
-            Err(error) => tracing::error!(
-                capsule = %capsule,
-                error = %error,
-                "failed to restore a pre-install environment value"
-            ),
-        }
+    let outcome = match admission {
+        Some(admit) => kernel.kv.apply_batch_with_admission(&batch, admit).await,
+        None => kernel.kv.apply_batch(&batch).await.map(Some),
     }
+    .map_err(|error| format!("stage install environment values atomically: {error}"))?
+    .ok_or_else(|| "hosted install environment write was not admitted".to_owned())?;
+    Ok(outcome.applied)
 }
 
 async fn activate_installed_capsule(
     kernel: &Arc<crate::Kernel>,
-    caller: &astrid_core::principal::PrincipalId,
+    target: &astrid_core::principal::PrincipalId,
+    admitted_uid: astrid_core::PrincipalUid,
     output: &InstallOutput,
+    admission: Option<&astrid_capsule_install::InstallAdmission>,
+    env: Option<&tokio::sync::Mutex<env_journal::Journal>>,
 ) -> Result<(), String> {
-    kernel
-        .reload_one_capsule(&output.capsule_id, caller)
+    let activate = async {
+        let publication = output.publication.ok_or_else(|| {
+            anyhow::anyhow!("hosted install completed without a durable publication receipt")
+        })?;
+        let route = crate::capsule_restart::InstallRoute::new(
+            kernel,
+            target,
+            admitted_uid,
+            &output.capsule_id,
+            publication,
+            admission,
+        )?
+        .with_environment(env);
+        // Keep the management dispatch future small while Wasmtime prepares
+        // and publishes this install's candidate.
+        Box::pin(kernel.activate_install_route(route)).await
+    };
+    activate
         .await
         .map_err(|error| format!("capsule installed on disk but live activation failed: {error:#}"))
 }

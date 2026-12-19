@@ -3,6 +3,8 @@
 use super::RuntimePrincipalStore;
 use crate::error::{StorageError, StorageResult};
 
+mod codec;
+
 #[cfg(any(unix, windows))]
 mod allocator;
 #[cfg(any(unix, windows))]
@@ -14,6 +16,7 @@ pub use namespace::MountNamespaceRegistry;
 
 const SCOPE: &str = "mount-watermark";
 const KEY: &str = "sequence-v1";
+const CONTROL_NAMESPACE: &str = "system:control:mount-watermark";
 const NAMESPACE_LIMIT: u64 = 1 << 58;
 
 /// An exact observation of one store namespace and its issued sequence watermark.
@@ -53,19 +56,23 @@ impl MountWatermark {
     }
 
     fn encode(self) -> Vec<u8> {
-        [self.namespace.to_be_bytes(), self.sequence.to_be_bytes()].concat()
+        codec::encode_mount_watermark_bytes(self.namespace, self.sequence)
     }
 
-    fn decode(bytes: &[u8]) -> StorageResult<Self> {
-        let malformed = || StorageError::Internal("invalid mount watermark record".to_owned());
-        let (namespace, sequence) = <&[u8; 16]>::try_from(bytes)
-            .map_err(|_| malformed())?
-            .split_at(8);
-        let namespace = namespace.try_into().map_err(|_| malformed())?;
-        let sequence = sequence.try_into().map_err(|_| malformed())?;
-        let mut watermark = Self::initial(u64::from_be_bytes(namespace))?;
-        watermark.sequence = u64::from_be_bytes(sequence);
-        Ok(watermark)
+    fn decode_row(row: Option<Vec<u8>>) -> StorageResult<Option<Self>> {
+        let valid_length = row.as_ref().is_some_and(|bytes| bytes.len() == 16);
+        let value = codec::decode_mount_watermark_observation(Ok(row), ()).map_err(|()| {
+            let message = if valid_length {
+                "mount namespace exceeds 58 bits"
+            } else {
+                "invalid mount watermark record"
+            };
+            StorageError::Internal(message.to_owned())
+        })?;
+        Ok(value.map(|(namespace, sequence)| Self {
+            namespace,
+            sequence,
+        }))
     }
 }
 
@@ -75,12 +82,25 @@ impl RuntimePrincipalStore {
     /// # Errors
     /// Returns a store or record validation error.
     pub async fn mount_watermark(&self) -> StorageResult<Option<MountWatermark>> {
-        self.system_control_kv(SCOPE)?
-            .get(KEY)
-            .await?
-            .as_deref()
-            .map(MountWatermark::decode)
-            .transpose()
+        let row = self.system_control_kv(SCOPE)?.get(KEY).await?;
+        MountWatermark::decode_row(row)
+    }
+
+    /// Read the startup watermark and retain the System root that supplied it.
+    ///
+    /// # Errors
+    /// Returns a store or record validation error.
+    pub async fn startup_mount_watermark(
+        &self,
+    ) -> StorageResult<(
+        Option<crate::storage_model::RootState>,
+        Option<MountWatermark>,
+    )> {
+        let (root, row) = self
+            .runtime_kv
+            .read_owner_point(super::StateOwner::System, CONTROL_NAMESPACE, KEY)
+            .await?;
+        Ok((root, MountWatermark::decode_row(row)?))
     }
 
     /// Publish the initial namespace if the store has no mount watermark.
@@ -103,20 +123,21 @@ impl RuntimePrincipalStore {
         &self,
         observed: MountWatermark,
     ) -> StorageResult<Option<MountWatermark>> {
-        let sequence = observed
-            .sequence
-            .checked_add(1)
-            .ok_or_else(|| StorageError::Internal("mount sequence exhausted".to_owned()))?;
-        let next = MountWatermark {
-            sequence,
-            ..observed
-        };
-        let expected = observed.encode();
+        let (sequence, expected, replacement) =
+            codec::mount_watermark_update(observed.namespace, observed.sequence)
+                .ok_or_else(|| StorageError::Internal("mount sequence exhausted".to_owned()))?;
         let committed = self
             .system_control_kv(SCOPE)?
-            .compare_and_swap(KEY, Some(&expected), next.encode())
+            .compare_and_swap(KEY, Some(&expected), replacement)
             .await?;
-        Ok(committed.then_some(next))
+        Ok(
+            codec::accept_mount_watermark(observed.namespace, sequence, committed).map(
+                |(namespace, sequence)| MountWatermark {
+                    namespace,
+                    sequence,
+                },
+            ),
+        )
     }
 }
 

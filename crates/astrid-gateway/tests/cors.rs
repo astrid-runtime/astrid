@@ -46,11 +46,13 @@ fn state_with_origins(origins: Vec<&str>) -> Arc<GatewayState> {
         revoked_key_ids: std::sync::Arc::new(std::sync::RwLock::new(
             std::collections::HashMap::new(),
         )),
-        revoked_owner_devices: std::sync::Arc::new(std::sync::RwLock::new(
-            std::collections::HashMap::new(),
-        )),
         audit_log: None,
         session_id: None,
+        kernel_principal_fences: false,
+        kernel_device_fences: false,
+        active_registration: None,
+        response_authority: None,
+        principal_directory: None,
         gateway_route_uuid: uuid::Uuid::new_v4(),
         readiness_probe: None,
         topic_probe: None,

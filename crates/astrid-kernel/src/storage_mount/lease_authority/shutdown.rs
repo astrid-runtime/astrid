@@ -1,0 +1,363 @@
+//! Seal the complete mount snapshot before handing it to async retirement.
+use vstd::prelude::*;
+
+verus! {
+
+/// Signal shutdown only after sealing both admission gates for this lease.
+pub(crate) fn seal_before_signal<L, Callbacks, Connections, Signal>(
+    lease: &L, callbacks: Callbacks, connections: Connections, signal: Signal,
+)
+    where Callbacks: FnOnce(&L), Connections: FnOnce(&L), Signal: FnOnce(&L),
+    requires
+        callbacks.requires((lease,)),
+        callbacks.ensures((lease,), ()) ==> connections.requires((lease,)),
+        callbacks.ensures((lease,), ()) && connections.ensures((lease,), ())
+            ==> signal.requires((lease,)),
+    ensures callbacks.ensures((lease,), ()), connections.ensures((lease,), ()),
+        signal.ensures((lease,), ()),
+{
+    callbacks(lease);
+    connections(lease);
+    signal(lease);
+}
+
+/// Refuse a receipt for a different subject before counting retirement as done.
+pub(crate) fn check_retirement<I: Eq, R, E, Subject: FnOnce(&R) -> I, Mismatch: FnOnce() -> E>(
+    expected: &I, receipt: Result<R,E>, subject: Subject, mismatch: Mismatch,
+) -> (result: Result<R,E>)
+    requires vstd::laws_eq::obeys_concrete_eq::<I>(),
+        receipt matches Ok(ref value) ==> subject.requires((value,)),
+        receipt matches Ok(ref value) ==> forall|id: I| subject.ensures((value,), id)
+            && id != *expected ==> mismatch.requires(()),
+    ensures match receipt {
+        Err(error) => result == Err(error),
+        Ok(value) => exists|id: I| subject.ensures((&value,), id)
+            && if id == *expected { result == Ok(value) }
+               else { result matches Err(error) && mismatch.ensures((), error) },
+    },
+{
+    proof { reveal(vstd::laws_eq::obeys_concrete_eq); }
+    let value = receipt?;
+    if I::eq(&subject(&value), expected) { Ok(value) } else { Err(mismatch()) }
+}
+
+/// Retain the errors in retirement order while successful receipts add nothing.
+pub(crate) fn record_retirement<R, E>(failures: &mut Vec<E>, result: Result<R,E>)
+    ensures final(failures)@ == match result {
+        Ok(_) => old(failures)@,
+        Err(error) => old(failures)@.push(error),
+    },
+{
+    if let Err(error) = result {
+        failures.push(error);
+    }
+}
+
+/// Record the result of retiring this exact snapshot entry.
+pub(crate) fn record_checked_retirement<I: Eq, R, E, Subject, Mismatch>(
+    failures: &mut Vec<E>, expected: &I, receipt: Result<R, E>, subject: Subject, mismatch: Mismatch,
+)
+    where Subject: FnOnce(&R) -> I, Mismatch: FnOnce() -> E,
+    requires vstd::laws_eq::obeys_concrete_eq::<I>(),
+        receipt matches Ok(ref value) ==> subject.requires((value,)),
+        receipt matches Ok(ref value) ==> forall|id: I| subject.ensures((value,), id)
+            && id != *expected ==> mismatch.requires(()),
+    ensures match receipt {
+        Err(error) => final(failures)@ == old(failures)@.push(error),
+        Ok(value) => exists|id: I| subject.ensures((&value,), id)
+            && if id == *expected { final(failures)@ == old(failures)@ }
+               else { exists|error: E| mismatch.ensures((), error)
+                   && final(failures)@ == old(failures)@.push(error) },
+    },
+{
+    let checked = check_retirement(expected, receipt, subject, mismatch);
+    record_retirement(failures, checked);
+}
+
+/// Report success only when every retirement completed successfully.
+pub(crate) fn finish_retirement<E, Report: FnOnce(Vec<E>) -> String>(
+    failures: Vec<E>, report: Report,
+) -> (result: Result<(),String>)
+    requires failures@.len() > 0 ==> report.requires((failures,)),
+    ensures if failures@.len() == 0 { result == Ok(()) }
+        else { result matches Err(error) && report.ensures((failures,), error) },
+{
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(report(failures))
+    }
+}
+
+/// Finish cleanup custody before releasing the admission that gates shutdown.
+pub(crate) fn release_projection_cleanup<P, K, Record, DropOwner, Release>(
+    permit: P,
+    owner: K,
+    finished: bool,
+    record: Record,
+    drop_owner: DropOwner,
+    release: Release,
+)
+    where Record: FnOnce(&K), DropOwner: FnOnce(K), Release: FnOnce(P),
+    requires
+        !finished ==> record.requires((&owner,)),
+        (finished || record.ensures((&owner,), ())) ==> drop_owner.requires((owner,)),
+        drop_owner.ensures((owner,), ()) ==> release.requires((permit,)),
+    ensures
+        !finished ==> record.ensures((&owner,), ()),
+        drop_owner.ensures((owner,), ()),
+        release.ensures((permit,), ()),
+{
+    if !finished {
+        record(&owner);
+    }
+    drop_owner(owner);
+    release(permit);
+}
+
+/// An observed interruption prevents shutdown from reporting cleanup success.
+pub(crate) fn projection_cleanup_result<E, Error: FnOnce() -> E>(
+    interrupted: bool,
+    error: Error,
+) -> (result: Result<(), E>)
+    requires interrupted ==> error.requires(()),
+    ensures
+        !interrupted ==> result == Ok(()),
+        interrupted ==> (result matches Err(cause) && error.ensures((), cause)),
+{
+    if interrupted { Err(error()) } else { Ok(()) }
+}
+
+/// Preserve a single producer error and report both when both fail.
+pub(crate) fn combine_producer_results<E, Both: FnOnce(E,E) -> E>(
+    mounts: Result<(),E>, mcp: Result<(),E>, both: Both,
+) -> (result: Result<(),E>)
+    requires match (mounts, mcp) {
+        (Err(first), Err(second)) => both.requires((first,second)),
+        _ => true,
+    },
+    ensures match (mounts, mcp) {
+        (Err(first), Err(second)) => result matches Err(error) && both.ensures((first,second), error),
+        (Err(error), Ok(())) | (Ok(()), Err(error)) => result == Err(error),
+        (Ok(()), Ok(())) => result == Ok(()),
+    },
+{
+    match (mounts, mcp) {
+        (Err(first), Err(second)) => Err(both(first, second)),
+        (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
+        (Ok(()), Ok(())) => Ok(()),
+    }
+}
+
+/// Supply all issued projection lease IDs to the snapshot in role order.
+pub(crate) fn projection_ids<I: Copy>(branch: I, owner: Option<I>, shared: Option<I>)
+    -> (ids: [Option<I>; 3])
+    ensures ids@[0] == Some(branch), ids@[1] == owner, ids@[2] == shared,
+{
+    [Some(branch), owner, shared]
+}
+
+/// Resolve an issued slot without treating an absent slot as a lookup.
+pub(crate) fn projection_slot<I, L, E, Read: FnOnce(I) -> Result<Option<L>,E>>(
+    id: Option<I>, read: Read,
+) -> (result: Result<Option<L>,E>)
+    requires id matches Some(key) ==> read.requires((key,)),
+    ensures match id {
+        None => result == Ok(None),
+        Some(key) => read.ensures((key,), result),
+    },
+{
+    match id {
+        Some(key) => read(key),
+        None => Ok(None),
+    }
+}
+
+/// Bind an observed registry allocation to the requested mount identity.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn check_projection_row<I: Eq, L, E, Subject, Mismatch>(
+    expected: &I, row: Option<L>, subject: Subject, mismatch: Mismatch,
+) -> (result: Result<Option<L>, E>)
+    where Subject: FnOnce(&L) -> I, Mismatch: FnOnce() -> E,
+    requires vstd::laws_eq::obeys_concrete_eq::<I>(),
+        row matches Some(ref value) ==> subject.requires((value,)),
+        row matches Some(ref value) ==> forall|id: I| subject.ensures((value,), id)
+            && id != *expected ==> mismatch.requires(()),
+    ensures match row {
+        None => result == Ok(None),
+        Some(value) => exists|id: I| subject.ensures((&value,), id)
+            && if id == *expected { result == Ok(Some(value)) }
+               else { result matches Err(error) && mismatch.ensures((), error) },
+    },
+{
+    let Some(value) = row else { return Ok(None); };
+    match check_retirement(expected, Ok(value), subject, mismatch) {
+        Ok(selected) => Ok(Some(selected)),
+        Err(error) => Err(error),
+    }
+}
+
+/// Collect every issued slot before any selected row can be sealed.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn select_projection_snapshot<I: Copy, L, E, Read>(
+    branch: I, owner: Option<I>, shared: Option<I>, read: Read,
+) -> (result: Result<Vec<L>, E>)
+    where Read: Fn(I) -> Result<Option<L>, E>,
+    requires read.requires((branch,)),
+        owner matches Some(id) ==> read.requires((id,)),
+        shared matches Some(id) ==> read.requires((id,)),
+    ensures match result {
+        Err(error) => read.ensures((branch,), Err(error))
+            || (owner matches Some(id) && read.ensures((id,), Err(error)))
+            || (shared matches Some(id) && read.ensures((id,), Err(error))),
+        Ok(rows) => exists|b: Option<L>, o: Option<L>, s: Option<L>|
+            read.ensures((branch,), Ok(b))
+            && (match owner { None => o.is_none(), Some(id) => read.ensures((id,), Ok(o)) })
+            && (match shared { None => s.is_none(), Some(id) => read.ensures((id,), Ok(s)) })
+            && rows@ == option_entries(b) + option_entries(o) + option_entries(s),
+    },
+{
+    let ids = projection_ids(branch, owner, shared);
+    let branch_row = read(branch)?;
+    let owner_row = projection_slot(ids[1], |id: I| -> (result: Result<Option<L>, E>)
+        requires owner == Some(id),
+        ensures read.ensures((id,), result),
+    { read(id) })?;
+    let shared_row = projection_slot(ids[2], |id: I| -> (result: Result<Option<L>, E>)
+        requires shared == Some(id),
+        ensures read.ensures((id,), result),
+    { read(id) })?;
+    let rows = projection_snapshot(branch_row, owner_row, shared_row);
+    proof {
+        assert(exists|b: Option<L>, o: Option<L>, s: Option<L>|
+            read.ensures((branch,), Ok(b))
+            && (match owner { None => o.is_none(), Some(id) => read.ensures((id,), Ok(o)) })
+            && (match shared { None => s.is_none(), Some(id) => read.ensures((id,), Ok(s)) })
+            && rows@ == option_entries(b) + option_entries(o) + option_entries(s))
+            by { assert(rows@ == option_entries(branch_row) + option_entries(owner_row) + option_entries(shared_row)); }
+    }
+    Ok(rows)
+}
+
+/// Append every present lease in role order after a successful snapshot.
+pub(crate) fn projection_snapshot<L>(branch: Option<L>, owner: Option<L>, shared: Option<L>)
+    -> (snapshot: Vec<L>)
+    ensures snapshot@ == option_entries(branch) + option_entries(owner) + option_entries(shared),
+{
+    let mut snapshot = Vec::new();
+    if let Some(lease) = branch { snapshot.push(lease); }
+    if let Some(lease) = owner { snapshot.push(lease); }
+    if let Some(lease) = shared { snapshot.push(lease); }
+    assert(snapshot@ =~= option_entries(branch) + option_entries(owner) + option_entries(shared));
+    snapshot
+}
+
+pub(crate) open spec fn option_entries<L>(slot: Option<L>) -> Seq<L> {
+    match slot { Some(lease) => seq![lease], None => Seq::empty() }
+}
+
+/// A complete snapshot whose admission gates have been sealed.
+pub(crate) struct SealedSnapshot<L> { leases: Vec<L> }
+
+impl<L> SealedSnapshot<L> {
+    pub(crate) closed spec fn entries(&self) -> Seq<L> { self.leases@ }
+
+    /// Borrow the next exact allocation from the sealed retirement snapshot.
+    pub(crate) fn lease_at(&self, index: usize) -> (lease: Option<&L>)
+        ensures match lease {
+            Some(selected) => index < self.entries().len() && *selected == self.entries()[index as int],
+            None => index >= self.entries().len(),
+        },
+    {
+        if index < self.leases.len() { Some(&self.leases[index]) } else { None }
+    }
+
+    /// Advance once per selected allocation and stop at the end of the snapshot.
+    pub(crate) fn next_lease(&self, index: &mut usize) -> (lease: Option<&L>)
+        ensures match lease {
+            Some(selected) => *old(index) < self.entries().len()
+                && *selected == self.entries()[*old(index) as int]
+                && *final(index) as int == *old(index) as int + 1,
+            None => *old(index) >= self.entries().len() && *final(index) == *old(index),
+        },
+    {
+        let len = self.leases.len();
+        if *index >= len { return None; }
+        let selected = self.lease_at(*index)?;
+        *index = index.checked_add(1)?;
+        Some(selected)
+    }
+
+    #[cfg(verus_keep_ghost)]
+    pub(crate) fn len(&self) -> (len: usize)
+        ensures len == self.entries().len(),
+    {
+        self.leases.len()
+    }
+
+    #[cfg(verus_keep_ghost)]
+    pub(crate) fn into_leases(self) -> (leases: Vec<L>)
+        ensures leases@ == self.entries(),
+    {
+        self.leases
+    }
+}
+
+/// Seal each selected allocation before handing the snapshot to retirement.
+pub(crate) fn prepare_retirement<L, Seal: Fn(&L)>(
+    leases: Vec<L>, seal: Seal,
+) -> (snapshot: SealedSnapshot<L>)
+    requires forall|i: int| 0 <= i < leases@.len() ==> seal.requires((&leases[i],)),
+    ensures snapshot.entries() == leases@,
+        forall|i: int| 0 <= i < leases@.len() ==> seal.ensures((&leases[i],), ()),
+{
+    SealedSnapshot { leases: seal_snapshot(leases, seal) }
+}
+
+/// Seal exactly the mounts returned by the kernel's snapshot adapter.
+#[cfg(any(not(target_family = "wasm"), verus_keep_ghost))]
+pub(crate) fn select_and_seal<K, L, Snapshot: FnOnce(K) -> Vec<L>, Seal: Fn(&L)>(
+    kernel: K,
+    snapshot: Snapshot,
+    seal: Seal,
+) -> (sealed: SealedSnapshot<L>)
+    requires
+        snapshot.requires((kernel,)),
+        forall|leases: Vec<L>, i: int| snapshot.ensures((kernel,), leases)
+            && 0 <= i < leases@.len() ==> seal.requires((&leases[i],)),
+    ensures
+        exists|leases: Vec<L>| snapshot.ensures((kernel,), leases) && sealed.entries() == leases@,
+        forall|i: int| 0 <= i < sealed.entries().len() ==> seal.ensures((&sealed.entries()[i],), ()),
+{
+    let leases = snapshot(kernel);
+    let ghost selected = leases;
+    let sealed = prepare_retirement(leases, seal);
+    assert(snapshot.ensures((kernel,), selected) && sealed.entries() == selected@);
+    sealed
+}
+
+#[expect(clippy::arithmetic_side_effects, reason = "Verus checks the cursor remains below the snapshot length")]
+pub(crate) fn seal_snapshot<L, Seal: Fn(&L)>(
+    leases: Vec<L>,
+    seal: Seal,
+) -> (sealed: Vec<L>)
+    requires forall|i: int| 0 <= i < leases@.len() ==> seal.requires((&leases[i],)),
+    ensures
+        sealed@ == leases@,
+        forall|i: int| 0 <= i < sealed@.len() ==> seal.ensures((&sealed[i],), ()),
+{
+    let mut i = 0;
+    while i < leases.len()
+        invariant
+            0 <= i <= leases@.len(),
+            forall|j: int| 0 <= j < leases@.len() ==> seal.requires((&leases[j],)),
+            forall|j: int| 0 <= j < i ==> seal.ensures((&leases[j],), ()),
+        decreases leases@.len() - i,
+    {
+        seal(&leases[i]);
+        i += 1;
+    }
+    leases
+}
+
+}

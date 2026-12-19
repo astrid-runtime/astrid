@@ -1,0 +1,523 @@
+//! Mount reservation, publication, and stale lookup over registry history.
+use super::refuse_missing_mount_management;
+use vstd::prelude::*;
+
+verus! {
+
+// The reservation's pending and live checks select the same requested ID.
+fn reserve_absent_mount_id(
+    id: u64, pending: bool, live: bool,
+) -> (allowed: bool)
+    ensures allowed == (!pending && !live),
+{
+    crate::mount_reservation::mount_id_available(
+        &id,
+        pending,
+        |key: &u64| -> (present: bool)
+            requires *key == id,
+            ensures present == live,
+        { live },
+    )
+}
+
+// Under the pending-issues lock, a successful admission can add
+// only the requested key, and only if that key is absent from live mounts.
+// The snapshot tracks preparing rows. Closed rows can still block admission.
+fn reserve_mount_registry_key<L, R>(
+    id: u128, requester: R,
+    Ghost(pending): Ghost<Map<u128, R>>, Ghost(live): Ghost<Map<u128, L>>,
+    pending_contains: bool, live_contains: bool,
+) -> (reservation: Option<R>)
+    requires
+        pending.contains_key(id) ==> pending_contains,
+        !pending_contains ==> live_contains == live.contains_key(id),
+        forall|key: u128| #[trigger] pending.contains_key(key) ==> !live.contains_key(key),
+    ensures
+        reservation == if pending_contains || live.contains_key(id) {
+            None
+        } else { Some(requester) },
+        reservation.is_some() ==> forall|key: u128|
+            #[trigger] pending.insert(id, requester).contains_key(key) ==> !live.contains_key(key),
+{
+    let available = crate::mount_reservation::mount_id_available(
+        &id, pending_contains,
+        |key: &u128| -> (present: bool)
+            requires *key == id,
+            ensures present == live_contains,
+        { live_contains },
+    );
+    if available {
+        assert forall|key: u128| #[trigger] pending.insert(id, requester).contains_key(key)
+            implies !live.contains_key(key) by {
+            if key != id { assert(pending.contains_key(key)); }
+        };
+        Some(requester)
+    } else {
+        None
+    }
+}
+
+// Closing the preparing row and adding the corresponding live row
+// preserves registry separation for every key.
+proof fn publish_preparing_mount_key<L, R>(
+    id: u128, lease: L, preparing: Map<u128, R>, live: Map<u128, L>,
+)
+    requires
+        preparing.contains_key(id),
+        forall|key: u128| #[trigger] preparing.contains_key(key) ==> !live.contains_key(key),
+    ensures
+        !live.contains_key(id),
+        live.insert(id, lease).contains_key(id),
+        live.insert(id, lease)[id] == lease,
+        !preparing.remove(id).contains_key(id),
+        forall|key: u128| #[trigger] preparing.remove(id).contains_key(key)
+            ==> !live.insert(id, lease).contains_key(key),
+{
+    assert forall|key: u128| #[trigger] preparing.remove(id).contains_key(key)
+        implies !live.insert(id, lease).contains_key(key) by {
+        assert(key != id);
+        assert(preparing.contains_key(key));
+    };
+}
+
+// Installing the reserved replacement cannot reintroduce the retired
+// key or change any unrelated live lease.
+proof fn publish_replacement_preserves_retired_mount<L, R>(
+    retired: u128, replacement: u128, lease: L,
+    preparing: Map<u128, R>, live: Map<u128, L>,
+)
+    requires
+        retired != replacement,
+        preparing.contains_key(replacement),
+        !live.contains_key(retired),
+        forall|key: u128| #[trigger] preparing.contains_key(key) ==> !live.contains_key(key),
+    ensures
+        !live.insert(replacement, lease).contains_key(retired),
+        live.insert(replacement, lease)[replacement] == lease,
+        forall|key: u128| key != replacement && #[trigger] live.contains_key(key)
+            ==> live.insert(replacement, lease).contains_key(key)
+                && live.insert(replacement, lease)[key] == live[key],
+        forall|key: u128| #[trigger] preparing.remove(replacement).contains_key(key)
+            ==> !live.insert(replacement, lease).contains_key(key),
+{
+    publish_preparing_mount_key(replacement, lease, preparing, live);
+}
+
+// A shard lookup may return only the mapping at the exact requested
+// key. The shard projection supplies the native table observation.
+proof fn mount_shard_lookup_refines_registry<L>(
+    live: Map<u128, L>, shard: Map<u128, L>, key: u128, observed: Option<L>,
+)
+    requires
+        shard.contains_key(key) == live.contains_key(key),
+        shard.contains_key(key) ==> shard[key] == live[key],
+        observed == shard.get(key),
+    ensures observed == live.get(key),
+{
+    if shard.contains_key(key) {
+        assert(observed == Some(live[key]));
+    } else {
+        assert(observed.is_none());
+    }
+}
+
+// Read the retired full-width key from the registry after moving the
+// replacement out of the preparing set and into the live map.
+fn retired_lookup_after_replacement_publication<L, R, Table, Lookup, Authorize>(
+    retired: u128, replacement: u128, lease: L, table: &Table,
+    Ghost(preparing): Ghost<Map<u128, R>>, Ghost(live): Ghost<Map<u128, L>>,
+    Ghost(shard): Ghost<Map<u128, L>>,
+    lookup: Lookup, authorize: Authorize,
+) -> (result: Result<Option<L>, String>)
+    where Lookup: FnOnce(&Table, &u128) -> Option<L>, Authorize: FnOnce(L) -> Result<L, String>,
+    requires
+        retired != replacement,
+        preparing.contains_key(replacement),
+        !live.contains_key(retired),
+        forall|key: u128| #[trigger] preparing.contains_key(key) ==> !live.contains_key(key),
+        lookup.requires((table, &retired)),
+        shard.contains_key(retired) == live.insert(replacement, lease).contains_key(retired),
+        shard.contains_key(retired) ==> shard[retired] == live.insert(replacement, lease)[retired],
+        forall|observed: Option<L>| #[trigger] lookup.ensures((table, &retired), observed)
+            ==> observed == shard.get(retired),
+    ensures result == Ok(None), lookup.ensures((table, &retired), None),
+{
+    proof {
+        publish_replacement_preserves_retired_mount(retired, replacement, lease, preparing, live);
+        assert forall|entry: L| #[trigger] lookup.ensures((table, &retired), Some(entry))
+            implies false by {
+            mount_shard_lookup_refines_registry(
+                live.insert(replacement, lease), shard, retired, Some(entry),
+            );
+        };
+    }
+    crate::storage_lease_requester::resolve_from_live_table(table, &retired, lookup, authorize)
+}
+
+// Status, sync and explicit revoke continue to refuse the retired
+// full-width key after the replacement publication.
+fn replacement_publication_preserves_retired_management_refusal<L, R, Table, Lookup, Authorize>(
+    retired: u128, replacement: u128, lease: L, table: &Table,
+    Ghost(preparing): Ghost<Map<u128, R>>, Ghost(live): Ghost<Map<u128, L>>,
+    Ghost(shard): Ghost<Map<u128, L>>,
+    lookup: Lookup, authorize: Authorize,
+    missing: String, revoke_missing: String, stale: String,
+) -> (result: (Result<L, String>, Result<L, String>))
+    where Lookup: FnOnce(&Table, &u128) -> Option<L>, Authorize: FnOnce(L) -> Result<L, String>,
+    requires
+        retired != replacement,
+        preparing.contains_key(replacement),
+        !live.contains_key(retired),
+        forall|key: u128| #[trigger] preparing.contains_key(key) ==> !live.contains_key(key),
+        lookup.requires((table, &retired)),
+        shard.contains_key(retired) == live.insert(replacement, lease).contains_key(retired),
+        shard.contains_key(retired) ==> shard[retired] == live.insert(replacement, lease)[retired],
+        forall|observed: Option<L>| #[trigger] lookup.ensures((table, &retired), observed)
+            ==> observed == shard.get(retired),
+    ensures result == (Err(missing), Err(revoke_missing)),
+        lookup.ensures((table, &retired), None),
+{
+    let selected = retired_lookup_after_replacement_publication::<L, R, Table, Lookup, Authorize>(
+        retired, replacement, lease, table, Ghost(preparing), Ghost(live), Ghost(shard), lookup, authorize,
+    );
+    refuse_missing_mount_management(selected, missing, revoke_missing, stale)
+}
+
+// A restored registry begins empty. Publishing any number of different
+// keys leaves the retired key absent, regardless of replacement order.
+spec fn publish_mount_keys<L>(mounts: Map<u64,L>, published: Seq<(u64,L)>) -> Map<u64,L>
+    decreases published.len(),
+{
+    if published.len() == 0 {
+        mounts
+    } else {
+        let (key, mount) = published.last();
+        publish_mount_keys(mounts,published.drop_last()).insert(key,mount)
+    }
+}
+
+proof fn distinct_mount_publications_preserve_absence<L>(
+    mounts: Map<u64,L>, published: Seq<(u64,L)>, retired: u64,
+)
+    requires !mounts.contains_key(retired),
+        forall|i: int| 0 <= i < published.len() ==> (#[trigger] published[i]).0 != retired,
+    ensures !publish_mount_keys(mounts,published).contains_key(retired),
+    decreases published.len(),
+{
+    if published.len() > 0 {
+        let prefix = published.drop_last();
+        assert forall|i: int| 0 <= i < prefix.len() implies (#[trigger] prefix[i]).0 != retired by {
+            assert(prefix[i] == published[i]);
+        }
+        distinct_mount_publications_preserve_absence(mounts,prefix,retired);
+        assert(published.last() == published[published.len() - 1]);
+    }
+}
+
+enum MountRegistryChange<L> {
+    Publish(u128, L),
+    RemoveObserved(u128, L),
+}
+
+spec fn mount_registry_after<L>(initial: Map<u128, L>, changes: Seq<MountRegistryChange<L>>) -> Map<u128, L>
+    decreases changes.len(),
+{
+    if changes.len() == 0 {
+        initial
+    } else {
+        let before = mount_registry_after(initial, changes.drop_last());
+        match changes.last() {
+            MountRegistryChange::Publish(key, lease) => before.insert(key, lease),
+            MountRegistryChange::RemoveObserved(key, lease) =>
+                if before.get(key) == Some(lease) { before.remove(key) } else { before },
+        }
+    }
+}
+
+// A serialized mix of later publications and conditional retirements
+// preserves absence of the old ID if no publication reuses it.
+proof fn mount_registry_history_preserves_retired_absence<L>(
+    initial: Map<u128, L>, changes: Seq<MountRegistryChange<L>>, retired: u128,
+)
+    requires
+        !initial.contains_key(retired),
+        forall|i: int| 0 <= i < changes.len() ==> match #[trigger] changes[i] {
+            MountRegistryChange::Publish(key, _) => key != retired,
+            MountRegistryChange::RemoveObserved(..) => true,
+        },
+    ensures !mount_registry_after(initial, changes).contains_key(retired),
+    decreases changes.len(),
+{
+    if changes.len() > 0 {
+        let prefix = changes.drop_last();
+        assert forall|i: int| 0 <= i < prefix.len() implies match #[trigger] prefix[i] {
+            MountRegistryChange::Publish(key, _) => key != retired,
+            MountRegistryChange::RemoveObserved(..) => true,
+        } by {
+            assert(prefix[i] == changes[i]);
+        };
+        mount_registry_history_preserves_retired_absence(initial, prefix, retired);
+        assert(changes.last() == changes[changes.len() - 1]);
+    }
+}
+
+// Re-enrollment into a different mount namespace excludes the old key
+// even if that namespace starts at a lower durable sequence.
+proof fn mount_registry_history_preserves_retirement_across_namespaces<L>(
+    initial: Map<u128, L>, changes: Seq<MountRegistryChange<L>>,
+    retired: u128, retired_namespace: u64, retired_sequence: u64, recovered: u64,
+)
+    requires
+        !initial.contains_key(retired),
+        (((retired >> 80) << 10) | ((retired >> 66) & 0x3ff)) == retired_namespace as u128,
+        ((retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62))
+            == retired_sequence as u128,
+        (retired >> 76) & 0xf == 8 ==> retired_sequence <= recovered,
+        forall|i: int| 0 <= i < changes.len() ==> match #[trigger] changes[i] {
+            MountRegistryChange::Publish(key, _) =>
+                (key >> 76) & 0xf == 8
+                && ((((key >> 80) << 10) | ((key >> 66) & 0x3ff)) != retired_namespace as u128
+                    || ((key & 0x3fff_ffff_ffff_ffff) | (((key >> 64) & 3) << 62)) > recovered as u128),
+            MountRegistryChange::RemoveObserved(..) => true,
+        },
+    ensures !mount_registry_after(initial, changes).contains_key(retired),
+{
+    assert forall|i: int| 0 <= i < changes.len() implies match #[trigger] changes[i] {
+        MountRegistryChange::Publish(key, _) => key != retired,
+        MountRegistryChange::RemoveObserved(..) => true,
+    } by {
+        if let MountRegistryChange::Publish(key, _) = changes[i] {
+            if key == retired {
+                assert((retired >> 76) & 0xf == 8);
+                assert((((key >> 80) << 10) | ((key >> 66) & 0x3ff)) == retired_namespace as u128);
+                assert(((key & 0x3fff_ffff_ffff_ffff) | (((key >> 64) & 3) << 62))
+                    == retired_sequence as u128);
+            }
+        }
+    };
+    mount_registry_history_preserves_retired_absence(initial, changes, retired);
+}
+
+// Absence holds at every lookup point in the serialized history,
+// including before any later registry operation.
+proof fn mount_registry_prefixes_preserve_durable_retirement<L>(
+    initial: Map<u128, L>, changes: Seq<MountRegistryChange<L>>,
+    retired: u128, retired_namespace: u64, retired_sequence: u64, recovered: u64,
+)
+    requires
+        !initial.contains_key(retired),
+        (retired >> 76) & 0xf == 8 ==> retired_sequence <= recovered,
+        (((retired >> 80) << 10) | ((retired >> 66) & 0x3ff)) == retired_namespace as u128,
+        ((retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62))
+            == retired_sequence as u128,
+        forall|i: int| 0 <= i < changes.len() ==> match #[trigger] changes[i] {
+            MountRegistryChange::Publish(key, _) =>
+                (key >> 76) & 0xf == 8
+                    && ((((key >> 80) << 10) | ((key >> 66) & 0x3ff)) != retired_namespace as u128
+                        || ((key & 0x3fff_ffff_ffff_ffff) | (((key >> 64) & 3) << 62)) > recovered as u128),
+            MountRegistryChange::RemoveObserved(..) => true,
+        },
+    ensures forall|count: int| 0 <= count <= changes.len()
+        ==> !(#[trigger] mount_registry_after(initial, changes.take(count))).contains_key(retired),
+{
+    assert forall|count: int| 0 <= count <= changes.len()
+        implies !(#[trigger] mount_registry_after(initial, changes.take(count))).contains_key(retired) by {
+        let prefix = changes.take(count);
+        assert forall|i: int| 0 <= i < prefix.len() implies match #[trigger] prefix[i] {
+            MountRegistryChange::Publish(key, _) =>
+                (key >> 76) & 0xf == 8
+                    && ((((key >> 80) << 10) | ((key >> 66) & 0x3ff)) != retired_namespace as u128
+                        || ((key & 0x3fff_ffff_ffff_ffff) | (((key >> 64) & 3) << 62)) > recovered as u128),
+            MountRegistryChange::RemoveObserved(..) => true,
+        } by {
+            assert(prefix[i] == changes[i]);
+        };
+        mount_registry_history_preserves_retirement_across_namespaces(
+            initial, prefix, retired, retired_namespace, retired_sequence, recovered,
+        );
+    };
+}
+
+// A live retirement starts the suffix with the map produced by its
+// conditional removal, including when lookup happens before any new write.
+proof fn mount_registry_suffix_after_selected_removal<L>(
+    before: Map<u128, L>, after: Map<u128, L>, retired: u128, allocation: L,
+    changes: Seq<MountRegistryChange<L>>,
+)
+    requires
+        before.get(retired) == Some(allocation),
+        after == mount_registry_after(
+            before, seq![MountRegistryChange::RemoveObserved(retired, allocation)],
+        ),
+        forall|i: int| 0 <= i < changes.len() ==> match #[trigger] changes[i] {
+            MountRegistryChange::Publish(key, _) => key != retired,
+            MountRegistryChange::RemoveObserved(..) => true,
+        },
+    ensures
+        !after.contains_key(retired),
+        forall|count: int| 0 <= count <= changes.len()
+            ==> !(#[trigger] mount_registry_after(after, changes.take(count))).contains_key(retired),
+{
+    let removal = seq![MountRegistryChange::RemoveObserved(retired, allocation)];
+    reveal_with_fuel(mount_registry_after, 2);
+    assert(removal.drop_last() =~= Seq::<MountRegistryChange<L>>::empty());
+    assert(removal.last() == MountRegistryChange::RemoveObserved(retired, allocation));
+    assert(after == before.remove(retired));
+    assert forall|count: int| 0 <= count <= changes.len()
+        implies !(#[trigger] mount_registry_after(after, changes.take(count))).contains_key(retired) by {
+        let prefix = changes.take(count);
+        assert forall|i: int| 0 <= i < prefix.len() implies match #[trigger] prefix[i] {
+            MountRegistryChange::Publish(key, _) => key != retired,
+            MountRegistryChange::RemoveObserved(..) => true,
+        } by {
+            assert(prefix[i] == changes[i]);
+        };
+        mount_registry_history_preserves_retired_absence(after, prefix, retired);
+    };
+}
+
+// The production lookup adapter supplies the exact slot observed by
+// its read guard. Compose that observation with history after live retirement.
+fn live_retirement_refuses_later_registry_lookup<L, Table, Lookup, Authorize>(
+    retired: u128, allocation: L, table: &Table,
+    Ghost(before): Ghost<Map<u128, L>>, Ghost(after): Ghost<Map<u128, L>>,
+    Ghost(changes): Ghost<Seq<MountRegistryChange<L>>>, Ghost(observed_after): Ghost<int>,
+    lookup: Lookup, authorize: Authorize,
+) -> (result: Result<Option<L>, String>)
+    where Lookup: FnOnce(&Table, &u128) -> Option<L>, Authorize: FnOnce(L) -> Result<L, String>,
+    requires
+        before.get(retired) == Some(allocation),
+        after == mount_registry_after(
+            before, seq![MountRegistryChange::RemoveObserved(retired, allocation)],
+        ),
+        forall|i: int| 0 <= i < changes.len() ==> match #[trigger] changes[i] {
+            MountRegistryChange::Publish(key, _) => key != retired,
+            MountRegistryChange::RemoveObserved(..) => true,
+        },
+        0 <= observed_after <= changes.len(),
+        lookup.requires((table, &retired)),
+        forall|observed: Option<L>| #[trigger] lookup.ensures((table, &retired), observed)
+            ==> observed == mount_registry_after(after, changes.take(observed_after)).get(retired),
+    ensures result == Ok(None), lookup.ensures((table, &retired), None),
+{
+    proof {
+        mount_registry_suffix_after_selected_removal(before, after, retired, allocation, changes);
+        assert(!mount_registry_after(after, changes.take(observed_after)).contains_key(retired));
+        assert forall|entry: L| #[trigger] lookup.ensures((table, &retired), Some(entry))
+            implies false by {
+            assert(mount_registry_after(after, changes.take(observed_after)).get(retired).is_none());
+        };
+    }
+    crate::storage_lease_requester::resolve_from_live_table(table, &retired, lookup, authorize)
+}
+
+// Compose the production identity check with the resolver's observed row.
+// An inconsistent row must fail before reaching requester authorization.
+fn management_lookup_refuses_inconsistent_registry_row<Authorize>(
+    requested: u128, published: u128, mismatched: String, authorize: Authorize,
+) -> (result: Result<Option<u128>, String>)
+    where Authorize: FnOnce(u128) -> Result<u128, String>,
+    requires requested != published,
+    ensures result == Err(mismatched),
+{
+    crate::storage_lease_requester::resolve_from_live_table(
+        &published, &requested,
+        |table: &u128, key: &u128| -> (row: Option<u128>)
+            requires *table == published, *key == requested,
+            ensures row == Some(published),
+        { Some(*table) },
+        |row: u128| -> (outcome: Result<u128, String>)
+            requires row == published,
+            ensures outcome == Err(mismatched),
+        {
+            let state = crate::mount_shutdown::check_retirement(
+                &requested, Ok(row),
+                |lease: &u128| -> (id: u128) ensures id == *lease { *lease },
+                || -> (error: String) ensures error == mismatched { mismatched },
+            )?;
+            proof { assert(false); }
+            authorize(state)
+        },
+    )
+}
+
+// A lookup after later registry changes must sample the shard of the
+// resulting live table, carrying the exact full-width retired key.
+fn retired_lookup_after_mount_registry_history<L, Table, Lookup, Authorize>(
+    retired: u128, retired_namespace: u64, retired_sequence: u64, recovered: u64, table: &Table,
+    Ghost(initial): Ghost<Map<u128, L>>, Ghost(changes): Ghost<Seq<MountRegistryChange<L>>>,
+    Ghost(observed_after): Ghost<int>, Ghost(shard): Ghost<Map<u128, L>>,
+    lookup: Lookup, authorize: Authorize,
+) -> (result: Result<Option<L>, String>)
+    where Lookup: FnOnce(&Table, &u128) -> Option<L>, Authorize: FnOnce(L) -> Result<L, String>,
+    requires
+        !initial.contains_key(retired),
+        (retired >> 76) & 0xf == 8 ==> retired_sequence <= recovered,
+        (((retired >> 80) << 10) | ((retired >> 66) & 0x3ff)) == retired_namespace as u128,
+        ((retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62))
+            == retired_sequence as u128,
+        forall|i: int| 0 <= i < changes.len() ==> match #[trigger] changes[i] {
+            MountRegistryChange::Publish(key, _) =>
+                (key >> 76) & 0xf == 8
+                    && ((((key >> 80) << 10) | ((key >> 66) & 0x3ff)) != retired_namespace as u128
+                        || ((key & 0x3fff_ffff_ffff_ffff) | (((key >> 64) & 3) << 62)) > recovered as u128),
+            MountRegistryChange::RemoveObserved(..) => true,
+        },
+        0 <= observed_after <= changes.len(),
+        shard.contains_key(retired) == mount_registry_after(initial, changes.take(observed_after)).contains_key(retired),
+        shard.contains_key(retired) ==> shard[retired] == mount_registry_after(initial, changes.take(observed_after))[retired],
+        lookup.requires((table, &retired)),
+        forall|observed: Option<L>| #[trigger] lookup.ensures((table, &retired), observed)
+            ==> observed == shard.get(retired),
+    ensures result == Ok(None), lookup.ensures((table, &retired), None),
+{
+    proof {
+        mount_registry_prefixes_preserve_durable_retirement(
+            initial, changes, retired, retired_namespace, retired_sequence, recovered,
+        );
+        assert forall|entry: L| #[trigger] lookup.ensures((table, &retired), Some(entry))
+            implies false by {
+            mount_shard_lookup_refines_registry(
+                mount_registry_after(initial, changes.take(observed_after)), shard, retired, Some(entry),
+            );
+        };
+    }
+    crate::storage_lease_requester::resolve_from_live_table(table, &retired, lookup, authorize)
+}
+
+// Connect publication to the subsequent old-ID lookup. The registry
+// adapter must project only keys present in the modeled registry.
+fn mount_publications_preserve_old_management_refusal<L, Insert, Start, Lookup, Authorize>(
+    old_id: u64, new_id: u64, lease: L,
+    Ghost(registry): Ghost<Map<u64,L>>, Ghost(prior): Ghost<Seq<(u64,L)>>,
+    insert: Insert, start: Start, lookup: Lookup, authorize: Authorize,
+    missing: String, revoke_missing: String, stale: String,
+) -> (result: (Result<L, String>, Result<L, String>))
+    where Insert: FnOnce(&L), Start: FnOnce(L), Lookup: FnOnce(&u64) -> Option<L>,
+        Authorize: FnOnce(L) -> Result<L, String>,
+    requires old_id != new_id, !registry.contains_key(old_id),
+        forall|i: int| 0 <= i < prior.len() ==> (#[trigger] prior[i]).0 != old_id,
+        insert.requires((&lease,)),
+        insert.ensures((&lease,), ()) ==> start.requires((lease,)),
+        insert.ensures((&lease,), ()) && start.ensures((lease,), ())
+            ==> lookup.requires((&old_id,)),
+        insert.ensures((&lease,), ()) && start.ensures((lease,), ())
+            ==> forall|entry: L| #[trigger] lookup.ensures((&old_id,), Some(entry))
+                ==> publish_mount_keys(registry,prior.push((new_id,lease))).contains_key(old_id),
+    ensures result == (Err(missing), Err(revoke_missing))
+        && insert.ensures((&lease,), ()) && start.ensures((lease,), ()),
+{
+    crate::mount_reservation::install_before_start(lease, insert, start);
+    proof {
+        let published = prior.push((new_id,lease));
+        assert forall|i: int| 0 <= i < published.len() implies
+            (#[trigger] published[i]).0 != old_id by {
+            if i < prior.len() { assert(published[i] == prior[i]); }
+        }
+        distinct_mount_publications_preserve_absence(registry,published,old_id);
+    }
+    let observed = crate::storage_lease_requester::resolve_live_entry(&old_id, lookup, authorize);
+    refuse_missing_mount_management(observed, missing, revoke_missing, stale)
+}
+
+}

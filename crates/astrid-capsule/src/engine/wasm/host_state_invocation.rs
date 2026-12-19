@@ -92,6 +92,20 @@ impl HostState {
         Arc::new(std::sync::Mutex::new(HashMap::new()))
     }
 
+    /// Capture the current principal lifecycle token, including a retirement tombstone.
+    pub(crate) fn principal_cancel_token_for(
+        &self,
+        principal: &astrid_core::PrincipalId,
+    ) -> CancellationToken {
+        let mut map = self
+            .principal_cancel_tokens
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.entry(principal.clone())
+            .or_insert_with(|| self.cancel_token.child_token())
+            .clone()
+    }
+
     /// Install (or clear) the per-invocation cancellation token, mirroring the
     /// lifecycle of the other `invocation_*` overlays.
     ///
@@ -117,15 +131,7 @@ impl HostState {
     ) {
         match principal {
             Some(p) => {
-                let token = {
-                    let mut map = self
-                        .principal_cancel_tokens
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    map.entry(p.clone())
-                        .or_insert_with(|| self.cancel_token.child_token())
-                        .clone()
-                };
+                let token = self.principal_cancel_token_for(p);
                 self.invocation_cancel_token = Some(token);
             },
             None => self.invocation_cancel_token = None,
@@ -165,6 +171,29 @@ impl HostState {
             // that cancelled token before guest code can act on the message.
             self.invocation_cancel_token = None;
         }
+    }
+
+    fn restrict_recv_authority(
+        &mut self,
+        message: Option<&astrid_events::ipc::IpcMessage>,
+        publisher: Option<&astrid_core::PrincipalId>,
+    ) {
+        crate::engine::wasm::caller_slot::replace(&mut self.caller_context, message.cloned());
+        self.invocation_profile_authorized = false;
+        self.invocation_storage_uid = None;
+        self.invocation_profile = Some(Arc::new(astrid_core::profile::PrincipalProfile {
+            groups: vec![astrid_core::groups::BUILTIN_RESTRICTED.to_string()],
+            ..Default::default()
+        }));
+        self.invocation_env_overlay = None;
+        self.invocation_kv = None;
+        self.invocation_secret_store = None;
+        self.invocation_capsule_log = None;
+        self.deferred_logs.clear_invocation();
+        self.invocation_home = None;
+        self.invocation_workspace = None;
+        self.invocation_tmp = None;
+        self.install_invocation_cancel_token(publisher);
     }
 
     /// Mint a fresh overlay when resume has already removed the tombstone.
@@ -260,44 +289,47 @@ impl HostState {
         // (or the empty-batch clear path below) would silently flip
         // every subsequent `publish_json` away from the principal the
         // interceptor was dispatched under.
-        if self.interceptor_active {
-            return;
+        use crate::engine::wasm::recv_authority::{self, RecvAuthority};
+
+        match recv_authority::select(
+            self.interceptor_active,
+            self.event_bus.has_hosted_elicitation(),
+            msg.topic.as_str() == astrid_events::ipc::Topic::AUDIT_ENTRY,
+        ) {
+            RecvAuthority::Preserve => return,
+            RecvAuthority::Restrict => {
+                self.restrict_recv_authority(None, None);
+                return;
+            },
+            RecvAuthority::FromPublisher => {},
         }
 
-        let publisher: Option<astrid_core::PrincipalId> = msg
+        let parsed = msg
             .principal
             .as_deref()
-            .and_then(|p| astrid_core::PrincipalId::new(p).ok());
-        let current_uid = publisher
-            .as_ref()
-            .and_then(|p| self.principal_directory.uid_for(p).ok());
-        if (!self.system_runtime && publisher.as_ref().is_some_and(|p| p != &self.principal))
-            || (publisher.is_some()
-                && self
-                    .runtime_owner_uid
-                    .is_some_and(|owner| Some(owner) != current_uid))
-        {
-            self.caller_context = Some(msg.clone());
-            self.invocation_profile_authorized = false;
-            self.invocation_storage_uid = None;
-            self.invocation_profile = Some(Arc::new(astrid_core::profile::PrincipalProfile {
-                groups: vec![astrid_core::groups::BUILTIN_RESTRICTED.to_string()],
-                ..Default::default()
-            }));
-            self.invocation_env_overlay = None;
-            self.invocation_kv = None;
-            self.invocation_secret_store = None;
-            self.invocation_capsule_log = None;
-            self.deferred_logs.clear_invocation();
-            self.invocation_home = None;
-            self.invocation_workspace = None;
-            self.invocation_tmp = None;
-            self.install_invocation_cancel_token(publisher.as_ref());
+            .map(astrid_core::PrincipalId::new)
+            .transpose();
+        let invalid_stamp = parsed.is_err();
+        let publisher = parsed.ok().flatten();
+        let current_uid = recv_authority::publisher_uid(publisher.as_ref(), |alias| {
+            self.principal_directory.uid_for(alias).ok()
+        });
+        if !recv_authority::publisher_allowed(
+            invalid_stamp,
+            self.system_runtime,
+            publisher
+                .as_ref()
+                .is_some_and(|publisher| publisher != &self.principal),
+            publisher.is_some(),
+            self.runtime_owner_uid
+                .is_some_and(|owner| Some(owner) != current_uid),
+        ) {
+            self.restrict_recv_authority(Some(msg), publisher.as_ref());
             tracing::warn!(
                 owner = %self.principal,
                 publisher = ?publisher,
                 capsule = %self.capsule_id,
-                "principal runtime received a peer event; installing restricted authority floor"
+                "received event has an invalid or unauthorized principal; installing restricted authority floor"
             );
             return;
         }
@@ -315,7 +347,7 @@ impl HostState {
             // onboarding can write config after a capsule is already loaded,
             // and a same-principal recv loop must observe the new file on the
             // next message without requiring a capsule reload.
-            self.caller_context = Some(msg.clone());
+            crate::engine::wasm::caller_slot::replace(&mut self.caller_context, Some(msg.clone()));
             self.invocation_env_overlay = self.recv_env_overlay(publisher.is_some());
             if self.invocation_home.is_none() {
                 self.install_recv_invocation_vfs(publisher.as_ref());
@@ -331,7 +363,7 @@ impl HostState {
             return;
         }
 
-        self.caller_context = Some(msg.clone());
+        crate::engine::wasm::caller_slot::replace(&mut self.caller_context, Some(msg.clone()));
 
         // The publishing principal, parsed once. Used two different ways
         // below, matching the split in the interceptor path
@@ -553,12 +585,17 @@ mod recv_vfs_tests {
             .unwrap();
         let overlay = state.recv_env_overlay(true).unwrap();
         assert_eq!(overlay.get("OWNER").map(String::as_str), Some("original"));
-        let opened = state.principal_store.as_ref().expect("opened store");
-        let alice_path = opened.principal_tmp_dir(alice_uid);
-        assert!(
-            alice_path.starts_with(astrid_home.root()),
-            "captured scratch must stay inside the temp home"
+        let scratch = astrid_home.runtime_principal_scratch_root();
+        let alice_path = scratch.join(alice_uid.to_string()).join("tmp");
+        assert_eq!(
+            alice_path,
+            state
+                .principal_store
+                .as_ref()
+                .expect("opened store")
+                .principal_tmp_dir(alice_uid)
         );
+        assert!(alice_path.starts_with(astrid_home.root()));
         let tmp = state.invocation_tmp.as_ref().expect("Alice scratch mount");
         let marker = tmp
             .vfs
@@ -568,13 +605,7 @@ mod recv_vfs_tests {
         tmp.vfs.write(&marker, b"alice").await.unwrap();
         tmp.vfs.close(&marker).await.unwrap();
         assert_eq!(std::fs::read(alice_path.join("marker")).unwrap(), b"alice");
-        assert!(
-            !opened
-                .principal_tmp_dir(replacement)
-                .parent()
-                .expect("replacement scratch")
-                .exists()
-        );
+        assert!(!scratch.join(replacement.to_string()).exists());
         let alice_mount = state.invocation_home.as_ref().expect("Alice mount").clone();
         assert!(matches!(
             alice_mount.location,
@@ -587,15 +618,7 @@ mod recv_vfs_tests {
         ));
         state.install_recv_invocation_vfs(Some(&bob));
         let bob_uid = state.principal_directory.uid_for(&bob).unwrap();
-        let bob_path = state
-            .principal_store
-            .as_ref()
-            .expect("opened store")
-            .principal_tmp_dir(bob_uid);
-        assert!(
-            bob_path.starts_with(astrid_home.root()),
-            "captured scratch must stay inside the temp home"
-        );
+        let bob_path = scratch.join(bob_uid.to_string()).join("tmp");
         let tmp = state.invocation_tmp.as_ref().expect("Bob scratch mount");
         assert_ne!(alice_path, bob_path);
         assert!(bob_path.is_dir());

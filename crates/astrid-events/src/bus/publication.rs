@@ -1,0 +1,46 @@
+//! Preserve the event and the guard selected by the publication adapter.
+
+use vstd::prelude::*;
+
+verus! {
+
+#[allow(clippy::manual_map)] // Verify the match directly without a library contract.
+pub(super) fn admit<E, G>(event: E, guard: Option<G>) -> (out: Option<(E, G)>)
+    ensures out == match guard { Some(g) => Some((event, g)), None => None },
+{
+    match guard {
+        Some(g) => Some((event, g)),
+        None => None,
+    }
+}
+
+/// Replace the envelope's sequence with the value allocated by the bus.
+pub(super) fn stamp_sequence(sequence: &mut u64, allocated: u64)
+    ensures *final(sequence) == allocated,
+{
+    *sequence = allocated;
+}
+
+/// Submit the admitted event to the selected sender while retaining its guard.
+pub(super) fn broadcast<E, G, Sender, R, Send>(
+    sender: &Sender, event: E, _guard: G, send: Send,
+) -> (out: R)
+    where Send: FnOnce(&Sender, E) -> R,
+    requires send.requires((sender, event)),
+    ensures send.ensures((sender, event), out),
+{
+    send(sender, event)
+}
+
+/// Return the exact received event when the subscription accepts it.
+pub(super) fn matching_event<E, Match>(event: E, matches: Match) -> (out: Option<E>)
+    where Match: FnOnce(&E) -> bool,
+    requires matches.requires((&event,)),
+    ensures
+        out.is_some() ==> out == Some(event) && matches.ensures((&event,), true),
+        out.is_none() ==> matches.ensures((&event,), false),
+{
+    if matches(&event) { Some(event) } else { None }
+}
+
+}

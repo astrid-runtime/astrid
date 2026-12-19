@@ -4,7 +4,11 @@ use std::fs::File;
 use std::io;
 
 use super::extent_index::{records::RecordReader, reference::ExtentRange, traversal};
-use super::{Extent, RegionState, overlapping_extents, recover};
+use super::reclaim_region::{
+    CopyExtentError, ExtentError, ExtentInput, ReadExtent, RegionLayers, apply_overlay,
+    paged_base_window, read_layers, read_paged_extent, read_region_window,
+};
+use super::{RegionState, overlapping_extents, recover};
 
 pub(super) fn read(
     file: &File,
@@ -12,68 +16,87 @@ pub(super) fn read(
     offset: u64,
     buffer: &mut [u8],
 ) -> io::Result<usize> {
-    if offset >= region.length || buffer.is_empty() {
-        return Ok(0);
-    }
-    let wanted = usize::try_from(region.length.strict_sub(offset).min(buffer.len() as u64))
-        .map_err(|_| io::Error::other("volume read length overflow"))?;
-    let end = offset
-        .checked_add(wanted as u64)
-        .ok_or_else(|| io::Error::other("volume read range overflow"))?;
-    buffer[..wanted].fill(0);
-    let base_end = end.min(region.base_limit);
-    if let Some(root) = region.root
-        && offset < base_end
-    {
-        let reader = RecordReader::for_root(file, root)?;
-        traversal::visit_range(
-            &reader,
-            root,
-            ExtentRange::new(offset, base_end)?,
-            &mut |entry| {
-                copy_extent(
-                    file,
-                    entry.range().start(),
-                    Extent {
-                        logical_end: entry.range().end().min(base_end),
-                        physical_offset: entry.physical().get(),
-                    },
-                    offset,
-                    end,
-                    &mut buffer[..wanted],
-                )
+    read_region_window(region.length, offset, buffer, |offset, end, part| {
+        read_layers(
+            &RegionRead {
+                file,
+                region,
+                offset,
+                end,
             },
-        )?;
-    }
-    for (start, extent) in overlapping_extents(region, offset, end) {
-        copy_extent(file, start, extent, offset, end, &mut buffer[..wanted])?;
-    }
-    Ok(wanted)
+            part,
+        )
+    })
 }
 
-fn copy_extent(
-    file: &File,
-    start: u64,
-    extent: Extent,
+struct RegionRead<'a> {
+    file: &'a File,
+    region: &'a RegionState,
     offset: u64,
     end: u64,
-    buffer: &mut [u8],
-) -> io::Result<()> {
-    let copy_start = start.max(offset);
-    let copy_end = extent.logical_end.min(end);
-    if copy_start >= copy_end {
-        return Ok(());
+}
+
+impl RegionLayers for RegionRead<'_> {
+    type Error = io::Error;
+
+    fn zero(&self, buffer: &mut [u8]) {
+        buffer.fill(0);
     }
-    let physical = extent
-        .physical_offset
-        .checked_add(copy_start.strict_sub(start))
-        .ok_or_else(|| io::Error::other("volume extent offset overflow"))?;
-    let destination = usize::try_from(copy_start.strict_sub(offset))
-        .map_err(|_| io::Error::other("volume destination offset overflow"))?;
-    let length = usize::try_from(copy_end.strict_sub(copy_start))
-        .map_err(|_| io::Error::other("volume extent length overflow"))?;
-    let destination_end = destination
-        .checked_add(length)
-        .ok_or_else(|| io::Error::other("volume destination range overflow"))?;
-    recover::read_exact_at(file, physical, &mut buffer[destination..destination_end])
+
+    fn base(&self, buffer: &mut [u8]) -> io::Result<()> {
+        if let Some((root, base_end)) = paged_base_window(
+            self.region.root,
+            self.offset,
+            self.end,
+            self.region.base_limit,
+        ) {
+            let reader = RecordReader::for_root(self.file, root)?;
+            traversal::visit_range(
+                &reader,
+                root,
+                ExtentRange::new(self.offset, base_end)?,
+                &mut |entry| {
+                    read_paged_extent(
+                        self.file,
+                        ReadExtent {
+                            start: entry.range().start(),
+                            stop: entry.range().end(),
+                            physical: entry.physical().get(),
+                        },
+                        self.offset,
+                        self.end,
+                        base_end,
+                        buffer,
+                    )
+                    .map_err(extent_error)
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    fn overlay(&self, buffer: &mut [u8]) -> io::Result<()> {
+        let rows = overlapping_extents(self.region, self.offset, self.end);
+        apply_overlay(self.file, &rows, self.offset, self.end, buffer).map_err(extent_error)
+    }
+}
+
+fn extent_error(error: CopyExtentError<io::Error>) -> io::Error {
+    match error {
+        CopyExtentError::Read(source) => source,
+        CopyExtentError::Range(range) => io::Error::other(match range {
+            ExtentError::Physical => "volume extent offset overflow",
+            ExtentError::Destination => "volume destination offset overflow",
+            ExtentError::Length => "volume extent length overflow",
+            ExtentError::End => "volume destination range overflow",
+        }),
+    }
+}
+
+impl ExtentInput for File {
+    type Error = io::Error;
+
+    fn read(&self, at: u64, buffer: &mut [u8]) -> io::Result<()> {
+        recover::read_exact_at(self, at, buffer)
+    }
 }

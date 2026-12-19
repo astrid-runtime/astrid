@@ -1,0 +1,215 @@
+//! Owner-local control of a live native mount lease.
+use vstd::prelude::*;
+
+verus! {
+
+/// Render status only with a permit belonging to the selected lease.
+pub(crate) fn render_status<L, P, S, Matches, Render>(
+    lease: &L, permit: Option<P>, matches: Matches, render: Render,
+) -> (status: Option<S>)
+    where Matches: FnOnce(&P, &L) -> bool, Render: FnOnce(&P, &L) -> S,
+    requires permit matches Some(ref admitted) ==> matches.requires((admitted, lease)),
+        permit matches Some(ref admitted) ==> render.requires((admitted, lease)),
+    ensures
+        permit.is_none() ==> status.is_none(),
+        match permit {
+            None => true,
+            Some(admitted) => matches.ensures((&admitted, lease), status.is_some()),
+        },
+        match (permit, status) {
+            (Some(admitted), Some(value)) => render.ensures((&admitted, lease), value),
+            _ => true,
+        },
+{
+    match permit {
+        Some(admitted) if matches(&admitted, lease) => Some(render(&admitted, lease)),
+        _ => None,
+    }
+}
+
+/// Publish fresh mount tables only after both are observed empty.
+pub(crate) fn confirm_fresh_tables<P, L, PendingEmpty, LiveEmpty>(
+    pending: P, live: L, pending_empty: PendingEmpty, live_empty: LiveEmpty,
+) -> (result: Option<(P, L)>)
+    where PendingEmpty: FnOnce(&P) -> bool, LiveEmpty: FnOnce(&L) -> bool,
+    requires pending_empty.requires((&pending,)), live_empty.requires((&live,)),
+    ensures result.is_some() ==> result == Some((pending, live))
+        && pending_empty.ensures((&pending,), true) && live_empty.ensures((&live,), true),
+        result.is_none() ==> pending_empty.ensures((&pending,), false)
+            || pending_empty.ensures((&pending,), true) && live_empty.ensures((&live,), false),
+{
+    if pending_empty(&pending) && live_empty(&live) {
+        Some((pending, live))
+    } else {
+        None
+    }
+}
+
+/// Construct and confirm the same table instances used at boot.
+pub(crate) fn initialize_fresh_tables<P,L,NewPending,NewLive,PendingEmpty,LiveEmpty>(
+    new_pending:NewPending,new_live:NewLive,pending_empty:PendingEmpty,live_empty:LiveEmpty,
+) -> (out:Option<(P,L)>)
+    where NewPending:FnOnce()->P, NewLive:FnOnce()->L,
+        PendingEmpty:FnOnce(&P)->bool, LiveEmpty:FnOnce(&L)->bool,
+    requires new_pending.requires(()), new_live.requires(()),
+        forall|pending:P| #[trigger] new_pending.ensures((),pending) ==> pending_empty.requires((&pending,)),
+        forall|live:L| #[trigger] new_live.ensures((),live) ==> live_empty.requires((&live,)),
+    ensures exists|pending:P,live:L| #[trigger] new_pending.ensures((),pending)
+        && #[trigger] new_live.ensures((),live)
+        && confirm_fresh_tables.ensures((pending,live,pending_empty,live_empty),out),
+{
+    let pending=new_pending();
+    let live=new_live();
+    let ghost constructed=(pending,live);
+    let out=confirm_fresh_tables(pending,live,pending_empty,live_empty);
+    proof {
+        assert(new_pending.ensures((),constructed.0) && new_live.ensures((),constructed.1));
+        assert(confirm_fresh_tables.ensures((constructed.0,constructed.1,pending_empty,live_empty),out));
+    }
+    out
+}
+
+/// Resolve the requested mount from the same live table supplied by the kernel.
+pub(crate) fn resolve_from_live_table<Table, K, L, E, Lookup, Authorize>(
+    table: &Table, id: &K, lookup: Lookup, authorize: Authorize,
+) -> (result: Result<Option<L>, E>)
+    where Lookup: FnOnce(&Table, &K) -> Option<L>, Authorize: FnOnce(L) -> Result<L, E>,
+    requires
+        lookup.requires((table, id)),
+        forall|lease: L| lookup.ensures((table, id), Some(lease)) ==> authorize.requires((lease,)),
+    ensures
+        (forall|lease: L| !lookup.ensures((table, id), Some(lease))) ==> result == Ok(None),
+        result == Ok(None) ==> lookup.ensures((table, id), None),
+        result matches Ok(Some(lease)) ==> exists|observed: L|
+            #[trigger] lookup.ensures((table, id), Some(observed))
+            && authorize.ensures((observed,), Ok(lease)),
+        result matches Err(error) ==> exists|observed: L|
+            #[trigger] lookup.ensures((table, id), Some(observed))
+            && authorize.ensures((observed,), Err(error)),
+{
+    resolve_live_entry(id,
+        |key: &K| -> (entry: Option<L>)
+            requires *key == *id,
+            ensures lookup.ensures((table, key), entry),
+        { lookup(table, key) },
+        authorize,
+    )
+}
+
+/// Consult requester authority only for the exact entry found in the live registry.
+pub(crate) fn resolve_live_entry<K, L, E, Lookup, Authorize>(
+    id: &K, lookup: Lookup, authorize: Authorize,
+) -> (result: Result<Option<L>, E>)
+    where Lookup: FnOnce(&K) -> Option<L>, Authorize: FnOnce(L) -> Result<L, E>,
+    requires
+        lookup.requires((id,)),
+        forall|lease: L| lookup.ensures((id,), Some(lease)) ==> authorize.requires((lease,)),
+    ensures
+        (forall|lease: L| !lookup.ensures((id,), Some(lease))) ==> result == Ok(None),
+        result == Ok(None) ==> lookup.ensures((id,), None),
+        result matches Ok(Some(lease)) ==> exists|observed: L|
+            lookup.ensures((id,), Some(observed)) && authorize.ensures((observed,), Ok(lease)),
+        result matches Err(error) ==> exists|observed: L|
+            lookup.ensures((id,), Some(observed)) && authorize.ensures((observed,), Err(error)),
+{
+    match lookup(id) {
+        None => Ok(None),
+        Some(lease) => match authorize(lease) {
+            Ok(allowed) => Ok(Some(allowed)),
+            Err(error) => Err(error),
+        },
+    }
+}
+
+pub(crate) fn same_requester(issued: Option<[u8; 32]>, caller: Option<[u8; 32]>) -> (accepted: bool)
+    ensures accepted == (issued matches Some(owner) && caller matches Some(uid) && uid@ == owner@),
+{
+    let (Some(owner), Some(uid)) = (issued, caller) else { return false; };
+    if uid.as_slice() != owner.as_slice() { return false; }
+    assert(uid@ =~= owner@);
+    true
+}
+
+/// Require liveness on the exact lease selected by management authorization.
+pub(crate) fn require_live_entry<L, E, Missing, Live>(
+    selected: Result<Option<L>, E>, missing: Missing, stale: E, live: Live,
+) -> (result: Result<L, E>)
+    where Missing: FnOnce() -> E, Live: FnOnce(&L) -> bool,
+    requires selected == Ok(None) ==> missing.requires(()),
+        selected matches Ok(Some(ref lease)) ==> live.requires((lease,)),
+    ensures match selected {
+        Err(error) => result == Err(error),
+        Ok(None) => result matches Err(error) && missing.ensures((), error),
+        Ok(Some(lease)) => if result is Ok {
+            result == Ok(lease) && live.ensures((&lease,), true)
+        } else {
+            result == Err(stale) && live.ensures((&lease,), false)
+        },
+    },
+{
+    match selected {
+        Err(error) => Err(error),
+        Ok(None) => Err(missing()),
+        Ok(Some(lease)) if live(&lease) => Ok(lease),
+        Ok(Some(_)) => Err(stale),
+    }
+}
+
+/// Acquire callback custody only for a live, admitted sync lease.
+pub(crate) fn begin_sync<L, P, E, Missing, Live, Acquire, Closed>(
+    selected: Result<Option<L>, E>, missing: Missing, stale: E, live: Live, acquire: Acquire, closed: Closed,
+) -> (out: Result<(L, P), E>)
+    where Missing: FnOnce() -> E, Live: FnOnce(&L) -> bool, Acquire: FnOnce(&L) -> Option<P>,
+        Closed: FnOnce() -> E,
+    requires
+        selected == Ok(None) ==> missing.requires(()),
+        selected matches Ok(Some(ref lease)) ==> live.requires((lease,))
+            && acquire.requires((lease,)) && closed.requires(()),
+    ensures
+        selected matches Err(error) ==> out == Err(error),
+        selected == Ok(None) ==> (out matches Err(error) && missing.ensures((), error)),
+        out matches Ok((lease, permit)) ==> selected == Ok(Some(lease))
+            && live.ensures((&lease,), true) && acquire.ensures((&lease,), Some(permit)),
+{
+    let lease = require_live_entry(selected, missing, stale, live)?;
+    let Some(permit) = acquire(&lease) else { return Err(closed()); };
+    Ok((lease, permit))
+}
+
+/// Select the observed lease only for its requester or cross-owner authority.
+pub(crate) fn select_management_lease<L, Resolve: FnOnce() -> Option<[u8; 32]>>(
+    lease: L, issued: Option<[u8; 32]>, cross_owner: bool, resolve: Resolve,
+) -> (selected: Option<L>)
+    requires !cross_owner ==> resolve.requires(()),
+    ensures
+        cross_owner ==> selected == Some(lease),
+        selected.is_some() ==> selected == Some(lease),
+        !cross_owner ==> exists|caller: Option<[u8; 32]>|
+            #[trigger] resolve.ensures((), caller) &&
+            (selected.is_some() == (issued matches Some(owner) && caller matches Some(uid) && uid@ == owner@)),
+{
+    if cross_owner || same_requester(issued, resolve()) { Some(lease) } else { None }
+}
+
+/// Preserve the registry allocation on authorization and preserve the refusal on denial.
+pub(crate) fn authorize_management_lease<L, E, Resolve, Denied>(
+    lease: L, issued: Option<[u8; 32]>, cross_owner: bool, resolve: Resolve, denied: Denied,
+) -> (selected: Result<L, E>)
+    where Resolve: FnOnce() -> Option<[u8; 32]>, Denied: FnOnce() -> E,
+    requires !cross_owner ==> resolve.requires(()), denied.requires(()),
+    ensures
+        cross_owner ==> selected == Ok(lease),
+        selected matches Ok(allowed) ==> allowed == lease,
+        selected matches Err(error) ==> denied.ensures((), error),
+        !cross_owner ==> exists|caller: Option<[u8; 32]>|
+            #[trigger] resolve.ensures((), caller) &&
+            (selected.is_ok() == (issued matches Some(owner) && caller matches Some(uid) && uid@ == owner@)),
+{
+    match select_management_lease(lease, issued, cross_owner, resolve) {
+        Some(allowed) => Ok(allowed),
+        None => Err(denied()),
+    }
+}
+
+
+}

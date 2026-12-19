@@ -124,7 +124,8 @@ fn assert_success(res: &AdminResponseBody) {
         | AdminResponseBody::AuditAnchorMarked(_)
         | AdminResponseBody::AuditAnchorStatus(_)
         | AdminResponseBody::DistroLock(_)
-        | AdminResponseBody::PairDeviceRevoked { .. } => {},
+        | AdminResponseBody::PairDeviceRevoked { .. }
+        | AdminResponseBody::PairDeviceActivationCancelled { .. } => {},
         AdminResponseBody::Error(msg) => panic!("expected success, got Error: {msg}"),
     }
 }
@@ -577,6 +578,34 @@ async fn agent_delete_removes_identity_profile_and_invalidates_cache() {
     .await;
     assert_success(&res);
 
+    let alias = pid("bob");
+    let stored = kernel
+        .kv
+        .get(
+            astrid_storage::gateway_fences::REVOCATION_NAMESPACE,
+            "principal/bob",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let epoch = astrid_storage::gateway_fences::decode(&stored).unwrap();
+    assert!(epoch > 0);
+    assert_eq!(
+        kernel
+            .gateway_principal_fences()
+            .read()
+            .unwrap()
+            .get(&alias),
+        Some(&epoch)
+    );
+    assert!(
+        kernel
+            .ownership_store
+            .ensure_alias_available(&alias)
+            .await
+            .is_ok()
+    );
+
     // Identity link gone.
     let user = kernel.identity_store.resolve("cli", "bob").await.unwrap();
     assert!(user.is_none());
@@ -589,6 +618,73 @@ async fn agent_delete_removes_identity_profile_and_invalidates_cache() {
     // Cache cleared: a deleted non-default identity has no compatibility
     // profile and therefore cannot regain host authority.
     assert!(kernel.profile_cache.resolve(&pid("bob")).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_delete_retains_the_alias_if_its_gateway_fence_cannot_persist() {
+    use astrid_storage::gateway_fences::REVOCATION_NAMESPACE;
+
+    let (_dir, kernel) = fixture().await;
+    let alias = pid("retained-alias");
+    let operator = PrincipalId::default();
+    assert_success(
+        &super::test_support::dispatch_as_operator(
+            &kernel,
+            &operator,
+            AdminRequestKind::AgentCreate {
+                name: alias.to_string(),
+                groups: Vec::new(),
+                grants: Vec::new(),
+                inherit_from: None,
+                clone_from: None,
+                allow_admin_clone: false,
+            },
+        )
+        .await,
+    );
+    let key = "principal/retained-alias";
+    kernel
+        .kv
+        .set(REVOCATION_NAMESPACE, key, vec![1])
+        .await
+        .unwrap();
+    let revoke = || AdminRequestKind::AgentDelete {
+        principal: alias.clone(),
+    };
+    let failed = super::test_support::dispatch_as_operator(&kernel, &operator, revoke()).await;
+    assert_error_contains(&failed, "persist principal retirement fence");
+    assert!(
+        kernel
+            .ownership_store
+            .ensure_alias_available(&alias)
+            .await
+            .is_err()
+    );
+    assert!(
+        !kernel
+            .gateway_principal_fences()
+            .read()
+            .unwrap()
+            .contains_key(&alias)
+    );
+
+    kernel.kv.delete(REVOCATION_NAMESPACE, key).await.unwrap();
+    let retry = super::test_support::dispatch_as_operator(&kernel, &operator, revoke()).await;
+    assert_success(&retry);
+    assert!(
+        kernel
+            .ownership_store
+            .ensure_alias_available(&alias)
+            .await
+            .is_ok()
+    );
+    assert!(
+        kernel
+            .gateway_principal_fences()
+            .read()
+            .unwrap()
+            .contains_key(&alias)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

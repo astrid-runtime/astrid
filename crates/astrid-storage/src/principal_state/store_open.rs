@@ -549,6 +549,7 @@ async fn assemble_runtime_store(
         volume_binding: Arc::downgrade(&volume),
         engine,
         directory_cutover_receipt: Arc::from(directory_cutover_receipt),
+        projection_edit: Arc::new(parking_lot::Mutex::new(())),
         runtime_kv,
         kv,
         content,

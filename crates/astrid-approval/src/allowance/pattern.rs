@@ -196,13 +196,17 @@ impl AllowancePattern {
                     host: action_host,
                     port: action_port,
                 },
-            ) => {
-                capsule_id == action_capsule_id
-                    && host == action_host
-                    && ports
-                        .as_ref()
-                        .is_none_or(|allowed| allowed.contains(action_port))
-            },
+            ) => super::network_match::network_matches(
+                (capsule_id.as_str(), host.as_str(), ports.as_deref()),
+                (
+                    action_capsule_id.as_str(),
+                    action_host.as_str(),
+                    *action_port,
+                ),
+                |left, right| left == right,
+                |left, right| left == right,
+                |allowed, port| allowed.contains(&port),
+            ),
 
             // WorkspaceRelative with Invoke permission matches MCP tool calls
             (

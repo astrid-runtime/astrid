@@ -1,6 +1,6 @@
 //! Native resource acquisition feeding the single portable composition path.
 use crate::{Kernel, KernelResources, load_or_generate_runtime_key, open_audit_log};
-use crate::{native_boot, socket};
+use crate::{native_boot, socket, storage_mount};
 use astrid_capsule::profile_cache::PrincipalProfileCache;
 use astrid_core::{
     SessionId,
@@ -107,10 +107,12 @@ impl Kernel {
 
         // Open the authoritative state store. First cutover imports and
         // verifies legacy SurrealKV under the singleton lock before serving.
-        let (principal_store, singleton_lock, layout_origin) = boot_admission
+        let (boot, layout_origin) = boot_admission
             .open(quota, principal_directory.clone())
             .await?;
-        let kv = principal_store.kv();
+        let mount_startup_watermark =
+            storage_mount::capture_startup_watermark(Some(boot.store())).await?;
+        let kv = boot.store().kv();
         // TODO: clear ephemeral keys (e: prefix) on boot when the key
         // lifecycle tier convention is established.
 
@@ -122,23 +124,20 @@ impl Kernel {
         // `kernel.runtime_key` mint tokens the approval interceptor's validator
         // trusts as issuer.
         let runtime_key = Arc::new(load_or_generate_runtime_key(&home.keys_dir())?);
-        let audit_store = principal_store
+        let audit_store = boot
+            .store()
             .system_control_kv("audit")
             .map_err(|e| std::io::Error::other(format!("Failed to open audit projection: {e}")))?
             .backend();
-        let audit_log = open_audit_log(
-            &home,
-            audit_store,
-            &principal_store,
-            Arc::clone(&runtime_key),
-        )
-        .await?;
+        let audit_log =
+            open_audit_log(&home, audit_store, boot.store(), Arc::clone(&runtime_key)).await?;
 
-        // Bind the secure Unix socket (the singleton lock is already held). The
-        // socket is bound here, but not yet listened on. The token is generated
-        // before any capsule can accept connections, preventing a race where a
-        // client connects before the token file exists.
-        let listener = socket::bind_listener(&home)?;
+        // The singleton is held while the native transport binds the endpoint.
+        // The OS can queue connections here. No task accepts them until kernel
+        // assembly and token publication complete and the listener is claimed.
+        let (principal_store, singleton_lock, listener, mount_startup_watermark) = boot
+            .with_observation(mount_startup_watermark)
+            .bind(socket::bind_listener)?;
         // Record our PID immediately after acquiring the singleton lock, so the
         // PID on disk always belongs to the process that holds the state-db
         // lock. The CLI reads this to signal a wedged daemon that is no longer
@@ -171,6 +170,7 @@ impl Kernel {
             Some(profile_cache),
             principal_directory,
             Some(principal_store),
+            mount_startup_watermark,
             |config| {
                 configure(config.ok_or_else(|| {
                     std::io::Error::other("native boot policy snapshot is missing")

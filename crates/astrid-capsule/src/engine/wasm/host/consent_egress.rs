@@ -68,7 +68,9 @@
 //! pre-bless is a load-time snapshot and still requires reload or restart.
 
 use astrid_approval::action::SensitiveAction;
-use astrid_approval::{Allowance, AllowanceId, AllowancePattern, AllowanceStore};
+use astrid_approval::{
+    Allowance, AllowanceId, AllowancePattern, AllowanceStore, ApprovalError, ApprovalResult,
+};
 use astrid_core::principal::PrincipalId;
 use astrid_core::types::Timestamp;
 use astrid_crypto::KeyPair;
@@ -122,9 +124,16 @@ fn has_runtime_grant(
     // grants are unlimited (`uses_remaining: None`), so this is a pure lookup
     // with no side effect on them. Workspace scoping is irrelevant to a network
     // grant, so pass `None`.
-    store
-        .find_matching_and_consume(principal, &egress_action(capsule_id, host, port), None)
-        .is_some()
+    super::egress_reply::session_lookup(
+        principal,
+        (capsule_id, host, port),
+        egress_action,
+        |owner, action| {
+            store
+                .find_matching_and_consume(owner, action, None)
+                .is_some()
+        },
+    )
 }
 
 /// `true` if `principal`'s on-disk profile remembers an `approve_always` grant
@@ -152,25 +161,32 @@ fn has_persisted_grant(
     host: &str,
     port: u16,
 ) -> bool {
-    let Some(entries) = profile.network.capsule_egress.get(capsule_id) else {
-        return false;
-    };
-    entries
-        .iter()
-        .any(|entry| net_connect_pattern_matches(entry, host, port))
+    super::egress_reply::remembered(
+        profile,
+        capsule_id,
+        host,
+        port,
+        |profile, capsule| profile.network.capsule_egress.get(capsule),
+        |entries, host, port| {
+            entries
+                .iter()
+                .any(|entry| net_connect_pattern_matches(entry, host, port))
+        },
+    )
 }
 
 /// Add an unlimited runtime egress grant for `principal` + `capsule_id` to
 /// `host:port`.
 ///
 /// Session allowances expire when the principal's last session disconnects.
+/// Returns the store's error when the allowance cannot be installed.
 fn add_runtime_grant(
     store: &AllowanceStore,
     principal: &PrincipalId,
     capsule_id: &str,
     host: &str,
     port: u16,
-) -> astrid_approval::ApprovalResult<()> {
+) -> ApprovalResult<()> {
     let keypair = KeyPair::generate();
     let allowance = Allowance {
         id: AllowanceId::new(),
@@ -193,26 +209,113 @@ fn add_runtime_grant(
     store.add_allowance(allowance)
 }
 
-/// Classify a consent decision string. Mirrors `host/approval.rs`'s
-/// `decision_from_str` mapping (anything not in the approve set — explicit
-/// deny, unknown, empty — is a deny).
-enum Decision {
-    /// One-shot approve: let the in-flight request through, no persistence.
-    Once,
-    /// Approve for the session: cache a session-scoped per-principal grant.
-    Session,
-    /// Remember the grant in the profile, or for the session on a cacheless host.
-    Always,
-    /// Deny / unknown / empty — fail closed.
-    Deny,
+use super::consent_reply::Decision;
+
+use super::egress_reply::GrantTarget;
+
+type LocalTarget<'a> = GrantTarget<&'a PrincipalId, &'a str, &'a str>;
+
+pub(super) type EgressAuthority = super::consent_reply::ReplyAuthority<
+    Option<crate::engine::wasm::PrincipalInvocationGuard>,
+    Option<astrid_core::profile::device_sessions::DeviceSession>,
+    Option<astrid_core::profile::device_sessions::DeviceSession>,
+>;
+
+impl EgressAuthority {
+    pub(super) fn devices_live(&self) -> bool {
+        let (caller, responder) = self.devices();
+        [caller, responder]
+            .into_iter()
+            .all(|s| s.as_ref().is_none_or(|s| !s.is_retired()))
+    }
+
+    /// Drop a pending send when either admitted device retires. Both session
+    /// guards remain owned by the caller until the transport future is dropped.
+    pub(super) async fn while_live<F: Future>(&self, send: F) -> Option<F::Output> {
+        async fn guarded<F: Future>(
+            session: Option<&astrid_core::profile::device_sessions::DeviceSession>,
+            work: F,
+        ) -> Option<F::Output> {
+            match session {
+                Some(session) => session.while_live(work).await,
+                None => Some(work.await),
+            }
+        }
+        let (caller, responder) = self.devices();
+        guarded(caller.as_ref(), guarded(responder.as_ref(), send))
+            .await
+            .flatten()
+    }
 }
 
-fn classify_decision(decision: &str) -> Decision {
-    match decision {
-        "approve" => Decision::Once,
-        "approve_session" => Decision::Session,
-        "approve_always" => Decision::Always,
-        _ => Decision::Deny,
+impl LocalTarget<'_> {
+    fn endpoint(&self) -> String {
+        format!("{}:{}", self.host, self.port)
+    }
+}
+
+struct GrantWriter<'a> {
+    devices: [astrid_events::ipc::DeviceStamp<'a>; 2],
+    store: &'a AllowanceStore,
+    profile: Option<(
+        &'a crate::profile_cache::PrincipalProfileCache,
+        std::sync::Arc<astrid_core::PrincipalProfile>,
+    )>,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum GrantWriteError {
+    #[error(transparent)]
+    Allowance(#[from] ApprovalError),
+    #[error(transparent)]
+    Profile(#[from] astrid_core::profile::ProfileError),
+}
+
+impl super::egress_reply::Writer<LocalTarget<'_>> for GrantWriter<'_> {
+    type Error = GrantWriteError;
+
+    fn install(
+        &mut self,
+        store: super::egress_reply::Store,
+        target: LocalTarget<'_>,
+    ) -> Result<(), Self::Error> {
+        match store {
+            super::egress_reply::Store::Session => {
+                let install = || {
+                    add_runtime_grant(
+                        self.store,
+                        target.principal,
+                        target.capsule,
+                        target.host,
+                        target.port,
+                    )
+                };
+                if let Some((cache, snapshot)) = &self.profile {
+                    cache.with_session_devices(
+                        target.principal,
+                        self.devices,
+                        Some(snapshot),
+                        install,
+                    )??;
+                } else {
+                    install()?;
+                }
+                Ok(())
+            },
+            super::egress_reply::Store::Profile => {
+                let (cache, snapshot) = self.profile.as_ref().ok_or_else(|| {
+                    astrid_core::profile::ProfileError::Invalid("egress profile unavailable".into())
+                })?;
+                cache.persist_egress_for_profile(
+                    target.principal,
+                    target.capsule,
+                    &target.endpoint(),
+                    Some(snapshot),
+                    self.devices,
+                )?;
+                Ok(())
+            },
+        }
     }
 }
 
@@ -230,13 +333,19 @@ fn event_request_owner(event: &AstridEvent) -> Option<astrid_events::ipc::Reques
     }
 }
 
+use super::consent_identity;
+
 fn response_identity_matches(
     expected_principal: &str,
     expected_owner: astrid_events::ipc::RequestOwnerId,
     event: &AstridEvent,
 ) -> bool {
-    event_principal(event) == Some(expected_principal)
-        && event_request_owner(event) == Some(expected_owner)
+    consent_identity::matches(
+        expected_principal.as_bytes(),
+        expected_owner.as_u128(),
+        event_principal(event).map(str::as_bytes),
+        event_request_owner(event).map(astrid_events::ipc::RequestOwnerId::as_u128),
+    )
 }
 
 async fn await_matching_consent_response(
@@ -320,11 +429,23 @@ impl HostState {
     ///    grant. A one-shot approval admits this request. Session approval
     ///    records an in-memory allowance. Durable approval writes the capsule's
     ///    profile entry and rechecks the admitted profile under the write lock.
-    ///    Denial, timeout, and failure to store the requested grant close the request.
+    ///    Denial and timeout close the request.
     ///
     /// `host` is the URL host (an IP literal in v1 scope); `port` is the
     /// resolved request port.
     pub fn consent_local_egress(&mut self, host: &str, port: u16) -> bool {
+        self.admit_local_egress(host, port).is_some()
+    }
+
+    pub(super) fn admit_egress_caller(&self) -> Option<EgressAuthority> {
+        super::consent_reply::admit(
+            self.begin_host_operation(),
+            || self.begin_device_operation(),
+            || Ok(None),
+        )
+    }
+
+    pub(super) fn admit_local_egress(&mut self, host: &str, port: u16) -> Option<EgressAuthority> {
         // 1. ORIGIN GATE (fail-closed). Only a verified local-operator request
         // may even be considered. Everything else — remote gateway callers,
         // system events, unbound local connections — is refused silently,
@@ -339,19 +460,25 @@ impl HostState {
                 origin = ?self.effective_origin(),
                 "local-egress consent declined: non-local transport origin (fail-closed)"
             );
-            return false;
+            return None;
         }
 
         let Some(store) = self.allowance_store.clone() else {
             // No allowance store wired (minimal/test host): cannot cache or
             // look up a grant, so cannot consent. Fail closed.
-            return false;
+            return None;
         };
         let principal = self.effective_principal();
         // The grant is scoped to THIS capsule: a grant for capsule A reaching
         // H:P must never exempt capsule B reaching H:P for the same principal.
         let capsule_id = self.capsule_id.to_string();
-        let endpoint = format!("{host}:{port}");
+        let target = LocalTarget {
+            principal: &principal,
+            capsule: &capsule_id,
+            host,
+            port,
+        };
+        let endpoint = target.endpoint();
 
         let mut audit = super::approval_audit::ApprovalAudit::new(
             self,
@@ -360,18 +487,23 @@ impl HostState {
             &endpoint,
         );
 
+        let Some(prompt_authority) = self.admit_egress_caller() else {
+            audit.denied("authority_unavailable", "could not admit the egress caller");
+            return None;
+        };
+
         // Pin the profile used for this decision before consulting either
         // allowance source. Invalidation while a prompt is open cancels it.
         let admitted_profile = if let Some(cache) = &self.profile_cache {
             let Ok(profile) = cache.resolve(&principal) else {
                 audit.denied("profile", "principal profile unavailable");
-                return false;
+                return None;
             };
             if !profile.enabled {
                 audit.denied("profile", "principal disabled");
-                return false;
+                return None;
             }
-            Some(profile)
+            Some((cache.as_ref(), profile))
         } else {
             None
         };
@@ -379,7 +511,7 @@ impl HostState {
         // capsule + endpoint short-circuits the prompt.
         if has_runtime_grant(&store, &principal, &capsule_id, host, port) {
             audit.granted(HostApprovalScope::Session, "session_grant");
-            return true;
+            return Some(prompt_authority);
         }
 
         // 4. PERSISTED-GRANT FAST PATH. The in-memory store above is empty
@@ -392,7 +524,7 @@ impl HostState {
         // This short-circuits only the ELICIT — the origin gate and SSRF airlock
         // upstream still bind (we are only reached on a `LocalSocket`,
         // airlock-rejected IP-literal endpoint).
-        if let Some(profile) = &admitted_profile
+        if let Some((_, profile)) = &admitted_profile
             && has_persisted_grant(profile, &capsule_id, host, port)
         {
             tracing::debug!(
@@ -403,26 +535,74 @@ impl HostState {
                 "local-egress consent: honoring persisted approve_always grant (no prompt)"
             );
             audit.granted(HostApprovalScope::Always, "remembered_consent");
-            return true;
+            return Some(prompt_authority);
         }
 
         // 5. ELICIT. Publish `ApprovalRequired` and block for the response.
-        let decision = self.elicit_egress_consent(&principal, &endpoint, &mut audit);
-        if let (Some(cache), Some(admitted)) = (&self.profile_cache, &admitted_profile)
+        let event =
+            self.elicit_egress_consent(&principal, &endpoint, &mut audit, prompt_authority)?;
+        let AstridEvent::Ipc { message, .. } = &*event else {
+            audit.denied("error", "unexpected response event");
+            return None;
+        };
+        let IpcPayload::ApprovalResponse { decision, .. } = &message.payload else {
+            audit.denied("error", "unexpected response payload");
+            return None;
+        };
+        let Some(authority) = super::consent_reply::admit(
+            self.begin_host_operation(),
+            || self.begin_device_operation(),
+            || self.begin_message_device_operation(message),
+        ) else {
+            audit.denied(
+                "authority_unavailable",
+                "could not re-admit the egress reply",
+            );
+            return None;
+        };
+        if let Some((cache, admitted)) = &admitted_profile
             && !cache
                 .resolve(&principal)
                 .is_ok_and(|current| std::sync::Arc::ptr_eq(admitted, &current))
         {
             audit.denied("profile", "principal profile changed during consent");
-            return false;
+            return None;
         }
-        let cache_session = || {
-            add_runtime_grant(&store, &principal, &capsule_id, host, port).inspect_err(|error| {
-                tracing::warn!(security_event = true, %principal, %endpoint, %error,
-                    "could not cache local egress approval");
-            })
+        let mut writer = GrantWriter {
+            devices: [
+                self.caller_context
+                    .as_ref()
+                    .map(IpcMessage::device_stamp)
+                    .unwrap_or_default(),
+                message.device_stamp(),
+            ],
+            store: &store,
+            profile: admitted_profile,
         };
-        match classify_decision(&decision) {
+        let written = super::egress_reply::apply(
+            &authority,
+            decision.as_bytes(),
+            writer.profile.is_some(),
+            target,
+            &mut writer,
+        );
+        let outcome = super::consent_reply::finish_write(written, |reply| match reply {
+            Ok(outcome) => Some(outcome),
+            Err(GrantWriteError::Allowance(error)) => {
+                tracing::warn!(security_event = true, %principal, %endpoint, %error,
+                    "local-egress consent: failed to cache runtime grant");
+                audit.denied("allowance", "could not cache egress approval");
+                None
+            },
+            Err(GrantWriteError::Profile(error)) => {
+                tracing::warn!(security_event = true, %principal, %endpoint, %error,
+                    "could not persist local egress approval");
+                audit.denied("profile", "could not persist egress approval");
+                None
+            },
+        })
+        .ok()??;
+        match outcome {
             Decision::Deny => {
                 audit.denied("user", "not approved");
                 tracing::info!(
@@ -433,9 +613,20 @@ impl HostState {
                     decision = %decision,
                     "local-egress consent: not approved; request stays blocked (fail-closed)"
                 );
-                false
+                None
             },
             Decision::Once => {
+                if super::egress_reply::check_once(writer.profile.as_ref(), |(cache, snapshot)| {
+                    cache.with_session_devices(&principal, writer.devices, Some(snapshot), || {})
+                })
+                .is_err()
+                {
+                    audit.denied(
+                        "authority_unavailable",
+                        "egress profile changed before approval",
+                    );
+                    return None;
+                }
                 // Approved for this request only — let it through, cache
                 // nothing. The next request to the same endpoint prompts again.
                 tracing::info!(
@@ -446,13 +637,9 @@ impl HostState {
                     "local-egress consent: approved once"
                 );
                 audit.granted(HostApprovalScope::Once, "user");
-                true
+                Some(authority)
             },
             Decision::Session => {
-                if cache_session().is_err() {
-                    audit.denied("allowance", "could not cache egress approval");
-                    return false;
-                }
                 tracing::info!(
                     security_event = true,
                     capsule_id = %self.capsule_id.as_str(),
@@ -461,25 +648,9 @@ impl HostState {
                     "local-egress consent: approved for session"
                 );
                 audit.granted(HostApprovalScope::Session, "user");
-                true
+                Some(authority)
             },
             Decision::Always => {
-                if let Some(cache) = self.profile_cache.as_ref() {
-                    if let Err(error) = cache.persist_egress_for_profile(
-                        &principal,
-                        &capsule_id,
-                        &endpoint,
-                        admitted_profile.as_ref(),
-                    ) {
-                        tracing::warn!(security_event = true, %principal, %endpoint, %error,
-                            "could not persist local egress approval");
-                        audit.denied("profile", "could not persist egress approval");
-                        return false;
-                    }
-                } else if cache_session().is_err() {
-                    audit.denied("allowance", "could not cache egress approval");
-                    return false;
-                }
                 tracing::info!(
                     security_event = true,
                     capsule_id = %self.capsule_id.as_str(),
@@ -488,14 +659,14 @@ impl HostState {
                     "local-egress consent: approved always"
                 );
                 audit.granted(HostApprovalScope::Always, "user");
-                true
+                Some(authority)
             },
         }
     }
 
     /// Publish an `ApprovalRequired` for the local-egress endpoint and block for
-    /// the operator's response. Returns the raw decision string (`""` on
-    /// timeout / cancel / malformed reply, treated as deny by the caller).
+    /// the operator's response. Returns the matched event so admission can
+    /// validate the responding device before applying its decision.
     ///
     /// The resource is the `host:port` ONLY (no URL path / query — the consent
     /// is for the endpoint, not a specific request), and the reason names the
@@ -527,7 +698,8 @@ impl HostState {
         principal: &PrincipalId,
         endpoint: &str,
         audit: &mut super::approval_audit::ApprovalAudit,
-    ) -> String {
+        prompt_guards: EgressAuthority,
+    ) -> Option<std::sync::Arc<AstridEvent>> {
         let event_bus = self.event_bus.clone();
         let runtime_handle = self.runtime_handle.clone();
         let cancel_token = self.effective_cancel_token();
@@ -547,7 +719,7 @@ impl HostState {
                 "local-egress consent has no authenticated request owner; denying"
             );
             audit.denied("no_request_owner", "no authenticated request owner");
-            return String::new();
+            return None;
         };
 
         let request_id = Uuid::new_v4().to_string();
@@ -580,6 +752,7 @@ impl HostState {
             metadata: astrid_events::EventMetadata::default(),
         });
 
+        drop(prompt_guards);
         let event = util::bounded_block_on_cancellable(
             &runtime_handle,
             &blocking_semaphore,
@@ -598,34 +771,21 @@ impl HostState {
         )
         .flatten();
 
-        match event {
-            Some(event) => match &*event {
-                AstridEvent::Ipc { message, .. } => match &message.payload {
-                    IpcPayload::ApprovalResponse { decision, .. } => decision.clone(),
-                    // Unexpected payload on the response topic — treat as deny.
-                    _ => {
-                        audit.denied("error", "unexpected response payload");
-                        String::new()
-                    },
-                },
-                _ => {
-                    audit.denied("error", "unexpected response event");
-                    String::new()
-                },
-            },
-            // Timeout or cancellation — deny (fail closed).
-            None => {
-                if cancel_token.is_cancelled() {
-                    audit.denied("cancelled", "invocation cancelled");
-                } else {
-                    audit.denied("timeout", "no response before the timeout");
-                }
-                String::new()
-            },
+        if event.is_none() {
+            if cancel_token.is_cancelled() {
+                audit.denied("cancelled", "invocation cancelled");
+            } else {
+                audit.denied("timeout", "no response before the timeout");
+            }
         }
+        event
     }
 }
 
 #[cfg(test)]
 #[path = "consent_egress_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "consent_egress_writer_tests.rs"]
+mod writer_tests;

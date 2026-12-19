@@ -95,7 +95,7 @@ pub(super) fn append_from_with(
     offset: u64,
     payload_len: u64,
     payload: &mut dyn Read,
-    footer_restore: impl FnOnce(&mut File, u64, u64, u64) -> io::Result<()>,
+    footer_restore: impl FnOnce(&File, u64, u64, u64) -> io::Result<()>,
 ) -> io::Result<(u64, u64)> {
     if payload_len == 0 {
         return super::HostedFileVolume::append(state, operation, region, offset, &[]);
@@ -110,19 +110,19 @@ pub(super) fn append_from_with(
                 Err(_) => state.physical_tail = super::PhysicalTail::MayExceed,
             }
             let _ = state.file.seek(SeekFrom::Start(start));
-            // A pending boundary must pass the record barrier in sync
-            // before any footer can refer to it.
-            if !state.boundary_pending
-                && state.last_commit_offset != 0
-                && start == state.durable_len
-            {
+            if super::footer::can_restore_footer(
+                state.boundary_pending,
+                state.last_commit_offset,
+                start,
+                state.durable_len,
+            ) {
                 // Restore marks MayExceed before any footer IO.
                 state.physical_tail = super::PhysicalTail::MayExceed;
                 // Preflight failures never reach prepare_append, so obligate the
                 // next sync before a restore that may strip the durable footer.
                 state.footer_pending = true;
                 let _ = footer_restore(
-                    &mut state.file,
+                    &state.file,
                     state.last_commit_offset,
                     state.durable_len,
                     state.sequence,
@@ -168,12 +168,15 @@ fn append_from_inner(
     }
 
     let mut hasher = blake3::Hasher::new_derive_key("astrid volume record v1");
-    hasher.update(&next_sequence.to_le_bytes());
-    hasher.update(&[operation as u8]);
-    hasher.update(&name_len.to_le_bytes());
-    hasher.update(&offset.to_le_bytes());
-    hasher.update(&payload_len.to_le_bytes());
-    hasher.update(name);
+    super::footer::add_record_checksum_prefix(
+        &mut hasher,
+        next_sequence,
+        operation as u8,
+        name_len,
+        offset,
+        payload_len,
+        name,
+    );
 
     // Discard a previous physical tail only when the process-local proof says
     // one may exist. A failed stream leaves footer_pending set so the next sync
@@ -188,21 +191,23 @@ fn append_from_inner(
         payload_len,
         &[0_u8; 32],
     );
-    HostedFileVolume::write_append_bytes(&mut state.file, &header)?;
-    HostedFileVolume::write_append_bytes(&mut state.file, name)?;
-    let physical_payload = state
-        .valid_len
-        .checked_add(u64::try_from(RECORD_FIXED_BYTES).unwrap_or(u64::MAX))
-        .and_then(|value| value.checked_add(u64::from(name_len)))
-        .ok_or_else(|| io::Error::other("volume physical offset overflow"))?;
+    super::record::write_record_prefix(&mut state.file, &header, name)?;
+    let physical_payload = super::record::record_payload_start(
+        state.valid_len,
+        u64::try_from(RECORD_FIXED_BYTES).unwrap_or(u64::MAX),
+        name_len,
+    )
+    .ok_or_else(|| io::Error::other("volume physical offset overflow"))?;
     copy_and_hash(&mut state.file, payload, payload_len, &mut hasher)?;
     let checksum = *hasher.finalize().as_bytes();
-    let checksum_at = state
-        .valid_len
-        .checked_add(RECORD_CHECKSUM_OFFSET)
-        .ok_or_else(|| io::Error::other("volume checksum offset overflow"))?;
-    state.file.seek(SeekFrom::Start(checksum_at))?;
-    HostedFileVolume::write_append_bytes(&mut state.file, &checksum)?;
+    let checksum_at = super::reclaim_region::checksum_slot(
+        state.valid_len,
+        u64::try_from(RECORD_FIXED_BYTES).unwrap_or(u64::MAX),
+        RECORD_CHECKSUM_OFFSET,
+        u64::try_from(checksum.len()).unwrap_or(u64::MAX),
+    )
+    .ok_or_else(|| io::Error::other("volume checksum offset overflow"))?;
+    super::reclaim_region::patch_checksum(&mut state.file, checksum_at, &checksum)?;
     state.boundary_pending = false;
     state.valid_len = state
         .valid_len
@@ -213,29 +218,66 @@ fn append_from_inner(
     Ok((physical_payload, payload_len))
 }
 
+impl super::reclaim_region::ChecksumWriter for File {
+    type Error = io::Error;
+
+    fn seek_checksum(&mut self, at: u64) -> io::Result<()> {
+        self.seek(SeekFrom::Start(at)).map(|_| ())
+    }
+
+    fn write_checksum(&mut self, bytes: &[u8]) -> io::Result<()> {
+        HostedFileVolume::write_append_bytes(self, bytes)
+    }
+}
+
 fn copy_and_hash(
     destination: &mut std::fs::File,
     source: &mut dyn Read,
     payload_len: u64,
     hasher: &mut blake3::Hasher,
 ) -> io::Result<()> {
-    let mut remaining = payload_len;
     let capacity = usize::try_from(payload_len.min(STREAM_BUFFER_BYTES as u64))
         .map_err(|_| io::Error::other("volume stream copy length overflow"))?;
     let mut buffer = vec![0_u8; capacity];
     #[cfg(test)]
     STREAM_COPY_BUFFER_CAPACITY.with(|cell| cell.set(cell.get().max(buffer.len())));
-    while remaining != 0 {
-        let want = usize::try_from(remaining.min(STREAM_BUFFER_BYTES as u64))
-            .map_err(|_| io::Error::other("volume stream copy length overflow"))?;
-        source.read_exact(&mut buffer[..want])?;
-        hasher.update(&buffer[..want]);
-        HostedFileVolume::write_append_bytes(destination, &buffer[..want])?;
-        remaining = remaining
-            .checked_sub(want as u64)
-            .ok_or_else(|| io::Error::other("volume stream copy length overflow"))?;
+    let mut output = HashedOutput {
+        destination,
+        hasher,
+    };
+    super::reclaim_region::copy_stream(
+        &mut ExactInput(source),
+        &mut output,
+        payload_len,
+        &mut buffer,
+    )
+}
+
+struct ExactInput<'a>(&'a mut dyn Read);
+
+impl super::reclaim_region::StreamInput for ExactInput<'_> {
+    type Error = io::Error;
+
+    fn fill(&mut self, buffer: &mut [u8]) -> io::Result<()> {
+        self.0.read_exact(buffer)
     }
-    Ok(())
+}
+
+struct HashedOutput<'a> {
+    destination: &'a mut File,
+    hasher: &'a mut blake3::Hasher,
+}
+
+impl super::reclaim_region::StreamOutput for HashedOutput<'_> {
+    type Error = io::Error;
+
+    fn hash(&mut self, bytes: &[u8]) {
+        self.hasher.update(bytes);
+    }
+
+    fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        HostedFileVolume::write_append_bytes(self.destination, bytes)
+    }
 }
 
 /// Test helper: `(region, payload_len)` for every on-disk Write record.

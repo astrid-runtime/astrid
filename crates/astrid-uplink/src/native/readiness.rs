@@ -1,7 +1,8 @@
 //! Demand-load the authenticated caller before admitting capsule request IPC.
 
-use super::{handshake::AuthenticatedIdentity, private_elicit, routing};
+use super::{PrincipalAuthority, handshake::AuthenticatedIdentity, private_elicit, routing};
 use astrid_core::kernel_api::CapsuleTopicProbe;
+use astrid_core::profile::device_sessions::DeviceSession;
 use astrid_types::ipc::IpcMessage;
 use std::sync::Arc;
 
@@ -9,6 +10,7 @@ use std::sync::Arc;
 pub(super) struct ConnectionServices {
     pub(super) private_elicits: Option<Arc<dyn private_elicit::PrivateElicitResponder>>,
     pub(super) topic_probe: Option<CapsuleTopicProbe>,
+    pub(super) principal_binding: Option<PrincipalAuthority>,
 }
 
 impl From<Option<Arc<dyn private_elicit::PrivateElicitResponder>>> for ConnectionServices {
@@ -16,6 +18,7 @@ impl From<Option<Arc<dyn private_elicit::PrivateElicitResponder>>> for Connectio
         Self {
             private_elicits,
             topic_probe: None,
+            principal_binding: None,
         }
     }
 }
@@ -24,6 +27,7 @@ impl From<Option<Arc<dyn private_elicit::PrivateElicitResponder>>> for Connectio
 pub(super) struct InputServices<'a> {
     pub(super) private_elicits: Option<&'a dyn private_elicit::PrivateElicitResponder>,
     pub(super) topic_probe: Option<&'a CapsuleTopicProbe>,
+    pub(super) device_session: Option<&'a DeviceSession>,
 }
 
 impl<'a> From<Option<&'a dyn private_elicit::PrivateElicitResponder>> for InputServices<'a> {
@@ -31,15 +35,20 @@ impl<'a> From<Option<&'a dyn private_elicit::PrivateElicitResponder>> for InputS
         Self {
             private_elicits,
             topic_probe: None,
+            device_session: None,
         }
     }
 }
 
 impl ConnectionServices {
-    pub(super) fn input_services(&self) -> InputServices<'_> {
+    pub(super) fn input_services<'a>(
+        &'a self,
+        device_session: Option<&'a DeviceSession>,
+    ) -> InputServices<'a> {
         InputServices {
             private_elicits: self.private_elicits.as_deref(),
             topic_probe: self.topic_probe.as_ref(),
+            device_session,
         }
     }
 }

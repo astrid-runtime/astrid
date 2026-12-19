@@ -101,33 +101,51 @@ impl DrainedReceipts {
         use super::ProviderRole;
 
         let (record, launch) = super::read_launch_bytes_at(root, projection)?;
-        if serde_json::to_vec(&record).map_err(io::Error::other)? != expected_intent
-            || !process_is_gone(record.parent_pid, &record.parent_start)
-        {
-            return Err(io::Error::new(
+        let canonical = serde_json::to_vec(&record).map_err(io::Error::other)?;
+        let launch = super::super::restart_identity::retain_exited_launch(
+            record.parent_pid,
+            &record.parent_start,
+            launch,
+            &canonical,
+            expected_intent,
+            &process_is_gone,
+        )
+        .ok_or_else(|| {
+            io::Error::new(
                 io::ErrorKind::InvalidData,
                 "reclaim launch record or process observation changed",
-            ));
-        }
+            )
+        })?;
         let read = |role| -> io::Result<Vec<u8>> {
             let (receipt, bytes) = super::read_provider_receipt_bytes(root, &record, role)?;
-            if !process_is_gone(receipt.pid, &receipt.start) {
-                return Err(io::Error::new(
+            super::super::restart_identity::retain_exited_receipt(
+                receipt.pid,
+                &receipt.start,
+                bytes,
+                &process_is_gone,
+            )
+            .ok_or_else(|| {
+                io::Error::new(
                     io::ErrorKind::InvalidData,
                     "reclaim provider is not known to have exited",
-                ));
-            }
-            Ok(bytes)
+                )
+            })
         };
+        let (workspace, owner, shared) =
+            super::super::restart_identity::capture_reclaim_provider_receipts(
+                ProviderRole::Workspace,
+                ProviderRole::Owner,
+                record
+                    .mountpoints
+                    .fleet_shared
+                    .map(|_| ProviderRole::Shared),
+                read,
+            )?;
         Ok(Self {
             launch,
-            workspace: read(ProviderRole::Workspace)?,
-            owner: read(ProviderRole::Owner)?,
-            shared: record
-                .mountpoints
-                .fleet_shared
-                .map(|_| read(ProviderRole::Shared))
-                .transpose()?,
+            workspace,
+            owner,
+            shared,
         })
     }
 
@@ -140,15 +158,23 @@ impl DrainedReceipts {
             Some(intent) => serde_json::to_vec(&record).map_err(io::Error::other)? == intent,
             None => true,
         };
-        if self.launch.len() as u64 > super::MAX_RECORD_BYTES
-            || record.projection != projection
-            || record.version != super::RECORD_VERSION
-            || self.shared.is_some() != record.mountpoints.fleet_shared.is_some()
-            || record.parent_pid <= 1
-            || record.parent_start.is_empty()
-            || record.parent_start.chars().any(char::is_control)
-            || !matches_intent
-        {
+        let launch_valid = super::super::restart_identity::matches(
+            record.version,
+            record.projection.as_u128(),
+            projection.as_u128(),
+            record.parent_pid,
+            !record.parent_start.is_empty() && !record.parent_start.chars().any(char::is_control),
+            true,
+        );
+        if !super::super::restart_identity::matches_drained_checkpoint(
+            launch_valid,
+            self.launch.len() as u64 <= super::MAX_RECORD_BYTES,
+            super::super::restart_identity::SharedReceiptPresence {
+                recorded: self.shared.is_some(),
+                expected: record.mountpoints.fleet_shared.is_some(),
+            },
+            matches_intent,
+        ) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "drained receipt checkpoint differs from reclaim intent",
@@ -160,13 +186,20 @@ impl DrainedReceipts {
             (ProviderRole::Shared, self.shared.as_deref()),
         ] {
             let Some(bytes) = bytes else { continue };
-            if bytes.len() as u64 > super::MAX_PROVIDER_RECEIPT_BYTES {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "drained provider receipt exceeds read limit",
-                ));
-            }
-            super::decode_provider_receipt(&record, role, record.root_identity, bytes)?;
+            super::super::restart_identity::validate_bounded_checkpoint_receipt(
+                role,
+                bytes,
+                super::MAX_PROVIDER_RECEIPT_BYTES,
+                |role, bytes| {
+                    super::decode_provider_receipt(&record, role, record.root_identity, bytes)
+                },
+                || {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "drained provider receipt exceeds read limit",
+                    )
+                },
+            )?;
         }
         Ok(record)
     }
@@ -216,24 +249,34 @@ pub(super) fn observe(directory: &Path, projection: uuid::Uuid) -> io::Result<Re
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error),
     };
-    let (retained, progress) = match (exists(&source)?, exists(&destination)?) {
-        (true, false) => (source, ReclaimProgress::Prepared),
-        (false, true) => (destination, ReclaimProgress::Moved),
-        _ => {
-            return Err(io::Error::new(
+    let source_exists = exists(&source)?;
+    let destination_exists = exists(&destination)?;
+    let (observed, moved) = super::super::restart_identity::validate_selected_reclaim_root(
+        source,
+        destination,
+        source_exists,
+        destination_exists,
+        |retained| super::read_launch_at(&retained, projection),
+    )
+    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "ambiguous reclaim root"))?;
+    let observed = observed?;
+    let observed_bytes = serde_json::to_vec(&observed).map_err(io::Error::other)?;
+    let moved = super::super::restart_identity::classify_reopened_reclaim_root(
+        &observed_bytes,
+        &contents,
+        moved,
+        || {
+            io::Error::new(
                 io::ErrorKind::InvalidData,
-                "ambiguous reclaim root",
-            ));
+                "reclaim root differs from intent",
+            )
         },
-    };
-    let observed = super::read_launch_at(&retained, projection)?;
-    if serde_json::to_vec(&observed).map_err(io::Error::other)? != contents {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "reclaim root differs from intent",
-        ));
-    }
-    Ok(progress)
+    )?;
+    Ok(if moved {
+        ReclaimProgress::Moved
+    } else {
+        ReclaimProgress::Prepared
+    })
 }
 
 /// Only a validated moved root needs to commit the parent namespace again.
@@ -243,17 +286,28 @@ fn resume_moved(
     projection: uuid::Uuid,
     sync: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<ReclaimProgress> {
-    let progress = observe(directory, projection)?;
-    if progress == ReclaimProgress::Moved {
-        sync()?;
-        if observe(directory, projection)? != ReclaimProgress::Moved {
-            return Err(io::Error::new(
+    let observed_moved = |&(directory, projection): &(&Path, uuid::Uuid)| {
+        observe(directory, projection).map(|progress| progress == ReclaimProgress::Moved)
+    };
+    super::super::restart_identity::resume_reclaim_move(
+        &(directory, projection),
+        observed_moved,
+        |_| sync(),
+        observed_moved,
+        || {
+            io::Error::new(
                 io::ErrorKind::InvalidData,
                 "reclaim move changed during sync",
-            ));
+            )
+        },
+    )
+    .map(|moved| {
+        if moved {
+            ReclaimProgress::Moved
+        } else {
+            ReclaimProgress::Prepared
         }
-    }
-    Ok(progress)
+    })
 }
 
 #[cfg(windows)]
@@ -268,16 +322,19 @@ pub(super) fn reclaim_unmounted_unix(
     canonical_directory: &Path,
     projection: uuid::Uuid,
 ) -> io::Result<ReclaimProgress> {
-    let verify_mount_boundary = || {
-        let mounts = super::MountTable::read()?;
-        if super::reclaim_is_mount_blocked(canonical_directory, &mounts, projection) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "reclaim mount boundary changed",
-            ));
-        }
-        Ok(())
+    let intent = canonical_directory.join(name(projection));
+    let original = canonical_directory.join(projection.simple().to_string());
+    let moved = canonical_directory.join(moved_name(projection));
+    let checkpoint = canonical_directory.join(drained_name(projection));
+    let paths = super::super::restart_mount_table::ReclaimPaths {
+        parent: canonical_directory,
+        intent: intent.as_path(),
+        original: original.as_path(),
+        moved: moved.as_path(),
+        checkpoint: checkpoint.as_path(),
     };
+    let verify_mount_boundary =
+        || super::MountTable::check_fresh_reclaim_boundary(&paths, super::MountTable::read);
     reclaim_with_boundary(directory, projection, &verify_mount_boundary)
 }
 
@@ -315,15 +372,27 @@ fn reclaim_with_boundary(
             "original projection no longer matches reclaim intent",
         ));
     }
-    verify_mount_boundary()?;
-    platform_fs::move_private_child_directory(
+    let relocation = (
         directory,
         parent_id,
-        &source,
-        &destination,
+        source.as_str(),
+        destination.as_str(),
         record.root_identity,
+    );
+    super::super::restart_identity::move_under_rechecked_boundary(
+        relocation,
+        verify_mount_boundary,
+        |(parent, parent_id, source, destination, root_id)| {
+            platform_fs::move_private_child_directory(
+                parent,
+                parent_id,
+                source,
+                destination,
+                root_id,
+            )
+        },
+        verify_mount_boundary,
     )?;
-    verify_mount_boundary()?;
     if resume_moved(directory, projection, sync)? != ReclaimProgress::Moved {
         return Err(io::Error::other("reclaim move was not observed"));
     }
@@ -336,9 +405,12 @@ fn drain_and_remove_unix_receipts(
     projection: uuid::Uuid,
     verify_mount_boundary: impl Fn() -> io::Result<()>,
 ) -> io::Result<ReclaimProgress> {
-    drain_unix_mountpoints(directory, projection, &verify_mount_boundary)?;
-    resume_unix_receipts(directory, projection, verify_mount_boundary)?
-        .ok_or_else(|| io::Error::other("durable Unix receipt checkpoint disappeared"))
+    super::super::restart_identity::drain_before_reopening_receipts(
+        projection,
+        |target| drain_unix_mountpoints(directory, target, &verify_mount_boundary).map(|_| ()),
+        |target| resume_unix_receipts(directory, target, &verify_mount_boundary),
+        || io::Error::other("durable Unix receipt checkpoint disappeared"),
+    )
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -347,6 +419,11 @@ fn resume_unix_receipts(
     projection: uuid::Uuid,
     verify_mount_boundary: impl Fn() -> io::Result<()>,
 ) -> io::Result<Option<ReclaimProgress>> {
+    use super::super::restart_identity::{
+        ReclaimRootAction, classify_reclaim_root, mutate_recorded_child, retire_after_root_absence,
+        retire_reclaim_records,
+    };
+
     verify_mount_boundary()?;
     let checkpoint_leaf = drained_name(projection);
     let (parent_id, snapshot) = match platform_fs::read_private_file_with_directory_identity(
@@ -358,70 +435,127 @@ fn resume_unix_receipts(
         Err(error) => return Err(error),
     };
     let intent_leaf = name(projection);
-    let intent = match platform_fs::read_private_file_with_directory_identity(
-        &directory.join(&intent_leaf),
-        MAX_INTENT_BYTES,
-    ) {
-        Ok((intent_parent, intent)) if intent_parent == parent_id => Some(intent),
-        Ok(_) => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "reclaim parent changed",
-            ));
-        },
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error),
-    };
+    let intent = read_unix_checkpoint_intent(directory, &intent_leaf, parent_id)?;
     let receipts: DrainedReceipts = serde_json::from_slice(&snapshot).map_err(io::Error::other)?;
     let record = receipts.validate(projection, intent.as_deref())?;
-    platform_fs::sync_recorded_private_directory(directory, parent_id)?;
+    let selected_parent = (directory, parent_id);
+    let sync_parent = |&(directory, identity): &(&Path, _)| {
+        platform_fs::sync_recorded_private_directory(directory, identity)
+    };
+    sync_parent(&selected_parent)?;
     let original = projection.simple().to_string();
     let retired = moved_name(projection);
-    if !platform_fs::private_child_names_absent(directory, parent_id, &[&original])? {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "original projection name is occupied",
-        ));
-    }
-    if !platform_fs::private_child_names_absent(directory, parent_id, &[&retired])? {
-        if intent.is_none() {
+    let retired_present = inspect_unix_reclaim_names(directory, parent_id, &original, &retired)?;
+    match classify_reclaim_root(retired_present, intent.is_some()) {
+        ReclaimRootAction::RemoveRecordedRoot => {
+            remove_unix_receipt_files(
+                &directory.join(&retired),
+                &record,
+                &receipts,
+                &verify_mount_boundary,
+            )?;
+            mutate_recorded_child(
+                directory,
+                parent_id,
+                retired.as_str(),
+                record.root_identity,
+                &verify_mount_boundary,
+                |(directory, parent, leaf, identity)| {
+                    platform_fs::remove_recorded_empty_private_child(
+                        directory, parent, leaf, identity,
+                    )
+                },
+            )?;
+        },
+        ReclaimRootAction::FinishAbsentRoot => {},
+        ReclaimRootAction::Preserve => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "retired projection has no reclaim intent",
             ));
-        }
-        remove_unix_receipt_files(
-            &directory.join(&retired),
-            &record,
-            &receipts,
-            &verify_mount_boundary,
-        )?;
-        verify_mount_boundary()?;
-        platform_fs::remove_recorded_empty_private_child(
-            directory,
-            parent_id,
-            &retired,
-            record.root_identity,
-        )?;
+        },
     }
 
-    platform_fs::sync_recorded_private_directory(directory, parent_id)?;
-    verify_mount_boundary()?;
-    if !platform_fs::private_child_names_absent(directory, parent_id, &[&original, &retired])? {
-        return Err(io::Error::new(
+    let observed_root_names = (&selected_parent, [original.as_str(), retired.as_str()]);
+    retire_after_root_absence(
+        &observed_root_names,
+        |(parent, _): &(&_, [_; 2])| sync_parent(parent),
+        |&(&(directory, identity), names): &(&_, [_; 2])| {
+            verify_mount_boundary()?;
+            platform_fs::private_child_names_absent(directory, identity, &names)
+        },
+        |&(parent, _): &(&_, [_; 2])| {
+            let intent_bytes = serde_json::to_vec(&record).map_err(io::Error::other)?;
+            retire_reclaim_records(
+                parent,
+                &(intent_leaf, intent_bytes.as_slice()),
+                &(checkpoint_leaf, snapshot.as_slice()),
+                |&(directory, identity), (leaf, bytes): &(String, &[u8])| {
+                    mutate_recorded_child(
+                        directory,
+                        identity,
+                        leaf.as_str(),
+                        *bytes,
+                        &verify_mount_boundary,
+                        |(directory, parent, leaf, bytes)| {
+                            platform_fs::remove_matching_private_file(
+                                directory, parent, leaf, bytes,
+                            )
+                        },
+                    )
+                },
+                sync_parent,
+                sync_parent,
+            )
+        },
+        io::Error::new(
             io::ErrorKind::AlreadyExists,
             "projection root name remains occupied",
-        ));
-    }
-    let intent_bytes = serde_json::to_vec(&record).map_err(io::Error::other)?;
-    for (leaf, bytes) in [
-        (intent_leaf, intent_bytes.as_slice()),
-        (checkpoint_leaf, snapshot.as_slice()),
-    ] {
-        verify_mount_boundary()?;
-        platform_fs::remove_matching_private_file(directory, parent_id, &leaf, bytes)?;
-    }
+        ),
+    )?;
     Ok(Some(ReclaimProgress::RootRemoved))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn inspect_unix_reclaim_names(
+    directory: &Path,
+    parent_id: platform_fs::DirectoryIdentity,
+    original: &str,
+    retired: &str,
+) -> io::Result<bool> {
+    super::super::restart_identity::inspect_reclaim_names(
+        &parent_id,
+        |parent| platform_fs::private_child_names_absent(directory, *parent, &[original]),
+        |parent| {
+            platform_fs::private_child_names_absent(directory, *parent, &[retired])
+                .map(|absent| !absent)
+        },
+        || {
+            io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "original projection name is occupied",
+            )
+        },
+    )
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn read_unix_checkpoint_intent(
+    directory: &Path,
+    intent_leaf: &str,
+    parent_id: platform_fs::DirectoryIdentity,
+) -> io::Result<Option<Vec<u8>>> {
+    let intent = match platform_fs::read_private_file_with_directory_identity(
+        &directory.join(intent_leaf),
+        MAX_INTENT_BYTES,
+    ) {
+        Ok((intent_parent, intent)) => Some((intent_parent == parent_id, intent)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    super::super::restart_identity::select_checkpoint_intent(intent, || {
+        io::Error::new(io::ErrorKind::InvalidData, "reclaim parent changed")
+    })
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -433,24 +567,32 @@ fn remove_unix_receipt_files(
 ) -> io::Result<()> {
     use super::ProviderRole;
 
-    for (leaf, bytes) in [
+    for (leaf, bytes) in super::super::restart_identity::reclaim_receipt_targets(
         (
             ProviderRole::Workspace.receipt_name(),
-            Some(receipts.workspace.as_slice()),
+            receipts.workspace.as_slice(),
         ),
         (
             ProviderRole::Owner.receipt_name(),
-            Some(receipts.owner.as_slice()),
+            receipts.owner.as_slice(),
         ),
         (
             ProviderRole::Shared.receipt_name(),
             receipts.shared.as_deref(),
         ),
-        (super::RECORD_NAME, Some(receipts.launch.as_slice())),
-    ] {
+        (super::RECORD_NAME, receipts.launch.as_slice()),
+    ) {
         if let Some(bytes) = bytes {
-            verify_mount_boundary()?;
-            platform_fs::remove_matching_private_file(retired, record.root_identity, leaf, bytes)?;
+            super::super::restart_identity::mutate_recorded_child(
+                retired,
+                record.root_identity,
+                leaf,
+                bytes,
+                &verify_mount_boundary,
+                |(directory, parent, name, expected)| {
+                    platform_fs::remove_matching_private_file(directory, parent, name, expected)
+                },
+            )?;
         }
     }
     verify_mount_boundary()?;
@@ -498,21 +640,21 @@ fn drain_unix_mountpoints_with_process_check(
             "reclaim root no longer matches intent",
         ));
     }
-    for (leaf, identity) in [
-        (
-            super::WORKSPACE_MOUNTPOINT,
-            Some(record.mountpoints.workspace),
-        ),
-        (super::OWNER_MOUNTPOINT, Some(record.mountpoints.home)),
+    for (leaf, identity) in super::super::restart_identity::reclaim_child_targets(
+        (super::WORKSPACE_MOUNTPOINT, record.mountpoints.workspace),
+        (super::OWNER_MOUNTPOINT, record.mountpoints.home),
         (super::SHARED_MOUNTPOINT, record.mountpoints.fleet_shared),
-    ] {
+    ) {
         if let Some(identity) = identity {
-            verify_mount_boundary()?;
-            platform_fs::remove_recorded_empty_private_child(
-                &retired,
+            super::super::restart_identity::mutate_recorded_child(
+                retired.as_path(),
                 record.root_identity,
                 leaf,
                 identity,
+                &mut verify_mount_boundary,
+                |(directory, parent, name, child)| {
+                    platform_fs::remove_recorded_empty_private_child(directory, parent, name, child)
+                },
             )?;
         }
     }
@@ -528,12 +670,10 @@ fn drain_unix_mountpoints_with_process_check(
         ));
     }
     let snapshot = serde_json::to_vec(&receipts).map_err(io::Error::other)?;
-    verify_mount_boundary()?;
-    persist_bytes_at(
-        directory,
-        &drained_name(projection),
-        &snapshot,
-        DrainedReceipts::MAX_BYTES,
+    super::super::restart_identity::mutate_after_mount_check(
+        (drained_name(projection), snapshot),
+        verify_mount_boundary,
+        |(leaf, bytes)| persist_bytes_at(directory, &leaf, &bytes, DrainedReceipts::MAX_BYTES),
     )?;
     Ok(ReclaimProgress::MountpointsRemoved)
 }
@@ -561,6 +701,10 @@ fn resume_receipt_removal(
     directory: &Path,
     projection: uuid::Uuid,
 ) -> io::Result<Option<ReclaimProgress>> {
+    use super::super::restart_identity::{
+        ReclaimRootAction, classify_reclaim_root, retire_after_root_absence, retire_reclaim_records,
+    };
+
     let (parent, snapshot) = match platform_fs::read_private_file_with_directory_identity(
         &directory.join(drained_name(projection)),
         DrainedReceipts::MAX_BYTES,
@@ -574,16 +718,13 @@ fn resume_receipt_removal(
         &directory.join(&intent_leaf),
         MAX_INTENT_BYTES,
     ) {
-        Ok((intent_parent, intent)) if parent == intent_parent => Some(intent),
-        Ok(_) => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "reclaim parent changed",
-            ));
-        },
+        Ok((intent_parent, intent)) => Some((parent == intent_parent, intent)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
+    let intent = super::super::restart_identity::select_checkpoint_intent(intent, || {
+        io::Error::new(io::ErrorKind::InvalidData, "reclaim parent changed")
+    })?;
     let receipts: DrainedReceipts = serde_json::from_slice(&snapshot).map_err(io::Error::other)?;
     let record = receipts.validate(projection, intent.as_deref())?;
     let inspection = PrivateProjectionInspection::try_open(directory)?;
@@ -604,34 +745,50 @@ fn resume_receipt_removal(
             OsStr::new(&retired),
         )
     };
-    if let Some(root) = open_retired()? {
-        if intent.is_none() {
+
+    let root = open_retired()?;
+    match classify_reclaim_root(root.is_some(), intent.is_some()) {
+        ReclaimRootAction::RemoveRecordedRoot => {
+            let root = root.ok_or_else(|| io::Error::other("recorded root disappeared"))?;
+            remove_retired_projection(root, &record, &receipts)?;
+        },
+        ReclaimRootAction::FinishAbsentRoot => {},
+        ReclaimRootAction::Preserve => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "retired directory remains without reclaim intent",
             ));
-        }
-        remove_retired_projection(root, &record, &receipts)?;
+        },
     }
-    inspection.open_writer()?.sync()?;
-    if open_retired()?.is_some() {
-        return Err(io::Error::other("retired name appeared after removal"));
-    }
-    // Delete the checkpoint last. Its presence allows startup to retry if
-    // interrupted after the intent is unlinked but before either parent fence.
-    let intent_bytes = serde_json::to_vec(&record).map_err(io::Error::other)?;
-    for (leaf, bytes) in [
-        (intent_leaf, intent_bytes.as_slice()),
-        (drained_name(projection), snapshot.as_slice()),
-    ] {
-        platform_fs::CapturedDirectory::remove_matching_private_file_under(
-            directory,
-            parent,
-            OsStr::new(&leaf),
-            bytes,
-        )?;
-        inspection.open_writer()?.sync()?;
-    }
+    let sync_parent = || inspection.open_writer()?.sync();
+    let selected_parent = (directory, parent);
+    retire_after_root_absence(
+        &selected_parent,
+        |_| sync_parent(),
+        |_| Ok(open_retired()?.is_none()),
+        |target| {
+            // The checkpoint stays discoverable until intent removal is durable.
+            let intent_bytes = serde_json::to_vec(&record).map_err(io::Error::other)?;
+            let intent_target = (intent_leaf, intent_bytes.as_slice());
+            let checkpoint_target = (drained_name(projection), snapshot.as_slice());
+            retire_reclaim_records(
+                target,
+                &intent_target,
+                &checkpoint_target,
+                |&(directory, parent), (leaf, bytes): &(String, &[u8])| {
+                    platform_fs::CapturedDirectory::remove_matching_private_file_under(
+                        directory,
+                        parent,
+                        OsStr::new(leaf),
+                        bytes,
+                    )
+                },
+                |_| sync_parent(),
+                |_| sync_parent(),
+            )
+        },
+        io::Error::other("retired name appeared after removal"),
+    )?;
     Ok(Some(ReclaimProgress::RootRemoved))
 }
 
@@ -726,20 +883,18 @@ fn reclaim_mountpoints_after_process_check(
     }
     let fence = root.open_paired_flush()?;
     fence.flush()?;
-    for (name, identity) in [
-        (
-            super::WORKSPACE_MOUNTPOINT,
-            Some(record.mountpoints.workspace),
-        ),
-        (super::OWNER_MOUNTPOINT, Some(record.mountpoints.home)),
+    for (name, identity) in super::super::restart_identity::reclaim_child_targets(
+        (super::WORKSPACE_MOUNTPOINT, record.mountpoints.workspace),
+        (super::OWNER_MOUNTPOINT, record.mountpoints.home),
         (super::SHARED_MOUNTPOINT, record.mountpoints.fleet_shared),
-    ] {
+    ) {
         if let Some(identity) = identity {
             root.remove_recorded_empty_child(OsStr::new(name), identity)?;
         }
     }
     fence.flush()?;
-    if !root.private_inventory_matches(&expected)? {
+    let exact = root.private_inventory_matches(&expected)?;
+    if !super::super::restart_identity::may_record_mountpoints_removed(exact) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "unexpected retained projection inventory",
@@ -794,15 +949,19 @@ fn persist_bytes_at(directory: &Path, leaf: &str, expected: &[u8], limit: u64) -
     let path = directory.join(relative);
     let inspection = PrivateProjectionInspection::try_open(directory)?;
     let writer = inspection.open_writer()?;
-    match platform_fs::read_private_file_with_directory_identity(&path, limit) {
-        Ok((_, existing)) if existing == expected => writer.sync(),
-        Ok(_) => Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "reclaim intent differs",
-        )),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => writer.write(relative, expected),
-        Err(error) => Err(error),
-    }
+    let existing = match platform_fs::read_private_file_with_directory_identity(&path, limit) {
+        Ok((_, existing)) => Some(existing),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    super::super::restart_identity::persist_observed_reclaim_record(
+        relative,
+        expected,
+        existing.as_deref(),
+        || writer.sync(),
+        |target, bytes| writer.write(target, bytes),
+        || io::Error::new(io::ErrorKind::AlreadyExists, "reclaim intent differs"),
+    )
 }
 
 #[cfg(test)]

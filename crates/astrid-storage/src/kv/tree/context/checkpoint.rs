@@ -1,11 +1,21 @@
 //! Reuse sealed leaf partitions while folding a checked KV projection.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+
+use super::super::{
+    checkpoint_coalesce,
+    checkpoint_fold::{self, FoldError},
+    checkpoint_leaf_rebuild, checkpoint_partition,
+    delta::projection_error,
+    projection_record::{self, LoadError},
+    validation::validate_composite_key,
+};
+use super::FORMAT_VERSION;
 
 use super::{
-    ChildPointer, Head, KvProjectionEngine, LeafEntry, NODE_MAX_ENTRIES, Node, NodeHandle,
-    NodeTotals, ObjectId, StorageError, StorageResult, TreeContext, TreeHeader,
-    arithmetic_overflow, decode_head, invalid, leaf_record, page_fits,
+    ChildPointer, KvProjectionEngine, LeafEntry, Node, NodeHandle, NodeTotals, ObjectId,
+    StorageError, StorageResult, TreeContext, TreeHeader, arithmetic_overflow, invalid,
+    leaf_record, page_fits,
 };
 
 struct CheckpointRows {
@@ -33,39 +43,29 @@ impl<P: Ord, E: KvProjectionEngine<P>> TreeContext<'_, P, E> {
                 "sealed KV leaf windows are not strictly ordered".to_owned(),
             ));
         }
-        let mut rows = entries.into_iter().peekable();
-        let mut rebuilt = Vec::new();
-        for (index, source) in leaves.iter().enumerate() {
-            let upper = leaves
-                .get(index.strict_add(1))
-                .map(|next| next.lower_bound.as_slice());
-            let mut window = Vec::new();
-            while let Some(entry) =
-                rows.next_if(|entry| upper.is_none_or(|bound| entry.key.as_slice() < bound))
-            {
-                window.push(entry);
-            }
-            if window.is_empty() {
-                continue;
-            }
-            let original = self.node(source.object)?;
-            let Node::Leaf(leaf) = &original.node else {
-                return Err(invalid(
-                    source.object,
-                    "sealed KV leaf window is not a leaf",
-                ));
-            };
-            if leaf.entries == window {
-                rebuilt.push(original);
-            } else {
-                rebuilt.extend(self.pack_leaf_entries(window)?);
-            }
-        }
-        if rows.next().is_some() {
-            return Err(StorageError::Internal(
-                "KV checkpoint left unresolved rows".to_owned(),
-            ));
-        }
+        let windows = checkpoint_partition::partition(entries, &leaves);
+        let (_, rebuilt) = checkpoint_leaf_rebuild::build(
+            &mut *self,
+            &leaves,
+            windows,
+            |context: &mut Self, id| {
+                let leaf = context.node(id)?;
+                Ok((context, leaf))
+            },
+            |context: &mut Self, rows| {
+                let leaves = context.pack_leaf_entries(rows)?;
+                Ok((context, leaves))
+            },
+        )
+        .map_err(|error| match error {
+            checkpoint_leaf_rebuild::Error::Source(error) => error,
+            checkpoint_leaf_rebuild::Error::Branch(object) => {
+                invalid(object, "sealed KV leaf window is not a leaf")
+            },
+            checkpoint_leaf_rebuild::Error::WindowCount => {
+                StorageError::Internal("KV checkpoint left unresolved rows".to_owned())
+            },
+        })?;
         let leaves = self.coalesce_checkpoint_leaves(rebuilt)?;
         self.build_leaf_level(leaves)
     }
@@ -77,32 +77,22 @@ impl<P: Ord, E: KvProjectionEngine<P>> TreeContext<'_, P, E> {
         &mut self,
         leaves: Vec<NodeHandle>,
     ) -> StorageResult<Vec<NodeHandle>> {
-        let mut packed: Vec<NodeHandle> = Vec::new();
-        for leaf in leaves {
-            let Some(previous) = packed.last() else {
-                packed.push(leaf);
-                continue;
-            };
-            let (Node::Leaf(left), Node::Leaf(right)) = (&previous.node, &leaf.node) else {
-                return Err(invalid(
-                    leaf.object,
-                    "KV checkpoint coalescing requires leaves",
-                ));
-            };
-            if left.entries.len().strict_add(right.entries.len()) > NODE_MAX_ENTRIES {
-                packed.push(leaf);
-                continue;
-            }
-            let mut combined = left.entries.clone();
-            combined.extend(right.entries.iter().cloned());
-            if page_fits(leaf_record(&combined), combined.len(), 1)? {
-                packed.pop();
-                packed.push(self.make_leaf_page(&combined)?);
-            } else {
-                packed.push(leaf);
-            }
-        }
-        Ok(packed)
+        checkpoint_coalesce::coalesce(
+            self,
+            leaves,
+            |candidate| page_fits(leaf_record(candidate), candidate.len(), 1),
+            |context: &mut Self, rows| {
+                let leaf = context.make_leaf_page(rows)?;
+                Ok((context, leaf))
+            },
+        )
+        .map(|(_, leaves)| leaves)
+        .map_err(|error| match error {
+            checkpoint_coalesce::Error::Source(error) => error,
+            checkpoint_coalesce::Error::Branch(object) => {
+                invalid(object, "KV checkpoint coalescing requires leaves")
+            },
+        })
     }
 
     // Repack the exact head's previously admitted, content-addressed value
@@ -135,47 +125,36 @@ impl<P: Ord, E: KvProjectionEngine<P>> TreeContext<'_, P, E> {
 
         // Latest occurrence wins. Values are immutable slots from the exact
         // authoritative delta chain, rather than reconstructed overlay bytes.
-        let mut updates = BTreeMap::new();
-        let mut cursor = header.head;
-        let mut visited = BTreeSet::new();
-        let mut depth = 0_u64;
-        let mut checkpoint_tree = None;
-        while let Some(object) = cursor {
-            if !visited.insert(object) {
-                return Err(invalid(object, "KV delta chain contains a cycle"));
-            }
-            match decode_head(object, &self.record(object)?)? {
-                Head::Checkpoint { tree, .. } => {
-                    checkpoint_tree = tree;
-                    break;
-                },
-                Head::Delta {
-                    previous,
-                    mutations,
-                    ..
-                } => {
-                    depth = depth.checked_add(1).ok_or_else(arithmetic_overflow)?;
-                    for mutation in mutations {
-                        updates.entry(mutation.key).or_insert(mutation.value);
-                    }
-                    cursor = previous;
-                },
-            }
-        }
-        if checkpoint_tree != header.tree || depth != header.delta_depth {
-            return Err(StorageError::Serialization(
+        let updates = checkpoint_fold::collect(
+            self.principal(),
+            header.head,
+            header.tree,
+            header.delta_depth,
+            |owner, object| {
+                projection_record::read_owned_at(
+                    owner,
+                    object,
+                    FORMAT_VERSION,
+                    projection_record::ROOT_LABEL,
+                    |owner, id| self.record_for(owner, id),
+                    |key| validate_composite_key(object, key).err(),
+                )
+                .map_err(|error| match error {
+                    LoadError::Source(error) => error,
+                    LoadError::Record(id, error) => projection_error(id, error),
+                })
+            },
+        )
+        .map_err(|error| match error {
+            FoldError::Cycle(object) => invalid(object, "KV delta chain contains a cycle"),
+            FoldError::Source(error) => error,
+            FoldError::Overflow => arithmetic_overflow(),
+            FoldError::Boundary => StorageError::Serialization(
                 "KV checkpoint source disagrees with validated projection".to_owned(),
-            ));
-        }
+            ),
+        })?;
         for (key, value) in updates {
-            match value {
-                Some(value) => {
-                    entries.insert(key, value);
-                },
-                None => {
-                    entries.remove(&key);
-                },
-            }
+            checkpoint_fold::apply_slot(&mut entries, key, value);
         }
         let resolved = entries
             .into_iter()

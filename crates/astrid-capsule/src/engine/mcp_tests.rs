@@ -3,7 +3,7 @@ mod tests {
     use crate::context::CapsuleContext;
     use crate::engine::ExecutionEngine;
     use crate::engine::mcp::{ActivationConnectOps, McpHostEngine};
-    use crate::engine::mcp_teardown::{DisconnectOps, McpTeardown};
+    use crate::engine::mcp_teardown::{McpTeardown, RetirementTarget};
     use crate::manifest::{CapabilitiesDef, CapsuleManifest, McpServerDef, PackageDef};
     use std::collections::HashMap;
     use std::fs;
@@ -24,11 +24,33 @@ mod tests {
             crate::capsule::CapsuleId::from_static("multi-mcp"),
             7,
         );
-        let first = crate::engine::mcp::runtime_server_id("multi-mcp", "first", &runtime);
-        let second = crate::engine::mcp::runtime_server_id("multi-mcp", "second", &runtime);
+        let first = crate::engine::mcp::runtime_server_id("first", &runtime);
+        let second = crate::engine::mcp::runtime_server_id("second", &runtime);
         assert_ne!(first, second);
         assert!(first.ends_with("generation-7"));
         assert!(second.ends_with("generation-7"));
+    }
+
+    #[test]
+    fn mcp_registration_preserves_scope_and_decimal_generation() {
+        use crate::registry::{RuntimeId, RuntimeScope};
+        let uid = astrid_core::PrincipalUid::from_bytes([0xab; 32]);
+        for generation in [0, 9, 10, 99, 100, u64::MAX - 1] {
+            for (scope, label) in [
+                (RuntimeScope::SystemResident, "system".to_owned()),
+                (RuntimeScope::Principal(uid), format!("principal-{uid}")),
+            ] {
+                let runtime = RuntimeId::for_test_scope(
+                    crate::capsule::CapsuleId::from_static("multi-mcp"),
+                    generation,
+                    scope,
+                );
+                assert_eq!(
+                    crate::engine::mcp::runtime_server_id("local:tools", &runtime),
+                    format!("capsule:multi-mcp:server-local:tools:{label}:generation-{generation}")
+                );
+            }
+        }
     }
 
     fn dummy_manifest(command: &str, allowed_commands: Vec<&str>) -> CapsuleManifest {
@@ -103,76 +125,37 @@ mod tests {
             std::sync::Arc::new(astrid_events::EventBus::new()),
             None,
         );
-        let grant_destination: [fn(&mut CapabilitiesDef); 3] = [
-            |capabilities| capabilities.net.push("example.org".into()),
-            |capabilities| capabilities.net_bind.push("127.0.0.1:9".into()),
-            |capabilities| {
-                capabilities.net_connect.push("example.org:443".into());
-            },
-        ];
-        for grant in grant_destination {
-            let mut manifest = dummy_manifest("test-command", vec!["test-command"]);
-            manifest.capabilities.uplink = true;
-            grant(&mut manifest.capabilities);
-            let server = manifest.mcp_servers[0].clone();
-            let mut engine = McpHostEngine::new(
-                manifest,
-                server,
-                root.path().into(),
-                test_secure_mcp_client(),
-            );
-            assert!(
-                engine
-                    .load(&context)
-                    .await
-                    .unwrap_err()
-                    .to_string()
-                    .contains("cannot enforce destination-scoped network access"),
-                "destination grant must be refused"
-            );
-            assert_eq!(engine.prepared_allow_network(), None);
-            assert!(
-                engine
-                    .activate()
-                    .await
-                    .unwrap_err()
-                    .to_string()
-                    .contains("not been prepared")
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn supported_native_stdio_prepares_with_networking_disabled() {
-        let root = tempdir().unwrap();
-        let kv = astrid_storage::ScopedKvStore::new(
-            std::sync::Arc::new(astrid_storage::MemoryKvStore::new()),
-            "test",
-        )
-        .unwrap();
-        let context = CapsuleContext::new(
-            astrid_core::PrincipalId::default(),
-            root.path().into(),
-            None,
-            kv,
-            std::sync::Arc::new(astrid_events::EventBus::new()),
-            None,
-        );
-        // for_test(..., 1) reserves PrincipalUid bytes [1; 32]. Environment
-        // resolution refuses prepare unless that UID still names this principal.
         context
             .principal_directory
             .register(
                 context.principal.clone(),
                 astrid_core::PrincipalUid::from_bytes([1; 32]),
             )
-            .expect("generation-1 test runtime reserves this principal");
-        for uplink in [false, true] {
+            .unwrap();
+        let cases = [
+            // Uplink, domain, bind address, outbound peer.
+            (false, false, false, false),
+            (true, false, false, false),
+            (true, true, false, false),
+            (true, false, true, false),
+            (true, false, false, true),
+            (true, true, true, true),
+        ];
+        for (uplink, domain, listener, tcp) in cases {
             let mut manifest = dummy_manifest("test-command", vec!["test-command"]);
             manifest.capabilities.uplink = uplink;
-            assert!(manifest.capabilities.net.is_empty());
-            assert!(manifest.capabilities.net_bind.is_empty());
-            assert!(manifest.capabilities.net_connect.is_empty());
+            if listener {
+                manifest.capabilities.net_bind.push("127.0.0.1:9".into());
+            }
+            if tcp {
+                manifest
+                    .capabilities
+                    .net_connect
+                    .push("example.org:443".into());
+            }
+            if domain {
+                manifest.capabilities.net.push("example.org".into());
+            }
             let server = manifest.mcp_servers[0].clone();
             let mut engine = McpHostEngine::new(
                 manifest,
@@ -184,11 +167,31 @@ mod tests {
                 crate::capsule::CapsuleId::from_static("test-capsule"),
                 1,
             )));
-            engine
-                .load(&context)
-                .await
-                .expect("supported native stdio manifest should prepare");
-            assert_eq!(engine.prepared_allow_network(), Some(false));
+            if !domain && !listener && !tcp {
+                engine.load(&context).await.unwrap();
+                let config = engine.prepared_config().unwrap();
+                assert_eq!(config.transport, astrid_mcp::Transport::Stdio);
+                assert_eq!(config.command.as_deref(), Some("test-command"));
+                assert!(!config.trusted && !config.allow_network);
+                continue;
+            }
+            assert!(
+                engine
+                    .load(&context)
+                    .await
+                    .unwrap_err()
+                    .to_string()
+                    .contains("cannot enforce destination-scoped network access")
+            );
+            assert!(engine.prepared_config().is_none());
+            assert!(
+                engine
+                    .activate()
+                    .await
+                    .unwrap_err()
+                    .to_string()
+                    .contains("not been prepared")
+            );
         }
     }
 
@@ -353,11 +356,9 @@ mod tests {
             .expect_err("prepare must reject an unbound principal runtime");
         assert!(error.to_string().contains("changed owners"), "{error}");
         assert!(mcp_probe.inner().list_servers().await.is_empty());
+        let owner = astrid_core::PrincipalUid::from_bytes([1; 32]);
         ctx.principal_directory
-            .register(
-                ctx.principal.clone(),
-                astrid_core::PrincipalUid::from_bytes([1; 32]),
-            )
+            .register(ctx.principal.clone(), owner)
             .unwrap();
         engine.load(&ctx).await.expect("preparation should succeed");
         let prepared = engine
@@ -373,7 +374,29 @@ mod tests {
             mcp_probe.inner().list_servers().await.is_empty(),
             "load must not start the stdio child before generation activation"
         );
+
+        let moved = astrid_core::PrincipalId::new("moved-mcp-owner").unwrap();
+        ctx.principal_directory
+            .rename(owner, &ctx.principal, moved.clone())
+            .unwrap();
+        let denial = engine
+            .activate()
+            .await
+            .expect_err("stale owner must not start MCP");
+        assert!(
+            denial.to_string().contains("changed before native start"),
+            "{denial}"
+        );
+        assert!(mcp_probe.inner().list_servers().await.is_empty());
+        ctx.principal_directory
+            .rename(owner, &moved, ctx.principal.clone())
+            .unwrap();
+        engine
+            .load(&ctx)
+            .await
+            .expect("reprepare with current owner");
         let marker = capsule_dir.join("spawned-marker");
+
         let result =
             tokio::time::timeout(std::time::Duration::from_secs(5), engine.activate()).await;
         let _ = engine.unload().await;
@@ -534,12 +557,21 @@ mod tests {
         entered: Notify,
         release: Notify,
         outcome: ConnectRelease,
+        publication: Arc<PausedPublication>,
+    }
+
+    struct PausedPublication {
+        server_id: String,
         running: AtomicBool,
         disconnected: Mutex<Vec<String>>,
     }
 
     #[async_trait]
     impl ActivationConnectOps for PausingConnect {
+        fn retirement_target(&self) -> Box<dyn RetirementTarget> {
+            Box::new(Arc::clone(&self.publication))
+        }
+
         async fn connect_dynamic(
             &self,
             server_id: &str,
@@ -552,7 +584,8 @@ mod tests {
             match self.outcome {
                 ConnectRelease::Publish => {
                     assert!(
-                        self.running
+                        self.publication
+                            .running
                             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                             .is_ok(),
                         "the connection publishes its registration once"
@@ -565,23 +598,17 @@ mod tests {
     }
 
     #[async_trait]
-    impl DisconnectOps for PausingConnect {
-        async fn disconnect(&self, server_id: &str) -> Result<(), String> {
-            assert_eq!(server_id, self.server_id);
+    impl RetirementTarget for Arc<PausedPublication> {
+        fn begin(&self) {}
+
+        async fn retire(&self) -> Result<(), String> {
             self.disconnected
                 .lock()
                 .expect("disconnect record")
-                .push(server_id.to_string());
-            if self.running.swap(false, Ordering::AcqRel) {
-                Ok(())
-            } else {
-                Err("registration is not in the manager".to_string())
-            }
-        }
-
-        async fn is_running(&self, server_id: &str) -> bool {
-            assert_eq!(server_id, self.server_id);
-            self.running.load(Ordering::Acquire)
+                .push(self.server_id.clone());
+            // A failed negotiation has already terminated the recorded registration.
+            self.running.store(false, Ordering::Release);
+            Ok(())
         }
     }
 
@@ -621,19 +648,20 @@ mod tests {
             crate::capsule::CapsuleId::from_static("test-capsule"),
             1,
         );
-        let server_id =
-            crate::engine::mcp::runtime_server_id("test-capsule", "test-server", &runtime);
+        let server_id = crate::engine::mcp::runtime_server_id("test-server", &runtime);
         let probe = Arc::new(PausingConnect {
             server_id: server_id.clone(),
             entered: Notify::new(),
             release: Notify::new(),
             outcome,
-            running: AtomicBool::new(false),
-            disconnected: Mutex::new(Vec::new()),
+            publication: Arc::new(PausedPublication {
+                server_id: server_id.clone(),
+                running: AtomicBool::new(false),
+                disconnected: Mutex::new(Vec::new()),
+            }),
         });
         let connect: Arc<dyn ActivationConnectOps> = probe.clone();
-        let disconnect: Arc<dyn DisconnectOps> = probe.clone();
-        let teardown = McpTeardown::from_ops(disconnect);
+        let teardown = McpTeardown::new();
         let observed = teardown.clone();
         let mut engine = McpHostEngine::new(
             manifest,
@@ -680,13 +708,14 @@ mod tests {
             .expect("cleanup must park while the activation guard is held");
         assert!(
             probe
+                .publication
                 .disconnected
                 .lock()
                 .expect("disconnect record")
                 .is_empty(),
             "cleanup must not disconnect before the connection publishes"
         );
-        assert!(!probe.running.load(Ordering::Acquire));
+        assert!(!probe.publication.running.load(Ordering::Acquire));
 
         probe.release.notify_one();
         let error = tokio::time::timeout(Duration::from_secs(10), activation)
@@ -703,13 +732,14 @@ mod tests {
             "the paused connection itself succeeded: {error}"
         );
         let disconnected = probe
+            .publication
             .disconnected
             .lock()
             .expect("disconnect record")
             .clone();
         assert_eq!(disconnected, vec![server_id]);
         assert!(
-            !probe.running.load(Ordering::Acquire),
+            !probe.publication.running.load(Ordering::Acquire),
             "cleanup must disconnect the registration the connection published"
         );
         assert_eq!(teardown.server_id(), None);
@@ -751,6 +781,7 @@ mod tests {
         );
         assert_eq!(
             probe
+                .publication
                 .disconnected
                 .lock()
                 .expect("disconnect record")
@@ -758,7 +789,7 @@ mod tests {
             vec![server_id]
         );
         assert!(
-            !probe.running.load(Ordering::Acquire),
+            !probe.publication.running.load(Ordering::Acquire),
             "a failed connect must not publish a registration"
         );
         assert_eq!(teardown.server_id(), None);

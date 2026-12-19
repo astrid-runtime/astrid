@@ -53,12 +53,19 @@ impl reqwest::dns::Resolve for SafeDnsResolver {
         let name_str = name.as_str().to_string();
         let tripped = self.tripped.clone();
         let dns_failed = self.dns_failed.clone();
-        let exempt = self
-            .exempt_host
-            .as_deref()
-            .is_some_and(|h| h.eq_ignore_ascii_case(&name_str));
+        let approved_host = self.exempt_host.clone();
         Box::pin(async move {
-            let addrs = match tokio::net::lookup_host((name_str.as_str(), 0)).await {
+            let (pending, exempt) = super::hop::begin_dns_lookup(
+                name_str.as_str(),
+                |name| {
+                    super::hop::dns_exemption(
+                        approved_host.as_deref().map(str::as_bytes),
+                        name.as_bytes(),
+                    )
+                },
+                |name| tokio::net::lookup_host((name, 0)),
+            );
+            let addrs = match pending.await {
                 Ok(addrs) => addrs,
                 Err(e) => {
                     // Only a genuine host-not-found (NXDOMAIN) is `dns-error`,
@@ -78,32 +85,27 @@ impl reqwest::dns::Resolve for SafeDnsResolver {
                 },
             };
 
-            let (safe_addrs, saw_unsafe) = filter_safe_addrs(addrs, exempt);
-
-            if safe_addrs.is_empty() {
-                // All resolved addresses failed the airlock: a genuine SSRF
-                // block. Mark `tripped` so the caller can emit the typed
-                // `airlock-rejected` instead of a generic connection error.
-                if saw_unsafe {
+            match super::hop::finish_dns_lookup(addrs, exempt, filter_safe_addrs) {
+                Ok(addresses) => {
+                    let iter: reqwest::dns::Addrs = Box::new(addresses.into_iter());
+                    Ok(iter)
+                },
+                Err(super::hop::DnsRefusal::Blocked) => {
                     tripped.store(true, Ordering::Relaxed);
-                    return Err(Box::new(std::io::Error::new(
+                    Err(Box::new(std::io::Error::new(
                         std::io::ErrorKind::PermissionDenied,
                         "DNS resolved to an unauthorized private or local IP address",
                     ))
-                        as Box<dyn std::error::Error + Send + Sync>);
-                }
-                // Resolved to an empty address set: an ordinary resolution miss,
-                // not an airlock block — mark `dns_failed`, not `tripped`.
-                dns_failed.store(true, Ordering::Relaxed);
-                return Err(Box::new(std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    "host did not resolve to any address",
-                ))
-                    as Box<dyn std::error::Error + Send + Sync>);
+                        as Box<dyn std::error::Error + Send + Sync>)
+                },
+                Err(super::hop::DnsRefusal::Empty) => {
+                    dns_failed.store(true, Ordering::Relaxed);
+                    Err(Box::new(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        "host did not resolve to any address",
+                    )))
+                },
             }
-
-            let iter: reqwest::dns::Addrs = Box::new(safe_addrs.into_iter());
-            Ok(iter)
         })
     }
 }
@@ -119,17 +121,13 @@ pub(super) fn filter_safe_addrs(
     addrs: impl Iterator<Item = SocketAddr>,
     exempt: bool,
 ) -> (Vec<SocketAddr>, bool) {
-    if exempt {
-        return (addrs.collect(), false);
-    }
     let mut safe = Vec::new();
     let mut saw_unsafe = false;
     for addr in addrs {
-        if is_safe_ip(addr.ip()) {
-            safe.push(addr);
-        } else {
-            saw_unsafe = true;
-        }
+        let bypass = exempt || *SSRF_BYPASS;
+        saw_unsafe |= !super::hop::retain_address(&mut safe, addr, bypass, |address| {
+            astrid_core::net::ip_is_blocked(address.ip())
+        });
     }
     (safe, saw_unsafe)
 }
@@ -197,10 +195,7 @@ static SSRF_BYPASS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
 /// predicate has no env-var bypass, so the CLI bless prompt is never suppressed
 /// by a test/CI env var.
 pub(crate) fn is_safe_ip(ip: IpAddr) -> bool {
-    if *SSRF_BYPASS {
-        return true;
-    }
-    !astrid_core::net::ip_is_blocked(ip)
+    super::hop::allow_address(*SSRF_BYPASS, ip, astrid_core::net::ip_is_blocked)
 }
 
 /// Parse a URL host string into an IP literal, if it is one.
@@ -243,9 +238,8 @@ pub(super) fn egress_allowed(allowlist: &[String], host: &str, port: u16) -> boo
 /// (`127.0.0.1:1234`) is permitted rather than airlock-rejected.
 pub(super) fn egress_decision(
     allowlist: &[String],
-    url: &str,
+    parsed: &reqwest::Url,
 ) -> Result<Option<Arc<str>>, ErrorCode> {
-    let parsed = reqwest::Url::parse(url).map_err(|_| ErrorCode::InvalidRequest)?;
     let host = parsed.host_str().ok_or(ErrorCode::InvalidRequest)?;
     if let Some(port) = parsed.port_or_known_default()
         && egress_allowed(allowlist, host, port)
@@ -258,16 +252,6 @@ pub(super) fn egress_decision(
         return Err(ErrorCode::AirlockRejected);
     }
     Ok(None)
-}
-
-/// Parse a URL's host and resolved port for the consent prompt. Returns `None`
-/// (declining consent, fail-closed) if the URL is unparseable or has no host /
-/// known-default port — the same shapes `egress_decision` already rejects.
-fn url_host_port(url: &str) -> Option<(String, u16)> {
-    let parsed = reqwest::Url::parse(url).ok()?;
-    let host = parsed.host_str()?.to_string();
-    let port = parsed.port_or_known_default()?;
-    Some((host, port))
 }
 
 impl HostState {
@@ -292,26 +276,36 @@ impl HostState {
     /// requires a pre-bless.
     pub(super) fn egress_decision_with_consent(
         &mut self,
-        url: &str,
-    ) -> Result<Option<Arc<str>>, ErrorCode> {
+        url: &reqwest::Url,
+    ) -> Result<
+        (
+            Option<Arc<str>>,
+            super::super::consent_egress::EgressAuthority,
+        ),
+        ErrorCode,
+    > {
         match egress_decision(&self.local_egress, url) {
             Err(ErrorCode::AirlockRejected) => {
-                let Some((host, port)) = url_host_port(url) else {
+                let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default()) else {
                     return Err(ErrorCode::AirlockRejected);
                 };
-                if self.consent_local_egress(&host, port) {
+                if let Some(authority) = self.admit_local_egress(host, port) {
                     // Consent granted: re-enter the EXEMPT path. The host is
                     // propagated to `SafeDnsResolver.exempt_host` and
                     // `build_redirect_policy(exempt = true)`, so a
                     // consent-granted endpoint behaves identically to a
                     // pre-blessed one (keeps its private literal, refuses
                     // redirects).
-                    Ok(Some(Arc::from(host.as_str())))
+                    Ok((Some(Arc::from(host)), authority))
                 } else {
                     Err(ErrorCode::AirlockRejected)
                 }
             },
-            other => other,
+            Ok(exempt) => self
+                .admit_egress_caller()
+                .map(|authority| (exempt, authority))
+                .ok_or(ErrorCode::CapabilityDenied),
+            Err(error) => Err(error),
         }
     }
 }

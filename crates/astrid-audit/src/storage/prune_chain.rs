@@ -57,6 +57,11 @@ impl KvAuditStorage {
 
         let cutoff = ReceiptDetails::parse(&plan.receipt)?.cutoff;
         if let Some(cutoff) = cutoff.as_deref() {
+            if !plan.http_checked {
+                self.protect_http_requests(session_id, principal, cutoff)
+                    .await?;
+                plan.http_checked = true;
+            }
             self.delete_prune_page(session_id, principal, &plan_key, cutoff, &mut plan)
                 .await?;
         } else {
@@ -120,6 +125,10 @@ impl KvAuditStorage {
         let segment_key = self
             .find_pruned_segment(session_id, principal, &details)
             .await?;
+        if let Some(cutoff) = details.cutoff.as_deref() {
+            self.protect_http_requests(session_id, principal, cutoff)
+                .await?;
+        }
         let plan = PrunePlan {
             receipt,
             keep_entries,
@@ -127,6 +136,7 @@ impl KvAuditStorage {
             complete: false,
             segment_key,
             segment_accounted: false,
+            http_checked: true,
         };
         let encoded = serde_json::to_vec(&plan)
             .map_err(|error| AuditError::SerializationError(error.to_string()))?;

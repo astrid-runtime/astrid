@@ -1,0 +1,56 @@
+//! Observe the exact signed owner at the management admission boundary.
+use vstd::prelude::*;
+
+verus! {
+/// Preserve a captured transport UID and look up an alias only when it is absent.
+#[expect(clippy::option_option, reason = "distinguish non-mount admission from a mount without a UID")]
+pub(super) fn capture_mount<P, U, Lookup>(
+    mount_operation: bool, caller: &P, expected: Option<U>, lookup: Lookup,
+) -> (out: Option<Option<U>>)
+    where Lookup: FnOnce(&P) -> Option<U>,
+    requires mount_operation && expected.is_none() ==> lookup.requires((caller,)),
+    ensures
+        !mount_operation ==> out.is_none(),
+        mount_operation && expected.is_some() ==> out == Some(expected),
+        mount_operation && expected.is_none() ==> (out matches Some(uid) && lookup.ensures((caller,), uid)),
+{
+    if !mount_operation {
+        return None;
+    }
+    Some(match expected {
+        Some(uid) => Some(uid),
+        None => lookup(caller),
+    })
+}
+
+pub(super) fn check<P,U,F>(caller:&P, expected:Option<U>, observe:F) -> (accepted:bool)
+    where F:FnOnce(&P,U)->bool,
+    requires expected matches Some(uid) ==> observe.requires((caller,uid)),
+    ensures match expected {
+        Some(uid) => observe.ensures((caller,uid),accepted),
+        None => accepted,
+    },
+{
+    match expected {
+        Some(uid) => observe(caller,uid),
+        None => true,
+    }
+}
+/// Reuse the captured UID only for the target named at admission.
+pub(super) fn target<P,U,F>(requested:&P, captured:&P, uid:U, matches:F) -> (owner:Option<U>)
+    where F:FnOnce(&P,&P)->bool,
+    requires matches.requires((requested,captured)),
+    ensures matches.ensures((requested,captured),owner.is_some()),
+        owner matches Some(selected) ==> selected == uid,
+{
+    if matches(requested,captured) { Some(uid) } else { None }
+}
+/// Resolve a durable effect owner without dropping its captured constraint.
+pub(super) fn resolve<P,U,T,F>(caller:&P, expected:Option<U>, lookup:F) -> (owner:T)
+    where F:FnOnce(&P,Option<U>)->T,
+    requires lookup.requires((caller,expected)),
+    ensures lookup.ensures((caller,expected),owner),
+{
+    lookup(caller,expected)
+}
+}

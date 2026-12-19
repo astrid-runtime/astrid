@@ -89,11 +89,13 @@ fn fresh_state_with_distro(distro: Option<&str>) -> Arc<GatewayState> {
         revoked_key_ids: std::sync::Arc::new(std::sync::RwLock::new(
             std::collections::HashMap::new(),
         )),
-        revoked_owner_devices: std::sync::Arc::new(std::sync::RwLock::new(
-            std::collections::HashMap::new(),
-        )),
         audit_log: None,
         session_id: None,
+        kernel_principal_fences: false,
+        kernel_device_fences: false,
+        active_registration: None,
+        response_authority: None,
+        principal_directory: None,
         gateway_route_uuid: uuid::Uuid::new_v4(),
         readiness_probe: None,
         topic_probe: None,
@@ -101,41 +103,8 @@ fn fresh_state_with_distro(distro: Option<&str>) -> Arc<GatewayState> {
     })
 }
 
-#[tokio::test]
-async fn prompt_publishes_the_verified_bearer_identity() {
-    let mut state = fresh_state_with_distro(None);
-    let bus = Arc::new(astrid_events::EventBus::new());
-    Arc::get_mut(&mut state).unwrap().event_bus = Some(bus.clone());
-    let mut prompts = bus.subscribe_topic(astrid_events::ipc::Topic::user_prompt().as_str());
-    let principal = PrincipalId::new("prompt-owner").unwrap();
-    let bearer = mint_bearer_scoped(&state.signing.signer, &principal, "0123456789abcdef", 600);
-    let caller = verify_bearer(&state, &bearer).unwrap();
-    let response = routes::build(state)
-        .oneshot(
-            Request::post("/api/agent/prompt")
-                .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(r#"{"text":"hello"}"#))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let event = tokio::time::timeout(std::time::Duration::from_secs(2), prompts.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    let astrid_events::AstridEvent::Ipc { message, .. } = &*event else {
-        panic!("expected prompt")
-    };
-    assert_eq!(message.principal.as_deref(), Some(principal.as_str()));
-    assert_eq!(message.device_key_id, caller.device_key_id);
-    assert_eq!(message.request_owner, Some(caller.request_owner));
-    assert_eq!(
-        message.origin,
-        astrid_events::ipc::MessageOrigin::RemoteGateway
-    );
-}
+#[path = "router/device_identity.rs"]
+mod device_identity;
 
 fn fresh_state_with_audit_log() -> (Arc<GatewayState>, Arc<AuditLog>, SessionId) {
     let session_id = SessionId::from_uuid(uuid::Uuid::new_v4());
@@ -153,11 +122,13 @@ fn fresh_state_with_audit_log() -> (Arc<GatewayState>, Arc<AuditLog>, SessionId)
         revoked_key_ids: std::sync::Arc::new(std::sync::RwLock::new(
             std::collections::HashMap::new(),
         )),
-        revoked_owner_devices: std::sync::Arc::new(std::sync::RwLock::new(
-            std::collections::HashMap::new(),
-        )),
         audit_log: Some(Arc::clone(&audit_log)),
         session_id: Some(session_id.clone()),
+        kernel_principal_fences: false,
+        kernel_device_fences: false,
+        active_registration: None,
+        response_authority: None,
+        principal_directory: None,
         gateway_route_uuid: uuid::Uuid::new_v4(),
         readiness_probe: None,
         topic_probe: None,
@@ -566,70 +537,8 @@ fn openapi_types_kernel_payloads_instead_of_opaque_json() {
     );
 }
 
-// Every concrete method/path the router exposes. Keep this table next to the
-// router drift test and update it with any route registration change; it is the
-// only maintained inventory because axum does not expose one after build.
-const ROUTER_METHODS: &[(&str, &str)] = &[
-    // Public
-    ("GET", "/api/distribution"),
-    ("GET", "/api/distribution/onboarding"),
-    ("POST", "/api/auth/redeem"),
-    ("POST", "/api/auth/pair-device/redeem"),
-    ("GET", "/api/openapi.json"),
-    ("GET", "/healthz"),
-    ("GET", "/metrics"),
-    // Authed
-    ("GET", "/api/auth/me"),
-    ("POST", "/api/auth/refresh"),
-    ("POST", "/api/auth/pair-device"),
-    ("GET", "/api/sys/principals"),
-    ("POST", "/api/sys/principals"),
-    ("GET", "/api/sys/principals/{id}"),
-    ("PATCH", "/api/sys/principals/{id}"),
-    ("DELETE", "/api/sys/principals/{id}"),
-    ("POST", "/api/sys/principals/{id}/enable"),
-    ("POST", "/api/sys/principals/{id}/disable"),
-    ("POST", "/api/sys/principals/{id}/caps"),
-    ("DELETE", "/api/sys/principals/{id}/caps"),
-    ("GET", "/api/sys/principals/{id}/quotas"),
-    ("PUT", "/api/sys/principals/{id}/quotas"),
-    ("GET", "/api/sys/principals/{id}/usage"),
-    ("GET", "/api/sys/principals/{id}/devices"),
-    ("DELETE", "/api/sys/principals/{id}/devices/{key_id}"),
-    ("GET", "/api/sys/groups"),
-    ("POST", "/api/sys/groups"),
-    ("PATCH", "/api/sys/groups/{name}"),
-    ("DELETE", "/api/sys/groups/{name}"),
-    ("POST", "/api/sys/invites"),
-    ("GET", "/api/sys/invites"),
-    ("DELETE", "/api/sys/invites/{fingerprint}"),
-    ("GET", "/api/sys/capabilities"),
-    ("GET", "/api/capsules"),
-    ("POST", "/api/capsules"),
-    ("GET", "/api/capsules/{id}"),
-    ("GET", "/api/capsules/{id}/topics"),
-    ("GET", "/api/capsules/{id}/env"),
-    ("POST", "/api/capsules/{id}/env/{field}"),
-    ("GET", "/api/events"),
-    ("GET", "/api/sys/audit"),
-    ("POST", "/api/agent/prompt"),
-    ("GET", "/api/agent/requests"),
-    ("GET", "/api/agent/stream"),
-    ("GET", "/api/agent/sessions"),
-    ("GET", "/api/agent/sessions/search"),
-    ("GET", "/api/agent/sessions/{id}"),
-    ("PATCH", "/api/agent/sessions/{id}"),
-    ("DELETE", "/api/agent/sessions/{id}"),
-    ("GET", "/api/agent/sessions/{id}/messages"),
-    ("POST", "/api/agent/elicit-response"),
-    ("POST", "/api/agent/approval-response"),
-    ("GET", "/api/models"),
-    ("GET", "/api/models/active"),
-    ("PUT", "/api/models/active"),
-    ("GET", "/api/sys/status"),
-    ("GET", "/api/sys/readiness"),
-    ("POST", "/api/sys/capsules/reload"),
-];
+#[path = "router/http_inventory.rs"]
+mod http_inventory;
 
 #[test]
 fn openapi_lists_every_router_route() {
@@ -640,13 +549,10 @@ fn openapi_lists_every_router_route() {
     // macro), this test catches it before review. The same method/path must
     // also have a runtime scenario or explicit waiver in e2e/http-scenarios.toml.
     use astrid_gateway::openapi::ApiDoc;
-    use std::collections::BTreeSet;
     use utoipa::OpenApi;
 
-    let router: BTreeSet<String> = ROUTER_METHODS
-        .iter()
-        .map(|(method, path)| format!("{method} {path}"))
-        .collect();
+    let router: std::collections::BTreeSet<_> =
+        http_inventory::registered_methods().into_keys().collect();
     let spec = openapi_methods(ApiDoc::openapi());
     let manifest = parse_http_manifest(
         include_str!("../../../e2e/http-scenarios.toml"),

@@ -10,7 +10,7 @@ struct HeadReadGate {
     release: mpsc::Receiver<()>,
 }
 
-struct CheckpointCommitGate {
+struct RootCommitGate {
     entered: mpsc::SyncSender<RootState>,
     release: mpsc::Receiver<()>,
 }
@@ -18,7 +18,7 @@ struct CheckpointCommitGate {
 struct GatedEngine {
     measured: MeasuringEngine,
     gate: Mutex<Option<HeadReadGate>>,
-    committed_checkpoint: Mutex<Option<CheckpointCommitGate>>,
+    committed_root: Mutex<Option<RootCommitGate>>,
 }
 
 impl GatedEngine {
@@ -26,7 +26,7 @@ impl GatedEngine {
         Self {
             measured: MeasuringEngine::new(),
             gate: Mutex::new(None),
-            committed_checkpoint: Mutex::new(None),
+            committed_root: Mutex::new(None),
         }
     }
 
@@ -43,21 +43,21 @@ impl GatedEngine {
         (receiver, release)
     }
 
-    // Arm immediately before the explicitly owned checkpoint, after seed admission.
-    fn gate_next_checkpoint_commit(&self) -> (mpsc::Receiver<RootState>, mpsc::SyncSender<()>) {
+    // Arm immediately before the root commit controlled by the test.
+    fn gate_next_root_commit(&self) -> (mpsc::Receiver<RootState>, mpsc::SyncSender<()>) {
         let (entered, receiver) = mpsc::sync_channel(1);
         let (release, released) = mpsc::sync_channel(1);
-        let mut gate = self.committed_checkpoint.lock().unwrap();
+        let mut gate = self.committed_root.lock().unwrap();
         assert!(gate.is_none());
-        *gate = Some(CheckpointCommitGate {
+        *gate = Some(RootCommitGate {
             entered,
             release: released,
         });
         (receiver, release)
     }
 
-    fn pause_committed_checkpoint(&self, root: RootState) {
-        let gate = self.committed_checkpoint.lock().unwrap().take();
+    fn pause_committed_root(&self, root: RootState) {
+        let gate = self.committed_root.lock().unwrap().take();
         if let Some(gate) = gate {
             // Underlying admission already returned: no engine/cache/gate lock
             // is held while newer foreground operations publish their roots.
@@ -109,7 +109,7 @@ impl KvProjectionEngine<String> for GatedEngine {
         transaction: RootTransaction<String>,
     ) -> Result<CommitOutcome, KvProjectionError> {
         let outcome = self.measured.commit_kv_root(transaction)?;
-        self.pause_committed_checkpoint(outcome.root());
+        self.pause_committed_root(outcome.root());
         Ok(outcome)
     }
 
@@ -307,7 +307,7 @@ async fn delayed_successful_checkpoint_cannot_evict_newer_checkpoint_validation(
     replacement[200_000..204_096].fill(0x55);
     store.set(namespace, "graph", original).await.unwrap();
     let seed_root = engine.measured.inner.root(&owner).unwrap();
-    let (entered, release) = engine.gate_next_checkpoint_commit();
+    let (entered, release) = engine.gate_next_root_commit();
     let checkpoint_store = Arc::clone(&store);
     let checkpoint_owner = owner.clone();
     let worker = std::thread::spawn(move || checkpoint_store.checkpoint_for_test(checkpoint_owner));
@@ -355,4 +355,79 @@ async fn delayed_successful_checkpoint_cannot_evict_newer_checkpoint_validation(
     );
     assert_eq!(engine.measured.inner.root(&owner), Some(root_b));
     store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn admitted_write_retains_permit_after_waiter_is_cancelled() {
+    check_cancelled_waiter(false).await;
+}
+
+#[tokio::test]
+async fn admitted_batch_retains_permit_after_waiter_is_cancelled() {
+    check_cancelled_waiter(true).await;
+}
+
+async fn check_cancelled_waiter(batch: bool) {
+    use crate::kv::{KvBatchMutation, KvEntryKey, KvMutationBatch, KvWriteAdmission};
+
+    struct Permit(Option<tokio::sync::oneshot::Sender<()>>);
+
+    impl Drop for Permit {
+        fn drop(&mut self) {
+            if let Some(dropped) = self.0.take() {
+                let _ = dropped.send(());
+            }
+        }
+    }
+
+    let namespace = "alice:capsule:credentials";
+    let key = "__secret:provider";
+    let engine = Arc::new(GatedEngine::new());
+    let store = Arc::new(GatedStore::from_engine(Arc::clone(&engine), Resolver));
+    store.set(namespace, key, b"old".to_vec()).await.unwrap();
+    let (entered, release) = engine.gate_next_root_commit();
+    let (dropped, mut dropped_receiver) = tokio::sync::oneshot::channel();
+    let writer = Arc::clone(&store);
+    let waiter = tokio::spawn(async move {
+        let admit: KvWriteAdmission = Box::new(move || Some(Box::new(Permit(Some(dropped)))));
+        if batch {
+            let batch = KvMutationBatch::new(
+                [],
+                [KvBatchMutation::Set {
+                    key: KvEntryKey::new(namespace, key).unwrap(),
+                    value: b"new".to_vec(),
+                }],
+            )
+            .unwrap();
+            writer
+                .apply_batch_with_admission(&batch, admit)
+                .await
+                .unwrap();
+        } else {
+            writer
+                .set_with_admission(namespace, key, b"new".to_vec(), admit)
+                .await
+                .unwrap();
+        }
+    });
+    tokio::task::spawn_blocking(move || entered.recv_timeout(Duration::from_secs(30)).unwrap())
+        .await
+        .unwrap();
+    waiter.abort();
+    assert!(waiter.await.unwrap_err().is_cancelled());
+    let permit_while_blocked = dropped_receiver.try_recv();
+    release.send(()).unwrap();
+
+    assert_eq!(
+        permit_while_blocked,
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty),
+    );
+    tokio::time::timeout(Duration::from_secs(30), dropped_receiver)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        store.get(namespace, key).await.unwrap(),
+        Some(b"new".to_vec())
+    );
 }

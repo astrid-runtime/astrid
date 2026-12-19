@@ -57,17 +57,22 @@ impl LogRing {
         self.buf.len()
     }
 
-    pub(super) fn mark_eof(&mut self) {
-        self.clean_eof = true;
+    pub(super) fn mark_eof(stdout: &mut Self, stderr: &mut Self, which: Stream) {
+        super::log_window::observe_eof::<()>(
+            &mut stdout.clean_eof,
+            &mut stderr.clean_eof,
+            matches!(which, Stream::Out),
+            Ok(0),
+        );
     }
 
-    pub(super) fn drained_eof(&self, next: u64) -> bool {
-        self.clean_eof && next >= self.end_offset()
+    pub(super) fn drained_eof(&self, exited: bool, next: u64) -> bool {
+        super::log_window::drained(exited, self.clean_eof, next, self.end_offset())
     }
 
     /// Absolute offset one past the newest byte.
     pub(super) fn end_offset(&self) -> u64 {
-        self.front_offset + self.buf.len() as u64
+        self.front_offset.saturating_add(self.buf.len() as u64)
     }
 
     /// Append reader-task bytes. `drop-oldest` always accepts (evicting the
@@ -79,46 +84,34 @@ impl LogRing {
     /// always fit in an empty ring (otherwise backpressure would never accept
     /// it); see `entry::READER_CHUNK_BYTES`.
     pub(super) fn push(&mut self, bytes: &[u8]) -> bool {
-        match self.overflow {
-            Overflow::Backpressure => {
-                if self.buf.len() + bytes.len() > self.cap {
-                    return false;
-                }
-                self.buf.extend(bytes);
-                true
-            },
-            Overflow::DropOldest => {
-                self.buf.extend(bytes);
-                if self.buf.len() > self.cap {
-                    let excess = self.buf.len() - self.cap;
-                    self.buf.drain(..excess);
-                    self.front_offset += excess as u64;
-                    self.overflow_dropped += excess as u64;
-                }
-                true
-            },
-        }
+        let Some(evicted) = super::log_window::append(
+            &mut self.buf,
+            bytes,
+            self.cap,
+            matches!(self.overflow, Overflow::Backpressure),
+        ) else {
+            return false;
+        };
+        self.front_offset = self.front_offset.saturating_add(evicted as u64);
+        self.overflow_dropped = self.overflow_dropped.saturating_add(evicted as u64);
+        true
     }
 
-    /// Drain ALL retained bytes (`read-logs` semantics). Advances
-    /// `front_offset` so later `read-since` cursors see the gap.
-    pub(super) fn drain(&mut self) -> Vec<u8> {
-        let out: Vec<u8> = self.buf.drain(..).collect();
-        self.front_offset += out.len() as u64;
-        out
+    /// Drain both retained streams while their caller holds the core lock.
+    pub(super) fn drain_pair(stdout: &mut Self, stderr: &mut Self) -> (Vec<u8>, Vec<u8>) {
+        super::log_window::drain_pair(
+            &mut stdout.buf,
+            &mut stdout.front_offset,
+            &mut stderr.buf,
+            &mut stderr.front_offset,
+        )
     }
 
     /// Non-draining cursor read. `cursor` is an absolute offset (`None` =
     /// from the oldest retained byte). Returns `(data, next_offset,
     /// dropped_for_this_cursor)`.
     pub(super) fn read_since(&self, cursor: Option<u64>, max: usize) -> (Vec<u8>, u64, u64) {
-        let requested = cursor.unwrap_or(self.front_offset);
-        let dropped = self.front_offset.saturating_sub(requested);
-        let start = requested.max(self.front_offset).min(self.end_offset());
-        let rel = (start - self.front_offset) as usize;
-        let take = (self.buf.len() - rel).min(max);
-        let data: Vec<u8> = self.buf.iter().skip(rel).take(take).copied().collect();
-        (data, start + take as u64, dropped)
+        super::log_window::read(&self.buf, self.front_offset, cursor, max)
     }
 }
 
@@ -171,7 +164,13 @@ mod tests {
     fn drain_advances_front() {
         let mut ring = LogRing::new(100, Overflow::DropOldest);
         ring.push(b"hello");
-        assert_eq!(ring.drain(), b"hello");
+        let mut stderr = LogRing::new(100, Overflow::DropOldest);
+        assert!(stderr.push(b"error"));
+        let (out, err) = LogRing::drain_pair(&mut ring, &mut stderr);
+        assert_eq!(out, b"hello");
+        assert_eq!(err, b"error");
+        assert_eq!(stderr.front_offset, 5);
+        assert_eq!(stderr.len(), 0);
         assert_eq!(ring.front_offset, 5);
         let (data, _next, dropped) = ring.read_since(Some(0), 100);
         assert!(data.is_empty());
@@ -188,6 +187,20 @@ mod tests {
         let (data2, next2, _) = ring.read_since(Some(next), 100);
         assert_eq!(data2, b"efghij");
         assert_eq!(next2, 10);
+    }
+
+    #[test]
+    fn read_window_stops_at_the_maximum_cursor() {
+        let mut ring = LogRing::new(4, Overflow::DropOldest);
+        ring.front_offset = u64::MAX - 2;
+        assert!(ring.push(b"abcd"));
+
+        let (data, next, dropped) = ring.read_since(None, 4);
+        assert_eq!(data, b"ab");
+        assert_eq!(next, ring.end_offset());
+        assert_eq!(next, u64::MAX);
+        assert_eq!(dropped, 0);
+        assert!(ring.read_since(Some(next), 4).0.is_empty());
     }
 
     #[test]

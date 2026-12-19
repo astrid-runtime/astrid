@@ -101,10 +101,34 @@ impl NativeMountAllocator {
     /// Returns an error for absent or mismatched namespace, changed store
     /// identity, exhausted sequence, or a failed storage operation.
     pub async fn reserve(&self) -> StorageResult<StorageMountId> {
+        let observed = self.read_watermark().await?;
+        self.reserve_at_or_above(observed, observed).await
+    }
+
+    /// Reserve using the watermark sampled when the same store was opened.
+    ///
+    /// # Errors
+    /// Returns an error if the live observation is absent, below the supplied
+    /// floor, or in a different namespace, or if store admission or CAS fails.
+    pub async fn reserve_from_floor(&self, floor: MountWatermark) -> StorageResult<StorageMountId> {
+        let observed = self.read_watermark().await?;
+        self.reserve_at_or_above(floor, observed).await
+    }
+
+    async fn reserve_at_or_above(
+        &self,
+        mut floor: MountWatermark,
+        mut observed: MountWatermark,
+    ) -> StorageResult<StorageMountId> {
         loop {
-            let observed = self.store.mount_watermark().await?.ok_or_else(|| {
-                StorageError::Internal("mount namespace is not initialized".to_owned())
-            })?;
+            if !super::codec::mount_watermark_covers(
+                (floor.namespace(), floor.sequence()),
+                (observed.namespace(), observed.sequence()),
+            ) {
+                return Err(StorageError::Internal(
+                    "mount watermark changed namespace or moved backwards".to_owned(),
+                ));
+            }
             let registry = self.registry_root.clone();
             let registry_identity = self.registry_identity;
             let home = self.home.clone();
@@ -124,7 +148,16 @@ impl NativeMountAllocator {
             if let Some(next) = self.store.advance_mount_watermark(observed).await? {
                 return Ok(encode_mount_id(next));
             }
+            floor = observed;
+            observed = self.read_watermark().await?;
         }
+    }
+
+    async fn read_watermark(&self) -> StorageResult<MountWatermark> {
+        self.store
+            .mount_watermark()
+            .await?
+            .ok_or_else(|| StorageError::Internal("mount namespace is not initialized".to_owned()))
     }
 }
 
@@ -139,14 +172,7 @@ fn require_owner(path: &Path, expected: DirectoryIdentity) -> std::io::Result<()
 }
 
 fn encode_mount_id(watermark: MountWatermark) -> StorageMountId {
-    let namespace = u128::from(watermark.namespace());
-    let sequence = u128::from(watermark.sequence());
-    let wire = (8 << 76)
-        | (2 << 62)
-        | ((sequence >> 62) << 64)
-        | (sequence & 0x3fff_ffff_ffff_ffff)
-        | ((namespace & 0x3ff) << 66)
-        | ((namespace >> 10) << 80);
+    let wire = super::codec::mount_namespaced_uuid(watermark.sequence(), watermark.namespace());
     StorageMountId::from_uuid(uuid::Uuid::from_u128(wire))
 }
 

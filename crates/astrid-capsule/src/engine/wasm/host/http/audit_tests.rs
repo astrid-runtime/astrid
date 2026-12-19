@@ -219,6 +219,7 @@ fn response_record(
 struct HttpSink {
     records: Mutex<Vec<Recorded>>,
     next: AtomicU64,
+    refuse_receipt: bool,
     server_hit: Arc<AtomicBool>,
 }
 
@@ -282,8 +283,10 @@ impl HostAuditSink for HttpSink {
                 sent_during_commit: self.server_hit.load(Ordering::SeqCst),
             });
             HostAuditReceipt {
+                http_request: None,
+                principal_uid: None,
                 sequence: Some(sequence),
-                entry_id: Some(AuditEntryId::new()),
+                entry_id: (!self.refuse_receipt).then(AuditEntryId::new),
             }
         })
     }
@@ -340,6 +343,35 @@ const RESPONSE: &[u8] =
     b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nx-request-id: req_abc\r\n\r\nhello";
 
 // ── Buffered exchange ─────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn missing_durable_audit_receipt_refuses_http_before_connection() {
+    let sink = Arc::new(HttpSink {
+        refuse_receipt: true,
+        ..HttpSink::default()
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut state = audited_state(addr.port(), &sink);
+    let limits = state.http_limits;
+    let request = state.http_request_backend(
+        post(format!("http://{addr}/"), "{}", &[]),
+        super::options::ResolvedOptions::v10_defaults(&limits),
+    );
+    let result = tokio::select! {
+        biased;
+        accepted = listener.accept() => panic!("HTTP connected without an audit receipt: {accepted:?}"),
+        result = request => result,
+    };
+    assert!(matches!(
+        result,
+        Err(super::ErrorCode::Unknown(reason)) if reason == "HTTP audit receipt unavailable"
+    ));
+    assert!(matches!(
+        sink.records().as_slice(),
+        [Recorded::Commit { .. }]
+    ));
+}
 
 /// The pre-commit resolves before the request reaches the server; the
 /// completion carries the pre-commit's sequence and entry id, the status,
@@ -489,6 +521,72 @@ async fn streamed_response_is_hashed_as_it_is_read() {
     assert_eq!(completions, 1);
 }
 
+/// EOF arrives after the opening alias moves while the read holds its I/O permit.
+#[tokio::test]
+async fn eof_after_owner_rebinding_records_failed_incomplete_response() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let peer = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = [0u8; 4096];
+        assert!(socket.read(&mut request).await.unwrap() > 0);
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+            .await
+            .unwrap();
+        socket
+    });
+    let sink = Arc::new(HttpSink::default());
+    let mut state = audited_state(addr.port(), &sink);
+    let semaphore = Arc::new(tokio::sync::Semaphore::new(1));
+    state.io_semaphore = semaphore.clone();
+    let principal = state.effective_principal();
+    let directory = state.principal_directory.clone();
+    let uid = directory.uid_for(&principal).unwrap();
+    let limits = state.http_limits;
+    let stream = state
+        .http_stream_backend(
+            post(format!("http://{addr}/"), "{}", &[]),
+            super::options::ResolvedOptions::v10_defaults(&limits),
+        )
+        .await
+        .unwrap();
+    let mut socket = peer.await.unwrap();
+    let rebind = async move {
+        while semaphore.available_permits() != 0 {
+            tokio::task::yield_now().await;
+        }
+        directory
+            .rename(uid, &principal, PrincipalId::new("renamed").unwrap())
+            .unwrap();
+        socket.write_all(b"0\r\n\r\n").await.unwrap();
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(8), async {
+        tokio::join!(
+            super::backend::stream_read_chunk(&mut state, stream.rep()),
+            rebind
+        )
+    })
+    .await
+    .unwrap();
+    assert!(matches!(result, Err(super::ErrorCode::Closed)));
+    super::backend::stream_drop(&mut state, stream.rep());
+    let records = sink.records();
+    let completions: Vec<_> = records
+        .iter()
+        .filter_map(|record| match record {
+            Recorded::Response {
+                complete,
+                failed,
+                durable,
+                ..
+            } => Some((*complete, *failed, *durable)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(completions, [(false, true, true)]);
+}
+
 /// A stream the guest drops before the end records one successful but
 /// incomplete completion covering the bytes delivered so far.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -507,30 +605,43 @@ async fn stream_dropped_early_is_completed_incomplete() {
         )
         .await
         .expect("stream opens");
-    super::backend::stream_drop(&mut state, stream.rep());
+    use super::{http_v10, http_v11};
+    use wasmtime::component::Resource;
+
+    let rep = stream.rep();
+    http_v10::HostHttpStream::drop(&mut state, Resource::new_borrow(rep)).unwrap();
+    assert!(state.active_http_streams.contains_key(&u64::from(rep)));
+    http_v11::HostHttpStream::close(&mut state, Resource::new_borrow(rep)).unwrap();
+    http_v10::HostHttpStream::drop(&mut state, Resource::new_own(rep)).unwrap();
+    assert!(state.active_http_streams.is_empty());
+    assert!(state.resource_table.is_empty());
     let _ = server.await;
 
     // A drop is synchronous, so the durable append runs as a task.
-    let completions = loop {
-        let completions: Vec<_> = sink
-            .records()
-            .iter()
-            .filter_map(|r| match r {
-                Recorded::Response {
-                    body_len,
-                    complete,
-                    failed,
-                    durable,
-                    ..
-                } => Some((*body_len, *complete, *failed, *durable)),
-                _ => None,
-            })
-            .collect();
-        if !completions.is_empty() {
-            break completions;
+    let completions = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let completions: Vec<_> = sink
+                .records()
+                .iter()
+                .filter_map(|r| match r {
+                    Recorded::Response {
+                        body_len,
+                        complete,
+                        failed,
+                        durable,
+                        ..
+                    } => Some((*body_len, *complete, *failed, *durable)),
+                    _ => None,
+                })
+                .collect();
+            if !completions.is_empty() {
+                break completions;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    };
+    })
+    .await
+    .expect("incomplete response audit");
     assert_eq!(completions, vec![(0, false, false, true)]);
 }
 

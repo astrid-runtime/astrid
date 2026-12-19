@@ -1,14 +1,15 @@
+use super::format::read_current_indexed_object;
+use super::read_admission;
 use super::{
     ARENA_FILE, ARENA_MAGIC, Arc, BTreeMap, BTreeSet, ClosureObjects, DurableEngine, DurableError,
-    DurableInner, FaultPoint, InsertOutcome, LIFECYCLE_CLOSED, LIFECYCLE_REQUIRES_RECOVERY,
-    LIFECYCLE_USABLE, ModelError, ObjectCacheStats, ObjectId, ObjectRecord,
-    PersistentObjectIdentity, Prepared, PrincipalCodec, PrincipalUsage, ProjectionCacheEntry,
-    ProjectionCacheKey, ROOT_FILE, RecoveryScope, RootGeneration, RootSnapshot, RootState,
-    RootTransaction, append_frame, canonical_record_bytes, encode_object_frame, encode_root_record,
-    ensure_payload_limit, io_error, live_files_mut, materialize_closure, read_indexed_object,
-    read_indexed_objects, usage_from_closure, validate_incremental_closure,
+    DurableInner, FaultPoint, InsertOutcome, LIFECYCLE_REQUIRES_RECOVERY, LIFECYCLE_USABLE,
+    ModelError, ObjectCacheStats, ObjectId, ObjectRecord, PersistentObjectIdentity, Prepared,
+    PrincipalCodec, PrincipalUsage, ProjectionCacheEntry, ProjectionCacheKey, ROOT_FILE,
+    RecoveryScope, RootSnapshot, RootState, RootTransaction, append_frame, canonical_record_bytes,
+    encode_object_frame, ensure_payload_limit, io_error, live_files_mut, materialize_closure,
+    read_indexed_object, read_indexed_objects, usage_from_closure, validate_incremental_closure,
 };
-use crate::engine::{IdentityProof, KvIdentitySession, ProjectionObserver, ProjectionPhase};
+use crate::engine::{KvIdentitySession, ProjectionObserver, ProjectionPhase};
 use crate::storage_model::ObjectIdentity;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -70,8 +71,7 @@ where
         principal: &P,
         id: ObjectId,
     ) -> Result<Option<ObjectRecord>, DurableError> {
-        self.shared_object_for(principal, id)
-            .map(|record| record.map(|record| record.as_ref().clone()))
+        read_admission::owned_read(self.shared_object_for(principal, id))
     }
 
     /// Return one immutable object through the principal-accounted decoded
@@ -90,59 +90,67 @@ where
         principal: &P,
         id: ObjectId,
     ) -> Result<Option<Arc<ObjectRecord>>, DurableError> {
-        let mut recovery = RecoveryScope::default();
-        loop {
-            self.ensure_cached_read_usable_with(&mut recovery)?;
-            if let Some(record) = self.object_cache.get(principal, id) {
-                return Ok(Some(record));
-            }
-            let (pending, location, generation) = {
-                let inner = self.lock_usable_with(&mut recovery)?;
-                let pending = inner
-                    .pending_wal
-                    .get_object(&id)
-                    .map(|object| object.record().clone());
-                (
-                    pending,
-                    inner.index.get(&id).copied(),
-                    inner.arena_generation,
-                )
-            };
-            if let Some(record) = pending {
-                if let Some(record) = self.retain_loaded_object_if_current_with(
-                    principal,
+        read_admission::read_until_current(
+            principal,
+            id,
+            RecoveryScope::new(),
+            |mut recovery, owner, id| {
+                let cached = read_admission::probe_object(
+                    self.lifecycle.load(std::sync::atomic::Ordering::Acquire),
+                    DurableError::Closed,
+                    owner,
                     id,
-                    generation,
-                    record,
-                    &mut recovery,
-                )? {
-                    return Ok(Some(record));
-                }
-                continue;
-            }
-            let Some(location) = location else {
-                return Ok(None);
-            };
-            let reader_guard = self.arena_reader.read();
-            let Some(reader) = reader_guard.as_ref() else {
-                return Err(DurableError::Closed);
-            };
-            if reader.generation != generation {
-                continue;
-            }
-            let record =
-                read_indexed_object(&reader.file, id, location, &self.identity, self.limits)?;
-            drop(reader_guard);
-            if let Some(record) = self.retain_loaded_object_if_current_with(
-                principal,
-                id,
-                generation,
-                record,
-                &mut recovery,
-            )? {
-                return Ok(Some(record));
-            }
-        }
+                    || self.lock_usable_with(&mut recovery).map(|_| ()),
+                    |owner, object| self.object_cache.get(owner, object),
+                )?;
+                Ok((recovery, cached))
+            },
+            |mut recovery, owner, id| {
+                let attempt = read_admission::with_object_snapshot(
+                    id,
+                    (&mut recovery, self),
+                    |(recovery, store), requested| {
+                        let snapshot = read_admission::capture_guarded(
+                            store.lock_usable_with(recovery),
+                            requested,
+                            |inner, requested| {
+                                super::wal::read_snapshot(
+                                    inner.pending_wal.object_index(),
+                                    &inner.index,
+                                    inner.arena_generation,
+                                    requested,
+                                )
+                            },
+                        )?;
+                        Ok(((recovery, store), snapshot))
+                    },
+                    |(recovery, store), snapshot| {
+                        read_admission::attempt_snapshot(
+                            owner,
+                            snapshot,
+                            |generation, object, location| {
+                                let reader_guard = store.arena_reader.read();
+                                let reader = reader_guard.as_ref().ok_or(DurableError::Closed)?;
+                                read_current_indexed_object(
+                                    reader,
+                                    generation,
+                                    object,
+                                    location,
+                                    &store.identity,
+                                    store.limits,
+                                )
+                            },
+                            |owner, object, generation, record| {
+                                store.retain_loaded_object_if_current_with(
+                                    owner, object, generation, record, recovery,
+                                )
+                            },
+                        )
+                    },
+                )?;
+                Ok((recovery, attempt))
+            },
+        )
     }
 
     /// Return immutable objects in request order through the
@@ -185,62 +193,65 @@ where
         principal: &P,
         ids: &[ObjectId],
     ) -> Result<Vec<Option<Arc<ObjectRecord>>>, DurableError> {
-        let mut recovery = RecoveryScope::default();
+        let mut recovery = RecoveryScope::new();
         self.ensure_cached_read_usable_with(&mut recovery)?;
-        let mut results = vec![None; ids.len()];
-        let mut missing = BTreeMap::<ObjectId, Vec<usize>>::new();
-        for (index, id) in ids.iter().copied().enumerate() {
-            if let Some(record) = self.object_cache.get(principal, id) {
-                results[index] = Some(record);
-            } else {
-                missing.entry(id).or_default().push(index);
-            }
-        }
-        if missing.is_empty() {
-            return Ok(results);
+        let mut batch = super::batch_slots::prepare(principal, ids, |owner, id| {
+            self.object_cache.get(owner, id)
+        });
+        if batch.missing.is_empty() {
+            return Ok(batch.records);
         }
 
         loop {
             let (pending, locations, generation) = {
                 let inner = self.lock_usable_with(&mut recovery)?;
-                let mut pending = Vec::new();
-                let locations = missing
-                    .keys()
-                    .filter_map(|id| {
-                        if let Some(object) = inner.pending_wal.get_object(id) {
-                            pending.push((*id, object.record().clone()));
-                            None
-                        } else {
-                            inner.index.get(id).copied().map(|location| (*id, location))
-                        }
-                    })
-                    .collect::<Vec<_>>();
-                (pending, locations, inner.arena_generation)
+                let captured = super::batch_slots::capture_misses(
+                    &batch.missing,
+                    |id| {
+                        inner
+                            .pending_wal
+                            .get_object(&id)
+                            .map(|object| object.record().clone())
+                    },
+                    |id| inner.index.get(&id).copied(),
+                );
+                (captured.pending, captured.locations, inner.arena_generation)
             };
             let reader_guard = self.arena_reader.read();
             let Some(reader) = reader_guard.as_ref() else {
                 return Err(DurableError::Closed);
             };
-            if reader.generation != generation {
+            let Some(batch_read) =
+                super::batch_slots::BatchRead::begin(generation, reader.generation)
+            else {
                 continue;
-            }
+            };
             let mut loaded =
                 read_indexed_objects(&reader.file, &locations, &self.identity, self.limits)?;
-            loaded.extend(pending);
+            super::batch_slots::merge_pending(
+                &mut loaded,
+                pending,
+                vstd::prelude::Ghost::assume_new(),
+            );
             drop(reader_guard);
             let inner = self.lock_usable_with(&mut recovery)?;
-            if inner.arena_generation != generation {
+            let Some(permit) = batch_read.confirm(inner.arena_generation) else {
                 continue;
-            }
-            for (id, record) in loaded {
-                let cached = self.object_cache.insert(principal, id, record);
-                if let Some(indices) = missing.get(&id) {
-                    for index in indices {
-                        results[*index] = Some(Arc::clone(&cached));
-                    }
-                }
-            }
-            return Ok(results);
+            };
+            super::batch_slots::publish_all(
+                permit,
+                &mut batch,
+                principal,
+                ids,
+                super::batch_slots::publication_rows(loaded, vstd::prelude::Ghost::assume_new()),
+                |owner, object, record| {
+                    super::batch_slots::retain_fetched(record, |shared| {
+                        let _ = self.object_cache.insert_shared(owner, object, &shared);
+                    })
+                },
+                vstd::prelude::Ghost::assume_new(),
+            );
+            return Ok(batch.records);
         }
     }
 
@@ -257,7 +268,7 @@ where
             id,
             generation,
             record,
-            &mut RecoveryScope::default(),
+            &mut RecoveryScope::new(),
         )
     }
 
@@ -269,28 +280,48 @@ where
         record: ObjectRecord,
         recovery: &mut RecoveryScope,
     ) -> Result<Option<Arc<ObjectRecord>>, DurableError> {
-        let inner = self.lock_usable_with(recovery)?;
-        if inner.arena_generation != generation
-            || (!inner.index.contains_key(&id) && inner.pending_wal.get_object(&id).is_none())
-        {
-            return Ok(None);
-        }
-        Ok(Some(self.object_cache.insert(principal, id, record)))
+        read_admission::retain_guarded(
+            self.lock_usable_with(recovery),
+            principal,
+            id,
+            generation,
+            record,
+            |inner, principal, id, generation, record| {
+                read_admission::retain_indexed(
+                    principal,
+                    id,
+                    (generation, inner.arena_generation),
+                    record,
+                    &inner.index,
+                    inner.pending_wal.object_index(),
+                    |owner, key, loaded| self.object_cache.insert(owner, key, loaded),
+                )
+            },
+        )
     }
 
     fn ensure_cached_read_usable(&self) -> Result<(), DurableError> {
-        self.ensure_cached_read_usable_with(&mut RecoveryScope::default())
+        self.ensure_cached_read_usable_with(&mut RecoveryScope::new())
     }
 
     fn ensure_cached_read_usable_with(
         &self,
         recovery: &mut RecoveryScope,
     ) -> Result<(), DurableError> {
-        match self.lifecycle.load(std::sync::atomic::Ordering::Acquire) {
-            LIFECYCLE_USABLE => Ok(()),
-            LIFECYCLE_CLOSED => Err(DurableError::Closed),
-            _ => self.lock_usable_with(recovery).map(|_| ()),
-        }
+        self.with_usable_cache(recovery, || ())
+    }
+
+    fn with_usable_cache<T>(
+        &self,
+        recovery: &mut RecoveryScope,
+        probe: impl FnOnce() -> T,
+    ) -> Result<T, DurableError> {
+        read_admission::with_usable_cache(
+            self.lifecycle.load(std::sync::atomic::Ordering::Acquire),
+            DurableError::Closed,
+            || self.lock_usable_with(recovery).map(|_| ()),
+            probe,
+        )
     }
 
     pub(super) fn mark_requires_recovery(&self, inner: &mut DurableInner<P>) {
@@ -596,8 +627,12 @@ where
                 return Err(error);
             },
         };
-        inner.index.insert(id, location);
-        inner.pending_index_locations.push((id, location));
+        super::arena_index::publish(
+            &mut inner.index,
+            &mut inner.pending_index_locations,
+            id,
+            location,
+        );
         inner.validated.insert(id);
         debug_assert_eq!(
             previous_arena_len,
@@ -654,23 +689,60 @@ where
     ///
     /// Returns a recovery error when authoritative reopen cannot complete.
     pub fn root(&self, principal: &P) -> Result<Option<RootState>, DurableError> {
+        super::root_transition::read_guarded(principal, self.lock_usable(), |inner, owner| {
+            super::root_transition::published(&inner.roots_by_principal, owner)
+        })
+    }
+
+    // Keep the writer guard until the synchronous effect returns. The effect
+    // must not re-enter this engine.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn while_root_current<T>(
+        &self,
+        owner: &P,
+        expected: RootState,
+        effect: impl FnOnce() -> T,
+    ) -> Result<Option<T>, DurableError> {
         let inner = self.lock_usable()?;
-        Ok(inner.roots_by_principal.get(principal).copied())
+        let observed = super::root_transition::published(&inner.roots_by_principal, owner);
+        let result = expected.while_current(observed, effect);
+        drop(inner);
+        Ok(result)
+    }
+
+    // Both observations must survive under one writer guard. Taking two
+    // separate writer guards would either race or re-enter the same engine.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn while_root_pair_current<T>(
+        &self,
+        viewer: (&P, RootState),
+        source: (&P, RootState),
+        effect: impl FnOnce() -> T,
+    ) -> Result<Option<T>, DurableError> {
+        let inner = self.lock_usable()?;
+        let observed_viewer =
+            super::root_transition::published(&inner.roots_by_principal, viewer.0);
+        let observed_source =
+            super::root_transition::published(&inner.roots_by_principal, source.0);
+        let result =
+            viewer
+                .1
+                .while_pair_current(observed_viewer, source.1, observed_source, effect);
+        drop(inner);
+        Ok(result)
     }
 
     pub(crate) fn root_if_ready(&self, principal: &P) -> Option<crate::engine::ReadyKvRoot> {
         // Reject an unusable entry before capturing an old root view. Recovery
         // may replace that view and return to USABLE while lookup is in flight.
-        if self.lifecycle.load(std::sync::atomic::Ordering::Acquire) != LIFECYCLE_USABLE {
-            return None;
-        }
-        let root = self.published_roots.get(principal);
-        // Close may clear the map during lookup. That means unavailable, not
-        // a live empty store; preserve the terminal fence after the snapshot.
-        if self.lifecycle.load(std::sync::atomic::Ordering::Acquire) != LIFECYCLE_USABLE {
-            return None;
-        }
-        Some(crate::engine::ReadyKvRoot::new(root))
+        let usable =
+            || self.lifecycle.load(std::sync::atomic::Ordering::Acquire) == LIFECYCLE_USABLE;
+        crate::engine::ReadyKvRoot::sample_ready(
+            principal,
+            usable,
+            |owner| self.published_roots.get(owner),
+            usable,
+        )
     }
 
     /// Return a consistent copy of every current principal root.
@@ -697,29 +769,36 @@ where
     ///
     /// Returns an authoritative recovery or graph-validation error.
     pub fn snapshot(&self, principal: &P) -> Result<Option<RootSnapshot>, DurableError> {
-        let mut inner = self.lock_usable()?;
-        let Some(root) = inner.roots_by_principal.get(principal).copied() else {
-            return Ok(None);
-        };
-        let DurableInner {
-            files,
-            index,
-            pending_wal,
-            ..
-        } = &mut *inner;
-        let files = live_files_mut(files)?;
-        let records = materialize_closure(
-            &mut ClosureObjects {
-                arena: &mut files.arena,
-                index,
-                incoming: &BTreeMap::new(),
-                pending: Some(pending_wal),
-                identity: &self.identity,
-                limits: self.limits,
+        super::root_transition::snapshot_guarded(
+            principal,
+            self.lock_usable(),
+            |mut inner, owner| {
+                let Some(root) =
+                    super::root_transition::published(&inner.roots_by_principal, owner)
+                else {
+                    return Ok(None);
+                };
+                let DurableInner {
+                    files,
+                    index,
+                    pending_wal,
+                    ..
+                } = &mut *inner;
+                let files = live_files_mut(files)?;
+                let records = materialize_closure(
+                    &mut ClosureObjects {
+                        arena: &mut files.arena,
+                        index,
+                        incoming: &BTreeMap::new(),
+                        pending: Some(pending_wal),
+                        identity: &self.identity,
+                        limits: self.limits,
+                    },
+                    root.commit,
+                )?;
+                Ok(Some(RootSnapshot { root, records }))
             },
-            root.commit,
-        )?;
-        Ok(Some(RootSnapshot { root, records }))
+        )
     }
 
     /// Calculate stable logical usage for one principal.
@@ -756,27 +835,6 @@ where
         usage_from_closure(&records, root.commit).map_err(Into::into)
     }
 
-    fn verify_declared_identities(
-        &self,
-        records: &[(ObjectId, ObjectRecord)],
-        proof: &IdentityProof,
-    ) -> Result<(), DurableError> {
-        if proof.matches(&self.preparation_authority) {
-            return Ok(());
-        }
-        for (declared, record) in records {
-            let computed = self.identify(record);
-            if computed != *declared {
-                return Err(ModelError::ObjectIdentityMismatch {
-                    declared: *declared,
-                    computed,
-                }
-                .into());
-            }
-        }
-        Ok(())
-    }
-
     pub(super) fn prepare(
         &self,
         inner: &mut DurableInner<P>,
@@ -785,40 +843,28 @@ where
         observer: Option<&dyn ProjectionObserver>,
     ) -> Result<Prepared<P>, DurableError> {
         let RootTransaction {
-            principal,
-            expected,
-            commit: commit_id,
-            records,
-            identity_proof,
-            kv_checkpoint_publication,
+            declaration,
+            mut kv_checkpoint_publication,
         } = transaction;
-        let same_engine = identity_proof.matches(&self.preparation_authority);
-        self.verify_declared_identities(&records, &identity_proof)?;
-        let kv_checkpoint_publication = if same_engine {
-            kv_checkpoint_publication
-        } else {
-            None
-        };
-        let actual = pending_roots
-            .get(&principal)
-            .copied()
-            .or_else(|| inner.roots_by_principal.get(&principal).copied());
-        if actual != expected {
-            return Err(ModelError::RootConflict { expected, actual }.into());
-        }
-        let generation = match actual {
-            Some(root) => root
-                .generation
-                .checked_next()
-                .ok_or(ModelError::ArithmeticOverflow)?,
-            None => RootGeneration::INITIAL,
-        };
-        let root = RootState {
-            generation,
-            commit: commit_id,
-        };
+        let (update, kv_checkpoint_publication) = declaration.admit_records(
+            &self.preparation_authority,
+            |record| self.identify(record),
+            &mut kv_checkpoint_publication,
+        )?;
+        let (selected, records) =
+            super::root_transition::select_update(pending_roots, &inner.roots_by_principal, update)
+                .map_err(|error| match error {
+                    super::root_transition::SelectionError::Conflict { expected, actual } => {
+                        ModelError::RootConflict { expected, actual }
+                    },
+                    super::root_transition::SelectionError::Overflow => {
+                        ModelError::ArithmeticOverflow
+                    },
+                })?;
+        let commit_id = selected.replacement().commit;
 
-        let unique = unique_transaction_records(records)?;
+        let unique = crate::engine::transaction_records::unique(records)
+            .map_err(ModelError::ObjectCollision)?;
         let closure_started = std::time::Instant::now();
         let reachable = self.validate_pending_closure(inner, &unique, commit_id);
         if let Some(observer) = observer {
@@ -832,40 +878,50 @@ where
         let mut objects = Vec::new();
         let mut commit_frame = None;
         for (id, record) in unique {
-            if !reachable.contains(&id) {
+            use super::closure_load::{Fresh, PlacementError};
+            let destination = super::closure_load::placement(
+                id,
+                commit_id,
+                &reachable,
+                inner.pending_wal.object_index(),
+                &inner.index,
+            );
+            let Some(fresh) = super::closure_load::prepare_row(
+                destination,
+                id,
+                &record,
+                |object| object.record(),
+                |id, location| {
+                    let files = live_files_mut(&mut inner.files)?;
+                    read_indexed_object(&files.arena, id, location, &self.identity, self.limits)
+                },
+            )
+            .map_err(|error| match error {
+                PlacementError::Collision(id) => {
+                    DurableError::from(ModelError::ObjectCollision(id))
+                },
+                PlacementError::Read(error) => error,
+            })?
+            else {
                 continue;
-            }
-            if let Some(existing) = inner.pending_wal.get_object(&id) {
-                if existing.record() != &record {
-                    return Err(ModelError::ObjectCollision(id).into());
-                }
-                continue;
-            }
-            if let Some(location) = inner.index.get(&id).copied() {
-                let files = live_files_mut(&mut inner.files)?;
-                let existing =
-                    read_indexed_object(&files.arena, id, location, &self.identity, self.limits)?;
-                if existing != record {
-                    return Err(ModelError::ObjectCollision(id).into());
-                }
-                continue;
-            }
+            };
             let payload: Arc<[u8]> =
                 encode_object_frame(self.identity.scheme(), id, &record)?.into();
             ensure_payload_limit(ARENA_FILE, 0, payload.len(), self.limits)?;
-            if id == commit_id {
+            if matches!(fresh, Fresh::Commit) {
                 commit_frame = Some((id, payload));
             } else {
                 objects.push((id, payload));
             }
         }
-        let principal_bytes = self.principal_codec.encode(&principal);
-        let journal = encode_root_record(self.identity.scheme(), &principal_bytes, expected, root)?;
-        ensure_payload_limit(ROOT_FILE, 0, journal.len(), self.limits)?;
+        let root = selected
+            .encode_journal(self.identity.scheme().into(), |owner| {
+                self.principal_codec.encode(owner)
+            })
+            .ok_or(DurableError::EncodingOverflow)?;
+        ensure_payload_limit(ROOT_FILE, 0, root.journal().len(), self.limits)?;
 
         Ok(Prepared {
-            principal,
-            expected,
             root,
             objects_inserted: u64::try_from(objects.len())
                 .map_err(|_| ModelError::ArithmeticOverflow)?
@@ -873,7 +929,6 @@ where
                 .ok_or(ModelError::ArithmeticOverflow)?,
             objects,
             commit: commit_frame,
-            journal,
             validated: reachable,
             kv_checkpoint_publication,
         })
@@ -913,20 +968,4 @@ where
         }
         Ok(())
     }
-}
-
-fn unique_transaction_records(
-    records: Vec<(ObjectId, ObjectRecord)>,
-) -> Result<BTreeMap<ObjectId, ObjectRecord>, DurableError> {
-    let mut unique = BTreeMap::new();
-    for (id, record) in records {
-        match unique.get(&id) {
-            Some(existing) if existing == &record => {},
-            Some(_) => return Err(ModelError::ObjectCollision(id).into()),
-            None => {
-                unique.insert(id, record);
-            },
-        }
-    }
-    Ok(unique)
 }

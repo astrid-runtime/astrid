@@ -31,6 +31,9 @@ mod grant_identity_tests;
 #[path = "dispatcher/reply_tests.rs"]
 mod reply_tests;
 
+#[path = "dispatcher/native_home_tests.rs"]
+mod native_home_tests;
+
 /// A minimal mock capsule for dispatch tests.
 #[derive(Clone)]
 struct MockCapsule {
@@ -493,7 +496,7 @@ async fn find_matching_interceptors_sorts_by_priority() {
         &registry,
         "test.event",
         Some("default"),
-        None,
+        DeviceStamp::default(),
         None,
         None,
         &bus,
@@ -534,7 +537,7 @@ async fn find_matching_interceptors_tiebreaks_equal_priority_by_id() {
         &registry,
         "test.event",
         Some("default"),
-        None,
+        DeviceStamp::default(),
         None,
         None,
         &bus,
@@ -1340,6 +1343,75 @@ mod access_enforcement {
     }
 
     #[tokio::test]
+    async fn reserved_grant_offer_carries_the_principal_sampled_before_commit() {
+        let (_dir, home, resolver) = resolver_fixture();
+        write_profile(&home, "bob", &agent_with_capsules(&[]));
+        let directory = astrid_storage::PrincipalDirectory::default();
+        let principal = PrincipalId::new("bob").unwrap();
+        let original = astrid_core::PrincipalUid::from_bytes([10; 32]);
+        directory.register(principal.clone(), original).unwrap();
+        let topic = "tool.v1.execute.do_thing";
+        let (_invoked, bus, handle) = spawn_with_capsule_in_views(
+            resolver.with_grant_directory(directory.clone()),
+            "secret-tool",
+            topic,
+            &["bob"],
+        );
+        let mut approval = bus.subscribe_topic("astrid.v1.approval");
+        tokio::task::yield_now().await;
+        let mut message = astrid_events::ipc::IpcMessage::new(
+            Topic::from_raw(topic),
+            IpcPayload::Custom {
+                data: serde_json::json!({}),
+            },
+            uuid::Uuid::nil(),
+        )
+        .with_principal("bob")
+        .with_origin(astrid_events::ipc::MessageOrigin::LocalSocket)
+        .with_request_owner(astrid_events::ipc::RequestOwnerId::generate());
+        message.transport_principal_uid = Some(*original.as_bytes());
+        let event = AstridEvent::Ipc {
+            metadata: astrid_events::EventMetadata::new("test"),
+            message,
+        };
+        let reserved = bus.reserve_publication(event.clone()).await.unwrap();
+        directory
+            .rename(
+                original,
+                &principal,
+                PrincipalId::new("former-bob").unwrap(),
+            )
+            .unwrap();
+        directory
+            .register(principal, astrid_core::PrincipalUid::from_bytes([11; 32]))
+            .unwrap();
+        reserved.publish().unwrap();
+
+        let offer = tokio::time::timeout(Duration::from_secs(2), approval.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let AstridEvent::Ipc { metadata, message } = &*offer else {
+            panic!("expected a grant request");
+        };
+        assert!(
+            matches!(&message.payload, IpcPayload::GrantRequired { principal, .. } if principal == "bob")
+        );
+        assert_eq!(metadata.grant_principal_uid(), Some(original));
+
+        bus.reserve_publication(event)
+            .await
+            .unwrap()
+            .publish()
+            .unwrap();
+        assert!(
+            recv_grant_required(&mut approval).await.is_none(),
+            "a new reservation with the stale transport UID must refuse to offer a grant"
+        );
+        handle.abort();
+    }
+
+    #[tokio::test]
     async fn authenticated_principal_without_request_owner_gets_no_prompt() {
         let (_dir, home, resolver) = resolver_fixture();
         write_profile(&home, "bob", &agent_with_capsules(&[]));
@@ -1893,77 +1965,4 @@ mod access_enforcement {
         assert!(!gated("session.v1.append"));
         assert!(!gated("tool.v1.response.describe.foo"));
     }
-}
-
-// ── Principal admission has no native-home side effects (#1145) ─────────
-//
-// Principal home state is durable UID-bound storage owned by the kernel. The
-// dispatcher only validates the kernel-stamped principal and caches admission;
-// it never resolves a native home or creates a directory tree.
-
-/// Dispatching an event stamped with an unknown principal still invokes the
-/// matching capsule, without creating native principal-home state.
-#[tokio::test]
-async fn dispatch_does_not_provision_native_home() {
-    let (capsule, invoked) = MockCapsule::new("prov-capsule", "prov.topic");
-
-    let mut registry = CapsuleRegistry::new();
-    register_system_test_capsule(&mut registry, Box::new(capsule));
-    let registry = Arc::new(RwLock::new(registry));
-
-    let dir = tempfile::tempdir().unwrap();
-    let bus = Arc::new(EventBus::with_capacity(64));
-    let dispatcher = EventDispatcher::new(Arc::clone(&registry), Arc::clone(&bus));
-    let handle = tokio::spawn(dispatcher.run());
-    tokio::task::yield_now().await;
-
-    publish_ipc_as(&bus, "prov.topic", "prov-user");
-    tokio::time::sleep(Duration::from_millis(200)).await;
-
-    assert!(
-        invoked.load(Ordering::SeqCst),
-        "the event must dispatch normally alongside admission"
-    );
-    assert!(
-        std::fs::read_dir(dir.path()).unwrap().next().is_none(),
-        "dispatch must not create native principal-home state"
-    );
-
-    handle.abort();
-}
-
-/// Dispatch remains successful for an unknown principal while a native
-/// directory standing where a home would be remains untouched.
-#[tokio::test]
-async fn dispatch_without_home_creates_nothing_and_still_dispatches() {
-    let (capsule, invoked) = MockCapsule::new("nohome-capsule", "nohome.topic");
-
-    let mut registry = CapsuleRegistry::new();
-    register_system_test_capsule(&mut registry, Box::new(capsule));
-    let registry = Arc::new(RwLock::new(registry));
-
-    // A tempdir unrelated to dispatch; it must remain empty throughout.
-    let never_injected = tempfile::tempdir().unwrap();
-
-    let bus = Arc::new(EventBus::with_capacity(64));
-    let dispatcher = EventDispatcher::new(Arc::clone(&registry), Arc::clone(&bus));
-    let handle = tokio::spawn(dispatcher.run());
-    tokio::task::yield_now().await;
-
-    publish_ipc_as(&bus, "nohome.topic", "nohome-user");
-    tokio::time::sleep(Duration::from_millis(200)).await;
-
-    assert!(
-        invoked.load(Ordering::SeqCst),
-        "dispatch must succeed for an unknown principal"
-    );
-    assert!(
-        std::fs::read_dir(never_injected.path())
-            .unwrap()
-            .next()
-            .is_none(),
-        "the tempdir must stay empty — dispatch has no native-home authority"
-    );
-
-    handle.abort();
 }

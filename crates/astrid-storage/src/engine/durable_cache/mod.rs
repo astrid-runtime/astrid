@@ -19,6 +19,7 @@ mod access;
 mod clear;
 mod policy;
 mod principals;
+mod resident;
 
 use principals::CachedPrincipals;
 
@@ -27,12 +28,7 @@ pub use policy::{
     ObjectCacheStats, PrincipalObjectCacheBudget,
 };
 
-struct CachedObject<P: Ord> {
-    record: Arc<ObjectRecord>,
-    weight: u64,
-    last_access: u64,
-    principals: CachedPrincipals<P>,
-}
+type CachedObject<P> = resident::CachedObject<CachedPrincipals<P>>;
 
 struct CachedProjection {
     value: Arc<dyn Any + Send + Sync>,
@@ -45,17 +41,9 @@ struct CacheAdmission {
     principal: ObjectCacheCapacity,
 }
 
-struct PrincipalEntry {
-    last_access: u64,
-    projections: BTreeMap<ProjectionCacheKey, CachedProjection>,
-}
+type PrincipalEntry = resident::PrincipalEntry<BTreeMap<ProjectionCacheKey, CachedProjection>>;
 
-#[derive(Default)]
-struct PrincipalPartition {
-    entries: BTreeMap<ObjectId, PrincipalEntry>,
-    lru: BTreeSet<(u64, ObjectId)>,
-    charged_bytes: u64,
-}
+type PrincipalPartition = resident::Partition<BTreeMap<ProjectionCacheKey, CachedProjection>>;
 
 struct CacheState<P: Ord> {
     entries: BTreeMap<ObjectId, CachedObject<P>>,
@@ -83,7 +71,7 @@ impl<P: Ord> Default for CacheState<P> {
         Self {
             entries: BTreeMap::new(),
             lru: BTreeSet::new(),
-            principals: BTreeMap::new(),
+            principals: resident::empty_partitions(),
             resident_record_bytes: 0,
             resident_association_bytes: 0,
             resident_associations: 0,
@@ -219,9 +207,17 @@ where
         object: ObjectId,
         record: ObjectRecord,
     ) -> Arc<ObjectRecord> {
+        self.insert_shared(principal, object, &Arc::new(record))
+    }
+
+    pub(super) fn insert_shared(
+        &self,
+        principal: &P,
+        object: ObjectId,
+        record: &Arc<ObjectRecord>,
+    ) -> Arc<ObjectRecord> {
         let _accounting = self.accounting.lock();
-        let record = Arc::new(record);
-        let weight = cache_weight(&record);
+        let weight = cache_weight(record);
         let association_weight = association_weight::<P>();
         let initial_weight = weight.saturating_add(association_weight);
         let (global_required, principal_required) = {
@@ -256,7 +252,7 @@ where
         state.trim_principal(principal, principal_capacity);
         let result = 'cache: {
             if !global_capacity.accepts(initial_weight) || !principal_capacity.accepts(weight) {
-                break 'cache Arc::clone(&record);
+                break 'cache Arc::clone(record);
             }
 
             if state.entries.contains_key(&object) {
@@ -270,12 +266,12 @@ where
                     if !state.can_fit_global(association_weight, global_capacity)
                         || !state.attach_principal(principal, object, weight, principal_capacity)
                     {
-                        break 'cache Arc::clone(&record);
+                        break 'cache Arc::clone(record);
                     }
                 }
                 break 'cache state
                     .touch(principal, object)
-                    .unwrap_or_else(|| Arc::clone(&record));
+                    .unwrap_or_else(|| Arc::clone(record));
             }
 
             state.evict_principal_until_fits(principal, weight, principal_capacity);
@@ -283,11 +279,11 @@ where
             if !state.can_fit_principal(principal, weight, principal_capacity)
                 || !state.can_fit_global(initial_weight, global_capacity)
             {
-                break 'cache Arc::clone(&record);
+                break 'cache Arc::clone(record);
             }
 
-            state.admit_record(principal, object, Arc::clone(&record), weight);
-            Arc::clone(&record)
+            state.admit_record(principal, object, Arc::clone(record), weight);
+            Arc::clone(record)
         };
         let resident = state.resident_bytes();
         let charged = state.principal_charge(principal);
@@ -344,22 +340,14 @@ where
             state.projection_misses = state.projection_misses.saturating_add(1);
             return None;
         }
-        let value = state
-            .principals
-            .get(principal)
-            .and_then(|partition| partition.entries.get(&object))
-            .and_then(|entry| entry.projections.get(&key))
-            .map(|entry| Arc::clone(&entry.value));
-        let Some(value) = value else {
+        let Some(entry) = resident::projections(&state.principals, principal, object)
+            .and_then(|projections| resident::projection_at(projections, &key))
+        else {
             state.projection_misses = state.projection_misses.saturating_add(1);
             return None;
         };
-        let weight = state
-            .principals
-            .get(principal)
-            .and_then(|partition| partition.entries.get(&object))
-            .and_then(|entry| entry.projections.get(&key))
-            .map_or(0, |entry| entry.weight);
+        let value = Arc::clone(&entry.value);
+        let weight = entry.weight;
         if state.touch(principal, object).is_none() {
             state.projection_misses = state.projection_misses.saturating_add(1);
             return None;
@@ -581,15 +569,17 @@ where
             return false;
         }
 
-        let Some(partition) = self.principals.get_mut(principal) else {
+        let Some(partition) = resident::partition(&mut self.principals, principal) else {
             return false;
         };
-        let Some(entry) = partition.entries.get_mut(&object) else {
+        let Ok(replaced) = resident::replace_attached_projection(
+            partition,
+            object,
+            key,
+            CachedProjection { value, weight },
+        ) else {
             return false;
         };
-        let replaced = entry
-            .projections
-            .insert(key, CachedProjection { value, weight });
         partition.charged_bytes = partition
             .charged_bytes
             .saturating_sub(replaced_weight)
@@ -617,7 +607,7 @@ where
             .principals
             .get_mut(principal)
             .and_then(|partition| partition.entries.get_mut(&object))
-            .and_then(|entry| entry.projections.remove(&key));
+            .and_then(|entry| resident::remove_projection_key(&mut entry.projections, &key));
         let Some(removed) = removed else {
             return false;
         };
@@ -656,21 +646,24 @@ where
         let Some(physical) = self.entries.get_mut(&object) else {
             return false;
         };
-        let membership = Arc::clone(&principal_key);
-        let partition = self.principals.entry(principal_key).or_default();
-        partition.charged_bytes = partition.charged_bytes.saturating_add(weight);
-        partition.entries.insert(
+        resident::attach(
+            principal_key,
             object,
-            PrincipalEntry {
-                last_access: physical.last_access,
-                projections: BTreeMap::new(),
+            weight,
+            physical.last_access,
+            BTreeMap::new(),
+            |principal, object, weight, tick, projections| {
+                let partition = self.principals.entry(principal).or_default();
+                resident::charge_attachment(partition, object, weight, tick, projections);
             },
+            |principal| physical.principals.insert(principal),
         );
-        physical.principals.insert(membership);
-        self.resident_association_bytes = self
-            .resident_association_bytes
-            .saturating_add(association_weight::<P>());
-        self.resident_associations = self.resident_associations.saturating_add(1);
+        (self.resident_association_bytes, self.resident_associations) =
+            resident::charge_association(
+                self.resident_association_bytes,
+                self.resident_associations,
+                association_weight::<P>(),
+            );
         true
     }
 
@@ -679,19 +672,11 @@ where
             .principals
             .get(principal)
             .map_or(0, |partition| partition.charged_bytes);
-        capacity.limit().is_none_or(|limit| {
-            charged
-                .checked_add(weight)
-                .is_some_and(|total| total <= limit)
-        })
+        resident::fits_charge(charged, weight, capacity.limit())
     }
 
     fn can_fit_global(&self, weight: u64, capacity: ObjectCacheCapacity) -> bool {
-        capacity.limit().is_none_or(|limit| {
-            self.resident_bytes()
-                .checked_add(weight)
-                .is_some_and(|total| total <= limit)
-        })
+        resident::fits_charge(self.resident_bytes(), weight, capacity.limit())
     }
 
     fn can_fit_principal_with_credit(
@@ -851,7 +836,7 @@ where
             return;
         };
         if let Some(partition) = self.principals.get_mut(principal)
-            && let Some(entry) = partition.entries.remove(&object)
+            && let Some(entry) = resident::remove_attachment(partition, object)
         {
             let projection = projection_weight(&entry);
             partition.lru.remove(&(entry.last_access, object));
@@ -895,7 +880,7 @@ where
         for membership in entry.principals.into_iter() {
             let principal = membership.as_ref();
             if let Some(partition) = self.principals.get_mut(principal)
-                && let Some(principal_entry) = partition.entries.remove(&object)
+                && let Some(principal_entry) = resident::remove_attachment(partition, object)
             {
                 let projection = projection_weight(&principal_entry);
                 partition.lru.remove(&(principal_entry.last_access, object));

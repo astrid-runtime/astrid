@@ -89,6 +89,28 @@ fn unlimited_quota()
 }
 
 #[tokio::test]
+async fn shutdown_seals_mcp_admission_before_durable_close() {
+    let root = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(root.path());
+    let kernel = test_kernel_with_home(home).await;
+    let manager = kernel.mcp.inner().server_manager();
+    manager
+        .add_server(
+            "prepared",
+            astrid_mcp::ServerConfig::stdio("prepared", "unused"),
+        )
+        .await
+        .unwrap();
+    kernel.shutdown(Some("MCP shutdown barrier".into())).await;
+    assert!(manager.list_running().await.is_empty());
+    let error = manager
+        .add_server("late", astrid_mcp::ServerConfig::stdio("late", "unused"))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("manager is shutting down"));
+}
+
+#[tokio::test]
 async fn shutdown_joins_admitted_writers_before_closing_storage() {
     let root = tempfile::tempdir().unwrap();
     let home = astrid_core::dirs::AstridHome::from_path(root.path());

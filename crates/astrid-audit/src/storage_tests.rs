@@ -28,10 +28,14 @@ enum AppendFailureStage {
     /// Global accounting is durable, but the caller observes a post-commit
     /// error (the crash/cancellation boundary).
     Global,
+    /// The pending HTTP index cannot be cleared for a rebuild.
+    PendingIndexClear,
+    /// A pending receipt is written, then rebuilding observes a failure.
+    PendingIndexRow,
 }
 
 struct FailAfterAppendStageStore {
-    inner: Arc<MemoryKvStore>,
+    inner: Arc<dyn KvStore>,
     stage: AppendFailureStage,
     fired: AtomicBool,
 }
@@ -60,10 +64,12 @@ impl KvStore for FailAfterAppendStageStore {
 
     async fn set(&self, namespace: &str, key: &str, value: Vec<u8>) -> StorageResult<()> {
         self.inner.set(namespace, key, value).await?;
-        if matches!(self.stage, AppendFailureStage::Segment)
-            && namespace == NS_SEGMENT_INDEX
-            && self.should_fire()
-        {
+        let fail_after = match self.stage {
+            AppendFailureStage::Segment => namespace == NS_SEGMENT_INDEX,
+            AppendFailureStage::PendingIndexRow => namespace == http_pending::NS_HTTP_PENDING,
+            _ => false,
+        };
+        if fail_after && self.should_fire() {
             return Err(Self::injected(self.stage));
         }
         Ok(())
@@ -124,7 +130,9 @@ impl KvStore for FailAfterAppendStageStore {
             AppendFailureStage::Global => namespace == NS_GLOBAL_METADATA && key == "current",
             AppendFailureStage::Sequence
             | AppendFailureStage::EntryHead
-            | AppendFailureStage::Segment => false,
+            | AppendFailureStage::Segment
+            | AppendFailureStage::PendingIndexClear
+            | AppendFailureStage::PendingIndexRow => false,
         };
         if fail_after && self.should_fire() {
             return Err(Self::injected(self.stage));
@@ -133,6 +141,12 @@ impl KvStore for FailAfterAppendStageStore {
     }
 
     async fn clear_namespace(&self, namespace: &str) -> StorageResult<u64> {
+        if matches!(self.stage, AppendFailureStage::PendingIndexClear)
+            && namespace == http_pending::NS_HTTP_PENDING
+            && self.should_fire()
+        {
+            return Err(Self::injected(self.stage));
+        }
         self.inner.clear_namespace(namespace).await
     }
 }
@@ -458,7 +472,7 @@ async fn assert_single_append_stage_reopens_canonical(
     }
 
     let fault_store: Arc<dyn KvStore> = Arc::new(FailAfterAppendStageStore {
-        inner: Arc::clone(&backing),
+        inner: Arc::clone(&backing) as Arc<dyn KvStore>,
         stage,
         fired: AtomicBool::new(false),
     });
@@ -614,6 +628,489 @@ async fn append_failure_after_global_accounting_reopens_canonical() {
     assert_single_append_stage_reopens_canonical(AppendFailureStage::Global, 1).await;
 }
 
+#[tokio::test]
+async fn interrupted_fallback_append_replays_once_after_disk_reopen() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("audit-db");
+    let keypair = Arc::new(KeyPair::generate());
+    let session = SessionId::new();
+    let disk = Arc::new(astrid_storage::SurrealKvStore::open(&path).unwrap());
+    let fault_store = Arc::new(FailAfterAppendStageStore {
+        inner: disk.clone(),
+        stage: AppendFailureStage::EntryHead,
+        fired: AtomicBool::new(false),
+    });
+    let log = crate::AuditLog::with_test_storage(
+        Box::new(KvAuditStorage {
+            store: fault_store.clone(),
+        }),
+        Arc::clone(&keypair),
+    );
+    let result = log
+        .append(
+            session.clone(),
+            AuditAction::ConfigReloaded,
+            AuthorizationProof::System {
+                reason: "interrupted fallback append".into(),
+            },
+            AuditOutcome::success(),
+        )
+        .await;
+    assert!(result.is_err());
+    assert!(fault_store.fired.load(Ordering::SeqCst));
+    drop(log);
+    drop(fault_store);
+    disk.close().await.unwrap();
+    drop(disk);
+
+    let disk = Arc::new(astrid_storage::SurrealKvStore::open(&path).unwrap());
+    assert!(
+        disk.get(NS_APPEND_INTENTS, "current")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let storage = KvAuditStorage {
+        store: disk.clone(),
+    };
+    session_sequence::recover_with_stale_append(&storage, &session, &keypair).await;
+    assert!(
+        disk.get(NS_APPEND_INTENTS, "current")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let recovered = snapshot_namespaces(disk.as_ref()).await;
+    session_sequence::recover_with_stale_append(&storage, &session, &keypair).await;
+    assert_eq!(snapshot_namespaces(disk.as_ref()).await, recovered);
+
+    let log = crate::AuditLog::with_test_storage(Box::new(storage), keypair);
+    let entries = log.get_session_entries(&session).await.unwrap();
+    let [entry] = entries.as_slice() else {
+        panic!(
+            "expected exactly one recovered entry, got {}",
+            entries.len()
+        );
+    };
+    let head = log.chain_stats(&session, None).await.unwrap().unwrap();
+    assert_eq!(head.head.as_ref(), Some(&entry.id));
+    assert_eq!(head.head_hash, entry.content_hash());
+    assert!(log.verify_chain(&session).await.unwrap().valid);
+    drop(log);
+    disk.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn conflicting_append_projection_blocks_pending_index_startup() {
+    let backing = Arc::new(MemoryKvStore::new());
+    let fault_store = Arc::new(FailAfterAppendStageStore {
+        inner: backing.clone(),
+        stage: AppendFailureStage::EntryHead,
+        fired: AtomicBool::new(false),
+    });
+    let session = SessionId::new();
+    let log = crate::AuditLog::with_test_storage(
+        Box::new(KvAuditStorage {
+            store: fault_store.clone(),
+        }),
+        Arc::new(KeyPair::generate()),
+    );
+    assert!(
+        log.append(
+            session.clone(),
+            AuditAction::ConfigReloaded,
+            AuthorizationProof::System {
+                reason: "interrupt before chain metadata".into()
+            },
+            AuditOutcome::success(),
+        )
+        .await
+        .is_err()
+    );
+    assert!(fault_store.fired.load(Ordering::SeqCst));
+
+    let key = chain_head_key(&session, None);
+    let current = SessionId::new().0.to_string().into_bytes();
+    backing
+        .set(NS_CHAIN_HEADS, &key, current.clone())
+        .await
+        .unwrap();
+    let pending = backing.get(NS_APPEND_INTENTS, "current").await.unwrap();
+    assert!(pending.is_some());
+
+    let recovered = KvAuditStorage {
+        store: backing.clone(),
+    };
+    let error = recovered.prepare_http_pending_index().await.unwrap_err();
+    assert!(error.to_string().contains("conflicts with canonical state"));
+    assert_eq!(
+        backing.get(NS_CHAIN_HEADS, &key).await.unwrap(),
+        Some(current)
+    );
+    assert_eq!(
+        backing.get(NS_APPEND_INTENTS, "current").await.unwrap(),
+        pending
+    );
+    assert!(
+        backing
+            .list_keys(http_pending::NS_HTTP_PENDING_META)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn failed_pending_index_rebuild_can_retry_before_publishing_version() {
+    let backing = Arc::new(MemoryKvStore::new());
+    let fault = Arc::new(FailAfterAppendStageStore {
+        inner: backing.clone(),
+        stage: AppendFailureStage::PendingIndexClear,
+        fired: AtomicBool::new(false),
+    });
+    let storage = KvAuditStorage {
+        store: fault.clone(),
+    };
+
+    let error = storage.prepare_http_pending_index().await.unwrap_err();
+    assert!(error.to_string().contains("PendingIndexClear"));
+    assert!(fault.fired.load(Ordering::SeqCst));
+    assert!(
+        backing
+            .get(http_pending::NS_HTTP_PENDING_META, "version")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    storage.prepare_http_pending_index().await.unwrap();
+    assert_eq!(
+        backing
+            .get(http_pending::NS_HTTP_PENDING_META, "version")
+            .await
+            .unwrap(),
+        Some(vec![b'1']),
+    );
+}
+
+#[tokio::test]
+async fn pending_index_rebuild_replays_partial_row_update_before_publishing_version() {
+    let backing = Arc::new(MemoryKvStore::new());
+    let baseline = KvAuditStorage {
+        store: backing.clone(),
+    };
+    let key = Arc::new(test_keypair());
+    let log = crate::AuditLog::with_test_storage(Box::new(baseline), key);
+    let receipt = log
+        .append_with_principal(
+            SessionId::new(),
+            astrid_core::PrincipalId::default(),
+            AuditAction::HttpRequest {
+                sequence: 1,
+                run_id: "rebuild".into(),
+                method: "GET".into(),
+                host: "example.com".into(),
+                port: 443,
+                path_hash: ContentHash::zero(),
+                headers_hash: ContentHash::zero(),
+                body_hash: ContentHash::zero(),
+                body_len: 0,
+                redirect_hop: 0,
+                injected_secrets: Vec::new(),
+                actor: None,
+            },
+            AuthorizationProof::System {
+                reason: "test".into(),
+            },
+            AuditOutcome::success(),
+        )
+        .await
+        .unwrap();
+
+    let storage = KvAuditStorage {
+        store: Arc::new(FailAfterAppendStageStore {
+            inner: backing.clone(),
+            stage: AppendFailureStage::PendingIndexRow,
+            fired: AtomicBool::new(false),
+        }),
+    };
+    let error = storage.prepare_http_pending_index().await.unwrap_err();
+    assert!(error.to_string().contains("PendingIndexRow"));
+    assert_eq!(
+        backing
+            .get(http_pending::NS_HTTP_PENDING_META, "version")
+            .await
+            .unwrap(),
+        None
+    );
+    let partial = storage.http_pending_page(None, 8).await.unwrap();
+    assert_eq!(partial.len(), 1);
+    assert_eq!(partial[0].id, receipt);
+
+    storage.prepare_http_pending_index().await.unwrap();
+    assert_eq!(
+        backing
+            .get(http_pending::NS_HTTP_PENDING_META, "version")
+            .await
+            .unwrap(),
+        Some(vec![b'1'])
+    );
+    let rebuilt = storage.http_pending_page(None, 8).await.unwrap();
+    assert_eq!(rebuilt.len(), 1);
+    assert_eq!(rebuilt[0].id, receipt);
+}
+
+fn mixed_index_request(sequence: u64) -> AuditAction {
+    AuditAction::HttpRequest {
+        sequence,
+        run_id: "mixed".into(),
+        method: "GET".into(),
+        host: "example.com".into(),
+        port: 443,
+        path_hash: ContentHash::zero(),
+        headers_hash: ContentHash::zero(),
+        body_hash: ContentHash::zero(),
+        body_len: 0,
+        redirect_hop: 0,
+        injected_secrets: Vec::new(),
+        actor: None,
+    }
+}
+
+#[tokio::test]
+async fn pending_index_rebuild_preserves_legacy_requests_in_mixed_sessions() {
+    let storage = KvAuditStorage::in_memory();
+    let key = test_keypair();
+    let session = SessionId::new();
+    let principal = astrid_core::PrincipalId::default();
+    let authorization = || AuthorizationProof::System {
+        reason: "test".into(),
+    };
+    let legacy = AuditEntry::create_with_principal(
+        session.clone(),
+        principal.clone(),
+        mixed_index_request(1),
+        authorization(),
+        AuditOutcome::success(),
+        ContentHash::zero(),
+        &key,
+    );
+    let completed = AuditEntry::create_with_principal(
+        session.clone(),
+        principal.clone(),
+        mixed_index_request(3),
+        authorization(),
+        AuditOutcome::success(),
+        legacy.content_hash(),
+        &key,
+    );
+    let response = AuditEntry::create_with_principal(
+        session.clone(),
+        principal.clone(),
+        AuditAction::HttpResponse {
+            sequence: 3,
+            run_id: "mixed".into(),
+            request_entry_id: Some(completed.id.clone()),
+            status: Some(200),
+            body_hash: None,
+            body_len: 0,
+            complete: true,
+            provider_request_ids: Vec::new(),
+            actor: None,
+        },
+        authorization(),
+        AuditOutcome::success(),
+        completed.content_hash(),
+        &key,
+    );
+    let indexed = AuditEntry::create_with_principal(
+        session.clone(),
+        principal,
+        mixed_index_request(2),
+        authorization(),
+        AuditOutcome::success(),
+        response.content_hash(),
+        &key,
+    );
+    for entry in [&legacy, &indexed, &completed, &response] {
+        storage
+            .store
+            .set(
+                NS_ENTRIES,
+                &entry.id.0.to_string(),
+                serde_json::to_vec(entry).unwrap(),
+            )
+            .await
+            .unwrap();
+    }
+    storage
+        .store
+        .set(
+            NS_SESSION_INDEX,
+            &session.0.to_string(),
+            serde_json::to_vec(&[&legacy.id, &completed.id, &response.id]).unwrap(),
+        )
+        .await
+        .unwrap();
+    for (position, entry) in [(1, &completed), (2, &indexed)] {
+        storage
+            .store
+            .set(
+                NS_SESSION_ENTRIES,
+                &format!("{}:{position:020}:{}", session.0, entry.id.0),
+                vec![1],
+            )
+            .await
+            .unwrap();
+    }
+
+    storage.prepare_http_pending_index().await.unwrap();
+    let rows = storage.http_pending_page(None, 8).await.unwrap();
+    assert_eq!(
+        rows.into_iter().map(|row| row.id).collect::<HashSet<_>>(),
+        HashSet::from([legacy.id, indexed.id])
+    );
+}
+
+#[tokio::test]
+async fn pending_index_rebuild_continues_after_a_full_indexed_page() {
+    let storage = KvAuditStorage::in_memory();
+    let key = test_keypair();
+    let session = SessionId::new();
+    let principal = astrid_core::PrincipalId::default();
+    let mut previous = ContentHash::zero();
+    let mut expected = HashSet::new();
+    for position in 1..=129 {
+        let entry = AuditEntry::create_with_principal(
+            session.clone(),
+            principal.clone(),
+            mixed_index_request(position),
+            AuthorizationProof::System {
+                reason: "test".into(),
+            },
+            AuditOutcome::success(),
+            previous,
+            &key,
+        );
+        storage.store(&entry).await.unwrap();
+        previous = entry.content_hash();
+        expected.insert(entry.id);
+    }
+
+    storage.prepare_http_pending_index().await.unwrap();
+    let pending = storage.http_pending_page(None, 130).await.unwrap();
+    assert_eq!(
+        pending
+            .into_iter()
+            .map(|row| row.id)
+            .collect::<HashSet<_>>(),
+        expected
+    );
+}
+
+#[tokio::test]
+async fn session_census_unifies_legacy_sequence_and_chain_indexes() {
+    let storage = KvAuditStorage::in_memory();
+    let legacy = SessionId::new();
+    let indexed = SessionId::new();
+    let headed = SessionId::new();
+    let keys = [
+        (NS_SESSION_INDEX, legacy.0.simple().to_string()),
+        (
+            NS_SESSION_ENTRIES,
+            format!("{}:00000000000000000001:entry", indexed.0),
+        ),
+        (NS_CHAIN_HEADS, format!("{}:principal", headed.0)),
+        (NS_CHAIN_HEADS, format!("{}:another-principal", indexed.0)),
+        (NS_SESSION_INDEX, "invalid:session".to_owned()),
+    ];
+    for (namespace, key) in keys {
+        storage.store.set(namespace, &key, vec![1]).await.unwrap();
+    }
+
+    let mut expected = vec![legacy, indexed, headed];
+    expected.sort_by_key(|session| session.0);
+    assert_eq!(storage.list_sessions().await.unwrap(), expected);
+}
+
+#[tokio::test]
+async fn malformed_legacy_session_index_blocks_pending_index_publication() {
+    let storage = KvAuditStorage::in_memory();
+    let session = SessionId::new();
+    storage
+        .store
+        .set(
+            NS_SESSION_INDEX,
+            &session.0.to_string(),
+            b"[broken".to_vec(),
+        )
+        .await
+        .unwrap();
+
+    let error = storage.prepare_http_pending_index().await.unwrap_err();
+    assert!(matches!(error, AuditError::SerializationError(_)));
+    assert_eq!(
+        storage
+            .store
+            .get(http_pending::NS_HTTP_PENDING_META, "version")
+            .await
+            .unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn foreign_legacy_receipt_blocks_pending_index_publication() {
+    let storage = KvAuditStorage::in_memory();
+    let session = SessionId::new();
+    let foreign = AuditEntry::create_with_principal(
+        SessionId::new(),
+        astrid_core::PrincipalId::default(),
+        mixed_index_request(1),
+        AuthorizationProof::System {
+            reason: "test".into(),
+        },
+        AuditOutcome::success(),
+        ContentHash::zero(),
+        &test_keypair(),
+    );
+    storage
+        .store
+        .set(
+            NS_ENTRIES,
+            &foreign.id.0.to_string(),
+            serde_json::to_vec(&foreign).unwrap(),
+        )
+        .await
+        .unwrap();
+    storage
+        .store
+        .set(
+            NS_SESSION_INDEX,
+            &session.0.to_string(),
+            serde_json::to_vec(&[&foreign.id]).unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let error = storage.prepare_http_pending_index().await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("does not belong to indexed session")
+    );
+    assert!(storage.http_pending_page(None, 8).await.unwrap().is_empty());
+    assert_eq!(
+        storage
+            .store
+            .get(http_pending::NS_HTTP_PENDING_META, "version")
+            .await
+            .unwrap(),
+        None
+    );
+}
+
 /// Every row in every audit namespace, ordered, so a test can compare whole
 /// stores.
 async fn snapshot_namespaces(store: &dyn KvStore) -> Vec<(String, String, Vec<u8>)> {
@@ -633,6 +1130,8 @@ async fn snapshot_namespaces(store: &dyn KvStore) -> Vec<(String, String, Vec<u8
         NS_GLOBAL_METADATA,
         NS_SEGMENT_INDEX,
         NS_KEY_REGISTRY,
+        http_pending::NS_HTTP_PENDING,
+        http_pending::NS_HTTP_PENDING_META,
     ] {
         let mut keys = store.list_keys(namespace).await.unwrap();
         keys.sort();
@@ -678,7 +1177,7 @@ async fn a_mismatched_intent_head_is_refused_before_any_replay_write() {
     // index, head and commit marker still unwritten, so a replay that ran its
     // projection would change the store.
     let fault_store: Arc<dyn KvStore> = Arc::new(FailAfterAppendStageStore {
-        inner: Arc::clone(&backing),
+        inner: Arc::clone(&backing) as Arc<dyn KvStore>,
         stage: AppendFailureStage::Sequence,
         fired: AtomicBool::new(false),
     });
@@ -723,9 +1222,9 @@ async fn a_mismatched_intent_head_is_refused_before_any_replay_write() {
             store: Arc::clone(&fault_store),
         };
         let error = recovered
-            .recover_append_intents()
+            .prepare_http_pending_index()
             .await
-            .expect_err("a mismatched recorded head is refused");
+            .expect_err("startup refuses a mismatched recorded head before preparing the index");
         assert!(
             matches!(
                 &error,
@@ -1117,3 +1616,7 @@ async fn test_concurrent_stores_multi_thread() {
 
 #[path = "storage/index_binding_tests.rs"]
 mod index_binding_tests;
+
+#[cfg(not(target_family = "wasm"))]
+#[path = "storage/hosted_append_restart_tests.rs"]
+mod hosted_append_restart_tests;

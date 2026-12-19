@@ -52,6 +52,10 @@ async fn signed_listener_child() {
     state.profile_cache = Some(Arc::new(
         crate::profile_cache::PrincipalProfileCache::with_home(home),
     ));
+    state
+        .principal_directory
+        .register(principal.clone(), PrincipalUid::from_bytes([7; 32]))
+        .unwrap();
     state.session_token = Some(token.clone());
     state.cli_socket_listener = Some(Arc::new(tokio::sync::Mutex::new(listener)));
 

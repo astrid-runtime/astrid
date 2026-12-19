@@ -1,0 +1,140 @@
+//! The last guard may close only the projection it was issued for.
+use vstd::prelude::*;
+
+verus! {
+
+/// A full cache row cannot account for another mount handle.
+pub(super) fn increment_refs(previous: u64) -> (next: Option<u64>)
+    ensures next == if previous == u64::MAX { None } else { Some((previous + 1) as u64) },
+{
+    previous.checked_add(1)
+}
+
+/// A stale release cannot wrap the reference count or manufacture another guard.
+pub(super) fn decrement_refs(previous: u64) -> (next: Option<u64>)
+    ensures next == if previous == 0 { None } else { Some((previous - 1) as u64) },
+{
+    previous.checked_sub(1)
+}
+
+pub(super) fn begin_close(previous_refs: u64, matches_cache: bool) -> (admitted: bool)
+    ensures admitted == (previous_refs == 1 && matches_cache),
+{
+    previous_refs == 1 && matches_cache
+}
+
+/// Fence the original row before the native caller releases its cache guard.
+pub(super) fn fence_last_reference<P: ?Sized, Fence: FnOnce(&P)>(
+    selected: &P, previous_refs: u64, matches_cache: bool, fence: Fence,
+) -> (admitted: bool)
+    requires previous_refs == 1 && matches_cache ==> fence.requires((selected,)),
+    ensures admitted == (previous_refs == 1 && matches_cache),
+        admitted ==> fence.ensures((selected,), ()),
+{
+    if !begin_close(previous_refs, matches_cache) {
+        return false;
+    }
+    fence(selected);
+    true
+}
+
+/// Only a selected entry without a cleanup fence may be reused.
+pub(super) fn reuse_projection<P>(selected: Option<P>, cleanup_failed: bool)
+    -> (reusable: Option<P>)
+    ensures reusable == if cleanup_failed { None } else { selected },
+{
+    if cleanup_failed { None } else { selected }
+}
+
+/// Retain the selected projection only after observing its providers.
+pub(super) fn retain_live_projection<P: ?Sized, E, Closed, Observe, Retain>(
+    selected: &P, closing: bool, closed: Closed, observe: Observe, retain: Retain,
+) -> (result: Result<(), E>)
+    where Closed: FnOnce() -> E, Observe: FnOnce(&P) -> Result<(), E>, Retain: FnOnce(&P) -> Result<(), E>,
+    requires closing ==> closed.requires(()),
+        !closing ==> observe.requires((selected,)),
+        !closing && observe.ensures((selected,), Ok(())) ==> retain.requires((selected,)),
+    ensures if closing { result matches Err(error) && closed.ensures((), error) } else {
+        (result.is_err() && observe.ensures((selected,), result))
+            || (observe.ensures((selected,), Ok(())) && retain.ensures((selected,), result))
+    },
+{
+    if closing {
+        return Err(closed());
+    }
+    observe(selected)?;
+    retain(selected)
+}
+
+/// Publish a mount handle only after retaining the exact selected projection.
+pub(super) fn retain_then_publish<P, E, R, Retain, Publish>(
+    selected: P, retain: Retain, publish: Publish,
+) -> (result: Result<R, E>)
+    where Retain: FnOnce(&P) -> Result<(), E>, Publish: FnOnce(P) -> R,
+    requires retain.requires((&selected,)),
+        retain.ensures((&selected,), Ok(())) ==> publish.requires((selected,)),
+    ensures match result {
+        Ok(handle) => retain.ensures((&selected,), Ok(()))
+            && publish.ensures((selected,), handle),
+        Err(error) => retain.ensures((&selected,), Err(error)),
+    },
+{
+    retain(&selected)?;
+    Ok(publish(selected))
+}
+
+/// Preserve a failed teardown as a retry fence on the original row.
+pub(super) fn complete_teardown<P: ?Sized, Failed: FnOnce(&P)>(
+    selected: &P, cleanup_ok: bool, failed: Failed,
+) -> (can_evict: bool)
+    requires !cleanup_ok ==> failed.requires((selected,)),
+    ensures can_evict == cleanup_ok,
+        !cleanup_ok ==> failed.ensures((selected,), ()),
+{
+    if !cleanup_ok {
+        failed(selected);
+    }
+    cleanup_ok
+}
+
+/// Remove only the observed cache row after successful cleanup.
+pub(super) fn evict_if_closed<M, K, P: ?Sized, Matches, Evict>(
+    cache: M, key: &K, selected: &P, cleanup_ok: bool, matches: Matches, evict: Evict,
+) -> (evicted: bool)
+    where Matches: FnOnce(&M, &K, &P) -> bool, Evict: FnOnce(M, &K, &P),
+    requires cleanup_ok ==> matches.requires((&cache, key, selected)),
+        cleanup_ok && matches.ensures((&cache, key, selected), true) ==> evict.requires((cache, key, selected)),
+    ensures !cleanup_ok ==> !evicted,
+        cleanup_ok ==> matches.ensures((&cache, key, selected), evicted),
+        evicted ==> evict.ensures((cache, key, selected), ()),
+{
+    if !cleanup_ok || !remove_closed_projection(cleanup_ok, matches(&cache, key, selected)) {
+        return false;
+    }
+    evict(cache, key, selected);
+    true
+}
+
+/// A retry may clear its fence only after removing its selected cache row.
+pub(super) fn remove_then_clear_fence<M, K, P: ?Sized, Remove, Clear>(
+    cache: M, key: &K, selected: &P, clear_fence: bool, remove: Remove, clear: Clear,
+)
+    where Remove: FnOnce(M, &K, &P), Clear: FnOnce(&P),
+    requires remove.requires((cache, key, selected)),
+        clear_fence && remove.ensures((cache, key, selected), ()) ==> clear.requires((selected,)),
+    ensures remove.ensures((cache, key, selected), ()),
+        clear_fence ==> clear.ensures((selected,), ()),
+{
+    remove(cache, key, selected);
+    if clear_fence {
+        clear(selected);
+    }
+}
+
+pub(super) fn remove_closed_projection(cleanup_ok: bool, matches_cache: bool) -> (remove: bool)
+    ensures remove == (cleanup_ok && matches_cache),
+{
+    cleanup_ok && matches_cache
+}
+
+}

@@ -12,78 +12,46 @@ use std::sync::Arc;
 #[cfg(not(target_family = "wasm"))]
 mod hosted;
 
+mod read_cursor;
 mod vectored;
 
 #[cfg(not(target_family = "wasm"))]
 pub use hosted::HostedFileVolume;
+#[cfg(all(test, unix))]
+pub(crate) use hosted::fail_next_test_directory_sync;
+#[cfg(test)]
+pub(crate) use hosted::{AFTER_FOOTER_TEST_HOOK, BEFORE_FOOTER_TEST_HOOK, set_test_swap_hook};
 
 #[cfg(all(test, not(target_family = "wasm")))]
 pub(crate) use hosted::write_record_payloads;
 
-const MAX_REGION_NAME_BYTES: usize = 512;
+mod region_key;
+pub use region_key::VolumeRegion;
+#[cfg(verus_keep_ghost)]
+pub(crate) use region_key::portable_region_bytes;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use region_key::{
+    MAX_REGION_NAME_BYTES, decode_region_text, identical_journal_bytes, invalid_region_name,
+};
 
-/// Validated, portable name of one byte-addressable volume region.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct VolumeRegion(String);
-
-impl VolumeRegion {
-    /// Construct a portable region name.
-    ///
-    /// # Errors
-    ///
-    /// Rejects empty names, absolute names, traversal, empty components,
-    /// backslashes, control characters, and names beyond the format limit.
-    pub fn new(name: impl Into<String>) -> io::Result<Self> {
-        let name = name.into();
-        if name.is_empty()
-            || name.len() > MAX_REGION_NAME_BYTES
-            || name.starts_with('/')
-            || name.ends_with('/')
-            || name.contains('\\')
-            || name.chars().any(char::is_control)
-            || name
-                .split('/')
-                .any(|part| part.is_empty() || part == "." || part == "..")
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("invalid Astrid volume region name {name:?}"),
-            ));
-        }
-        Ok(Self(name))
-    }
-
-    /// Borrow the canonical UTF-8 region name.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-/// One path-free namespace mutation committed as part of a volume transaction.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum VolumeMetadataMutation {
-    /// Move `source` to an absent `destination`.
-    Rename {
-        /// Existing region to move.
-        source: VolumeRegion,
-        /// Absent name that becomes current.
-        destination: VolumeRegion,
-    },
-    /// Move `source` over an existing `destination`.
-    Replace {
-        /// Existing prepared region to move.
-        source: VolumeRegion,
-        /// Existing current name to replace.
-        destination: VolumeRegion,
-    },
-}
+mod metadata_mutation;
+pub use metadata_mutation::VolumeMetadataMutation;
 
 /// Minimal durable media contract required by the Astrid store.
 ///
 /// Implementations must serialize mutations, preserve exact byte offsets, and
 /// make all preceding mutations durable when [`Self::sync`] succeeds.
 pub trait AstridVolume: fmt::Debug + Send + Sync {
+    /// Check that this provider still owns its configured backing.
+    ///
+    /// Providers with an external namespace should reject a detached or
+    /// replaced backing. A provider without one can use the default.
+    /// # Errors
+    /// Returns the provider's binding or I/O error.
+    fn check_backing(&self) -> io::Result<()> {
+        Ok(())
+    }
+
     /// Ensure a region exists, optionally rejecting an existing region.
     ///
     /// # Errors
@@ -266,6 +234,10 @@ impl fmt::Debug for VolumeFile {
 }
 
 impl VolumeFile {
+    pub(crate) fn shares_container(&self, volume: &Arc<dyn AstridVolume>) -> bool {
+        Arc::ptr_eq(&self.volume, volume)
+    }
+
     /// Open or create a volume region.
     ///
     /// # Errors
@@ -386,14 +358,11 @@ impl VolumeFile {
 
 impl Read for VolumeFile {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let read = self
-            .volume
-            .read_region_at(&self.region, self.cursor, buffer)?;
-        self.cursor = self
-            .cursor
-            .checked_add(read as u64)
-            .ok_or_else(|| io::Error::other("volume cursor overflow"))?;
-        Ok(read)
+        read_cursor::read(
+            &mut self.cursor,
+            |offset| self.volume.read_region_at(&self.region, offset, buffer),
+            || io::Error::other("volume cursor overflow"),
+        )
     }
 }
 

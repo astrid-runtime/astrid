@@ -29,6 +29,40 @@ fn content_with_engine() -> (Arc<TestContent>, Arc<TestEngine>) {
 }
 
 #[test]
+fn filesystem_replacement_publishes_only_to_the_selected_owner_and_branch() {
+    let content = content();
+    let owner = owner();
+    let other = StateOwner::Principal(PrincipalUid::from_bytes([8; 32]));
+    let backing = crate::AstridFilesystem::new(Arc::clone(&content), owner);
+    let foreign = crate::AstridFilesystem::new(Arc::clone(&content), other);
+    let path = FilesystemPath::new("café-資料").unwrap();
+    backing.write(&path, b"base").unwrap();
+    foreign.write(&path, b"else").unwrap();
+
+    let branches = WorkspaceBranchStore::new(Arc::clone(&content));
+    let first = WorkspaceUid::from_bytes([1; 16]);
+    let second = WorkspaceUid::from_bytes([2; 16]);
+    branches.begin_with_uid(&owner, first).unwrap();
+    branches.begin_with_uid(&owner, second).unwrap();
+    branches
+        .filesystem(owner, first)
+        .write(&path, b"selected")
+        .unwrap();
+
+    let key = ContentName::new(path.as_str()).unwrap();
+    assert_eq!(
+        branches.read(&owner, first, &key).unwrap().unwrap(),
+        b"selected"
+    );
+    assert_eq!(
+        branches.read(&owner, second, &key).unwrap().unwrap(),
+        b"base"
+    );
+    assert_eq!(content.read(&owner, &key).unwrap().unwrap(), b"base");
+    assert_eq!(content.read(&other, &key).unwrap().unwrap(), b"else");
+}
+
+#[test]
 fn workspace_streaming_preserves_base_and_failed_source_does_not_publish() {
     use std::io::{self, Read};
     struct Failing;
@@ -89,22 +123,40 @@ fn workspace_streaming_replacement_checks_original_object_after_staging() {
 
     let mut replaced = false;
     let reader = &b"next"[..];
-    branches
+    let committed = branches
         .replace_streaming(&owner, id, &name, original, reader)
         .unwrap();
-    let current = branches.open_read(&owner, id, &name).unwrap().unwrap();
+    assert_eq!(content.header(&owner).unwrap().root, Some(committed));
+    let unchanged = branches
+        .replace_streaming(
+            &owner,
+            id,
+            &name,
+            branches
+                .describe_name(&owner, id, &name)
+                .unwrap()
+                .unwrap()
+                .file(),
+            &b"next"[..],
+        )
+        .unwrap();
+    assert_eq!(unchanged, committed);
+    let current = branches
+        .describe_name(&owner, id, &name)
+        .unwrap()
+        .unwrap()
+        .file();
 
     let reader = OnRead(
         Some(|| {
             branches.write(&owner, id, &name, b"peer").unwrap();
-            assert_eq!(current.read_range(0, 4).unwrap(), b"next");
             replaced = true;
         }),
         &b"lost"[..],
     );
     assert!(
         branches
-            .replace_streaming(&owner, id, &name, current.descriptor().file(), reader)
+            .replace_streaming(&owner, id, &name, current, reader)
             .is_err()
     );
     assert!(replaced);
@@ -822,134 +874,5 @@ async fn durable_reopen_retains_live_branch_dag() {
     );
 }
 
-#[test]
-fn workspace_file_rename_resolves_pending_catalog_nodes() {
-    let content = content();
-    let branches = WorkspaceBranchStore::new(Arc::clone(&content));
-    let owner = owner();
-    let id = WorkspaceUid::from_bytes([91; 16]);
-    branches.begin_with_uid(&owner, id).unwrap();
-    let fs = branches.filesystem(owner, id);
-    for name in ["alpha", "beta", "gamma"] {
-        fs.write(&FilesystemPath::new(name).unwrap(), name.as_bytes())
-            .unwrap();
-    }
-    fs.rename(
-        &FilesystemPath::new("alpha").unwrap(),
-        &FilesystemPath::new("delta").unwrap(),
-    )
-    .unwrap();
-    assert_eq!(
-        fs.read(
-            &FilesystemPath::new("delta").unwrap(),
-            0,
-            u64::try_from(b"alpha".len()).unwrap(),
-        )
-        .unwrap(),
-        b"alpha"
-    );
-    assert!(fs.stat(&FilesystemPath::new("alpha").unwrap()).is_err());
-    for name in ["beta", "gamma"] {
-        assert_eq!(
-            fs.read(
-                &FilesystemPath::new(name).unwrap(),
-                0,
-                u64::try_from(name.len()).unwrap(),
-            )
-            .unwrap(),
-            name.as_bytes()
-        );
-    }
-    assert!(content.list_prefix(&owner, "").unwrap().is_empty());
-    fs.promote().unwrap();
-    assert_eq!(
-        content
-            .read(&owner, &ContentName::new("delta").unwrap())
-            .unwrap(),
-        Some(b"alpha".to_vec())
-    );
-}
-
-#[test]
-fn workspace_rename_preserves_authenticated_principal_binding() {
-    let content = content();
-    let branches = WorkspaceBranchStore::new(Arc::clone(&content));
-    let owner = owner();
-    let binding_uid = PrincipalUid::from_bytes([0x93; 32]);
-    let prefix = ContentName::new("workspace").unwrap();
-    let id = WorkspaceUid::from_bytes([0x94; 16]);
-    branches
-        .begin_for_uid_at(&owner, binding_uid, id, prefix.clone())
-        .unwrap();
-    let fs = branches.filesystem(owner, id);
-    fs.write(&FilesystemPath::new("before").unwrap(), b"bound")
-        .unwrap();
-    fs.rename(
-        &FilesystemPath::new("before").unwrap(),
-        &FilesystemPath::new("after").unwrap(),
-    )
-    .unwrap();
-
-    assert_eq!(
-        branches.describe(&owner, id).unwrap().binding_uid(),
-        Some(binding_uid)
-    );
-    assert!(
-        branches
-            .binding_for_uid(&owner, binding_uid, &prefix)
-            .unwrap()
-            .is_some()
-    );
-    fs.write(&FilesystemPath::new("next").unwrap(), b"still bound")
-        .unwrap();
-    assert_eq!(
-        fs.read(&FilesystemPath::new("after").unwrap(), 0, 5)
-            .unwrap(),
-        b"bound"
-    );
-}
-
-#[test]
-fn workspace_subtree_replacement_resolves_all_pending_catalog_mutations() {
-    let content = content();
-    let branches = WorkspaceBranchStore::new(Arc::clone(&content));
-    let owner = owner();
-    let id = WorkspaceUid::from_bytes([92; 16]);
-    branches.begin_with_uid(&owner, id).unwrap();
-    let fs = branches.filesystem(owner, id);
-    for name in ["old", "new"] {
-        fs.create_dir(&FilesystemPath::new(name).unwrap()).unwrap();
-    }
-    for name in ["old/alpha", "old/beta", "untouched"] {
-        fs.write(&FilesystemPath::new(name).unwrap(), name.as_bytes())
-            .unwrap();
-    }
-    fs.rename_replacing(
-        &FilesystemPath::new("old").unwrap(),
-        &FilesystemPath::new("new").unwrap(),
-    )
-    .unwrap();
-    for (name, bytes) in [
-        ("new/alpha", "old/alpha"),
-        ("new/beta", "old/beta"),
-        ("untouched", "untouched"),
-    ] {
-        assert_eq!(
-            fs.read(
-                &FilesystemPath::new(name).unwrap(),
-                0,
-                u64::try_from(bytes.len()).unwrap(),
-            )
-            .unwrap(),
-            bytes.as_bytes()
-        );
-    }
-    assert!(fs.stat(&FilesystemPath::new("old").unwrap()).is_err());
-    fs.promote().unwrap();
-    assert_eq!(
-        content
-            .read(&owner, &ContentName::new("new/alpha").unwrap())
-            .unwrap(),
-        Some(b"old/alpha".to_vec())
-    );
-}
+#[path = "catalog_tests.rs"]
+mod catalog_tests;

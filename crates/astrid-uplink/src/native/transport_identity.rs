@@ -1,0 +1,104 @@
+//! Match the immutable principal incarnation carried by a native connection.
+
+use vstd::prelude::*;
+
+verus! {
+
+/// Associate the client request with the provenance selected by the host.
+pub(super) fn bind_ingress<'a, Request, Session, Provenance, Stamp>(
+    request: Request, session: &'a Session, stamp: Stamp,
+) -> (out: (Request, Provenance))
+    where Stamp: FnOnce(&'a Session) -> Provenance,
+    requires stamp.requires((session,)),
+    ensures out.0 == request, stamp.ensures((session,), out.1),
+{
+    (request, stamp(session))
+}
+
+pub(super) fn same_uid(expected: &[u8; 32], observed: Option<&[u8; 32]>) -> (matches: bool)
+    ensures matches == (observed matches Some(uid) && uid@ == expected@),
+{
+    let Some(uid) = observed else { return false; };
+    if uid.as_slice() != expected.as_slice() { return false; }
+    assert(uid@ =~= expected@);
+    true
+}
+
+/// Match the optional immutable owner on both sides of a queue binding.
+pub(super) fn same_captured_uid(left: Option<&[u8; 32]>, right: Option<&[u8; 32]>) -> (matches: bool)
+    ensures matches == match left {
+        Some(uid) => right matches Some(peer) && peer@ == uid@,
+        None => right.is_none(),
+    },
+{
+    match left {
+        Some(uid) => same_uid(uid, right),
+        None => right.is_none(),
+    }
+}
+
+/// Admit a connection observation and optional reply address together.
+pub(super) fn allows(
+    captured: Option<&[u8; 32]>,
+    live: Option<&[u8; 32]>,
+    reply: Option<&[u8; 32]>,
+    must_capture: bool,
+) -> (allowed: bool)
+    ensures allowed == match captured {
+        Some(uid) => (live matches Some(current) && current@ == uid@)
+            && (match reply { Some(target) => target@ == uid@, None => true }),
+        None => !must_capture && reply.is_none(),
+    },
+{
+    let Some(uid) = captured else { return !must_capture && reply.is_none(); };
+    if !same_uid(uid, live) { return false; }
+    match reply {
+        Some(target) => same_uid(target, Some(uid)),
+        None => true,
+    }
+}
+
+/// Match the complete signed target to the session that gates this poll.
+pub(super) fn matches_session(
+    principal: &str,
+    fingerprint: Option<&str>,
+    captured: Option<u128>,
+    session_principal: &str,
+    session_fingerprint: &str,
+    session_registration: Option<u128>,
+) -> (matches: bool)
+    ensures matches == (principal@ == session_principal@
+        && (fingerprint matches Some(key) && key@ == session_fingerprint@)
+        && captured == session_registration),
+{
+    principal == session_principal
+        && match fingerprint { Some(key) => key == session_fingerprint, None => false }
+        && captured == session_registration
+}
+
+/// Consume the pending effect so a scope cannot poll it twice.
+pub(super) fn take_poll<F>(operation: &mut Option<F>) -> (claimed: Option<F>)
+    ensures claimed == *old(operation), final(operation).is_none(),
+{
+    operation.take()
+}
+
+/// Hand one pending socket poll to the device guard. Later visits leave its
+/// first outcome intact, including a refusal from a retired device.
+pub(super) fn poll_once_under_device_guard<F, T, Guard>(
+    operation: &mut Option<F>, outcome: &mut Option<T>, guard: Guard,
+)
+    where Guard: FnOnce(F) -> Option<T>,
+    requires forall|poll: F| *old(operation) == Some(poll) ==> guard.requires((poll,)),
+    ensures
+        final(operation).is_none(),
+        old(operation).is_none() ==> *final(outcome) == *old(outcome),
+        forall|poll: F| *old(operation) == Some(poll)
+            ==> guard.ensures((poll,), *final(outcome)),
+{
+    if let Some(poll) = take_poll(operation) {
+        *outcome = guard(poll);
+    }
+}
+
+}

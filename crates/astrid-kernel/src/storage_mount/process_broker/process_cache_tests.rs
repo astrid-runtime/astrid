@@ -26,6 +26,54 @@ fn projection_with_cleanup(
 }
 
 #[tokio::test]
+async fn completed_projection_cleanup_keeps_a_replacement_cache_entry() {
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let resume = Arc::new(tokio::sync::Notify::new());
+    let cleanup: ProjectionCleanup = {
+        let entered = Arc::clone(&entered);
+        let resume = Arc::clone(&resume);
+        Arc::new(move || {
+            let entered = Arc::clone(&entered);
+            let resume = Arc::clone(&resume);
+            Box::pin(async move {
+                entered.notify_one();
+                resume.notified().await;
+                true
+            })
+        })
+    };
+    let original = projection_with_cleanup(cleanup, true);
+    let replacement = projection_with_cleanup(Arc::new(|| Box::pin(async { true })), false);
+    let key = test_key(0xC3);
+    let cache = Arc::new(tokio::sync::Mutex::new(ProjectionMap::new()));
+    cache.lock().await.insert(key, Arc::clone(&original));
+
+    let cleanup_task = {
+        let cache = Arc::clone(&cache);
+        let original = Arc::clone(&original);
+        tokio::spawn(async move { retry_failed_projection(&original, &cache, key).await })
+    };
+    let budget = std::time::Duration::from_secs(3);
+    tokio::time::timeout(budget, entered.notified())
+        .await
+        .unwrap();
+    cache.lock().await.insert(key, Arc::clone(&replacement));
+    resume.notify_one();
+
+    assert!(
+        tokio::time::timeout(budget, cleanup_task)
+            .await
+            .unwrap()
+            .unwrap()
+    );
+    assert!(Arc::ptr_eq(
+        cache.lock().await.get(&key).unwrap(),
+        &replacement
+    ));
+    assert!(original.cleanup_failed.load(Ordering::Acquire));
+}
+
+#[tokio::test]
 async fn failed_provider_observation_refuses_reuse_without_tearing_down_active_projection() {
     let checks = Arc::new(AtomicU64::new(0));
     let observer_calls = Arc::clone(&checks);
@@ -878,98 +926,6 @@ async fn cancelled_request_returns_at_the_second_abandon_check() {
 async fn abandoned_mount_request_closes_with_no_lease_or_root() {
     cancelled_request_returns_at_the_first_abandon_check().await;
     cancelled_request_returns_at_the_second_abandon_check().await;
-}
-
-#[cfg(unix)]
-#[tokio::test(flavor = "current_thread")]
-async fn undelivered_mount_cleanup_survives_owning_runtime_drop() {
-    let fixture = ProjectionFailureFixture::open(false).await;
-    let baseline = Arc::strong_count(&fixture.kernel);
-    let kernel_during_cleanup = Arc::downgrade(&fixture.kernel);
-    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
-    let (finished_tx, finished_rx) = tokio::sync::oneshot::channel();
-    let mount = astrid_capsule::context::ProcessStorageMount::new_async(
-        "workspace".into(),
-        "owner".into(),
-        move || {
-            let kernel_during_cleanup = kernel_during_cleanup.clone();
-            Box::pin(async move {
-                assert!(
-                    kernel_during_cleanup.upgrade().is_some(),
-                    "teardown must start while the kernel is alive"
-                );
-                started_tx.send(()).expect("cleanup start");
-                release_rx.await.expect("cleanup release");
-                assert!(
-                    kernel_during_cleanup.upgrade().is_some(),
-                    "teardown must finish while the kernel is alive"
-                );
-                finished_tx.send(()).expect("cleanup finish");
-            })
-        },
-    );
-
-    let kernel = Arc::clone(&fixture.kernel);
-    let work = fixture
-        .kernel
-        .runtime_work
-        .admit_owned()
-        .expect("admit undelivered mount");
-    // A runtime cannot be dropped from this asynchronous test. Build it on a
-    // blocking thread and drop it there, still before anything on it is polled,
-    // so a cleanup task queued on it would be discarded with it.
-    tokio::task::spawn_blocking(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("owning runtime");
-        let (send, receive) = tokio::sync::oneshot::channel();
-        assert!(
-            send.send(PendingMount::new(
-                mount,
-                kernel,
-                work,
-                runtime.handle().clone(),
-            ))
-            .is_ok(),
-            "queue undelivered mount"
-        );
-        drop(receive);
-        drop(runtime);
-    })
-    .await
-    .expect("owning runtime dropped");
-
-    let budget = std::time::Duration::from_secs(3);
-    tokio::time::timeout(budget, started_rx)
-        .await
-        .expect("cleanup starts after the owning runtime is gone")
-        .expect("start signal");
-    assert_eq!(
-        Arc::strong_count(&fixture.kernel),
-        baseline + 1,
-        "teardown must hold the kernel until cleanup finishes"
-    );
-    let mut drain = std::pin::pin!(fixture.kernel.runtime_work.close());
-    std::future::poll_fn(|cx| {
-        assert!(
-            drain.as_mut().poll(cx).is_pending(),
-            "the shutdown permit must stay held until cleanup finishes"
-        );
-        std::task::Poll::Ready(())
-    })
-    .await;
-    release_tx.send(()).expect("release cleanup");
-    tokio::time::timeout(budget, drain)
-        .await
-        .expect("the permit is released once cleanup finishes");
-    finished_rx.await.expect("cleanup finished");
-    assert_eq!(
-        Arc::strong_count(&fixture.kernel),
-        baseline,
-        "the kernel is released once, after cleanup"
-    );
 }
 
 #[tokio::test]

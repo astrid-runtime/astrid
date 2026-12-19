@@ -12,11 +12,11 @@ use crate::storage_model::{
 use super::{
     ARENA_FILE, ARENA_MAGIC, ArenaLocation, DurableEngine, DurableError, DurableFiles,
     DurableInner, FaultPoint, File, INDEX_FILE, IndexState, PersistentObjectIdentity,
-    PrincipalCodec, ROOT_FILE, ROOT_MAGIC, RecoveryLimits, append_frame,
-    create_private_file_capability, decode_object_frame, encode_object_frame, encode_root_snapshot,
-    ensure_payload_limit, io_error, live_files_mut, materialize_closure, open_directory_capability,
-    open_rw_capability, read_indexed_object, recover_arena, recover_roots, replace_index,
-    replace_volume_index, scan_frames, sync_store_directory_capability,
+    PrincipalCodec, ROOT_FILE, RecoveryLimits, append_frame, create_private_file_capability,
+    decode_object_frame, encode_object_frame, ensure_payload_limit, io_error, live_files_mut,
+    materialize_closure, open_directory_capability, open_rw_capability, read_indexed_object,
+    recover_arena, recover_roots, replace_index, replace_volume_index, scan_frames,
+    sync_store_directory_capability,
 };
 use crate::engine::refinery::{EngineCompactionPass, NativeArenaCompactionPass};
 
@@ -33,6 +33,7 @@ pub(super) const ROOTS_PREVIOUS: &str = "roots.journal.previous";
 mod evidence;
 mod facts;
 mod outbox;
+mod pair_selection;
 mod policy;
 mod proof;
 mod recovery;
@@ -43,8 +44,8 @@ use facts::{encode_current_roots, encode_retained_roots};
 pub use policy::{CompactionRetainedRoot, CompactionRetention, CompactionRootKind};
 pub use proof::{DeterministicCompactionProofVerifier, deterministic_compaction_proof};
 use recovery::{
-    backup_active, cleanup_without_intent, prepare_finish_compaction, promote_compacting,
-    remove_compaction_intent, write_compaction_intent,
+    backup_active, cleanup_without_intent, finish_compaction, promote_compacting,
+    write_compaction_intent,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -621,9 +622,9 @@ where
             ));
         }
         self.fail_if(FaultPoint::AfterCompactionEvidenceReady)?;
-        prepare_finish_compaction(self.hosted_directory()?)?;
-        self.fail_if(FaultPoint::BeforeCompactionIntentRemoval)?;
-        remove_compaction_intent(self.hosted_directory()?)?;
+        finish_compaction(self.hosted_directory()?, || {
+            self.fail_if(FaultPoint::BeforeCompactionIntentRemoval)
+        })?;
         Ok(CompactionReport {
             objects_before: prepared.objects_before,
             objects_after: prepared.objects_after,
@@ -812,24 +813,64 @@ where
         journal: &mut impl super::DurableIo,
         roots: &BTreeMap<P, RootState>,
     ) -> Result<(), DurableError> {
+        use super::journal_payload::WriteError;
+
         let roots = encoded_roots(roots, &self.principal_codec)?;
-        let payload = encode_root_snapshot(self.identity.scheme(), &roots)?;
-        ensure_payload_limit(ROOT_FILE, 0, payload.len(), self.limits)?;
-        append_frame(journal, ROOT_MAGIC, &payload)?;
+        super::journal_payload::append_snapshot(
+            journal,
+            &roots,
+            self.identity.scheme().into(),
+            self.limits.max_frame_bytes,
+            super::format::frame_checksum,
+        )
+        .map_err(|error| match error {
+            WriteError::Order => super::corrupt(
+                ROOT_FILE,
+                0,
+                "root snapshot principals are not strictly ordered",
+            ),
+            WriteError::Size(declared) => DurableError::FrameTooLarge {
+                file: ROOT_FILE,
+                offset: 0,
+                declared,
+                limit: self.limits.max_frame_bytes,
+            },
+            WriteError::Frame(error) => super::format::single_frame_error(error),
+        })?;
         journal
             .durable_sync_data()
             .map_err(|source| io_error("flush compacted root snapshot", source))
     }
 
     fn promote_replacement_files(&self) -> Result<(), DurableError> {
-        backup_active(self.hosted_directory()?, ARENA_FILE, ARENA_PREVIOUS)?;
-        self.fail_if(FaultPoint::AfterCompactionArenaBackup)?;
-        promote_compacting(self.hosted_directory()?, ARENA_COMPACTING, ARENA_FILE)?;
-        self.fail_if(FaultPoint::AfterCompactionArenaPromote)?;
-        backup_active(self.hosted_directory()?, ROOT_FILE, ROOTS_PREVIOUS)?;
-        self.fail_if(FaultPoint::AfterCompactionRootsBackup)?;
-        promote_compacting(self.hosted_directory()?, ROOTS_COMPACTING, ROOT_FILE)?;
-        self.fail_if(FaultPoint::AfterCompactionRootsPromote)
+        use pair_selection::PromotionStep;
+
+        let directory = self.hosted_directory()?;
+        for index in 0..4 {
+            let Some(step) = pair_selection::promotion_step(index) else {
+                break;
+            };
+            let boundary = match step {
+                PromotionStep::BackupArena => {
+                    backup_active(directory, ARENA_FILE, ARENA_PREVIOUS)?;
+                    FaultPoint::AfterCompactionArenaBackup
+                },
+                PromotionStep::PromoteArena => {
+                    promote_compacting(directory, ARENA_COMPACTING, ARENA_FILE)?;
+                    FaultPoint::AfterCompactionArenaPromote
+                },
+                PromotionStep::BackupJournal => {
+                    backup_active(directory, ROOT_FILE, ROOTS_PREVIOUS)?;
+                    FaultPoint::AfterCompactionRootsBackup
+                },
+                PromotionStep::PromoteJournal => {
+                    promote_compacting(directory, ROOTS_COMPACTING, ROOT_FILE)?;
+                    FaultPoint::AfterCompactionRootsPromote
+                },
+            };
+            self.fail_if(boundary)?;
+        }
+        Ok(())
     }
 
     fn open_replacement_files(&self) -> Result<ReplacementState<P>, DurableError> {
@@ -883,17 +924,28 @@ fn encoded_roots<P: Ord, C: PrincipalCodec<P>>(
 }
 
 pub(super) fn root_journal_digest(file: &mut File) -> Result<[u8; 32], DurableError> {
-    let position = file
-        .stream_position()
-        .map_err(|source| io_error("capture root journal position", source))?;
-    file.seek(SeekFrom::Start(0))
-        .map_err(|source| io_error("seek root journal for placement digest", source))?;
-    let mut hasher = blake3::Hasher::new_derive_key("astrid gc placement root journal digest v1");
-    std::io::copy(file, &mut hasher)
-        .map_err(|source| io_error("hash root journal placement", source))?;
-    file.seek(SeekFrom::Start(position))
-        .map_err(|source| io_error("restore root journal position", source))?;
-    Ok(*hasher.finalize().as_bytes())
+    let (_, digest, _) = pair_selection::digest_journal(
+        file,
+        |file| {
+            let position = file
+                .stream_position()
+                .map_err(|source| io_error("capture root journal position", source))?;
+            Ok((file, position))
+        },
+        |file, offset| {
+            file.seek(SeekFrom::Start(offset))
+                .map_err(|source| io_error("seek root journal for placement digest", source))?;
+            Ok::<_, DurableError>(file)
+        },
+        |file| {
+            let mut hasher =
+                blake3::Hasher::new_derive_key("astrid gc placement root journal digest v1");
+            std::io::copy(file, &mut hasher)
+                .map_err(|source| io_error("hash root journal placement", source))?;
+            Ok((file, *hasher.finalize().as_bytes()))
+        },
+    )?;
+    Ok(digest)
 }
 
 fn validate_replacement<P, I, C>(

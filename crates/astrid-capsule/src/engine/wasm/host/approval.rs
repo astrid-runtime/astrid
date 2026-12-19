@@ -5,6 +5,7 @@
 //! then the shared [`AllowanceStore`] (instant path), then publishes an
 //! [`ApprovalRequired`] IPC event and blocks until the frontend responds.
 
+use super::consent_reply::{self, Decision, Destination, Writer};
 use crate::audit_sink::HostApprovalScope;
 use crate::engine::wasm::bindings::astrid::approval::host::{
     self as approval, ApprovalDecision, ApprovalRequest, ApprovalResponse, ErrorCode,
@@ -134,30 +135,117 @@ fn approval_location(state: &HostState) -> CommandApprovalLocation {
     }
 }
 
-/// An Always response is truthful only after its profile write succeeds.
-/// Failed persistence is an error, not a silently downgraded approval.
-fn persist_always(
-    state: &HostState,
-    principal: &PrincipalId,
-    action: &str,
-) -> Result<(), ErrorCode> {
-    let cache = state
+fn grant_destination(state: &HostState) -> Result<Destination<&str>, ErrorCode> {
+    state
         .profile_cache
         .as_ref()
         .ok_or(ErrorCode::StoreUnavailable)?;
-    let persisted = match approval_location(state) {
-        CommandApprovalLocation::AstridWorkspace => {
-            cache.persist_astrid_command_always(principal, action)
-        },
+    match approval_location(state) {
+        CommandApprovalLocation::AstridWorkspace => Ok(Destination::AstridWorkspace),
         CommandApprovalLocation::Hosted => {
-            let workspace = hosted_workspace_identity(state)?;
-            cache.persist_command_always(principal, action, Some(workspace))
+            Ok(Destination::Hosted(hosted_workspace_identity(state)?))
         },
-    };
-    persisted.map_err(|error| {
-        tracing::warn!(%error, "Cannot persist Always approval");
-        ErrorCode::StoreUnavailable
-    })
+    }
+}
+
+struct CommandGrants<'a> {
+    state: &'a HostState,
+    responder: &'a IpcMessage,
+}
+
+impl<'a> CommandGrants<'a> {
+    fn devices(
+        &self,
+        owner: &PrincipalId,
+    ) -> Result<[astrid_events::ipc::DeviceStamp<'a>; 2], ErrorCode> {
+        let mut devices = [Default::default(); 2];
+        for (slot, message) in devices
+            .iter_mut()
+            .zip([self.state.caller_context.as_ref(), Some(self.responder)])
+        {
+            if let Some(message) = message {
+                let stamp = message.device_stamp();
+                if stamp.fingerprint.is_some()
+                    && message.principal.as_deref() != Some(owner.as_str())
+                {
+                    return Err(ErrorCode::StoreUnavailable);
+                }
+                *slot = stamp;
+            }
+        }
+        Ok(devices)
+    }
+
+    fn session(
+        &self,
+        outcome: Decision,
+        owner: &PrincipalId,
+        install: impl FnOnce() -> Result<(), ErrorCode>,
+    ) -> Result<(), ErrorCode> {
+        let caller = self
+            .state
+            .caller_context
+            .as_ref()
+            .map(IpcMessage::device_stamp)
+            .unwrap_or_default();
+        let responder = self.responder.device_stamp();
+        let route = consent_reply::session_route(
+            outcome,
+            (caller.fingerprint, caller.registration),
+            (responder.fingerprint, responder.registration),
+        );
+        consent_reply::apply_session(
+            route,
+            install,
+            Ok(()),
+            |install| install(),
+            |install| {
+                self.state
+                    .profile_cache
+                    .as_ref()
+                    .ok_or(ErrorCode::StoreUnavailable)?
+                    .with_session_devices(owner, self.devices(owner)?, None, install)
+                    .map_err(|_| ErrorCode::StoreUnavailable)?
+            },
+        )
+    }
+
+    fn write(
+        &self,
+        owner: &PrincipalId,
+        family: &str,
+        path: Option<&str>,
+        location: CommandApprovalLocation,
+    ) -> Result<(), ErrorCode> {
+        let cache = self
+            .state
+            .profile_cache
+            .as_ref()
+            .ok_or(ErrorCode::StoreUnavailable)?;
+        let devices = self.devices(owner)?;
+        cache
+            .persist_command_at(owner, family, path, location, devices)
+            .map_err(|error| {
+                tracing::warn!(%error, "Cannot persist Always approval");
+                ErrorCode::StoreUnavailable
+            })
+    }
+}
+
+impl Writer<&PrincipalId, &str, &str> for CommandGrants<'_> {
+    type Error = ErrorCode;
+
+    fn hosted(&mut self, owner: &PrincipalId, family: &str, path: &str) -> Result<(), ErrorCode> {
+        self.write(owner, family, Some(path), CommandApprovalLocation::Hosted)
+    }
+    fn workspace(&mut self, owner: &PrincipalId, family: &str) -> Result<(), ErrorCode> {
+        self.write(
+            owner,
+            family,
+            None,
+            CommandApprovalLocation::AstridWorkspace,
+        )
+    }
 }
 
 /// Sanitize a guest-supplied display field in place.
@@ -311,84 +399,64 @@ fn create_allowance_from_decision(
     }
     // Layer 2: escape glob metacharacters so wildcards match literally.
     let escaped_action = escape_glob_metacharacters(&sanitized_action);
-    let pattern = AllowancePattern::CommandPattern {
-        command: format!("{escaped_action} *"),
-    };
-
-    let keypair = KeyPair::generate();
-    let allowance = Allowance {
-        id: AllowanceId::new(),
-        principal: principal.clone(),
-        action_pattern: pattern,
-        created_at: Timestamp::now(),
-        expires_at: None,
-        max_uses: None,
-        uses_remaining: None,
-        session_only,
+    consent_reply::install_command_allowance(
+        principal,
+        escaped_action,
         workspace_root,
-        signature: keypair.sign(b"plugin-approval"),
-    };
-
-    store.add_allowance(allowance)?;
+        session_only,
+        |owner, family, workspace_root, session_only| {
+            let keypair = KeyPair::generate();
+            Allowance {
+                id: AllowanceId::new(),
+                principal: owner.clone(),
+                action_pattern: AllowancePattern::CommandPattern {
+                    command: format!("{family} *"),
+                },
+                created_at: Timestamp::now(),
+                expires_at: None,
+                max_uses: None,
+                uses_remaining: None,
+                session_only,
+                workspace_root,
+                signature: keypair.sign(b"plugin-approval"),
+            }
+        },
+        |allowance| store.add_allowance(allowance),
+    )?;
     Ok(true)
 }
 
-/// Finalize a session reply only after installing its allowance.
-fn grant_session_approval(
+fn install_session_allowance(
     store: Option<&AllowanceStore>,
     principal: &PrincipalId,
     action: &str,
     workspace_root: &std::path::Path,
     capsule_id: &str,
-    audit: &mut ApprovalAudit,
 ) -> Result<(), ErrorCode> {
-    let stored = store.ok_or(ErrorCode::StoreUnavailable).and_then(|store| {
-        create_allowance_from_decision(
-            store,
-            principal,
-            action,
-            "approve_session",
-            Some(workspace_root.to_path_buf()),
-            capsule_id,
-        )
-        .map_err(|error| {
-            tracing::warn!(
-                security_event = true,
-                %principal,
-                %capsule_id,
-                %error,
-                "Failed to add approval allowance"
-            );
-            ErrorCode::StoreUnavailable
-        })
-    });
-    match stored {
-        Ok(true) => {
-            audit.granted(HostApprovalScope::Session, "user");
-            Ok(())
-        },
-        Ok(false) => {
-            audit.denied("invalid_input", "could not construct session approval");
-            Err(ErrorCode::InvalidInput)
-        },
-        Err(error) => {
-            audit.denied("allowance", "could not store session approval");
-            Err(error)
-        },
+    let store = store.ok_or(ErrorCode::StoreUnavailable)?;
+    let installed = create_allowance_from_decision(
+        store, principal, action, "approve_session",
+        Some(workspace_root.to_path_buf()), capsule_id,
+    ).map_err(|error| {
+        tracing::warn!(security_event = true, %principal, %capsule_id, %error, "Failed to add approval allowance");
+        ErrorCode::StoreUnavailable
+    })?;
+    if installed {
+        Ok(())
+    } else {
+        Err(ErrorCode::InvalidInput)
     }
 }
 
-/// Map the JSON-string decision in `IpcPayload::ApprovalResponse` to the
-/// typed [`ApprovalDecision`] returned to the WASM guest.
-fn decision_from_str(decision: &str) -> ApprovalDecision {
-    match decision {
-        "approve" => ApprovalDecision::Approved,
-        "approve_session" => ApprovalDecision::ApprovedSession,
-        "approve_always" => ApprovalDecision::ApprovedAlways,
-        // Anything else — including explicit denies, unknown strings, or
-        // empty — is treated as a deny.
-        _ => ApprovalDecision::Denied,
+fn session_install_denial(error: &ErrorCode) -> &'static str {
+    match error {
+        ErrorCode::InvalidInput => "invalid_input",
+        _ => "allowance",
     }
+}
+
+fn record_session_denial(audit: &mut ApprovalAudit, denial: &str) {
+    audit.denied(denial, "could not finalize session approval");
 }
 
 fn event_principal(event: &AstridEvent) -> Option<&str> {
@@ -405,13 +473,32 @@ fn event_request_owner(event: &AstridEvent) -> Option<astrid_events::ipc::Reques
     }
 }
 
-fn response_identity_matches(
+fn checked_response<'a>(
     expected_principal: &str,
     expected_owner: astrid_events::ipc::RequestOwnerId,
-    event: &AstridEvent,
-) -> bool {
-    event_principal(event) == Some(expected_principal)
-        && event_request_owner(event) == Some(expected_owner)
+    request_id: &str,
+    event: &'a AstridEvent,
+) -> Option<&'a AstridEvent> {
+    super::consent_identity::accept_event(
+        event,
+        expected_principal.as_bytes(),
+        expected_owner.as_u128(),
+        request_id.as_bytes(),
+        |event| {
+            let response = match event {
+                AstridEvent::Ipc { message, .. } => match &message.payload {
+                    IpcPayload::ApprovalResponse { request_id, .. } => Some(request_id.as_bytes()),
+                    _ => None,
+                },
+                _ => None,
+            };
+            (
+                event_principal(event).map(str::as_bytes),
+                event_request_owner(event).map(astrid_events::ipc::RequestOwnerId::as_u128),
+                response,
+            )
+        },
+    )
 }
 
 async fn await_matching_approval_response(
@@ -431,7 +518,7 @@ async fn await_matching_approval_response(
         let Ok(Some(event)) = tokio::time::timeout(remaining, receiver.recv()).await else {
             return None;
         };
-        if response_identity_matches(expected_principal, expected_owner, &event) {
+        if checked_response(expected_principal, expected_owner, request_id, &event).is_some() {
             return Some(event);
         }
         let got = event_principal(&event);
@@ -445,7 +532,7 @@ async fn await_matching_approval_response(
             got_principal = got.unwrap_or("<none>"),
             expected_request_owner = %expected_owner,
             got_request_owner = got_owner.as_deref().unwrap_or("<none>"),
-            "approval: rejected response from the wrong principal or authenticated request owner",
+            "approval: rejected response with mismatched request or responder",
         );
     }
 }
@@ -495,6 +582,9 @@ impl approval::Host for HostState {
         let mut audit =
             ApprovalAudit::new(self, &principal, &request.action, &request.target_resource);
 
+        let request_device = self
+            .begin_device_operation()
+            .map_err(|()| ErrorCode::StoreUnavailable)?;
         if exact_resource && check_persisted_allowance(self, &principal, &request.target_resource)?
         {
             audit.granted(HostApprovalScope::Always, "remembered_consent");
@@ -539,6 +629,7 @@ impl approval::Host for HostState {
                 decision: ApprovalDecision::Denied,
             });
         };
+        let destination = grant_destination(self);
         let request_id = Uuid::new_v4().to_string();
         let response_topic = Topic::approval_response(&request_id);
         // Durable before the prompt is published.
@@ -577,8 +668,8 @@ impl approval::Host for HostState {
             "Approval request details"
         );
 
-        // The prompt can outlive its originating principal.
-        drop(request_principal);
+        // Retirement can finish while the operator is deciding.
+        drop((request_device, request_principal));
         // Block until response, timeout, or cancellation.
         let event = util::bounded_block_on_cancellable(
             &runtime_handle,
@@ -605,40 +696,79 @@ impl approval::Host for HostState {
                         IpcPayload::ApprovalResponse {
                             decision, reason, ..
                         } => {
-                            let _principal = self.begin_host_operation().map_err(|()| {
+                            let authority = consent_reply::admit(
+                                self.begin_host_operation(),
+                                || self.begin_device_operation(),
+                                || self.begin_message_device_operation(message),
+                            )
+                            .ok_or_else(|| {
                                 audit.denied(
                                     "authority_unavailable",
                                     "could not re-admit the approval reply",
                                 );
                                 ErrorCode::StoreUnavailable
                             })?;
-                            if decision == "approve_always"
-                                && let Err(error) =
-                                    persist_always(self, &principal, &request.action)
-                            {
-                                audit.denied("user", "approve_always could not be persisted");
-                                return Err(error);
-                            }
-                            let typed = decision_from_str(decision);
-                            match typed {
-                                ApprovalDecision::Approved => {
-                                    audit.granted(HostApprovalScope::Once, "user");
-                                },
-                                ApprovalDecision::ApprovedSession => {
-                                    grant_session_approval(
-                                        allowance_store.as_deref(),
-                                        &principal,
-                                        &request.action,
-                                        &workspace_root,
-                                        &capsule_id,
-                                        &mut audit,
-                                    )?;
-                                },
-                                ApprovalDecision::ApprovedAlways => {
-                                    audit.granted(HostApprovalScope::Always, "user");
-                                },
-                                _ => audit.denied("user", "denied by user"),
-                            }
+                            let mut grants = CommandGrants {
+                                state: self,
+                                responder: message,
+                            };
+                            let outcome = authority
+                                .apply_from(
+                                    message,
+                                    |selected| match &selected.payload {
+                                        IpcPayload::ApprovalResponse { decision, .. } => {
+                                            decision.as_bytes()
+                                        },
+                                        _ => b"",
+                                    },
+                                    &principal,
+                                    request.action.as_str(),
+                                    destination,
+                                    &mut grants,
+                                )
+                                .inspect_err(|_| {
+                                    audit.denied("user", "approve_always could not be persisted");
+                                })?;
+                            let mut denial = "authority_unavailable";
+                            let written = grants.session(outcome, &principal, || {
+                                let installed = install_session_allowance(
+                                    allowance_store.as_deref(),
+                                    &principal,
+                                    &request.action,
+                                    &workspace_root,
+                                    &capsule_id,
+                                );
+                                if let Err(error) = &installed {
+                                    denial = session_install_denial(error);
+                                }
+                                installed
+                            });
+                            let typed =
+                                consent_reply::finish_write(written.map(|()| outcome), |reply| {
+                                    let typed = match reply {
+                                        Err(_) => {
+                                            record_session_denial(&mut audit, denial);
+                                            return ApprovalDecision::Denied;
+                                        },
+                                        Ok(Decision::Once) => ApprovalDecision::Approved,
+                                        Ok(Decision::Session) => ApprovalDecision::ApprovedSession,
+                                        Ok(Decision::Always) => ApprovalDecision::ApprovedAlways,
+                                        Ok(Decision::Deny) => ApprovalDecision::Denied,
+                                    };
+                                    match typed {
+                                        ApprovalDecision::Approved => {
+                                            audit.granted(HostApprovalScope::Once, "user")
+                                        },
+                                        ApprovalDecision::ApprovedSession => {
+                                            audit.granted(HostApprovalScope::Session, "user")
+                                        },
+                                        ApprovalDecision::ApprovedAlways => {
+                                            audit.granted(HostApprovalScope::Always, "user")
+                                        },
+                                        _ => audit.denied("user", "denied by user"),
+                                    }
+                                    typed
+                                })?;
                             tracing::info!(
                                 plugin = %capsule_id,
                                 action = %request.action,
@@ -688,3 +818,7 @@ mod hosted_identity_tests;
 #[cfg(test)]
 #[path = "approval_audit_tests.rs"]
 mod audit_tests;
+
+#[cfg(test)]
+#[path = "approval_device_tests.rs"]
+mod device_tests;

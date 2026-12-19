@@ -6,34 +6,95 @@
 //! owner roots, and publishes the canonical arena/root files before the WAL is
 //! truncated.
 
-use super::super::File;
+use super::super::{File, arena_frame, frontier::JournalFlush};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{BufWriter, Read, Seek, SeekFrom};
+use std::io::{Read, Seek};
 
 use crate::storage_model::{ModelError, ObjectId, ObjectRecord, RootState};
 
 use super::codec::{
     PHYSICAL_HEADER_LEN, checksum_valid, decode_object_body, decode_object_storage_body,
-    decode_physical_header, decode_record_header, record_body, validate_logical_body,
-    validate_record_version, wal_physical_limit,
+    decode_physical_header, decode_record, validate_logical_body, wal_physical_limit,
 };
 use super::folded_roots::FoldedRoots;
-use super::scan::WalScanner;
-use super::types::{WalEvent, WalObjectDescriptor, WalRootDescriptor, WalRootTransition};
+use super::root_history::{self, BatchError, preparation, publication};
+use super::scan::{WalScanner, seek_start_exact};
+use super::transaction::{self, Batch, Event};
+use super::types::{WalEvent, WalObjectDescriptor, WalRootDescriptor};
 use super::{WalLimits, durable_error};
 use crate::engine::durable::format::{append_frames, canonical_record_bytes, encode_object_frame};
 use crate::engine::durable::representations::RepresentationStore;
-use crate::engine::durable::roots::encode_root_record;
-use crate::engine::durable::validation::{ClosureObjects, validate_incremental_closure};
+use crate::engine::durable::validation::{ClosureObjects, closure_error};
 use crate::engine::durable::{
-    ARENA_MAGIC, ArenaLocation, DurableError, PersistentObjectIdentity, PrincipalCodec, ROOT_MAGIC,
+    ARENA_MAGIC, ArenaLocation, DurableError, PersistentObjectIdentity, PrincipalCodec,
     RecoveryLimits, SharedIdentity, SharedPrincipalCodec,
 };
 
-/// One scanner-complete transaction retained until its commit marker is seen.
-struct PendingTransaction {
-    objects: Vec<WalObjectDescriptor>,
-    roots: Vec<WalRootDescriptor>,
+impl arena_frame::ReplayArena for File {
+    type Container = crate::volume::VolumeFile;
+
+    fn sync_replayed(&mut self) -> std::io::Result<JournalFlush<Self::Container>> {
+        self.flush_region()
+    }
+}
+
+type PendingTransaction = Batch<WalObjectDescriptor, WalRootDescriptor>;
+
+/// Both canonical replay and the protected-arena repair probe consume only
+/// complete transactions. Uncommitted descriptors stay private to this call.
+pub(super) fn next_transaction<P, I, C, R: Read + Seek>(
+    scanner: &mut WalScanner<R, I, C, P>,
+) -> Result<Option<PendingTransaction>, DurableError>
+where
+    I: PersistentObjectIdentity,
+    C: PrincipalCodec<P>,
+{
+    let (_, batch, _) = transaction::collect_batch(
+        scanner,
+        |scanner| {
+            let event = match scanner.next_event().map_err(durable_error)? {
+                Some(WalEvent::Begin(begin)) => Event::Begin(begin.origin),
+                Some(WalEvent::Object(object)) => Event::Object(object),
+                Some(WalEvent::Root(root)) => Event::Root(root),
+                Some(WalEvent::Commit(tx)) => Event::Commit(tx.commit),
+                Some(WalEvent::Tail(_)) => Event::Tail,
+                None => Event::Eof,
+            };
+            Ok((scanner, event))
+        },
+        |error| {
+            corrupt_wal(match error {
+                transaction::Error::Nested => "nested WAL transaction",
+                transaction::Error::ObjectBeforeBegin => "WAL object appeared before Begin",
+                transaction::Error::RootBeforeBegin => "WAL root appeared before Begin",
+                transaction::Error::CommitBeforeBegin => "WAL Commit appeared before Begin",
+                transaction::Error::Mismatch => "WAL commit does not match pending transaction",
+                transaction::Error::Unfinished => "WAL scanner ended with an active transaction",
+            })
+        },
+        vstd::prelude::Ghost::assume_new(),
+    )?;
+    Ok(batch)
+}
+
+#[cfg(test)]
+pub(in crate::engine::durable) fn committed_roots_for_test(
+    wal: File,
+) -> Vec<(String, Option<RootState>, RootState)> {
+    use crate::engine::durable::tests::{TestIdentity, Utf8Codec, limits};
+    let mut scanner = WalScanner::new(wal, TestIdentity, Utf8Codec, limits()).unwrap();
+    let mut roots = Vec::new();
+    while let Some(batch) = next_transaction(&mut scanner).unwrap() {
+        for descriptor in batch.roots {
+            let transition = descriptor.transition();
+            roots.push((
+                String::from_utf8(transition.principal().to_vec()).unwrap(),
+                transition.expected(),
+                transition.replacement(),
+            ));
+        }
+    }
+    roots
 }
 
 /// Return object identities from complete WAL transactions whose object
@@ -63,67 +124,44 @@ where
         .map_err(|source| io_error("clone ASTWAL2 probe reader", source))?;
     let mut scanner =
         WalScanner::new(reader, identity.clone(), codec.clone(), limits).map_err(durable_error)?;
-    let mut payload_reader = scanner
-        .reader()
-        .try_clone()
-        .map_err(|source| io_error("clone ASTWAL2 probe payload reader", source))?;
-    let mut pending = Vec::<WalObjectDescriptor>::new();
-    let mut pending_roots = Vec::<WalRootTransition>::new();
     let mut committed = BTreeSet::new();
     let mut roots = root_history.clone();
-    while let Some(event) = scanner.next_event().map_err(durable_error)? {
-        match event {
-            WalEvent::Begin(_) => {
-                pending.clear();
-                pending_roots.clear();
-            },
-            WalEvent::Object(object) => {
-                pending.push(object);
-            },
-            WalEvent::Root(root) => {
-                pending_roots.push(root.transition().clone());
-            },
-            WalEvent::Commit(_) => {
-                let mut object_ids = BTreeSet::new();
-                for descriptor in &pending {
-                    let (id, _record, _payload) =
-                        read_object_record(&mut payload_reader, *descriptor, &identity, limits)?;
-                    if id != descriptor.id() {
-                        return Err(corrupt_wal("WAL object descriptor identity mismatch"));
-                    }
-                    object_ids.insert(id);
-                }
-                scanner.restore_cursor().map_err(durable_error)?;
-                let mut next_roots = roots.clone();
-                let mut root_conflict = false;
-                for transition in &pending_roots {
-                    let principal = codec
-                        .decode(transition.principal())
-                        .ok_or(DurableError::InvalidPrincipal { offset: 0 })?;
-                    if codec.encode(&principal) != transition.principal() {
-                        return Err(DurableError::InvalidPrincipal { offset: 0 });
-                    }
-                    let actual = roots.get(&principal).map(|(root, _)| *root);
-                    if actual != transition.expected() && actual != Some(transition.replacement()) {
-                        // Object bytes remain safe repair evidence even when
-                        // this transaction's root CAS is stale. Replay folds
-                        // them before reporting the conflict, while the WAL
-                        // stays available because checkpointing is deferred.
-                        root_conflict = true;
-                        break;
-                    }
-                    if actual != Some(transition.replacement()) {
-                        next_roots.insert(principal, (transition.replacement(), 0));
-                    }
-                }
-                committed.extend(object_ids);
-                if !root_conflict {
-                    roots = next_roots;
-                }
-                pending.clear();
-                pending_roots.clear();
-            },
-            WalEvent::Tail(_) => break,
+    while let Some(transaction) = next_transaction(&mut scanner)? {
+        let object_ids = scanner.with_payload_reader(|payload_reader| {
+            let mut object_ids = BTreeSet::new();
+            for descriptor in transaction.objects() {
+                let (id, _record, _payload) =
+                    read_object_record(payload_reader, *descriptor, &identity, limits)?;
+                object_ids.insert(id);
+            }
+            Ok(object_ids)
+        })?;
+        let mut next_roots = roots.clone();
+        let mut root_conflict = false;
+        for descriptor in transaction.roots() {
+            let transition = descriptor.transition();
+            let principal = codec
+                .decode(transition.principal())
+                .ok_or(DurableError::InvalidPrincipal { offset: 0 })?;
+            if codec.encode(&principal) != transition.principal() {
+                return Err(DurableError::InvalidPrincipal { offset: 0 });
+            }
+            let actual = root_history::lookup(&roots, &principal);
+            if actual != transition.expected() && actual != Some(transition.replacement()) {
+                // Object bytes remain safe repair evidence even when
+                // this transaction's root CAS is stale. Replay folds
+                // them before reporting the conflict, while the WAL
+                // stays available because checkpointing is deferred.
+                root_conflict = true;
+                break;
+            }
+            if actual != Some(transition.replacement()) {
+                next_roots.insert(principal, (transition.replacement(), 0));
+            }
+        }
+        committed.extend(object_ids);
+        if !root_conflict {
+            roots = next_roots;
         }
     }
     Ok(committed)
@@ -142,7 +180,7 @@ pub(crate) fn recover_wal<P, I, C>(
     roots: &mut File,
     index: &mut BTreeMap<ObjectId, ArenaLocation>,
     validated: &mut BTreeSet<ObjectId>,
-    root_history: &mut BTreeMap<P, (RootState, u64)>,
+    mut root_history: BTreeMap<P, (RootState, u64)>,
     representations: Option<&mut RepresentationStore>,
     identity: SharedIdentity<I>,
     codec: SharedPrincipalCodec<C>,
@@ -155,103 +193,82 @@ where
 {
     let replay_identity = identity.clone();
     let replay_codec = codec.clone();
-    let mut folded = FoldedRoots::capture(roots)?;
-    let mut scanner = WalScanner::new(wal, identity, codec, limits).map_err(durable_error)?;
-    let mut payload_reader = scanner
-        .reader()
-        .try_clone()
-        .map_err(|source| io_error("clone ASTWAL2 replay reader", source))?;
-    let mut pending = None;
-    let mut representations = representations;
-    loop {
-        let event = scanner.next_event().map_err(durable_error)?;
-        let Some(event) = event else { break };
-        match event {
-            WalEvent::Begin(_) => {
-                if pending.is_some() {
-                    return Err(corrupt_wal("nested WAL transaction"));
-                }
-                pending = Some(PendingBuilding::default());
+    let folded = FoldedRoots::capture(roots)?;
+    let scanner = WalScanner::new(wal, identity, codec, limits).map_err(durable_error)?;
+    let (scanner, (_, arena, roots, _, _, _, representations), _) =
+        super::super::recovery_barrier::replay_committed(
+            scanner,
+            (
+                folded,
+                arena,
+                roots,
+                index,
+                validated,
+                &mut root_history,
+                representations,
+            ),
+            |mut scanner| {
+                let transaction = next_transaction(&mut scanner)?;
+                Ok((scanner, transaction))
             },
-            WalEvent::Object(object) => {
-                let current = pending
-                    .as_mut()
-                    .ok_or_else(|| corrupt_wal("WAL object appeared before Begin"))?;
-                current.objects.push(object);
+            |mut scanner,
+             (mut folded, arena, roots, index, validated, history, mut representations),
+             transaction| {
+                scanner.with_payload_reader(|payload_reader| {
+                    replay_transaction(
+                        transaction,
+                        payload_reader,
+                        arena,
+                        roots,
+                        &mut folded,
+                        index,
+                        validated,
+                        history,
+                        representations.as_deref_mut(),
+                        &replay_identity,
+                        &replay_codec,
+                        limits,
+                    )
+                })?;
+                Ok::<_, DurableError>((
+                    scanner,
+                    (
+                        folded,
+                        arena,
+                        roots,
+                        index,
+                        validated,
+                        history,
+                        representations,
+                    ),
+                ))
             },
-            WalEvent::Root(root) => {
-                let current = pending
-                    .as_mut()
-                    .ok_or_else(|| corrupt_wal("WAL root appeared before Begin"))?;
-                current.roots.push(root);
-            },
-            WalEvent::Commit(_) => {
-                let current = pending
-                    .take()
-                    .ok_or_else(|| corrupt_wal("WAL Commit appeared before Begin"))?;
-                replay_transaction(
-                    PendingTransaction {
-                        objects: current.objects,
-                        roots: current.roots,
-                    },
-                    &mut payload_reader,
-                    arena,
-                    roots,
-                    &mut folded,
-                    index,
-                    validated,
-                    root_history,
-                    representations.as_deref_mut(),
-                    &replay_identity,
-                    &replay_codec,
-                    limits,
-                )?;
-                scanner.restore_cursor().map_err(durable_error)?;
-            },
-            WalEvent::Tail(_) => {
-                // The scanner has already proved this is the final
-                // uncommitted physical tail.  A transaction that was active
-                // at the tail is intentionally discarded.
-                pending = None;
-                break;
-            },
-        }
-    }
-    if pending.is_some() {
-        return Err(corrupt_wal("WAL scanner ended with an active transaction"));
-    }
+            vstd::prelude::Ghost::assume_new(),
+            vstd::prelude::Ghost::assume_new(),
+        )?;
 
     // Resume at the committed boundary after the canonical file flushes below.
     // The writer discards any uncommitted tail and retains the committed prefix.
     let resume = scanner
         .into_scanned()
         .map_err(durable_error)?
-        .map_reader(|file| BufWriter::with_capacity(super::super::WAL_WRITE_BUFFER_BYTES, file));
+        .into_buffered();
 
-    // A committed WAL transaction is authoritative only after every
-    // canonical file it may have changed is stable.  If no transaction was
-    // present this still makes the tail truncation ordering explicit.
-    arena
-        .sync_data()
-        .map_err(|source| io_error("flush WAL-replayed object arena", source))?;
-    roots
-        .sync_data()
-        .map_err(|source| io_error("flush WAL-replayed root journal", source))?;
-    if let Some(representations) = representations {
-        representations.flush()?;
-    }
+    // Preserve the committed WAL prefix while the canonical files are flushed.
+    // A buffered volume WAL syncs the container before it trims an incomplete tail.
+    let prepared = super::super::recovery::prepare_recovered_files(
+        arena,
+        roots,
+        representations,
+        None,
+        resume,
+    )?;
 
     // The caller still has to validate the repaired representation and root
     // closures. It checkpoints this resumed writer only after every such
     // authority check succeeds, so a failed recovery keeps the WAL evidence
     // available for the next attempt.
-    resume.into_writer(limits).map_err(durable_error)
-}
-
-#[derive(Default)]
-struct PendingBuilding {
-    objects: Vec<WalObjectDescriptor>,
-    roots: Vec<WalRootDescriptor>,
+    prepared.finish(|resume| resume.into_writer(limits).map_err(durable_error))
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -260,7 +277,7 @@ fn replay_transaction<P, I, C>(
     wal: &mut File,
     arena: &mut File,
     roots_file: &mut File,
-    folded: &mut FoldedRoots,
+    folded: &mut FoldedRoots<P>,
     index: &mut BTreeMap<ObjectId, ArenaLocation>,
     validated: &mut BTreeSet<ObjectId>,
     root_history: &mut BTreeMap<P, (RootState, u64)>,
@@ -278,9 +295,6 @@ where
     let mut payloads = BTreeMap::<ObjectId, Vec<u8>>::new();
     for descriptor in transaction.objects {
         let (id, record, payload) = read_object_record(wal, descriptor, identity, limits)?;
-        if id != descriptor.id() {
-            return Err(corrupt_wal("WAL object descriptor identity mismatch"));
-        }
         if incoming.insert(id, record.clone()).is_some() {
             return Err(ModelError::ObjectCollision(id).into());
         }
@@ -320,55 +334,39 @@ where
     // Even an idempotent object fold may publish a missing direct
     // representation for an already-indexed frame. Make the entire arena
     // source durable before any representation StateCas/flush is published.
-    match arena {
-        File::Native(file) => file.sync_data(),
-        File::Volume(region) => region.sync_data(),
-    }
-    .map_err(|source| io_error("flush WAL-replayed object arena", source))?;
+    let (locations, flush) = arena_frame::release_replayed(arena, locations)
+        .map_err(|source| io_error("flush WAL-replayed object arena", source))?;
+    arena_frame::finish_replayed(arena, flush)?;
     for ((id, _payload), location) in new_objects.into_iter().zip(locations) {
         index.insert(id, location);
     }
 
-    let mut roots_to_publish = Vec::new();
-    let mut known = validated.clone();
-    for descriptor in transaction.roots {
-        let transition = descriptor.transition();
-        let principal =
-            codec
-                .decode(transition.principal())
-                .ok_or(DurableError::InvalidPrincipal {
-                    offset: descriptor.offset().get(),
-                })?;
-        if codec.encode(&principal) != transition.principal() {
-            return Err(DurableError::InvalidPrincipal {
-                offset: descriptor.offset().get(),
-            });
-        }
-        let actual = root_history.get(&principal).map(|(root, _)| *root);
-        let replacement = transition.replacement();
-        let superseded =
-            folded.is_superseded(roots_file, transition, actual, identity.scheme(), limits)?;
-
-        // Validate the complete owning closure before any canonical root
-        // frame is appended.  WAL objects are supplied as an incoming map, so
-        // a transaction can reference objects that are not in the arena yet.
-        let reachable = validate_incremental_closure(
-            &mut ClosureObjects::<I, P> {
-                arena,
-                index,
-                incoming: &incoming,
-                pending: None,
-                identity,
-                limits,
+    let descriptors = transaction.roots.iter().map(|descriptor| {
+        descriptor.classify_replay(
+            |bytes| codec.decode(bytes),
+            |principal| codec.encode(principal),
+            |bound| {
+                folded.is_superseded(roots_file, bound, root_history, identity.scheme(), limits)
             },
-            &known,
-            replacement.commit,
-        )?;
-        known.extend(reachable);
-        if !superseded {
-            roots_to_publish.push((principal, transition.clone(), descriptor.offset().get()));
-        }
-    }
+            |offset| DurableError::InvalidPrincipal { offset },
+        )
+    });
+    let (known, roots_to_publish) = preparation::prepare(
+        descriptors,
+        &mut ClosureObjects::<I, P> {
+            arena,
+            index,
+            incoming: &incoming,
+            pending: None,
+            identity,
+            limits,
+        },
+        validated.clone(),
+    )
+    .map_err(|error| match error {
+        preparation::Error::Descriptor(error) => error,
+        preparation::Error::Closure(error) => closure_error(error),
+    })?;
 
     let mut direct = Vec::new();
     if let Some(representations) = representations.as_deref_mut() {
@@ -397,30 +395,22 @@ where
         representations.publish_direct_update(update)?;
     }
 
-    let mut journals = Vec::new();
-    for (principal, transition, offset) in roots_to_publish {
-        let actual = root_history.get(&principal).map(|(root, _)| *root);
-        if actual == Some(transition.replacement()) {
-            continue;
-        }
-        if actual != transition.expected() {
-            return Err(ModelError::RootConflict {
-                expected: transition.expected(),
-                actual,
-            }
-            .into());
-        }
-        journals.push(encode_root_record(
-            identity.scheme(),
-            transition.principal(),
-            transition.expected(),
-            transition.replacement(),
-        )?);
-        root_history.insert(principal, (transition.replacement(), offset));
-    }
-    if !journals.is_empty() {
-        append_frames(roots_file, ROOT_MAGIC, &journals)?;
-    }
+    publication::write(
+        root_history,
+        roots_to_publish,
+        identity.scheme().into(),
+        roots_file,
+        super::super::format::frame_checksum,
+        super::super::format::allocate_frame_batch,
+    )
+    .map_err(|e| match e {
+        publication::Error::Fold(BatchError::Encoding) => DurableError::EncodingOverflow,
+        publication::Error::Fold(BatchError::Conflict { expected, actual }) => {
+            ModelError::RootConflict { expected, actual }.into()
+        },
+        publication::Error::Reserve(error) => error,
+        publication::Error::Append(error) => super::super::format::batch_error(error),
+    })?;
     validated.extend(known);
     Ok(())
 }
@@ -431,22 +421,41 @@ fn read_object_record<I: PersistentObjectIdentity>(
     identity: &I,
     limits: WalLimits,
 ) -> Result<(ObjectId, ObjectRecord, Vec<u8>), DurableError> {
-    wal.seek(SeekFrom::Start(descriptor.offset().get()))
-        .map_err(|source| io_error("seek ASTWAL2 object replay", source))?;
+    let (id, (object, bytes), _) = transaction::reread_object(
+        wal,
+        descriptor,
+        |reader, descriptor| {
+            seek_start_exact(reader, descriptor.offset().get())
+                .map_err(|source| io_error("seek ASTWAL2 object replay", source))?;
+            Ok(reader)
+        },
+        |reader, descriptor| decode_positioned_object(reader, descriptor, identity, limits),
+        |descriptor, id| descriptor.id() == *id,
+        || corrupt_wal("WAL object descriptor identity mismatch"),
+    )?;
+    Ok((id, object, bytes))
+}
+
+fn decode_positioned_object<I: PersistentObjectIdentity>(
+    wal: &mut File,
+    descriptor: WalObjectDescriptor,
+    identity: &I,
+    limits: WalLimits,
+) -> Result<(ObjectId, (ObjectRecord, Vec<u8>)), DurableError> {
     let mut header = [0_u8; PHYSICAL_HEADER_LEN];
     wal.read_exact(&mut header)
         .map_err(|source| io_error("read ASTWAL2 object replay header", source))?;
     let physical = decode_physical_header(&header, descriptor.offset()).map_err(durable_error)?;
-    let expected_length = u64::try_from(PHYSICAL_HEADER_LEN)
-        .ok()
-        .and_then(|header| header.checked_add(physical.payload_len.get()))
-        .ok_or(DurableError::EncodingOverflow)?;
-    if expected_length != descriptor.length().get()
-        || physical.payload_len > wal_physical_limit(limits).length()
+    if !physical
+        .matches_descriptor(
+            descriptor.length().get(),
+            wal_physical_limit(limits).length().get(),
+        )
+        .ok_or(DurableError::EncodingOverflow)?
     {
         return Err(corrupt_wal("WAL object descriptor length mismatch"));
     }
-    let payload_len = physical.payload_len.as_usize().map_err(durable_error)?;
+    let payload_len = physical.payload_len().as_usize().map_err(durable_error)?;
     let mut payload = Vec::new();
     payload
         .try_reserve_exact(payload_len)
@@ -457,16 +466,15 @@ fn read_object_record<I: PersistentObjectIdentity>(
     if !checksum_valid(physical, &payload) {
         return Err(corrupt_wal("WAL object replay checksum mismatch"));
     }
-    let record = decode_record_header(&payload, descriptor.offset()).map_err(durable_error)?;
-    validate_record_version(physical, record, descriptor.offset()).map_err(durable_error)?;
+    let (record, body) =
+        decode_record(physical, &payload, descriptor.offset()).map_err(durable_error)?;
     if record.kind != super::types::WalRecordKind::Object {
         return Err(corrupt_wal(
             "WAL object descriptor points to another record",
         ));
     }
-    let body = record_body(&payload, descriptor.offset()).map_err(durable_error)?;
     validate_logical_body(body, limits, descriptor.offset()).map_err(durable_error)?;
-    let decoded = decode_object_storage_body(body, record.flags, limits, descriptor.offset())
+    let (_, decoded) = decode_object_storage_body(body, record.flags, limits, descriptor.offset())
         .map_err(durable_error)?;
     let (id, _length) =
         decode_object_body(&decoded, identity.scheme(), identity, descriptor.offset())
@@ -483,7 +491,7 @@ fn read_object_record<I: PersistentObjectIdentity>(
     if canonical.as_slice() != decoded.as_ref() {
         return Err(corrupt_wal("WAL object replay is not canonical"));
     }
-    Ok((id, object, canonical))
+    Ok((id, (object, canonical)))
 }
 
 fn corrupt_wal(detail: &'static str) -> DurableError {

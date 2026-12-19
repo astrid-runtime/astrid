@@ -9,33 +9,40 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use astrid_core::PrincipalUid;
 use astrid_core::principal::PrincipalId;
-use astrid_events::ipc::{IpcMessage, IpcPayload, RequestOwnerId, Topic};
+use astrid_events::ipc::{DeviceStamp, IpcMessage, IpcPayload, RequestOwnerId, Topic};
 use astrid_events::kernel_api::KernelResponse;
 use serde::Serialize;
 
-/// The recipient captured at ingress, before a management handler can await.
+/// Reply address captured before a management handler can await or mutate.
 #[derive(Clone, Copy)]
 #[cfg_attr(test, derive(Default))]
 pub(crate) struct ResponseRecipient {
-    request_owner: Option<RequestOwnerId>,
-    device_registration_id: Option<uuid::Uuid>,
+    pub(crate) request_owner: Option<RequestOwnerId>,
+    pub(crate) principal_uid: Option<PrincipalUid>,
 }
 
 impl ResponseRecipient {
     pub(super) fn from_message(message: &IpcMessage) -> Self {
+        let trusted_transport = matches!(
+            message.origin,
+            astrid_events::ipc::MessageOrigin::LocalSocket
+                | astrid_events::ipc::MessageOrigin::RemoteGateway
+        );
         Self {
             request_owner: message.request_owner,
-            device_registration_id: message.device_registration_id,
+            principal_uid: trusted_transport
+                .then_some(message.transport_principal_uid)
+                .flatten()
+                .map(PrincipalUid::from_bytes),
         }
     }
 
-    fn apply(self, message: &mut IpcMessage) {
-        message.request_owner = self.request_owner;
-        // The caller already chose the response fingerprint. A registration
-        // without that fingerprint is not a device effect.
-        if message.device_key_id.is_some() {
-            message.device_registration_id = self.device_registration_id;
+    pub(super) fn from_caller(caller: &super::ManagementCaller) -> Self {
+        Self {
+            request_owner: caller.request_owner,
+            principal_uid: caller.expected_uid,
         }
     }
 }
@@ -45,36 +52,29 @@ pub(crate) fn publish_response<R: Serialize>(
     kernel: &Arc<crate::Kernel>,
     response_topic: Topic,
     principal: &str,
-    device_key_id: Option<&str>,
+    device: DeviceStamp<'_>,
     res: R,
 ) {
     publish_response_for(
         kernel,
         response_topic,
         principal,
-        device_key_id,
+        device,
         ResponseRecipient::default(),
         res,
     );
 }
 
-pub(super) fn publish_response_for<R: Serialize>(
+pub(crate) fn publish_response_for<R: Serialize>(
     kernel: &Arc<crate::Kernel>,
     response_topic: Topic,
     principal: &str,
-    device_key_id: Option<&str>,
+    device: DeviceStamp<'_>,
     recipient: ResponseRecipient,
     res: R,
 ) {
     if let Ok(val) = serde_json::to_value(res) {
-        publish_response_value_for(
-            kernel,
-            response_topic,
-            principal,
-            device_key_id,
-            recipient,
-            val,
-        );
+        publish_response_value_for(kernel, response_topic, principal, device, recipient, val);
     }
 }
 
@@ -90,22 +90,47 @@ fn publish_response_value_for(
     kernel: &Arc<crate::Kernel>,
     response_topic: Topic,
     principal: &str,
-    device_key_id: Option<&str>,
+    device: DeviceStamp<'_>,
     recipient: ResponseRecipient,
     val: serde_json::Value,
 ) {
+    let _ = kernel.reply_publisher.publish(
+        &kernel.event_bus,
+        response_event(
+            kernel,
+            response_topic,
+            principal,
+            device,
+            recipient.request_owner,
+            recipient.principal_uid,
+            val,
+        ),
+    );
+}
+
+pub(super) fn response_event(
+    kernel: &crate::Kernel,
+    response_topic: Topic,
+    principal: &str,
+    device: DeviceStamp<'_>,
+    request_owner: Option<astrid_events::ipc::RequestOwnerId>,
+    principal_uid: Option<astrid_core::PrincipalUid>,
+    val: serde_json::Value,
+) -> astrid_events::AstridEvent {
     let mut msg = IpcMessage::new(
         response_topic,
         IpcPayload::RawJson(val),
         kernel.session_id.0,
     )
     .with_principal(principal);
-    msg.device_key_id = device_key_id.map(str::to_owned);
-    recipient.apply(&mut msg);
-    let _ = kernel.event_bus.publish(astrid_events::AstridEvent::Ipc {
+    msg.device_key_id = device.fingerprint.map(str::to_owned);
+    msg.device_registration_id = device.registration;
+    msg.request_owner = request_owner;
+    msg.transport_principal_uid = principal_uid.map(|uid| *uid.as_bytes());
+    astrid_events::AstridEvent::Ipc {
         metadata: astrid_events::EventMetadata::new("kernel_router"),
         message: msg,
-    });
+    }
 }
 
 /// Interval between [`KernelResponse::Working`] keepalive frames the kernel
@@ -142,14 +167,14 @@ impl KeepalivePinger {
         kernel: &Arc<crate::Kernel>,
         response_topic: Topic,
         principal: &PrincipalId,
-        device_key_id: Option<&str>,
+        device: DeviceStamp<'_>,
         recipient: ResponseRecipient,
     ) -> Self {
         Self::spawn_with_interval(
             kernel,
             response_topic,
             principal,
-            device_key_id,
+            device,
             recipient,
             KEEPALIVE_INTERVAL,
         )
@@ -162,13 +187,13 @@ impl KeepalivePinger {
         kernel: &Arc<crate::Kernel>,
         response_topic: Topic,
         principal: &PrincipalId,
-        device_key_id: Option<&str>,
+        device: DeviceStamp<'_>,
         recipient: ResponseRecipient,
         interval: Duration,
     ) -> Self {
         let kernel = Arc::clone(kernel);
         let principal = principal.to_string();
-        let device_key_id = device_key_id.map(str::to_owned);
+        let device = astrid_events::ipc::OwnedDeviceStamp::from(device);
         let handle = astrid_runtime::spawn(async move {
             loop {
                 astrid_runtime::time::sleep(interval).await;
@@ -179,7 +204,7 @@ impl KeepalivePinger {
                     &kernel,
                     response_topic.clone(),
                     &principal,
-                    device_key_id.as_deref(),
+                    device.as_stamp(),
                     recipient,
                     val,
                 );
@@ -230,6 +255,50 @@ pub(crate) async fn workspace_commit_response(
 mod tests {
     use super::*;
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn management_dispatch_preserves_the_native_request_owner() {
+        use astrid_core::kernel_api::{AdminKernelRequest, AdminRequestKind};
+        use astrid_events::kernel_api::KernelRequest;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = astrid_core::dirs::AstridHome::from_path(dir.path());
+        let kernel = crate::test_kernel_with_home(home).await;
+        drop(super::super::spawn_kernel_router(Arc::clone(&kernel)));
+
+        let owner = RequestOwnerId::generate();
+        for (topic, response_topic, payload) in [
+            (
+                Topic::kernel_request("status.reply_owner"),
+                Topic::kernel_response("status.reply_owner"),
+                serde_json::to_value(KernelRequest::GetStatus).expect("kernel request"),
+            ),
+            (
+                Topic::admin_request("group.list.reply_owner"),
+                Topic::admin_response("group.list.reply_owner"),
+                serde_json::to_value(AdminKernelRequest::from(AdminRequestKind::GroupList))
+                    .expect("admin request"),
+            ),
+        ] {
+            let mut receiver = kernel.event_bus.subscribe_topic(response_topic.as_str());
+            let request = IpcMessage::new(topic, IpcPayload::RawJson(payload), kernel.session_id.0)
+                .with_principal("default")
+                .with_request_owner(owner)
+                .with_origin(astrid_events::ipc::MessageOrigin::LocalSocket);
+            kernel.event_bus.publish(astrid_events::AstridEvent::Ipc {
+                metadata: astrid_events::EventMetadata::new("test"),
+                message: request,
+            });
+            let event = astrid_runtime::time::timeout(Duration::from_secs(2), receiver.recv())
+                .await
+                .expect("management reply within 2s")
+                .expect("management reply event");
+            let astrid_events::AstridEvent::Ipc { message, .. } = &*event else {
+                panic!("expected IPC response");
+            };
+            assert_eq!(message.request_owner, Some(owner));
+        }
+    }
+
     #[tokio::test]
     async fn terminal_response_is_scoped_to_principal_and_device() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -242,16 +311,24 @@ mod tests {
             &kernel,
             response_topic,
             "alice",
-            Some("device-a"),
+            DeviceStamp {
+                fingerprint: Some("device-a"),
+                registration: Some(uuid::Uuid::from_u128(17)),
+            },
             KernelResponse::Success(serde_json::json!({"ok": true})),
         );
 
         let event = receiver.recv().await.expect("response event");
+        assert!(kernel.event_bus.is_kernel_reply(&event));
         let astrid_events::AstridEvent::Ipc { message, .. } = &*event else {
             panic!("expected IPC response");
         };
         assert_eq!(message.principal.as_deref(), Some("alice"));
         assert_eq!(message.device_key_id.as_deref(), Some("device-a"));
+        assert_eq!(
+            message.device_registration_id,
+            Some(uuid::Uuid::from_u128(17))
+        );
     }
 
     /// The keepalive pinger publishes `KernelResponse::Working` frames on the
@@ -273,16 +350,15 @@ mod tests {
 
         let interval = std::time::Duration::from_millis(40);
         let principal = PrincipalId::new("alice").expect("valid principal");
-        let owner = RequestOwnerId::generate();
         let pinger = KeepalivePinger::spawn_with_interval(
             &kernel,
             response_topic.clone(),
             &principal,
-            Some("device-a"),
-            ResponseRecipient {
-                request_owner: Some(owner),
-                device_registration_id: None,
+            DeviceStamp {
+                fingerprint: Some("device-a"),
+                registration: Some(uuid::Uuid::from_u128(17)),
             },
+            ResponseRecipient::default(),
             interval,
         );
 
@@ -302,9 +378,13 @@ mod tests {
                         && let Ok(KernelResponse::Working) =
                             serde_json::from_value::<KernelResponse>(val.clone())
                     {
+                        assert!(kernel.event_bus.is_kernel_reply(&event));
                         assert_eq!(message.principal.as_deref(), Some("alice"));
                         assert_eq!(message.device_key_id.as_deref(), Some("device-a"));
-                        assert_eq!(message.request_owner, Some(owner));
+                        assert_eq!(
+                            message.device_registration_id,
+                            Some(uuid::Uuid::from_u128(17))
+                        );
                         working_seen += 1;
                     }
                 },

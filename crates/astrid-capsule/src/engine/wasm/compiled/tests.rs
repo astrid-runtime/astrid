@@ -12,6 +12,54 @@ fn engine_policy_preserves_the_explicit_guest_feature_boundary() {
 }
 
 #[test]
+fn hosted_linker_refuses_wasi_stream_producers() {
+    let engine = build_wasmtime_engine().expect("engine");
+    let mut linker = wasmtime::component::Linker::new(&engine);
+    crate::engine::wasm::configure_kernel_linker(&mut linker).expect("linker");
+
+    // Wasmtime permits an absent instance when it has no required exports.
+    for (interface, import) in [
+        ("wasi:cli/stdin@0.2.0", r#"(export "get-stdin" (func))"#),
+        ("wasi:cli/stdout@0.2.0", r#"(export "get-stdout" (func))"#),
+        (
+            "wasi:filesystem/types@0.2.0",
+            r#"(export "descriptor" (type (sub resource)))"#,
+        ),
+        (
+            "wasi:sockets/tcp@0.2.0",
+            r#"(export "tcp-socket" (type (sub resource)))"#,
+        ),
+        (
+            "wasi:http/types@0.2.0",
+            r#"(export "incoming-body" (type (sub resource)))"#,
+        ),
+    ] {
+        let wat = format!(r#"(component (import "{interface}" (instance {import})))"#);
+        let component = wasmtime::component::Component::new(&engine, &wat)
+            .expect("component with an unconditional interface import");
+        let Err(error) = linker.instantiate_pre(&component) else {
+            panic!("hosted linker resolved {interface}");
+        };
+        let error = format!("{error:#}");
+        assert!(
+            error.contains("implementation is missing") && !error.contains("type mismatch"),
+            "expected a missing implementation for {interface}, got: {error}",
+        );
+    }
+
+    let component = wasmtime::component::Component::new(
+        &engine,
+        r#"(component
+            (import "astrid:io/streams@1.0.0"
+                (instance (export "input-stream" (type (sub resource))))))"#,
+    )
+    .expect("component with an Astrid stream interface import");
+    linker
+        .instantiate_pre(&component)
+        .expect("hosted linker resolves the Astrid stream interface");
+}
+
+#[test]
 fn compiled_cache_key_is_bound_to_the_wasmtime_48_abi() {
     assert_eq!(
         CompiledArtifactKey::new("verified"),

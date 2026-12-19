@@ -79,11 +79,16 @@ async fn check_live_denial(mutate: impl AsyncFnOnce(&Arc<Kernel>, &PrincipalId),
     let device = full_device('a');
     let caller_device = full_device('b');
     let caller_key = caller_device.key_id.clone();
+    let registration = caller_device.registration_id.map(Into::into);
     seed(&kernel, &caller, &["auth:pair"], vec![caller_device]);
     seed(&kernel, &target, &[], vec![device.clone()]);
     let context = AdminAuthorizationContext {
         caller: &caller,
-        device_key_id: Some(&caller_key),
+        expected_uid: Some(kernel.principal_directory.uid_for(&caller).unwrap()),
+        device: astrid_events::ipc::DeviceStamp {
+            fingerprint: Some(&caller_key),
+            registration,
+        },
         method: "admin.auth.pair.revoke",
         required_cap: "auth:pair",
         target_principal: Some(&target),
@@ -116,16 +121,16 @@ async fn check_live_denial(mutate: impl AsyncFnOnce(&Arc<Kernel>, &PrincipalId),
     .await
     .unwrap();
     let guard = kernel.admin_write_lock.lock().await;
-    let mut revoke = Box::pin(pair_device_handlers::revoke_and_audit(
+    let mut revoke = Box::pin(pair_device_handlers::pair_device_revoke(
         &kernel,
-        &admission,
+        Some(&admission),
         &target,
         &device.key_id,
-        &context,
+        Some(&context),
     ));
     tokio::select! {
         biased;
-        response = &mut revoke => panic!("revoke completed while the writer lock was held: {response:?}"),
+        response = &mut revoke => panic!("revoke completed while the writer lock was held: {:?}", response.body),
         () = std::future::ready(()) => {}
     }
 
@@ -143,54 +148,15 @@ async fn check_live_denial(mutate: impl AsyncFnOnce(&Arc<Kernel>, &PrincipalId),
         tokio::time::timeout(QUEUED_OPERATION_BOUND, async { tokio::join!(list, revoke) })
             .await
             .expect("queued device operations finish after the admin lock is released");
-    for result in [listing, removal] {
+    for result in [listing, removal.body] {
         assert!(
             matches!(&result, AdminResponseBody::Error(error) if error.contains(reason)),
             "{result:?}",
         );
     }
-    assert_denied_profile_audits(&kernel, &mut audit).await;
+    super::profile_binding::assert_denied_profile_audits(&kernel, &mut audit).await;
     assert_eq!(
         load(&kernel, &target).auth.public_keys.as_slice(),
         std::slice::from_ref(&device),
     );
-}
-
-async fn assert_denied_profile_audits(kernel: &Kernel, audit: &mut astrid_events::EventReceiver) {
-    let mut methods = Vec::new();
-    for _ in 0..2 {
-        let audit = tokio::time::timeout(QUEUED_OPERATION_BOUND, audit.recv())
-            .await
-            .expect("device profile outcome audit")
-            .expect("audit subscription remains open");
-        let astrid_events::AstridEvent::Ipc { message, .. } = &*audit else {
-            panic!("expected an audit IPC event");
-        };
-        let astrid_events::ipc::IpcPayload::RawJson(row) = &message.payload else {
-            panic!("expected a JSON audit row");
-        };
-        assert_eq!(row["outcome"], "failure");
-        methods.push(row["method"].as_str().unwrap().to_owned());
-    }
-    methods.sort();
-    assert_eq!(methods, ["admin.auth.pair.list", "admin.auth.pair.revoke"]);
-    let entries = kernel
-        .audit_log
-        .get_session_entries(&kernel.session_id)
-        .await
-        .unwrap();
-    let relevant = entries
-        .iter()
-        .filter(|entry| {
-            matches!(&entry.action, astrid_audit::AuditAction::AdminRequest { method, .. }
-            if methods.contains(method))
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(relevant.len(), 2);
-    for entry in relevant {
-        assert!(matches!(
-            entry.authorization,
-            astrid_audit::AuthorizationProof::Denied { .. }
-        ));
-    }
 }

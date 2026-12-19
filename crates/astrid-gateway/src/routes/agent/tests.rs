@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use astrid_core::kernel_api::MissingImport;
 use astrid_events::ipc::IpcPayload as BusIpcPayload;
-use astrid_events::ipc::{IpcMessage, IpcPayload, Topic};
+use astrid_events::ipc::{IpcMessage, IpcPayload, RequestOwnerId, Topic};
 use astrid_events::{AstridEvent, EventMetadata};
 use futures::StreamExt;
 use uuid::Uuid;
@@ -13,11 +13,21 @@ use super::*;
 fn device_caller() -> CallerContext {
     CallerContext {
         principal: astrid_core::PrincipalId::new("agent-alice").unwrap(),
+        principal_uid: None,
         issued_at_epoch: 1,
         expires_at_epoch: 60,
+        registration_id: None,
         device_key_id: Some("0123456789abcdef".to_owned()),
-        device_registration_id: None,
         request_owner: RequestOwnerId::generate(),
+    }
+}
+
+fn control_caller(owner: RequestOwnerId) -> CallerContext {
+    CallerContext {
+        principal_uid: Some(PrincipalUid::from_bytes([3; 32])),
+        registration_id: Some(Uuid::new_v4().to_string().parse().unwrap()),
+        request_owner: owner,
+        ..device_caller()
     }
 }
 
@@ -149,15 +159,14 @@ async fn elicit_response_publishes_stamped_reply_on_topic() {
     let mut rx = bus.subscribe_topic(topic.as_str());
 
     let caller = device_caller();
-    publish_elicit_response(
-        &bus,
+    bus.publish(elicit_reply_event(
         &caller,
         ElicitResponseRequest {
             request_id,
             value: Some("hello".to_string()),
             values: None,
         },
-    );
+    ));
 
     let event = tokio::time::timeout(Duration::from_secs(5), rx.recv())
         .await
@@ -191,6 +200,44 @@ async fn elicit_response_publishes_stamped_reply_on_topic() {
     }
 }
 
+#[test]
+fn elicit_stream_binds_the_prompt_to_its_host_and_durable_owner() {
+    use astrid_events::ipc::{OnboardingField, OnboardingFieldType};
+
+    let a = PrincipalUid::from_bytes([1; 32]);
+    let b = PrincipalUid::from_bytes([2; 32]);
+    let mut message = IpcMessage::new(
+        Topic::elicit_request(),
+        IpcPayload::ElicitRequest {
+            request_id: Uuid::new_v4(),
+            capsule_id: "test".into(),
+            field: OnboardingField {
+                key: "answer".into(),
+                prompt: "Answer".into(),
+                description: None,
+                field_type: OnboardingFieldType::Text,
+                default: None,
+                placeholder: None,
+            },
+        },
+        Uuid::nil(),
+    )
+    .with_principal("agent-alice");
+    let event = |message| AstridEvent::Ipc {
+        metadata: EventMetadata::new("fixture"),
+        message,
+    };
+
+    assert!(forward_elicit_request(&event(message.clone()), "agent-alice", None).is_some());
+    assert!(forward_elicit_request(&event(message.clone()), "agent-alice", Some(a)).is_none());
+    message.transport_principal_uid = Some(*a.as_bytes());
+    assert!(forward_elicit_request(&event(message.clone()), "agent-alice", Some(a)).is_some());
+    assert!(forward_elicit_request(&event(message.clone()), "agent-alice", Some(b)).is_none());
+    assert!(forward_elicit_request(&event(message.clone()), "agent-alice", None).is_none());
+    message.source_id = Uuid::new_v4();
+    assert!(forward_elicit_request(&event(message), "agent-alice", Some(a)).is_none());
+}
+
 /// A cancellation (both `value` and `values` `None`) round-trips as the
 /// host's cancel sentinel; the endpoint must be able to express it.
 #[tokio::test]
@@ -200,15 +247,14 @@ async fn elicit_response_cancellation_round_trips() {
     let mut rx = bus.subscribe_topic(Topic::elicit_response(request_id).as_str());
 
     let caller = device_caller();
-    publish_elicit_response(
-        &bus,
+    bus.publish(elicit_reply_event(
         &caller,
         ElicitResponseRequest {
             request_id,
             value: None,
             values: None,
         },
-    );
+    ));
 
     let event = tokio::time::timeout(Duration::from_secs(5), rx.recv())
         .await
@@ -287,6 +333,7 @@ async fn approval_response_publishes_stamped_reply_on_topic() {
             decision: "approve_session".to_string(),
             reason: Some("ok for this run".to_string()),
         },
+        &crate::auth::test_state(),
     );
 
     let event = tokio::time::timeout(Duration::from_secs(5), rx.recv())
@@ -345,6 +392,7 @@ fn approval_response_rejects_unsupported_decisions() {
 fn control_request_stream_filters_to_caller_principal() {
     let owner = RequestOwnerId::generate();
     let peer_owner = RequestOwnerId::generate();
+    let caller = control_caller(owner);
     let own_request = Arc::new(AstridEvent::Ipc {
         metadata: EventMetadata::default(),
         message: IpcMessage::new(
@@ -379,7 +427,7 @@ fn control_request_stream_filters_to_caller_principal() {
     });
     let grant_request = Arc::new(AstridEvent::Ipc {
         metadata: EventMetadata::default(),
-        message: IpcMessage::new(
+        message: caller.stamp_ipc(IpcMessage::new(
             Topic::approval_request(),
             IpcPayload::GrantRequired {
                 request_id: "grant-1".to_string(),
@@ -388,13 +436,11 @@ fn control_request_stream_filters_to_caller_principal() {
                 capsule_id: "astrid-capsule-extra".to_string(),
             },
             Uuid::nil(),
-        )
-        .with_principal("agent-alice")
-        .with_request_owner(owner),
+        )),
     });
     let forged_grant_request = Arc::new(AstridEvent::Ipc {
         metadata: EventMetadata::default(),
-        message: IpcMessage::new(
+        message: caller.stamp_ipc(IpcMessage::new(
             Topic::approval_request(),
             IpcPayload::GrantRequired {
                 request_id: "grant-2".to_string(),
@@ -403,13 +449,11 @@ fn control_request_stream_filters_to_caller_principal() {
                 capsule_id: "astrid-capsule-extra".to_string(),
             },
             Uuid::new_v4(),
-        )
-        .with_principal("agent-alice")
-        .with_request_owner(peer_owner),
+        )),
     });
     let mismatched_grant_request = Arc::new(AstridEvent::Ipc {
         metadata: EventMetadata::default(),
-        message: IpcMessage::new(
+        message: caller.stamp_ipc(IpcMessage::new(
             Topic::approval_request(),
             IpcPayload::GrantRequired {
                 request_id: "grant-3".to_string(),
@@ -418,21 +462,137 @@ fn control_request_stream_filters_to_caller_principal() {
                 capsule_id: "astrid-capsule-extra".to_string(),
             },
             Uuid::nil(),
-        )
-        .with_principal("agent-alice")
-        .with_request_owner(owner),
+        )),
     });
 
-    assert!(forward_control_request(&own_request, "agent-alice", owner, "approval").is_some());
-    assert!(forward_control_request(&peer_request, "agent-alice", owner, "approval").is_none());
-    assert!(forward_control_request(&grant_request, "agent-alice", owner, "approval").is_some());
-    assert!(
-        forward_control_request(&forged_grant_request, "agent-alice", owner, "approval").is_none()
+    assert!(forward_control_request(&own_request, &caller, "approval").is_some());
+    assert!(forward_control_request(&peer_request, &caller, "approval").is_none());
+    assert!(forward_control_request(&grant_request, &caller, "approval").is_some());
+    assert!(forward_control_request(&forged_grant_request, &caller, "approval").is_none());
+    assert!(forward_control_request(&mismatched_grant_request, &caller, "approval").is_none());
+}
+
+#[tokio::test]
+async fn gateway_grant_stream_and_reply_use_the_same_bearer_generation() {
+    let mut state = crate::auth::test_state();
+    let claims = control_caller(RequestOwnerId::generate());
+    let directory = astrid_storage::PrincipalDirectory::default();
+    directory
+        .register(claims.principal.clone(), claims.principal_uid.unwrap())
+        .unwrap();
+    let bus = Arc::new(astrid_events::EventBus::new());
+    let gateway = Arc::get_mut(&mut state).unwrap();
+    gateway.principal_directory = Some(directory);
+    gateway.event_bus = Some(Arc::clone(&bus));
+    let bearer = crate::auth::mint_bound_device_bearer(
+        &state.signing.signer,
+        &claims.principal,
+        claims.device_key_id.as_deref().unwrap(),
+        claims.registration_id,
+        claims.principal_uid,
+        600,
     );
-    assert!(
-        forward_control_request(&mismatched_grant_request, "agent-alice", owner, "approval")
-            .is_none()
+    let caller = crate::auth::verify_bearer(&state, &bearer).unwrap();
+    let request_id = Uuid::new_v4().to_string();
+    let offer = caller.stamp_ipc(IpcMessage::new(
+        Topic::approval_request(),
+        IpcPayload::GrantRequired {
+            request_id: request_id.clone(),
+            request_owner: caller.request_owner.to_string(),
+            principal: caller.principal.to_string(),
+            capsule_id: "tools".into(),
+        },
+        Uuid::nil(),
+    ));
+    let event = Arc::new(AstridEvent::Ipc {
+        metadata: EventMetadata::default(),
+        message: offer.clone(),
+    });
+    assert!(forward_control_request(&event, &caller, "approval").is_some());
+    let replacement = CallerContext {
+        registration_id: Some(Uuid::new_v4().to_string().parse().unwrap()),
+        ..caller.clone()
+    };
+    assert!(forward_control_request(&event, &replacement, "approval").is_none());
+
+    let mut responses = bus.subscribe_topic(Topic::approval_response(&request_id).as_str());
+    let request = Request::post("/api/agent/approval-response")
+        .header("content-type", "application/json")
+        .extension(caller.clone())
+        .body(axum::body::Body::from(
+            serde_json::json!({
+                "request_id": request_id,
+                "decision": "approve"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let acknowledgment = post_approval_response(State(Arc::clone(&state)), request)
+        .await
+        .unwrap()
+        .into_response();
+    assert_eq!(acknowledgment.status(), StatusCode::ACCEPTED);
+    let response = responses.try_recv().expect("published response");
+    let AstridEvent::Ipc { message, metadata } = response.as_ref() else {
+        panic!("expected the gateway reply event");
+    };
+    assert_eq!(message.request_owner, offer.request_owner);
+    assert_eq!(message.origin, offer.origin);
+    assert_eq!(
+        message.transport_principal_uid,
+        offer.transport_principal_uid
     );
+    assert_eq!(message.device_stamp(), offer.device_stamp());
+    let authority = metadata
+        .grant_reply_authority(message)
+        .expect("host-bound response");
+    assert_eq!(authority.with_live(|| 7), Some(7));
+    assert_grant_reply_rejects_rebinding(&state, &caller, &replacement, message, metadata);
+
+    state
+        .revoked_key_ids
+        .write()
+        .unwrap()
+        .insert(caller.device_key_id.unwrap(), u64::MAX);
+    assert_eq!(authority.with_live(|| 8), None);
+}
+
+fn assert_grant_reply_rejects_rebinding(
+    state: &Arc<GatewayState>,
+    caller: &CallerContext,
+    replacement: &CallerContext,
+    message: &IpcMessage,
+    metadata: &EventMetadata,
+) {
+    let (stamped, receipt) = caller.stamp_grant_reply(state, message.clone());
+    assert!(
+        EventMetadata::default()
+            .with_gateway_grant_reply(&stamped, receipt.clone())
+            .grant_reply_authority(&stamped)
+            .is_some()
+    );
+    let mut other_uid = message.clone();
+    other_uid.transport_principal_uid = Some([4; 32]);
+    let mut other_key = message.clone();
+    other_key.device_key_id = Some("fedcba9876543210".into());
+    let altered = [
+        replacement.stamp_ipc(message.clone()),
+        message
+            .clone()
+            .with_request_owner(RequestOwnerId::generate()),
+        message.clone().with_principal("agent-bob"),
+        other_uid,
+        other_key,
+    ];
+    for altered in altered {
+        assert!(metadata.grant_reply_authority(&altered).is_none());
+        assert!(
+            EventMetadata::default()
+                .with_gateway_grant_reply(&altered, receipt.clone())
+                .grant_reply_authority(&altered)
+                .is_none()
+        );
+    }
 }
 
 #[test]
@@ -453,7 +613,7 @@ fn control_request_stream_never_forwards_approval_responses() {
         .with_request_owner(owner),
     });
 
-    assert!(forward_control_request(&response, "agent-alice", owner, "approval").is_none());
+    assert!(forward_control_request(&response, &control_caller(owner), "approval").is_none());
 }
 
 #[test]
@@ -478,7 +638,7 @@ fn control_request_stream_rejects_another_bearer_session_for_the_same_principal(
     });
 
     assert!(
-        forward_control_request(&peer_request, "agent-alice", expected_owner, "approval",)
+        forward_control_request(&peer_request, &control_caller(expected_owner), "approval")
             .is_none()
     );
 }
@@ -503,7 +663,7 @@ fn control_request_stream_rejects_wrong_principal_even_with_matching_owner() {
         .with_request_owner(owner),
     });
 
-    assert!(forward_control_request(&request, "agent-alice", owner, "approval").is_none());
+    assert!(forward_control_request(&request, &control_caller(owner), "approval").is_none());
 }
 
 /// The fail-fast stream emits exactly one `error` event and then closes.

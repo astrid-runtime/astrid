@@ -19,30 +19,35 @@ use super::{AstridVolume, MAX_REGION_NAME_BYTES, VolumeMetadataMutation, VolumeR
 #[cfg(test)]
 mod canonical_open_tests;
 mod extent_index;
+mod footer;
+mod metadata_replay;
+mod metadata_wire;
+use metadata_wire::MAX_METADATA_MUTATIONS;
+mod operation;
+mod region_move;
+use operation::Operation;
 #[cfg(test)]
 mod footer_overwrite_tests;
 mod open;
 mod reclaim;
+mod reclaim_cleanup;
+mod reclaim_region;
 mod record;
+use record::{RECORD_FIXED_BYTES, RECORD_MAGIC};
 mod recover;
 mod region_io;
 mod stream;
 
+use footer::FlushState;
+#[cfg(windows)]
+use reclaim_cleanup::RestoreState;
+use reclaim_region::Extent;
+
 const VOLUME_MAGIC: [u8; 8] = *b"ASTVOL1\0";
-const RECORD_MAGIC: [u8; 8] = *b"ASTREG1\0";
-const RECORD_FIXED_BYTES: usize = 8 + 8 + 8 + 1 + 2 + 8 + 8 + 32;
 // A complete record must overwrite the entire known footer. An interrupted
 // prefix shorter than the fixed header cannot be mistaken for a new record.
 const _: () = assert!(RECORD_FIXED_BYTES > recover::FOOTER_BYTES);
-const MAX_METADATA_MUTATIONS: usize = 1_024;
-const METADATA_TRANSACTION_REGION: &str = "system/volume-metadata-transaction";
-const COMMIT_REGION: &str = "system/volume-commit";
-
-#[derive(Clone, Copy, Debug)]
-struct Extent {
-    logical_end: u64,
-    physical_offset: u64,
-}
+use operation::{COMMIT_REGION, METADATA_TRANSACTION_REGION};
 
 struct AppendedRecord {
     payload_offset: u64,
@@ -51,7 +56,12 @@ struct AppendedRecord {
 }
 
 #[cfg(test)]
+type FooterWriteHook = fn(&File, u64);
+
+#[cfg(test)]
 thread_local! {
+    pub(crate) static BEFORE_FOOTER_TEST_HOOK: Cell<Option<FooterWriteHook>> = const { Cell::new(None) };
+    pub(crate) static AFTER_FOOTER_TEST_HOOK: Cell<Option<FooterWriteHook>> = const { Cell::new(None) };
     static REGION_STATE_CLONES: Cell<usize> = const { Cell::new(0) };
     static EXTENT_VISITS: Cell<usize> = const { Cell::new(0) };
     static MUTATION_EXTENT_VISITS: Cell<usize> = const { Cell::new(0) };
@@ -61,15 +71,12 @@ thread_local! {
     static REMAINING_APPEND_WRITES: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
-#[derive(Debug, Default)]
-struct RegionState {
-    length: u64,
-    // Legacy namespaces retain their map here until conversion. Paged
-    // namespaces retain only writes since their last bounded checkpoint.
-    extents: BTreeMap<u64, Extent>,
-    root: Option<extent_index::reference::PageRef>,
-    // A truncate permanently clips the old base, even after logical regrowth.
-    base_limit: u64,
+type RegionState = reclaim_region::RegionState<extent_index::reference::PageRef>;
+
+impl Default for RegionState {
+    fn default() -> Self {
+        reclaim_region::legacy_region_state(0, BTreeMap::new())
+    }
 }
 
 impl Clone for RegionState {
@@ -85,12 +92,6 @@ impl Clone for RegionState {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum FlushState {
-    Required,
-    Confirmed,
-}
-
 /// Process-local knowledge of bytes beyond the owned handle's `valid_len`.
 /// Independent of `footer_pending`, `flush_state` and durability acknowledgements.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -100,13 +101,6 @@ enum PhysicalTail {
     // complete footer write or validated EOF recovery. A record overwrites it.
     Footer,
     MayExceed,
-}
-
-#[cfg(windows)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RestoreState {
-    NotRequired,
-    Required,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -167,6 +161,14 @@ impl fmt::Debug for HostedFileVolume {
             .finish_non_exhaustive()
     }
 }
+impl record::RecordPrefixWriter for File {
+    type Error = io::Error;
+
+    fn write_prefix_bytes(&mut self, bytes: &[u8]) -> io::Result<()> {
+        HostedFileVolume::write_append_bytes(self, bytes)
+    }
+}
+
 impl HostedFileVolume {
     /// Check the expected path against the currently owned container handle.
     /// Reclaim can replace this handle, so callers must not cache its inode.
@@ -291,12 +293,15 @@ impl HostedFileVolume {
             .and_then(|total| total.checked_add(payload_len))
             .ok_or_else(|| io::Error::other("volume record length overflow"))?;
         let mut hasher = blake3::Hasher::new_derive_key("astrid volume record v1");
-        hasher.update(&next_sequence.to_le_bytes());
-        hasher.update(&[operation as u8]);
-        hasher.update(&name_len.to_le_bytes());
-        hasher.update(&offset.to_le_bytes());
-        hasher.update(&payload_len.to_le_bytes());
-        hasher.update(name);
+        footer::add_record_checksum_prefix(
+            &mut hasher,
+            next_sequence,
+            operation as u8,
+            name_len,
+            offset,
+            payload_len,
+            name,
+        );
         hasher.update(payload);
         let checksum = *hasher.finalize().as_bytes();
 
@@ -313,19 +318,27 @@ impl HostedFileVolume {
             payload_len,
             &checksum,
         );
-        Self::write_append_bytes(&mut state.file, &header)?;
-        Self::write_append_bytes(&mut state.file, name)?;
-        let physical_payload = state
-            .valid_len
-            .checked_add(u64::try_from(RECORD_FIXED_BYTES).unwrap_or(u64::MAX))
-            .and_then(|value| value.checked_add(u64::from(name_len)))
-            .ok_or_else(|| io::Error::other("volume physical offset overflow"))?;
-        Self::write_append_bytes(&mut state.file, payload)?;
+        let (physical_payload, end) = record::write_buffered_record(
+            &mut state.file,
+            state.valid_len,
+            &header,
+            name,
+            name_len,
+            payload,
+            total_len,
+        )
+        .map_err(|error| match error {
+            record::BufferedRecordError::Write(error) => error,
+            record::BufferedRecordError::PayloadOffset => {
+                io::Error::other("volume physical offset overflow")
+            },
+            record::BufferedRecordError::RecordEnd => {
+                state.boundary_pending = false;
+                io::Error::other("volume length overflow")
+            },
+        })?;
         state.boundary_pending = false;
-        state.valid_len = state
-            .valid_len
-            .checked_add(total_len)
-            .ok_or_else(|| io::Error::other("volume length overflow"))?;
+        state.valid_len = end;
         state.sequence = next_sequence;
         // Plain append has no rollback: only a fully published record returns Exact.
         state.physical_tail = PhysicalTail::Exact;
@@ -354,9 +367,7 @@ impl HostedFileVolume {
         {
             // Preserve the empty-container grammar: there is no commit to
             // point at until the first namespace mutation is durable.
-            flush(&state.file)?;
-            state.flush_state = FlushState::Confirmed;
-            return Ok(());
+            return state.flush_state.confirm(&state.file, flush);
         }
         if Self::needs_commit(state) {
             let region = VolumeRegion::new(COMMIT_REGION)?;
@@ -372,24 +383,42 @@ impl HostedFileVolume {
             state.boundary_pending = true;
         }
         if state.footer_pending || state.boundary_pending {
-            // Persist every record named by the footer before making the
-            // footer itself eligible for persistence.
-            flush(&state.file)?;
-            // A failed footer write leaves an unknown tail. Only a complete
-            // write establishes that the next record may overwrite it in place.
-            state.physical_tail = PhysicalTail::MayExceed;
-            recover::write_footer(
-                &mut state.file,
-                state.last_commit_offset,
-                state.durable_len,
-                state.sequence,
+            let flush = std::cell::RefCell::new(&mut flush);
+            footer::confirm_prepared(
+                &mut state.flush_state,
+                &state.file,
+                |file| flush.borrow_mut()(file),
+                |file| {
+                    #[cfg(test)]
+                    BEFORE_FOOTER_TEST_HOOK.with(|hook| {
+                        if let Some(hook) = hook.get() {
+                            hook(file, state.durable_len);
+                        }
+                    });
+                    // Until a complete footer write, the physical tail may extend past it.
+                    state.physical_tail = PhysicalTail::MayExceed;
+                    recover::write_footer(
+                        file,
+                        state.last_commit_offset,
+                        state.durable_len,
+                        state.sequence,
+                    )?;
+                    #[cfg(test)]
+                    AFTER_FOOTER_TEST_HOOK.with(|hook| {
+                        if let Some(hook) = hook.get() {
+                            hook(file, state.durable_len);
+                        }
+                    });
+                    state.physical_tail = PhysicalTail::Footer;
+                    Ok(())
+                },
+                |file| flush.borrow_mut()(file),
             )?;
-            state.physical_tail = PhysicalTail::Footer;
+        } else {
+            state.flush_state.confirm(&state.file, flush)?;
         }
-        flush(&state.file)?;
         state.boundary_pending = false;
         state.footer_pending = false;
-        state.flush_state = FlushState::Confirmed;
         Ok(())
     }
 
@@ -441,6 +470,10 @@ impl Drop for HostedFileVolume {
 }
 
 impl AstridVolume for HostedFileVolume {
+    fn check_backing(&self) -> io::Result<()> {
+        self.require_current_binding(&self.path)
+    }
+
     fn create_region(&self, region: &VolumeRegion, create_new: bool) -> io::Result<()> {
         let mut state = self.state.lock();
         if state.regions.contains_key(region) {
@@ -478,7 +511,7 @@ impl AstridVolume for HostedFileVolume {
         buffer: &mut [u8],
     ) -> io::Result<usize> {
         let state = self.state.lock();
-        let Some(region_state) = state.regions.get(region) else {
+        let Some(region_state) = reclaim_region::select_read_region(&state.regions, region) else {
             return Err(io::Error::new(io::ErrorKind::NotFound, region.as_str()));
         };
         region_io::read(&state.file, region_state, offset, buffer)
@@ -504,9 +537,7 @@ impl AstridVolume for HostedFileVolume {
             .regions
             .get_mut(region)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, region.as_str()))?;
-        truncate_extents(&mut region_state.extents, length);
-        region_state.base_limit = region_state.base_limit.min(length);
-        region_state.length = length;
+        truncate_region(region_state, length);
         Ok(())
     }
 
@@ -579,20 +610,24 @@ impl AstridVolume for HostedFileVolume {
                 "volume metadata transaction must contain 1 to 1024 mutations",
             ));
         }
-        let mut state = self.state.lock();
-        preflight_metadata_mutations(&state.regions, mutations)?;
-        let payload = encode_metadata_mutations(mutations)?;
-        let transaction = VolumeRegion::new(METADATA_TRANSACTION_REGION)?;
-        Self::append(
-            &mut state,
-            Operation::MetadataTransaction,
-            &transaction,
-            0,
-            &payload,
-        )?;
-        // The same lock and transition function preserve the validated name
-        // occupancy across append. Payload ownership moves only after success.
-        apply_metadata_mutations(&mut state.regions, mutations)
+        region_move::commit_batch(
+            self.state.lock(),
+            mutations,
+            |state, entries| preflight_metadata_mutations(&state.regions, entries),
+            |mut state, entries| {
+                let payload = encode_metadata_mutations(entries)?;
+                let transaction = VolumeRegion::new(METADATA_TRANSACTION_REGION)?;
+                Self::append(
+                    &mut state,
+                    Operation::MetadataTransaction,
+                    &transaction,
+                    0,
+                    &payload,
+                )?;
+                Ok(state)
+            },
+            |mut state, entries| apply_metadata_mutations(&mut state.regions, entries),
+        )
     }
 
     fn list_regions(&self, prefix: &str) -> io::Result<Vec<VolumeRegion>> {
@@ -616,43 +651,14 @@ impl AstridVolume for HostedFileVolume {
 
     fn sync(&self) -> io::Result<()> {
         let _open_guard = self.open_lock.lock();
-        let mut state = self.state.lock();
-        reclaim::finish_publication(&self.path, &mut state)?;
-        Self::make_durable(&mut state)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-enum Operation {
-    Create = 1,
-    Write = 2,
-    Truncate = 3,
-    Remove = 4,
-    Rename = 5,
-    Replace = 6,
-    MetadataTransaction = 7,
-    Commit = 8,
-    IndexPage = 9,
-}
-
-impl Operation {
-    fn decode(value: u8) -> io::Result<Self> {
-        match value {
-            1 => Ok(Self::Create),
-            2 => Ok(Self::Write),
-            3 => Ok(Self::Truncate),
-            4 => Ok(Self::Remove),
-            5 => Ok(Self::Rename),
-            6 => Ok(Self::Replace),
-            7 => Ok(Self::MetadataTransaction),
-            8 => Ok(Self::Commit),
-            9 => Ok(Self::IndexPage),
-            _ => Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "unknown Astrid volume operation",
-            )),
-        }
+        reclaim_cleanup::sync_published(
+            self.state.lock(),
+            |mut state| {
+                reclaim::finish_publication(&self.path, &mut state)?;
+                Ok(state)
+            },
+            |mut state| Self::make_durable(&mut state),
+        )
     }
 }
 
@@ -660,30 +666,8 @@ fn preflight_metadata_mutations<T>(
     regions: &BTreeMap<VolumeRegion, T>,
     mutations: &[VolumeMetadataMutation],
 ) -> io::Result<()> {
-    // Every transition observes only its two named keys. This closed projection
-    // includes intermediate names while leaving unrelated extents unborrowed.
-    #[expect(
-        clippy::zero_sized_map_values,
-        reason = "The occupancy projection must reuse the exact commit/recovery transition function without copying region data"
-    )]
-    let mut touched = BTreeMap::new();
-    for mutation in mutations {
-        let (source, destination) = match mutation {
-            VolumeMetadataMutation::Rename {
-                source,
-                destination,
-            }
-            | VolumeMetadataMutation::Replace {
-                source,
-                destination,
-            } => (source, destination),
-        };
-        for name in [source, destination] {
-            if regions.contains_key(name) {
-                touched.insert(name.clone(), ());
-            }
-        }
-    }
+    let mut touched =
+        region_move::project_occupancy(regions, mutations, &region_move::metadata_move_step);
     apply_metadata_mutations(&mut touched, mutations)
 }
 
@@ -691,128 +675,93 @@ fn apply_metadata_mutations<T>(
     regions: &mut BTreeMap<VolumeRegion, T>,
     mutations: &[VolumeMetadataMutation],
 ) -> io::Result<()> {
-    for mutation in mutations {
-        match mutation {
-            VolumeMetadataMutation::Rename {
-                source,
-                destination,
-            } => {
-                if regions.contains_key(destination) {
-                    return Err(invalid_transition("metadata rename destination exists"));
-                }
-                let source_state = regions
-                    .remove(source)
-                    .ok_or_else(|| invalid_transition("metadata rename source is absent"))?;
-                regions.insert(destination.clone(), source_state);
-            },
-            VolumeMetadataMutation::Replace {
-                source,
-                destination,
-            } => {
-                if !regions.contains_key(destination) {
-                    return Err(invalid_transition("metadata replace destination is absent"));
-                }
-                let source_state = regions
-                    .remove(source)
-                    .ok_or_else(|| invalid_transition("metadata replace source is absent"))?;
-                regions.insert(destination.clone(), source_state);
-            },
-        }
-    }
-    Ok(())
+    region_move::apply_metadata(regions, mutations).map_err(|error| metadata_apply_error(&error))
+}
+
+fn metadata_apply_error(error: &region_move::BatchError) -> io::Error {
+    invalid_transition(match error {
+        region_move::BatchError::Rename(region_move::MoveError::Destination) => {
+            "metadata rename destination exists"
+        },
+        region_move::BatchError::Rename(region_move::MoveError::Source) => {
+            "metadata rename source is absent"
+        },
+        region_move::BatchError::Replace(region_move::MoveError::Destination) => {
+            "metadata replace destination is absent"
+        },
+        region_move::BatchError::Replace(region_move::MoveError::Source) => {
+            "metadata replace source is absent"
+        },
+    })
 }
 
 fn encode_metadata_mutations(mutations: &[VolumeMetadataMutation]) -> io::Result<Vec<u8>> {
-    let count = u16::try_from(mutations.len())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "too many metadata mutations"))?;
-    let mut output = Vec::new();
-    output.extend_from_slice(&count.to_le_bytes());
-    for mutation in mutations {
-        let (kind, source, destination) = match mutation {
-            VolumeMetadataMutation::Rename {
-                source,
-                destination,
-            } => (1_u8, source, destination),
-            VolumeMetadataMutation::Replace {
-                source,
-                destination,
-            } => (2_u8, source, destination),
-        };
-        output.push(kind);
-        for region in [source, destination] {
-            let bytes = region.as_str().as_bytes();
-            let length = u16::try_from(bytes.len()).map_err(|_| {
-                io::Error::new(io::ErrorKind::InvalidInput, "metadata region name too long")
-            })?;
-            output.extend_from_slice(&length.to_le_bytes());
-            output.extend_from_slice(bytes);
-        }
-    }
-    Ok(output)
+    metadata_wire::write_metadata(mutations)
+        .map(|(bytes, _)| bytes)
+        .map_err(|error| {
+            let message = match error {
+                metadata_wire::TransactionWriteError::Count => "too many metadata mutations",
+                metadata_wire::TransactionWriteError::Name => "metadata region name too long",
+            };
+            io::Error::new(io::ErrorKind::InvalidInput, message)
+        })
 }
 
-fn decode_metadata_mutations(bytes: &[u8]) -> io::Result<Vec<VolumeMetadataMutation>> {
-    let mut cursor = 0_usize;
-    let count = usize::from(read_u16(bytes, &mut cursor)?);
-    if count == 0 || count > MAX_METADATA_MUTATIONS {
-        return Err(invalid_transition("invalid metadata transaction count"));
+fn metadata_decode_error(
+    error: metadata_wire::TransactionReadError<metadata_wire::MetadataFieldError>,
+) -> io::Error {
+    match error {
+        metadata_wire::TransactionReadError::Count(error) => metadata_count_error(error),
+        metadata_wire::TransactionReadError::CountBound => {
+            invalid_transition("invalid metadata transaction count")
+        },
+        metadata_wire::TransactionReadError::Move(error) => metadata_move_error(error),
+        metadata_wire::TransactionReadError::Construct(error) => metadata_field_error(error),
+        metadata_wire::TransactionReadError::Trailing => {
+            invalid_transition("metadata transaction has trailing bytes")
+        },
     }
-    let mut mutations = Vec::with_capacity(count);
-    for _ in 0..count {
-        let kind = *bytes
-            .get(cursor)
-            .ok_or_else(|| invalid_transition("truncated metadata transaction"))?;
-        cursor = cursor
-            .checked_add(1)
-            .ok_or_else(|| invalid_transition("metadata transaction cursor overflow"))?;
-        let source = read_metadata_region(bytes, &mut cursor)?;
-        let destination = read_metadata_region(bytes, &mut cursor)?;
-        let mutation = match kind {
-            1 => VolumeMetadataMutation::Rename {
-                source,
-                destination,
-            },
-            2 => VolumeMetadataMutation::Replace {
-                source,
-                destination,
-            },
-            _ => return Err(invalid_transition("unknown metadata transaction mutation")),
-        };
-        mutations.push(mutation);
-    }
-    if cursor != bytes.len() {
-        return Err(invalid_transition(
-            "metadata transaction has trailing bytes",
-        ));
-    }
-    Ok(mutations)
 }
 
-fn read_u16(bytes: &[u8], cursor: &mut usize) -> io::Result<u16> {
-    let end = cursor
-        .checked_add(2)
-        .ok_or_else(|| invalid_transition("metadata transaction cursor overflow"))?;
-    let field = bytes
-        .get(*cursor..end)
-        .ok_or_else(|| invalid_transition("truncated metadata transaction"))?;
-    *cursor = end;
-    Ok(u16::from_le_bytes(field.try_into().map_err(|_| {
-        invalid_transition("invalid metadata transaction integer")
-    })?))
+fn metadata_count_error(error: crate::storage_fields::ReadError) -> io::Error {
+    match error {
+        crate::storage_fields::ReadError::Overflow(_) => {
+            invalid_transition("metadata transaction cursor overflow")
+        },
+        crate::storage_fields::ReadError::Truncated => {
+            invalid_transition("truncated metadata transaction")
+        },
+    }
 }
 
-fn read_metadata_region(bytes: &[u8], cursor: &mut usize) -> io::Result<VolumeRegion> {
-    let length = usize::from(read_u16(bytes, cursor)?);
-    let end = cursor
-        .checked_add(length)
-        .ok_or_else(|| invalid_transition("metadata region name length overflow"))?;
-    let name = bytes
-        .get(*cursor..end)
-        .ok_or_else(|| invalid_transition("truncated metadata region name"))?;
-    *cursor = end;
-    let name = std::str::from_utf8(name)
-        .map_err(|_| invalid_transition("metadata region name is not UTF-8"))?;
-    VolumeRegion::new(name.to_owned())
+fn metadata_move_error(
+    error: metadata_wire::MoveReadError<metadata_wire::MetadataFieldError>,
+) -> io::Error {
+    use crate::storage_fields::ReadError;
+    use metadata_wire::{MoveReadError, NameError};
+    match error {
+        MoveReadError::Tag(error) | MoveReadError::Name(NameError::Length(error)) => {
+            metadata_count_error(error)
+        },
+        MoveReadError::Name(NameError::Bytes(ReadError::Overflow(_))) => {
+            invalid_transition("metadata region name length overflow")
+        },
+        MoveReadError::Name(NameError::Bytes(ReadError::Truncated)) => {
+            invalid_transition("truncated metadata region name")
+        },
+        MoveReadError::Decode(error) => metadata_field_error(error),
+    }
+}
+
+fn metadata_field_error(error: metadata_wire::MetadataFieldError) -> io::Error {
+    use metadata_wire::MetadataFieldError;
+    match error {
+        MetadataFieldError::Utf8 => invalid_transition("metadata region name is not UTF-8"),
+        MetadataFieldError::Name(name) => super::invalid_region_name(&name),
+        MetadataFieldError::Operation => {
+            invalid_transition("unknown metadata transaction mutation")
+        },
+    }
 }
 
 fn invalid_transition(message: &'static str) -> io::Error {
@@ -823,20 +772,27 @@ fn overlapping_extents(
     region_state: &RegionState,
     offset: u64,
     read_end: u64,
-) -> Vec<(u64, Extent)> {
-    let start_key = region_state
+) -> Vec<reclaim_region::ReadExtent> {
+    let predecessor = region_state
         .extents
         .range(..=offset)
         .next_back()
-        .and_then(|(start, extent)| (extent.logical_end > offset).then_some(*start))
-        .unwrap_or(offset);
+        .map(|(start, extent)| (*start, extent.logical_end));
+    let start_key = reclaim_region::overlay_start(offset, predecessor);
     let mut overlaps = Vec::new();
     for (start, extent) in region_state.extents.range(start_key..read_end) {
         #[cfg(test)]
         EXTENT_VISITS.with(|count| count.set(count.get().saturating_add(1)));
-        if extent.logical_end > offset {
-            overlaps.push((*start, *extent));
-        }
+        reclaim_region::push_overlap(
+            &mut overlaps,
+            reclaim_region::ReadExtent {
+                start: *start,
+                stop: extent.logical_end,
+                physical: extent.physical_offset,
+            },
+            offset,
+            read_end,
+        );
     }
     overlaps
 }
@@ -845,75 +801,81 @@ fn overlay_extent(extents: &mut BTreeMap<u64, Extent>, start: u64, end: u64, phy
     if start >= end {
         return;
     }
-    // Extents never overlap, so only the predecessor can cross `start`.
-    // All earlier extents are irrelevant even when this is a pure append.
-    let first = mutation_start(extents, start);
-    let overlapping = extents
-        .range(first..end)
-        .inspect(|_| record_mutation_extent_visit())
-        .filter(|(_, extent)| extent.logical_end > start)
-        .map(|(offset, extent)| (*offset, *extent))
-        .collect::<Vec<_>>();
-    for (offset, extent) in overlapping {
-        extents.remove(&offset);
-        if offset < start {
-            extents.insert(
-                offset,
-                Extent {
-                    logical_end: start,
-                    physical_offset: extent.physical_offset,
-                },
-            );
-        }
-        if extent.logical_end > end {
-            extents.insert(
-                end,
-                Extent {
-                    logical_end: extent.logical_end,
-                    physical_offset: extent
-                        .physical_offset
-                        .saturating_add(end.saturating_sub(offset)),
-                },
-            );
-        }
-    }
-    extents.insert(
-        start,
-        Extent {
-            logical_end: end,
-            physical_offset,
+    let overlapping = collect_overwrite_extents(extents, start, end);
+    reclaim_region::install_overlay(
+        extents,
+        &overlapping,
+        reclaim_region::ReadExtent {
+            start,
+            stop: end,
+            physical: physical_offset,
         },
     );
 }
 
-fn truncate_extents(extents: &mut BTreeMap<u64, Extent>, length: u64) {
-    let first = mutation_start(extents, length);
-    let affected = extents
-        .range(first..)
-        .inspect(|_| record_mutation_extent_visit())
-        .filter(|(start, extent)| **start >= length || extent.logical_end > length)
-        .map(|(start, extent)| (*start, *extent))
-        .collect::<Vec<_>>();
-    for (start, extent) in affected {
-        extents.remove(&start);
-        if start < length {
-            extents.insert(
-                start,
-                Extent {
-                    logical_end: length,
-                    physical_offset: extent.physical_offset,
-                },
-            );
-        }
+fn collect_overwrite_extents(
+    extents: &BTreeMap<u64, Extent>,
+    start: u64,
+    end: u64,
+) -> Vec<reclaim_region::ReadExtent> {
+    // Extents never overlap, so only the predecessor can cross `start`.
+    // All earlier extents are irrelevant even when this is a pure append.
+    let first = mutation_start(extents, start);
+    let mut overlapping = Vec::new();
+    for (offset, extent) in extents.range(first..end) {
+        record_mutation_extent_visit();
+        reclaim_region::push_overlap(
+            &mut overlapping,
+            reclaim_region::ReadExtent {
+                start: *offset,
+                stop: extent.logical_end,
+                physical: extent.physical_offset,
+            },
+            start,
+            end,
+        );
     }
+    overlapping
+}
+
+fn truncate_region(state: &mut RegionState, length: u64) {
+    let affected = collect_truncated_extents(&state.extents, length);
+    reclaim_region::install_truncate(state, &affected, length);
+}
+
+#[cfg(test)]
+fn truncate_extents(extents: &mut BTreeMap<u64, Extent>, length: u64) {
+    let affected = collect_truncated_extents(extents, length);
+    reclaim_region::truncate_selected(extents, &affected, length);
+}
+
+fn collect_truncated_extents(
+    extents: &BTreeMap<u64, Extent>,
+    length: u64,
+) -> Vec<reclaim_region::ReadExtent> {
+    let first = mutation_start(extents, length);
+    let mut affected = Vec::new();
+    for (start, extent) in extents.range(first..) {
+        record_mutation_extent_visit();
+        reclaim_region::push_truncate(
+            &mut affected,
+            reclaim_region::ReadExtent {
+                start: *start,
+                stop: extent.logical_end,
+                physical: extent.physical_offset,
+            },
+            length,
+        );
+    }
+    affected
 }
 
 fn mutation_start(extents: &BTreeMap<u64, Extent>, offset: u64) -> u64 {
-    extents
+    let predecessor = extents
         .range(..=offset)
         .next_back()
-        .and_then(|(start, extent)| (extent.logical_end > offset).then_some(*start))
-        .unwrap_or(offset)
+        .map(|(start, extent)| (*start, extent.logical_end));
+    reclaim_region::overlay_start(offset, predecessor)
 }
 
 fn record_mutation_extent_visit() {
@@ -923,6 +885,13 @@ fn record_mutation_extent_visit() {
 
 #[cfg(test)]
 pub(crate) use stream::write_record_payloads;
+
+#[cfg(test)]
+pub(crate) use reclaim::set_test_swap_hook;
+#[cfg(all(test, unix))]
+pub(crate) fn fail_next_test_directory_sync() {
+    reclaim::FAIL_DIRECTORY_SYNC.with(|fail| fail.set(true));
+}
 
 #[cfg(test)]
 mod tests;

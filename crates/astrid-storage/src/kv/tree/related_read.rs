@@ -1,0 +1,50 @@
+//! Resolve dependent point reads against one captured tree header.
+
+use super::TreeKvStore;
+use super::adapter::run_blocking;
+use crate::StorageResult;
+use crate::engine::KvProjectionEngine;
+use crate::kv::principal::KvPrincipalResolver;
+use crate::kv::{KvRelatedKey, KvRelatedRead, validate_key, validate_namespace};
+
+impl<P, I, R, E> TreeKvStore<P, I, R, E>
+where
+    P: Clone + Ord + Send + Sync + 'static,
+    I: Send + Sync + 'static,
+    E: KvProjectionEngine<P> + 'static,
+    R: KvPrincipalResolver<P> + Send + Sync + 'static,
+{
+    pub(super) async fn read_related(
+        &self,
+        namespace: &str,
+        key: &str,
+        select: KvRelatedKey,
+    ) -> StorageResult<KvRelatedRead> {
+        validate_namespace(namespace)?;
+        validate_key(key)?;
+        let owner = self.resolver.resolve(namespace)?;
+        let first = key.to_owned();
+        let namespace = namespace.to_owned();
+        let blocking = self.blocking_store();
+        run_blocking(move || {
+            blocking.read(owner, |context, header| {
+                let entry = super::related_selection::read_entry(
+                    (context, header, first.as_str()),
+                    &namespace,
+                    |context, header, key| {
+                        let value = context.projected_get(header, &key)?;
+                        Ok((context, value))
+                    },
+                    |row| {
+                        let key = select(&row)?;
+                        validate_key(&key)?;
+                        Ok(key)
+                    },
+                    |context, header, key| context.projected_get(header, key),
+                );
+                KvRelatedRead::from_native(entry)
+            })
+        })
+        .await
+    }
+}

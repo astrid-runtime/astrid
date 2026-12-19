@@ -2,7 +2,8 @@ use std::fmt;
 use std::num::NonZeroU64;
 
 use super::super::RecoveryLimits;
-use crate::storage_model::{ObjectId, RootState};
+pub(crate) use super::decoded_root::WalRootTransition;
+use crate::storage_model::ObjectId;
 
 /// The parser bound applied independently to every physical record payload.
 pub(crate) type WalLimits = RecoveryLimits;
@@ -65,6 +66,7 @@ impl WalOrdinal {
     }
 
     /// Advance to the next ordinal without wrapping.
+    #[cfg(test)]
     pub(super) const fn checked_next(self) -> Option<Self> {
         match self.0.checked_add(1) {
             Some(next) => Some(Self(next)),
@@ -86,14 +88,6 @@ impl WalOffset {
     /// Return the wire offset value.
     pub(super) const fn get(self) -> u64 {
         self.0
-    }
-
-    /// Advance by a bounded record length without wrapping.
-    pub(super) const fn checked_add(self, length: WalLength) -> Option<Self> {
-        match self.0.checked_add(length.0) {
-            Some(value) => Some(Self(value)),
-            None => None,
-        }
     }
 }
 
@@ -140,6 +134,7 @@ impl WalLength {
     }
 
     /// Add two lengths without wrapping.
+    #[cfg(test)]
     pub(super) const fn checked_add(self, other: Self) -> Option<Self> {
         match self.0.checked_add(other.0) {
             Some(value) => Some(Self(value)),
@@ -164,6 +159,7 @@ impl WalCount {
     }
 
     /// Add one record without wrapping.
+    #[cfg(test)]
     pub(super) const fn checked_inc(self) -> Option<Self> {
         match self.0.checked_add(1) {
             Some(value) => Some(Self(value)),
@@ -226,79 +222,7 @@ impl WalBeginHints {
     }
 }
 
-/// A kind byte in the ASTWAL2 logical record grammar.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum WalRecordKind {
-    /// Starts one transaction.
-    Begin,
-    /// Carries one canonical immutable object frame.
-    Object,
-    /// Carries one canonical principal-root transition.
-    Root,
-    /// Commits one transaction after all prior records.
-    Commit,
-}
-
-impl WalRecordKind {
-    /// Return the stable wire tag.
-    pub(super) const fn tag(self) -> u8 {
-        match self {
-            Self::Begin => 1,
-            Self::Object => 2,
-            Self::Root => 3,
-            Self::Commit => 4,
-        }
-    }
-
-    /// Decode a stable wire tag.
-    pub(super) const fn from_tag(tag: u8) -> Option<Self> {
-        match tag {
-            1 => Some(Self::Begin),
-            2 => Some(Self::Object),
-            3 => Some(Self::Root),
-            4 => Some(Self::Commit),
-            _ => None,
-        }
-    }
-}
-
-/// A typed root transition decoded from a canonical root record.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct WalRootTransition {
-    principal: Vec<u8>,
-    expected: Option<RootState>,
-    replacement: RootState,
-}
-
-impl WalRootTransition {
-    /// Construct a transition from canonical principal bytes and roots.
-    pub(super) fn new(
-        principal: Vec<u8>,
-        expected: Option<RootState>,
-        replacement: RootState,
-    ) -> Self {
-        Self {
-            principal,
-            expected,
-            replacement,
-        }
-    }
-
-    /// Borrow canonical principal bytes.
-    pub(super) fn principal(&self) -> &[u8] {
-        &self.principal
-    }
-
-    /// Return the expected prior root.
-    pub(super) const fn expected(&self) -> Option<RootState> {
-        self.expected
-    }
-
-    /// Return the replacement root.
-    pub(super) const fn replacement(&self) -> RootState {
-        self.replacement
-    }
-}
+pub(crate) use super::record_wire::WalRecordKind;
 
 /// Descriptor for one object record; payload bytes are not retained.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -326,46 +250,15 @@ impl WalObjectDescriptor {
     }
 }
 
-/// Descriptor for one root record; only the typed transition is retained.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct WalRootDescriptor {
-    pub(super) offset: WalOffset,
-    pub(super) length: WalLength,
-    pub(super) transition: WalRootTransition,
-}
+pub(crate) use super::root_descriptor::WalRootDescriptor;
 
-impl WalRootDescriptor {
-    /// Return the physical record offset.
-    pub(super) const fn offset(&self) -> WalOffset {
-        self.offset
-    }
-
-    /// Borrow the typed root transition.
-    pub(super) fn transition(&self) -> &WalRootTransition {
-        &self.transition
-    }
-}
-
-/// Descriptor emitted when one complete transaction commits.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct WalCommitDescriptor {
-    pub(super) offset: WalOffset,
-    pub(super) length: WalLength,
-    pub(super) sequence: WalSequence,
-    pub(super) logical_count: WalCount,
-    pub(super) object_count: WalCount,
-    pub(super) root_count: WalCount,
-    pub(super) logical_bytes: WalLength,
-    pub(super) digest: WalDigest,
-}
+pub(crate) use super::commit_wire::WalCommitDescriptor;
 
 /// Descriptor emitted for a Begin record.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct WalBeginDescriptor {
-    /// Begin record offset.
-    pub(super) offset: WalOffset,
-    /// Transaction sequence.
-    pub(super) sequence: WalSequence,
+    /// Origin taken from the same measurement that consumed the Begin body.
+    pub(super) origin: super::transaction::Origin,
     /// Identity scheme declared by the transaction.
     pub(super) scheme: super::super::IdentityScheme,
     /// Optional non-authoritative hints.
@@ -391,8 +284,9 @@ pub(crate) enum WalTailKind {
 /// Summary of one complete transaction's committed physical span.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct WalTransactionDescriptor {
-    pub(super) begin_offset: WalOffset,
-    pub(super) commit: WalCommitDescriptor,
+    pub(super) offset: WalOffset,
+    pub(super) length: WalLength,
+    pub(super) commit: super::commit_wire::AdmittedCommit,
 }
 
 /// One streaming scanner event. Object payloads are never retained here.

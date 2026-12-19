@@ -70,7 +70,7 @@ impl SecureMcpClient {
 
     /// Check authorization for a tool call.
     ///
-    /// This is a read-only validation - no audit entry is written. The audit
+    /// No audit entry is written here. The audit
     /// record is created inside [`call_tool`] when the tool is actually invoked,
     /// so every audit entry carries the real args hash.
     ///
@@ -99,27 +99,11 @@ impl SecureMcpClient {
             .await;
 
         if let Some(found_token) = result.token() {
-            // Consume single-use tokens to prevent replay.
-            // `use_token` validates + marks used atomically.
-            match self.capabilities.use_token(&found_token.id).await {
+            match validator
+                .authorize_by_id(principal, &resource, Permission::Invoke, &found_token.id)
+                .await
+            {
                 Ok(token) => {
-                    // Re-verify issuer on the token returned by use_token.
-                    // `use_token` checks expiry and signature but not issuer
-                    // trust. This explicit check closes the TOCTOU window and
-                    // ensures the security property does not rely on calling
-                    // convention.
-                    let trusted_key = self.audit.runtime_public_key();
-                    if token.issuer != trusted_key {
-                        warn!(
-                            server = server,
-                            tool = tool,
-                            "Token issuer is not the trusted runtime key"
-                        );
-                        return Err(McpError::AuthorizationFailed {
-                            reason: "token issuer is not the trusted runtime key".into(),
-                        });
-                    }
-
                     let proof = AuthorizationProof::Capability {
                         token_id: token.id.clone(),
                         token_hash: token.content_hash(),
@@ -139,7 +123,8 @@ impl SecureMcpClient {
                 Err(
                     CapabilityError::TokenAlreadyUsed { .. }
                     | CapabilityError::TokenExpired { .. }
-                    | CapabilityError::TokenRevoked { .. },
+                    | CapabilityError::TokenRevoked { .. }
+                    | CapabilityError::TokenNotFound { .. },
                 ) => {
                     debug!(
                         server = server,
@@ -161,10 +146,10 @@ impl SecureMcpClient {
         })
     }
 
-    /// Call a tool with authorization check.
+    /// Invoke a tool after the caller has admitted the operation.
     ///
-    /// Returns an error if not authorized. Use `check_authorization` first
-    /// to determine if approval is needed.
+    /// The supplied proof is audit metadata. Callers enforcing capability
+    /// tokens should use [`Self::call_tool_if_authorized`].
     ///
     /// # Errors
     ///
@@ -319,7 +304,11 @@ impl SecureMcpClient {
     /// Returns an error if the server cannot be disconnected.
     pub async fn disconnect(&self, server_name: &str) -> McpResult<()> {
         self.client.disconnect(server_name).await?;
+        self.audit_disconnection(server_name).await;
+        Ok(())
+    }
 
+    async fn audit_disconnection(&self, server_name: &str) {
         // Log server stop
         if let Err(e) = self
             .audit
@@ -338,8 +327,6 @@ impl SecureMcpClient {
         {
             warn!(server = server_name, error = %e, "Failed to audit server disconnection");
         }
-
-        Ok(())
     }
 
     /// List running servers.
@@ -357,8 +344,86 @@ impl SecureMcpClient {
     ///
     /// Returns an error if the server is already running or cannot be started.
     pub async fn connect_dynamic(&self, name: &str, config: ServerConfig) -> McpResult<()> {
+        self.connect_dynamic_with_stdio_start(name, config, crate::server::start_stdio)
+            .await
+    }
+
+    /// Dynamically connect a server with caller-owned admission around native startup.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if admission, process startup, or negotiation fails.
+    pub async fn connect_dynamic_with_stdio_start(
+        &self,
+        name: &str,
+        config: ServerConfig,
+        start_stdio: impl FnOnce(crate::StdioStart<'_>) -> McpResult<crate::StartedStdio> + Send,
+    ) -> McpResult<()> {
+        self.connect_dynamic_observed(name, config, start_stdio, |_| {})
+            .await
+    }
+
+    /// Connect and synchronously hand the exact insertion to its lifetime owner.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when insertion, native startup or negotiation fails.
+    pub async fn connect_dynamic_observed(
+        &self,
+        name: &str,
+        config: ServerConfig,
+        start_stdio: impl FnOnce(crate::StdioStart<'_>) -> McpResult<crate::StartedStdio> + Send,
+        registered: impl FnOnce(crate::McpRegistration) + Send,
+    ) -> McpResult<()> {
+        self.connect_observed(
+            name,
+            config,
+            #[cfg(target_os = "linux")]
+            None,
+            start_stdio,
+            registered,
+        )
+        .await
+    }
+
+    /// Register a prepared package descriptor with the exact capsule-owned start.
+    ///
+    /// # Errors
+    /// Returns an error if insertion, gated startup, or negotiation fails.
+    #[cfg(target_os = "linux")]
+    pub async fn connect_package_observed(
+        &self,
+        name: &str,
+        config: ServerConfig,
+        package: astrid_core::native_executable::PackageExecutable,
+        start_stdio: impl FnOnce(crate::StdioStart<'_>) -> McpResult<crate::StartedStdio> + Send,
+        registered: impl FnOnce(crate::McpRegistration) + Send,
+    ) -> McpResult<()> {
+        self.connect_observed(name, config, Some(package), start_stdio, registered)
+            .await
+    }
+
+    async fn connect_observed(
+        &self,
+        name: &str,
+        config: ServerConfig,
+        #[cfg(target_os = "linux")] package: Option<
+            astrid_core::native_executable::PackageExecutable,
+        >,
+        start_stdio: impl FnOnce(crate::StdioStart<'_>) -> McpResult<crate::StartedStdio> + Send,
+        registered: impl FnOnce(crate::McpRegistration) + Send,
+    ) -> McpResult<()> {
         let transport = config.transport.to_string();
-        self.client.connect_dynamic(name, config).await?;
+        self.client
+            .connect_dynamic_observed(
+                name,
+                config,
+                #[cfg(target_os = "linux")]
+                package,
+                start_stdio,
+                registered,
+            )
+            .await?;
 
         if let Err(e) = self
             .audit
@@ -379,6 +444,17 @@ impl SecureMcpClient {
             warn!(server = name, error = %e, "Failed to audit dynamic server connection");
         }
 
+        Ok(())
+    }
+
+    /// Stop one exact insertion and await its own cleanup after concurrent removal.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a foreign registration or unconfirmed cleanup.
+    pub async fn disconnect_registration(&self, handle: &crate::McpRegistration) -> McpResult<()> {
+        self.client.stop_registration(handle).await?;
+        self.audit_disconnection(handle.name()).await;
         Ok(())
     }
 

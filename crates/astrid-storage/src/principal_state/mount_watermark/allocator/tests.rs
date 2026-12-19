@@ -36,6 +36,16 @@ async fn native_mount_allocator_retains_sequence_and_owner_across_reopen() {
     let allocator = NativeMountAllocator::open(store, &registry, &home)
         .await
         .unwrap();
+    let observed = allocator.read_watermark().await.unwrap();
+    let higher_floor = MountWatermark {
+        namespace: observed.namespace(),
+        sequence: observed.sequence() + 1,
+    };
+    assert!(matches!(
+        allocator.reserve_at_or_above(higher_floor, observed).await,
+        Err(StorageError::Internal(message)) if message == "mount watermark changed namespace or moved backwards"
+    ));
+    assert_eq!(allocator.read_watermark().await.unwrap(), observed);
     let second = allocator.reserve().await.unwrap();
     assert_ne!(first, second);
     assert_eq!(second.as_uuid().as_u128() & 0x3fff_ffff_ffff_ffff, 2);

@@ -99,26 +99,25 @@ async fn disable_closes_the_captured_requester_when_its_alias_is_rebound() {
     let old = issue(&kernel, &caller, &mountpoint).await.unwrap();
     let late = PreparedIssue::begin(&kernel, &caller, &mountpoint).await;
     let captured = kernel.principal_directory.uid_for(&caller).unwrap();
-    let request = AdminRequestKind::AgentDisable {
+    let kind = AdminRequestKind::AgentDisable {
         principal: caller.clone(),
     };
     let context = request_authorization::AdminAuthorizationContext {
         caller: &operator,
-        device_key_id: None,
-        method: admin_request_method(&request),
+        expected_uid: None,
+        device: astrid_events::ipc::DeviceStamp::default(),
+        method: admin_request_method(&kind),
         required_cap: "agent:disable",
         target_principal: Some(&caller),
         audit_params: None,
     };
-    let authorization = request_authorization::authorize_admin_request(&kernel, &context, &request)
+    let admitted = request_authorization::authorize_admin_request(&kernel, &context, &kind)
         .await
         .expect("capture the original target during admin authorization");
     let (reached, release) = kernel.pending_mount_issues.hold_next_disable_lookup();
     let disable = {
         let kernel = Arc::clone(&kernel);
-        tokio::spawn(async move {
-            handlers::dispatch_authorized(&kernel, &authorization, request).await
-        })
+        tokio::spawn(async move { handlers::dispatch_authorized(&kernel, &admitted, kind).await })
     };
     // Capture happens before the profile write. Rebinding in this gap must
     // close that generation and leave the replacement lease published.

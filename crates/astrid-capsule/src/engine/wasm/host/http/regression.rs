@@ -117,15 +117,59 @@ async fn dropping_a_closed_stream_preserves_the_next_response() {
     second_peer.await.unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http_placeholder_streams_and_pollables_release_only_their_entries() {
+    use super::{http_v10, http_v11};
+    use crate::engine::wasm::bindings::astrid::io::poll::HostPollable;
+    use crate::engine::wasm::bindings::astrid::io::streams::{HostInputStream, HostOutputStream};
+    use wasmtime::component::Resource;
+    use wasmtime_wasi::p2::StreamError;
+
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    let unrelated = state.resource_table.push("keep").unwrap();
+    let v10 = || Resource::<http_v10::HttpStream>::new_borrow(u32::MAX);
+    let v11 = || Resource::<http_v11::HttpStream>::new_borrow(u32::MAX);
+    let upload = || Resource::<http_v11::HttpUpload>::new_borrow(u32::MAX);
+
+    let bodies = [
+        http_v10::HostHttpStream::body_stream(&mut state, v10()).unwrap(),
+        http_v11::HostHttpStream::body_stream(&mut state, v11()).unwrap(),
+    ];
+    let sink = http_v11::HostHttpUpload::body_sink(&mut state, upload()).unwrap();
+    let pollables = [
+        http_v10::HostHttpStream::subscribe_readable(&mut state, v10()).unwrap(),
+        http_v11::HostHttpStream::subscribe_readable(&mut state, v11()).unwrap(),
+        http_v11::HostHttpUpload::subscribe_writable(&mut state, upload()).unwrap(),
+    ];
+
+    for body in bodies {
+        assert!(matches!(
+            state.resource_table.get_mut(&body).unwrap().read(1),
+            Err(StreamError::Closed)
+        ));
+        HostInputStream::drop(&mut state, body).await.unwrap();
+    }
+    assert!(matches!(
+        state.resource_table.get_mut(&sink).unwrap().check_write(),
+        Err(StreamError::Closed)
+    ));
+    HostOutputStream::drop(&mut state, sink).await.unwrap();
+    for pollable in pollables {
+        let borrowed = Resource::new_borrow(pollable.rep());
+        assert!(HostPollable::ready(&mut state, borrowed));
+        HostPollable::drop(&mut state, pollable).unwrap();
+    }
+    assert_eq!(state.resource_table.delete(unrelated).unwrap(), "keep");
+    assert!(state.resource_table.is_empty());
+}
+
 #[tokio::test]
 async fn borrowed_http_destructors_keep_live_response_in_both_abis() {
     use super::{http_v10, http_v11};
     use wasmtime::component::Resource;
 
     let response = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec();
-    let Some((addr, server)) = one_shot_server(response).await else {
-        return;
-    };
+    let (addr, server) = one_shot_server(response).await.expect("loopback server");
     let mut state = exempt_state(tokio::runtime::Handle::current(), addr.port());
     let opts = super::options::ResolvedOptions::v10_defaults(&state.http_limits);
     let stream = state
