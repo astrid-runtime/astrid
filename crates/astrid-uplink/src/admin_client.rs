@@ -488,6 +488,74 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn native_retired_mount_refusal_reaches_only_the_matching_request() {
+        use astrid_core::kernel_api::AdminRetirementReply;
+        use astrid_core::storage_provider::StorageMountId;
+        use tokio::io::AsyncReadExt;
+
+        let retired = StorageMountId::new();
+        for request in [
+            AdminRequestKind::StorageMountStatus { mount_id: retired },
+            AdminRequestKind::StorageMountSync { mount_id: retired },
+            AdminRequestKind::StorageMountRevoke { mount_id: retired },
+        ] {
+            let topic = request_topic(&request);
+            let expected_topic = response_topic(&request);
+            let missing = format!("storage mount lease {retired} was not found");
+            let refusal = missing.clone();
+            let (mut client, mut peer) = socket_client(Duration::from_secs(5));
+            let server = tokio::spawn(async move {
+                let len = peer.read_u32().await.unwrap() as usize;
+                let mut bytes = vec![0; len];
+                peer.read_exact(&mut bytes).await.unwrap();
+                let request: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(request["topic"], topic.as_str());
+                let request_id = request["payload"]["request_id"].as_str().unwrap();
+                for (topic, id, body) in [
+                    (
+                        response_topic(&AdminRequestKind::AgentList),
+                        Some(request_id),
+                        AdminResponseBody::Success(Value::Null),
+                    ),
+                    (
+                        expected_topic.clone(),
+                        Some("stale-request"),
+                        AdminResponseBody::Success(Value::Null),
+                    ),
+                    (
+                        expected_topic.clone(),
+                        None,
+                        AdminResponseBody::Success(Value::Null),
+                    ),
+                    (
+                        expected_topic,
+                        Some(request_id),
+                        AdminResponseBody::Error(refusal),
+                    ),
+                ] {
+                    let response = AdminRetirementReply {
+                        response: AdminKernelResponse::for_request(id.map(str::to_owned), body),
+                        self_retirement: None,
+                    };
+                    let message = IpcMessage::new(
+                        topic,
+                        IpcPayload::RawJson(serde_json::to_value(response).unwrap()),
+                        Uuid::nil(),
+                    );
+                    crate::native::write_message(&mut peer, &message)
+                        .await
+                        .unwrap();
+                }
+            });
+
+            let reply = client.request(request).await.unwrap();
+            server.await.unwrap();
+            assert!(matches!(reply, AdminResponseBody::Error(error) if error == missing));
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn correlated_replies_stay_on_their_own_paths() {
         let denied = AdminResponseBody::Error("permission denied".into());
         let listed = AdminResponseBody::AgentList(vec![]);
