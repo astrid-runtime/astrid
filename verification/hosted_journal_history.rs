@@ -747,6 +747,36 @@ pub(super) proof fn certify_media_record(image:Seq<u8>,row:ReadRow,scheme:root_w
     ensures media_record(image,row,scheme,r),
 {}
 
+/// Copying a retained record preserves its canonical frame correspondence.
+pub(super) proof fn copy_media_record(
+    image: Seq<u8>, row: ReadRow, scheme: root_wire::Scheme,
+    source: &crate::ObjectRecord, copy: &crate::ObjectRecord,
+)
+    requires media_record(image, row, scheme, *source), copy.same_contents(source),
+    ensures media_record(image, row, scheme, *copy),
+{
+    use crate::verified_record as wire;
+    reveal(media_record);
+    let at = row.1.offset as int + 52;
+    let body = image.subrange(at, at + row.1.payload_len);
+    let start = 40int;
+    let refs = start + 29 + wire::u64_field(body, start + 13);
+    let original = source.contents().3;
+    let copied = copy.contents().3;
+    assert forall|i: nat| i < copied.len() implies
+        #[trigger] wire::stored_reference(body, wire::position(body, refs, i), copied[i as int]) by {
+        assert(copied[i as int].fields() == original[i as int].fields());
+        assert(wire::stored_reference(body, wire::position(body, refs, i), original[i as int]));
+    }
+    assert forall|i: int| 0 < i < copied.len() implies
+        #[trigger] crate::ObjectRecord::label_before(copied[i-1].fields().0, copied[i].fields().0) by {
+        assert(copied[i-1].fields() == original[i-1].fields());
+        assert(copied[i].fields() == original[i].fields());
+        assert(crate::ObjectRecord::label_before(original[i-1].fields().0, original[i].fields().0));
+    }
+    assert(wire::record_at(body, start, scheme, *copy));
+}
+
 /// Successful observations of the same indexed frame agree on the record contents.
 pub(super) proof fn same_media_record(image:Seq<u8>,row:ReadRow,scheme:root_wire::Scheme,
     left:crate::ObjectRecord,right:crate::ObjectRecord)

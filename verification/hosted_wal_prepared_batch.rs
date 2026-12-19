@@ -467,15 +467,35 @@ fn watermark_header_overlay<'a>(
     &header.2.overlay
 }
 
+fn read_recovered_wal_record(
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>, id: crate::ObjectId,
+    Ghost(media): Ghost<&Seq<u8>>, Ghost(locations): Ghost<&Map<crate::ObjectId, crate::ArenaLocation>>,
+    scheme: crate::root_wire::Scheme,
+) -> (out: Result<crate::ObjectRecord, u8>)
+    requires
+        crate::hosted_recovered_roots::retained(recovered, *media, *locations, scheme),
+        obeys_cmp::<crate::ObjectId>(), obeys_cmp_concrete_eq::<crate::ObjectId>(),
+    ensures out matches Ok(record) ==> recovered.records@.contains_key(id)
+        && crate::hosted_journal_history::media_record(*media, (id, (*locations)[id]), scheme, record),
+{
+    let source = recovered.records.get(&id).ok_or(3u8)?;
+    let copied = source.owned_record();
+    proof {
+        assert(crate::hosted_journal_history::media_record(*media, (id, (*locations)[id]), scheme, *source));
+        crate::hosted_journal_history::copy_media_record(*media, (id, (*locations)[id]), scheme, source, &copied);
+    }
+    Ok(copied)
+}
+
 /// Release the advancing watermark only through the root and descriptor
 /// returned by the checked WAL publication.
 #[verifier::spinoff_prover]
-fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, E, Load, K, Check, V, Validate>(
+fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, K, Check, V, Validate>(
     publication: &Publication<M>, prepared: &crate::root_transition::PreparedRoot<u64, RootState>,
     owner_name: Ghost<spec_fn(u64) -> Seq<u8>>, writer: &mut BTreeMap<u64, RootState>,
     graph: &crate::hosted_kv_root_publication::Graph<u64>, system: u64, previous: RootState,
     namespace: u64, sequence: u64, delivered: bool,
-    point: &WatermarkPoint, load: Load, validate: Validate,
+    point: &WatermarkPoint, validate: Validate,
     Ghost(projected): Ghost<Result<Option<Seq<u8>>, u8>>,
     retained: &crate::hosted_recovered_roots::Loaded<u64>,
     Ghost(media): Ghost<Seq<u8>>, Ghost(locations): Ghost<Map<crate::ObjectId, crate::ArenaLocation>>,
@@ -488,8 +508,7 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, E, Load, K,
     predecessor: &crate::delta_writer::DeltaPredecessor, totals: crate::checkpoint_totals::NodeTotals,
     version: crate::ObjectFormatVersion, Ghost(rows): Ghost<Seq<crate::delta_mutation::Mutation>>,
 ) -> (out: Result<Option<u64>, u8>)
-    where Load: Fn(&u64, crate::ObjectId) -> Result<crate::ObjectRecord, E> + Copy,
-        Check: Fn(&[u8]) -> Option<K>, Validate: Fn(&[u8]) -> Result<(), V> + Copy,
+    where Check: Fn(&[u8]) -> Option<K>, Validate: Fn(&[u8]) -> Result<(), V> + Copy,
     requires
         old(writer)@.get(system) == Some(previous),
         match point.overlay.value_at(crate::hosted_mount_generation::mount_watermark_address()) {
@@ -517,12 +536,8 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, E, Load, K,
                     && crate::hosted_checkpoint_cold_slot::retained_watermark_route(
                         retained, tree, leaf, levels, route, validate,
                     )
-                &&& forall|owner: &u64, id: crate::ObjectId| #[trigger] load.requires((owner, id))
+                &&& obeys_cmp::<crate::ObjectId>() && obeys_cmp_concrete_eq::<crate::ObjectId>()
                 &&& forall|address: &[u8]| #[trigger] validate.requires((address,))
-                &&& forall|owner: &u64, id: crate::ObjectId, record: crate::ObjectRecord|
-                    #[trigger] load.ensures((owner, id), Ok(record))
-                    ==> retained.records@.contains_key(id)
-                        && crate::hosted_journal_history::media_record(media, (id, locations[id]), scheme, record)
                 &&& forall|d: int| 0 <= d < route.len() ==> {
                     let page = #[trigger] levels[d][route[d]];
                     let id = page.object;
@@ -613,6 +628,10 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, E, Load, K,
         ensures out == Err(3) || watermark_observation_bytes(out) == *expected_bytes,
     {
         let Some(tree) = tree else { return Err(3); };
+        let load = |_: &u64, id: crate::ObjectId| -> (out: Result<crate::ObjectRecord, u8>)
+            ensures out matches Ok(record) ==> retained.records@.contains_key(id)
+                && crate::hosted_journal_history::media_record(*disk, (id, (*index)[id]), scheme, record),
+        { read_recovered_wal_record(retained, id, Ghost(disk), Ghost(index), scheme) };
         let Ok(bytes) = crate::hosted_checkpoint_cold_slot::read_routed_mount_bytes(
             retained, owner, tree, key, version, scheme, load, validate,
             Ghost(disk), Ghost(index), Ghost(*pages), Ghost(*path),
