@@ -384,18 +384,20 @@ proof fn close_layout(w:Layout,before:Seq<u8>,stream:Seq<u8>,m:commit_wire::Mark
 /// Publish the submitted physical frames and reread them from the same WAL target.
 fn acknowledge<S:crate::group_frontier::BufferedWal,M:crate::positional_read::Media,Open:FnOnce(&S)->M>(
     sink:S,stream:&[u8],ends:&[usize],last:usize,base:u64,reopen:Open,target:Ghost<spec_fn(M)->(int,Seq<u8>)>)
-    -> (out:Option<(M,Vec<u8>)>)
+    -> (out:Result<(M,Vec<u8>),WalReleaseError<M>>)
     requires sink.at_end(),sink.buffered_image().len()==base,base as int+stream.len()<=u64::MAX,
         ends.len()>0,ends@.last()==last,last<stream.len(),
         forall|j:int| 0<=j<ends.len() ==> 0<(#[trigger] ends@[j])<=last && (j>0 ==> ends@[j-1]<ends@[j]),
         forall|s:&S| #[trigger] reopen.requires((s,)),
         forall|s:&S,m:M| #[trigger] reopen.ensures((s,),m) ==> m.image()==s.stable_image() && (target@)(m)==s.wal_target(),
-    ensures out matches Some((media, bytes)) ==> bytes@==stream@
+    ensures out matches Ok((media, bytes)) ==> bytes@==stream@
         && media.image()==sink.buffered_image()+stream@ && (target@)(media)==sink.wal_target(),
+        out matches Err(WalReleaseError::StableReadback(media)) ==>
+            media.image()==sink.buffered_image()+stream@ && (target@)(media)==sink.wal_target(),
 {
     let ghost prior=sink.buffered_image();
-    let wal=submit_frames(sink,stream,ends,last,base)?;
-    sync_and_read(wal,stream,base,reopen,target,Ghost(prior))
+    let wal=submit_frames(sink,stream,ends,last,base).ok_or(WalReleaseError::Unconfirmed)?;
+    sync_and_read_status(wal,stream,base,reopen,target,Ghost(prior))
 }
 
 impl<'a> Prefix<'a> {
@@ -405,7 +407,7 @@ impl<'a> Prefix<'a> {
     fn seal<M:crate::positional_read::Media,S:crate::group_frontier::BufferedWal,H,F,Open>(mut self,sink:S,base:u64,chunk_size:usize,
         hash:H,checksum:Ghost<spec_fn(Seq<u8>)->[u8;32]>,finish:F,digest:Ghost<spec_fn(Seq<u8>)->[u8;32]>,
         reopen:Open,target:Ghost<spec_fn(M)->(int,Seq<u8>)>)
-        -> (result:Option<Released<M>>)
+        -> (result:Result<Released<M>,WalReleaseError<M>>)
         where H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,F:Fn(&[u8])->[u8;32]+Copy,Open:FnOnce(&S)->M,
         requires self.valid(self.counts.sequence,checksum@),self.counts.roots>0,sink.at_end(),sink.buffered_image().len()==base,
             base as int+self.stream.len()+144<=u64::MAX,self.stream.len()+144<=usize::MAX,
@@ -415,7 +417,7 @@ impl<'a> Prefix<'a> {
             forall|p:&[u8],v:[u8;32]| #[trigger] finish.ensures((p,),v) ==> v==(digest@)(p@),
             forall|s:&S| #[trigger] reopen.requires((s,)),
             forall|s:&S,m:M| #[trigger] reopen.ensures((s,),m) ==> m.image()==s.stable_image() && (target@)(m)==s.wal_target(),
-        ensures result matches Some(out) ==> {
+        ensures result matches Ok(out) ==> {
             &&& out.media.image().take(base as int)==sink.buffered_image() && (target@)(out.media)==sink.wal_target()
             &&& out.media.image().len()==base+self.stream.len()+144
             &&& out.media.image().subrange(base as int,base as int+self.stream.len())==self.stream@
@@ -425,6 +427,9 @@ impl<'a> Prefix<'a> {
             &&& released_rows(out.objects@,selected(self.rows@,WalRecordKind::Object),base,out.media.image())
             &&& released_rows(out.roots@,selected(self.rows@,WalRecordKind::Root),base,out.media.image())
         },
+        result matches Err(WalReleaseError::StableReadback(media)) ==>
+            (target@)(media)==sink.wal_target() && media.image().take(base as int)==sink.buffered_image()
+            && media.image().subrange(base as int,base as int+self.stream.len())==self.stream@,
     {
         let ghost old=self;
         let text=self.data.as_slice();
@@ -450,7 +455,7 @@ impl<'a> Prefix<'a> {
             assert(media.image().subrange(base as int,base as int+old.stream.len()) =~= old.stream@);
         }
         assert(layout.rows.last().next==start_of_commit);
-        Some(scan_released(media,&bytes,base,start_of_commit,marker,chunk_size,hash,checksum,finish,digest,Ghost(layout),Ghost(prior)))
+        Ok(scan_released(media,&bytes,base,start_of_commit,marker,chunk_size,hash,checksum,finish,digest,Ghost(layout),Ghost(prior)))
     }
 }
 
@@ -565,7 +570,7 @@ fn build<'a,H>(sequence:u64,begin:&'a [u8],objects:&[Stored<'a>],root:&'a [u8],h
 fn write_group<M:crate::positional_read::Media,S:crate::group_frontier::BufferedWal,H,F,Open>(
     sequence:u64,begin:&[u8],objects:&[Stored],root:&[u8],sink:S,base:u64,chunk_size:usize,
     hash:H,checksum:Ghost<spec_fn(Seq<u8>)->[u8;32]>,finish:F,digest:Ghost<spec_fn(Seq<u8>)->[u8;32]>,
-    reopen:Open,target:Ghost<spec_fn(M)->(int,Seq<u8>)>) -> (out:Option<Released<M>>)
+    reopen:Open,target:Ghost<spec_fn(M)->(int,Seq<u8>)>) -> (out:Result<Released<M>,WalReleaseError<M>>)
     where H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,F:Fn(&[u8])->[u8;32]+Copy,Open:FnOnce(&S)->M,
     requires sequence!=0,sink.at_end(),sink.buffered_image().len()==base,
         288+begin.len()+extent(objects@,objects.len() as nat)+root.len()<=usize::MAX,
@@ -576,7 +581,7 @@ fn write_group<M:crate::positional_read::Media,S:crate::group_frontier::Buffered
             forall|p:&[u8],v:[u8;32]| #[trigger] finish.ensures((p,),v) ==> v==(digest@)(p@),
             forall|s:&S| #[trigger] reopen.requires((s,)),
             forall|s:&S,m:M| #[trigger] reopen.ensures((s,),m) ==> m.image()==s.stable_image() && (target@)(m)==s.wal_target(),
-    ensures out matches Some(r) ==> {
+    ensures out matches Ok(r) ==> {
         &&& (target@)(r.media)==sink.wal_target()
         &&& r.media.image().take(base as int)==sink.buffered_image()
         &&& r.media.image().len()==base as int+288+begin.len()+extent(objects@,objects.len() as nat)+root.len()
@@ -600,6 +605,8 @@ fn write_group<M:crate::positional_read::Media,S:crate::group_frontier::Buffered
             &&& r.media.image().subrange(o.start as int+72,o.start as int+72+o.body.len())==o.body@
         }
     },
+    out matches Err(WalReleaseError::StableReadback(media)) ==>
+        (target@)(media)==sink.wal_target() && media.image().take(base as int)==sink.buffered_image(),
 {
     let prefix=build(sequence,begin,objects,root,hash,checksum);
     let r=prefix.seal(sink,base,chunk_size,hash,checksum,finish,digest,reopen,target)?;
@@ -617,6 +624,6 @@ fn write_group<M:crate::positional_read::Media,S:crate::group_frontier::Buffered
             assert(extent(objects@,(i+1) as nat)==extent(objects@,i as nat)+72+objects@[i].body.len());
         }
     }
-    Some(r)
+    Ok(r)
 }
 }

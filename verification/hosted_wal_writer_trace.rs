@@ -360,21 +360,28 @@ fn ordered_roots(names:&[Vec<u8>]) -> (accepted:bool)
     true
 }
 
+enum WalReleaseError<M> {
+    Unconfirmed,
+    StableReadback(M),
+}
+
 /// Discharge the group's pending acknowledgement, then read the submitted extent
 /// through a positional reader on the stable image of the acknowledged target.
-fn sync_and_read<S:crate::group_frontier::BufferedWal,M:crate::positional_read::Media,Open:FnOnce(&S)->M>(
+fn sync_and_read_status<S:crate::group_frontier::BufferedWal,M:crate::positional_read::Media,Open:FnOnce(&S)->M>(
     sink:S,submitted:&[u8],base:u64,reopen:Open,target:Ghost<spec_fn(M)->(int,Seq<u8>)>,
-    Ghost(before):Ghost<Seq<u8>>) -> (out:Option<(M,Vec<u8>)>)
+    Ghost(before):Ghost<Seq<u8>>) -> (out:Result<(M,Vec<u8>),WalReleaseError<M>>)
     requires before.len()==base,base as int+submitted.len()<=u64::MAX,sink.buffered_image()==before+submitted@,
         forall|s:&S| #[trigger] reopen.requires((s,)),
         forall|s:&S,m:M| #[trigger] reopen.ensures((s,),m) ==> m.image()==s.stable_image() && (target@)(m)==s.wal_target(),
-    ensures out matches Some((media,bytes)) ==> bytes@==submitted@ && media.image()==before+submitted@ &&
+    ensures out matches Ok((media,bytes)) ==> bytes@==submitted@ && media.image()==before+submitted@ &&
         (target@)(media)==sink.wal_target(),
+        out matches Err(WalReleaseError::StableReadback(media)) ==>
+            media.image()==before+submitted@ && (target@)(media)==sink.wal_target(),
         (forall|s:S,e:S::Error| s.wal_target()==sink.wal_target() ==> !#[trigger] s.drain_error(e))
         && (forall|s:S,e:S::Error| s.wal_target()==sink.wal_target() ==> !#[trigger] s.sync_error(e))
         && (forall|s:&S,m:M,at:u64,e:M::Error| #[trigger] reopen.ensures((s,),m)
             && base<=at<base as int+submitted.len() ==> !#[trigger] m.io_error(at,e))
-        ==> out.is_some(),
+        ==> out.is_ok(),
 {
     let ghost original_target=sink.wal_target();
     let ghost initial=sink;
@@ -396,9 +403,9 @@ fn sync_and_read<S:crate::group_frontier::BufferedWal,M:crate::positional_read::
         Err(crate::group_frontier::PublicationError::Sync(error)) => {
             assert(sync.ensures((), Err(error)));
             assert(initial.drain_error(error) || exists|s:S| s.wal_target()==original_target && #[trigger] s.sync_error(error));
-            return None;
+            return Err(WalReleaseError::Unconfirmed);
         },
-        Err(_) => return None,
+        Err(_) => return Err(WalReleaseError::Unconfirmed),
     };
     assert(acknowledged==1 && pending==0 && !poisoned);
     let media=reopen(&stable);
@@ -417,9 +424,26 @@ fn sync_and_read<S:crate::group_frontier::BufferedWal,M:crate::positional_read::
             },
             _ => { proof { assert(false); } },
         }
-        return None;
+        return Err(WalReleaseError::StableReadback(media));
     }
-    Some((media,observed))
+    Ok((media,observed))
+}
+
+fn sync_and_read<S:crate::group_frontier::BufferedWal,M:crate::positional_read::Media,Open:FnOnce(&S)->M>(
+    sink:S,submitted:&[u8],base:u64,reopen:Open,target:Ghost<spec_fn(M)->(int,Seq<u8>)>,
+    Ghost(before):Ghost<Seq<u8>>) -> (out:Option<(M,Vec<u8>)>)
+    requires before.len()==base,base as int+submitted.len()<=u64::MAX,sink.buffered_image()==before+submitted@,
+        forall|s:&S| #[trigger] reopen.requires((s,)),
+        forall|s:&S,m:M| #[trigger] reopen.ensures((s,),m) ==> m.image()==s.stable_image() && (target@)(m)==s.wal_target(),
+    ensures out matches Some((media,bytes)) ==> bytes@==submitted@ && media.image()==before+submitted@ &&
+        (target@)(media)==sink.wal_target(),
+        (forall|s:S,e:S::Error| s.wal_target()==sink.wal_target() ==> !#[trigger] s.drain_error(e))
+        && (forall|s:S,e:S::Error| s.wal_target()==sink.wal_target() ==> !#[trigger] s.sync_error(e))
+        && (forall|s:&S,m:M,at:u64,e:M::Error| #[trigger] reopen.ensures((s,),m)
+            && base<=at<base as int+submitted.len() ==> !#[trigger] m.io_error(at,e))
+        ==> out.is_some(),
+{
+    sync_and_read_status(sink,submitted,base,reopen,target,Ghost(before)).ok()
 }
 
 /// Submit the writer's three framed records, publish the buffered WAL, and reread the

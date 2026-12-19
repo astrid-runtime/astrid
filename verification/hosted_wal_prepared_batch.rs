@@ -10,7 +10,7 @@ use recovered_arena::{ArenaError,append_fresh_arena,arena_contains,arena_entry,s
 verus! {
 
 enum Payload<'a> { Plain(&'a [u8]), Lz4(Vec<u8>) }
-enum Error { Identity(usize), Order(usize), Limit(usize), Envelope(usize), Io }
+enum Error { Identity(usize), Order(usize), Limit(usize), Envelope(usize), Io, StableReadback }
 
 impl Payload<'_> {
     spec fn bytes(&self) -> Seq<u8> {
@@ -188,7 +188,11 @@ fn submit<M:crate::positional_read::Media,S:crate::group_frontier::BufferedWal,H
         }
         fits(rows@,stored@,rows.len() as nat);
     }
-    let r=write_group(sequence,begin,&stored,root,sink,base,chunk_size,hash,checksum,finish,digest,reopen,target).ok_or(Error::Io)?;
+    let r=match write_group(sequence,begin,&stored,root,sink,base,chunk_size,hash,checksum,finish,digest,reopen,target) {
+        Ok(released) => released,
+        Err(WalReleaseError::Unconfirmed) => return Err(Error::Io),
+        Err(WalReleaseError::StableReadback(_)) => return Err(Error::StableReadback),
+    };
     proof {
         assert forall|i:int| 0<=i<rows.len() implies #[trigger] bound(r.objects@[i],rows@[i].0,rows@[i].1@,scheme,limit,compression@,r.media.image()) by {
             assert(r.objects@[i].body@==stored@[i].body@);
@@ -232,7 +236,7 @@ spec fn refused(rows:Seq<(ObjectId,Vec<u8>)>,scheme:root_wire::Scheme,limit:u64,
         Error::Limit(i)=>i<rows.len() && rows[i as int].1.len()>limit,
         Error::Order(i)=>0<i<rows.len() && !ObjectId::digest_before(rows[i as int-1].0.digest(),rows[i as int].0.digest()),
         Error::Envelope(i)=>i<rows.len() && c(rows[i as int].1@).len()+8>usize::MAX,
-        Error::Io=>true,
+        Error::Io | Error::StableReadback=>true,
     }
 }
 
@@ -319,7 +323,7 @@ fn publish_fresh<M:crate::positional_read::Media,S:crate::group_frontier::Buffer
                     assert(raw@.subrange(4,8) =~= seq![32u8,0,0,0]);
                     assert(raw@.subrange(8,40) =~= k.digest());
                     assert(false);
-                },Error::Limit(_)=>{},Error::Order(_)=>{},Error::Envelope(_)=>{},Error::Io=>{}}
+                },Error::Limit(_)=>{},Error::Order(_)=>{},Error::Envelope(_)=>{},Error::Io=>{},Error::StableReadback=>{}}
                 assert(refused(rows@,scheme,limit,compression@,e));
                 assert(crate::hosted_kv_root_publication::canonical_rows(graph,rows@,scheme));}
             return Err(GraphError::Batch(e));
@@ -668,8 +672,9 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, S: crate::g
             Err(5)
         } else if out == Err(3) {
             Err(3)
-        } else if out == Err(6) && decode_watermark_observation(projected) == Ok(Some((namespace, sequence))) {
-            Err(6)
+        } else if (out == Err(6) || out == Err(7))
+            && decode_watermark_observation(projected) == Ok(Some((namespace, sequence))) {
+            out
         } else { match decode_watermark_observation(projected) {
             Err(error) => Err(error),
             Ok(current) => if delivered && current == Some((namespace, sequence)) {
@@ -788,6 +793,7 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, S: crate::g
         hash, checksum, finish, digest, reopen, target,
     ) {
         Ok(flushed) => flushed,
+        Err(GraphError::Batch(Error::StableReadback)) => return Err(7),
         Err(_) => return Err(6),
     };
     proof {
