@@ -153,6 +153,31 @@ impl<'a> FrameSegments<'a> {
         }
     }
 
+    /// Apply the count returned by a write of the current offered slice.
+    pub(super) fn complete_write(&mut self, _offered: &'a [u8], count: usize)
+        -> (progress: WriteProgress)
+        requires
+            _offered.len() == old(self).offered(),
+            _offered@ == old(self).remaining().take(_offered.len() as int),
+        ensures
+            progress is Advanced <==> 0 < count <= _offered.len(),
+            progress is WriteZero <==> count == 0,
+            progress is BeyondOffer <==> count > _offered.len(),
+            progress is Advanced ==> old(self).remaining()
+                == _offered@.take(count as int) + final(self).remaining(),
+            !(progress is Advanced) ==> final(self).remaining() == old(self).remaining(),
+    {
+        let progress = self.record_write(count);
+        proof {
+            if progress is Advanced {
+                let before = old(self).remaining();
+                assert(_offered@.take(count as int) =~= before.take(count as int));
+                assert(before.take(count as int) + before.skip(count as int) =~= before);
+            }
+        }
+        progress
+    }
+
     /// Advance only by a positive count reported for the slice actually offered.
     pub(super) fn accept(&mut self, count: usize) -> (ok: bool)
         ensures

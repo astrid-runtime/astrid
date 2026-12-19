@@ -392,7 +392,7 @@ fn poll_mount_sync_segment<'a, Poll>(
                 && bytes.len() == old(frame).offered()
                 && bytes@ == old(frame).remaining().take(bytes.len() as int)
                 && 0 < count <= bytes.len()
-                && final(frame).remaining() == old(frame).remaining().skip(count as int),
+                && old(frame).remaining() == bytes@.take(count as int) + final(frame).remaining(),
 {
     let bytes = frame.next_write()?;
     let result = poll_native_retirement_socket(scope_live, retired,
@@ -404,7 +404,7 @@ fn poll_mount_sync_segment<'a, Poll>(
     Some(match result {
         Ok(Some(count)) => {
             assert(poll.ensures((bytes,), Ok(Some(count))));
-            Ok(Some(frame.record_write(count)))
+            Ok(Some(frame.complete_write(bytes, count)))
         },
         Ok(None) => Ok(None),
         Err(error) => Err(error),

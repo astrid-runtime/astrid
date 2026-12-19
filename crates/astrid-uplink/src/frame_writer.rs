@@ -11,7 +11,7 @@ pub(super) async fn write_frame(
     let mut frame = FrameSegments::new(&prefix, body);
     while let Some(bytes) = frame.next_write() {
         let count = writer.write(bytes).await?;
-        match frame.record_write(count) {
+        match frame.complete_write(bytes, count) {
             WriteProgress::Advanced => {},
             WriteProgress::WriteZero => return Err(std::io::ErrorKind::WriteZero.into()),
             WriteProgress::BeyondOffer => {

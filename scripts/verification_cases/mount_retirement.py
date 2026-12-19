@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "native writer advances by the offered length instead of the completed count",
+            Path("crates/astrid-uplink/src/frame_segments.rs"),
+            lambda text: replace_once(
+                text,
+                "        let progress = self.record_write(count);\n        proof {",
+                "        let progress = self.record_write(_offered.len());\n        proof {",
+            ),
+        ),
+        (
             "native socket poll discards the first outcome on scope reentry",
             Path("crates/astrid-uplink/src/native/transport_identity.rs"),
             lambda text: replace_once(
