@@ -364,7 +364,7 @@ fn acknowledged_revocation_refuses_old_id_after_restart<V, L, Authorize>(
 }
 
 // The startup lookup uses the ID carried by the completed retirement.
-fn confirmed_mount_id_is_missing_on_fresh_boot<L, Authorize>(
+pub(super) fn confirmed_mount_id_is_missing_on_fresh_boot<L, Authorize>(
     confirmed: u64, pending: Option<u64>, live: Option<L>, missing: u64, authorize: Authorize,
 ) -> (result: Option<Result<L, u64>>)
     where Authorize: FnOnce(L) -> Result<L, u64>,

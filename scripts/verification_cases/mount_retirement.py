@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "mount restart lookup substitutes a different ID for the delivered retirement",
+            Path("verification/hosted_broker_reply.rs"),
+            lambda text: replace_once(
+                text,
+                "    let (pending, live) = observe(observed);",
+                "    let (pending, live) = observe(missing);",
+            ),
+        ),
+        (
             "native writer advances by the offered length instead of the completed count",
             Path("crates/astrid-uplink/src/frame_segments.rs"),
             lambda text: replace_once(

@@ -661,6 +661,39 @@ fn deliver_mount_revocation_frame<'a, Decode>(
     Some(id)
 }
 
+/// Use the mount ID observed by the requesting client in the fresh-boot lookup.
+fn restart_after_delivered_mount_revocation<'a, Decode, Observe>(
+    requested: u64, reply: Option<Result<u64, String>>, scope_live: bool, device_live: bool,
+    body: &'a [u8], wire: &'a [u8], counts: &[usize], limit: usize,
+    topic: &'a str, request_id: &'a str, decode: Decode,
+    observe: Observe, missing: u64,
+) -> (lookup: Option<(u64, Result<u64, u64>)>)
+    where Decode: FnOnce(&'a [u8]) -> Option<(&'a str, Option<&'a str>, Result<u64, u8>)>,
+        Observe: FnOnce(u64) -> (Option<u64>, Option<u64>),
+    requires
+        observe.requires((requested,)),
+        forall|input: &'a [u8]| input@ == body@ ==> #[trigger] decode.requires((input,)),
+        forall|input: &'a [u8], decoded: Option<(&'a str, Option<&'a str>, Result<u64, u8>)>|
+            input@ == body@ && #[trigger] decode.ensures((input,), decoded)
+                ==> decoded == Some((topic, Some(request_id), Ok(requested))),
+    ensures
+        lookup matches Some((observed, refusal)) ==> observed == requested
+            && reply == Some(Ok(requested)) && scope_live && device_live
+            && observe.ensures((observed,), (None, None)) && refusal == Err(missing),
+{
+    let observed = deliver_mount_revocation_frame(
+        requested, reply, scope_live, device_live, body, wire, counts, limit,
+        topic, request_id, decode,
+    )?;
+    let (pending, live) = observe(observed);
+    assert(observe.ensures((observed,), (pending, live)));
+    let refusal = crate::hosted_shutdown_collection::confirmed_mount_id_is_missing_on_fresh_boot(
+        observed, pending, live, missing,
+        |entry: u64| -> (result: Result<u64, u64>) ensures result == Ok(entry) { Ok(entry) },
+    )?;
+    Some((observed, refusal))
+}
+
 /// Replay accepted writes for the exact encoded credential before
 /// admitting its final flush. Counts describe prior accepted writes.
 fn flush_encoded_mount_issuance<'a, Encode, Flush>(
