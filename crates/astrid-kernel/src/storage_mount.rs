@@ -740,7 +740,15 @@ fn select_lease(
     lease_authority::resolve_from_live_table(
         &kernel.storage_mounts,
         &mount_id,
-        |table, id: &StorageMountId| table.get(id).map(|entry| Arc::clone(entry.value())),
+        |table, id: &StorageMountId| {
+            lease_authority::observe_row(
+                table,
+                id,
+                |table, id| table.get(id),
+                |entry| Arc::clone(entry.value()),
+                vstd::prelude::Ghost::assume_new(),
+            )
+        },
         |state: Arc<StorageMountLeaseState>| {
             lease_authority::shutdown::authorize_registry_row(
                 &mount_id,

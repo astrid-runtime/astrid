@@ -69,6 +69,26 @@ pub(crate) fn initialize_fresh_tables<P,L,NewPending,NewLive,PendingEmpty,LiveEm
     out
 }
 
+/// Select one row and copy its lease while the table's read guard is alive.
+pub(crate) fn observe_row<'a, Table, K, Guard, L, Get, CopyLease>(
+    table: &'a Table, id: &K, get: Get, copy_lease: CopyLease,
+    Ghost(expected): Ghost<Option<L>>,
+) -> (out: Option<L>)
+    where Get: FnOnce(&'a Table, &K) -> Option<Guard>, CopyLease: FnOnce(&Guard) -> L,
+    requires
+        get.requires((table, id)),
+        get.ensures((table, id), None) ==> expected.is_none(),
+        forall|guard: &Guard| #[trigger] get.ensures((table, id), Some(*guard))
+            ==> copy_lease.requires((guard,)),
+        forall|guard: &Guard, lease: L| #[trigger] get.ensures((table, id), Some(*guard))
+            && #[trigger] copy_lease.ensures((guard,), lease) ==> expected == Some(lease),
+    ensures out == expected,
+{
+    let Some(guard) = get(table, id) else { return None; };
+    let lease = copy_lease(&guard);
+    Some(lease)
+}
+
 /// Resolve the requested mount from the same live table supplied by the kernel.
 pub(crate) fn resolve_from_live_table<Table, K, L, E, Lookup, Authorize>(
     table: &Table, id: &K, lookup: Lookup, authorize: Authorize,

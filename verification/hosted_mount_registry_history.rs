@@ -121,6 +121,23 @@ proof fn mount_shard_lookup_refines_registry<L>(
     }
 }
 
+/// The shared native read adapter transfers only the guard's lease.
+fn observe_mount_shard<L,Table,Guard,Get,CopyLease>(
+    table:&Table,id:&u128,get:Get,copy_lease:CopyLease,
+    Ghost(shard):Ghost<Map<u128,L>>,Ghost(value):Ghost<spec_fn(Guard)->L>,
+) -> (out:Option<L>)
+    where Get:FnOnce(&Table,&u128)->Option<Guard>,CopyLease:FnOnce(&Guard)->L,
+    requires get.requires((table,id)),
+        get.ensures((table,id),None) ==> !shard.contains_key(*id),
+        forall|guard:&Guard| #[trigger] get.ensures((table,id),Some(*guard))
+            ==> shard.get(*id)==Some(value(*guard)) && copy_lease.requires((guard,)),
+        forall|guard:&Guard,lease:L| #[trigger] copy_lease.ensures((guard,),lease)
+            ==> lease==value(*guard),
+    ensures out==shard.get(*id),
+{
+    crate::storage_lease_requester::observe_row(table,id,get,copy_lease,Ghost(shard.get(*id)))
+}
+
 // Read the retired full-width key from the registry after moving the
 // replacement out of the preparing set and into the live map.
 fn retired_lookup_after_replacement_publication<L, R, Table, Lookup, Authorize>(

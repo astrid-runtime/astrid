@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "mount registry lease observation discards a present row",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/requester.rs"),
+        lambda text: replace_once(
+            text,
+            "    let Some(guard) = get(table, id) else { return None; };",
+            "    let Some(guard) = get(table, id) else { return None; }; if true { return None; }",
+        ),
+    )
+    yield (
         "mount registry row authorization bypasses the lease identity check",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
         lambda text: replace_once(
