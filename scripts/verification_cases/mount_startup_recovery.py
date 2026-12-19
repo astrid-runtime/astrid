@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "restarted mount admission loses the transport-bound requester",
+        Path("verification/hosted_wal_mount_startup.rs"),
+        lambda text: replace_once(
+            text,
+            "capture_mount(admitted,caller,transport_uid,directory)",
+            "capture_mount(false,caller,transport_uid,directory)",
+        ),
+    )
+    yield (
         "post-restart revoke waives the captured requester gate",
         Path("verification/hosted_wal_mount_startup.rs"),
         lambda text: replace_once(
@@ -20,8 +29,8 @@ def defects():
         Path("verification/hosted_wal_mount_startup.rs"),
         lambda text: replace_once(
             text,
-            "        Ok(((status,sync,revoke),witness))",
-            "        Ok(((status,Ok(()),revoke),witness))",
+            "        Ok(((status,sync,revoke),Ghost((witness@,captured))))",
+            "        Ok(((status,Ok(()),revoke),Ghost((witness@,captured))))",
         ),
     )
     yield (

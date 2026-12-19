@@ -347,19 +347,20 @@ impl ReplayedMountStartup {
     }
 
     /// Refuse mount management after publication and a prefix of later registry changes.
-    fn reject_retired_after_paged_journal<X,H,M,D,C,Hash,Pin,Decode,HeaderRoot,Read,Acquire,Commit,L,Table,Publish,Advance,Lookup,Authorize>(
+    fn reject_retired_after_paged_journal<X,H,M,D,C,Hash,Pin,Decode,HeaderRoot,Read,Acquire,Commit,L,Table,Publish,Advance,Lookup,Authorize,Principal,Directory>(
         self, regions:&BTreeMap<crate::hosted_volume_region_key::VolumeRegion,crate::hosted_reclaim_crash::PagedJournal<'_,X>>,
         key:&crate::hosted_volume_region_key::VolumeRegion,limit:u64,scheme:root_wire::Scheme,
         decode_owner:D,recode:C,hash:Hash,system:u64,
         candidate:BTreeMap<u64,RootState>,acquire:Acquire,pin:Pin,
         decode:Decode,header_root:HeaderRoot,read:Read,observed:(u64,u64),commit:Commit,
-        retired:u128,retired_sequence:u64,lease:L,captured:Option<Option<[u8;32]>>,
+        retired:u128,retired_sequence:u64,lease:L,caller:&Principal,transport_uid:Option<[u8;32]>,
+        admitted:bool,directory:Directory,
         grants:&crate::mount_management_authority::MountGrants,publish:Publish,advance:Advance,lookup:Lookup,authorize:Authorize,
         Ghost(later):Ghost<Seq<crate::hosted_mount_admission::hosted_mount_registry_history::MountRegistryChange<L>>>,
         Ghost(observed_after):Ghost<int>,
         Ghost(shard):Ghost<Map<u128,L>>,
         Ghost(container):Ghost<int>,Ghost(region):Ghost<Seq<u8>>,
-    ) -> (out:Result<((Result<(),bool>,Result<(),bool>,Result<(),bool>),Ghost<BTreeMap<u64,(RootState,u64)>>),()>)
+    ) -> (out:Result<((Result<(),bool>,Result<(),bool>,Result<(),bool>),Ghost<(BTreeMap<u64,(RootState,u64)>,Option<Option<[u8;32]>>)>),()>)
         where X:crate::hosted_volume_reclaim_region::ExtentInput,D:Fn(&[u8])->Option<u64>+Copy,
             C:Fn(&u64)->Vec<u8>+Copy,Hash:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
             Pin:FnOnce(&u64)->M,Decode:FnOnce(u64,RootState,M)->Result<H,()>,
@@ -369,8 +370,10 @@ impl ReplayedMountStartup {
             Publish:FnOnce(u128,L)->Result<Table,()>,
             Advance:FnOnce(&Table)->Result<Table,()>,
             Lookup:FnOnce(&Table,&u128)->Option<L>,Authorize:FnOnce(L)->Result<L,()>,
+            Directory:FnOnce(&Principal)->Option<[u8;32]>,
         requires
             self.valid(), btree_map_inv(regions),
+            admitted && transport_uid.is_none() ==> directory.requires((caller,)),
             obeys_cmp::<crate::hosted_volume_region_key::VolumeRegion>(),
             obeys_cmp_concrete_eq::<crate::hosted_volume_region_key::VolumeRegion>(),
             obeys_cmp::<u64>(),obeys_cmp_concrete_eq::<u64>(),btree_map_inv(&candidate),
@@ -415,13 +418,18 @@ impl ReplayedMountStartup {
         ensures
             out matches Ok((result,witness)) ==> regions@.contains_key(*key) && {
                 let selected=regions@[*key];
-                &&& result==(Err(false),Err(captured.is_none()),Err(captured.is_none()))
+                let captured=witness@.1;
+                &&& result==(Err(false),Err(!admitted),Err(!admitted))
+                &&& (!admitted ==> captured.is_none())
+                &&& (admitted && transport_uid.is_some() ==> captured==Some(transport_uid))
+                &&& (admitted && transport_uid.is_none() ==> (captured matches Some(uid)
+                    && directory.ensures((caller,),uid)))
                 &&& exists|id:u128,first:&Table,table:&Table|
                     #![trigger publish.ensures((id,lease),Ok(*first)), advance.ensures((first,),Ok(*table))]
                     publish.ensures((id,lease),Ok(*first)) && advance.ensures((first,),Ok(*table))
                     && lookup.ensures((table,&retired),None)
                     && ((id & 0x3fff_ffff_ffff_ffff) | (((id >> 64) & 3) << 62)) > self.floor.sequence as u128
-                &&& crate::hosted_journal_scan::recovered((witness@)@,selected.logical(),selected.extent_len(),
+                &&& crate::hosted_journal_scan::recovered((witness@.0)@,selected.logical(),selected.extent_len(),
                     limit,scheme,decode_owner,recode,hash)
             },
     {
@@ -459,6 +467,7 @@ impl ReplayedMountStartup {
             status,|_:L| -> (reply:Result<(),bool>) requires false { Ok(()) },
             |_:()| -> (reply:Result<(),bool>) ensures reply==Err(false) { Err(false) },
         );
+        let captured=crate::management_caller_uid::capture_mount(admitted,caller,transport_uid,directory);
         let (sync,revoke)=match crate::mount_management_authority::mutation_inputs(captured,retired,grants) {
             None => (Err(true),Err(true)),
             Some((requester,requested,cross_owner)) => {
@@ -480,7 +489,7 @@ impl ReplayedMountStartup {
                 )
             },
         };
-        Ok(((status,sync,revoke),witness))
+        Ok(((status,sync,revoke),Ghost((witness@,captured))))
     }
 
 }
