@@ -303,7 +303,7 @@ def defects():
         (
             "socket reports progress for a zero-byte write",
             NATIVE_FRAME,
-            lambda text: replace_once(text, "count == 0 || count >", "count >"),
+            lambda text: replace_once(text, "count == 0 || count > segment.len()", "count > segment.len()"),
         ),
         (
             "claimed native reply can be claimed twice",

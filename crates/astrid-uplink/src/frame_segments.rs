@@ -97,6 +97,18 @@ pub(super) fn bounded_body_length(prefix: &[u8], limit: usize) -> (length: Resul
     if count as usize > limit { Err(count) } else { Ok(count as usize) }
 }
 
+/// Advance a body read only by a nonempty count within the offered suffix.
+pub(super) fn advance_body_read(delivered: usize, length: usize, count: usize) -> (next: Option<usize>)
+    ensures
+        next.is_some() == (delivered <= length && 0 < count <= length - delivered),
+        next matches Some(next_count) ==> next_count == delivered + count && next_count <= length,
+{
+    if delivered > length || count == 0 || count > length.saturating_sub(delivered) {
+        return None;
+    }
+    delivered.checked_add(count)
+}
+
 /// Release the original body only at its declared read boundary.
 pub(super) fn complete_body(body: &[u8], delivered: usize, declared_length: usize)
     -> (complete: Option<&[u8]>)

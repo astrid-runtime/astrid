@@ -299,7 +299,12 @@ impl SocketClient {
         let len = crate::frame_segments::bounded_body_length(&len_buf, 50 * 1024 * 1024)
             .map_err(|len| anyhow::anyhow!("Message too large from kernel: {len} bytes"))?;
         let mut payload = vec![0u8; len];
-        let delivered = self.read_half.read_exact(&mut payload).await?;
+        let mut delivered = 0;
+        while delivered < len {
+            let count = self.read_half.read(&mut payload[delivered..]).await?;
+            delivered = crate::frame_segments::advance_body_read(delivered, len, count)
+                .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::UnexpectedEof))?;
+        }
         if crate::frame_segments::complete_body(&payload, delivered, len).is_none() {
             return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
         }

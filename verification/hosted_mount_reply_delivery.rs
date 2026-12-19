@@ -113,6 +113,50 @@ fn build_admitted_mount_wire_object<'a, Payload, Object, Build>(
     crate::native_frame_segments::build_wire_object(fields, build)
 }
 
+// Successful client reads account for the declared body one observed poll at a time.
+fn complete_mount_reply_read<'a>(
+    body: &'a [u8], declared: usize, counts: &[usize],
+) -> (complete: Option<&'a [u8]>)
+    ensures complete.is_some() ==> complete == Some(body) && body.len() == declared
+        && (exists|used: int| 0 <= used <= counts.len()
+            && mount_read_count(counts@, used) == declared
+            && (forall|i: int| 0 <= i < used ==> #[trigger] counts@[i] > 0)),
+{
+    let mut delivered = 0;
+    let mut used = 0;
+    while delivered < declared && used < counts.len()
+        invariant delivered <= declared, used <= counts.len(),
+            delivered == mount_read_count(counts@, used as int),
+            forall|i: int| 0 <= i < used ==> #[trigger] counts@[i] > 0,
+        decreases counts.len() - used,
+    {
+        let count = counts[used];
+        delivered = crate::native_frame_segments::advance_body_read(delivered, declared, count)?;
+        proof {
+            reveal_with_fuel(mount_read_count, 2);
+            assert(mount_read_count(counts@, used as int + 1)
+                == mount_read_count(counts@, used as int) + count);
+        }
+        used += 1;
+    }
+    let complete = crate::native_frame_segments::complete_body(body, delivered, declared);
+    proof {
+        if complete.is_some() {
+            assert(exists|n: int| 0 <= n <= counts.len() && mount_read_count(counts@, n) == declared
+                && (forall|i: int| 0 <= i < n ==> #[trigger] counts@[i] > 0)) by {
+                assert(mount_read_count(counts@, used as int) == declared);
+            }
+        }
+    }
+    complete
+}
+
+spec fn mount_read_count(counts: Seq<usize>, used: int) -> int
+    decreases used,
+{
+    if used <= 0 { 0 } else { mount_read_count(counts, used - 1) + counts[used - 1] }
+}
+
 spec fn mount_reply_frame_body(bytes: &[u8], limit: usize, body: &[u8]) -> bool {
     &&& bytes.len() >= 4
     &&& crate::native_frame_segments::declared(bytes@) <= limit
@@ -319,7 +363,7 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     Ghost(commits): Ghost<Seq<int>>, Ghost(read_point): Ghost<int>,
     get: Get, copy_lease: CopyLease, authorize: Authorize,
     missing_mount: String, missing_sync: String, missing_revoke: String, stale: String,
-    bytes: &'a [u8], write_polls: &[MountWritePoll], limit: usize,
+    bytes: &'a [u8], write_polls: &[MountWritePoll], read_counts: &[usize], limit: usize,
     queue: crate::native_delivery_queue::DeliveryQueue<(Vec<u8>, Option<u64>)>,
     registered_writer: crate::native_delivery_queue::Writer<'_>,
     handshake_writer: crate::native_delivery_queue::Writer<'_>,
@@ -636,9 +680,8 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
         assert(write_prefix_bytes(write_polls@, used as int) == (prefix@ + encoded@).len());
         assert(bytes.len() == 4 + body.len());
     };
-    let Some(body) = crate::native_frame_segments::complete_body(
-        body, body.len(), encoded.len(),
-    ) else { return Ok(None); };
+    let Some(body) = complete_mount_reply_read(body, encoded.len(), read_counts)
+    else { return Ok(None); };
     let decoded = crate::native_admin_reply::decode_payload(
         body, None,
         |value: &'a [u8]| -> (out: Result<(&'a str, Option<&'a str>, RetiredMountReplies), ()>)
