@@ -73,7 +73,12 @@ fn failed_flush_reuses_the_same_prepared_pages_commit_and_footer() {
     volume.sync().unwrap();
     let mut state = volume.state.lock();
     prepare_checkpoint(&mut state).unwrap();
-    let error = HostedFileVolume::make_durable_with(&mut state, |_| {
+    let mut flushes = 0usize;
+    let error = HostedFileVolume::make_durable_with(&mut state, |file| {
+        flushes = flushes.strict_add(1);
+        if flushes == 1 {
+            return file.sync_all();
+        }
         Err(io::Error::other("injected flush failure"))
     })
     .unwrap_err();

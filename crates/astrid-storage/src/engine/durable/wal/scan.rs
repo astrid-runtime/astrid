@@ -647,12 +647,10 @@ fn has_valid_physical_after<R: Read + Seek>(
         })?;
     let mut candidate = start;
     while candidate < file_len {
-        reader
-            .seek(SeekFrom::Start(candidate))
-            .map_err(|source| WalError::Io {
-                operation: "seek ASTWAL2 interior candidate",
-                source,
-            })?;
+        seek_interior_start(reader, candidate).map_err(|source| WalError::Io {
+            operation: "seek ASTWAL2 interior candidate",
+            source,
+        })?;
         let mut first = [0_u8; 1];
         if !read_probe(&mut reader, &mut first, "read ASTWAL2 interior candidate")? {
             break;
@@ -695,12 +693,10 @@ fn has_valid_physical_after<R: Read + Seek>(
             continue;
         };
         if end <= file_len && physical.payload_len > wal_physical_limit(limits).length() {
-            reader
-                .seek(SeekFrom::Start(saved))
-                .map_err(|source| WalError::Io {
-                    operation: "restore ASTWAL2 cursor",
-                    source,
-                })?;
+            seek_interior_start(reader, saved).map_err(|source| WalError::Io {
+                operation: "restore ASTWAL2 cursor",
+                source,
+            })?;
             return Ok(true);
         }
         if end > file_len {
@@ -723,25 +719,31 @@ fn has_valid_physical_after<R: Read + Seek>(
         if read_probe(&mut reader, &mut payload, "read ASTWAL2 interior payload")?
             && checksum_valid(physical, &payload)
         {
-            reader
-                .seek(SeekFrom::Start(saved))
-                .map_err(|source| WalError::Io {
-                    operation: "restore ASTWAL2 cursor",
-                    source,
-                })?;
+            seek_interior_start(reader, saved).map_err(|source| WalError::Io {
+                operation: "restore ASTWAL2 cursor",
+                source,
+            })?;
             return Ok(true);
         }
         candidate = candidate.checked_add(1).ok_or(WalError::CountOverflow {
             field: "candidate offsets",
         })?;
     }
-    reader
-        .seek(SeekFrom::Start(saved))
-        .map_err(|source| WalError::Io {
-            operation: "restore ASTWAL2 cursor",
-            source,
-        })?;
+    seek_interior_start(reader, saved).map_err(|source| WalError::Io {
+        operation: "restore ASTWAL2 cursor",
+        source,
+    })?;
     Ok(false)
+}
+
+fn seek_interior_start(reader: &mut impl Seek, offset: u64) -> std::io::Result<()> {
+    let actual = reader.seek(SeekFrom::Start(offset))?;
+    if actual != offset {
+        return Err(std::io::Error::other(
+            "WAL seek returned an unexpected position",
+        ));
+    }
+    Ok(())
 }
 
 fn read_probe<R: Read>(

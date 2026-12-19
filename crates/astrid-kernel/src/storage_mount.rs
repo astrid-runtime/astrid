@@ -58,6 +58,7 @@ mod endpoint_retirement;
 mod expiry;
 mod filesystem;
 mod lease_token;
+mod private_resources;
 #[cfg(any(unix, windows))]
 mod mount_ids;
 #[cfg(not(any(unix, windows)))]
@@ -290,7 +291,7 @@ async fn issue_bound_lease(
     let (owner, target) =
         resolve_owner(kernel, &caller, authority, requester_uid, &view, target).await?;
     #[cfg(unix)]
-    let resource_path = private_mount_resource_path(mount_id)?;
+    let resource_path = private_mount_resource_root().join(mount_id.to_string());
     #[cfg(not(unix))]
     let resource_path = kernel
         .astrid_home
@@ -312,8 +313,8 @@ async fn issue_bound_lease(
     #[cfg(not(unix))]
     let callback_path = resource_path.join("control.endpoint");
     let expiry = LeaseExpiry::new()?;
-    astrid_core::platform_fs::ensure_private_directory(&resource_path)
-        .map_err(|error| format!("create private mount resource: {error}"))?;
+    private_resources::reserve(&resource_path)
+        .map_err(|error| format!("reserve private mount resource: {error}"))?;
     let state = Arc::new(StorageMountLeaseState {
         mount_id,
         requester,
@@ -623,7 +624,7 @@ fn bind_private_listener(
     resource_path: &Path,
     callback_path: &Path,
 ) -> Result<LocalListener, String> {
-    let listener = local_transport::bind(callback_path).map_err(|error| {
+    let listener = local_transport::bind_exclusive(callback_path).map_err(|error| {
         // This attempt did not acquire the endpoint. Remove only its empty
         // resource directory, which may be separate from the endpoint.
         let _ = std::fs::remove_dir(resource_path);
@@ -674,14 +675,6 @@ fn private_mount_resource_root() -> PathBuf {
     #[cfg(not(target_os = "macos"))]
     let temporary_root = "/tmp";
     PathBuf::from(temporary_root).join(format!("astrid-mounts-{}", nix::unistd::getuid()))
-}
-
-#[cfg(unix)]
-fn private_mount_resource_path(mount_id: StorageMountId) -> Result<PathBuf, String> {
-    let root = private_mount_resource_root();
-    astrid_core::platform_fs::ensure_private_directory(&root)
-        .map_err(|error| format!("create private mount resource root: {error}"))?;
-    Ok(root.join(mount_id.to_string()))
 }
 
 #[cfg(any(unix, windows))]

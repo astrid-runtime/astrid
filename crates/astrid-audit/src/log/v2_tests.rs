@@ -420,6 +420,39 @@ async fn append_keeps_the_admitted_uid_while_waiting_for_the_chain() {
 }
 
 #[tokio::test]
+async fn pinned_append_keeps_attribution_when_alias_changes_before_append() {
+    let log = AuditLog::in_memory(runtime());
+    let original = PrincipalUid::from_bytes([7; 32]);
+    let replacement = PrincipalUid::from_bytes([8; 32]);
+    let resolver = Arc::new(Uids(std::sync::Mutex::new(Some(replacement))));
+    let mut enabled = config(&key(1));
+    enabled.principals = Some(resolver);
+    log.enable_entry_v2(enabled).await.unwrap();
+
+    for admitted in [Some(original), None] {
+        let session = SessionId::new();
+        log.append_with_pinned_attribution(
+            session.clone(),
+            alice(),
+            admitted,
+            AuditAction::ConfigReloaded,
+            AuthorizationProof::System {
+                reason: "test".into(),
+            },
+            AuditOutcome::success(),
+        )
+        .await
+        .unwrap();
+        let entries = log
+            .get_principal_entries(&session, Some(&alice()))
+            .await
+            .unwrap();
+        assert_eq!(entries[0].v2.as_ref().unwrap().principal_uid, admitted);
+        assert!(log.verify_chain(&session).await.unwrap().valid);
+    }
+}
+
+#[tokio::test]
 async fn batch_keeps_an_unresolved_uid_while_waiting_for_the_coordinator() {
     let log = AuditLog::in_memory(runtime());
     let resolver = Arc::new(Uids(std::sync::Mutex::new(None)));
