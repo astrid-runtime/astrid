@@ -357,6 +357,15 @@ def defects():
             ),
         ),
         (
+            "mount credential frame declares an unrelated body length",
+            Path("verification/hosted_broker_reply.rs"),
+            lambda text: replace_once(
+                text,
+                "let prefix = crate::native_frame_segments::body_prefix(body)?;",
+                "let prefix = crate::native_frame_segments::body_prefix(&[])?;",
+            ),
+        ),
+        (
             "mount credential flush skips the remaining frame bytes",
             Path("verification/hosted_broker_reply.rs"),
             lambda text: replace_once(
