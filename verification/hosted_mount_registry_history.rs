@@ -405,8 +405,9 @@ fn record_selected_mount_removal<G, L, Remove>(
         remove.ensures((guard, key, selected), None) ==> before.get(*key) != Some(*selected),
     ensures
         out.1@ == mount_registry_after(before, seq![MountRegistryChange::RemoveObserved(*key, *selected)]),
-        out.0 ==> out.1@ == before.remove(*key),
-        !out.0 ==> out.1@ == before,
+        out.0 ==> out.1@ == before.remove(*key)
+            && remove.ensures((guard, key, selected), Some(*selected)),
+        !out.0 ==> out.1@ == before && remove.ensures((guard, key, selected), None),
 {
     let removed = crate::mount_retirement::removed_selected_row(guard, key, selected, remove);
     let ghost after = if removed { before.remove(*key) } else { before };
@@ -421,16 +422,21 @@ fn record_selected_mount_removal<G, L, Remove>(
 
 // The production lookup adapter supplies the exact slot observed by
 // its read guard. Compose that observation with history after live retirement.
-fn live_retirement_refuses_later_registry_lookup<L, Table, Lookup, Authorize>(
-    retired: u128, allocation: L, table: &Table,
-    Ghost(before): Ghost<Map<u128, L>>, Ghost(after): Ghost<Map<u128, L>>,
+fn live_retirement_refuses_later_registry_lookup<L, Table, Guard, Remove, Lookup, Authorize>(
+    retired: u128, allocation: L, table: &Table, guard: &Guard, remove: Remove,
+    Ghost(before): Ghost<Map<u128, L>>, Ghost(expected_after): Ghost<Map<u128, L>>,
     Ghost(changes): Ghost<Seq<MountRegistryChange<L>>>, Ghost(observed_after): Ghost<int>,
     lookup: Lookup, authorize: Authorize,
 ) -> (result: Result<Option<L>, String>)
-    where Lookup: FnOnce(&Table, &u128) -> Option<L>, Authorize: FnOnce(L) -> Result<L, String>,
+    where Remove: FnOnce(&Guard, &u128, &L) -> Option<L>,
+        Lookup: FnOnce(&Table, &u128) -> Option<L>, Authorize: FnOnce(L) -> Result<L, String>,
     requires
         before.get(retired) == Some(allocation),
-        after == mount_registry_after(
+        remove.requires((guard, &retired, &allocation)),
+        !remove.ensures((guard, &retired, &allocation), None),
+        forall|row: L| #[trigger] remove.ensures((guard, &retired, &allocation), Some(row))
+            ==> row == allocation,
+        expected_after == mount_registry_after(
             before, seq![MountRegistryChange::RemoveObserved(retired, allocation)],
         ),
         forall|i: int| 0 <= i < changes.len() ==> match #[trigger] changes[i] {
@@ -440,9 +446,15 @@ fn live_retirement_refuses_later_registry_lookup<L, Table, Lookup, Authorize>(
         0 <= observed_after <= changes.len(),
         lookup.requires((table, &retired)),
         forall|observed: Option<L>| #[trigger] lookup.ensures((table, &retired), observed)
-            ==> observed == mount_registry_after(after, changes.take(observed_after)).get(retired),
+            ==> observed == mount_registry_after(expected_after, changes.take(observed_after)).get(retired),
     ensures result == Ok(None), lookup.ensures((table, &retired), None),
+        remove.ensures((guard, &retired, &allocation), Some(allocation)),
 {
+    let (removed, Ghost(after)) =
+        record_selected_mount_removal(guard, &retired, &allocation, remove, Ghost(before));
+    assert(removed);
+    assert(remove.ensures((guard, &retired, &allocation), Some(allocation)));
+    assert(after == expected_after);
     proof {
         mount_registry_suffix_after_selected_removal(before, after, retired, allocation, changes);
         assert(!mount_registry_after(after, changes.take(observed_after)).contains_key(retired));

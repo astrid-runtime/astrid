@@ -7,6 +7,16 @@ from .common import replace_once
 
 def defects():
     yield (
+        "live mount retirement assumes removal without invoking it",
+        Path("verification/hosted_mount_registry_history.rs"),
+        lambda text: replace_once(
+            text,
+            "    let (removed, Ghost(after)) =\n"
+            "        record_selected_mount_removal(guard, &retired, &allocation, remove, Ghost(before));",
+            "    let (removed, Ghost(after)) = (true, Ghost(expected_after));",
+        ),
+    )
+    yield (
         "conditional mount removal acknowledges an absent row",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
         lambda text: replace_once(
