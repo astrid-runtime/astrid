@@ -569,6 +569,7 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     get: Get, copy_lease: CopyLease, authorize: Authorize,
     missing_mount: String, missing_sync: String, missing_revoke: String, stale: String,
     bytes: &'a [u8], counts: &[usize], limit: usize,
+    queue_slots: usize, queue_budget: usize,
     configured_publisher: Option<u64>, presented_publisher: Option<u64>,
     captured_owner: Option<u128>, socket_owner: u128,
     offered: &crate::native_recipient::Address<'_>, socket: &crate::native_recipient::Address<'_>,
@@ -629,6 +630,7 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
             && (response_topic.spec_bytes() == b"astrid.v1.admin.response.storage.mount.status"@
                 || response_topic.spec_bytes() == b"astrid.v1.admin.response.storage.mount.sync"@
                 || response_topic.spec_bytes() == b"astrid.v1.admin.response.storage.mount.revoke"@)
+            && queue_slots > 0 && bytes.len() - 4 <= queue_budget
             && configured_publisher.is_some() && presented_publisher == configured_publisher
             && captured_owner == Some(socket_owner)
             && crate::native_recipient::present_equal(offered.principal, socket.principal)
@@ -727,6 +729,17 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     if stamp.is_none() {
         return Ok(None);
     }
+    let mut queue = crate::native_delivery_queue::DeliveryQueue::new();
+    let charged = encoded.len();
+    if !queue.enqueue((encoded, stamp), charged, queue_slots, queue_budget, false) {
+        return Ok(None);
+    }
+    let crate::native_delivery_queue::Receipt::Event((encoded, published_stamp)) = queue.receive()
+    else {
+        return Ok(None);
+    };
+    assert(published_stamp == stamp);
+    assert(encoded.len() == charged);
     let (frame, used) =
         crate::hosted_broker_reply::mount_sync_frame_write_history(&prefix, encoded.as_slice(), counts);
     if frame.next_write().is_some() {

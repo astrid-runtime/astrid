@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "retired mount reply bypasses the native queue byte budget",
+        Path("verification/hosted_mount_registry_history.rs"),
+        lambda text: replace_once(
+            text,
+            "    if !queue.enqueue((encoded, stamp), charged, queue_slots, queue_budget, false) {",
+            "    if !queue.enqueue((encoded, stamp), 0, queue_slots, queue_budget, false) {",
+        ),
+    )
+    yield (
         "retired mount reply skips kernel publisher provenance",
         Path("verification/hosted_mount_registry_history.rs"),
         lambda text: replace_once(
