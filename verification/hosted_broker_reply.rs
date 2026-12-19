@@ -193,7 +193,7 @@ fn poll_native_mount_sync_reply(
 }
 
 /// An authorized poll offers only the unaccepted part of the active segment.
-fn offer_native_mount_sync_frame<'a, Encode>(
+fn offer_native_mount_frame<'a, Encode>(
     receipt: Option<u64>, scope_live: bool, device_live: bool,
     prefix: &'a [u8; 4], body: &'a [u8], header_written: usize, body_written: usize,
     encode: Encode,
@@ -210,6 +210,8 @@ fn offer_native_mount_sync_frame<'a, Encode>(
         },
     ensures
         offer.is_some() == (receipt.is_some() && scope_live && device_live),
+        offer.is_some() ==> exists|id: u64, bytes: &'a [u8]|
+            receipt == Some(id) && encode.ensures((id,), bytes) && bytes@ == body@,
         offer matches Some(bytes) ==> bytes@ == if header_written == 4 {
             body@.skip(body_written as int)
         } else {
@@ -218,6 +220,7 @@ fn offer_native_mount_sync_frame<'a, Encode>(
 {
     let id = poll_native_mount_sync_reply(receipt, scope_live, device_live).0?;
     let encoded = encode(id);
+    assert(encode.ensures((id,), encoded));
     assert(encoded@ == body@);
     let mut frame = crate::native_frame_segments::FrameSegments::new(prefix, encoded);
     if header_written != 0 {
@@ -244,21 +247,28 @@ fn offer_native_mount_sync_frame<'a, Encode>(
     Some(bytes)
 }
 
-/// For a newly staged credential reply, encode the exact publication
-/// result and expose its header only to the authorized native poll.
+/// An authorized issuance reply offers the exact frame suffix at the
+/// cursor of the active header or body segment.
 fn offer_native_mount_issuance_frame<'a, Encode>(
     publication: Result<u64, String>, captured_owner: Option<u128>, socket_owner: u128,
     offered: &crate::native_recipient::Address<'_>, socket: &crate::native_recipient::Address<'_>,
     socket_uid: Option<&[u8; 32]>, current_uid: Option<&[u8; 32]>,
     reply_uid: Option<&[u8; 32]>, require_uid: bool, scope_live: bool, device_live: bool,
-    prefix: &'a [u8; 4], body: &'a [u8], encode: Encode,
+    prefix: &'a [u8; 4], body: &'a [u8], header_written: usize, body_written: usize,
+    encode: Encode,
 ) -> (offer: Option<&'a [u8]>)
     where Encode: FnOnce(u64) -> &'a [u8],
     requires
+        header_written <= 4, body_written <= body.len(),
+        body_written != 0 ==> header_written == 4,
         publication matches Ok(credential) ==> encode.requires((credential,))
             && forall|bytes: &'a [u8]| #[trigger] encode.ensures((credential,), bytes) ==> bytes@ == body@,
     ensures
-        offer matches Some(bytes) ==> bytes@ == prefix@ && captured_owner == Some(socket_owner)
+        offer matches Some(bytes) ==> bytes@ == (if header_written == 4 {
+                body@.skip(body_written as int)
+            } else {
+                prefix@.skip(header_written as int)
+            }) && captured_owner == Some(socket_owner)
             && scope_live && device_live
             && exists|credential: u64, encoded: &'a [u8]| publication == Ok(credential)
                 && encode.ensures((credential,), encoded) && encoded@ == body@,
@@ -269,11 +279,9 @@ fn offer_native_mount_issuance_frame<'a, Encode>(
         publication, captured_owner, socket_owner, offered, socket, socket_uid,
         current_uid, reply_uid, require_uid, scope_live, device_live,
     )?;
-    let encoded = encode(credential);
-    assert(encode.ensures((credential,), encoded));
-    assert(encoded@ == body@);
-    let frame = crate::native_frame_segments::FrameSegments::new(prefix, encoded);
-    Some(frame.next())
+    offer_native_mount_frame(
+        Some(credential), scope_live, device_live, prefix, body, header_written, body_written, encode,
+    )
 }
 
 /// Compose one scoped backend poll with the active frame cursor.
