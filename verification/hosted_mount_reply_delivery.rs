@@ -12,6 +12,8 @@ verus! {
 
 // The production lookup adapter supplies the exact slot observed by
 // its read guard. Compose that observation with history after live retirement.
+type ParsedMountReply<'a> = (&'a str, (Option<&'a str>, RetiredMountReplies));
+
 type RetiredMountReplies = (Result<(), String>, Result<(), String>, Result<(), String>);
 
 // The codec supplies both the serialized payload measured by egress and the
@@ -172,27 +174,20 @@ spec fn mount_read_bytes(chunks: Seq<&[u8]>, used: int) -> Seq<u8>
 // A successful parser supplies one native frame from which both fields are projected.
 fn project_mount_reply_frame<'a, Frame: 'a, Payload: 'a, Parse, Topic, Body>(
     bytes: &'a [u8], parse: Parse, topic: Topic, payload: Body,
-) -> (parts: Option<(Option<&'a str>, Option<&'a Payload>)>)
+) -> (parts: Option<(&'a Frame, Option<&'a str>, Option<&'a Payload>)>)
     where Parse: FnOnce(&'a [u8]) -> Result<&'a Frame, ()>,
         Topic: FnOnce(&'a Frame) -> Option<&'a str>,
         Body: FnOnce(&'a Frame) -> Option<&'a Payload>,
     requires parse.requires((bytes,)),
         forall|frame: &'a Frame| #[trigger] parse.ensures((bytes,), Ok(frame))
             ==> topic.requires((frame,)) && payload.requires((frame,)),
-    ensures parts matches Some((name, body)) ==> exists|frame: &'a Frame|
-        #[trigger] parse.ensures((bytes,), Ok(frame))
-        && #[trigger] topic.ensures((frame,), name) && #[trigger] payload.ensures((frame,), body),
+    ensures parts matches Some((frame, name, body)) ==>
+        parse.ensures((bytes,), Ok(frame))
+        && topic.ensures((frame,), name) && payload.ensures((frame,), body),
 {
     let frame = crate::native_admin_reply::decode_frame(bytes, parse).ok()?;
     let (name, body) = crate::native_admin_reply::frame_parts(frame, topic, payload);
-    proof {
-        assert(exists|parsed: &'a Frame| #[trigger] parse.ensures((bytes,), Ok(parsed))
-            && #[trigger] topic.ensures((parsed,), name) && #[trigger] payload.ensures((parsed,), body)) by {
-            assert(parse.ensures((bytes,), Ok(frame)));
-            assert(topic.ensures((frame,), name) && payload.ensures((frame,), body));
-        }
-    }
-    Some((name, body))
+    Some((frame, name, body))
 }
 
 spec fn mount_reply_frame_body(bytes: &[u8], limit: usize, body: &[u8]) -> bool {
@@ -393,6 +388,28 @@ fn flush_scoped_mount_reply(
     None
 }
 
+spec fn observed_decoded_mount_reply<'a, Encode, Decode>(
+    bytes: &'a [u8], limit: usize, read_chunks: Seq<&[u8]>, response_topic: &str, request_id: &str,
+    replies: RetiredMountReplies, retained: nat, queue_budget: usize, principal_len: usize,
+    encode: Encode, decode: Decode,
+) -> bool
+    where Encode: FnOnce(&RetiredMountReplies) -> Option<EncodedMountReply>,
+        Decode: FnOnce(&'a [u8]) -> Result<&'a ParsedMountReply<'a>, ()>,
+{
+    exists|body: &'a [u8], parsed: &'a ParsedMountReply<'a>, encoded: EncodedMountReply|
+                #![trigger decode.ensures((body,), Ok(parsed)), encode.ensures((&replies,), Some(encoded))]
+                decode.ensures((body,), Ok(parsed))
+                && encode.ensures((&replies,), Some(encoded)) && body@ == encoded.1@
+                && retained + crate::native_delivery_queue::estimated_charge(
+                    Some(encoded.0.len()), response_topic.spec_bytes().len() as usize,
+                    principal_len,
+                ) <= queue_budget
+                && mount_reply_frame_body(bytes, limit, body)
+                && mount_body_observed(read_chunks, body@)
+                && parsed.0@ == response_topic@ && parsed.1.1 == replies
+                && (parsed.1.0 matches Some(id) && id@ == request_id@)
+}
+
 fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, Cleanup, Remove, Missing, ReadAfter, Get, CopyLease, Authorize, Encode, Decode>(
     retired: u128, allocation: u64, table: &Table, guard: &Guard, replaced: String,
     lookup: Lookup, cleanup: Cleanup, remove: Remove, missing: Missing, read_after: ReadAfter,
@@ -424,7 +441,7 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
         Get: FnOnce(&Table, &u128) -> Option<Row>, CopyLease: FnOnce(&Row) -> u64,
         Authorize: FnOnce(u64) -> Result<u64, String>,
         Encode: FnOnce(&RetiredMountReplies) -> Option<EncodedMountReply>,
-        Decode: FnOnce(&'a [u8]) -> Option<(&'a str, Option<&'a str>, RetiredMountReplies)>,
+        Decode: FnOnce(&'a [u8]) -> Result<&'a ParsedMountReply<'a>, ()>,
     requires
         queue.consistent(),
         ahead == queue.contents().len(),
@@ -440,10 +457,10 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
             ==> #[trigger] decode.requires((body,)),
         encode.requires((&(Err(missing_mount), Err(missing_sync), Err(missing_revoke)),)),
         forall|replies: &RetiredMountReplies, encoded: EncodedMountReply, body: &'a [u8],
-            topic: &'a str, id: Option<&'a str>, decoded: RetiredMountReplies|
-            #![trigger encode.ensures((replies,), Some(encoded)), decode.ensures((body,), Some((topic, id, decoded)))]
+            parsed: &'a ParsedMountReply<'a>|
+            #![trigger encode.ensures((replies,), Some(encoded)), decode.ensures((body,), Ok(parsed))]
             encode.ensures((replies,), Some(encoded)) && body@ == encoded.1@
-            && decode.ensures((body,), Some((topic, id, decoded))) ==> decoded == *replies,
+            && decode.ensures((body,), Ok(parsed)) ==> parsed.1.1 == *replies,
         before.get(retired) == Some(allocation),
         lookup.requires((table, guard, &retired)),
         forall|observed: Option<u64>| #[trigger] lookup.ensures((table, guard, &retired), observed)
@@ -481,8 +498,8 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
             ) == Some(value(*row)),
         forall|row: &Row, lease: u64| #[trigger] copy_lease.ensures((row,), lease)
             ==> lease == value(*row),
-    ensures result.is_ok() ==> {
-        &&& result matches Ok(Some(replies)) ==> (response_topic.spec_bytes() == b"astrid.v1.admin.response.storage.mount.status"@
+    ensures
+        result matches Ok(Some(replies)) ==> (response_topic.spec_bytes() == b"astrid.v1.admin.response.storage.mount.status"@
                 || response_topic.spec_bytes() == b"astrid.v1.admin.response.storage.mount.sync"@
                 || response_topic.spec_bytes() == b"astrid.v1.admin.response.storage.mount.revoke"@)
             && !b"astrid.v1.response."@.is_prefix_of(response_topic.spec_bytes())
@@ -502,31 +519,26 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
                     && (match captured_uid { Some(target) => target@ == uid@, None => true }),
                 None => !require_uid && captured_uid.is_none(),
             })
-            && (exists|i: int| #[trigger] flush_completed(flush_polls@, i))
-            && replies == (Err(missing_mount), Err(missing_sync), Err(missing_revoke))
-            && (exists|used: int| 0 < used <= write_polls.len()
+            && (exists|i: int| #[trigger] flush_completed(flush_polls@, i)),
+        result matches Ok(Some(replies)) ==> replies == (Err(missing_mount), Err(missing_sync), Err(missing_revoke)),
+        result matches Ok(Some(_)) ==>
+            (exists|used: int| 0 < used <= write_polls.len()
                 && #[trigger] write_prefix_authorized(write_polls@, used)
                 && write_prefix_bytes(write_polls@, used) == bytes.len()
                 && (forall|i: int| 1 <= i < used && #[trigger] write_polls@[i] is ProfileContended
-                    ==> !(write_polls@[i - 1] is ProfileContended)))
-            && (exists|prefix: [u8; 4], payload: Seq<u8>| bytes@ == prefix@ + payload
+                    ==> !(write_polls@[i - 1] is ProfileContended))),
+        result matches Ok(Some(_)) ==> (exists|prefix: [u8; 4], payload: Seq<u8>| bytes@ == prefix@ + payload
                 && prefix@ == bytes@.take(4)
-                && crate::native_frame_segments::declared(prefix@) == payload.len())
-            && exists|body: &'a [u8], topic: &'a str, id: &'a str, encoded: EncodedMountReply|
-                #![trigger decode.ensures((body,), Some((topic, Some(id), replies))), encode.ensures((&replies,), Some(encoded))]
-                decode.ensures((body,), Some((topic, Some(id), replies)))
-                && encode.ensures((&replies,), Some(encoded)) && body@ == encoded.1@
-                && queue.retained() + crate::native_delivery_queue::estimated_charge(
-                    Some(encoded.0.len()), response_topic.spec_bytes().len() as usize,
-                    match offered.principal { Some(principal) => principal.len(), None => 0 },
-                ) <= queue_budget
-                && mount_reply_frame_body(bytes, limit, body)
-                && mount_body_observed(read_chunks@, body@)
-                && topic@ == response_topic@ && id@ == request_id@
-        &&& get.ensures((table, &retired), None)
-        &&& read_after.ensures((table, guard, &retired), None)
-    },
+                && crate::native_frame_segments::declared(prefix@) == payload.len()),
+        result matches Ok(Some(replies)) ==> observed_decoded_mount_reply(
+            bytes, limit, read_chunks@, response_topic, request_id, replies,
+            queue.retained(), queue_budget, match offered.principal { Some(p) => p.len(), None => 0 },
+            encode, decode,
+        ),
+        result.is_ok() ==> get.ensures((table, &retired), None),
+        result.is_ok() ==> read_after.ensures((table, guard, &retired), None),
 {
+    let ghost initial_retained = queue.retained();
     let receipt = crate::hosted_mount_retirement_receipts::observed_native_retirement_leaves_key_absent(
         table, guard, retired, allocation, replaced, Ghost(before), Ghost(expected_after),
         lookup, cleanup, remove, missing, read_after,
@@ -584,6 +596,7 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
         return Ok(None);
     }
     let Some((payload, encoded)) = encode(&replies) else { return Ok(None); };
+    let ghost emitted_pair = (payload, encoded);
     if !crate::native_topic_policy::requires_mount_reply_publisher(response_topic.as_bytes()) {
         return Ok(None);
     }
@@ -615,6 +628,7 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     };
     let ghost pending = queue.contents();
     let ghost retained = queue.retained();
+    assert(retained == initial_retained);
     let ghost published = (encoded, stamp);
     let principal_bytes = match offered.principal { Some(principal) => principal.len(), None => 0 };
     let charged = crate::native_delivery_queue::frame_charge(
@@ -741,43 +755,39 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     };
     let Some(body) = complete_mount_reply_read(body, encoded.len(), read_chunks)
     else { return Ok(None); };
+    let Some((parsed, Some(reply_topic), Some(payload))) = project_mount_reply_frame(
+        body, decode,
+        |frame: &'a ParsedMountReply<'a>| -> (topic: Option<&'a str>)
+            ensures topic == Some(frame.0),
+        { Some(frame.0) },
+        |frame: &'a ParsedMountReply<'a>| -> (payload: Option<&'a (Option<&'a str>, RetiredMountReplies)>)
+            ensures payload == Some(&frame.1),
+        { Some(&frame.1) },
+    ) else { return Ok(None); };
     let decoded = crate::native_admin_reply::decode_payload(
-        body, None,
-        |value: &'a [u8]| -> (out: Result<(&'a str, Option<&'a str>, RetiredMountReplies), ()>)
-            requires decode.requires((value,)),
-            ensures decode.ensures((value,), out.ok()),
-        {
-            crate::native_admin_reply::decode_frame(
-                value,
-                |bytes: &'a [u8]| -> (out: Result<(&'a str, Option<&'a str>, RetiredMountReplies), ()>)
-                    requires decode.requires((bytes,)),
-                    ensures decode.ensures((bytes,), out.ok()),
-                { decode(bytes).ok_or(()) },
-            )
-        },
-    ).ok();
-    assert(decode.ensures((body,), decoded));
-    let Some((reply_topic, reply_id, received)) = decoded else { return Ok(None); };
+        payload, None,
+        |value: &'a (Option<&'a str>, RetiredMountReplies)| -> (out: Result<&'a (Option<&'a str>, RetiredMountReplies), ()>)
+            ensures out == Ok(value),
+        { Ok(value) },
+    ).ok().unwrap();
+    let reply_id = decoded.0;
+    let received = &decoded.1;
     let selected = crate::native_admin_reply::select_reply(
         response_topic, reply_topic, request_id, reply_id, received,
     );
-    if let Some(selected) = &selected {
-        assert(reply_id matches Some(id) && id@ == request_id@);
-        let ghost id = reply_id.unwrap();
-        assert(decode.ensures((body,), Some((reply_topic, Some(id), *selected))));
-        assert(*selected == replies);
-        assert(exists|frame: &'a [u8], topic: &'a str, id: &'a str, emitted: EncodedMountReply|
-            #![trigger decode.ensures((frame,), Some((topic, Some(id), *selected))), encode.ensures((selected,), Some(emitted))]
-            decode.ensures((frame,), Some((topic, Some(id), *selected)))
-            && encode.ensures((selected,), Some(emitted)) && frame@ == emitted.1@
-            && retained + crate::native_delivery_queue::estimated_charge(
-                Some(emitted.0.len()), response_topic.spec_bytes().len() as usize, principal_bytes,
-            ) <= queue_budget
-            && mount_reply_frame_body(bytes, limit, frame)
-            && mount_body_observed(read_chunks@, frame@)
-            && topic@ == response_topic@ && id@ == request_id@);
+    let Some(selected) = selected else { return Ok(None); };
+    assert(reply_id matches Some(id) && id@ == request_id@);
+    assert(decode.ensures((body,), Ok(parsed)));
+    assert(*selected == replies);
+    assert(encode.ensures((&replies,), Some(emitted_pair)));
+    assert(observed_decoded_mount_reply(
+        bytes, limit, read_chunks@, response_topic, request_id, replies,
+        initial_retained, queue_budget, principal_bytes, encode, decode,
+    )) by {
+        assert(decode.ensures((body,), Ok(parsed)));
+        assert(encode.ensures((&replies,), Some(emitted_pair)));
     }
-    Ok(selected)
+    Ok(Some(replies))
 }
 
 // Use the same reply selection as the production management dispatcher.
