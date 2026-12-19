@@ -862,11 +862,13 @@ pub(crate) fn fresh_mount_ingress_denies_retired_sync(
         recovered, (), (),
         |_: &(), _: &()| -> (result: Result<(), u8>) ensures result == inspected { inspected },
     )?;
-    let (watermark, _, bound_listener) = recovery.bind(
+    let sampled = *recovery.store();
+    let (watermark, _, bound_listener, startup_floor) = recovery.with_observation(sampled).bind(
         |_: &()| -> (out: Result<u64, u8>) ensures out == listener.ok_or(no_listener) {
             listener.ok_or(no_listener)
         },
     )?;
+    assert(startup_floor == watermark);
     assert(listener == Some(bound_listener));
     let tables = crate::storage_lease_requester::initialize_fresh_tables(
         || -> (out: bool) ensures !out { false },
@@ -882,7 +884,7 @@ pub(crate) fn fresh_mount_ingress_denies_retired_sync(
     let (_, live_table) = tables.ok_or(no_listener)?;
     assert(hash_map_inv(&live_table) && live_table@ == Map::empty());
     assert(recovered == Ok(watermark));
-    let boot = Ok((watermark, live_table));
+    let boot = Ok((startup_floor, live_table));
     let grants = crate::mount_management_authority::MountGrants {
         full: false, read: false, write: false,
     };

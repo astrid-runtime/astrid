@@ -972,6 +972,8 @@ impl Kernel {
             astrid_storage::PrincipalDirectory::default(),
             #[cfg(not(target_family = "wasm"))]
             None,
+            #[cfg(any(unix, windows))]
+            None,
             |_| Ok((runtime_limits, http_limits)),
         )
         .await
@@ -993,6 +995,9 @@ impl Kernel {
         principal_directory: astrid_storage::PrincipalDirectory,
         #[cfg(not(target_family = "wasm"))] principal_store: Option<
             astrid_storage::RuntimePrincipalStore,
+        >,
+        #[cfg(any(unix, windows))] mount_startup_watermark: Option<
+            storage_mount::StartupMountWatermark,
         >,
         resolve_boot_limits: impl FnOnce(
             Option<&astrid_config::Config>,
@@ -1433,9 +1438,6 @@ impl Kernel {
         let native_log_root = capsule_runtime::capture_native_log_root(&home);
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         let (pending_mount_issues, storage_mounts) = storage_mount::new_mount_authority()?;
-        #[cfg(any(unix, windows))]
-        let mount_startup_watermark =
-            storage_mount::capture_startup_watermark(principal_store.as_ref()).await?;
         #[cfg(not(target_family = "wasm"))]
         let sink_log = prepared_audit.into_log();
         #[cfg(all(
