@@ -5,8 +5,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use astrid_core::PrincipalId;
-use astrid_core::kernel_api::{AdminRequestKind, AdminResponseBody};
+use astrid_core::kernel_api::{AdminKernelRequest, AdminRequestKind, AdminResponseBody};
 use astrid_core::local_transport::{self, ConnectOutcome};
 use astrid_core::storage_filesystem::{
     STORAGE_FILESYSTEM_PROTOCOL_V1, StorageFilesystemEntryKindV1,
@@ -14,8 +13,12 @@ use astrid_core::storage_filesystem::{
     StorageFilesystemRequestV1, StorageFilesystemResponseV1, StorageFilesystemSuccessV1,
     StorageMountLeaseV1,
 };
-use astrid_core::storage_provider::{StorageProviderAccessV1, StorageProviderViewV1};
-use astrid_uplink::AdminClient;
+use astrid_core::storage_provider::{
+    StorageMountId, StorageProviderAccessV1, StorageProviderViewV1,
+};
+use astrid_core::{PrincipalId, SessionId};
+use astrid_events::ipc::{IpcMessage, IpcPayload};
+use astrid_uplink::{AdminClient, SocketClient, request_topic, response_topic};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::native_device_fence::{
@@ -60,6 +63,48 @@ fn shipped_daemon_rejects_a_revoked_mount_at_first_ingress_after_restart() {
     let mut reopened = launch(&home, &workspace, &root.path().join("reopened.log"), false);
     run_mount_client(&home, &workspace, "confirm-replacement");
     stop(&home, &mut reopened);
+}
+
+async fn assert_native_revocation_envelope(owner: PrincipalId, mount_id: StorageMountId) {
+    let mut socket = SocketClient::connect(SessionId::new(), owner.clone())
+        .await
+        .unwrap();
+    assert!(socket.is_authenticated());
+    let kind = AdminRequestKind::StorageMountRevoke { mount_id };
+    let topic = response_topic(&kind);
+    let request_id = uuid::Uuid::new_v4().to_string();
+    let message = IpcMessage::new(
+        request_topic(&kind),
+        IpcPayload::RawJson(
+            serde_json::to_value(AdminKernelRequest::with_request_id(
+                request_id.clone(),
+                kind,
+            ))
+            .unwrap(),
+        ),
+        uuid::Uuid::nil(),
+    )
+    .with_principal(owner.as_str());
+    socket.send_message(message).await.unwrap();
+
+    let frame = socket
+        .read_until_topic(topic.as_str(), Duration::from_secs(10))
+        .await
+        .unwrap();
+    assert_eq!(frame["topic"], topic.as_str());
+    assert_eq!(frame["principal"], owner.as_str());
+    assert!(
+        frame["request_owner"].as_str().is_some(),
+        "native management reply must carry its captured request owner"
+    );
+    assert_eq!(
+        frame["payload"],
+        serde_json::json!({
+            "request_id": request_id,
+            "status": "Success",
+            "data": { "mount_id": mount_id },
+        })
+    );
 }
 
 fn run_mount_client(home: &AstridHome, workspace: &Path, phase: &str) {
@@ -109,13 +154,7 @@ async fn mount_client_child() {
                 ));
             }
             assert_mount_sync_receipt(&mut client, lease.mount_id).await;
-            let mount_id = lease.mount_id;
-            let response = client
-                .request(AdminRequestKind::StorageMountRevoke { mount_id })
-                .await
-                .unwrap();
-            assert!(matches!(response, AdminResponseBody::Success(value)
-                if value["mount_id"] == serde_json::json!(mount_id)));
+            assert_native_revocation_envelope(owner, lease.mount_id).await;
             let file = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -124,81 +163,7 @@ async fn mount_client_child() {
                 .unwrap();
             serde_json::to_writer(file, &lease).unwrap();
         },
-        "reopen" => {
-            let retired: StorageMountLeaseV1 =
-                serde_json::from_reader(std::fs::File::open(lease_path).unwrap()).unwrap();
-            std::fs::remove_file(lease_path).unwrap();
-            let mount_id = retired.mount_id;
-            assert!(matches!(
-                local_transport::connect_outcome(&retired.callback_path)
-                    .await
-                    .unwrap(),
-                ConnectOutcome::Absent | ConnectOutcome::Stale
-            ));
-            assert_retired_mount_is_missing(&mut client, mount_id).await;
-            let fresh = issue_mount(&mut client, owner).await;
-            assert_ne!(fresh.mount_id, mount_id);
-            assert_ne!(fresh.callback_path, retired.callback_path);
-            assert!(matches!(
-                local_transport::connect_outcome(&retired.callback_path)
-                    .await
-                    .unwrap(),
-                ConnectOutcome::Absent | ConnectOutcome::Stale
-            ));
-            assert_retired_mount_is_missing(&mut client, mount_id).await;
-            let stale_write = Operation::Write {
-                path: CHECKPOINT_FILE.to_owned(),
-                offset: 0,
-                data: vec![0; CHECKPOINT.len()],
-            };
-            assert!(matches!(
-                callback(&fresh, &retired.lease_token, stale_write).await,
-                StorageFilesystemOutcomeV1::Failure(error) if error.code == "unauthorized"
-            ));
-            let read = Operation::Read {
-                path: CHECKPOINT_FILE.to_owned(),
-                offset: 0,
-                length: CHECKPOINT.len() as u64,
-            };
-            assert!(matches!(
-                callback(&fresh, &fresh.lease_token, read).await,
-                StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Data(bytes))
-                    if bytes == CHECKPOINT
-            ));
-            assert!(matches!(
-                callback(
-                    &fresh,
-                    &fresh.lease_token,
-                    Operation::SetLength {
-                        path: CHECKPOINT_FILE.to_owned(),
-                        length: 0,
-                    }
-                )
-                .await,
-                StorageFilesystemOutcomeV1::Success(_)
-            ));
-            assert!(matches!(
-                callback(
-                    &fresh,
-                    &fresh.lease_token,
-                    Operation::Write {
-                        path: CHECKPOINT_FILE.to_owned(),
-                        offset: 0,
-                        data: REPLACEMENT.to_vec(),
-                    }
-                )
-                .await,
-                StorageFilesystemOutcomeV1::Success(_)
-            ));
-            assert_mount_sync_receipt(&mut client, fresh.mount_id).await;
-            let file = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(lease_path)
-                .unwrap();
-            serde_json::to_writer(file, &fresh).unwrap();
-        },
+        "reopen" => reopen_and_replace_mount(&mut client, owner, lease_path).await,
         "confirm-replacement" => {
             let previous: StorageMountLeaseV1 =
                 serde_json::from_reader(std::fs::File::open(lease_path).unwrap()).unwrap();
@@ -223,6 +188,82 @@ async fn mount_client_child() {
         },
         _ => panic!("unexpected mount client phase"),
     }
+}
+
+async fn reopen_and_replace_mount(client: &mut AdminClient, owner: PrincipalId, lease_path: &Path) {
+    let retired: StorageMountLeaseV1 =
+        serde_json::from_reader(std::fs::File::open(lease_path).unwrap()).unwrap();
+    std::fs::remove_file(lease_path).unwrap();
+    let mount_id = retired.mount_id;
+    assert!(matches!(
+        local_transport::connect_outcome(&retired.callback_path)
+            .await
+            .unwrap(),
+        ConnectOutcome::Absent | ConnectOutcome::Stale
+    ));
+    assert_retired_mount_is_missing(client, mount_id).await;
+    let fresh = issue_mount(client, owner).await;
+    assert_ne!(fresh.mount_id, mount_id);
+    assert_ne!(fresh.callback_path, retired.callback_path);
+    assert!(matches!(
+        local_transport::connect_outcome(&retired.callback_path)
+            .await
+            .unwrap(),
+        ConnectOutcome::Absent | ConnectOutcome::Stale
+    ));
+    assert_retired_mount_is_missing(client, mount_id).await;
+    let stale_write = Operation::Write {
+        path: CHECKPOINT_FILE.to_owned(),
+        offset: 0,
+        data: vec![0; CHECKPOINT.len()],
+    };
+    assert!(matches!(
+        callback(&fresh, &retired.lease_token, stale_write).await,
+        StorageFilesystemOutcomeV1::Failure(error) if error.code == "unauthorized"
+    ));
+    let read = Operation::Read {
+        path: CHECKPOINT_FILE.to_owned(),
+        offset: 0,
+        length: CHECKPOINT.len() as u64,
+    };
+    assert!(matches!(
+        callback(&fresh, &fresh.lease_token, read).await,
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Data(bytes))
+            if bytes == CHECKPOINT
+    ));
+    assert!(matches!(
+        callback(
+            &fresh,
+            &fresh.lease_token,
+            Operation::SetLength {
+                path: CHECKPOINT_FILE.to_owned(),
+                length: 0,
+            }
+        )
+        .await,
+        StorageFilesystemOutcomeV1::Success(_)
+    ));
+    assert!(matches!(
+        callback(
+            &fresh,
+            &fresh.lease_token,
+            Operation::Write {
+                path: CHECKPOINT_FILE.to_owned(),
+                offset: 0,
+                data: REPLACEMENT.to_vec(),
+            }
+        )
+        .await,
+        StorageFilesystemOutcomeV1::Success(_)
+    ));
+    assert_mount_sync_receipt(client, fresh.mount_id).await;
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(lease_path)
+        .unwrap();
+    serde_json::to_writer(file, &fresh).unwrap();
 }
 
 async fn callback(
