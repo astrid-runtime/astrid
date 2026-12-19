@@ -178,13 +178,14 @@ impl AdminClient {
 
             // Native RawJson replies embed the typed response directly in
             // payload. Check the topic before decoding the admin response.
-            let raw: Value = match serde_json::from_slice(&frame) {
-                Ok(v) => v,
-                Err(e) => {
-                    tracing::debug!(error = %e, "frame is not JSON, skipping");
-                    continue;
-                },
-            };
+            let raw =
+                match crate::admin_reply::decode_frame(&frame, serde_json::from_slice::<Value>) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        tracing::debug!(error = %e, "frame is not JSON, skipping");
+                        continue;
+                    },
+                };
             let topic = raw
                 .get("topic")
                 .and_then(|t| t.as_str())

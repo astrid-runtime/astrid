@@ -720,7 +720,15 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
         |value: &'a [u8]| -> (out: Result<(&'a str, Option<&'a str>, RetiredMountReplies), ()>)
             requires decode.requires((value,)),
             ensures decode.ensures((value,), out.ok()),
-        { decode(value).ok_or(()) },
+        {
+            crate::native_admin_reply::decode_frame(
+                value,
+                |bytes: &'a [u8]| -> (out: Result<(&'a str, Option<&'a str>, RetiredMountReplies), ()>)
+                    requires decode.requires((bytes,)),
+                    ensures decode.ensures((bytes,), out.ok()),
+                { decode(bytes).ok_or(()) },
+            )
+        },
     ).ok();
     assert(decode.ensures((body,), decoded));
     let Some((reply_topic, reply_id, received)) = decoded else { return Ok(None); };

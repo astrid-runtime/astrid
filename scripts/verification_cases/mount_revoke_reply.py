@@ -7,6 +7,11 @@ from .common import replace_once
 
 def defects():
     yield (
+        "native admin frame decoder substitutes an empty byte slice",
+        Path("crates/astrid-uplink/src/admin_reply.rs"),
+        lambda text: replace_once(text, "    parse(bytes)", "    parse(&[])"),
+    )
+    yield (
         "mount reply delivery skips the observed body read",
         Path("verification/hosted_mount_reply_delivery.rs"),
         lambda text: replace_once(

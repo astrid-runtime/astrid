@@ -43,6 +43,17 @@ pub(super) fn select_reply<Body>(
     select_body(expected_id, actual_id, body)
 }
 
+/// Parse the exact bytes released by native frame admission.
+pub(super) fn decode_frame<'a, Frame, Error, Parse>(
+    bytes: &'a [u8], parse: Parse,
+) -> (decoded: Result<Frame, Error>)
+    where Parse: FnOnce(&'a [u8]) -> Result<Frame, Error>,
+    requires parse.requires((bytes,)),
+    ensures parse.ensures((bytes,), decoded),
+{
+    parse(bytes)
+}
+
 /// Decode the exact payload selected by the native compatibility projection.
 pub(super) fn decode_payload<Value, Reply, Error, Decode>(
     payload: Value, wrapped: Option<Value>, decode: Decode,
