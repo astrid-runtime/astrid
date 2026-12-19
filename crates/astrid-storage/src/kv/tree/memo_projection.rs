@@ -20,6 +20,34 @@ pub(super) struct Projection<B> {
     pub(super) boundary:Option<B>,
 }
 
+/// The projection fields used together by a native header's point reads.
+pub(super) struct PointProjection<B> {
+    pub(super) tree: Option<ObjectId>,
+    pub(super) overlay: OverlayMap,
+    pub(super) boundary: Option<B>,
+}
+
+impl<B: Copy> Projection<B> {
+    pub(super) fn into_point_projection<Root: FnOnce(&B) -> Option<ObjectId>>(
+        self, root: Root,
+    ) -> (out: PointProjection<B>)
+        requires self.boundary matches Some(certificate) ==> root.requires((&certificate,)),
+        ensures out.tree == self.tree, out.overlay == self.overlay,
+            match self.boundary {
+                None => out.boundary.is_none(),
+                Some(certificate) => exists|actual: Option<ObjectId>|
+                    #[trigger] root.ensures((&certificate,), actual)
+                    && out.boundary == if actual == self.tree { Some(certificate) } else { None },
+            },
+    {
+        PointProjection {
+            tree: self.tree,
+            overlay: self.overlay,
+            boundary: super::related_selection::checkpoint_certificate(self.tree, self.boundary, root),
+        }
+    }
+}
+
 impl<B> Projection<B> {
     fn matches(&self,id:ObjectId) -> (yes:bool)
         ensures yes == (self.head == Some(id)),

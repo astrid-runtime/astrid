@@ -198,4 +198,24 @@ fn header_uses_pinned_projection(
     }
 }
 
+/// A native header keeps the selected overlay and tree, dropping a
+/// certificate for a different checkpoint before any point read.
+fn point_header_preserves_projection(
+    projection: crate::memo_projection::Projection<(Option<ObjectId>, u64)>,
+) -> (header: crate::memo_projection::PointProjection<(Option<ObjectId>, u64)>)
+    ensures
+        header.tree == projection.tree,
+        header.overlay == projection.overlay,
+        header.boundary == match projection.boundary {
+            Some(certificate) if certificate.0 == projection.tree => Some(certificate),
+            _ => None,
+        },
+{
+    projection.into_point_projection(
+        |certificate: &(Option<ObjectId>, u64)| -> (root: Option<ObjectId>)
+            ensures root == certificate.0,
+        { certificate.0 },
+    )
+}
+
 }

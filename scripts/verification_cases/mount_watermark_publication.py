@@ -348,6 +348,15 @@ def defects():
             ),
         ),
         (
+            "a captured point header retains a certificate for another tree",
+            Path("crates/astrid-storage/src/kv/tree/memo_projection.rs"),
+            lambda text: replace_once(
+                text,
+                "boundary: super::related_selection::checkpoint_certificate(self.tree, self.boundary, root),",
+                "boundary: self.boundary,",
+            ),
+        ),
+        (
             "WAL mount watermark reads the replacement checkpoint before publication",
             Path("verification/hosted_wal_prepared_batch.rs"),
             lambda text: replace_once(

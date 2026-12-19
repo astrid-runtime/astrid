@@ -119,23 +119,26 @@ where
             epoch,
         );
     }
+    let head = projection.head;
+    let delta_depth = projection.depth;
+    let delta_bytes = projection.delta_bytes;
+    let totals = projection.totals;
+    let point = projection.into_point_projection(|certificate| certificate.root());
     Ok(TreeHeader {
         owner,
         root: Some(root),
-        head: projection.head,
-        tree: projection.tree,
-        overlay: projection.overlay,
-        delta_depth: projection.depth,
-        delta_bytes: projection.delta_bytes,
-        entries: projection.totals.entries,
-        logical_bytes: projection.totals.logical_bytes,
-        quota_bytes: projection.totals.quota_bytes,
+        head,
+        tree: point.tree,
+        overlay: point.overlay,
+        delta_depth,
+        delta_bytes,
+        entries: totals.entries,
+        logical_bytes: totals.logical_bytes,
+        quota_bytes: totals.quota_bytes,
         other_quota_bytes,
         preserved_state,
         preserved_commit,
-        boundary: projection
-            .boundary
-            .filter(|certificate| certificate.matches_tree(projection.tree)),
+        boundary: point.boundary,
     })
 }
 
