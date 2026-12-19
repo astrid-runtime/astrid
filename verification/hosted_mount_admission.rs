@@ -748,6 +748,29 @@ fn reserve_mount_registry_key<L, R>(
     }
 }
 
+// Closing the preparing row and adding the corresponding live row
+// preserves registry separation for every key.
+proof fn publish_preparing_mount_key<L, R>(
+    id: u128, lease: L, preparing: Map<u128, R>, live: Map<u128, L>,
+)
+    requires
+        preparing.contains_key(id),
+        forall|key: u128| #[trigger] preparing.contains_key(key) ==> !live.contains_key(key),
+    ensures
+        !live.contains_key(id),
+        live.insert(id, lease).contains_key(id),
+        live.insert(id, lease)[id] == lease,
+        !preparing.remove(id).contains_key(id),
+        forall|key: u128| #[trigger] preparing.remove(id).contains_key(key)
+            ==> !live.insert(id, lease).contains_key(key),
+{
+    assert forall|key: u128| #[trigger] preparing.remove(id).contains_key(key)
+        implies !live.insert(id, lease).contains_key(key) by {
+        assert(key != id);
+        assert(preparing.contains_key(key));
+    };
+}
+
 // A restored registry begins empty. Publishing any number of different
 // keys leaves the retired key absent, regardless of replacement order.
 spec fn publish_mount_keys<L>(mounts: Map<u64,L>, published: Seq<(u64,L)>) -> Map<u64,L>
