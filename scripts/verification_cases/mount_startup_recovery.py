@@ -7,6 +7,11 @@ from .common import replace_once
 
 def defects():
     yield (
+        "management reply capture discards the admitted owner",
+        Path("crates/astrid-kernel/src/kernel_router/response/recipient.rs"),
+        lambda text: replace_once(text, "    (owner, uid)", "    (None, uid)"),
+    )
+    yield (
         "retired mount refusal uses the offered owner instead of the socket owner",
         Path("verification/hosted_mount_registry_history.rs"),
         lambda text: replace_once(

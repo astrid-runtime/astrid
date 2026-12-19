@@ -568,10 +568,10 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     get: Get, copy_lease: CopyLease, authorize: Authorize,
     missing_mount: String, missing_sync: String, missing_revoke: String, stale: String,
     bytes: &'a [u8], counts: &[usize], limit: usize,
-    owner: Option<u128>, socket_owner: u128,
+    captured_owner: Option<u128>, socket_owner: u128,
     offered: &crate::native_recipient::Address<'_>, socket: &crate::native_recipient::Address<'_>,
     socket_uid: Option<&[u8; 32]>, current_uid: Option<&[u8; 32]>,
-    reply_uid: Option<&[u8; 32]>, require_uid: bool,
+    captured_uid: Option<&[u8; 32]>, require_uid: bool,
     scope_live: bool, device_live: bool, flush: Flush,
     response_topic: &str, request_id: &str, encode: Encode, decode: Decode,
 ) -> (result: Result<Option<(Result<(), String>, Result<(), String>, Result<(), String>)>, String>)
@@ -624,14 +624,14 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
             ) == Some(value(*row)),
     ensures result.is_ok() ==> {
         &&& result matches Ok(Some(replies)) ==> scope_live && device_live
-            && owner == Some(socket_owner)
+            && captured_owner == Some(socket_owner)
             && crate::native_recipient::present_equal(offered.principal, socket.principal)
             && (offered.device.is_some() ==> crate::native_recipient::present_equal(offered.device, socket.device)
                 && offered.registration == socket.registration)
             && (match socket_uid {
                 Some(uid) => (current_uid matches Some(live_uid) && live_uid@ == uid@)
-                    && (match reply_uid { Some(target) => target@ == uid@, None => true }),
-                None => !require_uid && reply_uid.is_none(),
+                    && (match captured_uid { Some(target) => target@ == uid@, None => true }),
+                None => !require_uid && captured_uid.is_none(),
             })
             && flush.ensures((), Ok(Some(())))
             && replies == (Err(missing_mount), Err(missing_sync), Err(missing_revoke))
@@ -694,6 +694,8 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
         render_retired_management_error(sync),
         render_retired_management_error(revoke),
     );
+    let (owner, reply_uid) =
+        crate::hosted_broker_reply::reply_recipient::capture_reply_recipient(captured_owner, captured_uid);
     if !crate::native_recipient::management_owner(owner, socket_owner)
         || !crate::native_recipient::admits(
             offered, socket, true, false, crate::native_recipient::FrameKind::Ordinary,

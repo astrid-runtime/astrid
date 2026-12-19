@@ -3,6 +3,9 @@
 //! does not rescind that admission; the recipient is checked at the socket.
 use vstd::prelude::*;
 
+#[path = "../crates/astrid-kernel/src/kernel_router/response/recipient.rs"]
+pub(crate) mod reply_recipient;
+
 verus! {
 
 fn broker_reply_to_socket(

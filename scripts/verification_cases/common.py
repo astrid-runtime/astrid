@@ -122,6 +122,7 @@ INPUTS = [
     Path("verification/hosted_sleep_admission.rs"),
     Path("crates/astrid-events/src/ipc_ticket.rs"),
     Path("verification/hosted_broker_reply.rs"),
+    Path("crates/astrid-kernel/src/kernel_router/response/recipient.rs"),
     Path("verification/hosted_self_retirement.rs"),
     Path("verification/hosted_admin_request_route.rs"),
     Path("verification/hosted_gateway_admin_reply.rs"),

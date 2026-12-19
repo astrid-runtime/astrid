@@ -15,6 +15,8 @@ use astrid_events::ipc::{DeviceStamp, IpcMessage, IpcPayload, RequestOwnerId, To
 use astrid_events::kernel_api::KernelResponse;
 use serde::Serialize;
 
+mod recipient;
+
 /// Reply address captured before a management handler can await or mutate.
 #[derive(Clone, Copy)]
 #[cfg_attr(test, derive(Default))]
@@ -40,9 +42,11 @@ impl ResponseRecipient {
     }
 
     pub(super) fn from_caller(caller: &super::ManagementCaller) -> Self {
+        let (request_owner, principal_uid) =
+            recipient::capture_reply_recipient(caller.request_owner, caller.expected_uid);
         Self {
-            request_owner: caller.request_owner,
-            principal_uid: caller.expected_uid,
+            request_owner,
+            principal_uid,
         }
     }
 }
