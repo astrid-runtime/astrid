@@ -472,22 +472,7 @@ fn hosted_default_journal_block_replay() {
     if prepare_block_replay_phase(path, phase) {
         return;
     }
-    if settled {
-        BEFORE_FOOTER_TEST_HOOK.set(Some(|_, _| {
-            panic!("settled volume open tried to repair the footer")
-        }));
-    }
-    let volume = match phase {
-        "before" | "during" | "after" | "reopen-settled" | "wal-during-publish"
-        | "wal-after-publish" => HostedFileVolume::open_existing_canonical(path).unwrap(),
-        _ => HostedFileVolume::open(path).unwrap(),
-    };
-    if settled {
-        BEFORE_FOOTER_TEST_HOOK.set(None);
-        if phase.starts_with("wal-") {
-            assert_block_replay_wal_retired(volume.as_ref(), phase);
-        }
-    }
+    let volume = open_block_replay_volume(path, phase, settled);
     let engine = DurableEngine::open_volume(
         volume.clone(),
         TestIdentity,
@@ -560,6 +545,31 @@ fn hosted_default_journal_block_replay() {
     if wal_replay {
         report_block_replay_root(selected == next);
     }
+}
+
+#[cfg(unix)]
+fn open_block_replay_volume(
+    path: &std::path::Path,
+    phase: &str,
+    settled: bool,
+) -> Arc<HostedFileVolume> {
+    if settled {
+        BEFORE_FOOTER_TEST_HOOK.set(Some(|_, _| {
+            panic!("settled volume open tried to repair the footer")
+        }));
+    }
+    let volume = match phase {
+        "before" | "during" | "after" | "reopen-settled" | "wal-during-publish"
+        | "wal-after-publish" => HostedFileVolume::open_existing_canonical(path).unwrap(),
+        _ => HostedFileVolume::open(path).unwrap(),
+    };
+    if settled {
+        BEFORE_FOOTER_TEST_HOOK.set(None);
+        if phase.starts_with("wal-") {
+            assert_block_replay_wal_retired(volume.as_ref(), phase);
+        }
+    }
+    volume
 }
 
 #[cfg(unix)]
