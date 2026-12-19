@@ -325,9 +325,11 @@ pub(super) trait ReplayArena:BatchFile {
                 && handle.journal_image()==old(self).image();
 }
 
+type ReplayedArenaLocations<C> = (Vec<ArenaLocation>, JournalFlush<C>);
+
 /// Release the locations for indexing only after synchronizing the arena.
 pub(super) fn release_replayed<S:ReplayArena>(file:&mut S,locations:Vec<ArenaLocation>)
-    -> (out:Result<(Vec<ArenaLocation>,JournalFlush<S::Container>),S::Error>)
+    -> (out:Result<ReplayedArenaLocations<S::Container>,S::Error>)
     ensures final(file).target()==old(file).target(),final(file).image()==old(file).image(),
         out matches Ok((v,flush)) ==> v@==locations@ && match flush {
             JournalFlush::StableFile => final(file).stable()==old(file).image(),
