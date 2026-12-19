@@ -259,6 +259,59 @@ pub(crate) closed spec fn mount_registry_after<L>(initial: Map<u128, L>, changes
     }
 }
 
+// A guarded shard read needs only the operations on the requested key.
+closed spec fn mount_registry_key_after<L>(
+    initial: Option<L>, changes: Seq<MountRegistryChange<L>>, key: u128,
+) -> Option<L>
+    decreases changes.len(),
+{
+    if changes.len() == 0 {
+        initial
+    } else {
+        let current = mount_registry_key_after(initial, changes.drop_last(), key);
+        match changes.last() {
+            MountRegistryChange::Publish(id, lease) =>
+                if id == key { Some(lease) } else { current },
+            MountRegistryChange::RemoveObserved(id, lease) =>
+                if id == key && current == Some(lease) { None } else { current },
+        }
+    }
+}
+
+proof fn mount_registry_key_history_refines_map<L>(
+    initial: Map<u128, L>, changes: Seq<MountRegistryChange<L>>, key: u128,
+)
+    ensures mount_registry_key_after(initial.get(key), changes, key)
+        == mount_registry_after(initial, changes).get(key),
+    decreases changes.len(),
+{
+    reveal(mount_registry_key_after);
+    reveal(mount_registry_after);
+    if changes.len() > 0 {
+        let prefix = changes.drop_last();
+        mount_registry_key_history_refines_map(initial, prefix, key);
+        let before = mount_registry_after(initial, prefix);
+        match changes.last() {
+            MountRegistryChange::Publish(id, lease) => {
+                if id == key {
+                    assert(before.insert(id, lease).get(key) == Some(lease));
+                } else {
+                    assert(before.insert(id, lease).get(key) == before.get(key));
+                }
+            },
+            MountRegistryChange::RemoveObserved(id, lease) => {
+                if before.get(id) == Some(lease) {
+                    if id == key {
+                        assert(before.remove(id).get(key).is_none());
+                    } else {
+                        assert(before.remove(id).get(key) == before.get(key));
+                    }
+                }
+            },
+        }
+    }
+}
+
 // A serialized mix of later publications and conditional retirements
 // preserves absence of the old ID if no publication reuses it.
 proof fn mount_registry_history_preserves_retired_absence<L>(
@@ -476,7 +529,7 @@ fn live_retirement_refuses_later_registry_lookup<L, Table, Guard, Row, Remove, G
             MountRegistryChange::RemoveObserved(..) => true,
         },
         0 <= observed_after <= changes.len(),
-        shard.get(retired) == mount_registry_after(expected_after, changes.take(observed_after)).get(retired),
+        shard.get(retired) == mount_registry_key_after(expected_after.get(retired), changes.take(observed_after), retired),
         get.requires((table, &retired)),
         get.ensures((table, &retired), None) ==> !shard.contains_key(retired),
         forall|row: &Row| #[trigger] get.ensures((table, &retired), Some(*row))
@@ -494,6 +547,7 @@ fn live_retirement_refuses_later_registry_lookup<L, Table, Guard, Row, Remove, G
     proof {
         mount_registry_suffix_after_selected_removal(before, after, retired, allocation, changes);
         assert(!mount_registry_after(after, changes.take(observed_after)).contains_key(retired));
+        mount_registry_key_history_refines_map(after, changes.take(observed_after), retired);
         assert(shard.get(retired).is_none());
     }
     let lookup = |installed: &Table, key: &u128| -> (entry: Option<L>)

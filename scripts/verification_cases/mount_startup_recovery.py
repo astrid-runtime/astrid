@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "mount registry key replay clears a lease on another key's removal",
+        Path("verification/hosted_mount_registry_history.rs"),
+        lambda text: replace_once(
+            text,
+            "                if id == key && current == Some(lease) { None } else { current },",
+            "                if current == Some(lease) { None } else { current },",
+        ),
+    )
+    yield (
         "replacement mount lookup omits publication",
         Path("verification/hosted_mount_registry_history.rs"),
         lambda text: replace_once(
