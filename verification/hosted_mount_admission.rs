@@ -587,7 +587,7 @@ pub(super) fn windows_endpoint_wait_from_prefix(
     let wait = match terminal {
         Some((_, Ok(()))) => Ok(Ok(())),
         Some((_, Err(error))) => Ok(Err(error)),
-        None => Err(()),
+        None => Result::Err(()),
     };
     proof {
         if let Some((j, result)) = terminal {

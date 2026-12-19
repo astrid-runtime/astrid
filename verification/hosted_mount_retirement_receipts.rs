@@ -777,4 +777,25 @@ fn selected_retirement_receipt_carries_filesystem_effects<Table, Guard, Lookup, 
     )
 }
 
+// Compose the prefix classification and the production retirement gate.
+// This observes a supplied trace rather than modelling Tokio scheduling.
+fn windows_probe_history_gates_selected_retirement<'a, Retire>(
+    samples: &[Result<Result<bool, u8>, u8>], lease: &'a (u64, u64),
+    join_error: u8, timeout_error: u8, retire: Retire,
+) -> (receipt: Result<u64, u8>)
+    where Retire: FnOnce(&'a (u64, u64)) -> Result<u64, u8>,
+    requires retire.requires((lease,)),
+    ensures
+        receipt.is_ok() ==> retire.ensures((lease,), receipt) && exists|i: int|
+            0 <= i < samples.len() && #[trigger] samples@[i] == Ok(Ok(false))
+            && (forall|prior: int| 0 <= prior < i ==> #[trigger] samples@[prior] == Ok(Ok(true))),
+        (forall|i: int| 0 <= i < samples.len() ==> #[trigger] samples@[i] == Ok(Ok(true)))
+            ==> receipt == Err(timeout_error),
+{
+    let witness = crate::hosted_mount_admission::windows_endpoint_witness_from_prefix(
+        samples, lease, join_error, timeout_error,
+    )?;
+    crate::mount_retirement::retire_after_drain(Some(witness), || timeout_error, retire)
+}
+
 }

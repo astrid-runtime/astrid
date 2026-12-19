@@ -25,13 +25,24 @@ def defects():
         ),
     )
     yield (
+        "Windows retirement bypasses its probe history witness",
+        Path("verification/hosted_mount_retirement_receipts.rs"),
+        lambda text: replace_once(
+            text,
+            "    let witness = crate::hosted_mount_admission::windows_endpoint_witness_from_prefix(\n"
+            "        samples, lease, join_error, timeout_error,\n"
+            "    )?;",
+            "    let witness = lease;",
+        ),
+    )
+    yield (
         "Windows mount wait acknowledges absence after an all-present probe prefix",
         Path("verification/hosted_mount_admission.rs"),
         lambda text: replace_once(
             text,
             "        Some((_, Ok(()))) => Ok(Ok(())),\n"
             "        Some((_, Err(error))) => Ok(Err(error)),\n"
-            "        None => Err(()),",
+            "        None => Result::Err(()),",
             "        Some((_, Ok(()))) => Ok(Ok(())),\n"
             "        Some((_, Err(error))) => Ok(Err(error)),\n"
             "        None => Ok(Ok(())),",
