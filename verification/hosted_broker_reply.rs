@@ -467,6 +467,7 @@ fn mount_sync_frame_write_history<'a>(
 ) -> (result: (crate::native_frame_segments::FrameSegments<'a>, usize))
     ensures
         result.1 <= counts.len(),
+        0 <= mount_sync_written(counts@.take(result.1 as int)) <= (prefix@ + body@).len(),
         result.0.remaining() =~= (prefix@ + body@).skip(
             mount_sync_written(counts@.take(result.1 as int))
         ),
@@ -518,6 +519,37 @@ spec fn mount_sync_written(counts: Seq<usize>) -> int
     if counts.len() == 0 { 0 } else {
         mount_sync_written(counts.drop_last()) + counts.last()
     }
+}
+
+/// Flush only after all bytes of the correlated retirement frame were accepted.
+fn flush_encoded_mount_revocation<'a, Encode, Flush>(
+    requested: u64, reply: Option<Result<u64, String>>, scope_live: bool, device_live: bool,
+    prefix: &'a [u8; 4], body: &'a [u8], counts: &[usize], encode: Encode, flush: Flush,
+) -> (out: Option<Result<Option<()>, u8>>)
+    where Encode: FnOnce(u64) -> &'a [u8], Flush: FnOnce() -> Result<Option<()>, u8>,
+    requires
+        scope_live && device_live && (reply matches Some(Ok(id)) && id == requested)
+            ==> encode.requires((requested,)) && flush.requires(())
+                && forall|bytes: &'a [u8]| #[trigger] encode.ensures((requested,), bytes)
+                    ==> bytes@ == body@,
+    ensures
+        out matches Some(status) ==> scope_live && device_live
+            && reply == Some(Ok(requested)) && flush.ensures((), status)
+            && exists|bytes: &'a [u8], used: int| encode.ensures((requested,), bytes)
+                && bytes@ == body@ && 0 <= used <= counts.len()
+                && mount_sync_written(counts@.take(used)) == (prefix@ + body@).len(),
+{
+    let Some(Ok(id)) = reply else { return None; };
+    if id != requested || !scope_live || !device_live { return None; }
+    let encoded = encode(id);
+    assert(encode.ensures((id,), encoded));
+    assert(encoded@ == body@);
+    let (frame, used) = mount_sync_frame_write_history(prefix, encoded, counts);
+    let status = poll_mount_sync_flush(&frame, scope_live, !device_live, flush)?;
+    assert(frame.remaining().len() == 0);
+    let ghost written = mount_sync_written(counts@.take(used as int));
+    assert(written == (prefix@ + encoded@).len());
+    Some(status)
 }
 
 /// Replay accepted writes for the exact encoded credential before

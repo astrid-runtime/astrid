@@ -8,6 +8,17 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "native revocation flush claims a complete frame without the accepted writes",
+            Path("verification/hosted_broker_reply.rs"),
+            lambda text: replace_once(
+                text,
+                "    let status = poll_mount_sync_flush(&frame, scope_live, !device_live, flush)?;\n"
+                "    assert(frame.remaining().len() == 0);",
+                "    let status = flush();\n"
+                "    assert(frame.remaining().len() == 0);",
+            ),
+        ),
+        (
             "native revocation frame ignores the requested receipt identity",
             Path("verification/hosted_broker_reply.rs"),
             lambda text: replace_once(
