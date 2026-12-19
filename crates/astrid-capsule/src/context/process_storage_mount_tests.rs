@@ -49,6 +49,35 @@ async fn cancellation_before_worker_readiness_runs_the_guarded_drop_fallback() {
 }
 
 #[tokio::test]
+async fn disconnected_ready_worker_runs_the_original_guarded_cleanup_once() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let callback_calls = Arc::clone(&calls);
+    let mut mount = ProcessStorageMount::new("workspace".into(), "home".into(), move || {
+        callback_calls.fetch_add(1, Ordering::SeqCst);
+    });
+    let (guard, completion) = tokio::sync::oneshot::channel();
+    mount.retain_cleanup_guard(guard, |guard| {
+        guard.send(()).expect("report original guard completion");
+    });
+    let (ready, readiness) = tokio::sync::oneshot::channel();
+    let (send, receive) = std::sync::mpsc::channel();
+    let (done, result) = tokio::sync::oneshot::channel();
+    ready.send(()).unwrap();
+    drop(receive);
+    drop(done);
+
+    mount.finish_close(readiness, send, result).await;
+
+    completion
+        .await
+        .expect("inline cleanup completed its guard");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn mount_cleanup_survives_cancellation_of_its_waiter() {
     let (started, start) = tokio::sync::oneshot::channel();
     let (release, wait) = tokio::sync::oneshot::channel();
