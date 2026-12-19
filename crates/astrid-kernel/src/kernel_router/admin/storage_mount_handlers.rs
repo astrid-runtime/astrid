@@ -52,15 +52,16 @@ pub(super) async fn dispatch(
             Err(error) => AdminResponseBody::Error(error),
         },
         AdminRequestKind::StorageMountStatus { mount_id } => {
-            match crate::storage_mount::lease_status(
-                kernel,
-                caller,
-                grants.allows_cross_owner(false),
-                mount_id,
-            ) {
-                Ok(status) => AdminResponseBody::Success(status),
-                Err(error) => AdminResponseBody::Error(error),
-            }
+            crate::storage_mount::render_management_result(
+                crate::storage_mount::lease_status(
+                    kernel,
+                    caller,
+                    grants.allows_cross_owner(false),
+                    mount_id,
+                ),
+                AdminResponseBody::Success,
+                AdminResponseBody::Error,
+            )
         },
         AdminRequestKind::StorageMountSync { mount_id } => {
             let captured =
@@ -72,18 +73,18 @@ pub(super) async fn dispatch(
                     "storage mount sync requires captured requester authorization".to_owned(),
                 );
             };
-            match crate::storage_mount::sync_admitted_lease(
-                kernel,
-                caller,
-                requester,
-                cross_owner,
-                mount_id,
+            crate::storage_mount::render_management_result(
+                crate::storage_mount::sync_admitted_lease(
+                    kernel,
+                    caller,
+                    requester,
+                    cross_owner,
+                    mount_id,
+                )
+                .await,
+                |synced| AdminResponseBody::Success(serde_json::json!({ "mount_id": synced })),
+                AdminResponseBody::Error,
             )
-            .await
-            {
-                Ok(synced) => AdminResponseBody::Success(serde_json::json!({ "mount_id": synced })),
-                Err(error) => AdminResponseBody::Error(error),
-            }
         },
         AdminRequestKind::StorageMountRevoke { mount_id } => {
             let Some(requester) = authorization.and_then(|request| request.mount_requester) else {
@@ -99,7 +100,7 @@ pub(super) async fn dispatch(
                 mount_id,
             )
             .await;
-            crate::storage_mount::render_revocation(
+            crate::storage_mount::render_management_result(
                 result,
                 |receipt: crate::storage_mount::MountRevocation| {
                     AdminResponseBody::Success(

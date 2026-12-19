@@ -358,7 +358,7 @@ impl ReplayedMountStartup {
         Ghost(observed_after):Ghost<int>,
         Ghost(shard):Ghost<Map<u128,L>>,
         Ghost(container):Ghost<int>,Ghost(region):Ghost<Seq<u8>>,
-    ) -> (out:Result<((Result<L,()>,Result<(),()>,Result<L,()>),Ghost<BTreeMap<u64,(RootState,u64)>>),()>)
+    ) -> (out:Result<((Result<(),()>,Result<(),()>,Result<(),()>),Ghost<BTreeMap<u64,(RootState,u64)>>),()>)
         where X:crate::hosted_volume_reclaim_region::ExtentInput,D:Fn(&[u8])->Option<u64>+Copy,
             C:Fn(&u64)->Vec<u8>+Copy,Hash:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
             Pin:FnOnce(&u64)->M,Decode:FnOnce(u64,RootState,M)->Result<H,()>,
@@ -459,7 +459,19 @@ impl ReplayedMountStartup {
             |_:&L| -> (permit:Option<()>) requires false { None },|| (),
         );
         let revoke=crate::mount_retirement::retirement_target(Ok(None),|| ());
-        Ok(((status,sync.map(|_| ()),revoke),witness))
+        let status=crate::mount_retirement::render_management_result(
+            status,|_:L| -> (reply:Result<(),()>) requires false { Ok(()) },
+            |_:()| -> (reply:Result<(),()>) ensures reply==Err(()) { Err(()) },
+        );
+        let sync=crate::mount_retirement::render_management_result(
+            sync,|_:(L,())| -> (reply:Result<(),()>) requires false { Ok(()) },
+            |_:()| -> (reply:Result<(),()>) ensures reply==Err(()) { Err(()) },
+        );
+        let revoke=crate::mount_retirement::render_management_result(
+            revoke,|_:L| -> (reply:Result<(),()>) requires false { Ok(()) },
+            |_:()| -> (reply:Result<(),()>) ensures reply==Err(()) { Err(()) },
+        );
+        Ok(((status,sync,revoke),witness))
     }
 
 }

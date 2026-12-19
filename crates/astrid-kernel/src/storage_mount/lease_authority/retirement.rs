@@ -260,8 +260,8 @@ pub(crate) fn retirement_receipt<I, E>(id: I, result: Result<bool, E>) -> (recei
     }
 }
 
-/// Invoke the success renderer only with a confirmed retirement receipt.
-pub(crate) fn render_revocation<R, E, Reply, Render, Refuse>(
+/// Render the exact management outcome using the matching reply constructor.
+pub(crate) fn render_management_result<R, E, Reply, Render, Refuse>(
     outcome: Result<R, E>, render: Render, refuse: Refuse,
 ) -> (reply: Reply)
     where Render: FnOnce(R) -> Reply, Refuse: FnOnce(E) -> Reply,

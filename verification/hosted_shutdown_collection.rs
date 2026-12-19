@@ -87,7 +87,7 @@ fn render_explicit_revocation<E: Copy>(
     ensures reply == if receipt.0 == requested { Ok(receipt) } else { Err(mismatch) },
 {
     let outcome = accept_explicit_revocation_receipt(requested, receipt, mismatch);
-    crate::mount_retirement::render_revocation(
+    crate::mount_retirement::render_management_result(
         outcome,
         |confirmed: (u64, u64)| -> (output: Result<(u64, u64), E>)
             ensures output == Ok(confirmed),
@@ -138,7 +138,7 @@ pub(super) fn render_native_revocation<V>(
         |id: &u64| -> (subject: u64) ensures subject == *id { *id },
         String::new,
     );
-    crate::mount_retirement::render_revocation(
+    crate::mount_retirement::render_management_result(
         checked,
         |id: u64| -> (reply: Result<u64, String>) ensures reply == Ok(id) { Ok(id) },
         |error: String| -> (reply: Result<u64, String>) ensures reply == Err(error) { Err(error) },
@@ -328,7 +328,7 @@ fn render_revocation_lookup_refusal<K, L, Authorize>(
             Err(denied), || -> (error: u64) ensures error == missing { missing },
         )
     };
-    crate::mount_retirement::render_revocation(
+    crate::mount_retirement::render_management_result(
         target,
         |lease: L| -> (reply: Result<L, u64>) ensures reply == Ok(lease) { Ok(lease) },
         |error: u64| -> (reply: Result<L, u64>) ensures reply == Err(error) { Err(error) },
