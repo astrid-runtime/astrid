@@ -42,9 +42,9 @@ pub(super) use replay::{replay_tail_to, replay_trace};
 
 pub(super) use replay::{
     AuthenticatedReplayError, CheckpointTailError, ScanApplyError, TailRecordBounds,
-    TailReplayError, apply_commit_payload, apply_scan_record, finish_checkpoint,
-    has_checkpoint_magic, load_and_apply_record, read_commit_snapshot, replay_authenticated_record,
-    replay_tail, scanned_checkpoint,
+    TailReplayError, apply_commit_payload, apply_scan_record, decode_bound_snapshot,
+    finish_checkpoint, has_checkpoint_magic, load_and_apply_record, read_commit_snapshot,
+    replay_authenticated_record, replay_tail, scanned_checkpoint,
 };
 
 verus! {

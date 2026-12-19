@@ -30,6 +30,11 @@ def consumer_defects():
     )
     replay = Path("crates/astrid-storage/src/volume/hosted/footer/replay.rs")
     yield (
+        "volume snapshot decoder substitutes a different header sequence",
+        replay,
+        lambda s: replace_once(s, "decode(payload,header.start,header.sequence)?", "decode(payload,header.start,0)?"),
+    )
+    yield (
         "volume checkpoint loader admits an empty commit as a snapshot",
         replay,
         lambda s: replace_once(s, "    if bytes.is_empty() { return Ok(None); }\n", ""),

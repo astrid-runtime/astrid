@@ -128,9 +128,12 @@ fn recover_footer_at(
         |offset| footer::read_footer_bytes(&HostedPositionalFile(file), offset).map_err(read_error),
         footer_checksum,
         |offset, limit| read_checkpoint(file, offset, limit),
-        |offset, header, payload: Vec<u8>| {
+        |_, header, payload: Vec<u8>| {
             let format = index::checkpoint_format(&payload);
-            let regions = index::decode_checkpoint(file, &payload, offset, header.sequence)?;
+            let (header, regions) =
+                footer::decode_bound_snapshot(header, &payload, |bytes, offset, sequence| {
+                    index::decode_checkpoint(file, bytes, offset, sequence)
+                })?;
             Ok((header, format, regions))
         },
     )?

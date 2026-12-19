@@ -42,6 +42,22 @@ pub(in super::super) fn read_commit_snapshot<M,H,E,R,C,P>(
     Ok(Some((header,bytes)))
 }
 
+/// Decode checkpoint bytes using their admitted header's own start and sequence.
+pub(in super::super) fn decode_bound_snapshot<N,V,E,D>(
+    header:super::RecoveryHeader<N>,payload:&[u8],decode:D,
+) -> (out:Result<(super::RecoveryHeader<N>,V),E>)
+    where D:FnOnce(&[u8],u64,u64)->Result<V,E>,
+    requires decode.requires((payload,header.start,header.sequence)),
+    ensures match out {
+        Ok((retained,value)) => retained==header
+            && decode.ensures((payload,header.start,header.sequence),Ok(value)),
+        Err(error) => decode.ensures((payload,header.start,header.sequence),Err(error)),
+    },
+{
+    let value=decode(payload,header.start,header.sequence)?;
+    Ok((header,value))
+}
+
 pub(in super::super) enum ScanApplyError<S,E> { Payload(S,E), Apply(E) }
 
 type ScanApplyResult<S,P,E> = Result<(S,(u64,u64),P),ScanApplyError<S,E>>;
