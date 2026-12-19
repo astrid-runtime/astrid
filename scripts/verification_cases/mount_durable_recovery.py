@@ -125,6 +125,15 @@ def defects():
             "    if false { return Err(corrupt); }",
         ),
     )
+    yield (
+        "startup watermark loses the scanned journal history",
+        Path("verification/hosted_wal_mount_startup.rs"),
+        lambda text: replace_once(
+            text,
+            "            && crate::hosted_journal_scan::recovered((scanned@)@,stable,end,limit,scheme,decode,recode,hash),",
+            "            && true,",
+        ),
+    )
     return [
         *mount_reservation_boot.defects(),
         (

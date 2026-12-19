@@ -110,6 +110,61 @@ impl ReplayedMountStartup {
         self.observe(system,capture,header_root,read,corrupt)
     }
 
+    /// Observe the arena-derived startup witness using the roots obtained
+    /// by scanning the selected, stable journal.
+    fn observe_from_journal<R,H,M,E:Copy,D,C,Hash,Pin,Decode,HeaderRoot,Read,Acquire>(
+        self, journal:&mut R,end:u64,limit:u64,scheme:root_wire::Scheme,
+        decode_owner:D,recode:C,hash:Hash,system:u64,
+        candidate:BTreeMap<u64,RootState>,acquire:Acquire,pin:Pin,
+        decode:Decode,header_root:HeaderRoot,read:Read,corrupt:E,Ghost(stable):Ghost<Seq<u8>>,
+    ) -> (out:Result<(crate::hosted_mount_generation::RecoveredMountFloor,Ghost<Map<u64,(RootState,u64)>>),E>)
+        where R:crate::frame_repair::FrameReader,D:Fn(&[u8])->Option<u64>+Copy,
+            C:Fn(&u64)->Vec<u8>+Copy,Hash:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
+            Pin:FnOnce(&u64)->M,Decode:FnOnce(u64,RootState,M)->Result<H,E>,
+            Acquire:FnOnce(&BTreeMap<u64,RootState>)->Result<(),E>,
+            HeaderRoot:FnOnce(&H)->Option<RootState>,Read:FnOnce(&H,&[u8])->Result<Option<Vec<u8>>,E>,
+        requires
+            self.valid(), old(journal).position()==0, old(journal).image()==stable, end==stable.len(),
+            obeys_cmp::<u64>(),obeys_cmp_concrete_eq::<u64>(),btree_map_inv(&candidate),
+            forall|b:&[u8]| #[trigger] decode_owner.requires((b,)),
+            forall|p:&u64| #[trigger] recode.requires((p,)),
+            forall|n:u64,b:&[u8]| #[trigger] hash.requires((crate::arena_frame::ROOT_MAGIC,n,b)),
+            forall|roots:&BTreeMap<u64,RootState>| #[trigger] acquire.requires((roots,)),
+            pin.requires((&system,)),
+            forall|memo:M| #[trigger] pin.ensures((&system,),memo) ==> decode.requires((system,self.root,memo)),
+            forall|memo:M,header:&H| #[trigger] decode.ensures((system,self.root,memo),Ok(*header))
+                ==> header_root.requires((header,)),
+            forall|header:&H,key:&[u8]| key@==crate::hosted_mount_generation::mount_watermark_address()
+                ==> #[trigger] read.requires((header,key)),
+        ensures
+            out matches Ok((floor,scanned)) ==> {
+                &&& floor.namespace==self.floor.namespace && floor.sequence==self.floor.sequence
+                &&& exists|map:&BTreeMap<u64,RootState>|
+                    #[trigger] acquire.ensures((map,),Ok(()))
+                    && map@==scanned@.map_values(|entry:(RootState,u64)|entry.0)
+                    && scanned@.get(system).is_some() && scanned@[system].0==self.root
+                    && crate::hosted_journal_scan::recovered(scanned@,stable,end,limit,scheme,decode_owner,recode,hash)
+            },
+    {
+        let ghost startup=self;
+        let expected=self.root;
+        let observe=|history:BTreeMap<u64,(RootState,u64)>|
+            -> (out:Result<crate::hosted_mount_generation::RecoveredMountFloor,E>)
+            requires btree_map_inv(&history), history@.get(system).is_some(), history@[system].0==expected,
+            ensures out matches Ok(floor) ==> floor.namespace==startup.floor.namespace
+                && floor.sequence==startup.floor.sequence
+                && exists|map:&BTreeMap<u64,RootState>| #[trigger] acquire.ensures((map,),Ok(()))
+                    && map@==history@.map_values(|entry:(RootState,u64)|entry.0),
+        {
+            self.observe_installed(system,&history,candidate,acquire,pin,decode,header_root,read,corrupt)
+        };
+        let (floor,Ghost(scanned))=observe_reopened_journal(
+            journal,end,limit,scheme,decode_owner,recode,hash,system,expected,corrupt,observe,Ghost(stable),
+        )?;
+        assert(observe.ensures((scanned,),Ok(floor)));
+        Ok((floor,Ghost(scanned@)))
+    }
+
 }
 
 }
