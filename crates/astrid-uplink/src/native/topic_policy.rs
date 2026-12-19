@@ -36,6 +36,19 @@ fn listed(rules: &[&[u8]], topic: &[u8], prefix: bool) -> (found: bool)
     false
 }
 
+/// Mount management replies cross the native queue only from the kernel bus.
+pub(super) fn requires_mount_reply_publisher(topic: &[u8]) -> (required: bool)
+    ensures required == (
+        topic@ == b"astrid.v1.admin.response.storage.mount.status"@
+        || topic@ == b"astrid.v1.admin.response.storage.mount.sync"@
+        || topic@ == b"astrid.v1.admin.response.storage.mount.revoke"@
+    ),
+{
+    accepts_rule(b"astrid.v1.admin.response.storage.mount.status", topic, false)
+        || accepts_rule(b"astrid.v1.admin.response.storage.mount.sync", topic, false)
+        || accepts_rule(b"astrid.v1.admin.response.storage.mount.revoke", topic, false)
+}
+
 pub(super) fn ingress(blocked: bool, capsule: bool, control: bool) -> (allowed: bool)
     ensures allowed == (!blocked && (capsule || control)),
 {

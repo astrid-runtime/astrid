@@ -58,6 +58,54 @@ fn native_wire_frame_preserves_request_owner() {
 }
 
 #[tokio::test]
+async fn native_mount_management_queue_requires_its_bus_publisher() {
+    let (bus, publisher) = EventBus::new_kernel();
+    let (_, foreign_publisher) = EventBus::new_kernel();
+    let bus = Arc::new(bus);
+    let registry = egress::Registry::install(&bus);
+    let owner = astrid_types::ipc::RequestOwnerId::generate();
+    let mut receiver =
+        registry.subscribe_bound("alice".into(), None, DeviceStamp::default(), owner);
+    for suffix in [
+        "storage.mount.status",
+        "storage.mount.sync",
+        "storage.mount.revoke",
+    ] {
+        let topic = Topic::admin_response(suffix);
+        let event = || AstridEvent::Ipc {
+            metadata: EventMetadata::new("kernel_router"),
+            message: IpcMessage::new(
+                topic.clone(),
+                IpcPayload::RawJson(serde_json::json!(null)),
+                Uuid::new_v4(),
+            )
+            .with_principal("alice")
+            .with_request_owner(owner),
+        };
+        bus.publish(event());
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(egress::TryRecvError::Empty)
+        ));
+        let _ = foreign_publisher.publish(&bus, event());
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(egress::TryRecvError::Empty)
+        ));
+        let _ = publisher.publish(&bus, event());
+        let delivered = receiver
+            .try_recv()
+            .expect("kernel-stamped mount management reply");
+        assert!(bus.is_kernel_reply(&delivered));
+        bus.publish((*delivered).clone());
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(egress::TryRecvError::Empty)
+        ));
+    }
+}
+
+#[tokio::test]
 async fn native_wire_frame_preserves_typed_mount_issuance_reply() {
     use astrid_core::kernel_api::{AdminKernelResponse, AdminResponseBody};
     use astrid_core::storage_filesystem::StorageMountLeaseV1;

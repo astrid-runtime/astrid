@@ -293,6 +293,14 @@ impl Registry {
             let Some(bus) = weak_bus.upgrade() else {
                 return;
             };
+            if let Some(message) = event_message(event)
+                && super::topic_policy::requires_mount_reply_publisher(
+                    message.topic.as_str().as_bytes(),
+                )
+                && !bus.is_kernel_reply(event)
+            {
+                return;
+            }
             if bus.has_hosted_elicitation()
                 && let Some(message) = event_message(event)
                 && astrid_core::kernel_api::audit_reply_capability(message.topic.as_str()).is_some()

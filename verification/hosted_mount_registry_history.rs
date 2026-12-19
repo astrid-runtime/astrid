@@ -1,4 +1,5 @@
 //! Mount reservation, publication, and stale lookup over registry history.
+use vstd::string::StringSliceAdditionalSpecFns;
 use super::refuse_missing_mount_management;
 use vstd::prelude::*;
 
@@ -625,6 +626,9 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
             ) == Some(value(*row)),
     ensures result.is_ok() ==> {
         &&& result matches Ok(Some(replies)) ==> scope_live && device_live
+            && (response_topic.spec_bytes() == b"astrid.v1.admin.response.storage.mount.status"@
+                || response_topic.spec_bytes() == b"astrid.v1.admin.response.storage.mount.sync"@
+                || response_topic.spec_bytes() == b"astrid.v1.admin.response.storage.mount.revoke"@)
             && configured_publisher.is_some() && presented_publisher == configured_publisher
             && captured_owner == Some(socket_owner)
             && crate::native_recipient::present_equal(offered.principal, socket.principal)
@@ -711,6 +715,9 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     }
     let Some(encoded) = encode(&replies) else { return Ok(None); };
     let Some(prefix) = crate::native_frame_segments::body_prefix(encoded.as_slice()) else { return Ok(None); };
+    if !crate::native_topic_policy::requires_mount_reply_publisher(response_topic.as_bytes()) {
+        return Ok(None);
+    }
     let stamp = crate::kernel_reply_stamp::select(
         configured_publisher.as_ref(), presented_publisher.as_ref(),
         |expected: &u64, actual: &u64| -> (equal: bool)
