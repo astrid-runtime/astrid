@@ -218,6 +218,33 @@ pub(in super::super) fn read_decoded_record_name<M,E,I,U,N>(
     decode_region_text(&bytes,invalid_utf8,invalid_name)
 }
 
+/// Finish the framed header using the operation tag and name on the same record.
+pub(in super::super) fn decode_recovery_header<M,E,I,U,N,O>(
+    media:&M,span:&RecordSpan,fields:RecordFields,
+    io_error:I,invalid_utf8:U,invalid_name:N,invalid_operation:O,
+) -> (out:Result<RecoveryHeader<VolumeRegion>,E>)
+    where M:positional::Media, I:FnOnce(positional::Error<M::Error>)->E,
+        U:FnOnce()->E, N:FnOnce(&str)->E, O:FnOnce()->E,
+    requires forall|error:positional::Error<M::Error>| #[trigger] io_error.requires((error,)),
+        invalid_utf8.requires(()),
+        forall|text:&str| #[trigger] invalid_name.requires((text,)),
+        invalid_operation.requires(()),
+    ensures out matches Ok(header) ==> {
+        &&& header.start==span.start && header.total_len==span.total
+        &&& header.sequence==fields.0 && header.logical_offset==fields.2 && header.checksum==fields.3
+        &&& header.operation as u8==fields.1
+        &&& header.payload.offset==span.payload_offset && header.payload.length==span.payload_len
+        &&& header.name.portable()
+        &&& span.name_len>0 ==> span.name_offset as int+span.name_len<=media.image().len()
+            && vstd::utf8::encode_utf8(header.name.name())==media.image().subrange(
+                span.name_offset as int,span.name_offset as int+span.name_len)
+    },
+{
+    let Some(operation)=Operation::decode(fields.1) else { return Err(invalid_operation()); };
+    let name=read_decoded_record_name(media,span,io_error,invalid_utf8,invalid_name)?;
+    Ok(materialize_header(span,fields,operation,name))
+}
+
 /// Equal retained record bytes give equal fixed header and name reads.
 pub(in super::super) proof fn record_observations_agree<L:positional::Media,R:positional::Media>(
     left:&L,right:&R,offset:u64,span:&RecordSpan,end:u64,

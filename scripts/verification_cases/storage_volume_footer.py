@@ -9,6 +9,11 @@ def consumer_defects():
     footer = Path("crates/astrid-storage/src/volume/hosted/footer.rs")
     record = Path("crates/astrid-storage/src/volume/hosted/footer/record.rs")
     yield (
+        "volume recovery header decodes a fixed operation instead of the record tag",
+        record,
+        lambda s: replace_once(s, "Operation::decode(fields.1)", "Operation::decode(1)"),
+    )
+    yield (
         "volume record name decoder substitutes a different portable name for the framed name",
         record,
         lambda s: replace_once(s, "decode_region_text(&bytes,invalid_utf8,invalid_name)", 'decode_region_text(b"other",invalid_utf8,invalid_name)'),

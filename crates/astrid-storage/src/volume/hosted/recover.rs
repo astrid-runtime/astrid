@@ -473,26 +473,21 @@ fn read_header(file: &File, offset: u64, physical_len: u64) -> io::Result<Option
         },
         footer::FixedHeader::Framed(span, fields) => (span, fields),
     };
-    let operation = Operation::decode(fields.1).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            "unknown Astrid volume operation",
-        )
-    })?;
-    let name = read_record_name(file, &span)?;
-    Ok(Some(footer::materialize_header(
-        &span, fields, operation, name,
-    )))
-}
-
-fn read_record_name(file: &File, span: &footer::RecordSpan) -> io::Result<VolumeRegion> {
-    footer::read_decoded_record_name(
+    footer::decode_recovery_header(
         &HostedPositionalFile(file),
-        span,
+        &span,
+        fields,
         read_error,
         || io::Error::new(io::ErrorKind::InvalidData, "non-UTF-8 region name"),
         crate::volume::invalid_region_name,
+        || {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unknown Astrid volume operation",
+            )
+        },
     )
+    .map(Some)
 }
 
 pub(super) fn decode_region_key(
