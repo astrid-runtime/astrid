@@ -659,7 +659,6 @@ pub(super) fn finish_watermark_from_durable_ack<P, Publication>(
 ) -> (result: Result<Option<u64>, u8>)
     requires
         graph.links(*system, Some(previous), graph.records@[graph.component], version),
-        ack.binding().0.binding().0 == graph.selected.binding().2,
         ack.binding().1 == Some(publication),
         sequence < u64::MAX,
         crate::delta_writer::encodes(graph.records@[graph.component], version,
@@ -669,12 +668,29 @@ pub(super) fn finish_watermark_from_durable_ack<P, Publication>(
             && crate::mount_watermark_codec::decoded_mount_watermark(bytes@)
                 == Some((namespace, (sequence + 1) as u64)),
     ensures
-        result == if delivered { Ok(Some((sequence + 1) as u64)) } else { Ok(None) },
+        result == if ack.binding().0.binding().0 != graph.selected.binding().2 {
+            Err(1)
+        } else if delivered { Ok(Some((sequence + 1) as u64)) } else { Ok(None) },
         result matches Ok(Some(next)) ==> next > sequence
             && graph.selected.binding().1 == Some(previous)
             && ack.binding().0.binding().0 == graph.selected.binding().2
             && ack.binding().1 == Some(publication),
 {
+    use crate::kv_commit_receipt::{CommitResult, submit};
+
+    let expected = graph.selected.replacement();
+    let returned = ack.outcome().root();
+    let validated = submit(
+        system, Some(previous), expected.commit, (),
+        |(): ()| -> (out: Result<RootState, u8>) ensures out == Ok(returned) { Ok(returned) },
+        |_: &u8| -> (retry: bool) ensures !retry { false },
+    );
+    let Ok(CommitResult::Published { owner, root }) = validated else { return Err(1); };
+    assert(owner == system && root == returned);
+    assert(root.commit == expected.commit);
+    assert(root.generation.value() == expected.generation.value());
+    proof { root.generation.same_value(expected.generation); }
+    assert(root == expected);
     let (_, accepted) = acknowledge_durable_watermark_step(
         graph, system, previous, namespace, sequence, ack, publication, true, delivered,
         predecessor, totals, version, Ghost(rows),

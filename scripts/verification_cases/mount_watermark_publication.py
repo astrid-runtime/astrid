@@ -348,6 +348,15 @@ def defects():
             ),
         ),
         (
+            "watermark CAS validates the expected root in place of the delivered root",
+            Path("verification/hosted_kv_root_publication.rs"),
+            lambda text: replace_once(
+                text,
+                "    let returned = ack.outcome().root();",
+                "    let returned = expected;",
+            ),
+        ),
+        (
             "watermark CAS reports success without the caller receiving the durable acknowledgement",
             Path("verification/hosted_kv_root_publication.rs"),
             lambda text: replace_once(
