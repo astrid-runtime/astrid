@@ -1,6 +1,6 @@
 //! Byte-retention obligations at in-place append and footer crash cuts.
 
-use crate::hosted_volume_footer::{Boundary, ReplayObservation, CheckpointTailError, MAGIC, WIDTH, admit, eof_footer_offset, finish_checkpoint, load_checkpoint, read_footer_bytes};
+use crate::hosted_volume_footer::{Boundary, ReplayObservation, CheckpointTailError, MAGIC, WIDTH, admit, finish_checkpoint, load_checkpoint, read_footer_bytes};
 use crate::hosted_volume_record::{RECORD_FIXED_BYTES, RECORD_MAGIC, overlay_record};
 use crate::positional_read::Media;
 use crate::storage_fields;
@@ -135,11 +135,18 @@ pub(crate) fn synced_append_footer<M:Media,H>(
         && boundary.end==expected.end && boundary.checkpoint==expected.checkpoint
         && boundary.sequence==expected.sequence,
 {
-    let Some(at)=eof_footer_offset(physical_len) else { assert(false); return Ok(None); };
-    assert(at==expected.end);
-    let bytes=read_footer_bytes(media,at)?;
-    assert(bytes@==encoded@+digest@);
-    Ok(admit(&bytes,at,first,hash))
+    crate::hosted_volume_footer::recover_at_eof(physical_len,
+        |at:u64,len:u64| -> (result:Result<Option<Boundary>,crate::positional_read::Error<M::Error>>)
+            requires at as int+WIDTH==len,len==physical_len,
+            ensures result matches Ok(found) ==> found matches Some(boundary)
+                && boundary.end==expected.end && boundary.checkpoint==expected.checkpoint
+                && boundary.sequence==expected.sequence,
+        {
+            assert(at==expected.end);
+            let bytes=read_footer_bytes(media,at)?;
+            assert(bytes@==encoded@+digest@);
+            Ok(admit(&bytes,at,first,hash))
+        })
 }
 
 /// Specialize the synchronized EOF reader to the append cut and exact footer.

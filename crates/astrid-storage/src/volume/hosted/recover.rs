@@ -120,10 +120,9 @@ impl footer::Output for &File {
 
 fn recover_from_footer(file: &File) -> io::Result<Option<Recovery>> {
     let physical_len = file.metadata()?.len();
-    let Some(footer_offset) = footer::eof_footer_offset(physical_len) else {
-        return Ok(None);
-    };
-    recover_footer_at(file, footer_offset, physical_len, true)
+    footer::recover_at_eof(physical_len, |footer_offset, observed_len| {
+        recover_footer_at(file, footer_offset, observed_len, true)
+    })
 }
 
 fn recover_footer_at(

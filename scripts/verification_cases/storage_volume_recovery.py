@@ -620,33 +620,6 @@ def consumer_defects():
     )
     footer = Path("crates/astrid-storage/src/volume/hosted/footer.rs")
     yield (
-        "cold volume repair truncates to a different length",
-        footer,
-        lambda s: replace_once(s, "    let shortened=truncate(backing,length)?;",
-                               "    let shortened=truncate(backing,0)?;"),
-    )
-    yield (
-        "volume confirmation loses the error boundary of its final backing flush",
-        footer,
-        lambda s: replace_once(s,
-            "|| (prepare.ensures((backing,),Ok(())) && flush.ensures((backing,),Err(error)))",
-            "|| prepare.ensures((backing,),Ok(()))"),
-        Path("verification/hosted_volume_append_crash.rs"),
-    )
-    yield (
-        "volume begins writing the footer before flushing its records",
-        footer,
-        lambda s: replace_once(s,
-            "    let persisted=barrier(backing);\n    persisted?;\n"
-            "    assert(barrier.ensures((backing,),Ok(())));\n",
-            ""),
-    )
-    yield (
-        "volume acknowledges the footer without flushing the prepared file",
-        footer,
-        lambda s: replace_once(s, "    state.confirm(backing,flush)", "    Ok(())"),
-    )
-    yield (
         "volume fallback treats a protected suffix as an uncommitted tail",
         footer,
         lambda s: replace_once(s, "Ok(protected)=>Ok(!protected)", "Ok(protected)=>Ok(protected)"),

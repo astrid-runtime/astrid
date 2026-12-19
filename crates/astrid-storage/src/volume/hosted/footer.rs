@@ -761,6 +761,20 @@ pub(super) fn eof_footer_offset(physical_len:u64) -> (out:Option<u64>)
     physical_len.checked_sub(WIDTH as u64)
 }
 
+/// Read only the footer-sized interval ending at the observed EOF.
+pub(super) fn recover_at_eof<T,E,Load>(physical_len:u64,load:Load)
+    -> (out:Result<Option<T>,E>)
+    where Load:FnOnce(u64,u64)->Result<Option<T>,E>,
+    requires forall|offset:u64| offset as int+WIDTH==physical_len
+        ==> #[trigger] load.requires((offset,physical_len)),
+    ensures if physical_len<WIDTH { out==Ok(None) } else {
+        load.ensures((((physical_len as int-WIDTH) as u64),physical_len),out)
+    },
+{
+    let Some(offset)=eof_footer_offset(physical_len) else { return Ok(None); };
+    load(offset,physical_len)
+}
+
 /// A short footer suffix cannot publish the selected record boundary.
 /// At its actual start the reader has too few bytes. At the EOF candidate,
 /// an admitted footer must instead declare that earlier candidate offset.
