@@ -203,6 +203,23 @@ pub(crate) fn publish_prepared<L, P, E, Install, Rollback>(
     }
 }
 
+/// Confirm the parent before exclusively reserving the selected directory.
+pub(crate) fn reserve_resource<P: ?Sized, E, EnsureParent, Create>(
+    parent: &P, resource: &P, ensure_parent: EnsureParent, create: Create,
+) -> (result: Result<(), E>)
+    where EnsureParent: FnOnce(&P) -> Result<(), E>, Create: FnOnce(&P) -> Result<(), E>,
+    requires
+        ensure_parent.requires((parent,)),
+        ensure_parent.ensures((parent,), Ok(())) ==> create.requires((resource,)),
+    ensures
+        (exists|error: E| #[trigger] ensure_parent.ensures((parent,), Err(error))
+            && result == Err(error))
+        || (ensure_parent.ensures((parent,), Ok(())) && create.ensures((resource,), result)),
+{
+    ensure_parent(parent)?;
+    create(resource)
+}
+
 /// A failed bind has no owned endpoint. Only its directory cleanup runs.
 pub(crate) fn bind_endpoint<P: ?Sized, L, E, Bind, Cleanup>(
     endpoint: &P, bind: Bind, cleanup: Cleanup,
