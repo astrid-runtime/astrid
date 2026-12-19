@@ -491,6 +491,59 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn native_revoke_reply_waits_for_every_fragment_before_decoding() {
+        use astrid_core::storage_provider::StorageMountId;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let (mut client, mut peer) = socket_client(Duration::from_secs(5));
+        let mount_id = StorageMountId::new();
+        let request = AdminRequestKind::StorageMountRevoke { mount_id };
+        let topic = response_topic(&request);
+        let mut reply = std::pin::pin!(client.request(request));
+        let requested = {
+            let read_request = async {
+                let len = peer.read_u32().await.unwrap() as usize;
+                let mut bytes = vec![0; len];
+                peer.read_exact(&mut bytes).await.unwrap();
+                bytes
+            };
+            tokio::select! {
+                result = &mut reply => panic!("reply completed before the request reached the peer: {result:?}"),
+                bytes = read_request => bytes,
+            }
+        };
+        let requested: Value = serde_json::from_slice(&requested).unwrap();
+        let id = requested["payload"]["request_id"].as_str().unwrap();
+        let payload = serde_json::to_value(AdminKernelResponse::for_request(
+            Some(id.to_owned()),
+            AdminResponseBody::Success(serde_json::json!({ "mount_id": mount_id })),
+        ))
+        .unwrap();
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "topic": topic,
+            "payload": { "type": "raw_json", "value": payload },
+        }))
+        .unwrap();
+        let mut wire = u32::try_from(bytes.len()).unwrap().to_be_bytes().to_vec();
+        wire.extend_from_slice(&bytes);
+
+        let (last, fragments) = wire.split_last().unwrap();
+        for byte in fragments {
+            peer.write_all(std::slice::from_ref(byte)).await.unwrap();
+            std::future::poll_fn(|cx| {
+                assert!(reply.as_mut().poll(cx).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+        }
+        peer.write_all(std::slice::from_ref(last)).await.unwrap();
+        let result = reply.await.unwrap();
+        assert!(matches!(result, AdminResponseBody::Success(value)
+            if value["mount_id"] == serde_json::json!(mount_id)));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn native_retired_mount_refusal_reaches_only_the_matching_request() {
         use astrid_core::kernel_api::AdminRetirementReply;
         use astrid_core::storage_provider::StorageMountId;
