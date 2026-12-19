@@ -251,13 +251,18 @@ struct Publication<M> {
 #[verifier::rlimit(30)]
 fn publish_fresh<M:crate::positional_read::Media,S:crate::group_frontier::BufferedWal,H,F,Open,C:Fn(&[u8])->Vec<u8>>(
     graph:&crate::hosted_kv_root_publication::Graph<Vec<u8>>,table:&BTreeMap<ObjectId,ObjectRecord>,version:crate::ObjectFormatVersion,
-    owner:Owner,expected:Option<RootState>,scheme:root_wire::Scheme,sequence:u64,begin:&[u8],limit:u64,
+    owner:Owner,expected:Option<RootState>,prepared:&crate::root_transition::PreparedRoot<u64,RootState>,
+    owner_name:Ghost<spec_fn(u64)->Seq<u8>>,scheme:root_wire::Scheme,
+    sequence:u64,begin:&[u8],limit:u64,
     encode:C,compression:Ghost<spec_fn(Seq<u8>)->Seq<u8>>,sink:S,base:u64,chunk_size:usize,hash:H,
     checksum:Ghost<spec_fn(Seq<u8>)->[u8;32]>,finish:F,digest:Ghost<spec_fn(Seq<u8>)->[u8;32]>,
     reopen:Open,target:Ghost<spec_fn(M)->(int,Seq<u8>)>) -> (out:Result<Publication<M>,GraphError>)
     where H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,F:Fn(&[u8])->[u8;32]+Copy,Open:FnOnce(&S)->M,
     requires sequence!=0,sink.at_end(),sink.buffered_image().len()==base,graph.selected.binding().0@==owner.bytes(),
-        graph.links(graph.selected.binding().0,expected,graph.records@[graph.component],version),
+        graph.links(graph.selected.binding().0,prepared.binding().1,graph.records@[graph.component],version),
+        (owner_name@)(prepared.binding().0)==owner.bytes(),
+        prepared.binding().1==expected, prepared.binding().2==graph.selected.binding().2,
+        prepared.binding().3@==crate::journal_transition::wire(owner.bytes(),scheme,expected,prepared.binding().2),
         obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),vstd::laws_eq::obeys_concrete_eq::<ObjectRecord>(),
         btree_map_inv(table),btree_map_inv(&graph.records),
         forall|id:ObjectId| #[trigger] graph.records@.contains_key(id) ==> table@.contains_key(id) && table@[id]==graph.records@[id],
@@ -279,10 +284,11 @@ fn publish_fresh<M:crate::positional_read::Media,S:crate::group_frontier::Buffer
         &&& (target@)(r.media)==sink.wal_target() && r.media.image().take(base as int)==sink.buffered_image()
         &&& r.descriptor.begin==base && r.descriptor.offset as int+r.descriptor.length==r.media.image().len()
         &&& r.descriptor.marker==r.marker.marker()
+        &&& wal_mount_flush_matches(&p,prepared,owner_name@,sink.wal_target())
         &&& p.wal_target@==sink.wal_target() && ordered(p.rows@,p.rows@.len())
-        &&& p.journal.principal@==owner.bytes() && p.journal.expected==expected && p.journal.replacement==replacement
+        &&& p.journal.principal@==owner.bytes() && p.journal.expected==prepared.binding().1 && p.journal.replacement==replacement
         &&& r.marker.marker().counts.sequence==sequence && r.marker.marker().counts.objects==graph.records.len() && r.marker.marker().counts.roots==1
-        &&& r.roots.len()==1 && r.roots@[0].body@==crate::journal_transition::wire(owner.bytes(),scheme,expected,replacement)
+        &&& r.roots.len()==1 && r.roots@[0].body@==crate::journal_transition::wire(owner.bytes(),scheme,prepared.binding().1,replacement)
         &&& r.media.image().subrange(r.roots@[0].start as int+72,r.roots@[0].start as int+72+r.roots@[0].body.len())==r.roots@[0].body@
         &&& r.objects.len()==graph.records.len()
         &&& crate::hosted_kv_root_publication::canonical_rows(graph,p.rows@,scheme)
@@ -293,7 +299,7 @@ fn publish_fresh<M:crate::positional_read::Media,S:crate::group_frontier::Buffer
         table@.map_values(|r:ObjectRecord| crate::closure_walk::children(r.contents().3)),Set::empty(),k,k),
     !(out matches Err(GraphError::Closure(crate::closure_walk::Failure::Root(_)))),
     out matches Err(GraphError::Capacity) ==> exists|rs:Seq<(ObjectId,Vec<u8>)>| #[trigger] crate::hosted_kv_root_publication::canonical_rows(graph,rs,scheme) && {
-        let root=crate::journal_transition::wire(owner.bytes(),scheme,expected,graph.selected.binding().2);
+        let root=crate::journal_transition::wire(owner.bytes(),scheme,prepared.binding().1,graph.selected.binding().2);
         let size=288+begin.len()+root.len()+raw_extent(rs,rs.len());
         size>usize::MAX || base as int+size>u64::MAX
     },
@@ -303,14 +309,14 @@ fn publish_fresh<M:crate::positional_read::Media,S:crate::group_frontier::Buffer
 {
     let rows=match crate::hosted_kv_root_publication::fresh_rows(graph,table,version,scheme) {Ok(r)=>r,Err(e)=>return Err(GraphError::Closure(e))};
     let name=owner.encode();
-    let replacement=graph.selected.replacement();
-    let root=crate::journal_transition::encode(&name,scheme,expected,replacement).unwrap();
+    let replacement = graph.selected.replacement();
+    let root = prepared.journal().as_slice();
     if !fits_wal(begin.len(),root.len(),&rows,base) {
         assert(crate::hosted_kv_root_publication::canonical_rows(graph,rows@,scheme));
         return Err(GraphError::Capacity);
     }
     let ghost wal_target=sink.wal_target();
-    let r=match submit(sequence,begin,&rows,&root,scheme,limit,encode,compression,sink,base,chunk_size,hash,checksum,finish,digest,reopen,target) {
+    let r=match submit(sequence,begin,&rows,root,scheme,limit,encode,compression,sink,base,chunk_size,hash,checksum,finish,digest,reopen,target) {
         Ok(r)=>r, Err(e)=>{
             proof {match e {Error::Identity(i)=>{
                     let (k,raw)=rows@[i as int];
