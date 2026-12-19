@@ -319,6 +319,48 @@ fn install_under_reserved_mount_id<R, Requester, Insert, Start>(
     )
 }
 
+// No install can consume the prepared listener until the exact
+// watermark comparison has issued the reserved ID.
+fn install_after_native_watermark_commit<Commit, Insert, Start>(
+    namespace: u64, sequence: u64, prepared: u128, listener: u64,
+    commit: Commit, insert: Insert, start: Start,
+) -> (outcome: Result<Option<()>, u64>)
+    where Commit: FnOnce(Vec<u8>, Vec<u8>) -> Result<bool, u64>,
+        Insert: FnOnce(u128, u128), Start: FnOnce((u128, u64)),
+    requires
+        namespace < (1u64 << 58),
+        forall|expected: Vec<u8>, replacement: Vec<u8>|
+            crate::mount_watermark_codec::decoded_mount_watermark(expected@) == Some((namespace, sequence))
+            && crate::mount_watermark_codec::decoded_mount_watermark(replacement@)
+                == Some((namespace, (sequence + 1) as u64))
+            ==> #[trigger] commit.requires((expected, replacement)),
+        forall|reserved: u128| insert.requires((reserved, prepared)),
+        forall|reserved: u128| insert.ensures((reserved, prepared), ()) ==> start.requires(((prepared, listener),)),
+    ensures
+        outcome == Ok(Some(())) ==> insert.ensures((prepared, prepared), ())
+            && start.ensures(((prepared, listener),), ())
+            && ((prepared & 0x3fff_ffff_ffff_ffff) | (((prepared >> 64) & 3) << 62)) == (sequence + 1) as u128
+            && ((((prepared >> 80) << 10) | ((prepared >> 66) & 0x3ff)) == namespace as u128)
+            && exists|expected: Vec<u8>, replacement: Vec<u8>|
+                #[trigger] commit.ensures((expected, replacement), Ok(true))
+                && crate::mount_watermark_codec::decoded_mount_watermark(expected@) == Some((namespace, sequence))
+                && crate::mount_watermark_codec::decoded_mount_watermark(replacement@)
+                    == Some((namespace, (sequence + 1) as u64)),
+{
+    let Some(reserved) = crate::hosted_mount_generation::reserve_from_native_watermark_rows(
+        namespace, sequence, listener, commit,
+    )? else {
+        return Ok(None);
+    };
+    let mut pending = crate::mount_reservation::Reservation::Preparing(());
+    install_under_reserved_mount_id(
+        Some(&mut pending), reserved, prepared, true, listener,
+        |_: &()| -> (matches: bool) ensures matches { true },
+        insert, start,
+    )?;
+    Ok(Some(()))
+}
+
 // A reservation refusal returns the exact listener even when retirement
 // races with publication. The checked publisher can therefore use that
 // same listener as its rollback subject.

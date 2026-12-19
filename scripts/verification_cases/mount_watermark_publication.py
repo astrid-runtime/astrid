@@ -357,6 +357,15 @@ def defects():
             ),
         ),
         (
+            "mount installation substitutes the prepared ID for the durably reserved ID",
+            Path("verification/hosted_mount_publication.rs"),
+            lambda text: replace_once(
+                text,
+                "        Some(&mut pending), reserved, prepared, true, listener,",
+                "        Some(&mut pending), prepared, prepared, true, listener,",
+            ),
+        ),
+        (
             "mount publication returns a manifest without installing its prepared listener",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/reservation.rs"),
             lambda text: replace_once(
