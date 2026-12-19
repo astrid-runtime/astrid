@@ -274,10 +274,6 @@ pub(in crate::engine::durable) fn scan_recovery_file<F: DurableIo, V, E>(
 where
     for<'a> V: super::super::frame_scan::Visitor<std::io::BufReader<&'a mut F>, Error = E>,
 {
-    let file_len = file
-        .durable_metadata()
-        .map_err(|source| io_error("read principal-store metadata", source))?
-        .len();
     let (file_name, magic, protected_len) = match kind {
         RecoveryFile::Index => (super::super::INDEX_FILE, super::super::INDEX_MAGIC, 0),
         RecoveryFile::Roots => (super::super::ROOT_FILE, super::super::ROOT_MAGIC, 0),
@@ -285,15 +281,11 @@ where
             (super::ARENA_FILE, super::ARENA_MAGIC, protected_len)
         },
     };
-    if protected_len > file_len {
-        return Err(corrupt(
-            file_name,
-            file_len,
-            "published durable prefix is truncated",
-        ));
-    }
-    file.seek(SeekFrom::Start(0))
-        .map_err(|source| io_error("seek durable frame", source))?;
+    let window =
+        frame_repair::prepare_live_scan(&mut RecoveryScanMedia(file), protected_len, |end| {
+            corrupt(file_name, end, "published durable prefix is truncated")
+        })?;
+    let file_len = window.end;
     let policy = FrameScanPolicy {
         file_name,
         magic,
@@ -327,6 +319,26 @@ where
         };
         complete_scan(outcome, policy, || &mut **reader.get_mut(), report)
     })
+}
+
+struct RecoveryScanMedia<'a, F>(&'a mut F);
+
+impl<F: DurableIo> frame_repair::LiveScanMedia for RecoveryScanMedia<'_, F> {
+    type Error = DurableError;
+
+    fn measure(&self) -> Result<u64, Self::Error> {
+        self.0
+            .durable_metadata()
+            .map(|metadata| metadata.len())
+            .map_err(|source| io_error("read principal-store metadata", source))
+    }
+
+    fn seek_start(&mut self, at: u64) -> Result<(), Self::Error> {
+        self.0
+            .seek(SeekFrom::Start(at))
+            .map(|_| ())
+            .map_err(|source| io_error("seek durable frame", source))
+    }
 }
 
 impl FrameScanPolicy {

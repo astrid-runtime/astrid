@@ -42,21 +42,22 @@ fn observe_reopened_journal<R,P,H,E,D,C,Hash,Observe>(
 
 /// Open the journal on the selected volume and use the length from that
 /// same open. The observer receives history only from the opened region.
-fn observe_journal_on_volume<V,R,P,H,E,D,C,Hash,Open,Observe>(
+fn observe_journal_on_volume<V,R,P,H,E:Copy,D,C,Hash,Open,Observe>(
     volume:&V,open:Open,limit:u64,scheme:root_wire::Scheme,
     decode:D,recode:C,hash:Hash,system:P,expected:RootState,corrupt:E,observe:Observe,
     Ghost(container):Ghost<int>,Ghost(region):Ghost<Seq<u8>>,Ghost(stable):Ghost<Seq<u8>>,
 ) -> (out:Result<(H,Ghost<(R,u64,BTreeMap<P,(RootState,u64)>)>),E>)
-    where R:crate::frame_repair::FrameReader,P:Ord,
+    where R:crate::frame_repair::FrameReader+crate::frame_repair::LiveScanMedia<Error=E>,P:Ord,
         D:Fn(&[u8])->Option<P>+Copy,C:Fn(&P)->Vec<u8>+Copy,
         Hash:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
-        Open:FnOnce(&V)->Result<(R,u64),E>,
+        Open:FnOnce(&V)->Result<R,E>,
         Observe:FnOnce(BTreeMap<P,(RootState,u64)>)->Result<H,E>,
     requires
         open.requires((volume,)),obeys_cmp::<P>(),obeys_cmp_concrete_eq::<P>(),
-        forall|reader:R,end:u64| #[trigger] open.ensures((volume,),Ok((reader,end))) ==>
-            reader.target()==(container,region) && reader.position()==0
-                && reader.image()==stable && end==stable.len(),
+        forall|reader:R| #[trigger] open.ensures((volume,),Ok(reader)) ==>
+            reader.target()==(container,region) && reader.image()==stable,
+        forall|r:R| #[trigger] r.scan_position()==r.position()
+            && r.scan_target()==r.target() && r.scan_image()==r.image() && r.size()==r.image().len(),
         forall|b:&[u8]| #[trigger] decode.requires((b,)),
         forall|p:&P| #[trigger] recode.requires((p,)),
         forall|n:u64,b:&[u8]| #[trigger] hash.requires((crate::arena_frame::ROOT_MAGIC,n,b)),
@@ -66,15 +67,21 @@ fn observe_journal_on_volume<V,R,P,H,E,D,C,Hash,Open,Observe>(
     ensures
         out matches Ok((floor,witness)) ==> {
             let (reader,end,history)=witness@;
-            &&& open.ensures((volume,),Ok((reader,end)))
+            &&& open.ensures((volume,),Ok(reader))
             &&& reader.target()==(container,region) && reader.image()==stable && end==stable.len()
             &&& observe.ensures((history,),Ok(floor))
             &&& history@.get(system).is_some() && history@[system].0==expected
             &&& crate::hosted_journal_scan::recovered(history@,stable,end,limit,scheme,decode,recode,hash)
         },
 {
-    let (mut reader,end)=open(volume)?;
+    let mut reader=open(volume)?;
     let ghost original=reader;
+    let window=crate::frame_repair::prepare_live_scan(&mut reader,0,
+        |_:u64| -> (error:E) ensures error==corrupt { corrupt },
+    )?;
+    let end=window.end;
+    assert(original.scan_position()==original.position());
+    assert(reader.scan_position()==reader.position());
     let (floor,Ghost(scanned))=observe_reopened_journal(
         &mut reader,end,limit,scheme,decode,recode,hash,system,expected,corrupt,observe,Ghost(stable),
     )?;
@@ -160,17 +167,18 @@ impl ReplayedMountStartup {
         decode:Decode,header_root:HeaderRoot,read:Read,corrupt:E,
         Ghost(container):Ghost<int>,Ghost(region):Ghost<Seq<u8>>,Ghost(stable):Ghost<Seq<u8>>,
     ) -> (out:Result<(crate::hosted_mount_generation::RecoveredMountFloor,Ghost<(R,u64,BTreeMap<u64,(RootState,u64)>)>),E>)
-        where R:crate::frame_repair::FrameReader,D:Fn(&[u8])->Option<u64>+Copy,
+        where R:crate::frame_repair::FrameReader+crate::frame_repair::LiveScanMedia<Error=E>,D:Fn(&[u8])->Option<u64>+Copy,
             C:Fn(&u64)->Vec<u8>+Copy,Hash:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
-            Open:FnOnce(&V)->Result<(R,u64),E>,
+            Open:FnOnce(&V)->Result<R,E>,
             Pin:FnOnce(&u64)->M,Decode:FnOnce(u64,RootState,M)->Result<H,E>,
             Acquire:FnOnce(&BTreeMap<u64,RootState>)->Result<(),E>,
             HeaderRoot:FnOnce(&H)->Option<RootState>,Read:FnOnce(&H,&[u8])->Result<Option<Vec<u8>>,E>,
         requires
             self.valid(), open.requires((volume,)),
-            forall|reader:R,end:u64| #[trigger] open.ensures((volume,),Ok((reader,end))) ==>
-                reader.target()==(container,region) && reader.position()==0
-                    && reader.image()==stable && end==stable.len(),
+            forall|reader:R| #[trigger] open.ensures((volume,),Ok(reader)) ==>
+                reader.target()==(container,region) && reader.image()==stable,
+            forall|r:R| #[trigger] r.scan_position()==r.position()
+                && r.scan_target()==r.target() && r.scan_image()==r.image() && r.size()==r.image().len(),
             obeys_cmp::<u64>(),obeys_cmp_concrete_eq::<u64>(),btree_map_inv(&candidate),
             forall|b:&[u8]| #[trigger] decode_owner.requires((b,)),
             forall|p:&u64| #[trigger] recode.requires((p,)),
@@ -185,7 +193,7 @@ impl ReplayedMountStartup {
         ensures
             out matches Ok((floor,witness)) ==> {
                 let (reader,end,scanned)=witness@;
-                &&& open.ensures((volume,),Ok((reader,end)))
+                &&& open.ensures((volume,),Ok(reader))
                 &&& reader.target()==(container,region) && reader.image()==stable && end==stable.len()
                 &&& floor.namespace==self.floor.namespace && floor.sequence==self.floor.sequence
                 &&& exists|map:&BTreeMap<u64,RootState>|

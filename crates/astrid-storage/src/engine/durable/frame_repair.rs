@@ -26,6 +26,38 @@ pub(super) fn window(physical:u64,bound:Bound) -> (out:Option<Window>)
     }
 }
 
+/// Position the live scan at the window derived from this media's length.
+pub(super) trait LiveScanMedia {
+    type Error;
+    spec fn size(&self) -> u64;
+    spec fn scan_image(&self) -> Seq<u8>;
+    spec fn scan_position(&self) -> u64;
+    spec fn scan_target(&self) -> (int,Seq<u8>);
+    fn measure(&self) -> (out:Result<u64,Self::Error>)
+        ensures out matches Ok(end) ==> end==self.size();
+    fn seek_start(&mut self,at:u64) -> (out:Result<(),Self::Error>)
+        ensures final(self).size()==old(self).size(), final(self).scan_target()==old(self).scan_target(),
+            final(self).scan_image()==old(self).scan_image(),
+            out.is_ok() ==> final(self).scan_position()==at;
+}
+
+pub(super) fn prepare_live_scan<M:LiveScanMedia,Short>(
+    media:&mut M,protected:u64,short:Short,
+) -> (out:Result<Window,M::Error>)
+    where Short:FnOnce(u64)->M::Error,
+    requires forall|len:u64| #[trigger] short.requires((len,)),
+    ensures out matches Ok(w) ==> w.start==0 && w.end==old(media).size()
+        && w.protected==protected && protected<=w.end && !w.restore_cursor
+        && final(media).scan_image()==old(media).scan_image()
+        && final(media).size()==old(media).size()
+        && final(media).scan_target()==old(media).scan_target() && final(media).scan_position()==0,
+{
+    let physical=media.measure()?;
+    let Some(w)=window(physical,Bound::Live(protected)) else { return Err(short(physical)); };
+    media.seek_start(w.start)?;
+    Ok(w)
+}
+
 pub(super) enum Extent { Complete(u64), Incomplete, Oversize {interior:bool}, Overflow }
 
 pub(super) fn extent(offset:u64,end:u64,len:u64,limit:u64) -> (out:Extent)
