@@ -99,6 +99,8 @@ class ReplayLogTests(unittest.TestCase):
         with TemporaryDirectory() as scratch:
             trace = Path(scratch) / "trace.img"
             trace.write_bytes(b"trace")
+            prefix = trace.with_name(f"{trace.name}.wal-prefix.bin")
+            prefix.write_bytes(b"published WAL")
             entry = {
                 "entry": 15, "phase": "wal-retirement",
                 "expectation": "wal-after-publish", "roots": ["successor", "successor"],
@@ -106,7 +108,7 @@ class ReplayLogTests(unittest.TestCase):
             }
             report = {
                 "scenario": "retained-wal", "trace_sha256": evidence_digest(trace),
-                "cases": [entry], "reopens_per_case": 2, "counts": {"wal-retirement": 1},
+                "wal_prefix_sha256": evidence_digest(prefix), "cases": [entry], "reopens_per_case": 2, "counts": {"wal-retirement": 1},
             }
             log = trace.with_suffix(".log")
             log.write_text(
@@ -135,28 +137,32 @@ class ReplayLogTests(unittest.TestCase):
                    side_effect=lambda *flags: marks[flags[-1]]):
             cuts = list(trace_limits("replayer", "trace.img", "retained-wal"))
         self.assertEqual([limit for _, _, limit in cuts], list(range(13, 20)))
-        self.assertIn(("wal-publication-confirmed", "wal-after-publish", 16), cuts)
+        self.assertIn(("wal-publication-confirmed", "wal-publication-confirmed", 16), cuts)
         self.assertEqual(cuts[-1], ("wal-retirement-confirmed", "wal-after-publish", 19))
 
         with TemporaryDirectory() as scratch:
             trace = Path(scratch) / "trace.img"
             trace.write_bytes(b"trace")
+            prefix = trace.with_name(f"{trace.name}.wal-prefix.bin")
+            prefix.write_bytes(b"published WAL")
             for phase, present, message in (
                 ("wal-publication-confirmed", True, "published WAL missing"),
                 ("wal-retirement-confirmed", False, "retired WAL still present"),
             ):
                 with self.subTest(phase=phase):
+                    expectation = phase if present else "wal-after-publish"
                     case = {
-                        "entry": 15, "phase": phase, "expectation": "wal-after-publish",
+                        "entry": 15, "phase": phase, "expectation": expectation,
                         "roots": ["successor", "successor"],
                         "wal_present_before_recovery": [present, False],
                     }
                     report = {
                         "scenario": "retained-wal", "trace_sha256": evidence_digest(trace),
+                        "wal_prefix_sha256": evidence_digest(prefix),
                         "cases": [case], "reopens_per_case": 2, "counts": {phase: 1},
                     }
                     with patch("scripts.verify_hosted_journal_block_replay.trace_limits",
-                               return_value=[(phase, "wal-after-publish", 16)]):
+                               return_value=[(phase, expectation, 16)]):
                         check_coverage("unused", trace, report, "retained-wal")
                         case["wal_present_before_recovery"] = [not present, False]
                         with self.assertRaisesRegex(RuntimeError, message):
