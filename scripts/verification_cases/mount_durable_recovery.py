@@ -10,6 +10,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "mount reservation replay skips the recovered frontier check",
+            Path("verification/hosted_mount_id_history.rs"),
+            lambda text: replace_once(
+                text,
+                "    if recovered < committed { return None; }",
+                "",
+            ),
+        ),
+        (
             "mount boot history permits an older later sequence",
             Path("verification/hosted_mount_id_history.rs"),
             lambda text: replace_once(

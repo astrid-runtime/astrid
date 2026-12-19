@@ -278,6 +278,48 @@ fn replay_reservations(
     (frontier, issued)
 }
 
+/// Replay two boots using their own checked reservation attempts. A boot
+/// that reports a frontier below the prior committed sequence is refused.
+fn replay_post_restart_reservations(
+    namespace: u64, initial: u64, first_attempts: &[ReservationAttempt],
+    recovered: u64, later_attempts: &[ReservationAttempt],
+) -> (out: Option<(Vec<(u64, u128)>, Vec<(u64, u128)>)>)
+    requires namespace < (1u64 << 58),
+    ensures
+        out.is_some() == (reservation_frontier(first_attempts@, first_attempts@.len(), namespace, initial) <= recovered),
+        out matches Some((first, later)) ==> forall|i: int, j: int|
+            0 <= i < first@.len() && 0 <= j < later@.len()
+            ==> (#[trigger] first@[i]).0 < (#[trigger] later@[j]).0
+                && first@[i].1 != later@[j].1,
+{
+    let (committed, first) = replay_reservations(namespace, initial, first_attempts);
+    if recovered < committed { return None; }
+    let (later_committed, later) = replay_reservations(namespace, recovered, later_attempts);
+    proof {
+        let histories = seq![first@, later@];
+        let frontiers = seq![initial, recovered];
+        let highs = seq![committed, later_committed];
+        assert forall|boot: int| 0 <= boot < histories.len()
+            implies delivered_after(#[trigger] histories[boot], namespace, frontiers[boot], highs[boot]) by {
+            assert(boot == 0 || boot == 1);
+        }
+        assert forall|boot: int| 0 <= boot < frontiers.len()
+            implies #[trigger] frontiers[boot] <= highs[boot] by {
+            assert(boot == 0 || boot == 1);
+        }
+        assert forall|boot: int| 0 <= boot + 1 < frontiers.len() && 0 <= boot
+            implies #[trigger] highs[boot] <= frontiers[boot + 1] by {
+            assert(boot == 0);
+        }
+        assert forall|i: int, j: int| 0 <= i < first@.len() && 0 <= j < later@.len()
+            implies (#[trigger] first@[i]).0 < (#[trigger] later@[j]).0
+                && first@[i].1 != later@[j].1 by {
+            mount_receipts_remain_distinct_across_recovery(histories, frontiers, highs, namespace, 0, 1, i, j);
+        }
+    }
+    Some((first, later))
+}
+
 /// Publish only an ID backed by a successful full-row reservation. For the
 /// old namespace, recovery bounds the retired sequence. A fresh namespace
 /// excludes that ID independently of its starting sequence.
