@@ -3,6 +3,43 @@ use super::*;
 
 verus! {
 
+/// Scan the selected stable journal through its full extent before handing
+/// its exact history to startup. A stale or absent System root refuses.
+fn observe_reopened_journal<R,P,H,E,D,C,Hash,Observe>(
+    journal:&mut R,end:u64,limit:u64,scheme:root_wire::Scheme,
+    decode:D,recode:C,hash:Hash,system:P,expected:RootState,corrupt:E,observe:Observe,
+    Ghost(stable):Ghost<Seq<u8>>,
+) -> (out:Result<(H,Ghost<BTreeMap<P,(RootState,u64)>>),E>)
+    where R:crate::frame_repair::FrameReader,P:Ord,
+        D:Fn(&[u8])->Option<P>+Copy,C:Fn(&P)->Vec<u8>+Copy,
+        Hash:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
+        Observe:FnOnce(BTreeMap<P,(RootState,u64)>)->Result<H,E>,
+    requires
+        old(journal).position()==0, old(journal).image()==stable, end==stable.len(),
+        obeys_cmp::<P>(),obeys_cmp_concrete_eq::<P>(),
+        forall|b:&[u8]| #[trigger] decode.requires((b,)),
+        forall|p:&P| #[trigger] recode.requires((p,)),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((crate::arena_frame::ROOT_MAGIC,n,b)),
+        forall|history:BTreeMap<P,(RootState,u64)>|
+            btree_map_inv(&history) && history@.get(system).is_some() && history@[system].0==expected
+                ==> #[trigger] observe.requires((history,)),
+    ensures
+        final(journal).target()==old(journal).target() && final(journal).image()==stable,
+        out matches Ok((floor,scanned)) ==> final(journal).position()==end
+            && observe.ensures((scanned@,),Ok(floor))
+            && (scanned@)@.get(system).is_some() && (scanned@)@[system].0==expected
+            && crate::hosted_journal_scan::recovered((scanned@)@,stable,end,limit,scheme,decode,recode,hash),
+{
+    let Ok(history)=crate::hosted_journal_scan::recover(journal,end,limit,scheme,decode,recode,hash)
+        else { return Err(corrupt); };
+    let Some(entry)=crate::root_transition::published(&history,&system) else { return Err(corrupt); };
+    if !entry.0.same(expected) { return Err(corrupt); }
+    assert(history@.get(system).is_some() && history@[system].0==expected);
+    let ghost scanned=history;
+    let observed=observe(history)?;
+    Ok((observed,Ghost(scanned)))
+}
+
 impl ReplayedMountStartup {
     fn observe_installed<H,M,E:Copy,Pin,Decode,HeaderRoot,Read,Acquire>(
         self, system:u64, history:&BTreeMap<u64,(RootState,u64)>, candidate:BTreeMap<u64,RootState>,

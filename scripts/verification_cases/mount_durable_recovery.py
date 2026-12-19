@@ -116,6 +116,15 @@ def defects():
             "        let roots=candidate;",
         ),
     )
+    yield (
+        "startup journal observation accepts a different System root",
+        Path("verification/hosted_wal_mount_startup.rs"),
+        lambda text: replace_once(
+            text,
+            "    if !entry.0.same(expected) { return Err(corrupt); }",
+            "    if false { return Err(corrupt); }",
+        ),
+    )
     return [
         *mount_reservation_boot.defects(),
         (
