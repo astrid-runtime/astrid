@@ -98,10 +98,16 @@ def fixture(binary, mountpoint, phase, *, prefix=None):
     } else 0
     if result.returncode != expected:
         raise RuntimeError(f"{phase} returned {result.returncode}, expected {expected}")
+    if wal_observation:
+        roots = re.findall(r"^ASTRID_WAL_RECOVERED_ROOT=(predecessor|successor)$", result.stdout, re.M)
+        wal = re.findall(r"^ASTRID_WAL_PRESENT_BEFORE_RECOVERY=(true|false)$", result.stdout, re.M)
+        if len(roots) != 1 or len(wal) != 1:
+            raise RuntimeError(f"{phase} must report exactly one root and one WAL observation")
+        return roots[0], wal[0] == "true"
     if observe:
-        pattern = (r"^ASTRID_WAL_RECOVERED_ROOT=(predecessor|successor)$" if wal_observation
-                   else r"^ASTRID_EXPLICIT_FLUSH_OBJECT_PRESENT=(true|false)$")
-        observations = re.findall(pattern, result.stdout, re.MULTILINE)
+        observations = re.findall(
+            r"^ASTRID_EXPLICIT_FLUSH_OBJECT_PRESENT=(true|false)$", result.stdout, re.M
+        )
         if len(observations) != 1:
             raise RuntimeError(f"{phase} must report exactly one recovery observation")
         return observations[0]
@@ -323,7 +329,12 @@ def qualify(binary, replay_log, trace, scratch, scenario, prefix):
                         second = containment_fixture(binary, mountpoint, expectation)
                     else:
                         second = fixture(binary, mountpoint, reopened, prefix=prefix)
-                if first != second:
+                if expectation.startswith("wal-"):
+                    first_root, first_wal = first
+                    second_root, second_wal = second
+                    if first_root != second_root or second_wal:
+                        raise RuntimeError(f"{phase} did not settle at the same recovered root")
+                elif first != second:
                     raise RuntimeError(f"{phase} changed its recovered state across reopens")
             case = {"entry": limit - 1, "phase": phase, "expectation": expectation}
             if scenario == "explicit-flush":
@@ -331,7 +342,8 @@ def qualify(binary, replay_log, trace, scratch, scenario, prefix):
             if scenario == "containment":
                 case["records"] = [first, second]
             if expectation.startswith("wal-"):
-                case["roots"] = [first, second]
+                case["roots"] = [first_root, second_root]
+                case["wal_present_before_recovery"] = [first_wal, second_wal]
             completed.append(case)
             print(f"ASTRID_REPLAY_COMPLETED={json.dumps(case, sort_keys=True)}", flush=True)
         finally:
@@ -356,10 +368,11 @@ def check_replay_log(log_path, cases, scenario):
         raise RuntimeError("completed cuts differ from the retained replay log")
     if scenario == "explicit-flush" and explicit_observations_by_cut(log_path) != cases:
         raise RuntimeError("explicit flush observations differ from the retained replay log")
-    if scenario == "retained-wal" and wal_roots_by_cut(log_path) != [
-        case.get("roots", []) for case in cases
+    if scenario == "retained-wal" and wal_observations_by_cut(log_path) != [
+        (case.get("roots", []), case.get("wal_present_before_recovery", []))
+        for case in cases
     ]:
-        raise RuntimeError("recovered WAL roots differ from the retained replay log")
+        raise RuntimeError("recovered WAL observations differ from the retained replay log")
     if scenario == "containment":
         observations = [int(count) for count in re.findall(
             r"^ASTRID_CONTAINMENT_RECORDS=([012])$", log_path.read_text(), re.M
@@ -368,17 +381,20 @@ def check_replay_log(log_path, cases, scenario):
             raise RuntimeError("containment observations differ from the retained replay log")
 
 
-def wal_roots_by_cut(log_path):
-    roots = []
+def wal_observations_by_cut(log_path):
+    cases = []
     for line in log_path.read_text().splitlines():
         if re.fullmatch(r"Replay through entry [0-9]+: .+, expect (?:before|wal-[\w-]+)", line):
-            roots.append([])
-        observed = re.fullmatch(r"ASTRID_WAL_RECOVERED_ROOT=(predecessor|successor)", line)
-        if observed:
-            if not roots:
-                raise RuntimeError("recovered WAL root precedes its replay cut")
-            roots[-1].append(observed[1])
-    return roots
+            cases.append(([], []))
+        root = re.fullmatch(r"ASTRID_WAL_RECOVERED_ROOT=(predecessor|successor)", line)
+        wal = re.fullmatch(r"ASTRID_WAL_PRESENT_BEFORE_RECOVERY=(true|false)", line)
+        if (root or wal) and not cases:
+            raise RuntimeError("WAL observation precedes its replay cut")
+        if root:
+            cases[-1][0].append(root[1])
+        if wal:
+            cases[-1][1].append(wal[1] == "true")
+    return cases
 
 
 def explicit_observations_by_cut(log_path):
@@ -427,7 +443,17 @@ def check_coverage(replay_log, trace, report, scenario):
             }
             if case.get("roots") not in allowed.get(case["expectation"], ()):
                 raise RuntimeError("unexpected recovered WAL roots")
-        cases = [{key: value for key, value in case.items() if key != "roots"} for case in cases]
+            wal = case.get("wal_present_before_recovery")
+            if case["expectation"] == "before":
+                valid_wal = wal is None
+            else:
+                valid_wal = isinstance(wal, list) and len(wal) == 2 and type(wal[0]) is bool and wal[1] is False
+            if not valid_wal:
+                raise RuntimeError("unexpected WAL presence across reopens")
+        cases = [
+            {key: value for key, value in case.items() if key not in ("roots", "wal_present_before_recovery")}
+            for case in cases
+        ]
     if scenario == "containment":
         allowed = {
             "containment-empty": (0,),

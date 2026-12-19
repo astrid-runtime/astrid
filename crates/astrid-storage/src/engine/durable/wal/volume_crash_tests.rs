@@ -472,7 +472,7 @@ fn hosted_default_journal_block_replay() {
     if prepare_block_replay_phase(path, phase) {
         return;
     }
-    let volume = open_block_replay_volume(path, phase, settled);
+    let (volume, retained_wal) = open_block_replay_volume(path, phase, settled);
     let engine = DurableEngine::open_volume(
         volume.clone(),
         TestIdentity,
@@ -543,7 +543,7 @@ fn hosted_default_journal_block_replay() {
     }
     volume.finish_canonical_recovery().unwrap();
     if wal_replay {
-        report_block_replay_root(selected == next);
+        report_block_replay_root(selected == next, retained_wal);
     }
 }
 
@@ -552,7 +552,7 @@ fn open_block_replay_volume(
     path: &std::path::Path,
     phase: &str,
     settled: bool,
-) -> Arc<HostedFileVolume> {
+) -> (Arc<HostedFileVolume>, bool) {
     if settled {
         BEFORE_FOOTER_TEST_HOOK.set(Some(|_, _| {
             panic!("settled volume open tried to repair the footer")
@@ -569,17 +569,24 @@ fn open_block_replay_volume(
             assert_block_replay_wal_retired(volume.as_ref(), phase);
         }
     }
-    volume
+    let retained_wal = phase.starts_with("wal-")
+        && match volume.region_len(&VolumeRegion::new(WAL_FILE).unwrap()) {
+            Ok(len) => len != 0,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => panic!("read WAL before engine recovery: {error}"),
+        };
+    (volume, retained_wal)
 }
 
 #[cfg(unix)]
-fn report_block_replay_root(successor: bool) {
+fn report_block_replay_root(successor: bool, retained_wal: bool) {
     let root = if successor {
         "successor"
     } else {
         "predecessor"
     };
     println!("ASTRID_WAL_RECOVERED_ROOT={root}");
+    println!("ASTRID_WAL_PRESENT_BEFORE_RECOVERY={retained_wal}");
 }
 
 #[cfg(unix)]

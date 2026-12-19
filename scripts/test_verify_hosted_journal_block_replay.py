@@ -78,7 +78,8 @@ class ReplayLogTests(unittest.TestCase):
                         lines = [f"Replay through entry {case['entry']}: {phase}, expect {expectation}\n"]
                         if scenario == "retained-wal":
                             case["roots"] = ["predecessor", "predecessor"]
-                            lines += ["ASTRID_WAL_RECOVERED_ROOT=predecessor\n"] * 2
+                            case["wal_present_before_recovery"] = [False, False]
+                            lines += ["ASTRID_WAL_RECOVERED_ROOT=predecessor\nASTRID_WAL_PRESENT_BEFORE_RECOVERY=false\n"] * 2
                         if scenario == "explicit-flush":
                             case["object_present"] = [False, False]
                             lines += ["ASTRID_EXPLICIT_FLUSH_OBJECT_PRESENT=false\n"] * 2
@@ -99,6 +100,7 @@ class ReplayLogTests(unittest.TestCase):
             entry = {
                 "entry": 15, "phase": "wal-retirement",
                 "expectation": "wal-after-publish", "roots": ["successor", "successor"],
+                "wal_present_before_recovery": [True, False],
             }
             report = {
                 "scenario": "retained-wal", "trace_sha256": evidence_digest(trace),
@@ -107,10 +109,10 @@ class ReplayLogTests(unittest.TestCase):
             log = trace.with_suffix(".log")
             log.write_text(
                 "Replay through entry 15: wal-retirement, expect wal-after-publish\n"
-                "ASTRID_WAL_RECOVERED_ROOT=successor\n"
+                "ASTRID_WAL_RECOVERED_ROOT=successor\nASTRID_WAL_PRESENT_BEFORE_RECOVERY=true\n"
                 f"ASTRID_REPLAY_COMPLETED={json.dumps(entry)}\n"
             )
-            with self.assertRaisesRegex(RuntimeError, "recovered WAL roots differ"):
+            with self.assertRaisesRegex(RuntimeError, "recovered WAL observations differ"):
                 check_replay_log(log, [entry], "retained-wal")
             with patch("scripts.verify_hosted_journal_block_replay.trace_limits", return_value=[
                 ("wal-retirement", "wal-after-publish", 16),
@@ -120,6 +122,10 @@ class ReplayLogTests(unittest.TestCase):
                     entry["roots"] = roots
                     with self.assertRaisesRegex(RuntimeError, "unexpected recovered WAL roots"):
                         check_coverage("unused", trace, report, "retained-wal")
+                entry["roots"] = ["successor", "successor"]
+                entry["wal_present_before_recovery"] = [True, True]
+                with self.assertRaisesRegex(RuntimeError, "unexpected WAL presence"):
+                    check_coverage("unused", trace, report, "retained-wal")
 
     def test_torn_tail_plan_covers_every_entry_through_trim_publication(self):
         marks = {BEFORE: "12@0", WAL_TAIL_TRIMMED: "16@0"}
