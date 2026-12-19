@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "retired mount refusal bypasses native reply request correlation",
+        Path("verification/hosted_mount_registry_history.rs"),
+        lambda text: replace_once(
+            text,
+            "    Ok(crate::native_admin_reply::select_body(request_id, reply_id, replies))",
+            "    Ok(Some(replies))",
+        ),
+    )
+    yield (
         "retired mount missing-target reply selects the success constructor",
         Path("verification/hosted_mount_registry_history.rs"),
         lambda text: replace_once(

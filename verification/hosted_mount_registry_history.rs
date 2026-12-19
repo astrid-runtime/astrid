@@ -558,7 +558,8 @@ fn live_retirement_refuses_later_registry_lookup<Table, Guard, Row, Lookup, Clea
     Ghost(commits): Ghost<Seq<int>>, Ghost(read_point): Ghost<spec_fn(Row) -> int>,
     get: Get, copy_lease: CopyLease, authorize: Authorize,
     missing_mount: String, missing_sync: String, missing_revoke: String, stale: String,
-) -> (result: Result<(Result<(), String>, Result<(), String>, Result<(), String>), String>)
+    request_id: &str, reply_id: Option<&str>,
+) -> (result: Result<Option<(Result<(), String>, Result<(), String>, Result<(), String>)>, String>)
     where Lookup: FnOnce(&Table, &Guard, &u128) -> Option<u64>,
         Cleanup: FnOnce(&Table, &Guard, &u64) -> Result<(), String>,
         Remove: FnOnce(&Table, &Guard, &u128, &u64) -> bool, Missing: FnOnce() -> String,
@@ -594,9 +595,13 @@ fn live_retirement_refuses_later_registry_lookup<Table, Guard, Row, Lookup, Clea
                 changes.take(mount_registry_commit_prefix(commits, read_point(*row))),
                 retired,
             ) == Some(value(*row)),
-    ensures result.is_ok() ==> result == Ok((Err(missing_mount), Err(missing_sync), Err(missing_revoke)))
-        && get.ensures((table, &retired), None)
-        && read_after.ensures((table, guard, &retired), None),
+    ensures result.is_ok() ==> {
+        &&& result == Ok(if reply_id matches Some(id) && id@ == request_id@ {
+            Some((Err(missing_mount), Err(missing_sync), Err(missing_revoke)))
+        } else { None })
+        &&& get.ensures((table, &retired), None)
+        &&& read_after.ensures((table, guard, &retired), None)
+    },
 {
     let receipt = crate::hosted_mount_retirement_receipts::observed_native_retirement_leaves_key_absent(
         table, guard, retired, allocation, replaced, Ghost(before), Ghost(expected_after),
@@ -640,8 +645,12 @@ fn live_retirement_refuses_later_registry_lookup<Table, Guard, Row, Lookup, Clea
         |_: &u64| -> (permit: Option<()>) requires false { None },
         || -> (error: String) requires false { String::new() },
     );
-    Ok((render_retired_management_error(status), render_retired_management_error(sync),
-        render_retired_management_error(revoke)))
+    let replies = (
+        render_retired_management_error(status),
+        render_retired_management_error(sync),
+        render_retired_management_error(revoke),
+    );
+    Ok(crate::native_admin_reply::select_body(request_id, reply_id, replies))
 }
 
 // Use the same reply selection as the production management dispatcher.
