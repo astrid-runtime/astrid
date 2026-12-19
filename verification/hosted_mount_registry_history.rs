@@ -611,6 +611,24 @@ fn record_mount_publication<Table, L, Insert>(
     Ghost(before.insert(*key, *lease))
 }
 
+// The production remove_if predicate admits precisely a same-key hit on the
+// allocation selected during guarded retirement.
+fn registry_removal_checks_the_exact_key_and_allocation(
+    key: &u128, observed_key: &u128, selected: &u64, observed: &u64,
+) -> (removed: bool)
+    ensures removed == (*key == *observed_key && *selected == *observed),
+{
+    crate::mount_retirement::matches_registry_removal(
+        key, observed_key, selected, observed,
+        |key: &u128, actual: &u128| -> (same: bool) ensures same == (*key == *actual) {
+            *key == *actual
+        },
+        |selected: &u64, actual: &u64| -> (same: bool) ensures same == (*selected == *actual) {
+            *selected == *actual
+        },
+    )
+}
+
 // Project a native conditional removal into the corresponding history step.
 fn record_selected_mount_removal<Table, G, L, Remove>(
     table: &Table, guard: &G, key: &u128, selected: &L, remove: Remove,

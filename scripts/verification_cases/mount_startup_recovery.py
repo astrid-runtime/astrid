@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "mount registry removal ignores its selected allocation",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda text: replace_once(
+            text,
+            "    same_key(key, observed_key) && same_lease(selected, observed)",
+            "    same_key(key, observed_key)",
+        ),
+    )
+    yield (
         "mount shard projection omits a same-key registry change",
         Path("verification/hosted_mount_registry_history.rs"),
         lambda text: replace_once(

@@ -440,6 +440,25 @@ pub(crate) fn remove_from_live_table<Table, G, I, L, Remove>(
     )
 }
 
+/// Authorize removal only for the requested key and selected allocation.
+pub(crate) fn matches_registry_removal<K, L, SameKey, SameLease>(
+    key: &K, observed_key: &K, selected: &L, observed: &L,
+    same_key: SameKey, same_lease: SameLease,
+) -> (matches: bool)
+    where SameKey: FnOnce(&K, &K) -> bool, SameLease: FnOnce(&L, &L) -> bool,
+    requires
+        same_key.requires((key, observed_key)),
+        same_key.ensures((key, observed_key), true) ==> same_lease.requires((selected, observed)),
+    ensures
+        matches ==> same_key.ensures((key, observed_key), true)
+            && same_lease.ensures((selected, observed), true),
+        !matches ==> same_key.ensures((key, observed_key), false)
+            || (same_key.ensures((key, observed_key), true)
+                && same_lease.ensures((selected, observed), false)),
+{
+    same_key(key, observed_key) && same_lease(selected, observed)
+}
+
 /// Confirm removal and absence while retaining the same publication guard.
 #[expect(clippy::too_many_arguments, reason = "name each verified observation and error while retaining the same registry guard")]
 pub(crate) fn confirm_locked_registry_retirement<Table, G, I, L, E, Remove, IsAbsent, Missing, Present>(
