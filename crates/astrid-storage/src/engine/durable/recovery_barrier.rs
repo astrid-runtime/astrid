@@ -94,6 +94,20 @@ pub(super) fn retire_recovered_wal<S, W, E, Checkpoint>(
     }
 }
 
+/// Check the bound writer before any retirement effects can run.
+pub(super) fn checkpoint_matching_wal<W,E,Checkpoint>(
+    writer:W,matches:bool,mismatch:E,checkpoint:Checkpoint,
+) -> (out:Result<W,E>)
+    where Checkpoint:FnOnce(W)->Result<W,E>,
+    requires matches ==> checkpoint.requires((writer,)),
+    ensures if matches { checkpoint.ensures((writer,),out) } else { out==Err(mismatch) },
+{
+    if !matches {
+        return Err(mismatch);
+    }
+    checkpoint(writer)
+}
+
 /// Open the two durable recovery inputs on the same selected volume.
 pub(super) fn open_recovery_regions<V,F,E,A,J>(
     volume:&V,open_arena:A,open_journal:J,

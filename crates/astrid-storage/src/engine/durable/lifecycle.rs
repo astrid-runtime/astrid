@@ -18,25 +18,16 @@ mod flush;
 
 type WalGuard<'a, P, I, C> = parking_lot::MutexGuard<'a, Option<super::DurableWal<P, I, C>>>;
 
-fn authority_file_matches_volume(file: &File, volume: Option<&Arc<dyn AstridVolume>>) -> bool {
-    match (file, volume) {
-        (File::Native(_), None) => true,
-        (File::Volume(file), Some(volume)) => file.shares_container(volume),
-        _ => false,
-    }
-}
-
 fn validate_flush_backing(
     files: &super::DurableFiles,
     representations: Option<&super::representations::RepresentationStore>,
     volume: Option<&Arc<dyn AstridVolume>>,
 ) -> Result<(), DurableError> {
     flush::validate_authority_backing(
-        authority_file_matches_volume(&files.arena, volume),
-        authority_file_matches_volume(&files.roots, volume),
-        representations.is_none_or(|store| {
-            store.authority_files_match(|file| authority_file_matches_volume(file, volume))
-        }),
+        files.arena.matches_volume(volume),
+        files.roots.matches_volume(volume),
+        representations
+            .is_none_or(|store| store.authority_files_match(|file| file.matches_volume(volume))),
         DurableError::InvalidRepresentationState("authority files disagree with the engine volume"),
     )
 }
@@ -359,7 +350,7 @@ where
         let wal = self.wal.lock();
         let writer = wal.as_ref().ok_or(DurableError::RequiresRecovery)?;
         flush::validate_wal_backing(
-            authority_file_matches_volume(writer.backing().get_ref(), volume.as_ref()),
+            writer.backing().get_ref().matches_volume(volume.as_ref()),
             DurableError::InvalidRepresentationState(
                 "transaction WAL disagrees with the engine volume",
             ),

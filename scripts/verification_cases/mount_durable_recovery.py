@@ -13,6 +13,11 @@ def defects():
         Path("crates/astrid-storage/src/engine/durable/recovery_barrier.rs"),
         lambda text: replace_once(text, "    checkpoint(recovered)", "    Ok(recovered)"),
     )
+    yield (
+        "volume recovery checkpoints a WAL from a different container",
+        Path("crates/astrid-storage/src/engine/durable/recovery_barrier.rs"),
+        lambda text: replace_once(text, "    if !matches {", "    if false {"),
+    )
     return [
         *mount_reservation_boot.defects(),
         (

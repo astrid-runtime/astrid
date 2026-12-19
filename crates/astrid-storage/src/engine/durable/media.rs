@@ -97,6 +97,14 @@ impl File {
             })
     }
 
+    pub(super) fn matches_volume(&self, volume: Option<&Arc<dyn AstridVolume>>) -> bool {
+        match (self, volume) {
+            (Self::Native(_), None) => true,
+            (Self::Volume(file), Some(volume)) => file.shares_container(volume),
+            _ => false,
+        }
+    }
+
     pub(in crate::engine::durable) fn try_clone(&self) -> io::Result<Self> {
         match self {
             Self::Native(file) => file.try_clone().map(Self::Native),

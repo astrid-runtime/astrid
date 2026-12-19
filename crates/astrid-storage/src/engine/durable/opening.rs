@@ -221,7 +221,7 @@ where
                             faults.as_ref(),
                         )
                     },
-                    super::recovery::checkpoint_recovered_wal,
+                    |recovered| super::recovery::checkpoint_recovered_wal(recovered, Some(volume)),
                 )
                 .map(|recovery| (identity, principal_codec, policy, faults, recovery))
             },
@@ -302,7 +302,7 @@ where
             None,
             options.faults.as_ref(),
         )
-        .and_then(super::recovery::checkpoint_recovered_wal)?;
+        .and_then(|recovered| super::recovery::checkpoint_recovered_wal(recovered, None))?;
 
         Self::from_recovered(
             Some(path),

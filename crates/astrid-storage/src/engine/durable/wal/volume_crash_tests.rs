@@ -97,6 +97,40 @@ fn flush_refuses_a_wal_from_another_volume() {
 }
 
 #[test]
+fn recovery_checkpoint_refuses_a_wal_from_another_volume() {
+    use crate::engine::durable::{NoFaults, recovery};
+
+    let directory = tempfile::tempdir().unwrap();
+    let other_directory = tempfile::tempdir().unwrap();
+    let (volume, engine) = open_volume(&directory);
+    let (other_volume, other_engine) = open_volume(&other_directory);
+    let (_, transaction) = kv_transaction("alice", None, b"retained WAL");
+    other_engine.commit(transaction).unwrap();
+    let foreign = other_engine.wal.lock().take().unwrap();
+    let region = VolumeRegion::new(WAL_FILE).unwrap();
+    let before = other_volume.region_len(&region).unwrap();
+    assert!(before > 0);
+
+    let (recovered, _) = recovery::recover_volume(
+        &volume,
+        &engine.principal_codec,
+        &engine.identity,
+        limits(),
+        true,
+        &NoFaults,
+    )
+    .unwrap();
+
+    assert!(matches!(
+        recovery::checkpoint_recovered_wal((recovered, Some(foreign)), Some(&volume)),
+        Err(DurableError::InvalidRepresentationState(
+            "recovered WAL disagrees with the recovery volume"
+        ))
+    ));
+    assert_eq!(other_volume.region_len(&region).unwrap(), before);
+}
+
+#[test]
 fn failed_recovery_root_flush_preserves_committed_wal_for_reopen() {
     let directory = tempfile::tempdir().unwrap();
     let volume: Arc<dyn AstridVolume> =

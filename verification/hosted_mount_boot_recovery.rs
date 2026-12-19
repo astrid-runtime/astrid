@@ -554,6 +554,7 @@ fn boot_mount_volume_after_wal_checkpoint(
     ensures out == match replay {
         Err(error) => Err(error),
         Ok((state, None)) => Ok((volume, state, None)),
+        Ok((_, Some(backing))) if backing != volume => Err(255u8),
         Ok((state, Some(_))) => match checkpoint {
             Ok(writer) => Ok((volume, state, Some(writer))),
             Err(error) => Err(error),
@@ -567,6 +568,7 @@ fn boot_mount_volume_after_wal_checkpoint(
             ensures recovered == match replay {
                 Err(error) => Err(error),
                 Ok((state, None)) => Ok((state, None)),
+                Ok((_, Some(backing))) if backing != volume => Err(255u8),
                 Ok((state, Some(_))) => match checkpoint {
                     Ok(writer) => Ok((state, Some(writer))),
                     Err(error) => Err(error),
@@ -581,6 +583,7 @@ fn boot_mount_volume_after_wal_checkpoint(
                 |(state, wal): (u64, Option<u64>)| -> (out: Result<(u64, Option<u64>), u8>)
                     ensures out == match wal {
                         None => Ok((state, None)),
+                        Some(backing) if backing != volume => Err(255u8),
                         Some(_) => match checkpoint {
                             Ok(writer) => Ok((state, Some(writer))),
                             Err(error) => Err(error),
@@ -589,9 +592,17 @@ fn boot_mount_volume_after_wal_checkpoint(
                 {
                     crate::recovery_barrier::retire_recovered_wal(
                         state, wal,
-                        |_: u64| -> (result: Result<u64, u8>)
-                            ensures result == checkpoint,
-                        { checkpoint },
+                        |writer: u64| -> (result: Result<u64, u8>)
+                            ensures result == if writer == volume { checkpoint } else { Err(255u8) },
+                        {
+                            crate::recovery_barrier::checkpoint_matching_wal(
+                                writer,
+                                writer == volume,
+                                255u8,
+                                |_: u64| -> (result: Result<u64, u8>) ensures result == checkpoint,
+                                { checkpoint },
+                            )
+                        },
                     )
                 },
             )
@@ -622,8 +633,9 @@ fn start_mount_ingress_after_wal_recovery<Kernel, Inspect, Install, Start>(
                 ==> start.requires((&installed,)),
     ensures
         replay matches Err(error) ==> out == Err(error),
+        replay matches Ok((_, Some(backing))) && backing != volume ==> out == Err(255u8),
         match (replay, checkpoint) {
-            (Ok((_, Some(_))), Err(error)) => out == Err(error),
+            (Ok((_, Some(backing))), Err(error)) if backing == volume => out == Err(error),
             _ => true,
         },
         out matches Ok(kernel) ==> {
@@ -635,8 +647,8 @@ fn start_mount_ingress_after_wal_recovery<Kernel, Inspect, Install, Start>(
                 && match replay {
                     Err(_) => false,
                     Ok((original, None)) => state == original && writer.is_none(),
-                    Ok((original, Some(_))) => checkpoint matches Ok(updated)
-                        && state == original && writer == Some(updated),
+                    Ok((original, Some(backing))) => backing == volume && (checkpoint matches Ok(updated)
+                        && state == original && writer == Some(updated)),
                 }
         },
 {

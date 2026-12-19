@@ -402,27 +402,38 @@ thread_local! {
 
 pub(super) fn checkpoint_recovered_wal<P, I, C>(
     (recovered, wal): RecoveredWal<P, I, C>,
+    volume: Option<&Arc<dyn AstridVolume>>,
 ) -> Result<RecoveredWal<P, I, C>, DurableError>
 where
     P: Clone + Ord,
     I: PersistentObjectIdentity,
     C: PrincipalCodec<P>,
 {
-    super::recovery_barrier::retire_recovered_wal(recovered, wal, |mut writer| {
-        #[cfg(test)]
-        WAL_RETIREMENT_TEST_HOOK.with(|hook| {
-            if let Some(hook) = hook.get() {
-                hook(false);
-            }
-        });
-        writer.checkpoint().map_err(wal_durable_error)?;
-        #[cfg(test)]
-        WAL_RETIREMENT_TEST_HOOK.with(|hook| {
-            if let Some(hook) = hook.get() {
-                hook(true);
-            }
-        });
-        Ok(writer)
+    super::recovery_barrier::retire_recovered_wal(recovered, wal, |writer| {
+        let matches = writer.backing().get_ref().matches_volume(volume);
+        super::recovery_barrier::checkpoint_matching_wal(
+            writer,
+            matches,
+            DurableError::InvalidRepresentationState(
+                "recovered WAL disagrees with the recovery volume",
+            ),
+            |mut writer| {
+                #[cfg(test)]
+                WAL_RETIREMENT_TEST_HOOK.with(|hook| {
+                    if let Some(hook) = hook.get() {
+                        hook(false);
+                    }
+                });
+                writer.checkpoint().map_err(wal_durable_error)?;
+                #[cfg(test)]
+                WAL_RETIREMENT_TEST_HOOK.with(|hook| {
+                    if let Some(hook) = hook.get() {
+                        hook(true);
+                    }
+                });
+                Ok(writer)
+            },
+        )
     })
 }
 
@@ -603,7 +614,10 @@ where
                             Some(self.faults.as_ref()),
                             wal,
                         )?;
-                        prepared.finish(|wal| checkpoint_recovered_wal((recovered, wal)))
+                        let volume = self.volume.read().clone();
+                        prepared.finish(|wal| {
+                            checkpoint_recovered_wal((recovered, wal), volume.as_ref())
+                        })
                     })
             };
             let recovered = super::recovery_barrier::publish_recovered(recovered, |(state, _)| {
