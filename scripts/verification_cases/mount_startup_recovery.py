@@ -25,6 +25,16 @@ def defects():
         ),
     )
     yield (
+        "explicit mount sealing resolves the row without the live registry lookup",
+        Path("verification/hosted_mount_retirement_receipts.rs"),
+        lambda text: replace_once(
+            text,
+            "        table, &id, find,",
+            "        table, &id, |_: &Table, _: &u128| -> (row: Option<&'lease (u64, u64, u64)>)"
+            " ensures row == current { current },",
+        ),
+    )
+    yield (
         "explicit mount sealing ignores the observed registry row identity",
         Path("verification/hosted_mount_retirement_receipts.rs"),
         lambda text: replace_once(
@@ -39,7 +49,7 @@ def defects():
         lambda text: replace_once(
             text,
             "    let sealed = seal_bound_explicit_retirement(\n"
-            "        alias, pinned, forward, reverse, id, current, issued, cross_owner,\n"
+            "        alias, pinned, forward, reverse, table, id, find, current, issued, cross_owner,\n"
             "        changed, missing_target, denied, wrong_row, seal,\n"
             "    )?;\n"
             "    let selected_lease = sealed.into_lease();",
