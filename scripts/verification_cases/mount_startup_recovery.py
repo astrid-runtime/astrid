@@ -29,8 +29,8 @@ def defects():
         Path("verification/hosted_mount_retirement_receipts.rs"),
         lambda text: replace_once(
             text,
-            "                |selected: &(u64, u64, u64)| -> (key: u64) ensures key == selected.0 { selected.0 },",
-            "                |selected: &(u64, u64, u64)| -> (key: u64) ensures key == selected.0 { id },",
+            "                |selected: &&(u64, u64, u64)| -> (key: u128) ensures key == selected.0 as u128 { selected.0 as u128 },",
+            "                |selected: &&(u64, u64, u64)| -> (key: u128) ensures key == selected.0 as u128 { id },",
         ),
     )
     yield (
@@ -38,10 +38,9 @@ def defects():
         Path("verification/hosted_mount_retirement_receipts.rs"),
         lambda text: replace_once(
             text,
-            "    let sealed = seal_retirement_target(\n"
-            "        admitted,\n"
-            "        || -> (error: String) ensures error == missing_target { missing_target },\n"
-            "        seal,\n"
+            "    let sealed = seal_bound_explicit_retirement(\n"
+            "        alias, pinned, forward, reverse, id, current, issued, cross_owner,\n"
+            "        changed, missing_target, denied, wrong_row, seal,\n"
             "    )?;\n"
             "    let selected_lease = sealed.into_lease();",
             "    let selected_lease = lease;",
