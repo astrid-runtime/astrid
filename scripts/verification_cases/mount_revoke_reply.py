@@ -7,6 +7,13 @@ from .common import replace_once
 
 def defects():
     yield (
+        "mount reply read trace accepts different bytes of the same length",
+        Path("verification/hosted_mount_reply_delivery.rs"),
+        lambda text: replace_once(
+            text, "        if expected != chunk { return None; }", "",
+        ),
+    )
+    yield (
         "native client accounts for a short read as the entire offered suffix",
         Path("crates/astrid-uplink/src/frame_segments.rs"),
         lambda text: replace_once(
