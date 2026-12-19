@@ -256,8 +256,6 @@ mod mount_destination;
 mod storage_lease_requester;
 #[path = "../crates/astrid-kernel/src/kernel_router/admin/storage_mount_handlers/authority.rs"]
 mod mount_management_authority;
-#[path = "../crates/astrid-capabilities/src/policy/attenuation.rs"]
-mod management_attenuation;
 
 use storage_lease_requester as requester;
 

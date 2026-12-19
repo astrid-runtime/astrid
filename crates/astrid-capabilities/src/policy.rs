@@ -268,13 +268,12 @@ impl<'a> CapabilityCheck<'a> {
 
     /// The unattenuated principal decision: revokes > grants > group-inherited.
     fn principal_has(&self, profile: &ValidatedProfileFields<'_>, cap: &str) -> bool {
-        if matches_any(profile.revokes.iter().map(CapabilityPattern::as_str), cap) {
-            return false;
-        }
-        if matches_any(profile.grants.iter().map(CapabilityPattern::as_str), cap) {
-            return true;
-        }
-        self.holds_via_groups(profile, cap)
+        attenuation::principal_allows(
+            cap,
+            |cap| matches_any(profile.revokes.iter().map(CapabilityPattern::as_str), cap),
+            |cap| matches_any(profile.grants.iter().map(CapabilityPattern::as_str), cap),
+            |cap| self.holds_via_groups(profile, cap),
+        )
     }
 
     /// Whether the authenticating device's scope admits `cap`.
