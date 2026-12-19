@@ -6,6 +6,9 @@ use std::collections::BTreeMap;
 use super::{JournalRegions, read_reclaimed_window};
 use vstd::prelude::*;
 
+#[path = "reclaimed_frame_reader.rs"]
+mod reclaimed_frame_reader;
+
 verus! {
 
 /// An indexed read of one recovered legacy extent transfers the certified
@@ -72,23 +75,6 @@ impl<M:crate::hosted_volume_reclaim_region::ExtentInput> crate::hosted_volume_re
         assert(self.copied@.len()==self.length);
         crate::hosted_volume_reclaim_region::read_region_window(self.length,offset,buffer,self)
     }
-}
-
-/// Feed the sequential recovery cursor from the certified rebuilt extent.
-fn read_reclaimed_at_recovery_cursor<M:crate::hosted_volume_reclaim_region::ExtentInput>(
-    media:&M,physical:u64,length:u64,cursor:&mut u64,buffer:&mut [u8],
-    Ghost(copied):Ghost<Seq<u8>>,
-) -> (out:Result<usize,()>)
-    requires 0<length,
-        physical as int+length<=media.image().len(),
-        copied==media.image().subrange(physical as int,physical as int+length),
-    ensures out matches Ok(count) ==> count<=old(buffer).len()
-        && *final(cursor) as int==*old(cursor) as int+count
-        && (count>0 ==> final(buffer)@.take(count as int)==copied.subrange(*old(cursor) as int,*final(cursor) as int)),
-        out.is_err() ==> *final(cursor)==*old(cursor),
-{
-    let input=ReclaimedInput {media,physical,length,copied:Ghost(copied)};
-    crate::hosted_volume_read_cursor::read(&input,cursor,buffer,|| ())
 }
 
 /// Read a journal and arena range through the rebuilt image's exact

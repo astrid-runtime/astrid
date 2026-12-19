@@ -24,7 +24,8 @@ pub(super) trait RegionInput {
     type Error;
     spec fn image(&self) -> Seq<u8>;
     fn read_at(&self,offset:u64,buffer:&mut [u8]) -> (out:Result<usize,Self::Error>)
-        ensures out matches Ok(count) ==> count<=old(buffer).len()
+        ensures final(buffer).len()==old(buffer).len(),
+            out matches Ok(count) ==> count<=old(buffer).len()
             && (count>0 ==> offset as int+count<=self.image().len())
             && (count>0 ==> final(buffer)@.take(count as int)==self.image().subrange(offset as int,offset as int+count));
 }
@@ -36,7 +37,9 @@ pub(super) fn read<R:RegionInput,Overflow>(
     where Overflow:FnOnce()->R::Error,
     requires overflow.requires(()),
     ensures
+        final(buffer).len()==old(buffer).len(),
         out matches Ok(count) ==> count<=old(buffer).len()
+            && (count>0 ==> *final(cursor) as int<=region.image().len())
             && *final(cursor) as int==*old(cursor) as int+count as int
             && (count>0 ==> final(buffer)@.take(count as int)==region.image().subrange(*old(cursor) as int,*final(cursor) as int)),
         out.is_err() ==> *final(cursor)==*old(cursor),

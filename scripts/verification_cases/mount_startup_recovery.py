@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "recovered journal frame reader accepts an incomplete payload",
+        Path("verification/hosted_reclaim_crash/reclaimed_frame_reader.rs"),
+        lambda text: replace_once(
+            text,
+            "        if count!=capacity { return Err(()); }",
+            "        if false { return Err(()); }",
+        ),
+    )
+    yield (
         "hosted region read reports bytes without copying the bounded window",
         Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
         lambda text: replace_once(
