@@ -394,22 +394,22 @@ proof fn mount_registry_suffix_after_selected_removal<L>(
 }
 
 // Project a native conditional removal into the corresponding history step.
-fn record_selected_mount_removal<G, L, Remove>(
-    guard: &G, key: &u128, selected: &L, remove: Remove,
+fn record_selected_mount_removal<Table, G, L, Remove>(
+    table: &Table, guard: &G, key: &u128, selected: &L, remove: Remove,
     Ghost(before): Ghost<Map<u128, L>>,
 ) -> (out: (bool, Ghost<Map<u128, L>>))
-    where Remove: FnOnce(&G, &u128, &L) -> Option<L>,
-    requires remove.requires((guard, key, selected)),
-        forall|row: L| #[trigger] remove.ensures((guard, key, selected), Some(row))
+    where Remove: FnOnce(&Table, &G, &u128, &L) -> Option<L>,
+    requires remove.requires((table, guard, key, selected)),
+        forall|row: L| #[trigger] remove.ensures((table, guard, key, selected), Some(row))
             ==> row == *selected && before.get(*key) == Some(row),
-        remove.ensures((guard, key, selected), None) ==> before.get(*key) != Some(*selected),
+        remove.ensures((table, guard, key, selected), None) ==> before.get(*key) != Some(*selected),
     ensures
         out.1@ == mount_registry_after(before, seq![MountRegistryChange::RemoveObserved(*key, *selected)]),
         out.0 ==> out.1@ == before.remove(*key)
-            && remove.ensures((guard, key, selected), Some(*selected)),
-        !out.0 ==> out.1@ == before && remove.ensures((guard, key, selected), None),
+            && remove.ensures((table, guard, key, selected), Some(*selected)),
+        !out.0 ==> out.1@ == before && remove.ensures((table, guard, key, selected), None),
 {
-    let removed = crate::mount_retirement::removed_selected_row(guard, key, selected, remove);
+    let removed = crate::mount_retirement::remove_from_live_table(table, guard, key, selected, remove);
     let ghost after = if removed { before.remove(*key) } else { before };
     proof {
         reveal_with_fuel(mount_registry_after, 2);
@@ -429,14 +429,14 @@ fn live_retirement_refuses_later_registry_lookup<L, Table, Guard, Row, Remove, G
     Ghost(shard): Ghost<Map<u128, L>>, Ghost(value): Ghost<spec_fn(Row) -> L>,
     get: Get, copy_lease: CopyLease, authorize: Authorize,
 ) -> (result: Result<Option<L>, String>)
-    where Remove: FnOnce(&Guard, &u128, &L) -> Option<L>,
+    where Remove: FnOnce(&Table, &Guard, &u128, &L) -> Option<L>,
         Get: FnOnce(&Table, &u128) -> Option<Row>, CopyLease: FnOnce(&Row) -> L,
         Authorize: FnOnce(L) -> Result<L, String>,
     requires
         before.get(retired) == Some(allocation),
-        remove.requires((guard, &retired, &allocation)),
-        !remove.ensures((guard, &retired, &allocation), None),
-        forall|row: L| #[trigger] remove.ensures((guard, &retired, &allocation), Some(row))
+        remove.requires((table, guard, &retired, &allocation)),
+        !remove.ensures((table, guard, &retired, &allocation), None),
+        forall|row: L| #[trigger] remove.ensures((table, guard, &retired, &allocation), Some(row))
             ==> row == allocation,
         expected_after == mount_registry_after(
             before, seq![MountRegistryChange::RemoveObserved(retired, allocation)],
@@ -454,12 +454,12 @@ fn live_retirement_refuses_later_registry_lookup<L, Table, Guard, Row, Remove, G
         forall|row: &Row, lease: L| #[trigger] copy_lease.ensures((row,), lease)
             ==> lease == value(*row),
     ensures result == Ok(None), get.ensures((table, &retired), None),
-        remove.ensures((guard, &retired, &allocation), Some(allocation)),
+        remove.ensures((table, guard, &retired, &allocation), Some(allocation)),
 {
     let (removed, Ghost(after)) =
-        record_selected_mount_removal(guard, &retired, &allocation, remove, Ghost(before));
+        record_selected_mount_removal(table, guard, &retired, &allocation, remove, Ghost(before));
     assert(removed);
-    assert(remove.ensures((guard, &retired, &allocation), Some(allocation)));
+    assert(remove.ensures((table, guard, &retired, &allocation), Some(allocation)));
     assert(after == expected_after);
     proof {
         mount_registry_suffix_after_selected_removal(before, after, retired, allocation, changes);

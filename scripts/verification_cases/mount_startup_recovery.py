@@ -21,7 +21,7 @@ def defects():
         lambda text: replace_once(
             text,
             "    let (removed, Ghost(after)) =\n"
-            "        record_selected_mount_removal(guard, &retired, &allocation, remove, Ghost(before));",
+            "        record_selected_mount_removal(table, guard, &retired, &allocation, remove, Ghost(before));",
             "    let (removed, Ghost(after)) = (true, Ghost(expected_after));",
         ),
     )

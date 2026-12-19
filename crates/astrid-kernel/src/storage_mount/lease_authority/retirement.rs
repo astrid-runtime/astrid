@@ -420,6 +420,26 @@ pub(crate) fn removed_selected_row<G, I, L, Remove>(
     true
 }
 
+/// Remove from the table selected by the caller while borrowing its write guard.
+pub(crate) fn remove_from_live_table<Table, G, I, L, Remove>(
+    table: &Table, guard: &G, id: &I, selected: &L, remove: Remove,
+) -> (removed: bool)
+    where Remove: FnOnce(&Table, &G, &I, &L) -> Option<L>,
+    requires remove.requires((table, guard, id, selected)),
+        forall|row: L| #[trigger] remove.ensures((table, guard, id, selected), Some(row))
+            ==> row == *selected,
+    ensures removed ==> remove.ensures((table, guard, id, selected), Some(*selected)),
+        !removed ==> remove.ensures((table, guard, id, selected), None),
+{
+    removed_selected_row(
+        guard, id, selected,
+        |locked: &G, key: &I, lease: &L| -> (row: Option<L>)
+            requires *locked == *guard, *key == *id, *lease == *selected,
+            ensures remove.ensures((table, locked, key, lease), row),
+        { remove(table, locked, key, lease) },
+    )
+}
+
 /// Confirm removal and absence while retaining the same publication guard.
 pub(crate) fn confirm_locked_registry_retirement<G, I, L, E, Remove, IsAbsent, Missing, Present>(
     guard: &G, id: &I, lease: &L, remove: Remove, is_absent: IsAbsent, missing: Missing, present: Present,

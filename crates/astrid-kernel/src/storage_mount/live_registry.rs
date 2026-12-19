@@ -44,12 +44,14 @@ impl LiveMounts {
         id: &StorageMountId,
         selected: &Lease,
     ) -> bool {
-        super::lease_authority::retirement::removed_selected_row(
+        super::lease_authority::retirement::remove_from_live_table(
+            self,
             reservations,
             id,
             selected,
-            |_, key, lease| {
-                self.entries
+            |table, _, key, lease| {
+                table
+                    .entries
                     .remove_if(key, |_, current| Arc::ptr_eq(current, lease))
                     .map(|(_, removed)| removed)
             },
