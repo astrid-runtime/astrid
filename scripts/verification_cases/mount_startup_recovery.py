@@ -38,8 +38,8 @@ def defects():
         Path("verification/hosted_mount_registry_history.rs"),
         lambda text: replace_once(
             text,
-            "        let entry = observe_mount_shard(installed, key, get, copy_lease, Ghost(shard), Ghost(value));",
-            "        let entry: Option<L> = None;",
+            "        crate::storage_lease_requester::observe_row(installed, key, get, copy_lease, Ghost(None))",
+            "        None",
         ),
     )
     yield (
