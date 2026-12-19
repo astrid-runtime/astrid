@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "restarted mount grant collection ignores the pinned policy snapshot",
+        Path("verification/hosted_wal_mount_startup.rs"),
+        lambda text: replace_once(
+            text,
+            "        { snapshot.allows(name.as_bytes()) };",
+            "        { false };",
+        ),
+    )
+    yield (
         "restarted mount checks the device allow list for a deny",
         Path("verification/hosted_wal_mount_startup.rs"),
         lambda text: replace_once(

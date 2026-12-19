@@ -1,5 +1,6 @@
 //! Refine the guarded System lookup from the recovered journal history.
 use super::*;
+use vstd::string::StringSliceAdditionalSpecFns;
 
 verus! {
 
@@ -548,9 +549,11 @@ impl ReplayedMountStartup {
                 &&& exists|snapshot:RestartMountPolicy<'a>| {
                     let grants=witness@.3;
                     &&& #[trigger] policy.ensures((caller,retired,transport_uid),Ok(snapshot))
-                    &&& grants.full==snapshot.permits(b"storage:mount"@)
-                    &&& grants.write==(snapshot.permits(b"storage:mount:write"@)
-                        || snapshot.permits(b"storage:mount:system:write"@))
+                    &&& grants.full==snapshot.permits("storage:mount".spec_bytes())
+                    &&& grants.read==(snapshot.permits("storage:mount:read".spec_bytes())
+                        || snapshot.permits("storage:mount:system:read".spec_bytes()))
+                    &&& grants.write==(snapshot.permits("storage:mount:write".spec_bytes())
+                        || snapshot.permits("storage:mount:system:write".spec_bytes()))
                 }
                 &&& result==(Err(false),Err(false),Err(false))
                 &&& (transport_uid.is_some() ==> captured==Some(transport_uid))
@@ -577,11 +580,21 @@ impl ReplayedMountStartup {
             return Err(());
         }
         let snapshot=policy(caller,requested,transport_uid)?;
-        let grants=crate::mount_management_authority::MountGrants {
-            full:snapshot.allows(b"storage:mount"),
-            read:snapshot.allows(b"storage:mount:read") || snapshot.allows(b"storage:mount:system:read"),
-            write:snapshot.allows(b"storage:mount:write") || snapshot.allows(b"storage:mount:system:write"),
-        };
+        let effective=|name:&str| -> (allowed:bool)
+            ensures allowed==snapshot.permits(name.spec_bytes()),
+        { snapshot.allows(name.as_bytes()) };
+        let grants=crate::mount_management_authority::MountGrants::from_capabilities(effective);
+        assert(effective.ensures(("storage:mount",),grants.full));
+        let ghost (read_cap,system_read)=choose|read:bool,system:bool|
+            effective.ensures(("storage:mount:read",),read)
+                && effective.ensures(("storage:mount:system:read",),system) && grants.read==(read || system);
+        assert(grants.read==(snapshot.permits("storage:mount:read".spec_bytes())
+            || snapshot.permits("storage:mount:system:read".spec_bytes())));
+        let ghost (write_cap,system_write)=choose|write:bool,system:bool|
+            effective.ensures(("storage:mount:write",),write)
+                && effective.ensures(("storage:mount:system:write",),system) && grants.write==(write || system);
+        assert(grants.write==(snapshot.permits("storage:mount:write".spec_bytes())
+            || snapshot.permits("storage:mount:system:write".spec_bytes())));
         crate::management_caller_uid::finish_management(caller,transport_uid,retiring,after_policy)
             .map_err(|_| ())?;
         let namespace=self.floor.namespace;
