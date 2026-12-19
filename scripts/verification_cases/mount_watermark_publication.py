@@ -312,6 +312,15 @@ def defects():
             ),
         ),
         (
+            "WAL mount watermark reports success after receipt delivery is lost",
+            Path("verification/hosted_wal_prepared_batch.rs"),
+            lambda text: replace_once(
+                text,
+                "        delivered, predecessor, totals, version, Ghost(rows),",
+                "        true, predecessor, totals, version, Ghost(rows),",
+            ),
+        ),
+        (
             "watermark CAS reports success without the caller receiving the durable acknowledgement",
             Path("verification/hosted_kv_root_publication.rs"),
             lambda text: replace_once(

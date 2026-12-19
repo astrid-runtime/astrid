@@ -352,6 +352,47 @@ fn acknowledge_published_root<M:crate::positional_read::Media>(
     crate::commit_outcome::Acknowledged::new(outcome,Some(publication.group.descriptor))
 }
 
+/// Release the advancing watermark only through the root and descriptor
+/// returned by the checked WAL publication.
+fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media>(
+    publication: &Publication<M>, prepared: &crate::root_transition::PreparedRoot<u64, RootState>,
+    owner_name: Ghost<spec_fn(u64) -> Seq<u8>>, writer: &mut BTreeMap<u64, RootState>,
+    graph: &crate::hosted_kv_root_publication::Graph<u64>, system: u64, previous: RootState,
+    namespace: u64, sequence: u64, delivered: bool,
+    predecessor: &crate::delta_writer::DeltaPredecessor, totals: crate::checkpoint_totals::NodeTotals,
+    version: crate::ObjectFormatVersion, Ghost(rows): Ghost<Seq<crate::delta_mutation::Mutation>>,
+) -> (out: Result<Option<u64>, u8>)
+    requires
+        btree_map_inv(old(writer)), obeys_cmp::<u64>(), obeys_cmp_concrete_eq::<u64>(),
+        vstd::pervasive::obeys_clone_eq::<u64>(),
+        prepared.binding().0 == system,
+        (owner_name@)(system) == publication.journal.principal@,
+        prepared.binding().1 == Some(previous),
+        prepared.binding().1 == publication.journal.expected,
+        prepared.binding().2 == publication.journal.replacement,
+        publication.group.roots.len() == 1,
+        prepared.binding().3@ == publication.group.roots@[0].body@,
+        graph.links(system, Some(previous), graph.records@[graph.component], version),
+        graph.selected.binding().2 == publication.journal.replacement,
+        sequence < u64::MAX,
+        crate::delta_writer::encodes(graph.records@[graph.component], version,
+            predecessor.head, predecessor.depth, predecessor.bytes, rows, totals),
+        rows.len() == 1, rows[0].key@ == crate::hosted_mount_generation::mount_watermark_address(),
+        rows[0].value matches Some(crate::checkpoint_value::ValueSlot::Inline(bytes))
+            && crate::mount_watermark_codec::decoded_mount_watermark(bytes@)
+                == Some((namespace, (sequence + 1) as u64)),
+    ensures
+        btree_map_inv(final(writer)),
+        final(writer)@ == old(writer)@.insert(system, publication.journal.replacement),
+        out == if delivered { Ok(Some((sequence + 1) as u64)) } else { Ok(None) },
+{
+    let ack = acknowledge_published_root(publication, prepared, owner_name, writer, 0);
+    crate::hosted_kv_root_publication::finish_watermark_from_durable_ack(
+        graph, &system, previous, namespace, sequence, ack, publication.group.descriptor,
+        delivered, predecessor, totals, version, Ghost(rows),
+    )
+}
+
 enum RecoveryError<E,A> { Arena(ArenaError<A>), Compression(usize,E), References(usize), Closure(crate::frontier::JournalFlush<()>,crate::closure_walk::Failure<ObjectId,ObjectId>) }
 
 spec fn codec_failure<E,D:Fn(&[u8],usize)->Result<Vec<u8>,E>>(block:Seq<u8>,size:usize,decode:D,error:E) -> bool {

@@ -603,20 +603,20 @@ pub(crate) fn read_acknowledged_system_watermark<P,D,C,H,Load,W>(
         Ghost(arena),Ghost(index),Ghost(rows),Ghost(expected))
 }
 
-/// Bind the commit group's journal acknowledgement and its exact System
+/// Bind the commit group's durable acknowledgement and its exact System
 /// delta to the durable reservation step, even when delivery is lost.
 #[verifier::spinoff_prover]
-fn acknowledge_durable_watermark_step<P,W>(
+fn acknowledge_durable_watermark_step<P, Publication>(
     graph:&Graph<P>, system:&P, previous:RootState, namespace:u64, sequence:u64,
-    ack:crate::commit_outcome::Acknowledged<crate::group_receipt::Publication<crate::ArenaLocation,W>>,
-    frame:crate::ArenaLocation, registry_checked:bool, delivered:bool,
+    ack:crate::commit_outcome::Acknowledged<Publication>,
+    publication:Publication, registry_checked:bool, delivered:bool,
     predecessor:&crate::delta_writer::DeltaPredecessor, totals:crate::checkpoint_totals::NodeTotals,
     version:ObjectFormatVersion, Ghost(rows):Ghost<Seq<crate::delta_mutation::Mutation>>,
 ) -> (out:(crate::hosted_mount_id_history::DurableMountRoot,Option<u64>))
     requires
         graph.links(*system,Some(previous),graph.records@[graph.component],version),
         ack.binding().0.binding().0==graph.selected.binding().2,
-        ack.binding().1==Some(crate::group_receipt::Publication::Journal(frame)),
+        ack.binding().1==Some(publication),
         registry_checked,
         sequence<u64::MAX,
         crate::delta_writer::encodes(graph.records@[graph.component],version,
@@ -650,17 +650,17 @@ fn acknowledge_durable_watermark_step<P,W>(
 
 /// Compose the exact staged watermark replacement with the durable worker
 /// acknowledgement before releasing the successful CAS result.
-fn finish_watermark_from_durable_ack<P, W>(
+pub(super) fn finish_watermark_from_durable_ack<P, Publication>(
     graph: &Graph<P>, system: &P, previous: RootState, namespace: u64, sequence: u64,
-    ack: crate::commit_outcome::Acknowledged<crate::group_receipt::Publication<crate::ArenaLocation, W>>,
-    frame: crate::ArenaLocation, delivered: bool,
+    ack: crate::commit_outcome::Acknowledged<Publication>,
+    publication: Publication, delivered: bool,
     predecessor: &crate::delta_writer::DeltaPredecessor, totals: crate::checkpoint_totals::NodeTotals,
     version: ObjectFormatVersion, Ghost(rows): Ghost<Seq<crate::delta_mutation::Mutation>>,
 ) -> (result: Result<Option<u64>, u8>)
     requires
         graph.links(*system, Some(previous), graph.records@[graph.component], version),
         ack.binding().0.binding().0 == graph.selected.binding().2,
-        ack.binding().1 == Some(crate::group_receipt::Publication::Journal(frame)),
+        ack.binding().1 == Some(publication),
         sequence < u64::MAX,
         crate::delta_writer::encodes(graph.records@[graph.component], version,
             predecessor.head, predecessor.depth, predecessor.bytes, rows, totals),
@@ -673,10 +673,10 @@ fn finish_watermark_from_durable_ack<P, W>(
         result matches Ok(Some(next)) ==> next > sequence
             && graph.selected.binding().1 == Some(previous)
             && ack.binding().0.binding().0 == graph.selected.binding().2
-            && ack.binding().1 == Some(crate::group_receipt::Publication::Journal(frame)),
+            && ack.binding().1 == Some(publication),
 {
     let (_, accepted) = acknowledge_durable_watermark_step(
-        graph, system, previous, namespace, sequence, ack, frame, true, delivered,
+        graph, system, previous, namespace, sequence, ack, publication, true, delivered,
         predecessor, totals, version, Ghost(rows),
     );
     let next = sequence + 1;
