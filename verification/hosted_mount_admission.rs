@@ -1022,7 +1022,8 @@ proof fn mount_registry_prefixes_preserve_durable_retirement<L>(
 fn retired_lookup_after_mount_registry_history<L, Table, Lookup, Authorize>(
     retired: u128, retired_sequence: u64, recovered: u64, table: &Table,
     Ghost(initial): Ghost<Map<u128, L>>, Ghost(changes): Ghost<Seq<MountRegistryChange<L>>>,
-    Ghost(shard): Ghost<Map<u128, L>>, lookup: Lookup, authorize: Authorize,
+    Ghost(observed_after): Ghost<int>, Ghost(shard): Ghost<Map<u128, L>>,
+    lookup: Lookup, authorize: Authorize,
 ) -> (result: Result<Option<L>, String>)
     where Lookup: FnOnce(&Table, &u128) -> Option<L>, Authorize: FnOnce(L) -> Result<L, String>,
     requires
@@ -1035,21 +1036,22 @@ fn retired_lookup_after_mount_registry_history<L, Table, Lookup, Authorize>(
                 ((key & 0x3fff_ffff_ffff_ffff) | (((key >> 64) & 3) << 62)) > recovered as u128,
             MountRegistryChange::RemoveObserved(..) => true,
         },
-        shard.contains_key(retired) == mount_registry_after(initial, changes).contains_key(retired),
-        shard.contains_key(retired) ==> shard[retired] == mount_registry_after(initial, changes)[retired],
+        0 <= observed_after <= changes.len(),
+        shard.contains_key(retired) == mount_registry_after(initial, changes.take(observed_after)).contains_key(retired),
+        shard.contains_key(retired) ==> shard[retired] == mount_registry_after(initial, changes.take(observed_after))[retired],
         lookup.requires((table, &retired)),
         forall|observed: Option<L>| #[trigger] lookup.ensures((table, &retired), observed)
             ==> observed == shard.get(retired),
     ensures result == Ok(None), lookup.ensures((table, &retired), None),
 {
     proof {
-        mount_registry_history_preserves_durable_retirement(
+        mount_registry_prefixes_preserve_durable_retirement(
             initial, changes, retired, retired_sequence, recovered,
         );
         assert forall|entry: L| #[trigger] lookup.ensures((table, &retired), Some(entry))
             implies false by {
             mount_shard_lookup_refines_registry(
-                mount_registry_after(initial, changes), shard, retired, Some(entry),
+                mount_registry_after(initial, changes.take(observed_after)), shard, retired, Some(entry),
             );
         };
     }
