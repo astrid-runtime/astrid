@@ -185,6 +185,47 @@ fn observed_native_replacement_refuses_retirement<Lookup, Cleanup, Remove>(
     )
 }
 
+// A successful receipt for an observed live allocation requires
+// cleaning that allocation and confirming removal of the same key.
+fn retire_observed_native_mount<Lookup, Cleanup, Remove>(
+    id: u128, allocation: u64, replaced: String,
+    lookup: Lookup, cleanup: Cleanup, remove: Remove,
+) -> (receipt: Result<u128, String>)
+    where Lookup: FnOnce(&u128) -> Option<u64>,
+        Cleanup: FnOnce(&u64) -> Result<(), String>,
+        Remove: FnOnce(&u128, &u64) -> Result<(), String>,
+    requires
+        lookup.requires((&id,)),
+        forall|observed: Option<u64>| #[trigger] lookup.ensures((&id,), observed)
+            ==> observed == Some(allocation),
+        cleanup.requires((&allocation,)),
+        cleanup.ensures((&allocation,), Ok(())) ==> remove.requires((&id, &allocation)),
+    ensures
+        lookup.ensures((&id,), Some(allocation)),
+        receipt matches Ok(retired) ==> retired == id
+            && cleanup.ensures((&allocation,), Ok(()))
+            && remove.ensures((&id, &allocation), Ok(())),
+{
+    use crate::mount_retirement::{RegistryObservation, observe_cleanup_and_acknowledge};
+    observe_cleanup_and_acknowledge(
+        id, &allocation,
+        |actual: &u128, selected: &u64| -> (observation: RegistryObservation)
+            requires *actual == id, *selected == allocation,
+            ensures observation is Selected, lookup.ensures((actual,), Some(allocation)),
+        {
+            let current = lookup(actual);
+            assert(lookup.ensures((actual,), current));
+            RegistryObservation::observe(
+                current, selected,
+                |stored: &u64, retiring: &u64| -> (same: bool)
+                    ensures same == (*stored == *retiring)
+                { *stored == *retiring },
+            )
+        },
+        replaced, cleanup, remove,
+    )
+}
+
 // A successful wait for the original pipe to disappear cannot authorize
 // removal when the registry now contains a different allocation.
 fn windows_endpoint_retry_refuses_replacement<Cleanup, Remove>(
