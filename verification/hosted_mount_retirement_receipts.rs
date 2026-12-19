@@ -589,9 +589,10 @@ fn cleanup_runs_on_the_retired_lease_paths<'a, Unlink, Prepare, Manifest, Direct
 // A success for a selected row requires filesystem completion for that row
 // before the guarded registry removal can issue the receipt. A supplied
 // endpoint result is the Windows observation. Unix has no pipe wait.
-fn selected_retirement_receipt_carries_filesystem_effects<Table, Guard, Lookup, Unlink, Prepare, Manifest, Directory, Remove, IsAbsent, Exit, Probe, Elapsed, SelectExit>(
+fn selected_retirement_receipt_carries_filesystem_effects<'work, Table, Guard, Lookup, Unlink, Prepare, Manifest, Directory, Remove, IsAbsent, Exit, Probe, Elapsed, SelectExit, ReadCallbacks, ReadConnections>(
     table: &Table, guard: &Guard, id: u128, lease: &(u64, u64, u64),
-    callbacks: &crate::runtime_work_state::State, connections: &crate::runtime_work_state::State,
+    callbacks: &'work crate::runtime_work_state::State, connections: &'work crate::runtime_work_state::State,
+    read_callbacks: ReadCallbacks, read_connections: ReadConnections,
     callback_gate: u64, connection_gate: u64,
     callback_observed_gate: u64, connection_observed_gate: u64,
     endpoint: Option<&(u64, u64, u64)>, probe: Probe,
@@ -601,7 +602,9 @@ fn selected_retirement_receipt_carries_filesystem_effects<Table, Guard, Lookup, 
     lookup: Lookup, unlink: Unlink, prepare: Prepare, manifest: Manifest, directory: Directory, remove: Remove, is_absent: IsAbsent,
     missing: String, present: String,
 ) -> (receipt: Result<u128, String>)
-    where SelectExit: FnOnce(&(u64, u64, u64)) -> Result<Exit, ()>,
+    where ReadCallbacks: FnOnce(u64) -> &'work crate::runtime_work_state::State,
+        ReadConnections: FnOnce(u64) -> &'work crate::runtime_work_state::State,
+        SelectExit: FnOnce(&(u64, u64, u64)) -> Result<Exit, ()>,
         Probe: FnOnce(u64) -> Result<Result<(), String>, Elapsed>,
         Lookup: FnOnce(&Table, &Guard, &u128) -> Option<(u64, u64, u64)>,
         Unlink: FnOnce(&u64) -> Result<(), String>, Prepare: FnOnce(&u64) -> Result<(), String>,
@@ -609,6 +612,12 @@ fn selected_retirement_receipt_carries_filesystem_effects<Table, Guard, Lookup, 
         Remove: FnOnce(&Table, &Guard, &u128, &(u64, u64, u64)) -> bool,
         IsAbsent: FnOnce(&Table, &Guard, &u128) -> bool,
     requires
+        read_callbacks.requires((callback_observed_gate,)),
+        read_connections.requires((connection_observed_gate,)),
+        forall|state: &'work crate::runtime_work_state::State|
+            #[trigger] read_callbacks.ensures((callback_observed_gate,), state) ==> state == callbacks,
+        forall|state: &'work crate::runtime_work_state::State|
+            #[trigger] read_connections.ensures((connection_observed_gate,), state) ==> state == connections,
         select_exit.requires((listener,)),
         forall|observed: Result<Exit, ()>| #[trigger] select_exit.ensures((listener,), observed) ==> observed == *exit,
         endpoint matches Some(probed) ==> probe.requires((probed.2,))
@@ -631,6 +640,8 @@ fn selected_retirement_receipt_carries_filesystem_effects<Table, Guard, Lookup, 
         wait_result matches Ok(Err(error)) ==> (endpoint.is_some() ==> receipt == Err(error)),
         (endpoint.is_none() || wait_result == Ok(Ok(()))) ==> {
             &&& select_exit.ensures((listener,), *exit)
+            &&& read_callbacks.ensures((callback_observed_gate,), callbacks)
+            &&& read_connections.ensures((connection_observed_gate,), connections)
             &&& {
             let endpoint_matches = match endpoint { None => true, Some(probed) => probed == lease };
             let drained = callbacks.parts() == (true, 0usize) && connections.parts() == (true, 0usize)
@@ -695,6 +706,10 @@ fn selected_retirement_receipt_carries_filesystem_effects<Table, Guard, Lookup, 
     let (observed_listener, observed_exit) = select_listener_exit(listener, select_exit);
     assert(select_exit.ensures((listener,), observed_exit));
     let listener_exit = ListenerExited::observe(observed_listener, &observed_exit);
+    let observed_callbacks = read_callbacks(callback_observed_gate);
+    let observed_connections = read_connections(connection_observed_gate);
+    assert(read_callbacks.ensures((callback_observed_gate,), observed_callbacks));
+    assert(read_connections.ensures((connection_observed_gate,), observed_connections));
     let callback_matches = callback_observed_gate == callback_gate;
     let connection_matches = connection_observed_gate == connection_gate;
     let drained = acknowledge_observed_listener(
@@ -708,7 +723,7 @@ fn selected_retirement_receipt_carries_filesystem_effects<Table, Guard, Lookup, 
                 && callback_matches && connection_matches { Some(subject) } else { None },
         {
             crate::hosted_runtime_work::refuse_mismatched_mount_drain(
-                callbacks, connections, callback_matches, connection_matches, subject,
+                observed_callbacks, observed_connections, callback_matches, connection_matches, subject,
             )
         },
     );

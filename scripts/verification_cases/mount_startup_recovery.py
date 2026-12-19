@@ -25,6 +25,15 @@ def defects():
         ),
     )
     yield (
+        "mount retirement substitutes callback drain state without observing its gate",
+        Path("verification/hosted_mount_retirement_receipts.rs"),
+        lambda text: replace_once(
+            text,
+            "    let observed_callbacks = read_callbacks(callback_observed_gate);",
+            "    let observed_callbacks = callbacks;",
+        ),
+    )
+    yield (
         "mount retirement accepts a callback drain from a different gate",
         Path("verification/hosted_mount_retirement_receipts.rs"),
         lambda text: replace_once(
