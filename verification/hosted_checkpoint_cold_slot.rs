@@ -265,7 +265,7 @@ fn read_projection_without_overlay<B, E, Read>(
     where Read: FnOnce(ObjectId, &[u8]) -> Result<Option<Vec<u8>>, E>,
     requires projection.tree == Some(root), projection.overlay.presence(key@).is_none(),
         read.requires((root, key)),
-    ensures read.ensures((root, key), out),
+    ensures projection.tree == Some(root), read.ensures((root, key), out),
 {
     assert(projection.overlay.value_at(key@).is_none());
     crate::related_selection::read_projected(&projection.overlay, key,
@@ -1047,7 +1047,11 @@ fn deny_retired_sync_from_checkpoint<'a, P: Ord, Sink: crate::group_frontier::Re
             value matches Some(bytes)
             && mount_watermark_codec::decoded_mount_watermark(bytes@) matches Some((owner, sequence))
             && owner == namespace && sequence >= retired_sequence
-            && (exists|i: int| 0 <= i < rows.len() && #[trigger] watermark_value((*rows)[i], owner, sequence)),
+            && (exists|i: int| 0 <= i < rows.len() && #[trigger] watermark_value((*rows)[i], owner, sequence))
+            && retained_watermark_route(recovered, tree,
+                (*route_levels)[0][route_indices.first()].object, *route_levels, *route_indices, validate)
+            && retained_watermark_row(recovered, *stable, *locations, scheme, version,
+                (*route_levels)[0][route_indices.first()].object, bytes@),
     {
         proof {
             crate::hosted_checkpoint_recovered_closure::retained_route_pages(
@@ -1061,8 +1065,14 @@ fn deny_retired_sync_from_checkpoint<'a, P: Ord, Sink: crate::group_frontier::Re
         )?;
         Ok(Some(bytes))
     };
-    let Ok(Some(bytes)) = read_projection_without_overlay(&projection, key, root, read)
-        else { return (Err(recovery_failed), Ghost(None)); };
+    let sampled = read_projection_without_overlay(&projection, key, root, read);
+    let Ok(Some(bytes)) = sampled else { return (Err(recovery_failed), Ghost(None)); };
+    proof {
+        assert(read.ensures((root, key), sampled));
+        let leaf = levels[0][route.first()].object;
+        assert(retained_watermark_route(recovered, root, leaf, levels, route, validate));
+        assert(retained_watermark_row(recovered, image, index, scheme, version, leaf, bytes@));
+    }
     let watermark = mount_watermark_codec::read_mount_watermark_row(Some(bytes.as_slice()));
     let (_, sequence) = match watermark {
         Ok(Some(value)) => value,
