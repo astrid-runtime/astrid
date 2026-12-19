@@ -89,6 +89,15 @@ def defects():
             "                ==> true,",
         ),
     )
+    yield (
+        "startup watermark point read accepts a value without its System root",
+        Path("crates/astrid-storage/src/principal_state/mount_watermark/codec.rs"),
+        lambda text: replace_once(
+            text,
+            "    if root.is_none() && row.is_some() {",
+            "    if false {",
+        ),
+    )
     return [
         *mount_reservation_boot.defects(),
         (

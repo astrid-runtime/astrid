@@ -246,6 +246,32 @@ pub(crate) fn decode_mount_watermark_observation<E>(
     }
 }
 
+/// Decode the row returned by the same point read as its root.
+pub(super) fn decode_rooted_observation<R,W,E,Decode>(
+    point:Result<(Option<R>,Option<Vec<u8>>),E>,missing_root:E,decode:Decode,
+) -> (out:Result<(Option<R>,Option<W>),E>)
+    where Decode:FnOnce(Option<Vec<u8>>)->Result<Option<W>,E>,
+    requires match point {
+        Ok((root,row)) => (root.is_some() || row.is_none()) ==> decode.requires((row,)),
+        Err(_) => true,
+    },
+    ensures match point {
+        Err(error) => out==Err(error),
+        Ok((root,row)) => if root.is_none() && row.is_some() { out==Err(missing_root) }
+            else { match out {
+                Ok((selected,value)) => selected==root && decode.ensures((row,),Ok(value)),
+                Err(error) => decode.ensures((row,),Err(error)),
+            } },
+    },
+{
+    let (root,row)=point?;
+    if root.is_none() && row.is_some() {
+        return Err(missing_root);
+    }
+    let value=decode(row)?;
+    Ok((root,value))
+}
+
 /// An absent row permits enrollment. A present malformed row must refuse it.
 pub(crate) fn read_mount_watermark_row(row: Option<&[u8]>) -> (out: Result<Option<(u64, u64)>, ()>)
     ensures out == match row {

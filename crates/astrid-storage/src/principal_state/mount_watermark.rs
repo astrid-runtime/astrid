@@ -96,11 +96,15 @@ impl RuntimePrincipalStore {
         Option<crate::storage_model::RootState>,
         Option<MountWatermark>,
     )> {
-        let (root, row) = self
+        let point = self
             .runtime_kv
             .read_owner_point(super::StateOwner::System, CONTROL_NAMESPACE, KEY)
-            .await?;
-        Ok((root, MountWatermark::decode_row(row)?))
+            .await;
+        codec::decode_rooted_observation(
+            point,
+            StorageError::Internal("mount watermark row has no System root".to_owned()),
+            MountWatermark::decode_row,
+        )
     }
 
     /// Publish the initial namespace if the store has no mount watermark.

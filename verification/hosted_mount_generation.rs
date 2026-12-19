@@ -763,9 +763,17 @@ pub(crate) fn read_startup_mount_floor<H,E:Copy,Capture,Root,Read>(
     assert(address@==mount_watermark_address());
     assert forall|header:&H| #[trigger] capture.ensures((system,),Ok(*header))
         implies root.requires((header,)) && read.requires((header,address)) by {};
-    let (selected,value)=crate::hot_lookup::read_captured_point(system,address,capture,root,read)?;
+    let point=crate::hot_lookup::read_captured_point(system,address,capture,root,read);
+    let (selected,floor)=crate::mount_watermark_codec::decode_rooted_observation(
+        point,corrupt,
+        |value:Option<Vec<u8>>| -> (out:Result<Option<RecoveredMountFloor>,E>)
+            ensures out matches Ok(Some(floor)) ==> floor==expected
+                && (value matches Some(bytes) && bytes@==row),
+                out != Ok(None),
+        { Ok(Some(bind_startup_mount_floor(expected,Ok(value),corrupt,Ghost(row))?)) },
+    )?;
     if !crate::hot_lookup::same_root(selected,Some(installed)) {return Err(corrupt);}
-    bind_startup_mount_floor(expected,Ok(value),corrupt,Ghost(row))
+    floor.ok_or(corrupt)
 }
 
 /// A successful advancing CAS must publish exactly one replacement at the

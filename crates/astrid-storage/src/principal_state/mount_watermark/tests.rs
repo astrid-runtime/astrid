@@ -33,6 +33,20 @@ async fn mount_watermark_compares_namespace_and_survives_reopen() {
         .await
         .unwrap();
     assert_eq!(reopened.mount_watermark().await.unwrap(), Some(next));
+    let (root, watermark) = reopened.startup_mount_watermark().await.unwrap();
+    let (selected, row) = reopened
+        .runtime_kv
+        .read_owner_point(
+            crate::principal_state::StateOwner::System,
+            CONTROL_NAMESPACE,
+            KEY,
+        )
+        .await
+        .unwrap();
+    assert!(root.is_some());
+    assert_eq!(root, selected);
+    assert_eq!(row, Some(next.encode()));
+    assert_eq!(watermark, Some(next));
 }
 
 #[test]
