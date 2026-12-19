@@ -7,6 +7,16 @@ from .common import replace_once
 
 def defects():
     yield (
+        "paged journal reservation discards the recovered allocator floor",
+        Path("verification/hosted_wal_mount_startup.rs"),
+        lambda text: replace_once(
+            text,
+            "        let reserved=floor.reserve(observed,(),(),commit)?;",
+            "        let floor=crate::hosted_mount_generation::RecoveredMountFloor { namespace:floor.namespace,sequence:0 };\n"
+            "        let reserved=floor.reserve(observed,(),(),commit)?;",
+        ),
+    )
+    yield (
         "paged journal startup loses the named region recovery witness",
         Path("verification/hosted_reclaim_crash/reclaimed_frame_reader.rs"),
         lambda text: replace_once(

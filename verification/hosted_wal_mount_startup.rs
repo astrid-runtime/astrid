@@ -285,6 +285,67 @@ impl ReplayedMountStartup {
         Ok((floor,witness))
     }
 
+    /// Reserve against the floor recovered by the named journal scan.
+    fn reserve_after_paged_journal<X,H,M,D,C,Hash,Pin,Decode,HeaderRoot,Read,Acquire,Commit>(
+        self, regions:&BTreeMap<crate::hosted_volume_region_key::VolumeRegion,crate::hosted_reclaim_crash::PagedJournal<'_,X>>,
+        key:&crate::hosted_volume_region_key::VolumeRegion,limit:u64,scheme:root_wire::Scheme,
+        decode_owner:D,recode:C,hash:Hash,system:u64,
+        candidate:BTreeMap<u64,RootState>,acquire:Acquire,pin:Pin,
+        decode:Decode,header_root:HeaderRoot,read:Read,observed:(u64,u64),commit:Commit,
+        Ghost(container):Ghost<int>,Ghost(region):Ghost<Seq<u8>>,
+    ) -> (out:Result<(Option<u128>,Ghost<BTreeMap<u64,(RootState,u64)>>),()>)
+        where X:crate::hosted_volume_reclaim_region::ExtentInput,D:Fn(&[u8])->Option<u64>+Copy,
+            C:Fn(&u64)->Vec<u8>+Copy,Hash:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
+            Pin:FnOnce(&u64)->M,Decode:FnOnce(u64,RootState,M)->Result<H,()>,
+            Acquire:FnOnce(&BTreeMap<u64,RootState>)->Result<(),()>,
+            HeaderRoot:FnOnce(&H)->Option<RootState>,Read:FnOnce(&H,&[u8])->Result<Option<Vec<u8>>,()>,
+            Commit:FnOnce(Vec<u8>,Vec<u8>)->Result<bool,()>,
+        requires
+            self.valid(), btree_map_inv(regions),
+            obeys_cmp::<crate::hosted_volume_region_key::VolumeRegion>(),
+            obeys_cmp_concrete_eq::<crate::hosted_volume_region_key::VolumeRegion>(),
+            obeys_cmp::<u64>(),obeys_cmp_concrete_eq::<u64>(),btree_map_inv(&candidate),
+            forall|b:&[u8]| #[trigger] decode_owner.requires((b,)),
+            forall|p:&u64| #[trigger] recode.requires((p,)),
+            forall|n:u64,b:&[u8]| #[trigger] hash.requires((crate::arena_frame::ROOT_MAGIC,n,b)),
+            forall|roots:&BTreeMap<u64,RootState>| #[trigger] acquire.requires((roots,)),
+            pin.requires((&system,)),
+            forall|memo:M| #[trigger] pin.ensures((&system,),memo) ==> decode.requires((system,self.root,memo)),
+            forall|memo:M,header:&H| #[trigger] decode.ensures((system,self.root,memo),Ok(*header))
+                ==> header_root.requires((header,)),
+            forall|header:&H,key:&[u8]| key@==crate::hosted_mount_generation::mount_watermark_address()
+                ==> #[trigger] read.requires((header,key)),
+            forall|expected:Vec<u8>,replacement:Vec<u8>|
+                crate::mount_watermark_codec::decoded_mount_watermark(expected@)==Some(observed)
+                && crate::mount_watermark_codec::decoded_mount_watermark(replacement@)
+                    ==Some((observed.0,(observed.1+1) as u64))
+                ==> #[trigger] commit.requires((expected,replacement)),
+        ensures
+            out matches Ok((reserved,witness)) ==> regions@.contains_key(*key) && {
+                let scanned=witness@;
+                let selected=regions@[*key];
+                &&& crate::hosted_journal_scan::recovered(scanned@,selected.logical(),selected.extent_len(),
+                    limit,scheme,decode_owner,recode,hash)
+                &&& (reserved matches Some(id) ==> {
+                    &&& ((id & 0x3fff_ffff_ffff_ffff) | (((id >> 64) & 3) << 62)) > self.floor.sequence as u128
+                    &&& (((id >> 80) << 10) | ((id >> 66) & 0x3ff)) == self.floor.namespace as u128
+                    &&& ((id >> 76) & 0xf) == 8
+                    &&& exists|before:Vec<u8>,after:Vec<u8>|
+                        #[trigger] commit.ensures((before,after),Ok(true))
+                        && crate::mount_watermark_codec::decoded_mount_watermark(before@)==Some(observed)
+                        && crate::mount_watermark_codec::decoded_mount_watermark(after@)
+                            ==Some((observed.0,(observed.1+1) as u64))
+                })
+            },
+    {
+        let (floor,witness)=self.observe_from_paged_journal(
+            regions,key,limit,scheme,decode_owner,recode,hash,system,candidate,acquire,pin,
+            decode,header_root,read,Ghost(container),Ghost(region),
+        )?;
+        let reserved=floor.reserve(observed,(),(),commit)?;
+        Ok((reserved,witness))
+    }
+
 }
 
 }
