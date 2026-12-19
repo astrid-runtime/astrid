@@ -407,13 +407,13 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     if !crate::native_topic_policy::requires_mount_reply_publisher(response_topic.as_bytes()) {
         return Ok(None);
     }
-    let stamp = crate::kernel_reply_stamp::select(
+    let (stamp, admit) = crate::kernel_reply_stamp::prepare_ipc(
         configured_publisher.as_ref(), presented_publisher.as_ref(),
         |expected: &u64, actual: &u64| -> (equal: bool)
             ensures equal == (*expected == *actual),
         { *expected == *actual },
     );
-    if stamp.is_none() {
+    if !admit || stamp.is_none() {
         return Ok(None);
     }
     let stamp = stamp.copied();

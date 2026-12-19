@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "the bus admits an IPC reply with a mismatched publisher",
+        Path("crates/astrid-events/src/bus/kernel_reply/selection.rs"),
+        lambda text: replace_once(
+            text,
+            "    (stamp, presented.is_none() || stamp.is_some())",
+            "    (stamp, true)",
+        ),
+    )
+    yield (
         "kernel reply constructs an event but skips the bus offer",
         Path("crates/astrid-kernel/src/kernel_router/response/recipient.rs"),
         lambda text: replace_once(text, "    offer(event);", "    let _ = event;"),

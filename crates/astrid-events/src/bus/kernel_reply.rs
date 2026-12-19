@@ -64,14 +64,14 @@ impl EventBus {
         let AstridEvent::Ipc { metadata, .. } = event else {
             return publisher.is_none();
         };
-        let stamp = select(
+        let (stamp, admit) = selection::prepare_ipc(
             self.kernel_reply_stamp.as_ref(),
             publisher.map(|publisher| &publisher.0),
             Arc::ptr_eq,
         );
         // Ordinary publication clears copied stamps, including on reserved events.
         metadata.set_kernel_reply_stamp(stamp.cloned());
-        publisher.is_none() || stamp.is_some()
+        admit
     }
 
     /// Check the provenance of an IPC event received from this bus.

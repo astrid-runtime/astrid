@@ -413,7 +413,7 @@ def defects():
         Path("verification/hosted_mount_reply_delivery.rs"),
         lambda text: replace_once(
             text,
-            "    if stamp.is_none() {\n        return Ok(None);\n    }",
+            "    if !admit || stamp.is_none() {\n        return Ok(None);\n    }",
             "",
         ),
     )
