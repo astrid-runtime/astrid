@@ -131,6 +131,37 @@ fn recovery_checkpoint_refuses_a_wal_from_another_volume() {
 }
 
 #[test]
+fn recovery_checkpoint_refuses_canonical_files_from_another_volume() {
+    use crate::engine::durable::{NoFaults, recovery};
+
+    let directory = tempfile::tempdir().unwrap();
+    let other_directory = tempfile::tempdir().unwrap();
+    let (volume, engine) = open_volume(&directory);
+    let (other_volume, _) = open_volume(&other_directory);
+    let (_, transaction) = kv_transaction("alice", None, b"retained WAL");
+    engine.commit(transaction).unwrap();
+    let writer = engine.wal.lock().take().unwrap();
+    let before = block_region_bytes(volume.as_ref(), WAL_FILE);
+    let (foreign, _) = recovery::recover_volume(
+        &other_volume,
+        &engine.principal_codec,
+        &engine.identity,
+        limits(),
+        true,
+        &NoFaults,
+    )
+    .unwrap();
+
+    assert!(matches!(
+        recovery::checkpoint_recovered_wal((foreign, Some(writer)), Some(&volume)),
+        Err(DurableError::InvalidRepresentationState(
+            "authority files disagree with the engine volume"
+        ))
+    ));
+    assert_eq!(block_region_bytes(volume.as_ref(), WAL_FILE), before);
+}
+
+#[test]
 fn failed_recovery_root_flush_preserves_committed_wal_for_reopen() {
     let directory = tempfile::tempdir().unwrap();
     let volume: Arc<dyn AstridVolume> =
@@ -641,7 +672,6 @@ fn open_block_replay_volume(
     (volume, retained_wal)
 }
 
-#[cfg(unix)]
 fn block_region_bytes(volume: &dyn AstridVolume, name: &str) -> Vec<u8> {
     let region = VolumeRegion::new(name).unwrap();
     let size = usize::try_from(volume.region_len(&region).unwrap()).unwrap();
@@ -1290,6 +1320,8 @@ fn hosted_wal_recovers_every_prefix_of_retirement_publication() {
     std::fs::write(&reference, &old).unwrap();
     let volume = HostedFileVolume::open(&reference).unwrap();
     assert!(volume.region_len(&wal).unwrap() > 0);
+    let root_bytes = block_region_bytes(volume.as_ref(), super::super::ROOT_FILE);
+    let arena_bytes = block_region_bytes(volume.as_ref(), super::super::ARENA_FILE);
     volume.set_region_len(&wal, 0).unwrap();
     volume.sync().unwrap();
     let retired = std::fs::read(&reference).unwrap();
@@ -1328,6 +1360,16 @@ fn hosted_wal_recovers_every_prefix_of_retirement_publication() {
 
         let opened = HostedFileVolume::open(&cut)
             .unwrap_or_else(|error| panic!("retirement prefix ending at {end}: {error}"));
+        assert_eq!(
+            block_region_bytes(opened.as_ref(), super::super::ROOT_FILE),
+            root_bytes,
+            "root journal before engine recovery at retirement prefix {end}"
+        );
+        assert_eq!(
+            block_region_bytes(opened.as_ref(), super::super::ARENA_FILE),
+            arena_bytes,
+            "object arena before engine recovery at retirement prefix {end}"
+        );
         let wal_len = opened.region_len(&wal).unwrap();
         saw_published_wal |= wal_len > 0;
         saw_retired_wal |= wal_len == 0;

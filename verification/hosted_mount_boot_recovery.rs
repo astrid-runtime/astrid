@@ -549,10 +549,11 @@ fn first_mount_lookup_after_recovery<S, C, P, E, Pending, Table, K, L, Inspect,
 // The production opening sequence preserves the exact recovered state and
 // optional checkpointed writer when it assembles the engine for that volume.
 fn boot_mount_volume_after_wal_checkpoint(
-    volume: u64, replay: Result<(u64, Option<u64>), u8>, checkpoint: Result<u64, u8>,
+    volume: u64, canonical: (bool, bool, bool), replay: Result<(u64, Option<u64>), u8>, checkpoint: Result<u64, u8>,
 ) -> (out: Result<(u64, u64, Option<u64>), u8>)
     ensures out == match replay {
         Err(error) => Err(error),
+        Ok(_) if !(canonical.0 && canonical.1 && canonical.2) => Err(254u8),
         Ok((state, None)) => Ok((volume, state, None)),
         Ok((_, Some(backing))) if backing != volume => Err(255u8),
         Ok((state, Some(_))) => match checkpoint {
@@ -567,6 +568,7 @@ fn boot_mount_volume_after_wal_checkpoint(
             requires *selected == volume,
             ensures recovered == match replay {
                 Err(error) => Err(error),
+                Ok(_) if !(canonical.0 && canonical.1 && canonical.2) => Err(254u8),
                 Ok((state, None)) => Ok((state, None)),
                 Ok((_, Some(backing))) if backing != volume => Err(255u8),
                 Ok((state, Some(_))) => match checkpoint {
@@ -581,15 +583,18 @@ fn boot_mount_volume_after_wal_checkpoint(
                     ensures result == replay,
                 { replay },
                 |(state, wal): (u64, Option<u64>)| -> (out: Result<(u64, Option<u64>), u8>)
-                    ensures out == match wal {
+                    ensures out == if !(canonical.0 && canonical.1 && canonical.2) { Err(254u8) } else { match wal {
                         None => Ok((state, None)),
                         Some(backing) if backing != volume => Err(255u8),
                         Some(_) => match checkpoint {
                             Ok(writer) => Ok((state, Some(writer))),
                             Err(error) => Err(error),
                         },
-                    },
+                    } },
                 {
+                    crate::durable_explicit_flush::validate_authority_backing(
+                        canonical.0, canonical.1, canonical.2, 254u8,
+                    )?;
                     crate::recovery_barrier::retire_recovered_wal(
                         state, wal,
                         |writer: u64| -> (result: Result<u64, u8>)
@@ -617,7 +622,7 @@ fn boot_mount_volume_after_wal_checkpoint(
 // Retained WAL recovery and fresh mount authority must both finish
 // before the installed kernel can be handed to ingress.
 fn start_mount_ingress_after_wal_recovery<Kernel, Inspect, Install, Start>(
-    volume: u64, replay: Result<(u64, Option<u64>), u8>, checkpoint: Result<u64, u8>,
+    volume: u64, canonical: (bool, bool, bool), replay: Result<(u64, Option<u64>), u8>, checkpoint: Result<u64, u8>,
     pending: u64, live: u64, pending_empty: bool, live_empty: bool, tables_error: u8,
     boot_custody: u64, run: &u64, inspect: Inspect, install: Install, start: Start,
 ) -> (out: Result<Kernel, u8>)
@@ -633,13 +638,16 @@ fn start_mount_ingress_after_wal_recovery<Kernel, Inspect, Install, Start>(
                 ==> start.requires((&installed,)),
     ensures
         replay matches Err(error) ==> out == Err(error),
-        replay matches Ok((_, Some(backing))) && backing != volume ==> out == Err(255u8),
+        replay.is_ok() && !(canonical.0 && canonical.1 && canonical.2) ==> out == Err(254u8),
+        replay matches Ok((_, Some(backing))) && backing != volume
+            && canonical.0 && canonical.1 && canonical.2 ==> out == Err(255u8),
         match (replay, checkpoint) {
-            (Ok((_, Some(backing))), Err(error)) if backing == volume => out == Err(error),
+            (Ok((_, Some(backing))), Err(error)) if backing == volume && canonical.0 && canonical.1 && canonical.2 => out == Err(error),
             _ => true,
         },
         out matches Ok(kernel) ==> {
             &&& inspect.ensures((&boot_custody, run), Ok(()))
+            &&& canonical.0 && canonical.1 && canonical.2
             &&& pending_empty && live_empty
             &&& start.ensures((&kernel,), ())
             &&& exists|state: u64, writer: Option<u64>|
@@ -652,7 +660,7 @@ fn start_mount_ingress_after_wal_recovery<Kernel, Inspect, Install, Start>(
                 }
         },
 {
-    let recovered = boot_mount_volume_after_wal_checkpoint(volume, replay, checkpoint);
+    let recovered = boot_mount_volume_after_wal_checkpoint(volume, canonical, replay, checkpoint);
     let (recovered, _) = crate::native_recovered_store::require_inspection_after_recovery(
         recovered, boot_custody, run, inspect,
     )?;

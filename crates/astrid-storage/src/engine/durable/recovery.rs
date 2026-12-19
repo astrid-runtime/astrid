@@ -409,6 +409,11 @@ where
     I: PersistentObjectIdentity,
     C: PrincipalCodec<P>,
 {
+    super::lifecycle::validate_flush_backing(
+        &recovered.files,
+        recovered.representations.as_ref(),
+        volume,
+    )?;
     super::recovery_barrier::retire_recovered_wal(recovered, wal, |writer| {
         let matches = writer.backing().get_ref().matches_volume(volume);
         super::recovery_barrier::checkpoint_matching_wal(

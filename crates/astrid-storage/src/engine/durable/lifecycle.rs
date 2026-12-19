@@ -18,7 +18,7 @@ mod flush;
 
 type WalGuard<'a, P, I, C> = parking_lot::MutexGuard<'a, Option<super::DurableWal<P, I, C>>>;
 
-fn validate_flush_backing(
+pub(super) fn validate_flush_backing(
     files: &super::DurableFiles,
     representations: Option<&super::representations::RepresentationStore>,
     volume: Option<&Arc<dyn AstridVolume>>,

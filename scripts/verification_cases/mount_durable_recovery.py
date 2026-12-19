@@ -23,6 +23,11 @@ def defects():
         Path("crates/astrid-storage/src/engine/durable/wal/interior.rs"),
         lambda text: replace_once(text, "    Ok((reader,append,last_sequence))", "    Ok((reader,append,None))"),
     )
+    yield (
+        "mount boot accepts a foreign canonical root journal",
+        Path("verification/hosted_mount_boot_recovery.rs"),
+        lambda text: replace_once(text, "canonical.0, canonical.1, canonical.2, 254u8,", "canonical.0, true, canonical.2, 254u8,"),
+    )
     return [
         *mount_reservation_boot.defects(),
         (
