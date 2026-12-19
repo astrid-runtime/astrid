@@ -592,7 +592,8 @@ fn cleanup_runs_on_the_retired_lease_paths<'a, Unlink, Prepare, Manifest, Direct
 fn selected_retirement_receipt_carries_filesystem_effects<Table, Guard, Lookup, Unlink, Prepare, Manifest, Directory, Remove, IsAbsent, Exit, Probe, Elapsed, SelectExit>(
     table: &Table, guard: &Guard, id: u128, lease: &(u64, u64, u64),
     callbacks: &crate::runtime_work_state::State, connections: &crate::runtime_work_state::State,
-    callback_matches: bool, connection_matches: bool,
+    callback_gate: u64, connection_gate: u64,
+    callback_observed_gate: u64, connection_observed_gate: u64,
     endpoint: Option<&(u64, u64, u64)>, probe: Probe,
     Ghost(wait_result): Ghost<Result<Result<(), String>, Elapsed>>, timeout_error: String,
     listener: &(u64, u64, u64), exit: &Result<Exit, ()>, select_exit: SelectExit,
@@ -633,7 +634,7 @@ fn selected_retirement_receipt_carries_filesystem_effects<Table, Guard, Lookup, 
             &&& {
             let endpoint_matches = match endpoint { None => true, Some(probed) => probed == lease };
             let drained = callbacks.parts() == (true, 0usize) && connections.parts() == (true, 0usize)
-                && callback_matches && connection_matches && endpoint_matches && exit.is_err() && listener == lease;
+                && callback_observed_gate == callback_gate && connection_observed_gate == connection_gate && endpoint_matches && exit.is_err() && listener == lease;
             (!drained ==> receipt == Err(drain_error))
             && (drained && !guard_matches ==> receipt == Err(foreign))
             && (drained && guard_matches ==> exists|row: Option<(u64, u64, u64)>|
@@ -694,6 +695,8 @@ fn selected_retirement_receipt_carries_filesystem_effects<Table, Guard, Lookup, 
     let (observed_listener, observed_exit) = select_listener_exit(listener, select_exit);
     assert(select_exit.ensures((listener,), observed_exit));
     let listener_exit = ListenerExited::observe(observed_listener, &observed_exit);
+    let callback_matches = callback_observed_gate == callback_gate;
+    let connection_matches = connection_observed_gate == connection_gate;
     let drained = acknowledge_observed_listener(
         listener_exit, &lease,
         |observed: &(u64, u64, u64), expected: &&(u64, u64, u64)| -> (matched: bool)

@@ -25,6 +25,24 @@ def defects():
         ),
     )
     yield (
+        "mount retirement accepts a callback drain from a different gate",
+        Path("verification/hosted_mount_retirement_receipts.rs"),
+        lambda text: replace_once(
+            text,
+            "    let callback_matches = callback_observed_gate == callback_gate;",
+            "    let callback_matches = true;",
+        ),
+    )
+    yield (
+        "mount retirement accepts a connection drain from a different gate",
+        Path("verification/hosted_mount_retirement_receipts.rs"),
+        lambda text: replace_once(
+            text,
+            "    let connection_matches = connection_observed_gate == connection_gate;",
+            "    let connection_matches = true;",
+        ),
+    )
+    yield (
         "mount retirement supplies listener closure without the selected observation",
         Path("verification/hosted_mount_retirement_receipts.rs"),
         lambda text: replace_once(
