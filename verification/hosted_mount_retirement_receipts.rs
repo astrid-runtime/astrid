@@ -226,6 +226,37 @@ fn retire_observed_native_mount<Lookup, Cleanup, Remove>(
     )
 }
 
+// Connect the successful receipt to an exact lookup after removal.
+// The lookup adapter observes the same table after the removal result.
+fn observed_native_retirement_leaves_key_absent<Lookup, Cleanup, Remove, ReadAfter>(
+    id: u128, allocation: u64, replaced: String,
+    lookup: Lookup, cleanup: Cleanup, remove: Remove, read_after: ReadAfter,
+) -> (result: Result<(u128, Option<u64>), String>)
+    where Lookup: FnOnce(&u128) -> Option<u64>,
+        Cleanup: FnOnce(&u64) -> Result<(), String>,
+        Remove: FnOnce(&u128, &u64) -> Result<(), String>,
+        ReadAfter: FnOnce(&u128) -> Option<u64>,
+    requires
+        lookup.requires((&id,)),
+        forall|observed: Option<u64>| #[trigger] lookup.ensures((&id,), observed)
+            ==> observed == Some(allocation),
+        cleanup.requires((&allocation,)),
+        cleanup.ensures((&allocation,), Ok(())) ==> remove.requires((&id, &allocation)),
+        remove.ensures((&id, &allocation), Ok(())) ==> read_after.requires((&id,)),
+        forall|observed: Option<u64>| #[trigger] read_after.ensures((&id,), observed)
+            && remove.ensures((&id, &allocation), Ok(())) ==> observed.is_none(),
+    ensures
+        result.is_ok() ==> result == Ok((id, None))
+            && cleanup.ensures((&allocation,), Ok(()))
+            && remove.ensures((&id, &allocation), Ok(()))
+            && read_after.ensures((&id,), None),
+{
+    let retired = retire_observed_native_mount(id, allocation, replaced, lookup, cleanup, remove)?;
+    let observed = read_after(&retired);
+    assert(read_after.ensures((&retired,), observed));
+    Ok((retired, observed))
+}
+
 // A successful wait for the original pipe to disappear cannot authorize
 // removal when the registry now contains a different allocation.
 fn windows_endpoint_retry_refuses_replacement<Cleanup, Remove>(
