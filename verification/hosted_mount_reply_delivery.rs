@@ -113,15 +113,19 @@ fn build_admitted_mount_wire_object<'a, Payload, Object, Build>(
     crate::native_frame_segments::build_wire_object(fields, build)
 }
 
+spec fn mount_body_observed(chunks: Seq<&[u8]>, body: Seq<u8>) -> bool {
+    exists|used: int| 0 <= used <= chunks.len()
+        && #[trigger] mount_read_bytes(chunks, used) == body
+        && (forall|i: int| 0 <= i < used ==> #[trigger] chunks[i]@.len() > 0)
+}
+
 // Successful client reads reconstruct the body from the exact bytes
 // observed on each socket poll and the shared checked count transition.
 fn complete_mount_reply_read<'a>(
     body: &'a [u8], declared: usize, chunks: &[&[u8]],
 ) -> (complete: Option<&'a [u8]>)
     ensures complete.is_some() ==> complete == Some(body) && body.len() == declared
-        && (exists|used: int| 0 <= used <= chunks.len()
-            && mount_read_bytes(chunks@, used) == body@
-            && (forall|i: int| 0 <= i < used ==> #[trigger] chunks@[i]@.len() > 0)),
+        && mount_body_observed(chunks@, body@),
 {
     if body.len() != declared { return None; }
     let mut delivered = 0;
@@ -151,8 +155,7 @@ fn complete_mount_reply_read<'a>(
     proof {
         if complete.is_some() {
             assert(body@.take(delivered as int) =~= body@);
-            assert(exists|n: int| 0 <= n <= chunks.len() && mount_read_bytes(chunks@, n) == body@
-                && (forall|i: int| 0 <= i < n ==> #[trigger] chunks@[i]@.len() > 0)) by {
+            assert(mount_body_observed(chunks@, body@)) by {
                 assert(mount_read_bytes(chunks@, used as int) == body@);
             }
         }
@@ -492,6 +495,7 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
                     match offered.principal { Some(principal) => principal.len(), None => 0 },
                 ) <= queue_budget
                 && mount_reply_frame_body(bytes, limit, body)
+                && mount_body_observed(read_chunks@, body@)
                 && topic@ == response_topic@ && id@ == request_id@
         &&& get.ensures((table, &retired), None)
         &&& read_after.ensures((table, guard, &retired), None)
@@ -736,6 +740,7 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
                 Some(emitted.0.len()), response_topic.spec_bytes().len() as usize, principal_bytes,
             ) <= queue_budget
             && mount_reply_frame_body(bytes, limit, frame)
+            && mount_body_observed(read_chunks@, frame@)
             && topic@ == response_topic@ && id@ == request_id@);
     }
     Ok(selected)

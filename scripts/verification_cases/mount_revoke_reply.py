@@ -7,6 +7,16 @@ from .common import replace_once
 
 def defects():
     yield (
+        "mount reply delivery skips the observed body read",
+        Path("verification/hosted_mount_reply_delivery.rs"),
+        lambda text: replace_once(
+            text,
+            "    let Some(body) = complete_mount_reply_read(body, encoded.len(), read_chunks)\n"
+            "    else { return Ok(None); };",
+            "",
+        ),
+    )
+    yield (
         "mount reply accepts uncorrelated received header bytes",
         Path("verification/hosted_mount_reply_delivery.rs"),
         lambda text: replace_once(
