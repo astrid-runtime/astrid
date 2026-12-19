@@ -1,0 +1,367 @@
+//! Compose retired-registry observations with native reply delivery.
+use super::{
+    MountRegistryChange, mount_registry_after, mount_registry_commit_prefix,
+    mount_registry_commit_prefix_cuts_at_read, mount_registry_key_after,
+    mount_registry_key_history_refines_map, mount_registry_suffix_after_selected_removal,
+    refuse_missing_mount_management,
+};
+use vstd::prelude::*;
+use vstd::string::StringSliceAdditionalSpecFns;
+
+verus! {
+
+// The production lookup adapter supplies the exact slot observed by
+// its read guard. Compose that observation with history after live retirement.
+type RetiredMountReplies = (Result<(), String>, Result<(), String>, Result<(), String>);
+
+// The codec supplies both the serialized payload measured by egress and the
+// complete frame body written by the socket, for the same refusal.
+type EncodedMountReply = (Vec<u8>, Vec<u8>);
+
+spec fn mount_reply_frame_body(bytes: &[u8], limit: usize, body: &[u8]) -> bool {
+    &&& bytes.len() >= 4
+    &&& crate::native_frame_segments::declared(bytes@) <= limit
+    &&& 4 + crate::native_frame_segments::declared(bytes@) <= bytes.len()
+    &&& body@ == bytes@.subrange(4, 4 + crate::native_frame_segments::declared(bytes@))
+}
+
+fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, Cleanup, Remove, Missing, ReadAfter, Get, CopyLease, Authorize, Encode, Flush, Decode>(
+    retired: u128, allocation: u64, table: &Table, guard: &Guard, replaced: String,
+    lookup: Lookup, cleanup: Cleanup, remove: Remove, missing: Missing, read_after: ReadAfter,
+    Ghost(before): Ghost<Map<u128, u64>>, Ghost(expected_after): Ghost<Map<u128, u64>>,
+    Ghost(changes): Ghost<Seq<MountRegistryChange<u64>>>, Ghost(value): Ghost<spec_fn(Row) -> u64>,
+    Ghost(commits): Ghost<Seq<int>>, Ghost(read_point): Ghost<spec_fn(Row) -> int>,
+    get: Get, copy_lease: CopyLease, authorize: Authorize,
+    missing_mount: String, missing_sync: String, missing_revoke: String, stale: String,
+    bytes: &'a [u8], counts: &[usize], limit: usize,
+    queue: crate::native_delivery_queue::DeliveryQueue<(Vec<u8>, Option<u64>)>,
+    registered_writer: crate::native_delivery_queue::Writer<'_>,
+    handshake_writer: crate::native_delivery_queue::Writer<'_>,
+    registered_uid: Option<&[u8; 32]>,
+    ahead: usize, queue_slots: usize, queue_budget: usize,
+    enqueue_before_dequeue: &[bool],
+    mut arrivals: Vec<((Vec<u8>, Option<u64>), usize, bool)>,
+    configured_publisher: Option<u64>, presented_publisher: Option<u64>,
+    captured_owner: Option<u128>, socket_owner: u128,
+    offered: &crate::native_recipient::Address<'_>, socket: &crate::native_recipient::Address<'_>,
+    socket_uid: Option<&[u8; 32]>, current_uid: Option<&[u8; 32]>,
+    captured_uid: Option<&[u8; 32]>, require_uid: bool,
+    scope_live: bool, device_live: bool, flush: Flush,
+    response_topic: &str, request_id: &str, encode: Encode, decode: Decode,
+) -> (result: Result<Option<(Result<(), String>, Result<(), String>, Result<(), String>)>, String>)
+    where Lookup: FnOnce(&Table, &Guard, &u128) -> Option<u64>,
+        Cleanup: FnOnce(&Table, &Guard, &u64) -> Result<(), String>,
+        Remove: FnOnce(&Table, &Guard, &u128, &u64) -> bool, Missing: FnOnce() -> String,
+        ReadAfter: FnOnce(&Table, &Guard, &u128) -> Option<u64>,
+        Get: FnOnce(&Table, &u128) -> Option<Row>, CopyLease: FnOnce(&Row) -> u64,
+        Authorize: FnOnce(u64) -> Result<u64, String>,
+        Encode: FnOnce(&RetiredMountReplies) -> Option<EncodedMountReply>,
+        Flush: FnOnce() -> Result<Option<()>, u8>,
+        Decode: FnOnce(&'a [u8]) -> Option<(&'a str, Option<&'a str>, RetiredMountReplies)>,
+    requires
+        queue.consistent(),
+        ahead == queue.contents().len(),
+        registered_writer.owner == socket_owner,
+        socket.principal matches Some(principal) && principal@ == registered_writer.principal.spec_bytes(),
+        socket.registration == registered_writer.registration,
+        match (socket.device, registered_writer.fingerprint) {
+            (Some(device), Some(fingerprint)) => device@ == fingerprint.spec_bytes(),
+            (None, None) => true,
+            _ => false,
+        },
+        scope_live && device_live ==> flush.requires(()),
+        forall|body: &'a [u8]| mount_reply_frame_body(bytes, limit, body)
+            ==> #[trigger] decode.requires((body,)),
+        encode.requires((&(Err(missing_mount), Err(missing_sync), Err(missing_revoke)),)),
+        forall|replies: &RetiredMountReplies, encoded: EncodedMountReply, body: &'a [u8],
+            topic: &'a str, id: Option<&'a str>, decoded: RetiredMountReplies|
+            #![trigger encode.ensures((replies,), Some(encoded)), decode.ensures((body,), Some((topic, id, decoded)))]
+            encode.ensures((replies,), Some(encoded)) && body@ == encoded.1@
+            && decode.ensures((body,), Some((topic, id, decoded))) ==> decoded == *replies,
+        before.get(retired) == Some(allocation),
+        lookup.requires((table, guard, &retired)),
+        forall|observed: Option<u64>| #[trigger] lookup.ensures((table, guard, &retired), observed)
+            ==> observed == Some(allocation),
+        cleanup.requires((table, guard, &allocation)),
+        cleanup.ensures((table, guard, &allocation), Ok(()))
+            ==> remove.requires((table, guard, &retired, &allocation)),
+        remove.ensures((table, guard, &retired, &allocation), false) ==> missing.requires(()),
+        forall|removed: bool| #[trigger] remove.ensures((table, guard, &retired, &allocation), removed)
+            ==> removed && expected_after == before.remove(retired),
+        expected_after == before.remove(retired),
+        read_after.requires((table, guard, &retired)),
+        forall|observed: Option<u64>| #[trigger] read_after.ensures((table, guard, &retired), observed)
+            ==> observed == expected_after.get(retired),
+        forall|i: int| 0 <= i < changes.len() ==> match #[trigger] changes[i] {
+            MountRegistryChange::Publish(key, _) => key != retired,
+            MountRegistryChange::RemoveObserved(..) => true,
+        },
+        commits.len() == changes.len(),
+        forall|i: int, j: int| 0 <= i < j < commits.len()
+            ==> #[trigger] commits[i] < #[trigger] commits[j],
+        get.requires((table, &retired)),
+        forall|row: &Row| #[trigger] get.ensures((table, &retired), Some(*row))
+            ==> mount_registry_key_after(
+                expected_after.get(retired),
+                changes.take(mount_registry_commit_prefix(commits, read_point(*row))),
+                retired,
+            ) == Some(value(*row)),
+    ensures result.is_ok() ==> {
+        &&& result matches Ok(Some(replies)) ==> scope_live && device_live
+            && (response_topic.spec_bytes() == b"astrid.v1.admin.response.storage.mount.status"@
+                || response_topic.spec_bytes() == b"astrid.v1.admin.response.storage.mount.sync"@
+                || response_topic.spec_bytes() == b"astrid.v1.admin.response.storage.mount.revoke"@)
+            && !b"astrid.v1.response."@.is_prefix_of(response_topic.spec_bytes())
+            && registered_writer.matches(&handshake_writer)
+            && (match registered_uid {
+                Some(uid) => socket_uid matches Some(peer) && peer@ == uid@,
+                None => socket_uid.is_none(),
+            })
+            && !queue.terminal() && ahead < queue_slots
+            && configured_publisher.is_some() && presented_publisher == configured_publisher
+            && captured_owner == Some(socket_owner)
+            && crate::native_recipient::present_equal(offered.principal, socket.principal)
+            && (offered.device.is_some() ==> crate::native_recipient::present_equal(offered.device, socket.device)
+                && offered.registration == socket.registration)
+            && (match socket_uid {
+                Some(uid) => (current_uid matches Some(live_uid) && live_uid@ == uid@)
+                    && (match captured_uid { Some(target) => target@ == uid@, None => true }),
+                None => !require_uid && captured_uid.is_none(),
+            })
+            && flush.ensures((), Ok(Some(())))
+            && replies == (Err(missing_mount), Err(missing_sync), Err(missing_revoke))
+            && (exists|used: int| 0 <= used <= counts.len()
+                && crate::hosted_broker_reply::mount_sync_written(counts@.take(used)) == bytes.len())
+            && exists|body: &'a [u8], topic: &'a str, id: &'a str, encoded: EncodedMountReply|
+                #![trigger decode.ensures((body,), Some((topic, Some(id), replies))), encode.ensures((&replies,), Some(encoded))]
+                decode.ensures((body,), Some((topic, Some(id), replies)))
+                && encode.ensures((&replies,), Some(encoded)) && body@ == encoded.1@
+                && queue.retained() + crate::native_delivery_queue::estimated_charge(
+                    Some(encoded.0.len()), response_topic.spec_bytes().len() as usize,
+                    match offered.principal { Some(principal) => principal.len(), None => 0 },
+                ) <= queue_budget
+                && mount_reply_frame_body(bytes, limit, body)
+                && topic@ == response_topic@ && id@ == request_id@
+        &&& get.ensures((table, &retired), None)
+        &&& read_after.ensures((table, guard, &retired), None)
+    },
+{
+    let receipt = crate::hosted_mount_retirement_receipts::observed_native_retirement_leaves_key_absent(
+        table, guard, retired, allocation, replaced, Ghost(before), Ghost(expected_after),
+        lookup, cleanup, remove, missing, read_after,
+    )?;
+    assert(receipt == (retired, None));
+    assert(read_after.ensures((table, guard, &retired), None));
+    let ghost after = expected_after;
+    proof {
+        let removal = seq![MountRegistryChange::RemoveObserved(retired, allocation)];
+        reveal_with_fuel(mount_registry_after, 2);
+        assert(removal.drop_last() =~= Seq::<MountRegistryChange<u64>>::empty());
+        assert(removal.last() == MountRegistryChange::RemoveObserved(retired, allocation));
+        assert(after == mount_registry_after(before, removal));
+        mount_registry_suffix_after_selected_removal(before, after, retired, allocation, changes);
+        assert forall|row: &Row| #[trigger] get.ensures((table, &retired), Some(*row))
+            implies false by {
+            let point = read_point(*row);
+            mount_registry_commit_prefix_cuts_at_read(commits, point);
+            let prefix = mount_registry_commit_prefix(commits, point);
+            mount_registry_key_history_refines_map(after, changes.take(prefix), retired);
+            assert(!mount_registry_after(after, changes.take(prefix)).contains_key(retired));
+        };
+    }
+    let lookup = |installed: &Table, key: &u128| -> (entry: Option<u64>)
+        requires *installed == *table, *key == retired,
+        ensures entry.is_none(), get.ensures((installed, key), None),
+    {
+        crate::storage_lease_requester::observe_row(installed, key, get, copy_lease, Ghost(None))
+    };
+    let result = crate::storage_lease_requester::resolve_from_live_table(table, &retired, lookup, authorize);
+    assert(get.ensures((table, &retired), None));
+    let (status, revoke) =
+        refuse_missing_mount_management(result, missing_mount, missing_revoke, stale);
+    let ghost expected_sync = missing_sync;
+    let sync = crate::storage_lease_requester::begin_sync(
+        Ok(None::<u64>),
+        || -> (error: String) ensures error == expected_sync { missing_sync },
+        String::new(),
+        |_: &u64| -> (live: bool) requires false { false },
+        |_: &u64| -> (permit: Option<()>) requires false { None },
+        || -> (error: String) requires false { String::new() },
+    );
+    let replies = (
+        render_retired_management_error(status),
+        render_retired_management_error(sync),
+        render_retired_management_error(revoke),
+    );
+    let recipient =
+        crate::hosted_broker_reply::reply_recipient::capture_reply_recipient(captured_owner, captured_uid);
+    let mut owner = None;
+    let mut reply_uid = None;
+    crate::hosted_broker_reply::reply_recipient::stamp_reply_recipient(&mut owner, &mut reply_uid, recipient);
+    if !crate::native_recipient::management_owner(owner, socket_owner)
+        || !crate::native_recipient::admits(
+            offered, socket, true, false, crate::native_recipient::FrameKind::Ordinary,
+        )
+        || !crate::native_transport_identity::allows(socket_uid, current_uid, reply_uid, require_uid)
+    {
+        return Ok(None);
+    }
+    let Some((payload, encoded)) = encode(&replies) else { return Ok(None); };
+    let Some(prefix) = crate::native_frame_segments::body_prefix(encoded.as_slice()) else { return Ok(None); };
+    if !crate::native_topic_policy::requires_mount_reply_publisher(response_topic.as_bytes()) {
+        return Ok(None);
+    }
+    let stamp = crate::kernel_reply_stamp::select(
+        configured_publisher.as_ref(), presented_publisher.as_ref(),
+        |expected: &u64, actual: &u64| -> (equal: bool)
+            ensures equal == (*expected == *actual),
+        { *expected == *actual },
+    );
+    if stamp.is_none() {
+        return Ok(None);
+    }
+    let stamp = stamp.copied();
+    if !crate::native_transport_identity::same_captured_uid(registered_uid, socket_uid) {
+        return Ok(None);
+    }
+    let Some(mut queue) = crate::native_delivery_queue::bind_writer(registered_writer, handshake_writer, queue)
+    else {
+        return Ok(None);
+    };
+    let ghost pending = queue.contents();
+    let ghost retained = queue.retained();
+    let ghost published = (encoded, stamp);
+    let principal_bytes = match offered.principal { Some(principal) => principal.len(), None => 0 };
+    let charged = crate::native_delivery_queue::frame_charge(
+        Some(payload.len()), response_topic.as_bytes().len(), principal_bytes,
+    );
+    if !queue.enqueue((encoded, stamp), charged, queue_slots, queue_budget, false) {
+        return Ok(None);
+    }
+
+    // The queue lock serializes these transitions. A schedule entry selects
+    // either another producer admission or one writer dequeue. Producers
+    // append behind the refusal, or overflow closes the entire queue.
+    assert(queue.contents() == pending.push((published, charged)));
+    assert(queue.contents()[ahead as int] == (published, charged));
+    let mut received = 0;
+    let mut step = 0;
+    while received < ahead || (step < enqueue_before_dequeue.len() && enqueue_before_dequeue[step])
+        invariant
+            received <= ahead,
+            step <= enqueue_before_dequeue.len(),
+            !queue.terminal(),
+            (ahead - received) < queue.contents().len(),
+            queue.contents()[ahead - received] == (published, charged),
+            get.ensures((table, &retired), None),
+            read_after.ensures((table, guard, &retired), None),
+        decreases enqueue_before_dequeue.len() - step, ahead - received,
+    {
+        let ghost remaining = queue.contents();
+        let arrival = if step < enqueue_before_dequeue.len() {
+            let arrival = enqueue_before_dequeue[step];
+            step += 1;
+            arrival
+        } else {
+            false
+        };
+        if arrival {
+            let Some((event, bytes, reply_overflow)) = arrivals.pop() else {
+                return Ok(None);
+            };
+            if !queue.enqueue(event, bytes, queue_slots, queue_budget, reply_overflow) {
+                assert(queue.terminal() && queue.contents().len() == 0);
+                return Ok(None);
+            }
+            assert(queue.contents()[ahead - received] == remaining[ahead - received]);
+        } else {
+            assert(received < ahead);
+            let receipt = queue.receive();
+            assert(receipt matches crate::native_delivery_queue::Receipt::Event(_));
+            assert(queue.contents()[ahead - received - 1] == remaining[ahead - received]);
+            received += 1;
+        }
+    }
+    assert(received == ahead);
+    assert(queue.contents()[0] == (published, charged));
+    // Check even under guest classification: mount replies are in the admin
+    // namespace and already passed the separate kernel publisher check.
+    let allows = |_: &(Vec<u8>, Option<u64>)| -> (allowed: bool)
+        ensures allowed == !b"astrid.v1.response."@.is_prefix_of(response_topic.spec_bytes()),
+    {
+        !crate::native_topic_policy::requires_guest_response_ticket(true, response_topic.as_bytes())
+    };
+    let crate::native_delivery_queue::Selection::Event((encoded, published_stamp)) = queue.receive_selected(allows)
+    else {
+        return Ok(None);
+    };
+    assert((encoded, published_stamp) == published);
+    assert(retained + charged <= queue_budget);
+    let (frame, used) =
+        crate::hosted_broker_reply::mount_sync_frame_write_history(&prefix, encoded.as_slice(), counts);
+    if frame.next_write().is_some() {
+        return Ok(None);
+    }
+    let flushed = crate::hosted_broker_reply::poll_mount_sync_flush(&frame, scope_live, !device_live, flush);
+    let Some(status) = flushed else {
+        return Ok(None);
+    };
+    assert(scope_live && device_live && flush.ensures((), status));
+    if status != Ok(Some(())) {
+        return Ok(None);
+    };
+    assert(flush.ensures((), Ok(Some(()))));
+    let crate::native_frame_segments::Incoming::Complete { body, consumed } =
+        crate::native_frame_segments::incoming(bytes, limit) else { return Ok(None); };
+    if consumed != bytes.len() {
+        return Ok(None);
+    }
+    if body != encoded.as_slice() {
+        return Ok(None);
+    }
+    assert(body@ == encoded@);
+    assert(mount_reply_frame_body(bytes, limit, body));
+    assert(exists|n: int| 0 <= n <= counts.len()
+        && crate::hosted_broker_reply::mount_sync_written(counts@.take(n)) == bytes.len()) by {
+        assert(0 <= used as int <= counts.len());
+        assert(crate::hosted_broker_reply::mount_sync_written(counts@.take(used as int))
+            == (prefix@ + encoded@).len());
+        assert(bytes.len() == 4 + body.len());
+    };
+    let decoded = decode(body);
+    assert(decode.ensures((body,), decoded));
+    let Some((reply_topic, reply_id, received)) = decoded else { return Ok(None); };
+    if !crate::native_admin_reply::matches_topic(response_topic, reply_topic) {
+        return Ok(None);
+    }
+    let selected = crate::native_admin_reply::select_body(request_id, reply_id, received);
+    if let Some(selected) = &selected {
+        let ghost id = reply_id.unwrap();
+        assert(decode.ensures((body,), Some((reply_topic, Some(id), *selected))));
+        assert(*selected == replies);
+        assert(exists|frame: &'a [u8], topic: &'a str, id: &'a str, emitted: EncodedMountReply|
+            #![trigger decode.ensures((frame,), Some((topic, Some(id), *selected))), encode.ensures((selected,), Some(emitted))]
+            decode.ensures((frame,), Some((topic, Some(id), *selected)))
+            && encode.ensures((selected,), Some(emitted)) && frame@ == emitted.1@
+            && retained + crate::native_delivery_queue::estimated_charge(
+                Some(emitted.0.len()), response_topic.spec_bytes().len() as usize, principal_bytes,
+            ) <= queue_budget
+            && mount_reply_frame_body(bytes, limit, frame)
+            && topic@ == response_topic@ && id@ == request_id@);
+    }
+    Ok(selected)
+}
+
+// Use the same reply selection as the production management dispatcher.
+fn render_retired_management_error<L>(outcome: Result<L, String>) -> (reply: Result<(), String>)
+    requires outcome.is_err(),
+    ensures reply == Err(outcome->Err_0),
+{
+    crate::mount_retirement::render_management_result(
+        outcome,
+        |_: L| -> (reply: Result<(), String>) requires false { Ok(()) },
+        |error: String| -> (reply: Result<(), String>) ensures reply == Err(error) { Err(error) },
+    )
+}
+
+}

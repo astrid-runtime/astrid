@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "native queue leaves pending replies after an admission overflow",
+        Path("crates/astrid-uplink/src/native/delivery_queue.rs"),
+        lambda text: replace_once(
+            text,
+            "            self.events.clear();",
+            "            let _ = &mut self.events;",
+        ),
+    )
+    yield (
         "native egress treats mount management as guest response traffic",
         Path("crates/astrid-uplink/src/native/topic_policy.rs"),
         lambda text: replace_once(
@@ -26,7 +35,7 @@ def defects():
     )
     yield (
         "retired mount reply bypasses the socket writer binding",
-        Path("verification/hosted_mount_registry_history.rs"),
+        Path("verification/hosted_mount_reply_delivery.rs"),
         lambda text: replace_once(
             text,
             "crate::native_delivery_queue::bind_writer(registered_writer, handshake_writer, queue)",
@@ -35,7 +44,7 @@ def defects():
     )
     yield (
         "retired mount reply bypasses the subscription UID binding",
-        Path("verification/hosted_mount_registry_history.rs"),
+        Path("verification/hosted_mount_reply_delivery.rs"),
         lambda text: replace_once(
             text,
             "    if !crate::native_transport_identity::same_captured_uid(registered_uid, socket_uid) {",
@@ -44,7 +53,7 @@ def defects():
     )
     yield (
         "retired mount reply charges the wire body instead of its serialized payload",
-        Path("verification/hosted_mount_registry_history.rs"),
+        Path("verification/hosted_mount_reply_delivery.rs"),
         lambda text: replace_once(
             text,
             "        Some(payload.len()), response_topic.as_bytes().len(), principal_bytes,",
@@ -62,16 +71,16 @@ def defects():
     )
     yield (
         "retired mount reply skips a queued predecessor",
-        Path("verification/hosted_mount_registry_history.rs"),
+        Path("verification/hosted_mount_reply_delivery.rs"),
         lambda text: replace_once(
             text,
-            "    while received < ahead",
-            "    while received < ahead.saturating_sub(1)",
+            "    while received < ahead || (step < enqueue_before_dequeue.len()",
+            "    while received < ahead.saturating_sub(1) || (step < enqueue_before_dequeue.len()",
         ),
     )
     yield (
         "retired mount reply bypasses the native queue byte budget",
-        Path("verification/hosted_mount_registry_history.rs"),
+        Path("verification/hosted_mount_reply_delivery.rs"),
         lambda text: replace_once(
             text,
             "    if !queue.enqueue((encoded, stamp), charged, queue_slots, queue_budget, false) {",
@@ -80,7 +89,7 @@ def defects():
     )
     yield (
         "retired mount reply skips kernel publisher provenance",
-        Path("verification/hosted_mount_registry_history.rs"),
+        Path("verification/hosted_mount_reply_delivery.rs"),
         lambda text: replace_once(
             text,
             "    if stamp.is_none() {\n        return Ok(None);\n    }",
@@ -99,7 +108,7 @@ def defects():
     )
     yield (
         "retired mount refusal uses the offered owner instead of the socket owner",
-        Path("verification/hosted_mount_registry_history.rs"),
+        Path("verification/hosted_mount_reply_delivery.rs"),
         lambda text: replace_once(
             text,
             "    if !crate::native_recipient::management_owner(owner, socket_owner)",
@@ -108,7 +117,7 @@ def defects():
     )
     yield (
         "retired mount reply skips the native flush completion",
-        Path("verification/hosted_mount_registry_history.rs"),
+        Path("verification/hosted_mount_reply_delivery.rs"),
         lambda text: replace_once(
             text,
             "    let flushed = crate::hosted_broker_reply::poll_mount_sync_flush(&frame, scope_live, !device_live, flush);",
@@ -117,7 +126,7 @@ def defects():
     )
     yield (
         "retired mount reply consumes an incomplete writer history",
-        Path("verification/hosted_mount_registry_history.rs"),
+        Path("verification/hosted_mount_reply_delivery.rs"),
         lambda text: replace_once(
             text,
             "    if frame.next_write().is_some() {\n        return Ok(None);\n    }",
@@ -126,7 +135,7 @@ def defects():
     )
     yield (
         "retired mount reply accepts bytes from a different encoding",
-        Path("verification/hosted_mount_registry_history.rs"),
+        Path("verification/hosted_mount_reply_delivery.rs"),
         lambda text: replace_once(
             text,
             "    if body != encoded.as_slice() {\n        return Ok(None);\n    }",
@@ -135,7 +144,7 @@ def defects():
     )
     yield (
         "retired mount refusal decodes outside its declared frame",
-        Path("verification/hosted_mount_registry_history.rs"),
+        Path("verification/hosted_mount_reply_delivery.rs"),
         lambda text: replace_once(
             text,
             "    let decoded = decode(body);",
@@ -144,7 +153,7 @@ def defects():
     )
     yield (
         "retired mount refusal accepts a different native reply topic",
-        Path("verification/hosted_mount_registry_history.rs"),
+        Path("verification/hosted_mount_reply_delivery.rs"),
         lambda text: replace_once(
             text,
             "    if !crate::native_admin_reply::matches_topic(response_topic, reply_topic) {",
@@ -153,7 +162,7 @@ def defects():
     )
     yield (
         "retired mount refusal bypasses native reply request correlation",
-        Path("verification/hosted_mount_registry_history.rs"),
+        Path("verification/hosted_mount_reply_delivery.rs"),
         lambda text: replace_once(
             text,
             "    let selected = crate::native_admin_reply::select_body(request_id, reply_id, received);",
@@ -162,7 +171,7 @@ def defects():
     )
     yield (
         "retired mount missing-target reply selects the success constructor",
-        Path("verification/hosted_mount_registry_history.rs"),
+        Path("verification/hosted_mount_reply_delivery.rs"),
         lambda text: replace_once(
             text,
             "        |error: String| -> (reply: Result<(), String>) ensures reply == Err(error) { Err(error) },",
@@ -171,7 +180,7 @@ def defects():
     )
     yield (
         "live mount retirement renders refusal without a later lookup",
-        Path("verification/hosted_mount_registry_history.rs"),
+        Path("verification/hosted_mount_reply_delivery.rs"),
         lambda text: replace_once(
             text,
             "    let result = crate::storage_lease_requester::resolve_from_live_table(table, &retired, lookup, authorize);",
@@ -234,7 +243,7 @@ def defects():
     )
     yield (
         "live mount retirement reports a miss without reading the shard",
-        Path("verification/hosted_mount_registry_history.rs"),
+        Path("verification/hosted_mount_reply_delivery.rs"),
         lambda text: replace_once(
             text,
             "        crate::storage_lease_requester::observe_row(installed, key, get, copy_lease, Ghost(None))",
@@ -243,7 +252,7 @@ def defects():
     )
     yield (
         "live mount retirement assumes removal without invoking it",
-        Path("verification/hosted_mount_registry_history.rs"),
+        Path("verification/hosted_mount_reply_delivery.rs"),
         lambda text: replace_once(
             text,
             "    let receipt = crate::hosted_mount_retirement_receipts::observed_native_retirement_leaves_key_absent(\n"

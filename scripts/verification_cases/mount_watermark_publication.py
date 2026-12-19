@@ -571,7 +571,7 @@ def defects():
         ),
         (
             "mount retirement looks up a different published key",
-            Path("verification/hosted_mount_registry_history.rs"),
+            Path("verification/hosted_mount_reply_delivery.rs"),
             lambda text: replace_once(
                 text,
                 "    let result = crate::storage_lease_requester::resolve_from_live_table(table, &retired, lookup, authorize);",

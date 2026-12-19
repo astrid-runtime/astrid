@@ -655,7 +655,16 @@ async fn native_mount_refusal_keeps_payload_and_charge_through_a_busy_queue() {
         queue.state.lock().unwrap().events.retained_size(),
         (1, charge)
     );
+    let later = event();
+    queue.enqueue(later.clone(), 29);
+    assert_eq!(
+        queue.state.lock().unwrap().events.retained_size(),
+        (2, charge + 29)
+    );
     let reply = queue.try_recv().unwrap();
+    assert_eq!(queue.state.lock().unwrap().events.retained_size(), (1, 29));
+    let last = queue.try_recv().unwrap();
+    assert!(Arc::ptr_eq(last.event(), &later));
     assert_eq!(queue.state.lock().unwrap().events.retained_size(), (0, 0));
     let AstridEvent::Ipc { message, .. } = reply.event().as_ref() else {
         panic!("expected mount reply");
