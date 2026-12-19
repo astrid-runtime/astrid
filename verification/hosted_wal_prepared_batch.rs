@@ -1086,10 +1086,12 @@ impl<M: crate::positional_read::Media, H: Fn([u8;8],u64,&[u8])->[u8;32]+Copy>
 /// Apply the single authenticated journal row if it is the exact prepared
 /// mount transition. A conflicting recovered root leaves history untouched.
 #[verifier::spinoff_prover]
-fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I,A,Sum,Read,Open,K,Check>(
+fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I,A,Sum,Read,Open,K,Check,Journal>(
     stable: &SyncedWal<M>, prepared: &crate::root_transition::PreparedRoot<u64,RootState>,
     history: &mut BTreeMap<u64,(RootState,u64)>, records: &BTreeMap<ObjectId,ObjectRecord>,
     arena: &mut A, present: &BTreeMap<ObjectId, crate::ArenaLocation>, retained: &Read, arena_sum: Sum,
+    journal: &mut Journal, caught: &mut std::collections::BTreeSet<u64>,
+    journal_cursor: &mut u64, captured_end: u64,
     open_synced: Open, version: crate::ObjectFormatVersion, check: Check,
     namespace: u64, acknowledged: u64,
     system: u64, name: &[u8],
@@ -1097,13 +1099,16 @@ fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I,A,Sum,Read,Ope
     limit: u64, decode: D, identify: I,
     chunk_size: usize, hash: H, checksum: Ghost<spec_fn(Seq<u8>)->[u8;32]>,
     finish: F, digest: Ghost<spec_fn(Seq<u8>)->[u8;32]>,
-) -> (out: Option<(bool, Ghost<(Seq<Captured>, Set<ObjectId>, Set<ObjectId>)>, BTreeMap<ObjectId,crate::ArenaLocation>, Option<A::Container>, (ObjectId,ObjectId,u64))>)
+) -> (out: Option<(bool, Ghost<(Seq<Captured>, Set<ObjectId>, Set<ObjectId>)>, BTreeMap<ObjectId,crate::ArenaLocation>, Option<A::Container>, (ObjectId,ObjectId,u64), bool)>)
     where H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy, F:FnOnce(&[u8])->[u8;32],
         D: Fn(&[u8], usize) -> Option<Vec<u8>>, I: Fn(&ObjectRecord) -> ObjectId + Copy,
         A: crate::arena_frame::ReplayArena, Read: crate::positional_read::Media, Open: FnOnce(&A, &Option<A::Container>) -> Option<Read>,
         Sum: Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
         Check: Fn(&[u8])->Option<K>+Copy,
+        Journal: crate::folded_scan::Reader,
     requires
+        *old(journal_cursor)<=captured_end, btree_set_inv(old(caught)),
+        vstd::pervasive::obeys_clone_eq::<u64>(),
         forall|key: &[u8]| #[trigger] check.requires((key,)),
         forall|arena: &A, container: &Option<A::Container>|
             #[trigger] open_synced.requires((arena,container)),
@@ -1126,16 +1131,29 @@ fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I,A,Sum,Read,Ope
         forall|p:&[u8]| #[trigger] finish.requires((p,)),
         forall|p:&[u8],v:[u8;32]| #[trigger] finish.ensures((p,),v) ==> v==(digest@)(p@),
     ensures
-        btree_map_inv(final(history)),
+        btree_map_inv(final(history)), btree_set_inv(final(caught)),
+        final(journal).frames()==old(journal).frames(),
+        *old(journal_cursor)<=*final(journal_cursor)<=captured_end,
+        out matches Some((_, _, _, _, _, true)) ==> {
+            let needle = prepared.binding().3@;
+            let frames = old(journal).frames();
+            &&& final(history)@ == old(history)@
+            &&& old(history)@.get(system) matches Some(entry)
+                && entry.0.generation.value()>replacement.generation.value()
+            &&& exists|path: Seq<u64>, at: u64|
+                #[trigger] crate::folded_scan::skipped(frames,path,*old(journal_cursor),at,needle)
+                && frames.contains_key(at) && frames[at]==needle
+                && *final(journal_cursor)==at as int+crate::arena_frame::WIDTH+needle.len()
+        },
         final(arena).target() == old(arena).target(),
-        out matches Some((_, _, index, container, (state, head, sequence))) ==> {
+        out matches Some((_, _, index, container, (state, head, sequence), historical)) ==> {
             &&& match container {
                 None => final(arena).stable() == final(arena).image(),
                 Some(handle) => (handle.container_id(), handle.region_id()) == final(arena).target()
                     && handle.durable_image() == final(arena).image(),
             }
             &&& acknowledged <= sequence
-            &&& final(history)@.get(system) matches Some(entry) && entry.0 == replacement
+            &&& !historical ==> (final(history)@.get(system) matches Some(entry) && entry.0 == replacement)
             &&& crate::header_graph::state_edge(records@[replacement.commit]) matches Some(edge)
                 && edge.fields() == (b"state"@,state,crate::ReferenceKind::Owns)
             &&& crate::header_graph::kv_edge(records@[state]) matches Some(edge)
@@ -1148,19 +1166,19 @@ fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I,A,Sum,Read,Ope
                     crate::recovered_record::encoding(scheme, id, records@[id]),
                     final(arena).image(), old(arena).image().len())
         },
-        final(history)@ == if (out matches Some((true, _, _, _, _))) {
+        final(history)@ == if (out matches Some((true, _, _, _, _, false))) {
             old(history)@.insert(system,(replacement,stable.descriptor.offset))
         } else { old(history)@ },
-        (out matches Some((true, _, _, _, _))) ==> (old(history)@.get(system) matches Some(entry) && entry.0==prior),
-        (out matches Some((false, _, _, _, _))) ==> (old(history)@.get(system) matches Some(entry) && entry.0==replacement),
-        out matches Some((_, evidence, _, _, _)) ==> {
+        (out matches Some((true, _, _, _, _, false))) ==> (old(history)@.get(system) matches Some(entry) && entry.0==prior),
+        (out matches Some((false, _, _, _, _, false))) ==> (old(history)@.get(system) matches Some(entry) && entry.0==replacement),
+        out matches Some((_, evidence, _, _, _, _)) ==> {
             &&& forall|i: int| 0 <= i < evidence@.0.len()
                 ==> #[trigger] table_wal_object(evidence@.0[i], records@, scheme, limit, decode)
             &&& forall|id: ObjectId| #[trigger] evidence@.1.contains(id) ==> records@.contains_key(id)
                 && present@.contains_key(id) && arena_entry(present@[id],
                     crate::recovered_record::encoding(scheme, id, records@[id]), old(arena).stable(), 0)
         },
-        out matches Some((_, evidence, index, _, _)) ==> {
+        out matches Some((_, evidence, index, _, _, _)) ==> {
             &&& crate::closure_walk::closed(replacement.commit, Set::empty(),
                 crate::closure_load::Preload(records).edges(), evidence@.2)
             &&& forall|id: ObjectId| #[trigger] evidence@.2.contains(id)
@@ -1197,7 +1215,18 @@ fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I,A,Sum,Read,Ope
     };
     let ghost initial_view = source.view_identity();
     let known = std::collections::BTreeSet::new();
-    let Ok((seen, Some(validated))) = bound.validate_replay(&mut source,&known,false)
+    let ghost original_cursor = *journal_cursor;
+    let ghost original_frames = journal.frames();
+    let historical = bound.historical(history,caught,journal,journal_cursor,captured_end,scheme).ok()?;
+    proof {
+        if historical {
+            let needle = prepared.binding().3@;
+            assert(exists|at: u64| #[trigger] original_frames.contains_key(at)
+                && original_frames[at] == needle && original_cursor <= at
+                && *journal_cursor == at as int + crate::arena_frame::WIDTH + needle.len());
+        }
+    }
+    let Ok((seen, validated)) = bound.validate_replay(&mut source,&known,historical)
         else { return None; };
     proof {
         assert(known@ == Set::<ObjectId>::empty());
@@ -1215,9 +1244,12 @@ fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I,A,Sum,Read,Ope
         check, namespace, acknowledged,
     )?;
     let projection = (selected.0, selected.1, sequence);
+    let Some(validated) = validated else {
+        return Some((false, Ghost((objects@, reused@, seen@)), index, container, projection, true));
+    };
     match validated.fold(history,scheme)? {
-        crate::wal_root_history::Decision::Applied(_) => Some((true, Ghost((objects@, reused@, seen@)), index, container, projection)),
-        crate::wal_root_history::Decision::AlreadyPublished => Some((false, Ghost((objects@, reused@, seen@)), index, container, projection)),
+        crate::wal_root_history::Decision::Applied(_) => Some((true, Ghost((objects@, reused@, seen@)), index, container, projection, false)),
+        crate::wal_root_history::Decision::AlreadyPublished => Some((false, Ghost((objects@, reused@, seen@)), index, container, projection, false)),
         crate::wal_root_history::Decision::Conflict(_) => None,
     }
 }
