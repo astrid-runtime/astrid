@@ -234,6 +234,14 @@ pub(crate) closed spec fn mount_registry_after<L>(initial: Map<u128, L>, changes
     }
 }
 
+pub(crate) proof fn first_mount_publication<L>(initial:Map<u128,L>,key:u128,lease:L)
+    ensures mount_registry_after(initial,seq![MountRegistryChange::Publish(key,lease)])==initial.insert(key,lease),
+{
+    let changes=seq![MountRegistryChange::Publish(key,lease)];
+    assert(changes.drop_last() =~= Seq::<MountRegistryChange<L>>::empty());
+    reveal_with_fuel(mount_registry_after,2);
+}
+
 // A serialized mix of later publications and conditional retirements
 // preserves absence of the old ID if no publication reuses it.
 proof fn mount_registry_history_preserves_retired_absence<L>(

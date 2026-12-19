@@ -346,6 +346,92 @@ impl ReplayedMountStartup {
         Ok((reserved,witness))
     }
 
+    /// Check a stale lookup after the first successful post-restart reservation is published.
+    fn reject_retired_after_paged_journal<X,H,M,D,C,Hash,Pin,Decode,HeaderRoot,Read,Acquire,Commit,L,Table,Publish,Lookup,Authorize>(
+        self, regions:&BTreeMap<crate::hosted_volume_region_key::VolumeRegion,crate::hosted_reclaim_crash::PagedJournal<'_,X>>,
+        key:&crate::hosted_volume_region_key::VolumeRegion,limit:u64,scheme:root_wire::Scheme,
+        decode_owner:D,recode:C,hash:Hash,system:u64,
+        candidate:BTreeMap<u64,RootState>,acquire:Acquire,pin:Pin,
+        decode:Decode,header_root:HeaderRoot,read:Read,observed:(u64,u64),commit:Commit,
+        retired:u128,retired_sequence:u64,lease:L,publish:Publish,lookup:Lookup,authorize:Authorize,
+        Ghost(shard):Ghost<Map<u128,L>>,
+        Ghost(container):Ghost<int>,Ghost(region):Ghost<Seq<u8>>,
+    ) -> (out:Result<(Option<L>,Ghost<BTreeMap<u64,(RootState,u64)>>),()>)
+        where X:crate::hosted_volume_reclaim_region::ExtentInput,D:Fn(&[u8])->Option<u64>+Copy,
+            C:Fn(&u64)->Vec<u8>+Copy,Hash:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
+            Pin:FnOnce(&u64)->M,Decode:FnOnce(u64,RootState,M)->Result<H,()>,
+            Acquire:FnOnce(&BTreeMap<u64,RootState>)->Result<(),()>,
+            HeaderRoot:FnOnce(&H)->Option<RootState>,Read:FnOnce(&H,&[u8])->Result<Option<Vec<u8>>,()>,
+            Commit:FnOnce(Vec<u8>,Vec<u8>)->Result<bool,()>,
+            Publish:FnOnce(u128,L)->Result<Table,()>,
+            Lookup:FnOnce(&Table,&u128)->Option<L>,Authorize:FnOnce(L)->Result<L,()>,
+        requires
+            self.valid(), btree_map_inv(regions),
+            obeys_cmp::<crate::hosted_volume_region_key::VolumeRegion>(),
+            obeys_cmp_concrete_eq::<crate::hosted_volume_region_key::VolumeRegion>(),
+            obeys_cmp::<u64>(),obeys_cmp_concrete_eq::<u64>(),btree_map_inv(&candidate),
+            forall|b:&[u8]| #[trigger] decode_owner.requires((b,)),
+            forall|p:&u64| #[trigger] recode.requires((p,)),
+            forall|n:u64,b:&[u8]| #[trigger] hash.requires((crate::arena_frame::ROOT_MAGIC,n,b)),
+            forall|roots:&BTreeMap<u64,RootState>| #[trigger] acquire.requires((roots,)),
+            pin.requires((&system,)),
+            forall|memo:M| #[trigger] pin.ensures((&system,),memo) ==> decode.requires((system,self.root,memo)),
+            forall|memo:M,header:&H| #[trigger] decode.ensures((system,self.root,memo),Ok(*header))
+                ==> header_root.requires((header,)),
+            forall|header:&H,key:&[u8]| key@==crate::hosted_mount_generation::mount_watermark_address()
+                ==> #[trigger] read.requires((header,key)),
+            forall|expected:Vec<u8>,replacement:Vec<u8>|
+                crate::mount_watermark_codec::decoded_mount_watermark(expected@)==Some(observed)
+                && crate::mount_watermark_codec::decoded_mount_watermark(replacement@)
+                    ==Some((observed.0,(observed.1+1) as u64))
+                ==> #[trigger] commit.requires((expected,replacement)),
+            retired_sequence<=self.floor.sequence,
+            (((retired >> 80) << 10) | ((retired >> 66) & 0x3ff))==self.floor.namespace as u128,
+            ((retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62))==retired_sequence as u128,
+            forall|id:u128| #[trigger] publish.requires((id,lease)),
+            forall|id:u128,table:&Table| #[trigger] publish.ensures((id,lease),Ok(*table)) ==> {
+                &&& lookup.requires((table,&retired))
+                &&& shard.get(retired)==Map::<u128,L>::empty().insert(id,lease).get(retired)
+                &&& forall|row:Option<L>| #[trigger] lookup.ensures((table,&retired),row)
+                    ==> row==shard.get(retired)
+            },
+        ensures
+            out matches Ok((result,witness)) ==> regions@.contains_key(*key) && {
+                let selected=regions@[*key];
+                &&& result.is_none()
+                &&& exists|id:u128,table:&Table| #[trigger] publish.ensures((id,lease),Ok(*table))
+                    && lookup.ensures((table,&retired),None)
+                    && ((id & 0x3fff_ffff_ffff_ffff) | (((id >> 64) & 3) << 62)) > self.floor.sequence as u128
+                &&& crate::hosted_journal_scan::recovered((witness@)@,selected.logical(),selected.extent_len(),
+                    limit,scheme,decode_owner,recode,hash)
+            },
+    {
+        use crate::hosted_mount_admission::hosted_mount_registry_history::{
+            MountRegistryChange,first_mount_publication,mount_registry_after,retired_lookup_after_mount_registry_history,
+        };
+        let namespace=self.floor.namespace;
+        let sequence=self.floor.sequence;
+        let (reserved,witness)=self.reserve_after_paged_journal(
+            regions,key,limit,scheme,decode_owner,recode,hash,system,candidate,acquire,pin,
+            decode,header_root,read,observed,commit,Ghost(container),Ghost(region),
+        )?;
+        let Some(id)=reserved else {return Err(());};
+        let table=publish(id,lease)?;
+        let ghost changes=seq![MountRegistryChange::Publish(id,lease)];
+        let ghost initial=Map::<u128,L>::empty();
+        proof { first_mount_publication(initial,id,lease); }
+        assert(changes.take(1) =~= changes);
+        assert(mount_registry_after(initial,changes.take(1))==initial.insert(id,lease));
+        let result=retired_lookup_after_mount_registry_history(
+            retired,namespace,retired_sequence,sequence,&table,
+            Ghost(initial),Ghost(changes),Ghost(1int),Ghost(shard),lookup,authorize,
+        )?;
+        assert(exists|published:u128,live:&Table| #[trigger] publish.ensures((published,lease),Ok(*live))
+            && lookup.ensures((live,&retired),None)
+            && ((published & 0x3fff_ffff_ffff_ffff) | (((published >> 64) & 3) << 62)) > sequence as u128);
+        Ok((result,witness))
+    }
+
 }
 
 }
