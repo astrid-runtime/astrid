@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "restarted mount dispatch substitutes the retired ID for the submitted ID",
+        Path("verification/hosted_wal_mount_startup.rs"),
+        lambda text: replace_once(
+            text,
+            "            actual_topic,expected_topic,(submitted,transport_uid),",
+            "            actual_topic,expected_topic,(retired,transport_uid),",
+        ),
+    )
+    yield (
         "restarted mount admission loses the transport-bound requester",
         Path("verification/hosted_wal_mount_startup.rs"),
         lambda text: replace_once(
@@ -29,8 +38,8 @@ def defects():
         Path("verification/hosted_wal_mount_startup.rs"),
         lambda text: replace_once(
             text,
-            "        Ok(((status,sync,revoke),Ghost((witness@,captured))))",
-            "        Ok(((status,Ok(()),revoke),Ghost((witness@,captured))))",
+            "        Ok(((status,sync,revoke),Ghost((witness@,captured,transport_uid))))",
+            "        Ok(((status,Ok(()),revoke),Ghost((witness@,captured,transport_uid))))",
         ),
     )
     yield (
