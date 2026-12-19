@@ -177,6 +177,14 @@ mod tests {
             let mut guard = foreign.lock();
             assert!(table.bind_writer(&mut guard).is_none());
             assert!(!table.remove_selected(&guard, &id, &observed));
+            let result = super::super::drain::remove_drained_lease_with_registry(
+                &super::super::drain::RetirementRegistry::Hosted(table, &guard),
+                id,
+                &observed,
+            );
+            assert!(matches!(result, Err(error) if error.contains("foreign reservation guard")));
+            assert!(observed.resource_path.is_dir());
+            assert!(observed.callback_path.exists());
             assert!(Arc::ptr_eq(table.get(&id).unwrap().value(), &observed));
         }
         {

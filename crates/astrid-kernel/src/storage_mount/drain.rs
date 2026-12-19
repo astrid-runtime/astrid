@@ -152,21 +152,44 @@ fn remove_drained_lease(
 ) -> Result<MountRevocation, String> {
     // Keep path cleanup ordered against reserving the same mount ID again.
     let issues = kernel.map(|kernel| kernel.pending_mount_issues.lock());
-    let table = kernel.map(|kernel| &kernel.storage_mounts);
-    let registry_guard = table.zip(issues.as_ref());
-    let guard_matches = match registry_guard {
-        Some((table, guard)) => table.owns_guard(guard),
-        None => kernel.is_none(),
+    let registry = match (kernel, issues.as_ref()) {
+        (Some(kernel), Some(guard)) => RetirementRegistry::Hosted(&kernel.storage_mounts, guard),
+        (None, None) => RetirementRegistry::Detached,
+        _ => {
+            return Err(format!(
+                "storage mount {id} retirement has no reservation guard"
+            ));
+        },
+    };
+    remove_drained_lease_with_registry(&registry, id, state)
+}
+
+pub(super) enum RetirementRegistry<'a, 'guard> {
+    Hosted(
+        &'a super::LiveMounts,
+        &'a super::requester_lifecycle::ReservationGuard<'guard>,
+    ),
+    Detached,
+}
+
+pub(super) fn remove_drained_lease_with_registry(
+    registry: &RetirementRegistry<'_, '_>,
+    id: StorageMountId,
+    state: &Arc<StorageMountLeaseState>,
+) -> Result<MountRevocation, String> {
+    let guard_matches = match registry {
+        RetirementRegistry::Hosted(table, guard) => table.owns_guard(guard),
+        RetirementRegistry::Detached => true,
     };
     lease_authority::retirement::cleanup_under_owning_registry_guard(
         guard_matches,
-        &table,
-        &registry_guard,
+        &(),
+        registry,
         id,
         state,
-        |table, _, key, selected| match table {
-            None => RegistryObservation::Selected,
-            Some(table) => {
+        |(), registry, key, selected| match registry {
+            RetirementRegistry::Detached => RegistryObservation::Selected,
+            RetirementRegistry::Hosted(table, _) => {
                 let current = table.get(key);
                 RegistryObservation::observe(
                     current.as_ref().map(dashmap::mapref::one::Ref::value),
@@ -176,7 +199,7 @@ fn remove_drained_lease(
             },
         },
         format!("storage mount {id} was replaced during retirement"),
-        |_, _, retired| {
+        |(), _, retired| {
             lease_authority::retirement::remove_selected_paths(
                 retired,
                 |lease| (lease.resource_path.as_path(), lease.callback_path.as_path()),
@@ -184,8 +207,8 @@ fn remove_drained_lease(
             )
             .map_err(|error| format!("clean up storage mount {id}: {error}"))
         },
-        |_, registry_guard, id, retired| {
-            let Some((table, guard)) = *registry_guard else {
+        |(), registry, id, retired| {
+            let RetirementRegistry::Hosted(table, guard) = *registry else {
                 return Ok(());
             };
             lease_authority::retirement::confirm_locked_registry_retirement(
