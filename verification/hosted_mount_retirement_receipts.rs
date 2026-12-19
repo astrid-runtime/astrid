@@ -277,6 +277,33 @@ proof fn conditional_mount_removal_preserves_unselected_entries<L>(
     };
 }
 
+// The native removal callback reports the transition while holding
+// the write guard for the selected key.
+fn confirm_native_mount_registry_delta<L, E, Remove, Missing>(
+    id: u128, lease: &L, Ghost(before): Ghost<Map<u128, L>>, Ghost(after): Ghost<Map<u128, L>>,
+    remove: Remove, missing: Missing,
+) -> (result: Result<(), E>)
+    where Remove: FnOnce(&u128, &L) -> bool, Missing: FnOnce() -> E,
+    requires
+        remove.requires((&id, lease)),
+        remove.ensures((&id, lease), false) ==> missing.requires(()),
+        forall|removed: bool| #[trigger] remove.ensures((&id, lease), removed)
+            ==> removed == (before.get(id) == Some(*lease))
+                && after == (if removed { before.remove(id) } else { before }),
+    ensures
+        result.is_ok() ==> after.get(id).is_none(),
+        result.is_err() ==> after == before,
+        forall|key: u128| key != id ==> #[trigger] after.get(key) == before.get(key),
+{
+    let result = crate::mount_retirement::confirm_registry_removal(&id, lease, remove, missing);
+    proof {
+        conditional_mount_removal_preserves_unselected_entries(
+            before, after, id, *lease, result.is_ok(),
+        );
+    }
+    result
+}
+
 // A successful wait for the original pipe to disappear cannot authorize
 // removal when the registry now contains a different allocation.
 fn windows_endpoint_retry_refuses_replacement<Cleanup, Remove>(
