@@ -810,7 +810,8 @@ fn first_retired_mount_sync_at_native_ingress<K, Uid: Copy, Device: Copy, Bus, T
     outcome
 }
 
-/// Derive the retired lookup result from empty table construction at boot.
+/// Derive the retired lookup result from inspected recovery, the bound listener
+/// and empty table construction at boot.
 /// Intervening mount publications preserve that result when their reserved
 /// sequences are beyond the recovered watermark.
 pub(crate) fn fresh_mount_ingress_denies_retired_sync(
@@ -838,10 +839,16 @@ pub(crate) fn fresh_mount_ingress_denies_retired_sync(
     use vstd::std_specs::hash::hash_map_inv;
     broadcast use vstd::std_specs::hash::group_hash_axioms;
 
-    let (watermark, _) = crate::native_recovered_store::require_inspection_after_recovery(
-        recovered, (), &(),
+    let recovery = crate::native_recovered_store::recover_for_listener(
+        recovered, (), (),
         |_: &(), _: &()| -> (result: Result<(), u8>) ensures result == inspected { inspected },
     )?;
+    let (watermark, _, bound_listener) = recovery.bind(
+        |_: &()| -> (out: Result<u64, u8>) ensures out == listener.ok_or(no_listener) {
+            listener.ok_or(no_listener)
+        },
+    )?;
+    assert(listener == Some(bound_listener));
     let tables = crate::storage_lease_requester::initialize_fresh_tables(
         || -> (out: bool) ensures !out { false },
         || -> (out: HashMap<u128, u64>) ensures hash_map_inv(&out), out@ == Map::empty() {
@@ -861,7 +868,7 @@ pub(crate) fn fresh_mount_ingress_denies_retired_sync(
         full: false, read: false, write: false,
     };
     first_retired_mount_sync_at_native_ingress(
-        boot, claimed, listener, no_listener, retired_id, Some(Some(())), &grants,
+        boot, claimed, Some(bound_listener), no_listener, retired_id, Some(Some(())), &grants,
         (), "astrid.v1.admin.storage.mount.sync", "astrid.v1.admin.storage.mount.sync",
         true, 0, 1, 1, 0, Ghost(Seq::empty()), u64::MAX, 1, missing, missing, missing, missing,
         |kernel: &(u64, HashMap<u128, u64>)| -> (bus: u64) ensures bus == kernel.0 { kernel.0 },
