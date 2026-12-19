@@ -7,6 +7,13 @@ from .common import replace_once
 
 def defects():
     yield (
+        "native mount observer admits a protected reply without checking its provenance",
+        Path("crates/astrid-uplink/src/native/topic_policy.rs"),
+        lambda text: replace_once(
+            text, "    !requires_mount_reply_publisher(topic) || provenance(event)", "    true",
+        ),
+    )
+    yield (
         "mount reply publication skips the checked broadcast",
         Path("verification/hosted_mount_revoke_reply.rs"),
         lambda text: replace_once(

@@ -292,10 +292,11 @@ impl Registry {
                 return;
             };
             if let Some(message) = event_message(event)
-                && super::topic_policy::requires_mount_reply_publisher(
+                && !super::topic_policy::admits_mount_reply(
+                    event,
                     message.topic.as_str().as_bytes(),
+                    |observed| bus.is_kernel_reply(observed),
                 )
-                && !bus.is_kernel_reply(event)
             {
                 return;
             }

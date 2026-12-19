@@ -416,6 +416,15 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     if !admit || stamp.is_none() {
         return Ok(None);
     }
+    let observed = (encoded.as_slice(), stamp.copied());
+    if !crate::native_topic_policy::admits_mount_reply(
+        &observed, response_topic.as_bytes(),
+        |event: &(&[u8], Option<u64>)| -> (authentic: bool)
+            ensures authentic == (configured_publisher.is_some() && event.1 == configured_publisher),
+        { configured_publisher.is_some() && event.1 == configured_publisher },
+    ) {
+        return Ok(None);
+    }
     let stamp = stamp.copied();
     if !crate::native_transport_identity::same_captured_uid(registered_uid, socket_uid) {
         return Ok(None);

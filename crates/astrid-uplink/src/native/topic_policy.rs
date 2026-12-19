@@ -36,17 +36,32 @@ fn listed(rules: &[&[u8]], topic: &[u8], prefix: bool) -> (found: bool)
     false
 }
 
+pub(super) open spec fn requires_mount_reply_publisher_spec(topic: Seq<u8>) -> bool {
+    topic == b"astrid.v1.admin.response.storage.mount.status"@
+        || topic == b"astrid.v1.admin.response.storage.mount.sync"@
+        || topic == b"astrid.v1.admin.response.storage.mount.revoke"@
+}
+
 /// Mount management replies cross the native queue only from the kernel bus.
 pub(super) fn requires_mount_reply_publisher(topic: &[u8]) -> (required: bool)
-    ensures required == (
-        topic@ == b"astrid.v1.admin.response.storage.mount.status"@
-        || topic@ == b"astrid.v1.admin.response.storage.mount.sync"@
-        || topic@ == b"astrid.v1.admin.response.storage.mount.revoke"@
-    ),
+    ensures required == requires_mount_reply_publisher_spec(topic@),
 {
     accepts_rule(b"astrid.v1.admin.response.storage.mount.status", topic, false)
         || accepts_rule(b"astrid.v1.admin.response.storage.mount.sync", topic, false)
         || accepts_rule(b"astrid.v1.admin.response.storage.mount.revoke", topic, false)
+}
+
+/// Admit protected mount replies only after checking their observed bus provenance.
+pub(super) fn admits_mount_reply<E, Provenance>(
+    event: &E, topic: &[u8], provenance: Provenance,
+) -> (allowed: bool)
+    where Provenance: FnOnce(&E) -> bool,
+    requires provenance.requires((event,)),
+    ensures
+        !requires_mount_reply_publisher_spec(topic@) ==> allowed,
+        requires_mount_reply_publisher_spec(topic@) ==> provenance.ensures((event,), allowed),
+{
+    !requires_mount_reply_publisher(topic) || provenance(event)
 }
 
 /// Only a guest-produced kernel response requires a live producer ticket.
