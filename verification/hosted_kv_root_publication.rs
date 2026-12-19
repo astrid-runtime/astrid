@@ -653,14 +653,14 @@ fn acknowledge_durable_watermark_step<P, Publication>(
 pub(super) fn finish_watermark_from_durable_ack<P, Publication>(
     graph: &Graph<P>, system: &P, previous: RootState, namespace: u64, sequence: u64,
     ack: crate::commit_outcome::Acknowledged<Publication>,
-    publication: Publication, delivered: bool,
+    publication: Publication, delivered: bool, observed: Option<Vec<u8>>,
     predecessor: &crate::delta_writer::DeltaPredecessor, totals: crate::checkpoint_totals::NodeTotals,
     version: ObjectFormatVersion, Ghost(rows): Ghost<Seq<crate::delta_mutation::Mutation>>,
 ) -> (result: Result<Option<u64>, u8>)
     requires
         graph.links(*system, Some(previous), graph.records@[graph.component], version),
         ack.binding().1 == Some(publication),
-        sequence < u64::MAX,
+        sequence < u64::MAX, namespace < (1u64 << 58),
         crate::delta_writer::encodes(graph.records@[graph.component], version,
             predecessor.head, predecessor.depth, predecessor.bytes, rows, totals),
         rows.len() == 1, rows[0].key@ == crate::hosted_mount_generation::mount_watermark_address(),
@@ -668,7 +668,9 @@ pub(super) fn finish_watermark_from_durable_ack<P, Publication>(
             && crate::mount_watermark_codec::decoded_mount_watermark(bytes@)
                 == Some((namespace, (sequence + 1) as u64)),
     ensures
-        result == if ack.binding().0.binding().0 != graph.selected.binding().2 {
+        result == if !crate::hosted_mount_generation::contains_native_watermark(observed, namespace, sequence) {
+            Ok(None)
+        } else if ack.binding().0.binding().0 != graph.selected.binding().2 {
             Err(1)
         } else if delivered { Ok(Some((sequence + 1) as u64)) } else { Ok(None) },
         result matches Ok(Some(next)) ==> next > sequence
@@ -677,6 +679,37 @@ pub(super) fn finish_watermark_from_durable_ack<P, Publication>(
             && ack.binding().1 == Some(publication),
 {
     use crate::kv_commit_receipt::{CommitResult, submit};
+    use crate::kv_replacement::Replacement;
+
+    let (next, expected_row, replacement_row) =
+        crate::mount_watermark_codec::mount_watermark_update(namespace, sequence).unwrap();
+    let address = crate::encoding::composite(b"system:control:mount-watermark", b"sequence-v1");
+    proof {
+        if let Some(bytes) = &observed {
+            if crate::mount_watermark_codec::decoded_mount_watermark(bytes@) == Some((namespace, sequence)) {
+                crate::mount_watermark_codec::canonical_mount_watermark(bytes@, expected_row@, namespace, sequence);
+            }
+        }
+    }
+    let (matched, staged, changed) = Replacement::compare_at(
+        &previous, address.as_slice(), Some(expected_row.as_slice()), replacement_row.as_slice(),
+        |_: &RootState, _: &[u8]| -> (out: Result<Option<Vec<u8>>, u8>)
+            ensures out == Ok(observed),
+        { Ok(observed) },
+    )?;
+    assert(matched == crate::hosted_mount_generation::contains_native_watermark(observed, namespace, sequence));
+    if !matched { return Ok(None); }
+    assert(changed && staged.len() == 1);
+    assert(staged@[0].fields().0 == address@ && staged@[0].fields().1 == Some(replacement_row@));
+    proof {
+        if let Some(crate::checkpoint_value::ValueSlot::Inline(durable_row)) = rows[0].value {
+            crate::mount_watermark_codec::canonical_mount_watermark(
+                durable_row@, replacement_row@, namespace, next,
+            );
+            assert(staged@[0].fields().0 == rows[0].key@);
+            assert(staged@[0].fields().1 == Some(durable_row@));
+        }
+    }
 
     let expected = graph.selected.replacement();
     let returned = ack.outcome().root();
@@ -695,12 +728,12 @@ pub(super) fn finish_watermark_from_durable_ack<P, Publication>(
         graph, system, previous, namespace, sequence, ack, publication, true, delivered,
         predecessor, totals, version, Ghost(rows),
     );
-    let next = sequence + 1;
-    let result = crate::mutation_ack::finish(next, accepted, true,
-        |receipt: Option<u64>| -> (published: Result<bool, u8>)
-            requires receipt == accepted,
+    let ghost selected = staged;
+    let result = crate::mutation_ack::finish(next, staged, changed,
+        |replacements: Vec<Replacement>| -> (published: Result<bool, u8>)
+            requires replacements == selected,
             ensures published == Ok(delivered),
-        { Ok(receipt == Some(next)) },
+        { Ok(accepted == Some(next)) },
     )?;
     // Use the same CAS-acceptance rule as RuntimePrincipalStore.
     let reserved = crate::mount_watermark_codec::accept_mount_watermark(

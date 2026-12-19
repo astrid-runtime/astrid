@@ -348,6 +348,15 @@ def defects():
             ),
         ),
         (
+            "mount watermark reports a reservation on a comparison miss",
+            Path("verification/hosted_kv_root_publication.rs"),
+            lambda text: replace_once(
+                text,
+                "    if !matched { return Ok(None); }",
+                "    if !matched { return Ok(Some(next)); }",
+            ),
+        ),
+        (
             "mount allocator treats an unconfirmed CAS as reserved",
             Path("verification/hosted_kv_root_publication.rs"),
             lambda text: replace_once(
@@ -370,7 +379,7 @@ def defects():
             Path("verification/hosted_kv_root_publication.rs"),
             lambda text: replace_once(
                 text,
-                "        { Ok(receipt == Some(next)) },",
+                "        { Ok(accepted == Some(next)) },",
                 "        { Ok(true) },",
             ),
         ),

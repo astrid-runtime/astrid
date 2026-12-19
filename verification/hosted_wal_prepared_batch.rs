@@ -463,7 +463,7 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media>(
         prepared.binding().3@ == publication.group.roots@[0].body@,
         graph.links(system, Some(previous), graph.records@[graph.component], version),
         graph.selected.binding().2 == publication.journal.replacement,
-        sequence < u64::MAX,
+        sequence < u64::MAX, namespace < (1u64 << 58),
         crate::delta_writer::encodes(graph.records@[graph.component], version,
             predecessor.head, predecessor.depth, predecessor.bytes, rows, totals),
         rows.len() == 1, rows[0].key@ == crate::hosted_mount_generation::mount_watermark_address(),
@@ -489,7 +489,8 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media>(
     else { return Ok(None); };
     crate::hosted_kv_root_publication::finish_watermark_from_durable_ack(
         graph, &system, previous, namespace, sequence, received, descriptor,
-        true, predecessor, totals, version, Ghost(rows),
+        true, Some(crate::mount_watermark_codec::encode_mount_watermark_bytes(namespace, sequence)),
+        predecessor, totals, version, Ghost(rows),
     )
 }
 
