@@ -842,6 +842,29 @@ proof fn matching_slot_position_is_same_publication(
     }
 }
 
+/// A locked observation of a retained slot can refine Tokio's direct
+/// receive branch. Its distance from the cursor follows from the common
+/// tail and the ring bound.
+proof fn retained_slot_matches_receiver(
+    slot_position: u64, cursor_position: u64,
+    slot: int, cursor: int, tail: int, capacity: u64,
+)
+    requires
+        0 <= slot < tail,
+        tail - capacity <= slot,
+        0 <= cursor <= tail,
+        tail - cursor <= u64::MAX,
+        slot_position == slot % (u64::MAX as int + 1),
+        cursor_position == cursor % (u64::MAX as int + 1),
+    ensures
+        slot_position == cursor_position ==> slot == cursor
+            && 0 < tail - cursor <= capacity,
+{
+    if slot_position == cursor_position {
+        matching_slot_position_is_same_publication(slot, cursor);
+    }
+}
+
 // The first sync dispatched for the retired ID must resolve against
 // the live table installed on the claimed kernel.
 fn first_retired_mount_sync_at_native_ingress<K, Uid: Copy, Device: Copy, Bus, Table, Lease, Permit, BusOf, TableOf, Lookup, Authorize, Live, Acquire>(
