@@ -493,20 +493,30 @@ pub(crate) fn recovered_checkpoint<M:Files,W:Copy,S:crate::group_frontier::Resiz
 }
 
 /// After a successful volume checkpoint, inspect only a reopen of its exact
-/// stable canonical images. The readback adapter models the storage provider.
-fn inspect_retired_volume<S, Boot, Custody, Path, Rewind, Open, Inspect>(
+/// stable canonical images and start with the same empty mount tables.
+/// The readback adapter models the storage provider.
+fn start_mount_from_retired_volume<S, Boot, Custody, Path, Pending, Live, Kernel,
+    Rewind, Open, Inspect, PendingEmpty, LiveEmpty, Install, Start>(
     initial:S, rewind:Rewind, custody:Custody, path:&Path, open:Open, inspect:Inspect,
+    pending:Pending, live:Live, pending_empty:PendingEmpty, live_empty:LiveEmpty,
+    tables_error:crate::group_frontier::CheckpointError<S::Error>, install:Install, start:Start,
     Ghost(container):Ghost<int>,
     Ghost(images):Ghost<spec_fn(Boot)->((int,Seq<u8>),Seq<u8>,(int,Seq<u8>),Seq<u8>)>,
-) -> (out:Result<(Boot,Custody),crate::group_frontier::CheckpointError<S::Error>>)
+) -> (out:Result<Kernel,crate::group_frontier::CheckpointError<S::Error>>)
     where S:crate::group_frontier::ResizeWal, Rewind:FnOnce(S)->Result<S,S::Error>,
         Open:FnOnce(S)->Result<Boot,crate::group_frontier::CheckpointError<S::Error>>,
         Inspect:FnOnce(&Custody,&Path)->Result<(),crate::group_frontier::CheckpointError<S::Error>>,
+        PendingEmpty:FnOnce(&Pending)->bool, LiveEmpty:FnOnce(&Live)->bool,
+        Install:FnOnce((Boot,Custody,Pending,Live))->Kernel, Start:FnOnce(&Kernel),
     requires
         initial.volume_wal(),
         initial.roots_target().0==container && initial.arena_target().0==container
             && initial.wal_target().0==container,
         inspect.requires((&custody,path)),
+        pending_empty.requires((&pending,)), live_empty.requires((&live,)),
+        forall|boot:Boot| #[trigger] install.requires(((boot,custody,pending,live),)),
+        forall|boot:Boot,kernel:Kernel| #[trigger] install.ensures(((boot,custody,pending,live),),kernel)
+            ==> start.requires((&kernel,)),
         forall|s:S| #[trigger] rewind.requires((s,)),
         forall|s:S,r:S| #[trigger] rewind.ensures((s,),Ok(r)) ==>
             r.roots_target()==s.roots_target() && r.arena_target()==s.arena_target()
@@ -518,24 +528,33 @@ fn inspect_retired_volume<S, Boot, Custody, Path, Rewind, Open, Inspect>(
             images(boot)==(s.roots_target(),s.canonical_stable()[Target::Roots],
                 s.arena_target(),s.canonical_stable()[Target::Arena]),
     ensures
-        out matches Ok((boot,kept)) ==> {
-            &&& kept==custody && inspect.ensures((&custody,path),Ok(()))
-            &&& images(boot)==(initial.roots_target(),initial.canonical_pending()[Target::Roots],
-                initial.arena_target(),initial.canonical_pending()[Target::Arena])
-            &&& exists|s:S| #[trigger] open.ensures((s,),Ok(boot))
+        out matches Ok(kernel) ==> {
+            &&& inspect.ensures((&custody,path),Ok(())) && start.ensures((&kernel,),())
+            &&& pending_empty.ensures((&pending,),true) && live_empty.ensures((&live,),true)
+            &&& exists|boot:Boot,s:S| #[trigger] install.ensures(((boot,custody,pending,live),),kernel)
+                && #[trigger] open.ensures((s,),Ok(boot))
+                && images(boot)==(initial.roots_target(),initial.canonical_pending()[Target::Roots],
+                    initial.arena_target(),initial.canonical_pending()[Target::Arena])
                 && s.stable_image()==Seq::<u8>::empty() && s.wal_target().0==container
                 && s.canonical_stable()==initial.canonical_pending()
         },
 {
     let retired=retire_wal(initial,rewind)?;
     let reopened=open(retired);
-    let out=crate::native_recovered_store::require_inspection_after_recovery(
+    let (boot,kept)=crate::native_recovered_store::require_inspection_after_recovery(
         reopened,custody,path,inspect,
+    )?;
+    assert(open.ensures((retired,),Ok(boot)));
+    let (checked_pending,checked_live)=crate::storage_lease_requester::confirm_fresh_tables(
+        pending,live,pending_empty,live_empty,
+    ).ok_or(tables_error)?;
+    let outcome=barrier::install_before_ready(
+        Ok((boot,kept,checked_pending,checked_live)),install,start,
     );
-    if let Ok((boot,_))=&out {
-        assert(open.ensures((retired,),Ok(*boot)));
+    if let Ok(kernel)=&outcome {
+        assert(install.ensures(((boot,custody,pending,live),),*kernel));
     }
-    out
+    outcome
 }
 
 /// A root and child enter the known set together only after the validator accepts their loaded records.

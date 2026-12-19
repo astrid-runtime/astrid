@@ -37,6 +37,17 @@ def defects():
             "                s.arena_target(),Seq::<u8>::empty()),",
         ),
     )
+    yield (
+        "retired mount startup bypasses the fresh mount tables",
+        Path("verification/hosted_recovery_barrier.rs"),
+        lambda text: replace_once(
+            text,
+            "    let (checked_pending,checked_live)=crate::storage_lease_requester::confirm_fresh_tables(\n"
+            "        pending,live,pending_empty,live_empty,\n"
+            "    ).ok_or(tables_error)?;",
+            "    let (checked_pending,checked_live)=(pending,live);",
+        ),
+    )
     return [
         *mount_reservation_boot.defects(),
         (
