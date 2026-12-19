@@ -366,20 +366,22 @@ fn sync_and_read<S:crate::group_frontier::BufferedWal,M:crate::positional_read::
     sink:S,submitted:&[u8],base:u64,reopen:Open,target:Ghost<spec_fn(M)->(int,Seq<u8>)>,
     Ghost(before):Ghost<Seq<u8>>) -> (out:Option<(M,Vec<u8>)>)
     requires before.len()==base,base as int+submitted.len()<=u64::MAX,sink.buffered_image()==before+submitted@,
-        forall|s:S,e:S::Error| s.wal_target()==sink.wal_target() ==> !#[trigger] s.drain_error(e),
-        forall|s:S,e:S::Error| s.wal_target()==sink.wal_target() ==> !#[trigger] s.sync_error(e),
         forall|s:&S| #[trigger] reopen.requires((s,)),
         forall|s:&S,m:M| #[trigger] reopen.ensures((s,),m) ==> m.image()==s.stable_image() && (target@)(m)==s.wal_target() &&
             forall|at:u64,e:M::Error| base<=at<base as int+submitted.len() ==> !#[trigger] m.io_error(at,e),
-    ensures out matches Some((media,bytes)) && bytes@==submitted@ && media.image()==before+submitted@ &&
+    ensures out matches Some((media,bytes)) ==> bytes@==submitted@ && media.image()==before+submitted@ &&
         (target@)(media)==sink.wal_target(),
+        (forall|s:S,e:S::Error| s.wal_target()==sink.wal_target() ==> !#[trigger] s.drain_error(e))
+        && (forall|s:S,e:S::Error| s.wal_target()==sink.wal_target() ==> !#[trigger] s.sync_error(e))
+        ==> out.is_some(),
 {
     let ghost original_target=sink.wal_target();
+    let ghost initial=sink;
     let sync=move || -> (out:Result<S,S::Error>)
         requires sink.buffered_image()==before+submitted@,sink.wal_target()==original_target,
-            forall|s:S,e:S::Error| s.wal_target()==original_target ==> !#[trigger] s.drain_error(e),
-            forall|s:S,e:S::Error| s.wal_target()==original_target ==> !#[trigger] s.sync_error(e),
-        ensures out matches Ok(s) && s.stable_image()==before+submitted@ && s.wal_target()==original_target,
+        ensures out matches Ok(s) ==> s.stable_image()==before+submitted@ && s.wal_target()==original_target,
+            out matches Err(e) ==> sink.drain_error(e) ||
+                exists|s:S| s.wal_target()==original_target && #[trigger] s.sync_error(e),
     {
         let mut buffered=sink;
         crate::group_frontier::publish_buffer(&mut buffered)?;
@@ -387,7 +389,16 @@ fn sync_and_read<S:crate::group_frontier::BufferedWal,M:crate::positional_read::
     };
     let mut pending=1u64;
     let mut poisoned=false;
-    let (acknowledged,stable)=crate::group_frontier::sync_pending(false,&mut pending,&mut poisoned,sync).ok()?;
+    let synced = crate::group_frontier::sync_pending(false,&mut pending,&mut poisoned,sync);
+    let (acknowledged,stable) = match synced {
+        Ok(value) => value,
+        Err(crate::group_frontier::PublicationError::Sync(error)) => {
+            assert(sync.ensures((), Err(error)));
+            assert(initial.drain_error(error) || exists|s:S| s.wal_target()==original_target && #[trigger] s.sync_error(error));
+            return None;
+        },
+        Err(_) => return None,
+    };
     assert(acknowledged==1 && pending==0 && !poisoned);
     let media=reopen(&stable);
     assert((target@)(media)==original_target);

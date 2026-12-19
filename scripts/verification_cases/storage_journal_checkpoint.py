@@ -99,7 +99,7 @@ def consumer_defects():
     for label, source, clause, weaker in [
         ("scanned objects", Path("crates/astrid-storage/src/engine/durable/wal/transaction.rs"),
          "ensures records@ == self.contents().objects,", "ensures true,"),
-        ("stable WAL target", transfer, "(target@)(media)==sink.wal_target(),\n{", "true,\n{"),
+        ("stable WAL target", transfer, "(target@)(media)==sink.wal_target(),\n        (forall|s:S", "true,\n        (forall|s:S"),
         ("stored object boundary", group, "object_start:(o.next-(72+o.body.len())) as u64", "object_start:o.next as u64"),
         ("stored root boundary", group, "root_start:(r.next-(72+r.body.len())) as u64", "root_start:r.next as u64"),
         ("compression selection", codec, "n==compressed as int+PREFIX && n<canonical", "n==compressed as int+PREFIX"),
@@ -229,7 +229,7 @@ def consumer_defects():
         ("submitted interval", "base+start as u64,&stream[start..end]", "base+start as u64,&stream[..end]"),
         ("commit frame", "base+start as u64,&stream[start..]", "base+start as u64,&stream[start..start]"),
         ("captured offset", "start:base+(row.next-72-row.body.len()) as u64", "start:base+row.next as u64"),
-        ("stable readback", "ensures out.1@==stream@ && out.0.image()", "ensures true && out.0.image()"),
+        ("stable readback", "out matches Some((media, bytes)) ==> bytes@==stream@", "out matches Some((media, bytes)) ==> true"),
     ]:
         yield (
             f"acknowledged variable batch loses {label}", batch_writer,

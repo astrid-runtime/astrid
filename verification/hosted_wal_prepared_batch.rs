@@ -10,7 +10,7 @@ use recovered_arena::{ArenaError,append_fresh_arena,arena_contains,arena_entry,s
 verus! {
 
 enum Payload<'a> { Plain(&'a [u8]), Lz4(Vec<u8>) }
-enum Error { Identity(usize), Order(usize), Limit(usize), Envelope(usize) }
+enum Error { Identity(usize), Order(usize), Limit(usize), Envelope(usize), Io }
 
 impl Payload<'_> {
     spec fn bytes(&self) -> Seq<u8> {
@@ -163,9 +163,6 @@ fn submit<M:crate::positional_read::Media,S:crate::group_frontier::BufferedWal,H
             forall|p:&[u8],v:[u8;32]| #[trigger] hash.ensures((physical::MAGIC,p.len() as u64,p),v) ==> v==(checksum@)(p@),
             forall|p:&[u8]| #[trigger] finish.requires((p,)),
             forall|p:&[u8],v:[u8;32]| #[trigger] finish.ensures((p,),v) ==> v==(digest@)(p@),
-            forall|s:S,e:S::Error| s.wal_target()==sink.wal_target() ==> !#[trigger] s.append_error(e),
-            forall|s:S,e:S::Error| s.wal_target()==sink.wal_target() ==> !#[trigger] s.drain_error(e),
-            forall|s:S,e:S::Error| s.wal_target()==sink.wal_target() ==> !#[trigger] s.sync_error(e),
             forall|s:&S| #[trigger] reopen.requires((s,)),
             forall|s:&S,m:M| #[trigger] reopen.ensures((s,),m) ==> m.image()==s.stable_image() && (target@)(m)==s.wal_target() &&
                 forall|at:u64,e:M::Error| base<=at ==> !#[trigger] m.io_error(at,e),
@@ -192,7 +189,7 @@ fn submit<M:crate::positional_read::Media,S:crate::group_frontier::BufferedWal,H
         }
         fits(rows@,stored@,rows.len() as nat);
     }
-    let r=write_group(sequence,begin,&stored,root,sink,base,chunk_size,hash,checksum,finish,digest,reopen,target);
+    let r=write_group(sequence,begin,&stored,root,sink,base,chunk_size,hash,checksum,finish,digest,reopen,target).ok_or(Error::Io)?;
     proof {
         assert forall|i:int| 0<=i<rows.len() implies #[trigger] bound(r.objects@[i],rows@[i].0,rows@[i].1@,scheme,limit,compression@,r.media.image()) by {
             assert(r.objects@[i].body@==stored@[i].body@);
@@ -236,6 +233,7 @@ spec fn refused(rows:Seq<(ObjectId,Vec<u8>)>,scheme:root_wire::Scheme,limit:u64,
         Error::Limit(i)=>i<rows.len() && rows[i as int].1.len()>limit,
         Error::Order(i)=>0<i<rows.len() && !ObjectId::digest_before(rows[i as int-1].0.digest(),rows[i as int].0.digest()),
         Error::Envelope(i)=>i<rows.len() && c(rows[i as int].1@).len()+8>usize::MAX,
+        Error::Io=>true,
     }
 }
 
@@ -272,9 +270,6 @@ fn publish_fresh<M:crate::positional_read::Media,S:crate::group_frontier::Buffer
             forall|p:&[u8],v:[u8;32]| #[trigger] hash.ensures((physical::MAGIC,p.len() as u64,p),v) ==> v==(checksum@)(p@),
             forall|p:&[u8]| #[trigger] finish.requires((p,)),
             forall|p:&[u8],v:[u8;32]| #[trigger] finish.ensures((p,),v) ==> v==(digest@)(p@),
-            forall|s:S,e:S::Error| s.wal_target()==sink.wal_target() ==> !#[trigger] s.append_error(e),
-            forall|s:S,e:S::Error| s.wal_target()==sink.wal_target() ==> !#[trigger] s.drain_error(e),
-            forall|s:S,e:S::Error| s.wal_target()==sink.wal_target() ==> !#[trigger] s.sync_error(e),
             forall|s:&S| #[trigger] reopen.requires((s,)),
             forall|s:&S,m:M| #[trigger] reopen.ensures((s,),m) ==> m.image()==s.stable_image() && (target@)(m)==s.wal_target() &&
                 forall|at:u64,e:M::Error| base<=at ==> !#[trigger] m.io_error(at,e),
@@ -326,7 +321,7 @@ fn publish_fresh<M:crate::positional_read::Media,S:crate::group_frontier::Buffer
                     assert(raw@.subrange(4,8) =~= seq![32u8,0,0,0]);
                     assert(raw@.subrange(8,40) =~= k.digest());
                     assert(false);
-                },Error::Limit(_)=>{},Error::Order(_)=>{},Error::Envelope(_)=>{}}
+                },Error::Limit(_)=>{},Error::Order(_)=>{},Error::Envelope(_)=>{},Error::Io=>{}}
                 assert(refused(rows@,scheme,limit,compression@,e));
                 assert(crate::hosted_kv_root_publication::canonical_rows(graph,rows@,scheme));}
             return Err(GraphError::Batch(e));
@@ -581,9 +576,6 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, S: crate::g
             forall|p:&[u8],v:[u8;32]| #[trigger] hash.ensures((physical::MAGIC,p.len() as u64,p),v) ==> v==(checksum@)(p@),
             forall|p:&[u8]| #[trigger] finish.requires((p,)),
             forall|p:&[u8],v:[u8;32]| #[trigger] finish.ensures((p,),v) ==> v==(digest@)(p@),
-            forall|s:S,e:S::Error| s.wal_target()==sink.wal_target() ==> !#[trigger] s.append_error(e),
-            forall|s:S,e:S::Error| s.wal_target()==sink.wal_target() ==> !#[trigger] s.drain_error(e),
-            forall|s:S,e:S::Error| s.wal_target()==sink.wal_target() ==> !#[trigger] s.sync_error(e),
             forall|s:&S| #[trigger] reopen.requires((s,)),
             forall|s:&S,m:M| #[trigger] reopen.ensures((s,),m) ==> m.image()==s.stable_image() && (target@)(m)==s.wal_target() &&
                 forall|at:u64,e:M::Error| base<=at ==> !#[trigger] m.io_error(at,e),
