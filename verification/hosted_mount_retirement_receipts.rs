@@ -589,24 +589,27 @@ fn cleanup_runs_on_the_retired_lease_paths<'a, Unlink, Prepare, Manifest, Direct
 // A success for a selected row requires filesystem completion for that row
 // before the guarded registry removal can issue the receipt. A supplied
 // endpoint result is the Windows observation. Unix has no pipe wait.
-fn selected_retirement_receipt_carries_filesystem_effects<Table, Guard, Lookup, Unlink, Prepare, Manifest, Directory, Remove, IsAbsent, Exit, Probe, Elapsed>(
+fn selected_retirement_receipt_carries_filesystem_effects<Table, Guard, Lookup, Unlink, Prepare, Manifest, Directory, Remove, IsAbsent, Exit, Probe, Elapsed, SelectExit>(
     table: &Table, guard: &Guard, id: u128, lease: &(u64, u64, u64),
     callbacks: &crate::runtime_work_state::State, connections: &crate::runtime_work_state::State,
     callback_matches: bool, connection_matches: bool,
     endpoint: Option<&(u64, u64, u64)>, probe: Probe,
     Ghost(wait_result): Ghost<Result<Result<(), String>, Elapsed>>, timeout_error: String,
-    listener: &(u64, u64, u64), exit: &Result<Exit, ()>,
+    listener: &(u64, u64, u64), exit: &Result<Exit, ()>, select_exit: SelectExit,
     drain_error: String, guard_matches: bool, replaced: String, foreign: String,
     lookup: Lookup, unlink: Unlink, prepare: Prepare, manifest: Manifest, directory: Directory, remove: Remove, is_absent: IsAbsent,
     missing: String, present: String,
 ) -> (receipt: Result<u128, String>)
-    where Probe: FnOnce(u64) -> Result<Result<(), String>, Elapsed>,
+    where SelectExit: FnOnce(&(u64, u64, u64)) -> Result<Exit, ()>,
+        Probe: FnOnce(u64) -> Result<Result<(), String>, Elapsed>,
         Lookup: FnOnce(&Table, &Guard, &u128) -> Option<(u64, u64, u64)>,
         Unlink: FnOnce(&u64) -> Result<(), String>, Prepare: FnOnce(&u64) -> Result<(), String>,
         Manifest: FnOnce(&u64) -> Result<(), String>, Directory: FnOnce(&u64) -> Result<(), String>,
         Remove: FnOnce(&Table, &Guard, &u128, &(u64, u64, u64)) -> bool,
         IsAbsent: FnOnce(&Table, &Guard, &u128) -> bool,
     requires
+        select_exit.requires((listener,)),
+        forall|observed: Result<Exit, ()>| #[trigger] select_exit.ensures((listener,), observed) ==> observed == *exit,
         endpoint matches Some(probed) ==> probe.requires((probed.2,))
             && forall|outcome: Result<Result<(), String>, Elapsed>| #[trigger] probe.ensures((probed.2,), outcome)
                 ==> outcome == wait_result,
@@ -626,6 +629,8 @@ fn selected_retirement_receipt_carries_filesystem_effects<Table, Guard, Lookup, 
         endpoint.is_some() && wait_result.is_err() ==> receipt == Err(timeout_error),
         wait_result matches Ok(Err(error)) ==> (endpoint.is_some() ==> receipt == Err(error)),
         (endpoint.is_none() || wait_result == Ok(Ok(()))) ==> {
+            &&& select_exit.ensures((listener,), *exit)
+            &&& {
             let endpoint_matches = match endpoint { None => true, Some(probed) => probed == lease };
             let drained = callbacks.parts() == (true, 0usize) && connections.parts() == (true, 0usize)
                 && callback_matches && connection_matches && endpoint_matches && exit.is_err() && listener == lease;
@@ -658,11 +663,12 @@ fn selected_retirement_receipt_carries_filesystem_effects<Table, Guard, Lookup, 
                         }
                     },
                 })
+            }
         },
 {
     use crate::mount_retirement::{
         EndpointAbsent, ListenerExited, RegistryObservation, acknowledge_observed_listener, retire_after_drain,
-        endpoint_wait_result, select_endpoint_probe,
+        endpoint_wait_result, select_endpoint_probe, select_listener_exit,
     };
     let endpoint_matches = match endpoint {
         None => true,
@@ -685,7 +691,9 @@ fn selected_retirement_receipt_carries_filesystem_effects<Table, Guard, Lookup, 
             EndpointAbsent::observe(selected, outcome)?.into_lease() == lease
         },
     };
-    let listener_exit = ListenerExited::observe(listener, exit);
+    let (observed_listener, observed_exit) = select_listener_exit(listener, select_exit);
+    assert(select_exit.ensures((listener,), observed_exit));
+    let listener_exit = ListenerExited::observe(observed_listener, &observed_exit);
     let drained = acknowledge_observed_listener(
         listener_exit, &lease,
         |observed: &(u64, u64, u64), expected: &&(u64, u64, u64)| -> (matched: bool)

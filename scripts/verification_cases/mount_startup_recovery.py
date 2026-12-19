@@ -25,6 +25,15 @@ def defects():
         ),
     )
     yield (
+        "mount retirement supplies listener closure without the selected observation",
+        Path("verification/hosted_mount_retirement_receipts.rs"),
+        lambda text: replace_once(
+            text,
+            "select_listener_exit(listener, select_exit);",
+            "(listener, Err(()));",
+        ),
+    )
+    yield (
         "Windows production endpoint probe returns completion while the pipe is present",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
         lambda text: replace_once(
