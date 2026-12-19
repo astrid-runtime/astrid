@@ -140,10 +140,9 @@ fn recover_footer_at(
     else {
         return Ok(None);
     };
-    let (snapshot_end, regions) = footer::finish_checkpoint(
+    let (snapshot_end, regions) = footer::finish_bound_snapshot(
         &boundary,
-        header.total_len,
-        header.sequence,
+        &header,
         regions,
         |regions, sequence, start, end, expected| {
             replay_checkpoint_tail(file, regions, sequence, start, end, expected)

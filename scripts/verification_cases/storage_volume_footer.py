@@ -30,6 +30,11 @@ def consumer_defects():
     )
     replay = Path("crates/astrid-storage/src/volume/hosted/footer/replay.rs")
     yield (
+        "volume tail recovery substitutes the snapshot record length",
+        replay,
+        lambda s: replace_once(s, "finish_checkpoint(boundary,header.total_len,header.sequence,state,replay)", "finish_checkpoint(boundary,0,header.sequence,state,replay)"),
+    )
+    yield (
         "volume snapshot decoder substitutes a different header sequence",
         replay,
         lambda s: replace_once(s, "decode(payload,header.start,header.sequence)?", "decode(payload,header.start,0)?"),

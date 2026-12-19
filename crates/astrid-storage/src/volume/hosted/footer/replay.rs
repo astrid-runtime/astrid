@@ -293,6 +293,25 @@ pub(in super::super) fn finish_checkpoint<N,E,R>(
     }
 }
 
+/// Start tail replay at the end of the actual decoded checkpoint record.
+pub(in super::super) fn finish_bound_snapshot<K,N,E,R>(
+    boundary:&super::Boundary,header:&super::RecoveryHeader<K>,state:N,replay:R,
+) -> (out:Result<(u64,N),CheckpointTailError<E>>)
+    where R:FnOnce(N,u64,u64,u64,u64)->Result<N,E>,
+    requires forall|next:u64| boundary.checkpoint==header.start && next as int==header.start as int+header.total_len && next<boundary.end
+            ==> #[trigger] replay.requires((state,header.sequence,next,boundary.end,boundary.sequence)),
+    ensures out matches Ok((next,recovered)) ==> next as int==header.start as int+header.total_len
+        && next<=boundary.end
+        && (next==boundary.end ==> recovered==state && header.sequence==boundary.sequence)
+        && (next<boundary.end ==> replay.ensures(
+            (state,header.sequence,next,boundary.end,boundary.sequence),Ok(recovered))),
+{
+    if boundary.checkpoint!=header.start {
+        return Err(CheckpointTailError::Checkpoint(super::CheckpointReplayError::Extent));
+    }
+    finish_checkpoint(boundary,header.total_len,header.sequence,state,replay)
+}
+
 /// Every edge witnesses one successful callback from its exact predecessor.
 pub(in super::super) open spec fn replay_trace<N,E,S:Fn(N,u64,u64,u64)->Result<(u64,u64,bool,N),E>>(
     rows:Seq<(u64,u64,bool,N)>,start:u64,initial:u64,namespace:N,limit:u64,step:S,
