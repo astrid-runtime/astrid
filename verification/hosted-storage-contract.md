@@ -27,6 +27,33 @@ trace and executables. This supplies finite workload evidence for the
 recorded ext4 deployment.
 
 
+### Native mount IDs across restart
+
+Native lease issuance reserves an ID before publishing a lease. The
+allocator checks the retained namespace and owner and advances the
+System watermark by comparing the full previous row. The row stores a
+58-bit namespace and a 64-bit sequence. The checked codec used by the
+allocator preserves both fields in the issued version 8 UUID.
+
+The restart proof binds its watermark to the acknowledged System
+root-journal frame and derives the frame payload from the retained
+journal bytes at the frame's offset. It follows that root's owning
+state and KV references through the retained arena and extracts the
+watermark row using the production decoder. The modeled reservation
+replay refuses a missing or malformed row, a foreign namespace, or a
+sequence below the previous committed watermark. For a fixed namespace,
+if every boot recovers at least its predecessor's committed sequence,
+every later delivered lease has a distinct ID. A reservation can advance
+the watermark even when the caller never receives the lease.
+
+The shipped-daemon regression exercises two abrupt exits. It confirms
+that a retired ID stays unavailable, a replacement lease can sync a
+write, and the next boot issues another ID and reads the acknowledged
+bytes. The formal composition depends on native journal and arena
+recovery establishing the modeled image relations. The test and
+captured ext4 traces cover their recorded crash schedules. The general
+crash-image argument and native scheduler correspondence remain open.
+
 ### Watermark continuity across logical journal replacement
 
 The native metadata replay decoder applies the ordered moves from the
