@@ -758,9 +758,14 @@ async fn cancelling_administrative_sync_before_worker_handoff_releases_admission
     )
     .await
     .unwrap();
+    assert_eq!(
+        callback(&lease, &lease.lease_token, create("dirty-before-sync.bin")).await,
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done)
+    );
     let guard = kernel.storage_mount_mutations.lock().await;
     let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
 
+    assert!(state.dirty.load(Ordering::Acquire));
     let mut drained = std::pin::pin!(state.callbacks.close_and_drain());
     {
         let mut sync = std::pin::pin!(sync_lease(&kernel, &caller, true, lease.mount_id));
@@ -775,7 +780,10 @@ async fn cancelling_administrative_sync_before_worker_handoff_releases_admission
     tokio::time::timeout(std::time::Duration::from_secs(5), drained)
         .await
         .expect("dropping the sync before worker handoff must release callback admission");
+    assert!(state.dirty.load(Ordering::Acquire));
+    assert!(kernel.storage_mount_mutations.try_lock().is_err());
     drop(guard);
+    assert!(kernel.storage_mount_mutations.try_lock().is_ok());
     revoke_lease(&kernel, &caller, true, lease.mount_id)
         .await
         .unwrap();
