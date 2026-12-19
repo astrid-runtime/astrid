@@ -395,16 +395,11 @@ fn poll_mount_sync_segment<'a, Poll>(
                 && final(frame).remaining() == old(frame).remaining().skip(count as int),
 {
     let bytes = frame.next_write()?;
-    if !scope_live {
-        return None;
-    }
-    let mut operation = Some(poll);
-    let callback = crate::native_transport_identity::take_poll(&mut operation).unwrap();
-    let result = crate::device_session_phase::poll_live(retired,
+    let result = poll_native_retirement_socket(scope_live, retired,
         || -> (out: Result<Option<usize>, u8>)
-            requires callback.requires((bytes,)),
-            ensures callback.ensures((bytes,), out),
-        { callback(bytes) },
+            requires poll.requires((bytes,)),
+            ensures poll.ensures((bytes,), out),
+        { poll(bytes) },
     )?;
     Some(match result {
         Ok(Some(count)) => {
@@ -430,9 +425,7 @@ fn poll_mount_sync_flush<Flush>(
     if frame.next_write().is_some() || !scope_live {
         return None;
     }
-    let mut operation = Some(flush);
-    let callback = crate::native_transport_identity::take_poll(&mut operation).unwrap();
-    crate::device_session_phase::poll_live(retired, callback)
+    poll_native_retirement_socket(scope_live, retired, flush)
 }
 
 /// A completed credential frame can flush only under the same recipient
@@ -519,6 +512,36 @@ spec fn mount_sync_written(counts: Seq<usize>) -> int
     if counts.len() == 0 { 0 } else {
         mount_sync_written(counts.drop_last()) + counts.last()
     }
+}
+
+/// Reentry into the native scope cannot repeat a write or replace its result.
+fn poll_native_retirement_socket<T, Poll>(scope_live: bool, retired: bool, poll: Poll)
+    -> (outcome: Option<T>)
+    where Poll: FnOnce() -> T,
+    requires scope_live && !retired ==> poll.requires(()),
+    ensures
+        !scope_live || retired ==> outcome.is_none(),
+        scope_live && !retired ==> (outcome matches Some(value) && poll.ensures((), value)),
+{
+    let mut pending = Some(poll);
+    let mut outcome = None;
+    if !scope_live { return None; }
+    crate::native_transport_identity::poll_once_under_device_guard(
+        &mut pending, &mut outcome,
+        |effect: Poll| -> (out: Option<T>)
+            requires effect == poll, !retired ==> effect.requires(()),
+            ensures retired ==> out.is_none(),
+                !retired ==> (out matches Some(value) && poll.ensures((), value)),
+        { crate::device_session_phase::poll_live(retired, effect) },
+    );
+    let ghost first = outcome;
+    assert(pending.is_none());
+    crate::native_transport_identity::poll_once_under_device_guard(
+        &mut pending, &mut outcome,
+        |_unused: Poll| -> (out: Option<T>) { None },
+    );
+    assert(outcome == first);
+    outcome
 }
 
 /// Flush only after all bytes of the correlated retirement frame were accepted.

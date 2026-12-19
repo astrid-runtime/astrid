@@ -309,9 +309,13 @@ impl<'a, W> ScopedWriter<'a, W> {
                 let mut operation = Some(operation);
                 let mut outcome = None;
                 let mut poll = || {
-                    if let Some(operation) = transport_identity::take_poll(&mut operation) {
-                        outcome = device_session.with_live_poll(|| operation(&mut self.writer, cx));
-                    }
+                    transport_identity::poll_once_under_device_guard(
+                        &mut operation,
+                        &mut outcome,
+                        |operation| {
+                            device_session.with_live_poll(|| operation(&mut self.writer, cx))
+                        },
+                    );
                 };
                 if let Some(capability) = capability {
                     let Some(audit_scope) = audit_scope else {

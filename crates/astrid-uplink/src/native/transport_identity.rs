@@ -83,4 +83,22 @@ pub(super) fn take_poll<F>(operation: &mut Option<F>) -> (claimed: Option<F>)
     operation.take()
 }
 
+/// Hand one pending socket poll to the device guard. Later visits leave its
+/// first outcome intact, including a refusal from a retired device.
+pub(super) fn poll_once_under_device_guard<F, T, Guard>(
+    operation: &mut Option<F>, outcome: &mut Option<T>, guard: Guard,
+)
+    where Guard: FnOnce(F) -> Option<T>,
+    requires forall|poll: F| *old(operation) == Some(poll) ==> guard.requires((poll,)),
+    ensures
+        final(operation).is_none(),
+        old(operation).is_none() ==> *final(outcome) == *old(outcome),
+        forall|poll: F| *old(operation) == Some(poll)
+            ==> guard.ensures((poll,), *final(outcome)),
+{
+    if let Some(poll) = take_poll(operation) {
+        *outcome = guard(poll);
+    }
+}
+
 }

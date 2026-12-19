@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "native socket poll discards the first outcome on scope reentry",
+            Path("crates/astrid-uplink/src/native/transport_identity.rs"),
+            lambda text: replace_once(
+                text,
+                "        *outcome = guard(poll);\n    }",
+                "        *outcome = guard(poll);\n    } else {\n        *outcome = None;\n    }",
+            ),
+        ),
+        (
             "native retirement delivery loses the accepted write history",
             Path("verification/hosted_broker_reply.rs"),
             lambda text: replace_once(
