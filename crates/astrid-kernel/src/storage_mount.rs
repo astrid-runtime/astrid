@@ -740,6 +740,12 @@ fn select_lease(
         &mount_id,
         |table, id: &StorageMountId| table.get(id).map(|entry| Arc::clone(entry.value())),
         |state: Arc<StorageMountLeaseState>| {
+            let state = lease_authority::shutdown::check_retirement(
+                &mount_id,
+                Ok(state),
+                |lease| lease.issued.scope.id,
+                || format!("storage mount registry row {mount_id} has a different lease identity"),
+            )?;
             let issued = state
                 .issued
                 .scope

@@ -664,6 +664,8 @@ async fn delayed_retirement_preserves_a_replaced_registry_entry() {
         .storage_mounts
         .insert(old.mount_id, Arc::clone(&successor));
     drop(issues);
+    let observed = lookup_lease(&kernel, &PrincipalId::default(), false, old.mount_id);
+    assert!(matches!(observed, Err(error) if error.contains("different lease identity")));
     let result = retire_lease(Some(&kernel), &state).await;
     assert!(matches!(result, Err(error) if error.contains("was replaced during retirement")));
     assert!(Arc::ptr_eq(

@@ -399,6 +399,36 @@ fn live_retirement_refuses_later_registry_lookup<L, Table, Lookup, Authorize>(
     crate::storage_lease_requester::resolve_from_live_table(table, &retired, lookup, authorize)
 }
 
+// Compose the production identity check with the resolver's observed row.
+// An inconsistent row must fail before reaching requester authorization.
+fn management_lookup_refuses_inconsistent_registry_row<Authorize>(
+    requested: u128, published: u128, mismatched: String, authorize: Authorize,
+) -> (result: Result<Option<u128>, String>)
+    where Authorize: FnOnce(u128) -> Result<u128, String>,
+    requires requested != published,
+    ensures result == Err(mismatched),
+{
+    crate::storage_lease_requester::resolve_from_live_table(
+        &published, &requested,
+        |table: &u128, key: &u128| -> (row: Option<u128>)
+            requires *table == published, *key == requested,
+            ensures row == Some(published),
+        { Some(*table) },
+        |row: u128| -> (outcome: Result<u128, String>)
+            requires row == published,
+            ensures outcome == Err(mismatched),
+        {
+            let state = crate::mount_shutdown::check_retirement(
+                &requested, Ok(row),
+                |lease: &u128| -> (id: u128) ensures id == *lease { *lease },
+                || -> (error: String) ensures error == mismatched { mismatched },
+            )?;
+            proof { assert(false); }
+            authorize(state)
+        },
+    )
+}
+
 // A lookup after later registry changes must sample the shard of the
 // resulting live table, carrying the exact full-width retired key.
 fn retired_lookup_after_mount_registry_history<L, Table, Lookup, Authorize>(
