@@ -294,6 +294,116 @@ fn torn_wal_tail_on_volume_stays_invisible() {
     assert!(engine.object(second_commit).unwrap().is_none());
 }
 
+fn publish_watermark_until_process_cut(engine: crate::engine::durable::tests::TestEngine) -> ! {
+    use crate::kv::KvStore as _;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime
+        .block_on(mount_watermark_store(Arc::new(engine)).set(
+            MOUNT_WATERMARK_NAMESPACE,
+            MOUNT_WATERMARK_KEY,
+            mount_watermark_row(42),
+        ))
+        .unwrap();
+    panic!("mount watermark publication cut was never reached");
+}
+
+const MOUNT_WATERMARK_NAMESPACE: &str = "system:control:mount-watermark";
+const MOUNT_WATERMARK_KEY: &str = "sequence-v1";
+const SYSTEM_OWNER: &str = "system";
+
+fn mount_watermark_row(sequence: u64) -> Vec<u8> {
+    [7u64.to_be_bytes(), sequence.to_be_bytes()].concat()
+}
+
+fn mount_watermark_store(
+    engine: Arc<crate::engine::durable::tests::TestEngine>,
+) -> crate::kv::TreeKvStore<
+    String,
+    TestIdentity,
+    impl crate::kv::KvPrincipalResolver<String>,
+    crate::engine::durable::tests::TestEngine,
+> {
+    crate::kv::TreeKvStore::from_engine(engine, |_: &str| Ok(SYSTEM_OWNER.to_owned()))
+}
+
+#[tokio::test]
+async fn hosted_wal_reopens_system_watermark_at_publication_and_retirement_cuts() {
+    use crate::kv::KvStore as _;
+
+    for cut in [
+        "watermark-published",
+        "before-retirement",
+        "after-retirement",
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("astrid.volume");
+        let (volume, engine) = open_volume(&directory);
+        let engine = Arc::new(engine);
+        let store = mount_watermark_store(Arc::clone(&engine));
+        store
+            .set(
+                MOUNT_WATERMARK_NAMESPACE,
+                MOUNT_WATERMARK_KEY,
+                mount_watermark_row(41),
+            )
+            .await
+            .unwrap();
+        let previous = engine.root(&SYSTEM_OWNER.to_owned()).unwrap().unwrap();
+        store.close().await.unwrap();
+        drop(store);
+        drop(engine);
+        drop(volume);
+
+        run_hosted_wal_process_cut(&path, "watermark-published");
+        if cut != "watermark-published" {
+            run_hosted_wal_process_cut(&path, cut);
+        }
+
+        let wal = VolumeRegion::new(WAL_FILE).unwrap();
+        let mut selected = None;
+        for _ in 0..2 {
+            let volume: Arc<dyn AstridVolume> = HostedFileVolume::open(&path).unwrap();
+            let engine = Arc::new(
+                DurableEngine::open_volume(
+                    Arc::clone(&volume),
+                    TestIdentity,
+                    Utf8Codec,
+                    limits(),
+                    disabled_wal_policy(),
+                )
+                .unwrap(),
+            );
+            let store = mount_watermark_store(Arc::clone(&engine));
+            let owner = SYSTEM_OWNER.to_owned();
+            let (root, row) = store
+                .read_owner_point(
+                    owner.clone(),
+                    MOUNT_WATERMARK_NAMESPACE,
+                    MOUNT_WATERMARK_KEY,
+                )
+                .await
+                .unwrap();
+            let root = root.unwrap();
+            assert_eq!(
+                root.generation,
+                previous.generation.checked_next().unwrap(),
+                "{cut}"
+            );
+            assert_eq!(Some(root), engine.root(&owner).unwrap(), "{cut}");
+            assert_eq!(row, Some(mount_watermark_row(42)), "{cut}");
+            if let Some(first) = selected {
+                assert_eq!(root, first, "{cut}");
+            }
+            selected = Some(root);
+            assert_eq!(volume.region_len(&wal).unwrap(), 0, "{cut}");
+            store.close().await.unwrap();
+        }
+    }
+}
+
 #[test]
 fn hosted_wal_survives_process_exit_after_trimming_a_torn_tail() {
     let directory = tempfile::tempdir().unwrap();
@@ -1166,7 +1276,7 @@ fn hosted_wal_process_cut_child() {
         "cold open skipped footer repair"
     );
     let engine = match mode.as_str() {
-        "published" => DurableEngine::open_volume_with_faults(
+        "published" | "watermark-published" => DurableEngine::open_volume_with_faults(
             volume,
             TestIdentity,
             Utf8Codec,
@@ -1187,6 +1297,9 @@ fn hosted_wal_process_cut_child() {
         _ => panic!("invalid child cut mode"),
     }
     .unwrap();
+    if mode == "watermark-published" {
+        publish_watermark_until_process_cut(engine);
+    }
     assert!(
         mode == "published" || mode == "acknowledged",
         "recovery retirement cut was never reached"
