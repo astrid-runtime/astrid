@@ -144,6 +144,18 @@ async fn failed_drop_worker_runtime_schedules_cleanup_on_the_caller() {
 }
 
 #[test]
+fn cleanup_worker_reports_incomplete_teardown() {
+    use super::process_storage_mount::execute_mount_cleanup;
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("worker runtime");
+    let report = execute_mount_cleanup(runtime, Box::new(|| Box::pin(async { false })));
+    assert!(matches!(report, Ok(false)));
+}
+
+#[test]
 fn cleanup_panic_preserves_its_payload_and_drops_the_worker_runtime() {
     use super::process_storage_mount::execute_mount_cleanup;
 

@@ -341,6 +341,16 @@ def defects():
         Path("verification/hosted_shutdown_outcomes.rs"),
     )
     yield (
+        "The capsule waiter may turn incomplete teardown into success",
+        Path("crates/astrid-capsule/src/context/process_storage_mount/cleanup_guard.rs"),
+        lambda text: replace_once(
+            text,
+            "    match report {\n        Some(Ok(completed)) => Ok(completed),",
+            "    match report {\n        Some(Ok(_)) => Ok(true),",
+        ),
+        Path("crates/astrid-capsule/src/context/process_storage_mount/cleanup_guard.rs"),
+    )
+    yield (
         "The drop fallback contract loses original admission",
         Path("crates/astrid-capsule/src/context/process_storage_mount/cleanup_guard.rs"),
         lambda text: replace_once(text, "        None => fallback.ensures((callback,), ()),", "        None => true,"),
@@ -355,7 +365,7 @@ def defects():
     yield (
         "The capsule worker may report success after executing a failed cleanup",
         Path("crates/astrid-capsule/src/context/process_storage_mount/cleanup_guard.rs"),
-        lambda text: replace_once(text, "    report(outcome);", "    report(Ok(()));"),
+        lambda text: replace_once(text, "    report(outcome);", "    report(Ok(true));"),
         Path("crates/astrid-capsule/src/context/process_storage_mount/cleanup_guard.rs"),
     )
     yield (
@@ -364,7 +374,7 @@ def defects():
         lambda text: replace_once(
             text,
             "        Some(Err(payload)) => Err(Some(payload)),\n        None => Err(None),\n    }\n}",
-            "        Some(Err(payload)) => Err(Some(payload)),\n        None => Ok(()),\n    }\n}",
+            "        Some(Err(payload)) => Err(Some(payload)),\n        None => Ok(true),\n    }\n}",
         ),
         Path("crates/astrid-capsule/src/context/process_storage_mount/cleanup_guard.rs"),
     )

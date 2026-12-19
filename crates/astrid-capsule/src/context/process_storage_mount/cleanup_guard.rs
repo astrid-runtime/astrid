@@ -109,27 +109,27 @@ pub(super) fn execute_drop<C, R, Run, Fallback>(
 
 /// Report the original callback's execution result to the close waiter.
 pub(super) fn run_and_report<C, P, Run, Report>(callback: C, run: Run, report: Report)
-    where Run: FnOnce(C) -> Result<(), P>, Report: FnOnce(Result<(), P>),
+    where Run: FnOnce(C) -> Result<bool, P>, Report: FnOnce(Result<bool, P>),
     requires
         run.requires((callback,)),
-        forall|outcome: Result<(), P>| run.ensures((callback,), outcome) ==> report.requires((outcome,)),
-    ensures exists|outcome: Result<(), P>| run.ensures((callback,), outcome)
+        forall|outcome: Result<bool, P>| run.ensures((callback,), outcome) ==> report.requires((outcome,)),
+    ensures exists|outcome: Result<bool, P>| run.ensures((callback,), outcome)
         && report.ensures((outcome,), ()),
 {
     let outcome = run(callback);
     report(outcome);
 }
 
-/// A close succeeds only after the worker explicitly reports completion.
-pub(super) fn completion<P>(report: Option<Result<(), P>>) -> (outcome: Result<(), Option<P>>)
+/// Preserve the worker's explicit teardown result and distinguish a missing report.
+pub(super) fn completion<P>(report: Option<Result<bool, P>>) -> (outcome: Result<bool, Option<P>>)
     ensures outcome == match report {
-        Some(Ok(())) => Ok(()),
+        Some(Ok(completed)) => Ok(completed),
         Some(Err(payload)) => Err(Some(payload)),
         None => Err(None),
     },
 {
     match report {
-        Some(Ok(())) => Ok(()),
+        Some(Ok(completed)) => Ok(completed),
         Some(Err(payload)) => Err(Some(payload)),
         None => Err(None),
     }

@@ -158,14 +158,14 @@ impl ProcessStorageMount {
         }
 
         match cleanup_guard::completion(done_rx.await.ok()) {
-            Ok(()) => {},
+            Ok(completed) => report_incomplete_cleanup(completed),
             Err(Some(payload)) => std::panic::resume_unwind(payload),
             Err(None) => panic!("process mount cleanup ended without reporting completion"),
         }
     }
 }
 
-type CleanupReport = Result<(), Box<dyn std::any::Any + Send>>;
+type CleanupReport = Result<bool, Box<dyn std::any::Any + Send>>;
 
 fn spawn_cleanup_thread(
     ready: tokio::sync::oneshot::Sender<()>,
@@ -212,22 +212,28 @@ pub(super) fn execute_mount_cleanup(
     cleanup: TrackedCleanup,
 ) -> CleanupReport {
     // Keep runtime teardown outside the cleanup unwind while preserving the panic payload.
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _ = runtime.block_on(cleanup());
-    }));
+    let outcome =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| runtime.block_on(cleanup())));
     drop(runtime);
     outcome
 }
 
 fn run_detached_mount_cleanup(runtime: tokio::runtime::Runtime, cleanup: TrackedCleanup) {
-    if execute_mount_cleanup(runtime, cleanup).is_err() {
-        tracing::error!("detached process storage mount cleanup panicked");
+    match execute_mount_cleanup(runtime, cleanup) {
+        Ok(completed) => report_incomplete_cleanup(completed),
+        Err(_) => tracing::error!("detached process storage mount cleanup panicked"),
     }
 }
 
 async fn run_cleanup_inline(cleanup: Option<TrackedCleanup>) {
     if let Some(cleanup) = cleanup {
-        cleanup().await;
+        report_incomplete_cleanup(cleanup().await);
+    }
+}
+
+fn report_incomplete_cleanup(completed: bool) {
+    if !completed {
+        tracing::warn!("process storage mount teardown reported incomplete");
     }
 }
 
@@ -261,7 +267,7 @@ pub(super) fn schedule_drop_cleanup(
 
 fn spawn_drop_fallback(fallback: Option<tokio::runtime::Handle>, cleanup: TrackedCleanup) {
     if let Some(handle) = fallback {
-        handle.spawn(async move { cleanup().await });
+        handle.spawn(run_cleanup_inline(Some(cleanup)));
     }
 }
 
