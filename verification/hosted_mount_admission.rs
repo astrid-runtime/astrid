@@ -818,6 +818,32 @@ fn retired_lookup_after_replacement_publication<L, R, Lookup, Authorize>(
     crate::storage_lease_requester::resolve_live_entry(&retired, lookup, authorize)
 }
 
+// Status, sync and explicit revoke continue to refuse the retired
+// full-width key after the replacement publication.
+fn replacement_publication_preserves_retired_management_refusal<L, R, Lookup, Authorize>(
+    retired: u128, replacement: u128, lease: L,
+    Ghost(preparing): Ghost<Map<u128, R>>, Ghost(live): Ghost<Map<u128, L>>,
+    lookup: Lookup, authorize: Authorize,
+    missing: String, revoke_missing: String, stale: String,
+) -> (result: (Result<L, String>, Result<L, String>))
+    where Lookup: FnOnce(&u128) -> Option<L>, Authorize: FnOnce(L) -> Result<L, String>,
+    requires
+        retired != replacement,
+        preparing.contains_key(replacement),
+        !live.contains_key(retired),
+        forall|key: u128| #[trigger] preparing.contains_key(key) ==> !live.contains_key(key),
+        lookup.requires((&retired,)),
+        forall|entry: L| #[trigger] lookup.ensures((&retired,), Some(entry))
+            ==> live.insert(replacement, lease).contains_key(retired),
+    ensures result == (Err(missing), Err(revoke_missing)),
+        lookup.ensures((&retired,), None),
+{
+    let selected = retired_lookup_after_replacement_publication::<L, R, Lookup, Authorize>(
+        retired, replacement, lease, Ghost(preparing), Ghost(live), lookup, authorize,
+    );
+    refuse_missing_mount_management(selected, missing, revoke_missing, stale)
+}
+
 // A restored registry begins empty. Publishing any number of different
 // keys leaves the retired key absent, regardless of replacement order.
 spec fn publish_mount_keys<L>(mounts: Map<u64,L>, published: Seq<(u64,L)>) -> Map<u64,L>
