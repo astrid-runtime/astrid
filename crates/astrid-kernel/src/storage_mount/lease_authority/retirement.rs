@@ -191,6 +191,21 @@ pub(crate) fn endpoint_absent<E>(observed: Result<bool,E>) -> (out:Result<bool,E
     match observed { Ok(present) => Ok(!present), Err(error) => Err(error) }
 }
 
+/// Yield the pending work only once this probe reports absence.
+#[cfg(any(windows, verus_keep_ghost))]
+pub(crate) fn settle_endpoint_probe<T, E>(
+    observed: Result<bool, E>, pending: T,
+) -> (out: Result<Option<T>, E>)
+    ensures out == match observed {
+        Ok(false) => Ok(Some(pending)),
+        Ok(true) => Ok(None),
+        Err(error) => Err(error),
+    },
+{
+    let absent = endpoint_absent(observed)?;
+    if absent { Ok(Some(pending)) } else { Ok(None) }
+}
+
 /// Return the probe loop's result, or classify the elapsed wait as a refusal.
 #[cfg(any(windows, verus_keep_ghost))]
 pub(crate) fn endpoint_wait_result<E, Elapsed>(

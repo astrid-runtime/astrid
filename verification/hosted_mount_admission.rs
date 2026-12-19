@@ -467,22 +467,6 @@ fn windows_endpoint_witness<E>(
     Ok(absent.into_lease())
 }
 
-// An individual probe cannot authorize removal on presence or error.
-fn windows_pipe_probe_hands_off_absence<L>(
-    observation: Result<bool, u8>, lease: L,
-) -> (outcome: Result<Option<L>, u8>)
-    ensures outcome == match observation {
-        Ok(false) => Ok(Some(lease)), Ok(true) => Ok(None), Err(error) => Err(error),
-    },
-{
-    let absent = crate::mount_retirement::endpoint_absent(observation)?;
-    if absent {
-        crate::mount_retirement::endpoint_observed(Ok(()), Some(lease))
-    } else {
-        Ok(None)
-    }
-}
-
 // The blocking probe contributes absence only when it completed and the
 // native observation reported absence. Worker and native errors are distinct.
 fn windows_blocking_probe_hands_off_absence<JoinError, L>(
@@ -499,7 +483,7 @@ fn windows_blocking_probe_hands_off_absence<JoinError, L>(
         joined,
         |_: JoinError| -> (error: u8) ensures error == join_error { join_error },
     );
-    windows_pipe_probe_hands_off_absence(observed, lease)
+    crate::mount_retirement::settle_endpoint_probe(observed, lease)
 }
 
 // The outer timeout cannot convert a still-present endpoint or a probe error

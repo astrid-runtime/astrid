@@ -44,8 +44,10 @@ where
 {
     let wait = tokio::time::timeout(ENDPOINT_RETIREMENT_TIMEOUT, async {
         loop {
-            if super::lease_authority::retirement::endpoint_absent(probe().await)? {
-                return Ok(());
+            if let Some(done) =
+                super::lease_authority::retirement::settle_endpoint_probe(probe().await, ())?
+            {
+                return Ok(done);
             }
             tokio::time::sleep(ENDPOINT_RETIREMENT_INTERVAL).await;
         }

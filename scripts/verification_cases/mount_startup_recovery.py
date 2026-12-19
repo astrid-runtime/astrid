@@ -25,6 +25,15 @@ def defects():
         ),
     )
     yield (
+        "Windows production endpoint probe returns completion while the pipe is present",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda text: replace_once(
+            text,
+            "    if absent { Ok(Some(pending)) } else { Ok(None) }",
+            "    let _ = absent;\n    Ok(Some(pending))",
+        ),
+    )
+    yield (
         "Windows retirement bypasses its probe history witness",
         Path("verification/hosted_mount_retirement_receipts.rs"),
         lambda text: replace_once(
