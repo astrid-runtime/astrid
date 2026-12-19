@@ -568,7 +568,12 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     get: Get, copy_lease: CopyLease, authorize: Authorize,
     missing_mount: String, missing_sync: String, missing_revoke: String, stale: String,
     bytes: &'a [u8], counts: &[usize], limit: usize,
-    scope_live: bool, device_live: bool, flush: Flush, response_topic: &str, request_id: &str, encode: Encode, decode: Decode,
+    owner: Option<u128>, socket_owner: u128,
+    offered: &crate::native_recipient::Address<'_>, socket: &crate::native_recipient::Address<'_>,
+    socket_uid: Option<&[u8; 32]>, current_uid: Option<&[u8; 32]>,
+    reply_uid: Option<&[u8; 32]>, require_uid: bool,
+    scope_live: bool, device_live: bool, flush: Flush,
+    response_topic: &str, request_id: &str, encode: Encode, decode: Decode,
 ) -> (result: Result<Option<(Result<(), String>, Result<(), String>, Result<(), String>)>, String>)
     where Lookup: FnOnce(&Table, &Guard, &u128) -> Option<u64>,
         Cleanup: FnOnce(&Table, &Guard, &u64) -> Result<(), String>,
@@ -619,6 +624,15 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
             ) == Some(value(*row)),
     ensures result.is_ok() ==> {
         &&& result matches Ok(Some(replies)) ==> scope_live && device_live
+            && owner == Some(socket_owner)
+            && crate::native_recipient::present_equal(offered.principal, socket.principal)
+            && (offered.device.is_some() ==> crate::native_recipient::present_equal(offered.device, socket.device)
+                && offered.registration == socket.registration)
+            && (match socket_uid {
+                Some(uid) => (current_uid matches Some(live_uid) && live_uid@ == uid@)
+                    && (match reply_uid { Some(target) => target@ == uid@, None => true }),
+                None => !require_uid && reply_uid.is_none(),
+            })
             && flush.ensures((), Ok(Some(())))
             && replies == (Err(missing_mount), Err(missing_sync), Err(missing_revoke))
             && (exists|used: int| 0 <= used <= counts.len()
@@ -680,6 +694,14 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
         render_retired_management_error(sync),
         render_retired_management_error(revoke),
     );
+    if !crate::native_recipient::management_owner(owner, socket_owner)
+        || !crate::native_recipient::admits(
+            offered, socket, true, false, crate::native_recipient::FrameKind::Ordinary,
+        )
+        || !crate::native_transport_identity::allows(socket_uid, current_uid, reply_uid, require_uid)
+    {
+        return Ok(None);
+    }
     let Some(encoded) = encode(&replies) else { return Ok(None); };
     let Some(prefix) = crate::native_frame_segments::body_prefix(encoded.as_slice()) else { return Ok(None); };
     let (frame, used) =

@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "retired mount refusal uses the offered owner instead of the socket owner",
+        Path("verification/hosted_mount_registry_history.rs"),
+        lambda text: replace_once(
+            text,
+            "    if !crate::native_recipient::management_owner(owner, socket_owner)",
+            "    if !crate::native_recipient::management_owner(owner, owner.unwrap_or(socket_owner))",
+        ),
+    )
+    yield (
         "retired mount reply skips the native flush completion",
         Path("verification/hosted_mount_registry_history.rs"),
         lambda text: replace_once(
