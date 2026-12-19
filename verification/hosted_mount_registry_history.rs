@@ -573,7 +573,10 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     get: Get, copy_lease: CopyLease, authorize: Authorize,
     missing_mount: String, missing_sync: String, missing_revoke: String, stale: String,
     bytes: &'a [u8], counts: &[usize], limit: usize,
-    mut queue: crate::native_delivery_queue::DeliveryQueue<(Vec<u8>, Option<u64>)>,
+    queue: crate::native_delivery_queue::DeliveryQueue<(Vec<u8>, Option<u64>)>,
+    registered_writer: crate::native_delivery_queue::Writer<'_>,
+    handshake_writer: crate::native_delivery_queue::Writer<'_>,
+    registered_uid: Option<&[u8; 32]>,
     ahead: usize, queue_slots: usize, queue_budget: usize,
     configured_publisher: Option<u64>, presented_publisher: Option<u64>,
     captured_owner: Option<u128>, socket_owner: u128,
@@ -595,6 +598,14 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     requires
         queue.consistent(),
         ahead == queue.contents().len(),
+        registered_writer.owner == socket_owner,
+        socket.principal matches Some(principal) && principal@ == registered_writer.principal.spec_bytes(),
+        socket.registration == registered_writer.registration,
+        match (socket.device, registered_writer.fingerprint) {
+            (Some(device), Some(fingerprint)) => device@ == fingerprint.spec_bytes(),
+            (None, None) => true,
+            _ => false,
+        },
         scope_live && device_live ==> flush.requires(()),
         forall|body: &'a [u8]| mount_reply_frame_body(bytes, limit, body)
             ==> #[trigger] decode.requires((body,)),
@@ -637,6 +648,11 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
             && (response_topic.spec_bytes() == b"astrid.v1.admin.response.storage.mount.status"@
                 || response_topic.spec_bytes() == b"astrid.v1.admin.response.storage.mount.sync"@
                 || response_topic.spec_bytes() == b"astrid.v1.admin.response.storage.mount.revoke"@)
+            && registered_writer.matches(&handshake_writer)
+            && (match registered_uid {
+                Some(uid) => socket_uid matches Some(peer) && peer@ == uid@,
+                None => socket_uid.is_none(),
+            })
             && !queue.terminal() && ahead < queue_slots
             && configured_publisher.is_some() && presented_publisher == configured_publisher
             && captured_owner == Some(socket_owner)
@@ -741,6 +757,13 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
         return Ok(None);
     }
     let stamp = stamp.copied();
+    if !crate::native_transport_identity::same_captured_uid(registered_uid, socket_uid) {
+        return Ok(None);
+    }
+    let Some(mut queue) = crate::native_delivery_queue::bind_writer(registered_writer, handshake_writer, queue)
+    else {
+        return Ok(None);
+    };
     let ghost pending = queue.contents();
     let ghost retained = queue.retained();
     let ghost published = (encoded, stamp);

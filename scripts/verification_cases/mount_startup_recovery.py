@@ -7,6 +7,24 @@ from .common import replace_once
 
 def defects():
     yield (
+        "retired mount reply bypasses the socket writer binding",
+        Path("verification/hosted_mount_registry_history.rs"),
+        lambda text: replace_once(
+            text,
+            "crate::native_delivery_queue::bind_writer(registered_writer, handshake_writer, queue)",
+            "Some(queue)",
+        ),
+    )
+    yield (
+        "retired mount reply bypasses the subscription UID binding",
+        Path("verification/hosted_mount_registry_history.rs"),
+        lambda text: replace_once(
+            text,
+            "    if !crate::native_transport_identity::same_captured_uid(registered_uid, socket_uid) {",
+            "    if false {",
+        ),
+    )
+    yield (
         "retired mount reply charges the wire body instead of its serialized payload",
         Path("verification/hosted_mount_registry_history.rs"),
         lambda text: replace_once(
