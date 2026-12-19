@@ -589,8 +589,9 @@ fn cleanup_runs_on_the_retired_lease_paths<'a, Unlink, Prepare, Manifest, Direct
 // A success for a selected row requires filesystem completion for that row
 // before the guarded registry removal can issue the receipt. A supplied
 // endpoint result is the Windows observation. Unix has no pipe wait.
-fn selected_retirement_receipt_carries_filesystem_effects<'work, Table, Guard, Lookup, Unlink, Prepare, Manifest, Directory, Remove, IsAbsent, Exit, Probe, Elapsed, SelectExit, ReadCallbacks, ReadConnections>(
+fn selected_retirement_receipt_carries_filesystem_effects<'work, Table, Guard, Lookup, Unlink, Prepare, Manifest, Directory, Remove, IsAbsent, Exit, Probe, Elapsed, SelectExit, ReadCallbacks, ReadConnections, Seal>(
     table: &Table, guard: &Guard, id: u128, lease: &(u64, u64, u64),
+    admitted: Result<Option<&(u64, u64, u64)>, String>, missing_target: String, seal: Seal,
     callbacks: &'work crate::runtime_work_state::State, connections: &'work crate::runtime_work_state::State,
     read_callbacks: ReadCallbacks, read_connections: ReadConnections,
     callback_gate: u64, connection_gate: u64,
@@ -602,7 +603,8 @@ fn selected_retirement_receipt_carries_filesystem_effects<'work, Table, Guard, L
     lookup: Lookup, unlink: Unlink, prepare: Prepare, manifest: Manifest, directory: Directory, remove: Remove, is_absent: IsAbsent,
     missing: String, present: String,
 ) -> (receipt: Result<u128, String>)
-    where ReadCallbacks: FnOnce(u64) -> &'work crate::runtime_work_state::State,
+    where Seal: FnOnce(&&(u64, u64, u64)),
+        ReadCallbacks: FnOnce(u64) -> &'work crate::runtime_work_state::State,
         ReadConnections: FnOnce(u64) -> &'work crate::runtime_work_state::State,
         SelectExit: FnOnce(&(u64, u64, u64)) -> Result<Exit, ()>,
         Probe: FnOnce(u64) -> Result<Result<(), String>, Elapsed>,
@@ -612,6 +614,7 @@ fn selected_retirement_receipt_carries_filesystem_effects<'work, Table, Guard, L
         Remove: FnOnce(&Table, &Guard, &u128, &(u64, u64, u64)) -> bool,
         IsAbsent: FnOnce(&Table, &Guard, &u128) -> bool,
     requires
+        admitted matches Ok(Some(selected)) ==> selected == lease && seal.requires((&selected,)),
         read_callbacks.requires((callback_observed_gate,)),
         read_connections.requires((connection_observed_gate,)),
         forall|state: &'work crate::runtime_work_state::State|
@@ -635,53 +638,65 @@ fn selected_retirement_receipt_carries_filesystem_effects<'work, Table, Guard, L
         guard_matches && remove.ensures((table, guard, &id, lease), true)
             ==> is_absent.requires((table, guard, &id)),
     ensures
-        endpoint matches Some(probed) ==> probe.ensures((probed.2,), wait_result),
-        endpoint.is_some() && wait_result.is_err() ==> receipt == Err(timeout_error),
-        wait_result matches Ok(Err(error)) ==> (endpoint.is_some() ==> receipt == Err(error)),
-        (endpoint.is_none() || wait_result == Ok(Ok(()))) ==> {
-            &&& select_exit.ensures((listener,), *exit)
-            &&& read_callbacks.ensures((callback_observed_gate,), callbacks)
-            &&& read_connections.ensures((connection_observed_gate,), connections)
-            &&& {
-            let endpoint_matches = match endpoint { None => true, Some(probed) => probed == lease };
-            let drained = callbacks.parts() == (true, 0usize) && connections.parts() == (true, 0usize)
-                && callback_observed_gate == callback_gate && connection_observed_gate == connection_gate && endpoint_matches && exit.is_err() && listener == lease;
-            (!drained ==> receipt == Err(drain_error))
-            && (drained && !guard_matches ==> receipt == Err(foreign))
-            && (drained && guard_matches ==> exists|row: Option<(u64, u64, u64)>|
-                #[trigger] lookup.ensures((table, guard, &id), row)
-                && match row {
-                    None => receipt == Ok(id),
-                    Some(stored) => if stored != *lease { receipt == Err(replaced) } else {
-                        match receipt {
-                            Ok(confirmed) => confirmed == id
-                                && unlink.ensures((&lease.2,), Ok(())) && prepare.ensures((&lease.1,), Ok(()))
-                                && manifest.ensures((&lease.1,), Ok(())) && directory.ensures((&lease.1,), Ok(()))
-                                && remove.ensures((table, guard, &id, lease), true)
-                                && is_absent.ensures((table, guard, &id), true),
-                            Err(error) => (unlink.ensures((&lease.2,), Err(error))
-                                || (unlink.ensures((&lease.2,), Ok(())) && (
-                                    prepare.ensures((&lease.1,), Err(error))
-                                    || (prepare.ensures((&lease.1,), Ok(())) && (
-                                        manifest.ensures((&lease.1,), Err(error))
-                                        || (manifest.ensures((&lease.1,), Ok(())) && directory.ensures((&lease.1,), Err(error)))
-                                    ))
-                                )))
-                                || (directory.ensures((&lease.1,), Ok(())) && (
-                                    remove.ensures((table, guard, &id, lease), false) && error == missing
-                                    || remove.ensures((table, guard, &id, lease), true)
-                                        && is_absent.ensures((table, guard, &id), false) && error == present
-                                )),
-                        }
-                    },
-                })
-            }
+        admitted matches Err(error) ==> receipt == Err(error),
+        admitted == Ok(None) ==> receipt == Err(missing_target),
+        admitted == Ok(Some(lease)) ==> {
+            &&& seal.ensures((&lease,), ())
+            &&& (endpoint matches Some(probed) ==> probe.ensures((probed.2,), wait_result))
+            &&& (endpoint.is_some() && wait_result.is_err() ==> receipt == Err(timeout_error))
+            &&& (wait_result matches Ok(Err(error)) ==> (endpoint.is_some() ==> receipt == Err(error)))
+            &&& ((endpoint.is_none() || wait_result == Ok(Ok(()))) ==> {
+                &&& select_exit.ensures((listener,), *exit)
+                &&& read_callbacks.ensures((callback_observed_gate,), callbacks)
+                &&& read_connections.ensures((connection_observed_gate,), connections)
+                &&& {
+                    let endpoint_matches = match endpoint { None => true, Some(probed) => probed == lease };
+                let drained = callbacks.parts() == (true, 0usize) && connections.parts() == (true, 0usize)
+                    && callback_observed_gate == callback_gate && connection_observed_gate == connection_gate && endpoint_matches && exit.is_err() && listener == lease;
+                (!drained ==> receipt == Err(drain_error))
+                && (drained && !guard_matches ==> receipt == Err(foreign))
+                && (drained && guard_matches ==> exists|row: Option<(u64, u64, u64)>|
+                    #[trigger] lookup.ensures((table, guard, &id), row)
+                    && match row {
+                        None => receipt == Ok(id),
+                        Some(stored) => if stored != *lease { receipt == Err(replaced) } else {
+                            match receipt {
+                                Ok(confirmed) => confirmed == id
+                                    && unlink.ensures((&lease.2,), Ok(())) && prepare.ensures((&lease.1,), Ok(()))
+                                    && manifest.ensures((&lease.1,), Ok(())) && directory.ensures((&lease.1,), Ok(()))
+                                    && remove.ensures((table, guard, &id, lease), true)
+                                    && is_absent.ensures((table, guard, &id), true),
+                                Err(error) => (unlink.ensures((&lease.2,), Err(error))
+                                    || (unlink.ensures((&lease.2,), Ok(())) && (
+                                        prepare.ensures((&lease.1,), Err(error))
+                                        || (prepare.ensures((&lease.1,), Ok(())) && (
+                                            manifest.ensures((&lease.1,), Err(error))
+                                            || (manifest.ensures((&lease.1,), Ok(())) && directory.ensures((&lease.1,), Err(error)))
+                                        ))
+                                    )))
+                                    || (directory.ensures((&lease.1,), Ok(())) && (
+                                        remove.ensures((table, guard, &id, lease), false) && error == missing
+                                        || remove.ensures((table, guard, &id, lease), true)
+                                            && is_absent.ensures((table, guard, &id), false) && error == present
+                                    )),
+                            }
+                        },
+                    })
+                }
+            })
         },
 {
     use crate::mount_retirement::{
         EndpointAbsent, ListenerExited, RegistryObservation, acknowledge_observed_listener, retire_after_drain,
-        endpoint_wait_result, select_endpoint_probe, select_listener_exit,
+        endpoint_wait_result, seal_retirement_target, select_endpoint_probe, select_listener_exit,
     };
+    let sealed = seal_retirement_target(
+        admitted,
+        || -> (error: String) ensures error == missing_target { missing_target },
+        seal,
+    )?;
+    let selected_lease = sealed.into_lease();
+    assert(selected_lease == lease);
     let endpoint_matches = match endpoint {
         None => true,
         Some(probed) => {
@@ -717,7 +732,7 @@ fn selected_retirement_receipt_carries_filesystem_effects<'work, Table, Guard, L
         |observed: &(u64, u64, u64), expected: &&(u64, u64, u64)| -> (matched: bool)
             ensures matched == (observed == *expected),
         { observed == *expected },
-        endpoint_matches, (id, lease),
+        endpoint_matches, (id, selected_lease),
         |subject: (u128, &(u64, u64, u64))| -> (out: Option<(u128, &(u64, u64, u64))>)
             ensures out == if callbacks.parts() == (true, 0usize) && connections.parts() == (true, 0usize)
                 && callback_matches && connection_matches { Some(subject) } else { None },

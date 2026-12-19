@@ -25,6 +25,20 @@ def defects():
         ),
     )
     yield (
+        "explicit mount retirement bypasses admission and sealing",
+        Path("verification/hosted_mount_retirement_receipts.rs"),
+        lambda text: replace_once(
+            text,
+            "    let sealed = seal_retirement_target(\n"
+            "        admitted,\n"
+            "        || -> (error: String) ensures error == missing_target { missing_target },\n"
+            "        seal,\n"
+            "    )?;\n"
+            "    let selected_lease = sealed.into_lease();",
+            "    let selected_lease = lease;",
+        ),
+    )
+    yield (
         "mount retirement substitutes callback drain state without observing its gate",
         Path("verification/hosted_mount_retirement_receipts.rs"),
         lambda text: replace_once(
@@ -125,8 +139,8 @@ def defects():
         Path("verification/hosted_mount_retirement_receipts.rs"),
         lambda text: replace_once(
             text,
-            "        endpoint_matches, (id, lease),",
-            "        true, (id, lease),",
+            "        endpoint_matches, (id, selected_lease),",
+            "        true, (id, selected_lease),",
         ),
     )
     yield (
