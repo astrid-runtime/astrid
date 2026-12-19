@@ -321,12 +321,21 @@ def defects():
             ),
         ),
         (
+            "WAL mount receipt slot accepts a rejected peer notification",
+            Path("verification/hosted_wal_prepared_batch.rs"),
+            lambda text: replace_once(
+                text,
+                "        if receipt == self.target {",
+                "        if true {",
+            ),
+        ),
+        (
             "WAL mount watermark reports success after receipt delivery is lost",
             Path("verification/hosted_wal_prepared_batch.rs"),
             lambda text: replace_once(
                 text,
-                "    if delivered {\n        let completed = receipt.complete(ack);",
-                "    if true {\n        let completed = receipt.complete(ack);",
+                "    if delivered {\n        channel.notify(target, Ok(ack));",
+                "    if true {\n        channel.notify(target, Ok(ack));",
             ),
         ),
         (

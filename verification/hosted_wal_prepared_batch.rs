@@ -369,6 +369,54 @@ fn select_wal_mount_submission<P, R, W>(
     Some(row)
 }
 
+/// Observe ordered worker notifications and complete only the selected slot.
+struct MountReceiptDelivery<T> {
+    target: u64,
+    slot: crate::group_receipt::Slot<T>,
+}
+
+impl<T> MountReceiptDelivery<T> {
+    fn notify(&mut self, receipt: u64, result: T)
+        ensures
+            final(self).target == old(self).target,
+            final(self).slot == if receipt == old(self).target
+                && (old(self).slot is Waiting || old(self).slot is Promoted) {
+                crate::group_receipt::Slot::Ready(result)
+            } else { old(self).slot },
+    {
+        if receipt == self.target {
+            let _ = self.slot.complete(result);
+        }
+    }
+}
+
+/// Route a successful acknowledgement amid rejected peers through the
+/// modeled notification sink. The caller slot cannot consume a peer result.
+fn deliver_mount_ack_with_peers<T>(
+    target: u64, before: u64, after: u64, ack: T, delivered: bool,
+) -> (out: Option<T>)
+    requires before != target, after != target,
+    ensures out == if delivered { Some(ack) } else { None },
+{
+    use crate::group_receipt::{Action, Slot};
+
+    let mut channel = MountReceiptDelivery {
+        target, slot: Slot::Waiting,
+    };
+    // Observe the native ordering one notification at a time. The source
+    // contract still has to bind each native receipt address to its submitter.
+    channel.notify(before, Err::<T, u8>(1));
+    if delivered {
+        channel.notify(target, Ok(ack));
+    }
+    channel.notify(after, Err(2));
+    let Some(Action::Complete(Ok(received))) = channel.slot.poll() else { return None; };
+    assert(channel.slot is Consumed);
+    let repeated = channel.slot.poll();
+    assert(repeated.is_none());
+    Some(received)
+}
+
 /// Release the advancing watermark only through the root and descriptor
 /// returned by the checked WAL publication.
 fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media>(
@@ -403,8 +451,6 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media>(
         final(writer)@ == old(writer)@.insert(system, publication.journal.replacement),
         out == if delivered { Ok(Some((sequence + 1) as u64)) } else { Ok(None) },
 {
-    use crate::group_receipt::{Action, Slot};
-
     let submissions = vec![crate::group_receipt::Accepted {
         prepared, receipt: system, observer: (),
     }];
@@ -414,15 +460,9 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media>(
     assert(selected.receipt == system && selected.prepared.0 == prepared);
     let descriptor = selected.prepared.1.unwrap();
     let ack = acknowledge_published_root(publication, selected.prepared.0, owner_name, writer, 0);
-    let mut receipt = Slot::Waiting;
-    if delivered {
-        let completed = receipt.complete(ack);
-        assert(completed);
-    }
-    let Some(Action::Complete(received)) = receipt.poll() else { return Ok(None); };
-    assert(receipt is Consumed);
-    let repeated = receipt.poll();
-    assert(repeated.is_none());
+    let peer = if selected.receipt == 0 { 1 } else { 0 };
+    let Some(received) = deliver_mount_ack_with_peers(selected.receipt, peer, peer, ack, delivered)
+    else { return Ok(None); };
     crate::hosted_kv_root_publication::finish_watermark_from_durable_ack(
         graph, &system, previous, namespace, sequence, received, descriptor,
         true, predecessor, totals, version, Ghost(rows),
