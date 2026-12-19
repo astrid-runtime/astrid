@@ -1082,23 +1082,54 @@ impl<M: crate::positional_read::Media, H: Fn([u8;8],u64,&[u8])->[u8;32]+Copy>
     }
 }
 
+/// Finish a deferred arena write on the container belonging to that arena.
+fn finish_mount_replay_arena<A, C, Capture>(
+    arena: &A, flush: crate::frontier::JournalFlush<()>, capture: Capture,
+) -> (out: Option<Option<C>>)
+    where A: crate::arena_frame::ReplayArena, C: crate::frontier::JournalContainer,
+        Capture: FnOnce(&A) -> C,
+    requires
+        flush is StableFile ==> arena.stable() == arena.image(),
+        capture.requires((arena,)),
+        forall|handle: C| #[trigger] capture.ensures((arena,), handle) ==>
+            (handle.container_id(), handle.region_id()) == arena.target()
+                && handle.journal_image() == arena.image(),
+    ensures
+        out matches Some(None) ==> arena.stable() == arena.image(),
+        out matches Some(Some(handle)) ==>
+            (handle.container_id(), handle.region_id()) == arena.target()
+                && handle.durable_image() == arena.image(),
+{
+    use crate::frontier::JournalFlush;
+    let receipt = match flush {
+        JournalFlush::StableFile => JournalFlush::StableFile,
+        JournalFlush::AwaitingContainer(()) => JournalFlush::AwaitingContainer(capture(arena)),
+    };
+    crate::frontier::finish_journal(receipt, || -> Result<(), C::Error> { Ok(()) }).ok()
+}
+
 /// Apply the single authenticated journal row if it is the exact prepared
 /// mount transition. A conflicting recovered root leaves history untouched.
 #[verifier::spinoff_prover]
-fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I,A,Sum,Read>(
+fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I,A,Sum,Read,C,Capture>(
     stable: &SyncedWal<M>, prepared: &crate::root_transition::PreparedRoot<u64,RootState>,
     history: &mut BTreeMap<u64,(RootState,u64)>, records: &BTreeMap<ObjectId,ObjectRecord>,
-    arena: &mut A, present: &BTreeMap<ObjectId, crate::ArenaLocation>, retained: &Read, arena_sum: Sum,
+    arena: &mut A, present: &BTreeMap<ObjectId, crate::ArenaLocation>, retained: &Read, arena_sum: Sum, capture_container: Capture,
     system: u64, name: &[u8],
     prior: RootState, replacement: RootState, scheme: root_wire::Scheme,
     limit: u64, decode: D, identify: I,
     chunk_size: usize, hash: H, checksum: Ghost<spec_fn(Seq<u8>)->[u8;32]>,
     finish: F, digest: Ghost<spec_fn(Seq<u8>)->[u8;32]>,
-) -> (out: Option<(bool, Ghost<(Seq<Captured>, Set<ObjectId>, Set<ObjectId>)>, BTreeMap<ObjectId,crate::ArenaLocation>)>)
+) -> (out: Option<(bool, Ghost<(Seq<Captured>, Set<ObjectId>, Set<ObjectId>)>, BTreeMap<ObjectId,crate::ArenaLocation>, Option<C>)>)
     where H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy, F:FnOnce(&[u8])->[u8;32],
         D: Fn(&[u8], usize) -> Option<Vec<u8>>, I: Fn(&ObjectRecord) -> ObjectId + Copy,
         A: crate::arena_frame::ReplayArena, Read: crate::positional_read::Media, Sum: Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
+        C: crate::frontier::JournalContainer, Capture: FnOnce(&A) -> C,
     requires
+        forall|arena: &A| #[trigger] capture_container.requires((arena,)),
+        forall|arena: &A, handle: C| #[trigger] capture_container.ensures((arena,), handle) ==>
+            (handle.container_id(), handle.region_id()) == arena.target()
+                && handle.journal_image() == arena.image(),
         btree_map_inv(present),
         retained.target() == old(arena).target(), retained.image() == old(arena).stable(),
         old(arena).image().len() <= u64::MAX, old(arena).target() != stable.media.target(),
@@ -1117,24 +1148,30 @@ fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I,A,Sum,Read>(
     ensures
         btree_map_inv(final(history)),
         final(arena).target() == old(arena).target(),
-        out matches Some((_, _, index)) ==> final(arena).stable() == final(arena).image()
-            && forall|id: ObjectId| #[trigger] index@.contains_key(id) ==> records@.contains_key(id)
+        out matches Some((_, _, index, container)) ==> {
+            &&& match container {
+                None => final(arena).stable() == final(arena).image(),
+                Some(handle) => (handle.container_id(), handle.region_id()) == final(arena).target()
+                    && handle.durable_image() == final(arena).image(),
+            }
+            &&& forall|id: ObjectId| #[trigger] index@.contains_key(id) ==> records@.contains_key(id)
                 && !present@.contains_key(id) && arena_entry(index@[id],
                     crate::recovered_record::encoding(scheme, id, records@[id]),
-                    final(arena).stable(), old(arena).image().len()),
-        final(history)@ == if (out matches Some((true, _, _))) {
+                    final(arena).image(), old(arena).image().len())
+        },
+        final(history)@ == if (out matches Some((true, _, _, _))) {
             old(history)@.insert(system,(replacement,stable.descriptor.offset))
         } else { old(history)@ },
-        (out matches Some((true, _, _))) ==> (old(history)@.get(system) matches Some(entry) && entry.0==prior),
-        (out matches Some((false, _, _))) ==> (old(history)@.get(system) matches Some(entry) && entry.0==replacement),
-        out matches Some((_, evidence, _)) ==> {
+        (out matches Some((true, _, _, _))) ==> (old(history)@.get(system) matches Some(entry) && entry.0==prior),
+        (out matches Some((false, _, _, _))) ==> (old(history)@.get(system) matches Some(entry) && entry.0==replacement),
+        out matches Some((_, evidence, _, _)) ==> {
             &&& forall|i: int| 0 <= i < evidence@.0.len()
                 ==> #[trigger] table_wal_object(evidence@.0[i], records@, scheme, limit, decode)
             &&& forall|id: ObjectId| #[trigger] evidence@.1.contains(id) ==> records@.contains_key(id)
                 && present@.contains_key(id) && arena_entry(present@[id],
                     crate::recovered_record::encoding(scheme, id, records@[id]), old(arena).stable(), 0)
         },
-        out matches Some((_, evidence, index)) ==> {
+        out matches Some((_, evidence, index, _)) ==> {
             &&& crate::closure_walk::closed(replacement.commit, Set::empty(),
                 crate::closure_load::Preload(records).edges(), evidence@.2)
             &&& forall|id: ObjectId| #[trigger] evidence@.2.contains(id)
@@ -1147,7 +1184,7 @@ fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I,A,Sum,Read>(
     if body.as_slice() != prepared.journal().as_slice() { return None; }
     let (missing, reused) = validate_scanned_mount_objects(objects.as_slice(), records, present, retained, arena_sum, scheme, limit, decode, identify)?;
     let (index, flush) = append_fresh_arena(arena, missing.as_slice(), arena_sum).ok()?;
-    if !matches!(flush, crate::frontier::JournalFlush::StableFile) { return None; }
+    let container = finish_mount_replay_arena(arena, flush, capture_container)?;
     assert(body@ =~= prepared.binding().3@);
     let record = crate::hosted_acknowledged_root::parse_written(
         body.as_slice(),name,scheme,Some(prior),replacement,
@@ -1179,8 +1216,8 @@ fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I,A,Sum,Read>(
         assert(source.checked@ =~= seen@);
     }
     match validated.fold(history,scheme)? {
-        crate::wal_root_history::Decision::Applied(_) => Some((true, Ghost((objects@, reused@, seen@)), index)),
-        crate::wal_root_history::Decision::AlreadyPublished => Some((false, Ghost((objects@, reused@, seen@)), index)),
+        crate::wal_root_history::Decision::Applied(_) => Some((true, Ghost((objects@, reused@, seen@)), index, container)),
+        crate::wal_root_history::Decision::AlreadyPublished => Some((false, Ghost((objects@, reused@, seen@)), index, container)),
         crate::wal_root_history::Decision::Conflict(_) => None,
     }
 }
