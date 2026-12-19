@@ -185,6 +185,7 @@ fn recover_from_headers(file: &File) -> io::Result<Recovery> {
     let physical_len = file.metadata()?.len();
     let mut offset = VOLUME_MAGIC.len() as u64;
     let mut sequence = 0_u64;
+    let mut write_buffer = vec![0; RECOVERY_BUFFER_BYTES];
     let mut regions = BTreeMap::new();
     let mut committed_sequence = 0_u64;
     let mut committed_offset = offset;
@@ -229,7 +230,7 @@ fn recover_from_headers(file: &File) -> io::Result<Recovery> {
                 "Astrid volume record sequence is not contiguous",
             ));
         }
-        let payload = match read_record_payload(file, &header) {
+        let payload = match read_scanned_payload(file, &header, &mut write_buffer) {
             Ok(payload) => payload,
             Err(_error)
                 if !has_physically_valid_record_after(
@@ -285,13 +286,14 @@ fn replay_committed_namespace(
     let mut regions = BTreeMap::new();
     let mut offset = VOLUME_MAGIC.len() as u64;
     let mut sequence = 0_u64;
+    let mut write_buffer = vec![0; RECOVERY_BUFFER_BYTES];
     while offset < committed_end {
         let header = read_header(file, offset, committed_end)?
             .ok_or_else(|| invalid_transition("truncated committed volume prefix"))?;
         if header.sequence != sequence.saturating_add(1) {
             return Err(invalid_transition("non-contiguous committed volume prefix"));
         }
-        let payload = read_record_payload(file, &header)?;
+        let payload = read_scanned_payload(file, &header, &mut write_buffer)?;
         apply_record(file, &mut regions, &header, payload.as_deref())?;
         sequence = header.sequence;
         offset = offset
@@ -302,6 +304,19 @@ fn replay_committed_namespace(
         return Err(invalid_transition("committed volume prefix overrun"));
     }
     Ok(regions)
+}
+
+fn read_scanned_payload(
+    file: &File,
+    header: &RecordHeader,
+    write_buffer: &mut [u8],
+) -> io::Result<Option<Vec<u8>>> {
+    if header.operation == Operation::Write {
+        verify_tail_write_checksum(file, header, write_buffer)?;
+        Ok(None)
+    } else {
+        read_record_payload(file, header)
+    }
 }
 
 fn apply_record(
