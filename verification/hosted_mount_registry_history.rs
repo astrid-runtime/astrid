@@ -557,7 +557,8 @@ fn live_retirement_refuses_later_registry_lookup<Table, Guard, Row, Lookup, Clea
     Ghost(changes): Ghost<Seq<MountRegistryChange<u64>>>, Ghost(value): Ghost<spec_fn(Row) -> u64>,
     Ghost(commits): Ghost<Seq<int>>, Ghost(read_point): Ghost<spec_fn(Row) -> int>,
     get: Get, copy_lease: CopyLease, authorize: Authorize,
-) -> (result: Result<Option<u64>, String>)
+    missing_mount: String, missing_revoke: String, stale: String,
+) -> (result: Result<(Result<u64, String>, Result<u64, String>), String>)
     where Lookup: FnOnce(&Table, &Guard, &u128) -> Option<u64>,
         Cleanup: FnOnce(&Table, &Guard, &u64) -> Result<(), String>,
         Remove: FnOnce(&Table, &Guard, &u128, &u64) -> bool, Missing: FnOnce() -> String,
@@ -593,7 +594,7 @@ fn live_retirement_refuses_later_registry_lookup<Table, Guard, Row, Lookup, Clea
                 changes.take(mount_registry_commit_prefix(commits, read_point(*row))),
                 retired,
             ) == Some(value(*row)),
-    ensures result.is_ok() ==> result == Ok(None)
+    ensures result.is_ok() ==> result == Ok((Err(missing_mount), Err(missing_revoke)))
         && get.ensures((table, &retired), None)
         && read_after.ensures((table, guard, &retired), None),
 {
@@ -628,7 +629,7 @@ fn live_retirement_refuses_later_registry_lookup<Table, Guard, Row, Lookup, Clea
     };
     let result = crate::storage_lease_requester::resolve_from_live_table(table, &retired, lookup, authorize);
     assert(get.ensures((table, &retired), None));
-    result
+    Ok(refuse_missing_mount_management(result, missing_mount, missing_revoke, stale))
 }
 
 // An inconsistent row in the guarded shard fails before requester authorization.

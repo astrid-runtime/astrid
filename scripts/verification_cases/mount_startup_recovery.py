@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "live mount retirement renders refusal without a later lookup",
+        Path("verification/hosted_mount_registry_history.rs"),
+        lambda text: replace_once(
+            text,
+            "    let result = crate::storage_lease_requester::resolve_from_live_table(table, &retired, lookup, authorize);",
+            "    let result: Result<Option<u64>, String> = Ok(None);",
+        ),
+    )
+    yield (
         "mount retirement receipt omits guarded absence readback",
         Path("verification/hosted_mount_retirement_receipts.rs"),
         lambda text: replace_once(
