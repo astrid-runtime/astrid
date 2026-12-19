@@ -131,10 +131,23 @@ pub enum KernelClientError {
         /// The response topic the client was awaiting.
         topic: String,
     },
-    /// Building or serialising the outbound request failed. Maps to 500.
+    /// Constructing the outbound request failed before it reached the socket.
+    /// A frame that cannot be encoded is reported as [`Send`](Self::Send).
+    /// Maps to 500.
     #[error("failed to build kernel request")]
     Build {
-        /// The underlying serialisation / message-construction error.
+        /// The underlying message-construction error.
+        #[source]
+        source: anyhow::Error,
+    },
+    /// Encoding or sending the request frame failed. This covers frame
+    /// encoding and the length check, which run before any bytes are written,
+    /// as well as the socket write. Maps to 500.
+    #[error("failed to send kernel request on {topic}")]
+    Send {
+        /// The topic of the outbound request.
+        topic: String,
+        /// The underlying encoding or transport error.
         #[source]
         source: anyhow::Error,
     },
@@ -322,7 +335,8 @@ impl KernelClient {
     /// # Errors
     /// Returns [`KernelClientError`]: `Timeout` on the inactivity window or the
     /// overall [`MAX_TOTAL`] ceiling (the gateway maps this to 504),
-    /// `ConnectionLost` on a dead socket, `Build` on serialise/send failure, and
+    /// `ConnectionLost` on a dead socket, `Build` when the request cannot be
+    /// constructed, `Send` when its frame cannot be encoded or written, and
     /// `Deserialize` on a frame that is not a [`KernelResponse`] — all 500.
     pub async fn request(
         &mut self,
@@ -395,10 +409,14 @@ impl KernelClient {
         want_response: Topic,
         max_total: Duration,
     ) -> std::result::Result<KernelResponse, KernelClientError> {
+        let request_topic = msg.topic.clone();
         self.inner
             .send_message(msg)
             .await
-            .map_err(|source| KernelClientError::Build { source })?;
+            .map_err(|source| KernelClientError::Send {
+                topic: request_topic.to_string(),
+                source,
+            })?;
 
         let topic = want_response.as_str();
         let started = Instant::now();
@@ -860,6 +878,27 @@ mod tests {
             "the ceiling timeout must be a typed ceiling Timeout: {err:?}"
         );
         server.abort();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn closed_socket_reports_a_request_send_error() {
+        let (client_stream, server_stream) = tokio::net::UnixStream::pair().unwrap();
+        drop(server_stream);
+        let mut client = test_client(client_stream, Duration::from_secs(5));
+
+        let err = client.request(KernelRequest::GetStatus).await.unwrap_err();
+        assert!(
+            matches!(&err, KernelClientError::Send { topic, .. }
+            if topic.starts_with("astrid.v1.request.status.")),
+            "{err:?}"
+        );
+        let cause = std::iter::successors(std::error::Error::source(&err), |error| error.source())
+            .find_map(|error| error.downcast_ref::<std::io::Error>());
+        assert!(
+            cause.is_some_and(|io| io.kind() == std::io::ErrorKind::BrokenPipe),
+            "{err:?}"
+        );
     }
 
     /// `ConnectionLost` preserves its underlying [`ReadError`] as a `#[source]`
