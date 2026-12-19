@@ -357,6 +357,15 @@ def defects():
             ),
         ),
         (
+            "mount credential flush skips the remaining frame bytes",
+            Path("verification/hosted_broker_reply.rs"),
+            lambda text: replace_once(
+                text,
+                "if frame.next_write().is_some() || !scope_live {",
+                "if !scope_live {",
+            ),
+        ),
+        (
             "mount issuance reply ignores the captured connection",
             Path("verification/hosted_broker_reply.rs"),
             lambda text: replace_once(
