@@ -58,9 +58,9 @@ mod endpoint_retirement;
 mod expiry;
 mod filesystem;
 mod lease_token;
-mod private_resources;
 #[cfg(any(unix, windows))]
 mod mount_ids;
+mod private_resources;
 #[cfg(not(any(unix, windows)))]
 mod mount_ids {
     pub(super) async fn reserve(
