@@ -15,6 +15,20 @@ pub(super) struct PreparedProcessMount {
 }
 
 #[cfg(any(unix, windows))]
+pub(super) fn create_process_mount_root(
+    process_root: &std::path::Path,
+    projection_id: uuid::Uuid,
+) -> std::io::Result<PathBuf> {
+    let root = process_root.join(projection_id.simple().to_string());
+    // Only a newly created root can be handed to the rollback guard.
+    astrid_core::platform_fs::create_private_directory(&root)?;
+    Ok(root)
+}
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(any(unix, windows))]
 pub(super) fn prepare_process_mount_layout(
     mount_root: &std::path::Path,
     owner: StateOwner,

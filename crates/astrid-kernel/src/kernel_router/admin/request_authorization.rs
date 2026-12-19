@@ -10,7 +10,8 @@ use tracing::warn;
 
 use super::audit_handlers;
 use crate::kernel_router::{
-    AdminAuditEntry, AuthorizedRequest, admit_management_request, record_admin_audit,
+    AdminAuditEntry, AuthorizedRequest, MountRequester, admit_management_request,
+    record_admin_audit, record_admin_audit_with_attribution,
 };
 
 pub(super) struct AdminAuthorizationContext<'a> {
@@ -106,6 +107,11 @@ pub(super) async fn authorize_admin_request(
         },
         _ => None,
     };
+    let mount_requester = matches!(
+        kind,
+        AdminRequestKind::StorageMountSync { .. } | AdminRequestKind::StorageMountRevoke { .. }
+    )
+    .then(|| MountRequester(kernel.principal_directory.uid_for(context.caller).ok()));
     let mut authorization = match admit_management_request(
         kernel,
         context.caller,
@@ -123,6 +129,7 @@ pub(super) async fn authorize_admin_request(
     };
 
     authorization.profile_state_target = profile_state_target;
+    authorization.mount_requester = mount_requester;
 
     // Anchoring polls read the audit log itself. Denials above stay audited,
     // and the caller records the request if its handler fails.
@@ -141,15 +148,16 @@ pub(super) async fn authorize_admin_request(
         return Ok(authorization);
     }
 
-    record_admin_success(kernel, context).await;
+    record_admin_success(kernel, context, mount_requester).await;
     Ok(authorization)
 }
 
 async fn record_admin_success(
     kernel: &Arc<crate::Kernel>,
     context: &AdminAuthorizationContext<'_>,
+    mount_requester: Option<MountRequester>,
 ) {
-    record_admin_audit(
+    record_admin_audit_with_attribution(
         kernel,
         AdminAuditEntry {
             caller: context.caller,
@@ -161,6 +169,7 @@ async fn record_admin_success(
             authorization: allowed_admin_authorization(context),
             outcome: AuditOutcome::success(),
         },
+        mount_requester,
     )
     .await;
 }
@@ -176,7 +185,7 @@ pub(super) async fn record_pair_profile_outcome(
         Ok(
             AdminResponseBody::PairDeviceListed(_) | AdminResponseBody::PairDeviceRevoked { .. },
         ) => {
-            record_admin_success(kernel, context).await;
+            record_admin_success(kernel, context, None).await;
         },
         Err(PairIssueError::Unauthorized(error)) => {
             record_admin_authorization_failure(kernel, context, error).await;
@@ -217,7 +226,7 @@ pub(super) async fn record_pair_issue_outcome(
         audit_params: params.as_ref(),
     };
     match result {
-        Ok(_) => record_admin_success(kernel, &context).await,
+        Ok(_) => record_admin_success(kernel, &context, None).await,
         Err(PairIssueError::Unauthorized(error)) => {
             record_admin_authorization_failure(kernel, &context, error).await;
         },
@@ -226,3 +235,6 @@ pub(super) async fn record_pair_issue_outcome(
         },
     }
 }
+
+#[cfg(test)]
+mod tests;
