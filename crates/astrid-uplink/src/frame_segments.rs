@@ -21,6 +21,16 @@ pub(super) fn body_prefix(body: &[u8]) -> (prefix: Option<[u8; 4]>)
     Some([(high / 256) as u8, (high % 256) as u8, (upper % 256) as u8, (n % 256) as u8])
 }
 
+/// Decode the four-byte length used by both native IPC readers.
+#[expect(clippy::arithmetic_side_effects, reason = "Verus checks exact u32 representability")]
+pub(super) fn frame_length(prefix: &[u8]) -> (length: u32)
+    requires prefix.len() >= 4,
+    ensures length == declared(prefix@),
+{
+    u32::from(prefix[0]) * 16_777_216 + u32::from(prefix[1]) * 65_536
+        + u32::from(prefix[2]) * 256 + u32::from(prefix[3])
+}
+
 /// A complete body borrows the original buffer and carries its consumption boundary.
 pub(super) enum Incoming<'a> {
     Incomplete,
@@ -48,8 +58,7 @@ pub(super) fn incoming(bytes: &[u8], limit: usize) -> (result: Incoming<'_>)
         },
 {
     if bytes.len() < 4 { return Incoming::Incomplete; }
-    let len = u32::from(bytes[0]) * 16_777_216 + u32::from(bytes[1]) * 65_536
-        + u32::from(bytes[2]) * 256 + u32::from(bytes[3]);
+    let len = frame_length(bytes);
     if len as usize > limit { return Incoming::Oversized(len); }
     let (_, payload) = bytes.split_at(4);
     if payload.len() < len as usize { return Incoming::Incomplete; }

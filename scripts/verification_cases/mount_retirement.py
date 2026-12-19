@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "native retirement receiver skips request ID correlation",
+            Path("verification/hosted_broker_reply.rs"),
+            lambda text: replace_once(
+                text,
+                "        || !crate::native_admin_reply::matches_request(request_id, actual_id)",
+                "        || !crate::native_admin_reply::matches_request(request_id, Some(request_id))",
+            ),
+        ),
+        (
             "native revocation flush claims a complete frame without the accepted writes",
             Path("verification/hosted_broker_reply.rs"),
             lambda text: replace_once(

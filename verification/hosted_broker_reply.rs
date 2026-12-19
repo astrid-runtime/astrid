@@ -552,6 +552,43 @@ fn flush_encoded_mount_revocation<'a, Encode, Flush>(
     Some(status)
 }
 
+/// Carry the completed native frame through the same correlation checks as AdminClient.
+/// The caller supplies a decoding contract for the production JSON envelope.
+fn receive_mount_revocation_frame<'a, Decode>(
+    bytes: &'a [u8], limit: usize, topic: &str, request_id: &str,
+    decode: Decode,
+) -> (reply: Option<(u64, &'a [u8], &'a str, &'a str)>)
+    where Decode: FnOnce(&'a [u8]) -> Option<(&'a str, Option<&'a str>, Result<u64, u8>)>,
+    requires
+        forall|body: &'a [u8]| bytes.len() >= 4
+            && crate::native_frame_segments::declared(bytes@) <= limit
+            && 4 + crate::native_frame_segments::declared(bytes@) <= bytes.len()
+            && body@ == bytes@.subrange(4, 4 + crate::native_frame_segments::declared(bytes@))
+            ==> #[trigger] decode.requires((body,)),
+    ensures
+        reply matches Some((mount, body, observed_topic, observed_id)) ==> bytes.len() >= 4
+            && crate::native_frame_segments::declared(bytes@) <= limit
+            && 4 + crate::native_frame_segments::declared(bytes@) <= bytes.len()
+            && body@ == bytes@.subrange(4, 4 + crate::native_frame_segments::declared(bytes@))
+            && decode.ensures((body,), Some((observed_topic, Some(observed_id), Ok(mount))))
+            && observed_topic@ == topic@ && observed_id@ == request_id@,
+{
+    let crate::native_frame_segments::Incoming::Complete { body, .. } =
+        crate::native_frame_segments::incoming(bytes, limit) else { return None; };
+    let decoded = decode(body);
+    assert(decode.ensures((body,), decoded));
+    let (actual_topic, actual_id, outcome) = decoded?;
+    if !crate::native_admin_reply::matches_topic(topic, actual_topic)
+        || !crate::native_admin_reply::matches_request(request_id, actual_id) {
+        return None;
+    }
+    let Some(id) = actual_id else { return None; };
+    let Ok(mount) = outcome else { return None; };
+    assert(decode.ensures((body,), Some((actual_topic, Some(id), Ok(mount)))));
+    assert(id@ == request_id@);
+    Some((mount, body, actual_topic, id))
+}
+
 /// Replay accepted writes for the exact encoded credential before
 /// admitting its final flush. Counts describe prior accepted writes.
 fn flush_encoded_mount_issuance<'a, Encode, Flush>(

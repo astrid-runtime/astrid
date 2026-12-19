@@ -912,7 +912,7 @@ fn validate_ingress(message: &IpcMessage) -> Result<(), &'static str> {
     Ok(())
 }
 
-async fn write_message(
+pub(super) async fn write_message(
     writer: &mut (impl AsyncWrite + Unpin),
     message: &IpcMessage,
 ) -> std::io::Result<()> {

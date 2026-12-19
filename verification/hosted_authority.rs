@@ -761,6 +761,8 @@ mod document_io;
 mod profile_name;
 #[path = "../crates/astrid-uplink/src/native/recipient.rs"]
 mod native_recipient;
+#[path = "../crates/astrid-uplink/src/admin_reply.rs"]
+mod native_admin_reply;
 mod hosted_broker_reply;
 #[path = "../crates/astrid-uplink/src/native/topic_policy.rs"]
 mod native_topic_policy;

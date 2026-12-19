@@ -296,7 +296,7 @@ impl SocketClient {
         if self.read_half.read_exact(&mut len_buf).await.is_err() {
             return Ok(None);
         }
-        let len = u32::from_be_bytes(len_buf) as usize;
+        let len = crate::frame_segments::frame_length(&len_buf) as usize;
         if len > 50 * 1024 * 1024 {
             anyhow::bail!("Message too large from kernel: {len} bytes");
         }

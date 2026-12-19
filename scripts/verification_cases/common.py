@@ -480,6 +480,7 @@ INPUTS = [
     DEVICE_REGISTRATION,
     DEVICE_SESSIONS,
     NATIVE_FRAME,
+    Path("crates/astrid-uplink/src/admin_reply.rs"),
     NATIVE_REPLY,
     NATIVE_QUEUE,
     NATIVE_TOPIC,

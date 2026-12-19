@@ -27,6 +27,7 @@
 //! gateway independently resolves its signed bearer principal.
 
 pub mod admin_client;
+mod admin_reply;
 mod frame_segments;
 mod frame_writer;
 pub mod kernel_client;

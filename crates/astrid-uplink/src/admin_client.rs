@@ -193,7 +193,7 @@ impl AdminClient {
                 .get("topic")
                 .and_then(|t| t.as_str())
                 .unwrap_or_default();
-            if topic != want_response {
+            if !crate::admin_reply::matches_topic(want_response.as_str(), topic) {
                 tracing::debug!(topic = %topic, "ignoring non-matching message");
                 continue;
             }
@@ -215,7 +215,8 @@ impl AdminClient {
             };
             match serde_json::from_value::<AdminKernelResponse>(response_value) {
                 Ok(resp) => {
-                    if resp.request_id.as_deref() == Some(&request_id) {
+                    if crate::admin_reply::matches_request(&request_id, resp.request_id.as_deref())
+                    {
                         return Ok(resp.body);
                     }
                     tracing::debug!(
@@ -422,6 +423,62 @@ mod tests {
                 server.abort();
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn native_retirement_reply_reaches_only_the_matching_admin_request() {
+        use astrid_core::storage_provider::StorageMountId;
+        use tokio::io::AsyncReadExt;
+
+        let (mut client, mut peer) = socket_client(Duration::from_secs(5));
+        let retired = StorageMountId::new();
+        let server = tokio::spawn(async move {
+            let len = peer.read_u32().await.unwrap() as usize;
+            let mut bytes = vec![0; len];
+            peer.read_exact(&mut bytes).await.unwrap();
+            let request: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(request["topic"], "astrid.v1.admin.storage.mount.revoke");
+            let request_id = request["payload"]["request_id"].as_str().unwrap();
+            let expected_topic =
+                response_topic(&AdminRequestKind::StorageMountRevoke { mount_id: retired });
+
+            for (topic, id, mount_id) in [
+                (
+                    response_topic(&AdminRequestKind::StorageMountSync { mount_id: retired }),
+                    Some(request_id),
+                    StorageMountId::new(),
+                ),
+                (
+                    expected_topic.clone(),
+                    Some("stale-request"),
+                    StorageMountId::new(),
+                ),
+                (expected_topic.clone(), None, StorageMountId::new()),
+                (expected_topic, Some(request_id), retired),
+            ] {
+                let response = AdminKernelResponse::for_request(
+                    id.map(str::to_owned),
+                    AdminResponseBody::Success(serde_json::json!({ "mount_id": mount_id })),
+                );
+                let message = IpcMessage::new(
+                    topic,
+                    IpcPayload::RawJson(serde_json::to_value(response).unwrap()),
+                    Uuid::nil(),
+                );
+                crate::native::write_message(&mut peer, &message)
+                    .await
+                    .unwrap();
+            }
+        });
+
+        let reply = client
+            .request(AdminRequestKind::StorageMountRevoke { mount_id: retired })
+            .await
+            .unwrap();
+        server.await.unwrap();
+        assert!(matches!(reply, AdminResponseBody::Success(value)
+            if value["mount_id"] == serde_json::json!(retired)));
     }
 
     #[cfg(unix)]
