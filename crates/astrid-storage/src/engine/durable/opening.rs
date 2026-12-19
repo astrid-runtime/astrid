@@ -209,15 +209,20 @@ where
         super::recovery_barrier::assemble_recovered_volume(
             volume,
             |volume| {
-                recover_volume(
+                super::recovery_barrier::recover_and_checkpoint(
                     volume,
-                    &principal_codec,
-                    &identity,
-                    limits,
-                    policy.transaction_wal.is_enabled(),
-                    faults.as_ref(),
+                    |volume| {
+                        recover_volume(
+                            volume,
+                            &principal_codec,
+                            &identity,
+                            limits,
+                            policy.transaction_wal.is_enabled(),
+                            faults.as_ref(),
+                        )
+                    },
+                    super::recovery::checkpoint_recovered_wal,
                 )
-                .and_then(super::recovery::checkpoint_recovered_wal)
                 .map(|recovery| (identity, principal_codec, policy, faults, recovery))
             },
             |volume, (identity, principal_codec, policy, faults, (recovered, wal))| {

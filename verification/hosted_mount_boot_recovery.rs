@@ -564,12 +564,27 @@ fn boot_mount_volume_after_wal_checkpoint(
                 },
             },
         {
-            let (state, wal) = replay?;
-            crate::recovery_barrier::retire_recovered_wal(
-                state, wal,
-                |_: u64| -> (result: Result<u64, u8>)
-                    ensures result == checkpoint,
-                { checkpoint },
+            crate::recovery_barrier::recover_and_checkpoint(
+                selected,
+                |_: &u64| -> (result: Result<(u64, Option<u64>), u8>)
+                    ensures result == replay,
+                { replay },
+                |(state, wal): (u64, Option<u64>)| -> (out: Result<(u64, Option<u64>), u8>)
+                    ensures out == match wal {
+                        None => Ok((state, None)),
+                        Some(_) => match checkpoint {
+                            Ok(writer) => Ok((state, Some(writer))),
+                            Err(error) => Err(error),
+                        },
+                    },
+                {
+                    crate::recovery_barrier::retire_recovered_wal(
+                        state, wal,
+                        |_: u64| -> (result: Result<u64, u8>)
+                            ensures result == checkpoint,
+                        { checkpoint },
+                    )
+                },
             )
         },
         |selected: u64, (state, wal): (u64, Option<u64>)|

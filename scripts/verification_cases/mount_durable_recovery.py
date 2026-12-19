@@ -8,6 +8,11 @@ from .common import replace_once
 
 
 def defects():
+    yield (
+        "volume cold recovery publishes before checkpointing its recovered state",
+        Path("crates/astrid-storage/src/engine/durable/recovery_barrier.rs"),
+        lambda text: replace_once(text, "    checkpoint(recovered)", "    Ok(recovered)"),
+    )
     return [
         *mount_reservation_boot.defects(),
         (

@@ -109,6 +109,25 @@ pub(super) fn open_recovery_regions<V,F,E,A,J>(
     Ok((arena,journal))
 }
 
+/// Recover on the selected volume, then checkpoint that recovery before publication.
+pub(super) fn recover_and_checkpoint<V,S,E,Recover,Checkpoint>(
+    volume:&V,recover:Recover,checkpoint:Checkpoint,
+) -> (out:Result<S,E>)
+    where Recover:FnOnce(&V)->Result<S,E>, Checkpoint:FnOnce(S)->Result<S,E>,
+    requires recover.requires((volume,)),
+        forall|state:S| #[trigger] recover.ensures((volume,),Ok(state)) ==> checkpoint.requires((state,)),
+    ensures match out {
+        Ok(_) => exists|state:S| #[trigger] recover.ensures((volume,),Ok(state))
+            && checkpoint.ensures((state,),out),
+        Err(error) => recover.ensures((volume,),Err(error))
+            || exists|state:S| #[trigger] recover.ensures((volume,),Ok(state))
+                && checkpoint.ensures((state,),Err(error)),
+    },
+{
+    let recovered=recover(volume)?;
+    checkpoint(recovered)
+}
+
 /// Assemble the engine from the recovery result and the volume it came from.
 pub(super) fn assemble_recovered_volume<V,S,T,E,Replay,Assemble>(
     volume:V,replay:Replay,assemble:Assemble,
