@@ -7,6 +7,11 @@ from .common import replace_once
 
 def defects():
     yield (
+        "device scope can grant a capability denied by the principal",
+        Path("crates/astrid-capabilities/src/policy/attenuation.rs"),
+        lambda text: replace_once(text, "    principal(cap) && device(cap)", "    principal(cap) || device(cap)"),
+    )
+    yield (
         "mount grant collection drops the approved full mount capability",
         Path("crates/astrid-kernel/src/kernel_router/admin/storage_mount_handlers/authority.rs"),
         lambda text: replace_once(text, 'let full=has("storage:mount");', "let full=false;"),
@@ -44,8 +49,8 @@ def defects():
         Path("verification/hosted_wal_mount_startup.rs"),
         lambda text: replace_once(
             text,
-            "        let capabilities=policy(caller,requested,transport_uid)?;",
-            "        let capabilities=match policy(caller,requested,transport_uid) {\n"
+            "        let (capabilities,device)=policy(caller,requested,transport_uid)?;",
+            "        let (capabilities,device)=match policy(caller,requested,transport_uid) {\n"
             "            Ok(capabilities)=>capabilities,\n"
             "            Err(())=>return Ok(((Err(false),Err(false),Err(false)),Ghost((BTreeMap::new(),None,\n"
             "                transport_uid,crate::mount_management_authority::MountGrants {full:false,read:false,write:false})))),\n"

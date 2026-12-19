@@ -465,6 +465,7 @@ INPUTS = [
     Path("crates/astrid-core/src/storage_filesystem/reply.rs"),
     LEASE_REQUESTER,
     Path("crates/astrid-kernel/src/kernel_router/admin/storage_mount_handlers/authority.rs"),
+    Path("crates/astrid-capabilities/src/policy/attenuation.rs"),
     INVOCATION_OWNER,
     MOUNT,
     Path("crates/astrid-vfs/src/open_options.rs"),

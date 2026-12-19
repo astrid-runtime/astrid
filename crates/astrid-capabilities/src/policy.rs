@@ -51,6 +51,8 @@ use astrid_core::{
 use thiserror::Error;
 use tracing::warn;
 
+mod attenuation;
+
 /// Error returned by [`CapabilityCheck::require`] when the principal
 /// does not hold the requested capability.
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
@@ -203,10 +205,11 @@ impl<'a> CapabilityCheck<'a> {
                 return false;
             },
         };
-        if !self.principal_has(profile, cap) {
-            return false;
-        }
-        self.device_scope_admits_with(cap, allow_matches)
+        attenuation::intersect(
+            cap,
+            |cap| self.principal_has(profile, cap),
+            |cap| self.device_scope_admits_with(cap, allow_matches),
+        )
     }
 
     /// Enforce that the principal holds capability `cap` and the
