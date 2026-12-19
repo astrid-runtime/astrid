@@ -1086,20 +1086,27 @@ impl<M: crate::positional_read::Media, H: Fn([u8;8],u64,&[u8])->[u8;32]+Copy>
 /// Apply the single authenticated journal row if it is the exact prepared
 /// mount transition. A conflicting recovered root leaves history untouched.
 #[verifier::spinoff_prover]
-fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I,A,Sum,Read>(
+fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I,A,Sum,Read,Open>(
     stable: &SyncedWal<M>, prepared: &crate::root_transition::PreparedRoot<u64,RootState>,
     history: &mut BTreeMap<u64,(RootState,u64)>, records: &BTreeMap<ObjectId,ObjectRecord>,
     arena: &mut A, present: &BTreeMap<ObjectId, crate::ArenaLocation>, retained: &Read, arena_sum: Sum,
+    open_synced: Open, version: crate::ObjectFormatVersion,
     system: u64, name: &[u8],
     prior: RootState, replacement: RootState, scheme: root_wire::Scheme,
     limit: u64, decode: D, identify: I,
     chunk_size: usize, hash: H, checksum: Ghost<spec_fn(Seq<u8>)->[u8;32]>,
     finish: F, digest: Ghost<spec_fn(Seq<u8>)->[u8;32]>,
-) -> (out: Option<(bool, Ghost<(Seq<Captured>, Set<ObjectId>, Set<ObjectId>)>, BTreeMap<ObjectId,crate::ArenaLocation>, Option<A::Container>)>)
+) -> (out: Option<(bool, Ghost<(Seq<Captured>, Set<ObjectId>, Set<ObjectId>)>, BTreeMap<ObjectId,crate::ArenaLocation>, Option<A::Container>, (ObjectId,ObjectId))>)
     where H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy, F:FnOnce(&[u8])->[u8;32],
         D: Fn(&[u8], usize) -> Option<Vec<u8>>, I: Fn(&ObjectRecord) -> ObjectId + Copy,
-        A: crate::arena_frame::ReplayArena, Read: crate::positional_read::Media, Sum: Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
+        A: crate::arena_frame::ReplayArena, Read: crate::positional_read::Media, Open: FnOnce(&A, &Option<A::Container>) -> Option<Read>,
+        Sum: Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
     requires
+        forall|arena: &A, container: &Option<A::Container>|
+            #[trigger] open_synced.requires((arena,container)),
+        forall|arena: &A, container: &Option<A::Container>, media: Read|
+            #[trigger] open_synced.ensures((arena,container),Some(media)) ==>
+                media.target()==arena.target() && media.image()==arena.image(),
         btree_map_inv(present),
         retained.target() == old(arena).target(), retained.image() == old(arena).stable(),
         old(arena).image().len() <= u64::MAX, old(arena).target() != stable.media.target(),
@@ -1118,30 +1125,38 @@ fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I,A,Sum,Read>(
     ensures
         btree_map_inv(final(history)),
         final(arena).target() == old(arena).target(),
-        out matches Some((_, _, index, container)) ==> {
+        out matches Some((_, _, index, container, (state, head))) ==> {
             &&& match container {
                 None => final(arena).stable() == final(arena).image(),
                 Some(handle) => (handle.container_id(), handle.region_id()) == final(arena).target()
                     && handle.durable_image() == final(arena).image(),
             }
+            &&& final(history)@.get(system) matches Some(entry) && entry.0 == replacement
+            &&& crate::header_graph::state_edge(records@[replacement.commit]) matches Some(edge)
+                && edge.fields() == (b"state"@,state,crate::ReferenceKind::Owns)
+            &&& crate::header_graph::kv_edge(records@[state]) matches Some(edge)
+                && edge.fields() == (b"kv"@,head,crate::ReferenceKind::Owns)
+            &&& replayed_header_record(replacement.commit, records@, index@, present@, scheme, final(arena).image())
+            &&& replayed_header_record(state, records@, index@, present@, scheme, final(arena).image())
+            &&& replayed_header_record(head, records@, index@, present@, scheme, final(arena).image())
             &&& forall|id: ObjectId| #[trigger] index@.contains_key(id) ==> records@.contains_key(id)
                 && !present@.contains_key(id) && arena_entry(index@[id],
                     crate::recovered_record::encoding(scheme, id, records@[id]),
                     final(arena).image(), old(arena).image().len())
         },
-        final(history)@ == if (out matches Some((true, _, _, _))) {
+        final(history)@ == if (out matches Some((true, _, _, _, _))) {
             old(history)@.insert(system,(replacement,stable.descriptor.offset))
         } else { old(history)@ },
-        (out matches Some((true, _, _, _))) ==> (old(history)@.get(system) matches Some(entry) && entry.0==prior),
-        (out matches Some((false, _, _, _))) ==> (old(history)@.get(system) matches Some(entry) && entry.0==replacement),
-        out matches Some((_, evidence, _, _)) ==> {
+        (out matches Some((true, _, _, _, _))) ==> (old(history)@.get(system) matches Some(entry) && entry.0==prior),
+        (out matches Some((false, _, _, _, _))) ==> (old(history)@.get(system) matches Some(entry) && entry.0==replacement),
+        out matches Some((_, evidence, _, _, _)) ==> {
             &&& forall|i: int| 0 <= i < evidence@.0.len()
                 ==> #[trigger] table_wal_object(evidence@.0[i], records@, scheme, limit, decode)
             &&& forall|id: ObjectId| #[trigger] evidence@.1.contains(id) ==> records@.contains_key(id)
                 && present@.contains_key(id) && arena_entry(present@[id],
                     crate::recovered_record::encoding(scheme, id, records@[id]), old(arena).stable(), 0)
         },
-        out matches Some((_, evidence, index, _)) ==> {
+        out matches Some((_, evidence, index, _, _)) ==> {
             &&& crate::closure_walk::closed(replacement.commit, Set::empty(),
                 crate::closure_load::Preload(records).edges(), evidence@.2)
             &&& forall|id: ObjectId| #[trigger] evidence@.2.contains(id)
@@ -1185,10 +1200,91 @@ fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I,A,Sum,Read>(
         assert(source.view_identity() == initial_view);
         assert(source.checked@ =~= seen@);
     }
+    let reopened = open_synced(arena, &container)?;
+    let mut candidate = BTreeMap::new();
+    candidate.insert(system, (replacement, descriptor.offset));
+    let selected = read_replayed_mount_head(
+        &candidate, system, replacement, &index, present, records, &reopened, version, scheme, arena_sum,
+    )?;
     match validated.fold(history,scheme)? {
-        crate::wal_root_history::Decision::Applied(_) => Some((true, Ghost((objects@, reused@, seen@)), index, container)),
-        crate::wal_root_history::Decision::AlreadyPublished => Some((false, Ghost((objects@, reused@, seen@)), index, container)),
+        crate::wal_root_history::Decision::Applied(_) => Some((true, Ghost((objects@, reused@, seen@)), index, container, selected)),
+        crate::wal_root_history::Decision::AlreadyPublished => Some((false, Ghost((objects@, reused@, seen@)), index, container, selected)),
         crate::wal_root_history::Decision::Conflict(_) => None,
+    }
+}
+
+/// Select the recovered System root from the folded history and reload its
+/// header graph from the synchronized arena used by replay.
+#[verifier::spinoff_prover]
+fn read_replayed_mount_head<M, H>(
+    history: &BTreeMap<u64,(RootState,u64)>, system: u64, expected: RootState,
+    fresh: &BTreeMap<ObjectId,crate::ArenaLocation>,
+    retained: &BTreeMap<ObjectId,crate::ArenaLocation>,
+    records: &BTreeMap<ObjectId,ObjectRecord>, media: &M,
+    version: crate::ObjectFormatVersion, scheme: root_wire::Scheme, hash: H,
+) -> (out: Option<(ObjectId,ObjectId)>)
+    where M: crate::positional_read::Media, H: Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
+    requires btree_map_inv(history), btree_map_inv(fresh), btree_map_inv(retained),
+        crate::closure_load::Preload(records).valid(),
+        obeys_cmp::<u64>(), obeys_cmp_concrete_eq::<u64>(),
+        forall|n: u64, bytes: &[u8]| #[trigger] hash.requires((crate::arena_frame::ARENA_MAGIC,n,bytes)),
+    ensures out matches Some((state, head)) ==> {
+        &&& history@.get(system) matches Some(entry) && entry.0 == expected
+        &&& crate::header_graph::state_edge(records@[expected.commit])
+            matches Some(edge) && edge.fields() == (b"state"@,state,crate::ReferenceKind::Owns)
+        &&& crate::header_graph::kv_edge(records@[state])
+            matches Some(edge) && edge.fields() == (b"kv"@,head,crate::ReferenceKind::Owns)
+        &&& replayed_header_record(expected.commit, records@, fresh@, retained@, scheme, media.image())
+        &&& replayed_header_record(state, records@, fresh@, retained@, scheme, media.image())
+        &&& replayed_header_record(head, records@, fresh@, retained@, scheme, media.image())
+    },
+{
+    let selected = history.get(&system)?.0;
+    if !selected.same(expected) { return None; }
+    let load = |_: &u64, id: ObjectId| -> (out: Result<std::sync::Arc<ObjectRecord>, ()>)
+        ensures out matches Ok(record) ==> record.same_contents(&records@[id])
+            && replayed_header_record(id, records@, fresh@, retained@, scheme, media.image()),
+    {
+        let record = records.get(&id).ok_or(())?;
+        let location = match fresh.get(&id) {
+            Some(location) => location,
+            None => retained.get(&id).ok_or(())?,
+        };
+        let canonical = crate::verified_record::encode(scheme, id, record)?;
+        if !retained_arena_matches(media, *location, canonical.as_slice(), hash) { return Err(()); }
+        Ok(std::sync::Arc::new(record.owned_record()))
+    };
+    let (graph, head) = crate::header_graph::read_kv(&system, selected, version, load).ok()?;
+    let head = head?;
+    let _component = load(&system, head).ok()?;
+    proof {
+        use crate::header_graph::{self, KV, STATE};
+        use crate::hosted_kv_root_publication::same_selected_reference;
+        assert(load.ensures((&system,expected.commit),Ok(graph.commit)));
+        assert(load.ensures((&system,graph.state_id),Ok(graph.state)));
+        same_selected_reference(graph.commit.contents().3, records@[expected.commit].contents().3,
+            STATE@, 0, graph.commit.contents().3.len() as int);
+        same_selected_reference(graph.state.contents().3, records@[graph.state_id].contents().3,
+            KV@, 0, graph.state.contents().3.len() as int);
+        assert(header_graph::state_edge(records@[expected.commit]) matches Some(edge)
+            && edge.fields() == (STATE@, graph.state_id, crate::ReferenceKind::Owns));
+        assert(header_graph::kv_edge(records@[graph.state_id]) matches Some(edge)
+            && edge.fields() == (KV@, head, crate::ReferenceKind::Owns));
+    }
+    Some((graph.state_id, head))
+}
+
+spec fn replayed_header_record(
+    id: ObjectId, records: Map<ObjectId,ObjectRecord>,
+    fresh: Map<ObjectId,crate::ArenaLocation>, retained: Map<ObjectId,crate::ArenaLocation>,
+    scheme: root_wire::Scheme, image: Seq<u8>,
+) -> bool {
+    let raw = crate::recovered_record::encoding(scheme, id, records[id]);
+    &&& records.contains_key(id)
+    &&& if fresh.contains_key(id) {
+        arena_entry(fresh[id], raw, image, 0)
+    } else {
+        retained.contains_key(id) && arena_entry(retained[id], raw, image, 0)
     }
 }
 

@@ -511,7 +511,7 @@ def consumer_defects():
         ("restored object domain", loaded, "roots,records,known,history:Ghost", "roots,records,known:BTreeSet::new(),history:Ghost"),
         ("separate physical targets", loaded, "arena.target()!=old(reader).target(),", "true,"),
         ("journal protection", loaded, "recover_live(reader,media,end,protected,limit", "recover_live(reader,media,end,0,limit"),
-        ("arena scan extent", reopen, "rebuild(scan,0,arena_end,scheme", "rebuild(scan,0,0,scheme"),
+        ("arena scan extent", reopen, "rebuild::<CapturedContainer,_,_,_>(scan,0,arena_end,scheme", "rebuild::<CapturedContainer,_,_,_>(scan,0,0,scheme"),
         ("arena read identity", reopen, "receipt.target@==arena.target(),", "true,"),
     ]:
         yield (
