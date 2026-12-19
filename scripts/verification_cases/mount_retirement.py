@@ -644,7 +644,7 @@ def defects():
             Path("verification/hosted_broker_reply.rs"),
             lambda text: replace_once(
                 text,
-                "    if frame.next_write().is_some() || !scope_live {",
+                "    if !frame.ready_to_flush() || !scope_live {",
                 "    if !scope_live {",
             ),
         ),

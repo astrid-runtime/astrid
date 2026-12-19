@@ -432,7 +432,7 @@ pub(crate) fn poll_mount_sync_flush<Flush>(
         result.is_some() == (frame.remaining().len() == 0 && scope_live && !retired),
         result matches Some(status) ==> flush.ensures((), status),
 {
-    if frame.next_write().is_some() || !scope_live {
+    if !frame.ready_to_flush() || !scope_live {
         return None;
     }
     poll_native_retirement_socket(scope_live, retired, flush)

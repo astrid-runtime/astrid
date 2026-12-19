@@ -173,6 +173,13 @@ impl<'a> FrameSegments<'a> {
         if self.prefix.is_empty() { self.body } else { self.prefix }
     }
 
+    /// A flush is permitted only once no bytes remain to offer.
+    pub(super) fn ready_to_flush(&self) -> (ready: bool)
+        ensures ready == (self.remaining().len() == 0),
+    {
+        self.next_write().is_none()
+    }
+
     /// Borrow the next nonempty segment, or signal that it is time to flush.
     pub(super) fn next_write(&self) -> (offer: Option<&'a [u8]>)
         ensures
