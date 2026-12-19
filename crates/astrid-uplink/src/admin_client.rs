@@ -196,19 +196,23 @@ impl AdminClient {
                 tracing::debug!(topic = %topic, "ignoring non-matching message");
                 continue;
             }
-            let Some(payload) = payload.cloned() else {
+            let Some(payload) = payload else {
                 tracing::warn!(topic = %topic, "matched response missing payload");
                 continue;
             };
-            // The native reply can carry the bare payload or a compatibility
-            // wrapper with a nested value. Decode the selected value once.
-            let wrapped = payload
-                .as_object()
-                .filter(|object| object.contains_key("type"))
-                .and_then(|object| object.get("value"))
-                .cloned();
-            match crate::admin_reply::decode_payload(
+            // Decode the bare native payload or its compatibility value.
+            let wrapped = crate::admin_reply::compatibility_value(
                 payload,
+                |payload| {
+                    payload
+                        .as_object()
+                        .is_some_and(|object| object.contains_key("type"))
+                },
+                |payload| payload.get("value"),
+            )
+            .cloned();
+            match crate::admin_reply::decode_payload(
+                payload.clone(),
                 wrapped,
                 serde_json::from_value::<AdminKernelResponse>,
             ) {
@@ -558,6 +562,7 @@ mod tests {
             AdminRequestKind::StorageMountSync { mount_id: retired },
             AdminRequestKind::StorageMountRevoke { mount_id: retired },
         ] {
+            let wrapped_refusal = matches!(request, AdminRequestKind::StorageMountSync { .. });
             let topic = request_topic(&request);
             let expected_topic = response_topic(&request);
             let missing = format!("storage mount lease {retired} was not found");
@@ -596,11 +601,13 @@ mod tests {
                         response: AdminKernelResponse::for_request(id.map(str::to_owned), body),
                         self_retirement: None,
                     };
-                    let message = IpcMessage::new(
-                        topic,
-                        IpcPayload::RawJson(serde_json::to_value(response).unwrap()),
-                        Uuid::nil(),
-                    );
+                    let wrap = wrapped_refusal
+                        && matches!(response.response.body, AdminResponseBody::Error(_));
+                    let mut payload = serde_json::to_value(response).unwrap();
+                    if wrap {
+                        payload = serde_json::json!({"type": "raw_json", "value": payload});
+                    }
+                    let message = IpcMessage::new(topic, IpcPayload::RawJson(payload), Uuid::nil());
                     crate::native::write_message(&mut peer, &message)
                         .await
                         .unwrap();

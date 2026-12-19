@@ -66,6 +66,21 @@ pub(super) fn frame_parts<'a, Frame, Payload, Topic, Body>(
     (topic(frame), body(frame))
 }
 
+/// A compatibility wrapper contributes its value only if it has a type tag.
+pub(super) fn compatibility_value<'a, Value, HasType, Inner>(
+    payload: &'a Value, has_type: HasType, inner: Inner,
+) -> (wrapped: Option<&'a Value>)
+    where HasType: FnOnce(&'a Value) -> bool,
+        Inner: FnOnce(&'a Value) -> Option<&'a Value>,
+    requires has_type.requires((payload,)),
+        has_type.ensures((payload,), true) ==> inner.requires((payload,)),
+    ensures
+        has_type.ensures((payload,), false) && wrapped.is_none()
+        || has_type.ensures((payload,), true) && inner.ensures((payload,), wrapped),
+{
+    if has_type(payload) { inner(payload) } else { None }
+}
+
 /// Decode the exact payload selected by the native compatibility projection.
 pub(super) fn decode_payload<Value, Reply, Error, Decode>(
     payload: Value, wrapped: Option<Value>, decode: Decode,

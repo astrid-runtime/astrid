@@ -27,6 +27,15 @@ def defects():
     )
     yield from mount_revoke_reply.defects()
     yield (
+        "native admin compatibility reads the inner value without a type tag",
+        Path("crates/astrid-uplink/src/admin_reply.rs"),
+        lambda text: replace_once(
+            text,
+            "    if has_type(payload) { inner(payload) } else { None }",
+            "    if !has_type(payload) { inner(payload) } else { None }",
+        ),
+    )
+    yield (
         "explicit revoke replaces its observed requester change error",
         Path("verification/hosted_mount_retirement_receipts.rs"),
         lambda text: replace_once(

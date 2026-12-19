@@ -751,8 +751,20 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
             ensures payload == Some(&frame.1),
         { Some(&frame.1) },
     ) else { return Ok(None); };
+    // The typed kernel retirement response is the bare payload. Its
+    // flattened fields have no compatibility type tag.
+    let wrapped = crate::native_admin_reply::compatibility_value(
+        payload,
+        |_: &'a (Option<&'a str>, RetiredMountReplies)| -> (tagged: bool)
+            ensures !tagged,
+        { false },
+        |_: &'a (Option<&'a str>, RetiredMountReplies)| -> Option<&'a (Option<&'a str>, RetiredMountReplies)>
+            requires false,
+        { None },
+    );
+    assert(wrapped.is_none());
     let decoded = crate::native_admin_reply::decode_payload(
-        payload, None,
+        payload, wrapped,
         |value: &'a (Option<&'a str>, RetiredMountReplies)| -> (out: Result<&'a (Option<&'a str>, RetiredMountReplies), ()>)
             ensures out == Ok(value),
         { Ok(value) },
