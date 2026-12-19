@@ -389,8 +389,7 @@ fn acknowledge<S:crate::group_frontier::BufferedWal,M:crate::positional_read::Me
         ends.len()>0,ends@.last()==last,last<stream.len(),
         forall|j:int| 0<=j<ends.len() ==> 0<(#[trigger] ends@[j])<=last && (j>0 ==> ends@[j-1]<ends@[j]),
         forall|s:&S| #[trigger] reopen.requires((s,)),
-        forall|s:&S,m:M| #[trigger] reopen.ensures((s,),m) ==> m.image()==s.stable_image() && (target@)(m)==s.wal_target() &&
-            forall|at:u64,e:M::Error| base<=at ==> !#[trigger] m.io_error(at,e),
+        forall|s:&S,m:M| #[trigger] reopen.ensures((s,),m) ==> m.image()==s.stable_image() && (target@)(m)==s.wal_target(),
     ensures out matches Some((media, bytes)) ==> bytes@==stream@
         && media.image()==sink.buffered_image()+stream@ && (target@)(media)==sink.wal_target(),
 {
@@ -415,8 +414,7 @@ impl<'a> Prefix<'a> {
             forall|p:&[u8]| #[trigger] finish.requires((p,)),
             forall|p:&[u8],v:[u8;32]| #[trigger] finish.ensures((p,),v) ==> v==(digest@)(p@),
             forall|s:&S| #[trigger] reopen.requires((s,)),
-            forall|s:&S,m:M| #[trigger] reopen.ensures((s,),m) ==> m.image()==s.stable_image() && (target@)(m)==s.wal_target() &&
-                forall|at:u64,e:M::Error| base<=at ==> !#[trigger] m.io_error(at,e),
+            forall|s:&S,m:M| #[trigger] reopen.ensures((s,),m) ==> m.image()==s.stable_image() && (target@)(m)==s.wal_target(),
         ensures result matches Some(out) ==> {
             &&& out.media.image().take(base as int)==sink.buffered_image() && (target@)(out.media)==sink.wal_target()
             &&& out.media.image().len()==base+self.stream.len()+144
@@ -577,8 +575,7 @@ fn write_group<M:crate::positional_read::Media,S:crate::group_frontier::Buffered
             forall|p:&[u8]| #[trigger] finish.requires((p,)),
             forall|p:&[u8],v:[u8;32]| #[trigger] finish.ensures((p,),v) ==> v==(digest@)(p@),
             forall|s:&S| #[trigger] reopen.requires((s,)),
-            forall|s:&S,m:M| #[trigger] reopen.ensures((s,),m) ==> m.image()==s.stable_image() && (target@)(m)==s.wal_target() &&
-                forall|at:u64,e:M::Error| base<=at ==> !#[trigger] m.io_error(at,e),
+            forall|s:&S,m:M| #[trigger] reopen.ensures((s,),m) ==> m.image()==s.stable_image() && (target@)(m)==s.wal_target(),
     ensures out matches Some(r) ==> {
         &&& (target@)(r.media)==sink.wal_target()
         &&& r.media.image().take(base as int)==sink.buffered_image()

@@ -164,8 +164,7 @@ fn submit<M:crate::positional_read::Media,S:crate::group_frontier::BufferedWal,H
             forall|p:&[u8]| #[trigger] finish.requires((p,)),
             forall|p:&[u8],v:[u8;32]| #[trigger] finish.ensures((p,),v) ==> v==(digest@)(p@),
             forall|s:&S| #[trigger] reopen.requires((s,)),
-            forall|s:&S,m:M| #[trigger] reopen.ensures((s,),m) ==> m.image()==s.stable_image() && (target@)(m)==s.wal_target() &&
-                forall|at:u64,e:M::Error| base<=at ==> !#[trigger] m.io_error(at,e),
+            forall|s:&S,m:M| #[trigger] reopen.ensures((s,),m) ==> m.image()==s.stable_image() && (target@)(m)==s.wal_target(),
     ensures out matches Ok(r) ==> {
         &&& (target@)(r.media)==sink.wal_target() && r.media.image().take(base as int)==sink.buffered_image()
         &&& r.descriptor.begin==base && r.descriptor.offset as int+r.descriptor.length==r.media.image().len()
@@ -271,8 +270,7 @@ fn publish_fresh<M:crate::positional_read::Media,S:crate::group_frontier::Buffer
             forall|p:&[u8]| #[trigger] finish.requires((p,)),
             forall|p:&[u8],v:[u8;32]| #[trigger] finish.ensures((p,),v) ==> v==(digest@)(p@),
             forall|s:&S| #[trigger] reopen.requires((s,)),
-            forall|s:&S,m:M| #[trigger] reopen.ensures((s,),m) ==> m.image()==s.stable_image() && (target@)(m)==s.wal_target() &&
-                forall|at:u64,e:M::Error| base<=at ==> !#[trigger] m.io_error(at,e),
+            forall|s:&S,m:M| #[trigger] reopen.ensures((s,),m) ==> m.image()==s.stable_image() && (target@)(m)==s.wal_target(),
     ensures out matches Ok(p) ==> {
         let r=p.group;
         let replacement=graph.selected.binding().2;
@@ -577,8 +575,7 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, S: crate::g
             forall|p:&[u8]| #[trigger] finish.requires((p,)),
             forall|p:&[u8],v:[u8;32]| #[trigger] finish.ensures((p,),v) ==> v==(digest@)(p@),
             forall|s:&S| #[trigger] reopen.requires((s,)),
-            forall|s:&S,m:M| #[trigger] reopen.ensures((s,),m) ==> m.image()==s.stable_image() && (target@)(m)==s.wal_target() &&
-                forall|at:u64,e:M::Error| base<=at ==> !#[trigger] m.io_error(at,e),
+            forall|s:&S,m:M| #[trigger] reopen.ensures((s,),m) ==> m.image()==s.stable_image() && (target@)(m)==s.wal_target(),
         match point.overlay.value_at(crate::hosted_mount_generation::mount_watermark_address()) {
             None => {
                 &&& retained.history@.get(system) matches Some(entry) && entry.0 == previous

@@ -367,12 +367,13 @@ fn sync_and_read<S:crate::group_frontier::BufferedWal,M:crate::positional_read::
     Ghost(before):Ghost<Seq<u8>>) -> (out:Option<(M,Vec<u8>)>)
     requires before.len()==base,base as int+submitted.len()<=u64::MAX,sink.buffered_image()==before+submitted@,
         forall|s:&S| #[trigger] reopen.requires((s,)),
-        forall|s:&S,m:M| #[trigger] reopen.ensures((s,),m) ==> m.image()==s.stable_image() && (target@)(m)==s.wal_target() &&
-            forall|at:u64,e:M::Error| base<=at<base as int+submitted.len() ==> !#[trigger] m.io_error(at,e),
+        forall|s:&S,m:M| #[trigger] reopen.ensures((s,),m) ==> m.image()==s.stable_image() && (target@)(m)==s.wal_target(),
     ensures out matches Some((media,bytes)) ==> bytes@==submitted@ && media.image()==before+submitted@ &&
         (target@)(media)==sink.wal_target(),
         (forall|s:S,e:S::Error| s.wal_target()==sink.wal_target() ==> !#[trigger] s.drain_error(e))
         && (forall|s:S,e:S::Error| s.wal_target()==sink.wal_target() ==> !#[trigger] s.sync_error(e))
+        && (forall|s:&S,m:M,at:u64,e:M::Error| #[trigger] reopen.ensures((s,),m)
+            && base<=at<base as int+submitted.len() ==> !#[trigger] m.io_error(at,e))
         ==> out.is_some(),
 {
     let ghost original_target=sink.wal_target();
@@ -404,7 +405,20 @@ fn sync_and_read<S:crate::group_frontier::BufferedWal,M:crate::positional_read::
     assert((target@)(media)==original_target);
     assert(media.image().subrange(base as int,base as int+submitted.len()) =~= submitted@);
     let mut observed=vec![0u8;submitted.len()];
-    crate::positional_read::exact(&media,base,&mut observed).ok()?;
+    if let Err(error) = crate::positional_read::exact(&media,base,&mut observed) {
+        match error {
+            crate::positional_read::Error::Io(e) => {
+                proof {
+                    assert(reopen.ensures((&stable,),media));
+                    let at = choose|at:u64| base <= at < base as int + submitted.len()
+                        && #[trigger] media.io_error(at,e);
+                    assert(media.io_error(at,e));
+                }
+            },
+            _ => { proof { assert(false); } },
+        }
+        return None;
+    }
     Some((media,observed))
 }
 
