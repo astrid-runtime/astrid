@@ -46,7 +46,7 @@ impl Requester {
     }
 }
 
-type Reservations = HashMap<StorageMountId, Reservation<Requester>>;
+pub(super) type Reservations = HashMap<StorageMountId, Reservation<Requester>>;
 
 #[derive(Default)]
 pub(crate) struct PendingMountIssues(
@@ -188,14 +188,15 @@ impl<'a> Issue<'a> {
         let same_mount = self.id == scope.id;
         let same_registry = std::ptr::eq(self.issues, &raw const kernel.pending_mount_issues);
         let mut pending = self.issues.lock();
+        let (reservations, live) = kernel.storage_mounts.bind_writer(&mut pending);
         super::lease_authority::reservation::publish_scoped(
-            pending.get_mut(&self.id),
+            reservations.get_mut(&self.id),
             same_mount,
             same_registry,
             (Arc::clone(state), listener),
             |requester| requester == &scope.requester,
             |(selected, _)| {
-                kernel.storage_mounts.insert(self.id, Arc::clone(selected));
+                live.publish(self.id, selected);
             },
             |(published, selected_listener)| start_listener(published, selected_listener),
         )

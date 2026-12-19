@@ -52,6 +52,8 @@ use drain::{
 use drain::{drain_retired_lease, retire_lease};
 use lease_authority::worker::Queued;
 use lease_authority::{LeaseAuthority, LeaseTarget, resolve_owner, subtree::Subtree};
+mod live_registry;
+pub(crate) use live_registry::LiveMounts;
 mod private_resources;
 #[cfg(all(test, unix))]
 use private_resources::private_mount_resource_path;
@@ -97,14 +99,13 @@ pub(super) use process_broker::{
 };
 
 const MAX_CALLBACK_FRAME_BYTES: usize = 8 * 1024 * 1024;
-pub(crate) type LiveMounts = Arc<dashmap::DashMap<StorageMountId, Arc<StorageMountLeaseState>>>;
 
 /// Mount authority begins empty on every kernel boot. Files left by a
 /// previous process are provider metadata and cannot populate these tables.
 pub(crate) fn new_mount_authority() -> io::Result<(PendingMountIssues, LiveMounts)> {
     lease_authority::initialize_fresh_tables(
         PendingMountIssues::default,
-        || Arc::new(dashmap::DashMap::new()),
+        LiveMounts::default,
         |pending: &PendingMountIssues| pending.lock().is_empty(),
         |live: &LiveMounts| live.is_empty(),
     )

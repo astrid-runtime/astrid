@@ -184,12 +184,7 @@ fn remove_drained_lease(
                 guard,
                 id,
                 retired,
-                |_, key, selected| {
-                    kernel
-                        .storage_mounts
-                        .remove_if(key, |_, current| Arc::ptr_eq(current, selected))
-                        .is_some()
-                },
+                |guard, key, selected| kernel.storage_mounts.remove_selected(guard, key, selected),
                 |_, key| !kernel.storage_mounts.contains_key(key),
                 || format!("storage mount {id} removal was not confirmed"),
                 || format!("storage mount {id} remained registered after removal"),
