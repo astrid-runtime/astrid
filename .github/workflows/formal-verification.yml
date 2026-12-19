@@ -180,6 +180,8 @@ jobs:
             "native_boot::tests::native_boot_preserves_classified_and_unclassified_projection_roots"
             "native_boot::tests::native_boot_keeps_the_recovered_principal_fences"
             "native_boot::tests::native_boot_refuses_to_publish_authority_from_an_invalid_graph"
+            "runtime_work::tests::final_release_wakes_all_remaining_drain_waiters"
+            "runtime_work::tests::paired_drain_refuses_either_wrong_gate"
             "runtime_work::tests::synchronous_reply_poll_holds_work_gate_until_it_returns"
             "kernel_router::admin::storage_mount_handlers::tests::read_authority_inspects_but_cannot_manage_another_lease"
             "kernel_router::admin::storage_mount_handlers::tests::sync_and_revoke_reject_a_changed_requester_with_cross_owner_write_authority"

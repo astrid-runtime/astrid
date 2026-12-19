@@ -89,7 +89,18 @@ value, so only receiver closure can produce the exit observation. Linux and
 Windows CI require the regression that delivers a value, checks that the
 waiter stays pending, then closes the sender and checks the original lease.
 These are the channel custody and closure premises for the checked listener
-selector. A successful selected-slot receipt requires matching drain evidence, cleanup of the selected
+selector. Each work gate registers its Tokio Notify waiter before reading
+the closing flag and active count under the gate mutex. A notification
+only causes another observation; a drain receipt requires a sealed gate
+with zero active permits. In the pinned Tokio implementation, each
+Notified future captures the notify-waiters generation on construction.
+The last release calls notify_waiters, which advances that generation and
+wakes registered waiters. A release between the count observation and
+the first await therefore either wakes the waiter or leaves a changed
+generation for its next poll.
+Native CI requires the regressions for an independently cancelled waiter,
+the last release waking both remaining waiters, and a foreign callback or
+connection gate being refused. A successful selected-slot receipt requires matching drain evidence, cleanup of the selected
 lease, and confirmation of that lease's removal. The native regression checks
 that each refusal preserves the registered allocation and manifest until all
 three observations match. The native adapter runs one checked sequence:
