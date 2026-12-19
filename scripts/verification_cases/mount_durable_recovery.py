@@ -59,6 +59,17 @@ def defects():
         ),
         Path("verification/hosted_recovery_barrier.rs"),
     )
+    yield (
+        "retired mount startup claims an absent lease without consulting the installed table",
+        Path("verification/hosted_recovery_barrier.rs"),
+        lambda text: replace_once(
+            text,
+            "    let entry=crate::storage_lease_requester::resolve_from_live_table(\n"
+            "        &selected_live,old_id,lookup,authorize,\n"
+            "    )?;",
+            "    let entry=None;",
+        ),
+    )
     return [
         *mount_reservation_boot.defects(),
         (
