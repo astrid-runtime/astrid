@@ -25,6 +25,11 @@ def defects():
         ),
     )
     yield (
+        "kernel reply reports publication after serialization failed",
+        Path("crates/astrid-kernel/src/kernel_router/response/serialization.rs"),
+        lambda text: replace_once(text, "            false", "            true"),
+    )
+    yield (
         "explicit mount revoke removes the request correlation before serialization",
         Path("verification/hosted_mount_retirement_receipts.rs"),
         lambda text: replace_once(

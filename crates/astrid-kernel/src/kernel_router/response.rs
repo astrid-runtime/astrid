@@ -16,6 +16,7 @@ use astrid_events::kernel_api::KernelResponse;
 use serde::Serialize;
 
 mod recipient;
+mod serialization;
 
 /// Reply address captured before a management handler can await or mutate.
 #[derive(Clone, Copy)]
@@ -77,9 +78,9 @@ pub(crate) fn publish_response_for<R: Serialize>(
     recipient: ResponseRecipient,
     res: R,
 ) {
-    if let Ok(val) = serde_json::to_value(res) {
-        publish_response_value_for(kernel, response_topic, principal, device, recipient, val);
-    }
+    serialization::publish_serialized_reply(res, serde_json::to_value, |value| {
+        publish_response_value_for(kernel, response_topic, principal, device, recipient, value);
+    });
 }
 
 /// Publish an already-serialized response body on `response_topic` using the
