@@ -346,6 +346,7 @@ mod tests {
             .await
             .expect("mount reply within 2s")
             .expect("mount reply event");
+        assert!(kernel.event_bus.is_kernel_reply(&event));
         let astrid_events::AstridEvent::Ipc { message, .. } = &*event else {
             panic!("expected IPC response");
         };

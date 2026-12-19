@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "retired mount reply skips kernel publisher provenance",
+        Path("verification/hosted_mount_registry_history.rs"),
+        lambda text: replace_once(
+            text,
+            "    if stamp.is_none() {\n        return Ok(None);\n    }",
+            "",
+        ),
+    )
+    yield (
         "management reply envelope drops the captured UID",
         Path("crates/astrid-kernel/src/kernel_router/response/recipient.rs"),
         lambda text: replace_once(text, "    *uid = recipient.1;", "    *uid = None;"),

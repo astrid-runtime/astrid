@@ -568,6 +568,7 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     get: Get, copy_lease: CopyLease, authorize: Authorize,
     missing_mount: String, missing_sync: String, missing_revoke: String, stale: String,
     bytes: &'a [u8], counts: &[usize], limit: usize,
+    configured_publisher: Option<u64>, presented_publisher: Option<u64>,
     captured_owner: Option<u128>, socket_owner: u128,
     offered: &crate::native_recipient::Address<'_>, socket: &crate::native_recipient::Address<'_>,
     socket_uid: Option<&[u8; 32]>, current_uid: Option<&[u8; 32]>,
@@ -624,6 +625,7 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
             ) == Some(value(*row)),
     ensures result.is_ok() ==> {
         &&& result matches Ok(Some(replies)) ==> scope_live && device_live
+            && configured_publisher.is_some() && presented_publisher == configured_publisher
             && captured_owner == Some(socket_owner)
             && crate::native_recipient::present_equal(offered.principal, socket.principal)
             && (offered.device.is_some() ==> crate::native_recipient::present_equal(offered.device, socket.device)
@@ -709,6 +711,15 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     }
     let Some(encoded) = encode(&replies) else { return Ok(None); };
     let Some(prefix) = crate::native_frame_segments::body_prefix(encoded.as_slice()) else { return Ok(None); };
+    let stamp = crate::kernel_reply_stamp::select(
+        configured_publisher.as_ref(), presented_publisher.as_ref(),
+        |expected: &u64, actual: &u64| -> (equal: bool)
+            ensures equal == (*expected == *actual),
+        { *expected == *actual },
+    );
+    if stamp.is_none() {
+        return Ok(None);
+    }
     let (frame, used) =
         crate::hosted_broker_reply::mount_sync_frame_write_history(&prefix, encoded.as_slice(), counts);
     if frame.next_write().is_some() {
