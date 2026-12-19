@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "mount reply write poll ignores revoked device authority",
+        Path("verification/hosted_mount_reply_delivery.rs"),
+        lambda text: replace_once(
+            text,
+            "            &mut frame, scope_live, !device_live,",
+            "            &mut frame, scope_live, false,",
+        ),
+    )
+    yield (
         "native queue leaves pending replies after an admission overflow",
         Path("crates/astrid-uplink/src/native/delivery_queue.rs"),
         lambda text: replace_once(

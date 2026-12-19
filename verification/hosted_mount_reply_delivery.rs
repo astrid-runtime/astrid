@@ -25,6 +25,56 @@ spec fn mount_reply_frame_body(bytes: &[u8], limit: usize, body: &[u8]) -> bool 
     &&& body@ == bytes@.subrange(4, 4 + crate::native_frame_segments::declared(bytes@))
 }
 
+spec fn write_prefix_authorized(polls: Seq<(bool, bool, Option<usize>)>, used: int) -> bool
+    decreases used,
+{
+    if used <= 0 {
+        true
+    } else {
+        polls[used - 1].0 && polls[used - 1].1 && write_prefix_authorized(polls, used - 1)
+    }
+}
+
+/// Replay the backend observations that precede flush. Pending does not
+/// advance the cursor. Loss of authority stops before offering more bytes.
+fn write_scoped_mount_reply<'a>(
+    prefix: &'a [u8; 4], body: &'a [u8], polls: &[(bool, bool, Option<usize>)],
+) -> (out: Option<(crate::native_frame_segments::FrameSegments<'a>, usize)>)
+    ensures out matches Some((frame, used)) ==> frame.remaining().len() == 0
+        && 0 < used <= polls.len()
+        && write_prefix_authorized(polls@, used as int),
+{
+    let mut frame = crate::native_frame_segments::FrameSegments::new(prefix, body);
+    let mut used = 0;
+    while used < polls.len()
+        invariant
+            used <= polls.len(),
+            used == 0 ==> frame.remaining().len() == (prefix@ + body@).len(),
+            write_prefix_authorized(polls@, used as int),
+        decreases polls.len() - used,
+    {
+        if frame.next_write().is_none() {
+            return Some((frame, used));
+        }
+        let (scope_live, device_live, accepted) = polls[used];
+        let result = crate::hosted_broker_reply::poll_mount_sync_segment(
+            &mut frame, scope_live, !device_live,
+            |_: &'a [u8]| -> (result: Result<Option<usize>, u8>)
+                ensures result == Ok(accepted),
+            { Ok(accepted) },
+        )?;
+        match result {
+            Ok(None) | Ok(Some(crate::native_frame_segments::WriteProgress::Advanced)) => {},
+            _ => return None,
+        }
+        assert(scope_live && device_live);
+        proof { reveal_with_fuel(write_prefix_authorized, 2); }
+        assert(write_prefix_authorized(polls@, (used as int) + 1));
+        used += 1;
+    }
+    if frame.next_write().is_some() { None } else { Some((frame, used)) }
+}
+
 fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, Cleanup, Remove, Missing, ReadAfter, Get, CopyLease, Authorize, Encode, Flush, Decode>(
     retired: u128, allocation: u64, table: &Table, guard: &Guard, replaced: String,
     lookup: Lookup, cleanup: Cleanup, remove: Remove, missing: Missing, read_after: ReadAfter,
@@ -33,7 +83,7 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     Ghost(commits): Ghost<Seq<int>>, Ghost(read_point): Ghost<spec_fn(Row) -> int>,
     get: Get, copy_lease: CopyLease, authorize: Authorize,
     missing_mount: String, missing_sync: String, missing_revoke: String, stale: String,
-    bytes: &'a [u8], counts: &[usize], limit: usize,
+    bytes: &'a [u8], write_polls: &[(bool, bool, Option<usize>)], limit: usize,
     queue: crate::native_delivery_queue::DeliveryQueue<(Vec<u8>, Option<u64>)>,
     registered_writer: crate::native_delivery_queue::Writer<'_>,
     handshake_writer: crate::native_delivery_queue::Writer<'_>,
@@ -130,8 +180,8 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
             })
             && flush.ensures((), Ok(Some(())))
             && replies == (Err(missing_mount), Err(missing_sync), Err(missing_revoke))
-            && (exists|used: int| 0 <= used <= counts.len()
-                && crate::hosted_broker_reply::mount_sync_written(counts@.take(used)) == bytes.len())
+            && (exists|used: int| 0 < used <= write_polls.len()
+                && #[trigger] write_prefix_authorized(write_polls@, used))
             && exists|body: &'a [u8], topic: &'a str, id: &'a str, encoded: EncodedMountReply|
                 #![trigger decode.ensures((body,), Some((topic, Some(id), replies))), encode.ensures((&replies,), Some(encoded))]
                 decode.ensures((body,), Some((topic, Some(id), replies)))
@@ -297,8 +347,10 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     };
     assert((encoded, published_stamp) == published);
     assert(retained + charged <= queue_budget);
-    let (frame, used) =
-        crate::hosted_broker_reply::mount_sync_frame_write_history(&prefix, encoded.as_slice(), counts);
+    let Some((frame, used)) = write_scoped_mount_reply(&prefix, encoded.as_slice(), write_polls)
+    else {
+        return Ok(None);
+    };
     if frame.next_write().is_some() {
         return Ok(None);
     }
@@ -321,12 +373,9 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     }
     assert(body@ == encoded@);
     assert(mount_reply_frame_body(bytes, limit, body));
-    assert(exists|n: int| 0 <= n <= counts.len()
-        && crate::hosted_broker_reply::mount_sync_written(counts@.take(n)) == bytes.len()) by {
-        assert(0 <= used as int <= counts.len());
-        assert(crate::hosted_broker_reply::mount_sync_written(counts@.take(used as int))
-            == (prefix@ + encoded@).len());
-        assert(bytes.len() == 4 + body.len());
+    assert(exists|n: int| 0 < n <= write_polls.len()
+        && #[trigger] write_prefix_authorized(write_polls@, n)) by {
+        assert(0 < used as int <= write_polls.len());
     };
     let decoded = decode(body);
     assert(decode.ensures((body,), decoded));

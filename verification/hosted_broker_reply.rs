@@ -376,7 +376,7 @@ fn offer_native_mount_issuance_frame<'a, Encode>(
 }
 
 /// Compose one scoped backend poll with the active frame cursor.
-fn poll_mount_sync_segment<'a, Poll>(
+pub(crate) fn poll_mount_sync_segment<'a, Poll>(
     frame: &mut crate::native_frame_segments::FrameSegments<'a>,
     scope_live: bool, retired: bool, poll: Poll,
 ) -> (status: Option<Result<Option<crate::native_frame_segments::WriteProgress>, u8>>)

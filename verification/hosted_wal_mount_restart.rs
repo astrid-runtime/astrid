@@ -939,6 +939,15 @@ fn recover_closure<M:crate::positional_read::Media,E,D,H,A:crate::arena_frame::R
         assert(crate::closure_walk::ranked(owning, Set::empty(), rank));
         assert(forall|key: ObjectId| #[trigger] table@.contains_key(key) ==>
             crate::hosted_record_roundtrip::same_fields(table@[key], graph.records@[key]));
+        assert(receipt.covers(graph.records@, scheme, limit, checksum));
+        assert(receipt.target@ == arena.target());
+        assert(receipt.image@ == arena.image());
+        assert(receipt.start@ == old(arena).image().len());
+        assert(arena.image().take(old(arena).image().len() as int) == old(arena).image());
+        assert(table@.dom() == graph.records@.dom());
+        assert(exists|witness: Map<ObjectId,nat>|
+            witness.dom() == table@.dom()
+            && #[trigger] crate::closure_walk::ranked(owning, Set::empty(), witness));
     }
     Ok((table,receipt))
 }
