@@ -11,10 +11,9 @@ def defects():
         Path("verification/hosted_wal_mount_startup.rs"),
         lambda text: replace_once(
             text,
-            "        if admitted {\n"
-            "            crate::management_caller_uid::finish_management(caller,transport_uid,retiring,after_policy)",
-            "        if false {\n"
-            "            crate::management_caller_uid::finish_management(caller,transport_uid,retiring,after_policy)",
+            "        crate::management_caller_uid::finish_management(caller,transport_uid,retiring,after_policy)\n"
+            "            .map_err(|_| ())?;",
+            "        let _=after_policy;",
         ),
     )
     yield (
@@ -31,17 +30,18 @@ def defects():
         Path("verification/hosted_wal_mount_startup.rs"),
         lambda text: replace_once(
             text,
-            "capture_mount(admitted,caller,transport_uid,directory)",
+            "capture_mount(true,caller,transport_uid,directory)",
             "capture_mount(false,caller,transport_uid,directory)",
         ),
     )
     yield (
-        "post-restart revoke waives the captured requester gate",
+        "restarted mount dispatch ignores policy denial",
         Path("verification/hosted_wal_mount_startup.rs"),
         lambda text: replace_once(
             text,
-            "            None => (Err(true),Err(true)),",
-            "            None => (Err(true),Err(false)),",
+            "        let grants=policy(caller,requested,transport_uid)?;",
+            "        let grants=policy(caller,requested,transport_uid).unwrap_or(\n"
+            "            crate::mount_management_authority::MountGrants {full:false,read:false,write:false});",
         ),
     )
     yield (

@@ -347,7 +347,7 @@ impl ReplayedMountStartup {
     }
 
     /// Refuse mount management after publication and a prefix of later registry changes.
-    fn reject_retired_after_paged_journal<X,H,M,D,C,Hash,Pin,Decode,HeaderRoot,Read,Acquire,Commit,L,Table,Publish,Advance,Lookup,Authorize,Principal,Session,Stamp,BeforePolicy,AfterPolicy,Directory>(
+    fn reject_retired_after_paged_journal<X,H,M,D,C,Hash,Pin,Decode,HeaderRoot,Read,Acquire,Commit,L,Table,Publish,Advance,Lookup,Authorize,Principal,Session,Stamp,BeforePolicy,Policy,AfterPolicy,Directory>(
         self, regions:&BTreeMap<crate::hosted_volume_region_key::VolumeRegion,crate::hosted_reclaim_crash::PagedJournal<'_,X>>,
         key:&crate::hosted_volume_region_key::VolumeRegion,limit:u64,scheme:root_wire::Scheme,
         decode_owner:D,recode:C,hash:Hash,system:u64,
@@ -355,8 +355,8 @@ impl ReplayedMountStartup {
         decode:Decode,header_root:HeaderRoot,read:Read,observed:(u64,u64),commit:Commit,
         retired:u128,retired_sequence:u64,lease:L,caller:&Principal,session:&Session,stamp:Stamp,
         submitted:u128,actual_topic:&str,expected_topic:&str,
-        admitted:bool,retiring:bool,before_policy:BeforePolicy,after_policy:AfterPolicy,directory:Directory,
-        grants:&crate::mount_management_authority::MountGrants,publish:Publish,advance:Advance,lookup:Lookup,authorize:Authorize,
+        policy:Policy,retiring:bool,before_policy:BeforePolicy,after_policy:AfterPolicy,directory:Directory,
+        publish:Publish,advance:Advance,lookup:Lookup,authorize:Authorize,
         Ghost(later):Ghost<Seq<crate::hosted_mount_admission::hosted_mount_registry_history::MountRegistryChange<L>>>,
         Ghost(observed_after):Ghost<int>,
         Ghost(shard):Ghost<Map<u128,L>>,
@@ -373,15 +373,21 @@ impl ReplayedMountStartup {
             Lookup:FnOnce(&Table,&u128)->Option<L>,Authorize:FnOnce(L)->Result<L,()>,
             Stamp:FnOnce(&Session)->Option<[u8;32]>,
             BeforePolicy:FnOnce(&Principal,[u8;32])->bool,
+            Policy:FnOnce(&Principal,u128,Option<[u8;32]>)->Result<crate::mount_management_authority::MountGrants,()>,
             AfterPolicy:FnOnce(&Principal,[u8;32])->bool,
             Directory:FnOnce(&Principal)->Option<[u8;32]>,
         requires
             self.valid(), btree_map_inv(regions),
             stamp.requires((session,)),
+            forall|uid:Option<[u8;32]>| #[trigger] stamp.ensures((session,),uid)
+                ==> policy.requires((caller,retired,uid)),
+            forall|uid:Option<[u8;32]>,grants:crate::mount_management_authority::MountGrants|
+                #[trigger] policy.ensures((caller,retired,uid),Ok(grants))
+                    ==> !policy.ensures((caller,retired,uid),Err(())),
             forall|uid:[u8;32]| #[trigger] stamp.ensures((session,),Some(uid))
                 ==> before_policy.requires((caller,uid)),
             forall|uid:[u8;32]| stamp.ensures((session,),Some(uid))
-                && #[trigger] before_policy.ensures((caller,uid),true) && admitted && !retiring
+                && #[trigger] before_policy.ensures((caller,uid),true) && !retiring
                 ==> after_policy.requires((caller,uid)),
             forall|uid:[u8;32]| !(#[trigger] before_policy.ensures((caller,uid),true)
                 && before_policy.ensures((caller,uid),false)),
@@ -390,7 +396,7 @@ impl ReplayedMountStartup {
             forall|uid:Option<[u8;32]>,other:Option<[u8;32]>|
                 #![trigger stamp.ensures((session,),uid), stamp.ensures((session,),other)]
                 stamp.ensures((session,),uid) && stamp.ensures((session,),other) ==> uid==other,
-            admitted && stamp.ensures((session,),None) ==> directory.requires((caller,)),
+            stamp.ensures((session,),None) ==> directory.requires((caller,)),
             obeys_cmp::<crate::hosted_volume_region_key::VolumeRegion>(),
             obeys_cmp_concrete_eq::<crate::hosted_volume_region_key::VolumeRegion>(),
             obeys_cmp::<u64>(),obeys_cmp_concrete_eq::<u64>(),btree_map_inv(&candidate),
@@ -433,28 +439,31 @@ impl ReplayedMountStartup {
                     ==> row==shard.get(retired)
             },
         ensures
-            admitted && retiring ==> out==Err(()),
+            retiring ==> out==Err(()),
+            (exists|uid:Option<[u8;32]>| #[trigger] stamp.ensures((session,),uid)
+                && policy.ensures((caller,retired,uid),Err(()))) ==> out==Err(()),
             (submitted!=retired || actual_topic@!=expected_topic@) ==> out==Err(()),
             (exists|uid:[u8;32]| #[trigger] stamp.ensures((session,),Some(uid))
                 && (before_policy.ensures((caller,uid),false)
-                    || (admitted && !retiring && after_policy.ensures((caller,uid),false))))
+                    || (!retiring && after_policy.ensures((caller,uid),false))))
                 ==> out==Err(()),
             out matches Ok((result,witness)) ==> regions@.contains_key(*key) && {
                 let selected=regions@[*key];
                 let captured=witness@.1;
                 let transport_uid=witness@.2;
-                &&& (!admitted || !retiring)
+                &&& !retiring
                 &&& submitted==retired && actual_topic@==expected_topic@
                 &&& stamp.ensures((session,),transport_uid)
                 &&& (match transport_uid {
                     Some(uid) => before_policy.ensures((caller,uid),true)
-                        && (!admitted || after_policy.ensures((caller,uid),true)),
+                        && after_policy.ensures((caller,uid),true),
                     None => true,
                 })
-                &&& result==(Err(false),Err(!admitted),Err(!admitted))
-                &&& (!admitted ==> captured.is_none())
-                &&& (admitted && transport_uid.is_some() ==> captured==Some(transport_uid))
-                &&& (admitted && transport_uid.is_none() ==> (captured matches Some(uid)
+                &&& exists|grants:crate::mount_management_authority::MountGrants|
+                    #[trigger] policy.ensures((caller,retired,transport_uid),Ok(grants))
+                &&& result==(Err(false),Err(false),Err(false))
+                &&& (transport_uid.is_some() ==> captured==Some(transport_uid))
+                &&& (transport_uid.is_none() ==> (captured matches Some(uid)
                     && directory.ensures((caller,),uid)))
                 &&& exists|id:u128,first:&Table,table:&Table|
                     #![trigger publish.ensures((id,lease),Ok(*first)), advance.ensures((first,),Ok(*table))]
@@ -476,10 +485,9 @@ impl ReplayedMountStartup {
         if !crate::management_caller_uid::check(caller,transport_uid,before_policy) {
             return Err(());
         }
-        if admitted {
-            crate::management_caller_uid::finish_management(caller,transport_uid,retiring,after_policy)
-                .map_err(|_| ())?;
-        }
+        let grants=policy(caller,requested,transport_uid)?;
+        crate::management_caller_uid::finish_management(caller,transport_uid,retiring,after_policy)
+            .map_err(|_| ())?;
         let namespace=self.floor.namespace;
         let sequence=self.floor.sequence;
         let (reserved,witness)=self.reserve_after_paged_journal(
@@ -511,8 +519,8 @@ impl ReplayedMountStartup {
             status,|_:L| -> (reply:Result<(),bool>) requires false { Ok(()) },
             |_:()| -> (reply:Result<(),bool>) ensures reply==Err(false) { Err(false) },
         );
-        let captured=crate::management_caller_uid::capture_mount(admitted,caller,transport_uid,directory);
-        let (sync,revoke)=match crate::mount_management_authority::mutation_inputs(captured,requested,grants) {
+        let captured=crate::management_caller_uid::capture_mount(true,caller,transport_uid,directory);
+        let (sync,revoke)=match crate::mount_management_authority::mutation_inputs(captured,requested,&grants) {
             None => (Err(true),Err(true)),
             Some((requester,requested,cross_owner)) => {
                 assert(captured==Some(requester) && requested==retired && cross_owner==(grants.full || grants.write));
