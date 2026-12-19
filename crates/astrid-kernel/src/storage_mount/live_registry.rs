@@ -114,6 +114,18 @@ mod tests {
         )
         .await
         .unwrap();
+        let neighbor = issue_lease(
+            &kernel,
+            caller.clone(),
+            true,
+            StorageProviderViewV1::Admin,
+            StorageFilesystemTargetV1::OwnerRoot,
+            StorageProviderAccessV1::ReadOnly,
+            "test-neighbor".to_owned(),
+            temporary.path().join("neighbor"),
+        )
+        .await
+        .unwrap();
         let table = &kernel.storage_mounts;
         let id = lease.mount_id;
         let observed = crate::storage_mount::lease_authority::observe_row(
@@ -128,9 +140,23 @@ mod tests {
         )
         .unwrap();
 
+        let neighbor_state = Arc::clone(table.get(&neighbor.mount_id).unwrap().value());
+        {
+            let reservations = kernel.pending_mount_issues.lock();
+            assert!(!table.remove_selected(&reservations, &id, &neighbor_state));
+            assert!(Arc::ptr_eq(table.get(&id).unwrap().value(), &observed));
+        }
+
         revoke_lease(&kernel, &caller, true, id).await.unwrap();
 
         assert_eq!(observed.issued.scope.id, id);
         assert!(table.get(&id).is_none());
+        assert!(Arc::ptr_eq(
+            table.get(&neighbor.mount_id).unwrap().value(),
+            &neighbor_state
+        ));
+        revoke_lease(&kernel, &caller, true, neighbor.mount_id)
+            .await
+            .unwrap();
     }
 }

@@ -1,6 +1,6 @@
 //! Compose retired-registry observations with native reply delivery.
 use super::{
-    MountRegistryChange, mount_registry_after, mount_registry_commit_prefix,
+    MountRegistryChange, mount_registry_after, mount_registry_changes_for_key, mount_registry_commit_prefix,
     mount_registry_commit_prefix_cuts_at_read, mount_registry_key_after,
     mount_registry_suffix_after_selected_removal, observe_registry_at_read,
     refuse_missing_mount_management,
@@ -290,13 +290,16 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
             ==> #[trigger] commits[i] < #[trigger] commits[j],
         get.requires((table, &retired)),
         get.ensures((table, &retired), None) ==> mount_registry_key_after(
-            expected_after.get(retired), changes.take(mount_registry_commit_prefix(commits, read_point)),
+            expected_after.get(retired),
+            mount_registry_changes_for_key(changes.take(mount_registry_commit_prefix(commits, read_point)), retired),
             retired,
         ).is_none(),
         forall|row: &Row| #[trigger] get.ensures((table, &retired), Some(*row))
             ==> copy_lease.requires((row,)) && mount_registry_key_after(
                 expected_after.get(retired),
-                changes.take(mount_registry_commit_prefix(commits, read_point)),
+                mount_registry_changes_for_key(
+                    changes.take(mount_registry_commit_prefix(commits, read_point)), retired,
+                ),
                 retired,
             ) == Some(value(*row)),
         forall|row: &Row, lease: u64| #[trigger] copy_lease.ensures((row,), lease)

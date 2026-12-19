@@ -281,6 +281,49 @@ pub(super) closed spec fn mount_registry_key_after<L>(
     }
 }
 
+// Other keys can be omitted from the observed shard history. The selected
+// shard may still contain unrelated keys, so only the exact key is projected.
+pub(super) closed spec fn mount_registry_changes_for_key<L>(
+    changes: Seq<MountRegistryChange<L>>, key: u128,
+) -> Seq<MountRegistryChange<L>>
+    decreases changes.len(),
+{
+    if changes.len() == 0 {
+        Seq::empty()
+    } else {
+        let earlier = mount_registry_changes_for_key(changes.drop_last(), key);
+        match changes.last() {
+            MountRegistryChange::Publish(id, _) | MountRegistryChange::RemoveObserved(id, _) =>
+                if id == key { earlier.push(changes.last()) } else { earlier },
+        }
+    }
+}
+
+proof fn mount_registry_ignores_other_keys<L>(
+    initial: Option<L>, changes: Seq<MountRegistryChange<L>>, key: u128,
+)
+    ensures mount_registry_key_after(initial, changes, key)
+        == mount_registry_key_after(initial, mount_registry_changes_for_key(changes, key), key),
+    decreases changes.len(),
+{
+    reveal(mount_registry_changes_for_key);
+    reveal(mount_registry_key_after);
+    if changes.len() > 0 {
+        let earlier = changes.drop_last();
+        mount_registry_ignores_other_keys(initial, earlier, key);
+        let projected = mount_registry_changes_for_key(earlier, key);
+        match changes.last() {
+            MountRegistryChange::Publish(id, _) | MountRegistryChange::RemoveObserved(id, _) => {
+                if id == key {
+                    let extended = projected.push(changes.last());
+                    assert(extended.drop_last() =~= projected);
+                    assert(extended.last() == changes.last());
+                }
+            },
+        }
+    }
+}
+
 pub(super) proof fn mount_registry_key_history_refines_map<L>(
     initial: Map<u128, L>, changes: Seq<MountRegistryChange<L>>, key: u128,
 )
@@ -375,11 +418,15 @@ pub(super) fn observe_registry_at_read<L, Table, Guard, Get, CopyLease>(
             ==> #[trigger] commits[i] < #[trigger] commits[j],
         get.requires((table, key)),
         get.ensures((table, key), None) ==> mount_registry_key_after(
-            initial.get(*key), changes.take(mount_registry_commit_prefix(commits, read_point)), *key,
+            initial.get(*key),
+            mount_registry_changes_for_key(changes.take(mount_registry_commit_prefix(commits, read_point)), *key),
+            *key,
         ).is_none(),
         forall|guard: &Guard| #[trigger] get.ensures((table, key), Some(*guard)) ==>
             copy.requires((guard,)) && mount_registry_key_after(
-                initial.get(*key), changes.take(mount_registry_commit_prefix(commits, read_point)), *key,
+                initial.get(*key),
+            mount_registry_changes_for_key(changes.take(mount_registry_commit_prefix(commits, read_point)), *key),
+            *key,
             ) == Some(value(*guard)),
         forall|guard: &Guard, lease: L| #[trigger] copy.ensures((guard,), lease)
             ==> lease == value(*guard),
@@ -390,10 +437,12 @@ pub(super) fn observe_registry_at_read<L, Table, Guard, Get, CopyLease>(
         observed.is_none() ==> get.ensures((table, key), None),
 {
     let ghost prefix = mount_registry_commit_prefix(commits, read_point);
-    let ghost expected = mount_registry_key_after(initial.get(*key), changes.take(prefix), *key);
+    let ghost projected = mount_registry_changes_for_key(changes.take(prefix), *key);
+    let ghost expected = mount_registry_key_after(initial.get(*key), projected, *key);
     proof {
         mount_registry_commit_prefix_cuts_at_read(commits, read_point);
         mount_registry_key_history_refines_map(initial, changes.take(prefix), *key);
+        mount_registry_ignores_other_keys(initial.get(*key), changes.take(prefix), *key);
     }
     crate::storage_lease_requester::observe_row(table, key, get, copy, Ghost(expected))
 }

@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "mount shard projection omits a same-key registry change",
+        Path("verification/hosted_mount_registry_history.rs"),
+        lambda text: replace_once(
+            text,
+            "                if id == key { earlier.push(changes.last()) } else { earlier },",
+            "                if id == key { earlier } else { earlier.push(changes.last()) },",
+        ),
+    )
+    yield (
         "mount registry samples commits after the guarded read",
         Path("verification/hosted_mount_registry_history.rs"),
         lambda text: replace_once(
