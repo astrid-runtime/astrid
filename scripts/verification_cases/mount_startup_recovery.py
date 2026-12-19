@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "retired mount missing-target reply selects the success constructor",
+        Path("verification/hosted_mount_registry_history.rs"),
+        lambda text: replace_once(
+            text,
+            "        |error: String| -> (reply: Result<(), String>) ensures reply == Err(error) { Err(error) },",
+            "        |error: String| -> (reply: Result<(), String>) ensures reply == Err(error) { Ok(()) },",
+        ),
+    )
+    yield (
         "live mount retirement renders refusal without a later lookup",
         Path("verification/hosted_mount_registry_history.rs"),
         lambda text: replace_once(
