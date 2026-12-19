@@ -57,6 +57,37 @@ pub(super) fn deliver<C, Send: FnOnce(C) -> Result<(), C>>(
     }
 }
 
+/// Remove the original callback from the drop fallback before handing it off.
+pub(super) fn handoff<C, Send: FnOnce(C) -> Result<(), C>>(
+    slot: &mut Option<C>, ready: bool, send: Send,
+) -> (returned: Option<C>)
+    requires
+        forall|callback: C| *old(slot) == Some(callback) && ready
+            ==> send.requires((callback,)),
+        forall|callback: C, failed: C| *old(slot) == Some(callback)
+            && send.ensures((callback,), Err(failed)) ==> failed == callback,
+    ensures final(slot).is_none(),
+        match *old(slot) {
+            None => returned.is_none(),
+            Some(callback) => if !ready {
+                returned == Some(callback)
+            } else {
+                returned == Some(callback) && send.ensures((callback,), Err(callback))
+                || returned.is_none() && (exists|result: Result<(), C>|
+                    result.is_ok() && send.ensures((callback,), result))
+            },
+        },
+{
+    let callback = slot.take()?;
+    let returned = deliver(callback, ready, send);
+    proof {
+        if ready && returned.is_some() {
+            assert(returned == Some(callback));
+        }
+    }
+    returned
+}
+
 /// Move the guarded callback into the independent executor or its local fallback.
 pub(super) fn execute_drop<C, R, Run, Fallback>(
     callback: C, runtime: Option<R>, execute: Run, fallback: Fallback,

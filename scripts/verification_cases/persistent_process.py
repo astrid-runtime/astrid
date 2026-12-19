@@ -313,6 +313,12 @@ def defects():
     )
     projection_release = Path("crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs")
     yield (
+        "Cleanup handoff loses the guarantee that its drop slot is empty",
+        Path("crates/astrid-capsule/src/context/process_storage_mount/cleanup_guard.rs"),
+        lambda text: replace_once(text, "    ensures final(slot).is_none(),", "    ensures true,"),
+        Path("verification/hosted_shutdown_outcomes.rs"),
+    )
+    yield (
         "A weakened cleanup guard contract may lose the shutdown interruption",
         Path("crates/astrid-capsule/src/context/process_storage_mount/cleanup_guard.rs"),
         lambda text: replace_once(text, "        !completed ==> abort.ensures((guard,), outcome),", "        true,"),

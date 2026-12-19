@@ -75,11 +75,14 @@ fn disconnected_capsule_cleanup_recovers_original_callback<C, G>(
 ) -> (returned: Option<(C, G)>)
     ensures returned == Some((callback, guard)),
 {
-    crate::process_storage_cleanup_guard::deliver(
-        (callback, guard),
+    let mut slot = Some((callback, guard));
+    let returned = crate::process_storage_cleanup_guard::handoff(
+        &mut slot,
         true,
         |owned: (C, G)| -> (sent: Result<(), (C, G)>) ensures sent == Err(owned) { Err(owned) },
-    )
+    );
+    assert(slot.is_none());
+    returned
 }
 
 // A returned callback still carries its original admission when no runtime can start.
