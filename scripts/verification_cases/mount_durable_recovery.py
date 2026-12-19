@@ -48,6 +48,17 @@ def defects():
             "    let (pending,live)=(new_pending(),new_live());",
         ),
     )
+    yield (
+        "retired mount startup loses the exact native ingress launch parameters",
+        Path("crates/astrid-daemon/src/native_ingress.rs"),
+        lambda text: replace_once(
+            text,
+            "        ensures select.ensures((&self.parts().0.0,), out.1@)\n"
+            "            && start.ensures((self.parts().0.0, self.parts().0.1, out.1@, self.parts().1), out.0),",
+            "        ensures true,",
+        ),
+        Path("verification/hosted_recovery_barrier.rs"),
+    )
     return [
         *mount_reservation_boot.defects(),
         (
