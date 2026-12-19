@@ -952,6 +952,38 @@ proof fn mount_registry_history_preserves_retired_absence<L>(
     }
 }
 
+// A reservation above the recovered watermark cannot encode the
+// retired sequence, even when other retirements interleave.
+proof fn mount_registry_history_preserves_durable_retirement<L>(
+    initial: Map<u128, L>, changes: Seq<MountRegistryChange<L>>,
+    retired: u128, retired_sequence: u64, recovered: u64,
+)
+    requires
+        !initial.contains_key(retired),
+        retired_sequence <= recovered,
+        ((retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62))
+            == retired_sequence as u128,
+        forall|i: int| 0 <= i < changes.len() ==> match #[trigger] changes[i] {
+            MountRegistryChange::Publish(key, _) =>
+                ((key & 0x3fff_ffff_ffff_ffff) | (((key >> 64) & 3) << 62)) > recovered as u128,
+            MountRegistryChange::RemoveObserved(..) => true,
+        },
+    ensures !mount_registry_after(initial, changes).contains_key(retired),
+{
+    assert forall|i: int| 0 <= i < changes.len() implies match #[trigger] changes[i] {
+        MountRegistryChange::Publish(key, _) => key != retired,
+        MountRegistryChange::RemoveObserved(..) => true,
+    } by {
+        if let MountRegistryChange::Publish(key, _) = changes[i] {
+            if key == retired {
+                assert(((key & 0x3fff_ffff_ffff_ffff) | (((key >> 64) & 3) << 62))
+                    == retired_sequence as u128);
+            }
+        }
+    };
+    mount_registry_history_preserves_retired_absence(initial, changes, retired);
+}
+
 // Connect publication to the subsequent old-ID lookup. The registry
 // adapter must project only keys present in the modeled registry.
 fn mount_publications_preserve_old_management_refusal<L, Insert, Start, Lookup, Authorize>(
