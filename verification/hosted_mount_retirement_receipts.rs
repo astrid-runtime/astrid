@@ -969,20 +969,27 @@ fn selected_retirement_receipt_carries_filesystem_effects<'lease, 'work, Table, 
 
 // A delivery path can render success only for the requested mount ID.
 // An error from retirement is carried through the receipt identity check.
-fn verify_explicit_mount_reply_receipt(
+fn verify_explicit_mount_reply_receipt<Reply, Render, Refuse>(
     requested: u128, retired: Result<u128, String>, wrong_receipt: String,
-) -> (reply: Result<u128, String>)
-    ensures reply == match retired {
-        Ok(id) if id == requested => Ok(id),
-        Ok(_) => Err(wrong_receipt),
-        Err(error) => Err(error),
+    render: Render, refuse: Refuse,
+) -> (reply: Reply)
+    where Render: FnOnce(u128) -> Reply, Refuse: FnOnce(String) -> Reply,
+    requires
+        retired == Ok(requested) ==> render.requires((requested,)),
+        retired matches Ok(id) && id != requested ==> refuse.requires((wrong_receipt,)),
+        retired matches Err(error) ==> refuse.requires((error,)),
+    ensures match retired {
+        Ok(id) if id == requested => render.ensures((requested,), reply),
+        Ok(_) => refuse.ensures((wrong_receipt,), reply),
+        Err(error) => refuse.ensures((error,), reply),
     },
 {
-    crate::mount_shutdown::check_retirement(
+    let checked = crate::mount_shutdown::check_retirement(
         &requested, retired,
         |receipt: &u128| -> (subject: u128) ensures subject == *receipt { *receipt },
         || -> (error: String) ensures error == wrong_receipt { wrong_receipt },
-    )
+    );
+    crate::mount_retirement::render_management_result(checked, render, refuse)
 }
 
 // Compose the prefix classification and the production retirement gate.

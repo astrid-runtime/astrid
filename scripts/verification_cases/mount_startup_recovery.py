@@ -25,6 +25,15 @@ def defects():
         ),
     )
     yield (
+        "explicit mount revoke renders the original result without checking receipt identity",
+        Path("verification/hosted_mount_retirement_receipts.rs"),
+        lambda text: replace_once(
+            text,
+            "    crate::mount_retirement::render_management_result(checked, render, refuse)",
+            "    crate::mount_retirement::render_management_result(Ok(requested), render, refuse)",
+        ),
+    )
+    yield (
         "explicit mount revoke accepts a receipt for another request",
         Path("verification/hosted_mount_retirement_receipts.rs"),
         lambda text: replace_once(
