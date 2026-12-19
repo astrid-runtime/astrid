@@ -170,7 +170,7 @@ async fn run_stdio() -> Result<()> {
         Ok(success) => StorageProviderOutcomeV1::Success(success),
         Err(error) => StorageProviderOutcomeV1::Failure(StorageProviderFailureV1 {
             code: "provider-operation".to_owned(),
-            message: bounded_failure_message(&error.to_string()),
+            message: bounded_failure_message(&format!("{error:#}")),
         }),
     };
     let response = StorageProviderResponseV1 {
