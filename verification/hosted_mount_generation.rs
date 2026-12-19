@@ -702,7 +702,7 @@ impl RecoveredMountFloor {
                         ==Some((observed.0,(observed.1+1) as u64))
             },
     {
-        if observed.0 != self.namespace || observed.1 < self.sequence || observed.0 >= (1u64 << 58) {
+        if !crate::mount_watermark_codec::mount_watermark_covers((self.namespace,self.sequence),observed) {
             return Err(rejected);
         }
         reserve_from_native_watermark_rows(observed.0,observed.1,exhausted,commit)

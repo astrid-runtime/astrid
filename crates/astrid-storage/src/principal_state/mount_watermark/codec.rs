@@ -2,6 +2,15 @@
 use vstd::prelude::*;
 
 verus! {
+
+/// Reject an observation that moves below the selected allocator floor.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn mount_watermark_covers(floor: (u64,u64), observed: (u64,u64)) -> (yes: bool)
+    ensures yes == (observed.0 == floor.0 && observed.1 >= floor.1 && observed.0 < (1u64 << 58)),
+{
+    observed.0 == floor.0 && observed.1 >= floor.1 && observed.0 < (1u64 << 58)
+}
+
 // UUID version 8 distinguishes this sequence from previously issued v4 IDs.
 // Put the two highest sequence bits above the RFC variant field.
 #[cfg(any(unix, windows, verus_keep_ghost))]

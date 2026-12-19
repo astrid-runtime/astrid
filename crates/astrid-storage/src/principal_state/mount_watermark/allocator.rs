@@ -101,10 +101,24 @@ impl NativeMountAllocator {
     /// Returns an error for absent or mismatched namespace, changed store
     /// identity, exhausted sequence, or a failed storage operation.
     pub async fn reserve(&self) -> StorageResult<StorageMountId> {
+        let observed = self.read_watermark().await?;
+        self.reserve_at_or_above(observed, observed).await
+    }
+
+    async fn reserve_at_or_above(
+        &self,
+        mut floor: MountWatermark,
+        mut observed: MountWatermark,
+    ) -> StorageResult<StorageMountId> {
         loop {
-            let observed = self.store.mount_watermark().await?.ok_or_else(|| {
-                StorageError::Internal("mount namespace is not initialized".to_owned())
-            })?;
+            if !super::codec::mount_watermark_covers(
+                (floor.namespace(), floor.sequence()),
+                (observed.namespace(), observed.sequence()),
+            ) {
+                return Err(StorageError::Internal(
+                    "mount watermark changed namespace or moved backwards".to_owned(),
+                ));
+            }
             let registry = self.registry_root.clone();
             let registry_identity = self.registry_identity;
             let home = self.home.clone();
@@ -124,7 +138,16 @@ impl NativeMountAllocator {
             if let Some(next) = self.store.advance_mount_watermark(observed).await? {
                 return Ok(encode_mount_id(next));
             }
+            floor = observed;
+            observed = self.read_watermark().await?;
         }
+    }
+
+    async fn read_watermark(&self) -> StorageResult<MountWatermark> {
+        self.store
+            .mount_watermark()
+            .await?
+            .ok_or_else(|| StorageError::Internal("mount namespace is not initialized".to_owned()))
     }
 }
 
