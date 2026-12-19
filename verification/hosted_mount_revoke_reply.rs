@@ -64,15 +64,17 @@ fn correlate_explicit_mount_retirement_reply<Body, Envelope, Render, Refuse, Wra
 }
 
 // The bus offer carries the event constructed from this revoke's serialized envelope.
-fn publish_explicit_mount_retirement_reply<Body, Envelope, Payload, Event, Error, Render, Refuse, Wrap, Encode, Make, Offer>(
+fn publish_explicit_mount_retirement_reply<Body, Envelope, Payload, Recipient, Error, Bus, Guard, Receipt, Render, Refuse, Wrap, Encode, Make, Send>(
     requested: u128, retired: Result<u128, String>, wrong_receipt: String,
     request_id: Option<u64>, render: Render, refuse: Refuse, wrap: Wrap,
-    encode: Encode, make: Make, offer: Offer,
+    encode: Encode, make: Make, bus: &Bus, configured: Option<u64>, publisher: u64,
+    public_transport: bool, guard: Option<Guard>, allocated_sequence: u64, send: Send,
 ) -> (sent: bool)
     where Render: FnOnce(u128) -> Body, Refuse: FnOnce(String) -> Body,
         Wrap: FnOnce(Option<u64>, Body) -> Envelope,
         Encode: FnOnce(Envelope) -> Result<Payload, Error>,
-        Make: FnOnce(Payload) -> Event, Offer: FnOnce(Event),
+        Make: FnOnce(Payload) -> MountReplyEvent<Payload, Recipient>,
+        Send: FnOnce(&Bus, MountReplyEvent<Payload, Recipient>) -> Receipt,
     requires
         retired == Ok(requested) ==> render.requires((requested,)),
         retired matches Ok(id) && id != requested ==> refuse.requires((wrong_receipt,)),
@@ -80,13 +82,17 @@ fn publish_explicit_mount_retirement_reply<Body, Envelope, Payload, Event, Error
         forall|body: Body| wrap.requires((request_id, body)),
         forall|value: Envelope| encode.requires((value,)),
         forall|payload: Payload| make.requires((payload,)),
-        forall|event: Event| offer.requires((event,)),
+        forall|event: MountReplyEvent<Payload, Recipient>| send.requires((bus, event)),
+        forall|payload: Payload, event: MountReplyEvent<Payload, Recipient>|
+            #[trigger] make.ensures((payload,), event) ==> event.body == payload,
     ensures
-        sent ==> exists|body: Body, envelope: Envelope, payload: Payload, event: Event|
+        sent ==> exists|body: Body, envelope: Envelope, payload: Payload, event: MountReplyEvent<Payload, Recipient>|
             #[trigger] wrap.ensures((request_id, body), envelope)
             && #[trigger] encode.ensures((envelope,), Ok(payload))
             && #[trigger] make.ensures((payload,), event)
-            && #[trigger] offer.ensures((event,), ())
+            && event.body == payload
+            && (configured == Some(publisher) && public_transport && guard.is_some() ==>
+                mount_reply_broadcast_evidence(bus, event, configured, allocated_sequence, send))
             && match retired {
                 Ok(id) if id == requested => render.ensures((requested,), body),
                 Ok(_) => refuse.ensures((wrong_receipt,), body),
@@ -99,9 +105,27 @@ fn publish_explicit_mount_retirement_reply<Body, Envelope, Payload, Event, Error
     let envelope = correlate_explicit_mount_retirement_reply(
         requested, retired, wrong_receipt, request_id, render, refuse, wrap,
     );
+    let offer = |event: MountReplyEvent<Payload, Recipient>|
+        requires forall|candidate: MountReplyEvent<Payload, Recipient>| send.requires((bus, candidate)),
+        ensures configured == Some(publisher) && public_transport && guard.is_some() ==>
+            mount_reply_broadcast_evidence(bus, event, configured, allocated_sequence, send),
+    {
+        let (receipt, Ghost(queued)) = broadcast_explicit_mount_reply(
+            bus, event, configured, publisher, public_transport, guard, allocated_sequence, send,
+        );
+        proof {
+            if configured == Some(publisher) && public_transport && guard.is_some() {
+                let observed = receipt.unwrap();
+                let queued = queued.unwrap();
+                assert(mount_reply_broadcast_evidence(bus, event, configured, allocated_sequence, send)) by {
+                    assert(send.ensures((bus, queued), observed));
+                }
+            }
+        }
+    };
     let publish = |payload: Payload|
-        requires make.requires((payload,)), forall|event: Event| offer.requires((event,)),
-        ensures exists|event: Event| #[trigger] make.ensures((payload,), event)
+        requires make.requires((payload,)), forall|event: MountReplyEvent<Payload, Recipient>| offer.requires((event,)),
+        ensures exists|event: MountReplyEvent<Payload, Recipient>| #[trigger] make.ensures((payload,), event)
             && #[trigger] offer.ensures((event,), ()),
     {
         crate::hosted_broker_reply::reply_recipient::publish_reply_event(payload, make, offer);
@@ -118,13 +142,15 @@ fn publish_explicit_mount_retirement_reply<Body, Envelope, Payload, Event, Error
             let payload = choose|payload: Payload| #[trigger] encode.ensures((envelope,), Ok(payload))
                 && #[trigger] publish.ensures((payload,), ());
             assert(publish.ensures((payload,), ()));
-            let event = choose|event: Event| #[trigger] make.ensures((payload,), event)
+            let event = choose|event: MountReplyEvent<Payload, Recipient>| #[trigger] make.ensures((payload,), event)
                 && #[trigger] offer.ensures((event,), ());
-            assert(exists|rendered: Body, framed: Envelope, value: Payload, offered: Event|
+            assert(exists|rendered: Body, framed: Envelope, value: Payload, offered: MountReplyEvent<Payload, Recipient>|
                 #[trigger] wrap.ensures((request_id, rendered), framed)
                 && #[trigger] encode.ensures((framed,), Ok(value))
                 && #[trigger] make.ensures((value,), offered)
-                && #[trigger] offer.ensures((offered,), ())
+                && offered.body == value
+                && (configured == Some(publisher) && public_transport && guard.is_some() ==>
+                    mount_reply_broadcast_evidence(bus, offered, configured, allocated_sequence, send))
                 && match retired {
                     Ok(id) if id == requested => render.ensures((requested,), rendered),
                     Ok(_) => refuse.ensures((wrong_receipt,), rendered),
@@ -133,6 +159,9 @@ fn publish_explicit_mount_retirement_reply<Body, Envelope, Payload, Event, Error
                 assert(wrap.ensures((request_id, body), envelope));
                 assert(encode.ensures((envelope,), Ok(payload)));
                 assert(make.ensures((payload,), event) && offer.ensures((event,), ()));
+                if configured == Some(publisher) && public_transport && guard.is_some() {
+                    assert(mount_reply_broadcast_evidence(bus, event, configured, allocated_sequence, send));
+                }
             }
         } else {
             let error = choose|error: Error| #[trigger] encode.ensures((envelope,), Err(error));
@@ -154,6 +183,18 @@ struct MountReplyEvent<Body, Recipient> {
     recipient: Recipient,
     stamp: Option<u64>,
     sequence: u64,
+}
+
+spec fn mount_reply_broadcast_evidence<Payload, Recipient, Bus, Receipt, Send>(
+    bus: &Bus, offered: MountReplyEvent<Payload, Recipient>, configured: Option<u64>,
+    allocated_sequence: u64, send: Send,
+) -> bool
+    where Send: FnOnce(&Bus, MountReplyEvent<Payload, Recipient>) -> Receipt,
+{
+    exists|queued: MountReplyEvent<Payload, Recipient>, receipt: Receipt|
+        #[trigger] send.ensures((bus, queued), receipt)
+        && queued.body == offered.body && queued.recipient == offered.recipient
+        && queued.stamp == configured && queued.sequence == allocated_sequence
 }
 
 fn broadcast_explicit_mount_reply<Body, Recipient, Bus, Guard, Receipt, Send>(

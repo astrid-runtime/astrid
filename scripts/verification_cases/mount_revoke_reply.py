@@ -7,6 +7,17 @@ from .common import replace_once
 
 def defects():
     yield (
+        "mount reply publication skips the checked broadcast",
+        Path("verification/hosted_mount_revoke_reply.rs"),
+        lambda text: replace_once(
+            text,
+            "        let (receipt, Ghost(queued)) = broadcast_explicit_mount_reply(\n"
+            "            bus, event, configured, publisher, public_transport, guard, allocated_sequence, send,\n"
+            "        );",
+            "        let (receipt, Ghost(queued)) = (None::<Receipt>, Ghost(None::<MountReplyEvent<Payload, Recipient>>));",
+        ),
+    )
+    yield (
         "mount reply enqueues with the offered sequence instead of the bus allocation",
         Path("verification/hosted_mount_revoke_reply.rs"),
         lambda text: replace_once(
