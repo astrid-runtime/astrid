@@ -127,6 +127,7 @@ jobs:
             "native::tests::native_ingress_rechecks_the_device_after_waiting_for_capacity"
             "admin_client::tests::native_retired_mount_refusal_reaches_only_the_matching_request"
             "native::tests::native_mount_management_queue_requires_its_bus_publisher"
+            "native::egress::tests::native_mount_refusal_keeps_payload_and_charge_through_a_busy_queue"
           )
           for test in "${tests[@]}"; do
             if ! grep -Fxq -- "$test: test" <<< "$discovered"; then

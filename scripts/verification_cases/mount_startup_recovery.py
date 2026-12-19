@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "retired mount reply charges the wire body instead of its serialized payload",
+        Path("verification/hosted_mount_registry_history.rs"),
+        lambda text: replace_once(
+            text,
+            "        Some(payload.len()), response_topic.as_bytes().len(), principal_bytes,",
+            "        Some(encoded.len()), response_topic.as_bytes().len(), principal_bytes,",
+        ),
+    )
+    yield (
         "native delivery stops charging the envelope overhead",
         Path("crates/astrid-uplink/src/native/delivery_queue.rs"),
         lambda text: replace_once(

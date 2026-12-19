@@ -600,3 +600,77 @@ fn hosted_audit_egress_requires_a_kernel_reply_and_the_request_owner() {
     assert!(selected_queue.try_recv().is_ok());
     assert!(matches!(peer_queue.try_recv(), Err(TryRecvError::Empty)));
 }
+
+#[tokio::test]
+async fn native_mount_refusal_keeps_payload_and_charge_through_a_busy_queue() {
+    use astrid_core::kernel_api::{AdminKernelResponse, AdminResponseBody, AdminRetirementReply};
+    use tokio::io::AsyncReadExt;
+
+    let (bus, publisher) = EventBus::new_hosted_kernel();
+    let bus = Arc::new(bus);
+    let registry = Registry::install(&bus);
+    let owner = RequestOwnerId::generate();
+    let uid = PrincipalUid::from_bytes([1; 32]);
+    let device = DeviceStamp::default();
+    let subscription = registry.subscribe_bound("alice".into(), Some(uid), device, owner);
+    let queue = subscription
+        .egress_queue(owner, "alice", Some(uid), device)
+        .unwrap();
+    let prior = event();
+    queue.enqueue(prior.clone(), 17);
+
+    let topic = Topic::admin_response("storage.mount.revoke");
+    let response = AdminRetirementReply {
+        response: AdminKernelResponse::for_request(
+            Some("retired-mount".into()),
+            AdminResponseBody::Error("mount lease was not found".into()),
+        ),
+        self_retirement: None,
+    };
+    let payload = serde_json::to_value(response).unwrap();
+    let mut message = IpcMessage::new(
+        topic.clone(),
+        IpcPayload::RawJson(payload.clone()),
+        uuid::Uuid::nil(),
+    )
+    .with_principal("alice")
+    .with_request_owner(owner);
+    message.transport_principal_uid = Some(*uid.as_bytes());
+    let _ = publisher.publish(
+        &bus,
+        AstridEvent::Ipc {
+            metadata: EventMetadata::new("kernel_router"),
+            message,
+        },
+    );
+
+    let charge = serde_json::to_vec(&payload).unwrap().len() + topic.as_str().len() + 5 + 1024;
+    assert_eq!(
+        queue.state.lock().unwrap().events.retained_size(),
+        (2, 17 + charge)
+    );
+    let first = queue.try_recv().unwrap();
+    assert!(Arc::ptr_eq(first.event(), &prior));
+    assert_eq!(
+        queue.state.lock().unwrap().events.retained_size(),
+        (1, charge)
+    );
+    let reply = queue.try_recv().unwrap();
+    assert_eq!(queue.state.lock().unwrap().events.retained_size(), (0, 0));
+    let AstridEvent::Ipc { message, .. } = reply.event().as_ref() else {
+        panic!("expected mount reply");
+    };
+
+    let (mut writer, mut reader) = tokio::io::duplex(1024);
+    crate::native::write_message(&mut writer, message)
+        .await
+        .unwrap();
+    drop(writer);
+    let size = reader.read_u32().await.unwrap() as usize;
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).await.unwrap();
+    assert_eq!(bytes.len(), size);
+    let frame: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(frame["payload"], payload);
+    assert_eq!(frame["topic"], topic.as_str());
+}

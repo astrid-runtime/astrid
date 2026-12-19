@@ -553,6 +553,10 @@ fn record_selected_mount_removal<Table, G, L, Remove>(
 // its read guard. Compose that observation with history after live retirement.
 type RetiredMountReplies = (Result<(), String>, Result<(), String>, Result<(), String>);
 
+// The codec supplies both the serialized payload measured by egress and the
+// complete frame body written by the socket, for the same refusal.
+type EncodedMountReply = (Vec<u8>, Vec<u8>);
+
 spec fn mount_reply_frame_body(bytes: &[u8], limit: usize, body: &[u8]) -> bool {
     &&& bytes.len() >= 4
     &&& crate::native_frame_segments::declared(bytes@) <= limit
@@ -571,7 +575,6 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     bytes: &'a [u8], counts: &[usize], limit: usize,
     mut queue: crate::native_delivery_queue::DeliveryQueue<(Vec<u8>, Option<u64>)>,
     ahead: usize, queue_slots: usize, queue_budget: usize,
-    payload_bytes: Option<usize>,
     configured_publisher: Option<u64>, presented_publisher: Option<u64>,
     captured_owner: Option<u128>, socket_owner: u128,
     offered: &crate::native_recipient::Address<'_>, socket: &crate::native_recipient::Address<'_>,
@@ -586,7 +589,7 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
         ReadAfter: FnOnce(&Table, &Guard, &u128) -> Option<u64>,
         Get: FnOnce(&Table, &u128) -> Option<Row>, CopyLease: FnOnce(&Row) -> u64,
         Authorize: FnOnce(u64) -> Result<u64, String>,
-        Encode: FnOnce(&RetiredMountReplies) -> Option<Vec<u8>>,
+        Encode: FnOnce(&RetiredMountReplies) -> Option<EncodedMountReply>,
         Flush: FnOnce() -> Result<Option<()>, u8>,
         Decode: FnOnce(&'a [u8]) -> Option<(&'a str, Option<&'a str>, RetiredMountReplies)>,
     requires
@@ -596,10 +599,10 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
         forall|body: &'a [u8]| mount_reply_frame_body(bytes, limit, body)
             ==> #[trigger] decode.requires((body,)),
         encode.requires((&(Err(missing_mount), Err(missing_sync), Err(missing_revoke)),)),
-        forall|replies: &RetiredMountReplies, encoded: Vec<u8>, body: &'a [u8],
+        forall|replies: &RetiredMountReplies, encoded: EncodedMountReply, body: &'a [u8],
             topic: &'a str, id: Option<&'a str>, decoded: RetiredMountReplies|
             #![trigger encode.ensures((replies,), Some(encoded)), decode.ensures((body,), Some((topic, id, decoded)))]
-            encode.ensures((replies,), Some(encoded)) && body@ == encoded@
+            encode.ensures((replies,), Some(encoded)) && body@ == encoded.1@
             && decode.ensures((body,), Some((topic, id, decoded))) ==> decoded == *replies,
         before.get(retired) == Some(allocation),
         lookup.requires((table, guard, &retired)),
@@ -635,10 +638,6 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
                 || response_topic.spec_bytes() == b"astrid.v1.admin.response.storage.mount.sync"@
                 || response_topic.spec_bytes() == b"astrid.v1.admin.response.storage.mount.revoke"@)
             && !queue.terminal() && ahead < queue_slots
-            && queue.retained() + crate::native_delivery_queue::estimated_charge(
-                payload_bytes, response_topic.spec_bytes().len() as usize,
-                match offered.principal { Some(principal) => principal.len(), None => 0 },
-            ) <= queue_budget
             && configured_publisher.is_some() && presented_publisher == configured_publisher
             && captured_owner == Some(socket_owner)
             && crate::native_recipient::present_equal(offered.principal, socket.principal)
@@ -653,10 +652,14 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
             && replies == (Err(missing_mount), Err(missing_sync), Err(missing_revoke))
             && (exists|used: int| 0 <= used <= counts.len()
                 && crate::hosted_broker_reply::mount_sync_written(counts@.take(used)) == bytes.len())
-            && exists|body: &'a [u8], topic: &'a str, id: &'a str, encoded: Vec<u8>|
+            && exists|body: &'a [u8], topic: &'a str, id: &'a str, encoded: EncodedMountReply|
                 #![trigger decode.ensures((body,), Some((topic, Some(id), replies))), encode.ensures((&replies,), Some(encoded))]
                 decode.ensures((body,), Some((topic, Some(id), replies)))
-                && encode.ensures((&replies,), Some(encoded)) && body@ == encoded@
+                && encode.ensures((&replies,), Some(encoded)) && body@ == encoded.1@
+                && queue.retained() + crate::native_delivery_queue::estimated_charge(
+                    Some(encoded.0.len()), response_topic.spec_bytes().len() as usize,
+                    match offered.principal { Some(principal) => principal.len(), None => 0 },
+                ) <= queue_budget
                 && mount_reply_frame_body(bytes, limit, body)
                 && topic@ == response_topic@ && id@ == request_id@
         &&& get.ensures((table, &retired), None)
@@ -723,7 +726,7 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     {
         return Ok(None);
     }
-    let Some(encoded) = encode(&replies) else { return Ok(None); };
+    let Some((payload, encoded)) = encode(&replies) else { return Ok(None); };
     let Some(prefix) = crate::native_frame_segments::body_prefix(encoded.as_slice()) else { return Ok(None); };
     if !crate::native_topic_policy::requires_mount_reply_publisher(response_topic.as_bytes()) {
         return Ok(None);
@@ -743,7 +746,7 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     let ghost published = (encoded, stamp);
     let principal_bytes = match offered.principal { Some(principal) => principal.len(), None => 0 };
     let charged = crate::native_delivery_queue::frame_charge(
-        payload_bytes, response_topic.as_bytes().len(), principal_bytes,
+        Some(payload.len()), response_topic.as_bytes().len(), principal_bytes,
     );
     if !queue.enqueue((encoded, stamp), charged, queue_slots, queue_budget, false) {
         return Ok(None);
@@ -819,10 +822,13 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
         let ghost id = reply_id.unwrap();
         assert(decode.ensures((body,), Some((reply_topic, Some(id), *selected))));
         assert(*selected == replies);
-        assert(exists|frame: &'a [u8], topic: &'a str, id: &'a str, emitted: Vec<u8>|
+        assert(exists|frame: &'a [u8], topic: &'a str, id: &'a str, emitted: EncodedMountReply|
             #![trigger decode.ensures((frame,), Some((topic, Some(id), *selected))), encode.ensures((selected,), Some(emitted))]
             decode.ensures((frame,), Some((topic, Some(id), *selected)))
-            && encode.ensures((selected,), Some(emitted)) && frame@ == emitted@
+            && encode.ensures((selected,), Some(emitted)) && frame@ == emitted.1@
+            && retained + crate::native_delivery_queue::estimated_charge(
+                Some(emitted.0.len()), response_topic.spec_bytes().len() as usize, principal_bytes,
+            ) <= queue_budget
             && mount_reply_frame_body(bytes, limit, frame)
             && topic@ == response_topic@ && id@ == request_id@);
     }
