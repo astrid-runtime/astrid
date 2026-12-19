@@ -355,13 +355,13 @@ pub(super) fn read_cold_watermark_delta(
 
 /// Use the production root walker to obtain the cold watermark component
 /// from the exact System owner and root, without an independent component input.
-fn read_watermark_at_cold_system_root<P, Load>(
+pub(super) fn read_watermark_row_at_cold_system_root<P, Load>(
     graph: &Graph<P>, system: &P, root: RootState, load: Load,
     predecessor: &crate::delta_writer::DeltaPredecessor,
     totals: crate::checkpoint_totals::NodeTotals, version: ObjectFormatVersion,
     Ghost(rows): Ghost<Seq<crate::delta_mutation::Mutation>>,
     Ghost(expected): Ghost<Seq<u8>>,
-) -> (out: Result<(u64, u64), ()>)
+) -> (out: Result<Vec<u8>, ()>)
     where Load: Fn(&P, ObjectId) -> Result<std::sync::Arc<ObjectRecord>, ()> + Copy,
     requires
         graph.selected.binding().2 == root,
@@ -377,7 +377,7 @@ fn read_watermark_at_cold_system_root<P, Load>(
         rows[0].value matches Some(crate::checkpoint_value::ValueSlot::Inline(value))
             && value@ == expected && expected.len() == 16,
     ensures
-        out.is_ok() ==> crate::mount_watermark_codec::decoded_mount_watermark(expected) == out.ok(),
+        out matches Ok(value) ==> value@ == expected,
         out.is_ok() ==> exists|record: std::sync::Arc<ObjectRecord>|
             #[trigger] load.ensures((system, graph.component), Ok(record))
             && crate::hosted_record_roundtrip::same_fields(*record, graph.records@[graph.component]),
@@ -421,7 +421,7 @@ fn read_watermark_at_cold_system_root<P, Load>(
         assert(crate::delta_writer::encodes(*loaded, version, predecessor.head,
             predecessor.depth, predecessor.bytes, rows, totals));
     }
-    read_cold_watermark_delta(&loaded, predecessor, totals, version, Ghost(rows), Ghost(expected))
+    read_cold_watermark_row_bytes(&loaded, predecessor, totals, version, Ghost(rows), Ghost(expected))
 }
 
 /// Compose the cold root walk with the arena certification of the records
@@ -483,7 +483,7 @@ fn read_watermark_from_retained_arena<P: Ord, Load>(
         }
         out
     };
-    let out = read_watermark_at_cold_system_root(
+    let out = read_watermark_row_at_cold_system_root(
         graph, system, root, read, predecessor, totals, version, Ghost(rows), Ghost(expected),
     );
     proof {
@@ -494,7 +494,8 @@ fn read_watermark_from_retained_arena<P: Ord, Load>(
             assert(load.ensures((system, graph.component), Ok(record)));
         }
     }
-    out
+    let bytes = out?;
+    crate::mount_watermark_codec::read_mount_watermark_bytes(bytes.as_slice()).ok_or(())
 }
 
 /// Read the mount watermark only from the System root selected by the

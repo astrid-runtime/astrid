@@ -334,16 +334,24 @@ fn replay_post_restart_reservations(
 
 /// Feed the bytes selected by the cold System watermark component into
 /// repeated-boot replay without substituting a separately supplied sequence.
-fn replay_reservations_from_cold_watermark(
+fn replay_reservations_from_cold_watermark<P, Load>(
     namespace: u64, initial: u64, first_attempts: &[ReservationAttempt],
-    component: &crate::ObjectRecord, predecessor: &crate::delta_writer::DeltaPredecessor,
+    graph: &crate::hosted_kv_root_publication::Graph<P>, system: &P, root: RootState, load: Load,
+    predecessor: &crate::delta_writer::DeltaPredecessor,
     totals: crate::checkpoint_totals::NodeTotals, version: crate::ObjectFormatVersion,
     Ghost(rows): Ghost<Seq<crate::delta_mutation::Mutation>>, Ghost(expected): Ghost<Seq<u8>>,
     later_attempts: &[ReservationAttempt],
 ) -> (out: Result<Option<(Vec<(u64, u128)>, Vec<(u64, u128)>)>, ()>)
+    where Load: Fn(&P, ObjectId) -> Result<std::sync::Arc<crate::ObjectRecord>, ()> + Copy,
     requires
+        graph.selected.binding().2 == root,
+        graph.links(*system, graph.selected.binding().1, graph.records@[graph.component], version),
+        forall|id: ObjectId| #[trigger] load.requires((system, id)),
+        forall|id: ObjectId, record: std::sync::Arc<crate::ObjectRecord>|
+            graph.records@.contains_key(id) && #[trigger] load.ensures((system, id), Ok(record))
+                ==> crate::hosted_record_roundtrip::same_fields(*record, graph.records@[id]),
         namespace < (1u64 << 58),
-        crate::delta_writer::encodes(*component, version,
+        crate::delta_writer::encodes(graph.records@[graph.component], version,
             predecessor.head, predecessor.depth, predecessor.bytes, rows, totals),
         rows.len() == 1,
         rows[0].key@ == crate::hosted_mount_generation::mount_watermark_address(),
@@ -360,8 +368,8 @@ fn replay_reservations_from_cold_watermark(
             ==> (#[trigger] first@[i]).0 < (#[trigger] later@[j]).0
                 && first@[i].1 != later@[j].1,
 {
-    let bytes = crate::hosted_kv_root_publication::read_cold_watermark_row_bytes(
-        component, predecessor, totals, version, Ghost(rows), Ghost(expected),
+    let bytes = crate::hosted_kv_root_publication::read_watermark_row_at_cold_system_root(
+        graph, system, root, load, predecessor, totals, version, Ghost(rows), Ghost(expected),
     )?;
     Ok(replay_post_restart_reservations(
         namespace, initial, first_attempts, Some(bytes.as_slice()), later_attempts,

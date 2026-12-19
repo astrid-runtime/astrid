@@ -743,7 +743,9 @@ def defects():
             Path("verification/hosted_kv_root_publication.rs"),
             lambda text: replace_once(
                 text,
+                "    let bytes = out?;\n"
                 "    crate::mount_watermark_codec::read_mount_watermark_bytes(bytes.as_slice()).ok_or(())",
+                "    let bytes = out?;\n"
                 "    let (namespace, sequence) = crate::mount_watermark_codec::read_mount_watermark_bytes(bytes.as_slice()).ok_or(())?;\n"
                 "    Ok((namespace, sequence.wrapping_add(1)))",
             ),
