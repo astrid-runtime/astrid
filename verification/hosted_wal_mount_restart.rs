@@ -794,15 +794,17 @@ fn recover_closure<M:crate::positional_read::Media,E,D,H,A:crate::arena_frame::R
     ensures final(arena).target()==old(arena).target(),
         out matches Err(RecoveryError::Arena(ArenaError::Sync(e))) ==> A::sync_failed(old(arena).target(),e),
         ((out matches Ok((_,r)) && r.flush is StableFile) || (out matches Err(RecoveryError::Closure(crate::frontier::JournalFlush::StableFile,_)))) ==> final(arena).stable()==final(arena).image(),
-        out matches Ok((t,receipt)) ==> receipt.covers(graph.records@,scheme,limit,checksum) &&
-        receipt.target@==final(arena).target() && receipt.image@==final(arena).image() && receipt.start@==old(arena).image().len() &&
-        final(arena).image().take(old(arena).image().len() as int)==old(arena).image() &&
-        crate::closure_walk::closed(p.journal.replacement.commit,Set::empty(),
-            crate::hosted_kv_root_publication::owning_edges(t@),t@.dom()) &&
-        (exists|rank:Map<ObjectId,nat>| rank.dom()==t@.dom() && #[trigger] crate::closure_walk::ranked(
-            crate::hosted_kv_root_publication::owning_edges(t@),Set::empty(),rank)) &&
-        t@.dom()==graph.records@.dom() &&
-        forall|k:ObjectId| #[trigger] t@.contains_key(k) ==> crate::hosted_record_roundtrip::same_fields(t@[k],graph.records@[k]),
+        out matches Ok((_,receipt)) ==> receipt.covers(graph.records@,scheme,limit,checksum),
+        out matches Ok((_,receipt)) ==> receipt.target@==final(arena).target()
+            && receipt.image@==final(arena).image() && receipt.start@==old(arena).image().len(),
+        out.is_ok() ==> final(arena).image().take(old(arena).image().len() as int)==old(arena).image(),
+        out matches Ok((t,_)) ==> crate::closure_walk::closed(p.journal.replacement.commit,Set::empty(),
+            crate::hosted_kv_root_publication::owning_edges(t@),t@.dom()),
+        out matches Ok((t,_)) ==> exists|rank:Map<ObjectId,nat>| rank.dom()==t@.dom() && #[trigger] crate::closure_walk::ranked(
+            crate::hosted_kv_root_publication::owning_edges(t@),Set::empty(),rank),
+        out matches Ok((t,_)) ==> t@.dom()==graph.records@.dom(),
+        out matches Ok((t,_)) ==> forall|k:ObjectId| #[trigger] t@.contains_key(k)
+            ==> crate::hosted_record_roundtrip::same_fields(t@[k],graph.records@[k]),
         ((out matches Err(RecoveryError::References(_))) || (out matches Err(RecoveryError::Compression(_,_)))) ==> final(arena).image()==old(arena).image(),
         out matches Err(RecoveryError::Closure(_,_)) ==> final(arena).image().take(old(arena).image().len() as int)==old(arena).image() &&
             forall|i:int| 0<=i<p.rows@.len() ==> #[trigger] arena_contains(p.rows@[i].1@,final(arena).image(),old(arena).image().len()),
