@@ -155,6 +155,31 @@ fn last_projection_release_fences_its_original_row<Fence: FnOnce(&u64)>(
     )
 }
 
+// Consume the exact count observation before consulting the captured cache row.
+fn projection_count_and_fence_use_the_same_row<Fence: FnOnce(&u64)>(
+    selected: u64, observed: Result<u64, u64>, current: Option<u64>, fence: Fence,
+) -> (outcome: Result<bool, u64>)
+    requires observed == Ok(1) && current == Some(selected) ==> fence.requires((&selected,)),
+    ensures outcome == match observed {
+        Err(count) => Err(count),
+        Ok(previous) => Ok(previous == 1 && current == Some(selected)),
+    },
+    outcome == Ok(true) ==> fence.ensures((&selected,), ()),
+{
+    crate::process_projection_release::release_reference(
+        &current, &selected, &selected,
+        |row: &u64| -> (count: Result<u64, u64>)
+            requires *row == selected,
+            ensures count == observed,
+        { observed },
+        |cache: &Option<u64>, key: &u64, row: &u64| -> (same: bool)
+            requires *cache == current, *key == selected, *row == selected,
+            ensures same == (current == Some(selected)),
+        { *cache == Some(*row) },
+        fence,
+    )
+}
+
 // A failed teardown fences its original row and does not authorize eviction.
 fn failed_projection_teardown_fences_original_row<P, Failed: FnOnce(&P)>(
     selected: &P, failed: Failed,

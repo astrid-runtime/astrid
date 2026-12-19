@@ -905,12 +905,26 @@ pub(crate) fn projection_mount(
         Box::pin(async move {
             {
                 let projections = projections.lock().await;
-                let previous_refs = match cleanup_projection.refs.fetch_update(
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                    projection_release::decrement_refs,
+                match projection_release::release_reference(
+                    &*projections,
+                    &key,
+                    &cleanup_projection,
+                    |selected| {
+                        selected.refs.fetch_update(
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                            projection_release::decrement_refs,
+                        )
+                    },
+                    |cache, key, selected| {
+                        cache
+                            .get(key)
+                            .is_some_and(|current| Arc::ptr_eq(current, selected))
+                    },
+                    |selected| selected.closing.store(true, Ordering::Release),
                 ) {
-                    Ok(previous_refs) => previous_refs,
+                    Ok(true) => {},
+                    Ok(false) => return true,
                     Err(current_refs) => {
                         tracing::error!(
                             ?key,
@@ -919,20 +933,6 @@ pub(crate) fn projection_mount(
                         );
                         return false;
                     },
-                };
-                if !projection_release::fence_last_reference(
-                    &*projections,
-                    &key,
-                    &cleanup_projection,
-                    previous_refs,
-                    |cache, key, selected| {
-                        cache
-                            .get(key)
-                            .is_some_and(|current| Arc::ptr_eq(current, selected))
-                    },
-                    |selected| selected.closing.store(true, Ordering::Release),
-                ) {
-                    return true;
                 }
             }
             let cleanup_ok = (cleanup_projection.cleanup)().await;

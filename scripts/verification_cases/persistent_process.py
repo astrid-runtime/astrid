@@ -313,6 +313,15 @@ def defects():
     )
     projection_release = Path("crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs")
     yield (
+        "Final projection release substitutes one for the observed prior count",
+        projection_release,
+        lambda text: replace_once(
+            text,
+            "    let admitted = fence_last_reference(cache, key, selected, previous, matches, fence);",
+            "    let admitted = fence_last_reference(cache, key, selected, 1, matches, fence);",
+        ),
+    )
+    yield (
         "Last projection release may fence a different cached generation",
         projection_release,
         lambda text: replace_once(

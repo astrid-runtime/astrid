@@ -36,6 +36,38 @@ pub(super) fn fence_last_reference<Cache, Key, P: ?Sized, Matches, Fence>(
     true
 }
 
+/// Consume one reference on the same row examined by the final-close gate.
+pub(super) fn release_reference<Cache, Key, P: ?Sized, Decrement, Matches, Fence>(
+    cache: &Cache, key: &Key, selected: &P, decrement: Decrement, matches: Matches, fence: Fence,
+) -> (outcome: Result<bool, u64>)
+    where Decrement: FnOnce(&P) -> Result<u64, u64>,
+        Matches: FnOnce(&Cache, &Key, &P) -> bool, Fence: FnOnce(&P),
+    requires decrement.requires((selected,)),
+        decrement.ensures((selected,), Ok(1)) ==> matches.requires((cache, key, selected)),
+        decrement.ensures((selected,), Ok(1)) && matches.ensures((cache, key, selected), true)
+            ==> fence.requires((selected,)),
+    ensures match outcome {
+        Err(count) => decrement.ensures((selected,), Err(count)),
+        Ok(admitted) => exists|previous: u64|
+            #[trigger] decrement.ensures((selected,), Ok(previous))
+            && (previous != 1 ==> !admitted)
+            && (previous == 1 ==> matches.ensures((cache, key, selected), admitted))
+            && (admitted ==> fence.ensures((selected,), ())),
+    },
+{
+    let previous = decrement(selected)?;
+    let admitted = fence_last_reference(cache, key, selected, previous, matches, fence);
+    proof {
+        assert(exists|count: u64| #[trigger] decrement.ensures((selected,), Ok(count))
+            && (count != 1 ==> !admitted)
+            && (count == 1 ==> matches.ensures((cache, key, selected), admitted))
+            && (admitted ==> fence.ensures((selected,), ()))) by {
+            assert(decrement.ensures((selected,), Ok(previous)));
+        }
+    }
+    Ok(admitted)
+}
+
 /// Only a selected entry without a cleanup fence may be reused.
 pub(super) fn reuse_projection<P>(selected: Option<P>, cleanup_failed: bool)
     -> (reusable: Option<P>)
