@@ -254,7 +254,9 @@ it to the scoped writer, where the existing per-poll authority checks apply.
 The queue proof checks the transitions serialized by the lock. The runtime
 regression polls the native receiver to Pending, then separately admits a
 frame or overflows an empty queue. It requires a wake, exact frame identity on
-admission, and a lagged result with empty retained state on overflow. The
-Tokio wake contract and the adapter's mutex custody are source-level
+admission, and a lagged result with empty retained state on overflow. Another
+regression drops a notified receive before its next poll and checks that its
+replacement dequeues the same frame once, ahead of a later publication, with
+the expected retained charge at each step. The Tokio wake contract and the adapter's mutex custody are source-level
 correspondence arguments. Cancellation at socket and dispatcher boundaries,
 native codec refinement, and live registry history remain separate obligations.

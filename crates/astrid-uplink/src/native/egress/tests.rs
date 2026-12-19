@@ -207,6 +207,45 @@ async fn waiting_native_writer_observes_queue_admission_and_overflow() {
 }
 
 #[tokio::test]
+async fn cancelled_native_dequeue_leaves_notified_frame_for_its_replacement() {
+    use std::future::{Future, poll_fn};
+    use std::task::Poll;
+
+    let queue = EgressQueue::new(
+        "alice".into(),
+        None,
+        DeviceStamp::default(),
+        RequestOwnerId::generate(),
+    );
+    let first = event();
+    let second = event();
+    {
+        let mut cancelled = std::pin::pin!(queue.recv());
+        poll_fn(|cx| {
+            assert!(cancelled.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+
+        // Notify the suspended receive, then drop it before it can dequeue.
+        queue.enqueue(first.clone(), 17);
+    }
+    queue.enqueue(second.clone(), 29);
+    assert_eq!(queue.state.lock().unwrap().events.retained_size(), (2, 46));
+
+    let received = tokio::time::timeout(std::time::Duration::from_secs(2), queue.recv())
+        .await
+        .expect("replacement receive finds the original frame")
+        .unwrap();
+    assert!(Arc::ptr_eq(received.event(), &first));
+    assert_eq!(queue.state.lock().unwrap().events.retained_size(), (1, 29));
+    let received = queue.try_recv().unwrap();
+    assert!(Arc::ptr_eq(received.event(), &second));
+    assert!(matches!(queue.try_recv(), Err(TryRecvError::Empty)));
+    assert_eq!(queue.state.lock().unwrap().events.retained_size(), (0, 0));
+}
+
+#[tokio::test]
 async fn request_owned_event_reaches_only_the_originating_connection() {
     let bus = Arc::new(EventBus::new());
     let registry = Registry::install(&bus);

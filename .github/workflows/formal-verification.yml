@@ -129,6 +129,7 @@ jobs:
             "native::tests::native_mount_management_queue_requires_its_bus_publisher"
             "native::egress::tests::native_mount_refusal_keeps_payload_and_charge_through_a_busy_queue"
             "native::egress::tests::waiting_native_writer_observes_queue_admission_and_overflow"
+            "native::egress::tests::cancelled_native_dequeue_leaves_notified_frame_for_its_replacement"
           )
           for test in "${tests[@]}"; do
             if ! grep -Fxq -- "$test: test" <<< "$discovered"; then
