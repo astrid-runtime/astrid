@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "mount dispatch drops the requester from an approved authorization",
+        Path("crates/astrid-kernel/src/kernel_router/admin/storage_mount_handlers/authority.rs"),
+        lambda text: replace_once(
+            text,
+            "        Some(a) => project(a),",
+            "        Some(a) => (project(a).0,None),",
+        ),
+    )
+    yield (
         "mount dispatch grants full authority without an approved policy view",
         Path("crates/astrid-kernel/src/kernel_router/admin/storage_mount_handlers/authority.rs"),
         lambda text: replace_once(
@@ -20,8 +29,8 @@ def defects():
         Path("verification/hosted_wal_mount_startup.rs"),
         lambda text: replace_once(
             text,
-            "        { approved.allows(name.as_bytes()) };",
-            "        { false };",
+            "                { view.allows(name.as_bytes()) };",
+            "                { false };",
         ),
     )
     yield (

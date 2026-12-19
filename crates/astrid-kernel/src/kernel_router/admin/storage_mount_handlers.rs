@@ -15,8 +15,11 @@ pub(super) async fn dispatch(
     authorization: Option<&AuthorizedRequest>,
     request: AdminRequestKind,
 ) -> AdminResponseBody {
-    let check = authorization.map(AuthorizedRequest::capability_check);
-    let grants = authority::grants_for(check.as_ref(), |approved, name| approved.has(name));
+    let (grants, captured) = authority::dispatch_authority(authorization, |approved| {
+        let check = approved.capability_check();
+        let grants = authority::grants_for(Some(&check), |check, name| check.has(name));
+        (grants, approved.mount_requester.map(|uid| uid.0))
+    });
     match request {
         AdminRequestKind::StorageMountIssue {
             view,
@@ -53,8 +56,6 @@ pub(super) async fn dispatch(
             )
         },
         AdminRequestKind::StorageMountSync { mount_id } => {
-            let captured =
-                authorization.and_then(|request| request.mount_requester.map(|uid| uid.0));
             let Some((requester, mount_id, cross_owner)) =
                 authority::mutation_inputs(captured, mount_id, &grants)
             else {
@@ -76,8 +77,6 @@ pub(super) async fn dispatch(
             )
         },
         AdminRequestKind::StorageMountRevoke { mount_id } => {
-            let captured =
-                authorization.and_then(|request| request.mount_requester.map(|uid| uid.0));
             let Some((requester, mount_id, cross_owner)) =
                 authority::mutation_inputs(captured, mount_id, &grants)
             else {

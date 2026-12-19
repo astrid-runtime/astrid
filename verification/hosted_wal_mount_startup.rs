@@ -580,21 +580,6 @@ impl ReplayedMountStartup {
             return Err(());
         }
         let snapshot=policy(caller,requested,transport_uid)?;
-        let effective=|approved:&RestartMountPolicy<'a>,name:&str| -> (allowed:bool)
-            ensures allowed==approved.permits(name.spec_bytes()),
-        { approved.allows(name.as_bytes()) };
-        let grants=crate::mount_management_authority::grants_for(Some(&snapshot),effective);
-        assert(effective.ensures((&snapshot,"storage:mount",),grants.full));
-        let ghost (read_cap,system_read)=choose|read:bool,system:bool|
-            effective.ensures((&snapshot,"storage:mount:read",),read)
-                && effective.ensures((&snapshot,"storage:mount:system:read",),system) && grants.read==(read || system);
-        assert(grants.read==(snapshot.permits("storage:mount:read".spec_bytes())
-            || snapshot.permits("storage:mount:system:read".spec_bytes())));
-        let ghost (write_cap,system_write)=choose|write:bool,system:bool|
-            effective.ensures((&snapshot,"storage:mount:write",),write)
-                && effective.ensures((&snapshot,"storage:mount:system:write",),system) && grants.write==(write || system);
-        assert(grants.write==(snapshot.permits("storage:mount:write".spec_bytes())
-            || snapshot.permits("storage:mount:system:write".spec_bytes())));
         crate::management_caller_uid::finish_management(caller,transport_uid,retiring,after_policy)
             .map_err(|_| ())?;
         let namespace=self.floor.namespace;
@@ -629,6 +614,36 @@ impl ReplayedMountStartup {
             |_:()| -> (reply:Result<(),bool>) ensures reply==Err(false) { Err(false) },
         );
         let captured=crate::management_caller_uid::capture_mount(true,caller,transport_uid,directory);
+        let carried=(snapshot,captured);
+        let (grants,captured)=crate::mount_management_authority::dispatch_authority(
+            Some(&carried),
+            |approved:&(RestartMountPolicy<'a>,Option<Option<[u8;32]>>)| -> (out:(crate::mount_management_authority::MountGrants,Option<Option<[u8;32]>>))
+                ensures out.1==approved.1,
+                    out.0.full==approved.0.permits("storage:mount".spec_bytes()),
+                    out.0.read==(approved.0.permits("storage:mount:read".spec_bytes())
+                        || approved.0.permits("storage:mount:system:read".spec_bytes())),
+                    out.0.write==(approved.0.permits("storage:mount:write".spec_bytes())
+                        || approved.0.permits("storage:mount:system:write".spec_bytes())),
+            {
+                let snapshot=&approved.0;
+                let effective=|view:&RestartMountPolicy<'a>,name:&str| -> (allowed:bool)
+                    ensures allowed==view.permits(name.spec_bytes()),
+                { view.allows(name.as_bytes()) };
+                let grants=crate::mount_management_authority::grants_for(Some(snapshot),effective);
+                assert(effective.ensures((snapshot,"storage:mount",),grants.full));
+                let ghost (read_cap,system_read)=choose|read:bool,system:bool|
+                    effective.ensures((snapshot,"storage:mount:read",),read)
+                        && effective.ensures((snapshot,"storage:mount:system:read",),system) && grants.read==(read || system);
+                assert(grants.read==(snapshot.permits("storage:mount:read".spec_bytes())
+                    || snapshot.permits("storage:mount:system:read".spec_bytes())));
+                let ghost (write_cap,system_write)=choose|write:bool,system:bool|
+                    effective.ensures((snapshot,"storage:mount:write",),write)
+                        && effective.ensures((snapshot,"storage:mount:system:write",),system) && grants.write==(write || system);
+                assert(grants.write==(snapshot.permits("storage:mount:write".spec_bytes())
+                    || snapshot.permits("storage:mount:system:write".spec_bytes())));
+                (grants,approved.1)
+            },
+        );
         let (sync,revoke)=match crate::mount_management_authority::mutation_inputs(captured,requested,&grants) {
             None => (Err(true),Err(true)),
             Some((requester,requested,cross_owner)) => {

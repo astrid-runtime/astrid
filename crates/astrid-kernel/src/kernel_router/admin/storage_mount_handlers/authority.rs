@@ -82,6 +82,23 @@ pub(super) fn grants_for<A,Has>(approved:Option<&A>,has:Has) -> (out:MountGrants
     out
 }
 
+/// Project both dispatch inputs from a single approved request.
+pub(super) fn dispatch_authority<A,U,Project>(
+    approved:Option<&A>,project:Project,
+) -> (out:(MountGrants,Option<Option<U>>))
+    where Project:FnOnce(&A)->(MountGrants,Option<Option<U>>),
+    requires approved matches Some(a) ==> project.requires((a,)),
+    ensures match approved {
+        None => !out.0.full && !out.0.read && !out.0.write && out.1.is_none(),
+        Some(a) => project.ensures((a,),out),
+    },
+{
+    match approved {
+        None => (MountGrants {full:false,read:false,write:false},None),
+        Some(a) => project(a),
+    }
+}
+
 /// Bind the captured requester, requested mount and write authority for sync and revoke.
 #[expect(clippy::option_option, reason = "distinguish non-mount admission from a mount without a UID")]
 pub(super) fn mutation_inputs<U, K>(
