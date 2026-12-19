@@ -387,6 +387,19 @@ pub(crate) fn confirm_registry_removal<I, L, E, Remove, Missing>(
     if remove(id, lease) { Ok(()) } else { Err(missing()) }
 }
 
+/// Check the removed key again while the caller still excludes publication.
+pub(crate) fn confirm_registry_absence<I, E, IsAbsent, Present>(
+    id: &I, is_absent: IsAbsent, present: Present,
+) -> (result: Result<(), E>)
+    where IsAbsent: FnOnce(&I) -> bool, Present: FnOnce() -> E,
+    requires is_absent.requires((id,)),
+        is_absent.ensures((id,), false) ==> present.requires(()),
+    ensures is_absent.ensures((id,), result.is_ok()),
+        result matches Err(error) ==> present.ensures((), error),
+{
+    if is_absent(id) { Ok(()) } else { Err(present()) }
+}
+
 /// Clean the selected lease before releasing its registry slot. A failed
 /// cleanup preserves the slot so another retirement attempt can retry it.
 pub(crate) fn cleanup_before_removal<I, L, Cleanup, Remove>(

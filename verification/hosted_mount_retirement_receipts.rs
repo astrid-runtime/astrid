@@ -267,9 +267,19 @@ fn observed_native_retirement_leaves_key_absent<Lookup, Cleanup, Remove, Missing
     let retired = retire_observed_native_mount(
         id, allocation, replaced, lookup, cleanup, remove_exact,
     )?;
-    let observed = read_after(&retired);
-    assert(read_after.ensures((&retired,), observed));
-    Ok((retired, observed))
+    crate::mount_retirement::confirm_registry_absence(
+        &retired,
+        |id: &u128| -> (absent: bool)
+            requires *id == retired,
+            ensures absent, read_after.ensures((id,), None),
+        {
+            let observed = read_after(&retired);
+            assert(read_after.ensures((&retired,), observed));
+            observed.is_none()
+        },
+        || -> (error: String) requires false { String::new() },
+    )?;
+    Ok((retired, None))
 }
 
 // Model DashMap's conditional removal while its shard is held.

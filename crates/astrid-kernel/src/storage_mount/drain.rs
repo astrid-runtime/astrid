@@ -189,6 +189,11 @@ fn remove_drained_lease(
                         .is_some()
                 },
                 || format!("storage mount {id} removal was not confirmed"),
+            )?;
+            lease_authority::retirement::confirm_registry_absence(
+                id,
+                |key| !kernel.storage_mounts.contains_key(key),
+                || format!("storage mount {id} remained registered after removal"),
             )
         },
     )

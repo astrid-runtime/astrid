@@ -381,12 +381,21 @@ def defects():
             ),
         ),
         (
+            "mount retirement confirms absence despite a present entry",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+            lambda text: replace_once(
+                text,
+                "    if is_absent(id) { Ok(()) } else { Err(present()) }",
+                "    if is_absent(id) { Ok(()) } else { Ok(()) }",
+            ),
+        ),
+        (
             "mount retirement reads a different key after removal",
             Path("verification/hosted_mount_retirement_receipts.rs"),
             lambda text: replace_once(
                 text,
-                "    let observed = read_after(&retired);",
-                "    let observed = read_after(&(retired ^ 1));",
+                "            let observed = read_after(&retired);",
+                "            let observed = read_after(&(retired ^ 1));",
             ),
         ),
         (
