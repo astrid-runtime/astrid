@@ -455,7 +455,7 @@ fn poll_native_mount_issuance_flush<Flush>(
 }
 
 /// Replay completed socket writes using the same transitions as the async writer.
-fn mount_sync_frame_write_history<'a>(
+pub(crate) fn mount_sync_frame_write_history<'a>(
     prefix: &'a [u8; 4], body: &'a [u8], counts: &[usize],
 ) -> (result: (crate::native_frame_segments::FrameSegments<'a>, usize))
     ensures
@@ -506,7 +506,7 @@ fn mount_sync_frame_write_history<'a>(
     (frame, index)
 }
 
-spec fn mount_sync_written(counts: Seq<usize>) -> int
+pub(crate) closed spec fn mount_sync_written(counts: Seq<usize>) -> int
     decreases counts.len(),
 {
     if counts.len() == 0 { 0 } else {

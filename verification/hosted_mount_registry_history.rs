@@ -567,7 +567,7 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     Ghost(commits): Ghost<Seq<int>>, Ghost(read_point): Ghost<spec_fn(Row) -> int>,
     get: Get, copy_lease: CopyLease, authorize: Authorize,
     missing_mount: String, missing_sync: String, missing_revoke: String, stale: String,
-    bytes: &'a [u8], limit: usize, response_topic: &str, request_id: &str, encode: Encode, decode: Decode,
+    bytes: &'a [u8], counts: &[usize], limit: usize, response_topic: &str, request_id: &str, encode: Encode, decode: Decode,
 ) -> (result: Result<Option<(Result<(), String>, Result<(), String>, Result<(), String>)>, String>)
     where Lookup: FnOnce(&Table, &Guard, &u128) -> Option<u64>,
         Cleanup: FnOnce(&Table, &Guard, &u64) -> Result<(), String>,
@@ -616,6 +616,8 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
             ) == Some(value(*row)),
     ensures result.is_ok() ==> {
         &&& result matches Ok(Some(replies)) ==> replies == (Err(missing_mount), Err(missing_sync), Err(missing_revoke))
+            && (exists|used: int| 0 <= used <= counts.len()
+                && crate::hosted_broker_reply::mount_sync_written(counts@.take(used)) == bytes.len())
             && exists|body: &'a [u8], topic: &'a str, id: &'a str, encoded: Vec<u8>|
                 #![trigger decode.ensures((body,), Some((topic, Some(id), replies))), encode.ensures((&replies,), Some(encoded))]
                 decode.ensures((body,), Some((topic, Some(id), replies)))
@@ -674,13 +676,29 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
         render_retired_management_error(revoke),
     );
     let Some(encoded) = encode(&replies) else { return Ok(None); };
-    let crate::native_frame_segments::Incoming::Complete { body, .. } =
+    let Some(prefix) = crate::native_frame_segments::body_prefix(encoded.as_slice()) else { return Ok(None); };
+    let (frame, used) =
+        crate::hosted_broker_reply::mount_sync_frame_write_history(&prefix, encoded.as_slice(), counts);
+    if frame.next_write().is_some() {
+        return Ok(None);
+    }
+    let crate::native_frame_segments::Incoming::Complete { body, consumed } =
         crate::native_frame_segments::incoming(bytes, limit) else { return Ok(None); };
+    if consumed != bytes.len() {
+        return Ok(None);
+    }
     if body != encoded.as_slice() {
         return Ok(None);
     }
     assert(body@ == encoded@);
     assert(mount_reply_frame_body(bytes, limit, body));
+    assert(exists|n: int| 0 <= n <= counts.len()
+        && crate::hosted_broker_reply::mount_sync_written(counts@.take(n)) == bytes.len()) by {
+        assert(0 <= used as int <= counts.len());
+        assert(crate::hosted_broker_reply::mount_sync_written(counts@.take(used as int))
+            == (prefix@ + encoded@).len());
+        assert(bytes.len() == 4 + body.len());
+    };
     let decoded = decode(body);
     assert(decode.ensures((body,), decoded));
     let Some((reply_topic, reply_id, received)) = decoded else { return Ok(None); };

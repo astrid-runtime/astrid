@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "retired mount reply consumes an incomplete writer history",
+        Path("verification/hosted_mount_registry_history.rs"),
+        lambda text: replace_once(
+            text,
+            "    if frame.next_write().is_some() {\n        return Ok(None);\n    }",
+            "",
+        ),
+    )
+    yield (
         "retired mount reply accepts bytes from a different encoding",
         Path("verification/hosted_mount_registry_history.rs"),
         lambda text: replace_once(
