@@ -535,8 +535,14 @@ spec fn wal_mount_flush_matches<M: crate::positional_read::Media>(
 /// returned by the checked WAL publication.
 #[verifier::spinoff_prover]
 #[verifier::rlimit(25)]
-fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, K, Check, V, Validate, Flush>(
-    Ghost(wal_target): Ghost<(int, Seq<u8>)>, flush: Flush, prepared: &crate::root_transition::PreparedRoot<u64, RootState>,
+fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, S: crate::group_frontier::BufferedWal, H, F, Open, C, K, Check, V, Validate>(
+    wal_graph: &crate::hosted_kv_root_publication::Graph<Vec<u8>>,
+    table: &BTreeMap<ObjectId, ObjectRecord>, owner: Owner, wal_sequence: u64,
+    begin: &[u8], limit: u64, encode: C, compression: Ghost<spec_fn(Seq<u8>) -> Seq<u8>>,
+    sink: S, base: u64, chunk_size: usize, hash: H, checksum: Ghost<spec_fn(Seq<u8>) -> [u8; 32]>,
+    finish: F, digest: Ghost<spec_fn(Seq<u8>) -> [u8; 32]>,
+    reopen: Open, target: Ghost<spec_fn(M) -> (int, Seq<u8>)>,
+    prepared: &crate::root_transition::PreparedRoot<u64, RootState>,
     owner_name: Ghost<spec_fn(u64) -> Seq<u8>>, writer: &mut BTreeMap<u64, RootState>,
     pending: &BTreeMap<u64, RootState>,
     graph: &crate::hosted_kv_root_publication::Graph<u64>, system: u64, previous: RootState,
@@ -555,14 +561,32 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, K, Check, V
     version: crate::ObjectFormatVersion, Ghost(rows): Ghost<Seq<crate::delta_mutation::Mutation>>,
 ) -> (out: Result<Option<u64>, u8>)
     where Check: Fn(&[u8]) -> Option<K>, Validate: Fn(&[u8]) -> Result<(), V> + Copy,
-        Flush: FnOnce(&crate::root_transition::PreparedRoot<u64, RootState>)
-            -> Result<Publication<M>, u8>,
+        C: Fn(&[u8]) -> Vec<u8>, H: Fn([u8; 8], u64, &[u8]) -> [u8; 32] + Copy,
+        F: Fn(&[u8]) -> [u8; 32] + Copy, Open: FnOnce(&S) -> M,
     requires
         btree_map_inv(pending),
-        flush.requires((prepared,)),
-        forall|publication: Publication<M>| #[trigger] flush.ensures((prepared,), Ok(publication))
-            ==> wal_mount_flush_matches(&publication, prepared, owner_name@, wal_target),
-        forall|error: u8| #[trigger] flush.ensures((prepared,), Err(error)) ==> error == 6,
+        wal_sequence!=0,sink.at_end(),sink.buffered_image().len()==base,wal_graph.selected.binding().0@==owner.bytes(),
+        wal_graph.links(wal_graph.selected.binding().0,prepared.binding().1,wal_graph.records@[wal_graph.component],version),
+        (owner_name@)(prepared.binding().0)==owner.bytes(),
+        wal_graph.component == graph.component,
+        wal_graph.records@ == graph.records@,
+        prepared.binding().2==wal_graph.selected.binding().2,
+        prepared.binding().3@==crate::journal_transition::wire(owner.bytes(),scheme,Some(previous),prepared.binding().2),
+        obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),vstd::laws_eq::obeys_concrete_eq::<ObjectRecord>(),
+        btree_map_inv(table),btree_map_inv(&wal_graph.records),
+        forall|id:ObjectId| #[trigger] wal_graph.records@.contains_key(id) ==> table@.contains_key(id) && table@[id]==wal_graph.records@[id],
+        forall|r:&[u8]| #[trigger] encode.requires((r,)),
+        forall|r:&[u8],v:Vec<u8>| #[trigger] encode.ensures((r,),v) ==> v@==(compression@)(r@),
+            forall|m:[u8;8],n:u64,p:&[u8]| #[trigger] hash.requires((m,n,p)),
+            forall|p:&[u8],v:[u8;32]| #[trigger] hash.ensures((physical::MAGIC,p.len() as u64,p),v) ==> v==(checksum@)(p@),
+            forall|p:&[u8]| #[trigger] finish.requires((p,)),
+            forall|p:&[u8],v:[u8;32]| #[trigger] finish.ensures((p,),v) ==> v==(digest@)(p@),
+            forall|s:S,e:S::Error| s.wal_target()==sink.wal_target() ==> !#[trigger] s.append_error(e),
+            forall|s:S,e:S::Error| s.wal_target()==sink.wal_target() ==> !#[trigger] s.drain_error(e),
+            forall|s:S,e:S::Error| s.wal_target()==sink.wal_target() ==> !#[trigger] s.sync_error(e),
+            forall|s:&S| #[trigger] reopen.requires((s,)),
+            forall|s:&S,m:M| #[trigger] reopen.ensures((s,),m) ==> m.image()==s.stable_image() && (target@)(m)==s.wal_target() &&
+                forall|at:u64,e:M::Error| base<=at ==> !#[trigger] m.io_error(at,e),
         match point.overlay.value_at(crate::hosted_mount_generation::mount_watermark_address()) {
             None => {
                 &&& retained.history@.get(system) matches Some(entry) && entry.0 == previous
@@ -624,9 +648,9 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, K, Check, V
     ensures
         btree_map_inv(final(writer)),
         out matches Ok(Some(_)) ==> exists|publication: Publication<M>|
-            #[trigger] flush.ensures((prepared,), Ok(publication))
-            && wal_mount_flush_matches(&publication, prepared, owner_name@, wal_target),
-        out == Err(6) ==> flush.ensures((prepared,), Err(6)),
+            #[trigger] wal_mount_flush_matches(&publication, prepared, owner_name@, sink.wal_target())
+            && (target@)(publication.group.media) == sink.wal_target()
+            && publication.group.descriptor.begin == base,
         out.is_ok() && out != Ok(None)
             && point.overlay.value_at(crate::hosted_mount_generation::mount_watermark_address()).is_none()
             ==> (projected matches Ok(Some(bytes))
@@ -768,15 +792,21 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, K, Check, V
     };
     if current != Some((namespace, sequence)) { return Ok(None); }
 
-    let publication = match flush(prepared) {
+    let ghost wal_target = sink.wal_target();
+    let publication = match publish_fresh(
+        wal_graph, table, version, owner, Some(previous), prepared, owner_name, scheme,
+        wal_sequence, begin, limit, encode, compression, sink, base, chunk_size,
+        hash, checksum, finish, digest, reopen, target,
+    ) {
         Ok(flushed) => flushed,
-        Err(error) => return Err(error),
+        Err(_) => return Err(6),
     };
-    assert(flush.ensures((prepared,), Ok(publication)));
-    assert(wal_mount_flush_matches(&publication, prepared, owner_name@, wal_target));
-    assert(exists|flushed: Publication<M>| #[trigger] flush.ensures((prepared,), Ok(flushed))
-        && wal_mount_flush_matches(&flushed, prepared, owner_name@, wal_target)) by {
-        assert(flush.ensures((prepared,), Ok(publication)));
+    proof {
+        assert(wal_mount_flush_matches(&publication, prepared, owner_name@, wal_target));
+        assert(exists|flushed: Publication<M>|
+            #[trigger] wal_mount_flush_matches(&flushed, prepared, owner_name@, wal_target)
+            && (target@)(flushed.group.media) == wal_target
+            && flushed.group.descriptor.begin == base);
     }
 
     let submissions = vec![crate::group_receipt::Accepted {
