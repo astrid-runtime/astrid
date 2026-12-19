@@ -17,6 +17,17 @@ function Invoke-NativeCargoTest {
     }
 }
 
+$CapturedAliasTest = "principal_directory::tests::captured_alias_holds_read_authority_and_refuses_rebound_alias"
+$CapturedAliasArgs = @(
+    "test", "--locked", "--target", $Target, "-p", "astrid-storage", "--lib",
+    $CapturedAliasTest, "--", "--exact"
+)
+$DiscoveredTests = Invoke-NativeCargoTest -CargoArgs ($CapturedAliasArgs + "--list")
+if ($DiscoveredTests -cnotcontains "${CapturedAliasTest}: test") {
+    throw "Required captured alias test was not discovered: $CapturedAliasTest"
+}
+Invoke-NativeCargoTest -CargoArgs $CapturedAliasArgs
+
 Invoke-NativeCargoTest -CargoArgs @(
     "test", "--locked", "--target", $Target,
     "-p", "astrid-core", "platform_fs",

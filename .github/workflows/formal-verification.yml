@@ -408,6 +408,7 @@ jobs:
             python3 scripts/ci/cargo_test_executable.py astrid_storage)
           discovered=$("$test_binary" --list)
           for test in \
+            principal_directory::tests::captured_alias_holds_read_authority_and_refuses_rebound_alias \
             kv::tree_tests::chunked_value_tests::named_identity_creation_survives_abrupt_exit_as_one_batch \
             kv::tree_tests::chunked_value_tests::acknowledged_identity_link_and_unlink_survive_abrupt_exit \
             kv::tree_tests::chunked_value_tests::identity_related_read_keeps_both_rows_at_one_root \

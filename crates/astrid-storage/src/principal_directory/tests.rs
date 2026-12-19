@@ -40,6 +40,41 @@ fn owned_publication_runs_under_the_binding_or_returns_its_candidate() {
 }
 
 #[test]
+fn captured_alias_holds_read_authority_and_refuses_rebound_alias() {
+    let directory = PrincipalDirectory::default();
+    let original = alias("original");
+    let renamed = alias("renamed");
+    let captured = uid(1);
+    directory.register(original.clone(), captured).unwrap();
+
+    let observed = directory.with_captured_alias(&original, Some(captured), |observed| {
+        assert!(directory.inner.try_write().is_none());
+        observed
+    });
+    assert_eq!(observed, Some(Some(captured)));
+    assert!(directory.inner.try_write().is_some());
+
+    directory
+        .rename(captured, &original, renamed.clone())
+        .unwrap();
+    directory.register(original.clone(), uid(2)).unwrap();
+    assert_eq!(
+        directory.with_captured_alias(&original, Some(captured), |_| {
+            panic!("stale requester must not reach the guarded operation")
+        }),
+        None::<()>
+    );
+
+    directory.inner.write().principals.remove(&captured);
+    assert_eq!(
+        directory.with_captured_alias(&renamed, Some(captured), |_| {
+            panic!("a forward mapping alone must not authorize the operation")
+        }),
+        None::<()>
+    );
+}
+
+#[test]
 fn live_binding_holds_read_authority_through_the_callback() {
     let directory = PrincipalDirectory::default();
     let owner = alias("alice");

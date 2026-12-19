@@ -76,8 +76,17 @@ failures intact. The composed proof checks that every rejected receipt becomes
 an error in snapshot order. The checked selector refuses a drain
 from another gate without running the selection callback. The native mount
 regression observes the original lease and its resources remain live on
-refusal, then retires them with the owning gate's receipt. The per-lease
-retirement adapter also refuses a listener exit, callback drain, or connection
+refusal, then retires them with the owning gate's receipt.
+
+For explicit revoke, the captured-alias adapter keeps the principal directory
+read guard held while the checked forward/reverse binding passes its requester
+to live-registry selection. A native regression checks that the writer cannot
+acquire the directory during the callback, and that a reused alias or missing
+reverse row refuses the callback. Registry selection copies the requested
+lease under the registry row read guard and checks its issued mount ID before
+sealing.
+
+The per-lease retirement adapter refuses a listener exit, callback drain, or connection
 drain belonging to another lease. The native path uses the checked retirement
 gate before registry access. The composed proof preserves the refusal for a
 mismatched listener or a missing callback or connection drain. Listener exit
