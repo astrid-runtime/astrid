@@ -807,6 +807,8 @@ async fn check_administrative_sync_waiting_for_lock(cancel: bool) {
     assert!(state.dirty.load(Ordering::Acquire));
     assert!(kernel.storage_mount_mutations.try_lock().is_ok());
     assert!(!kernel.storage_mounts.contains_key(&lease.mount_id));
+    assert!(!lease.callback_path.try_exists().unwrap());
+    assert!(!lease.resource_path.try_exists().unwrap());
 }
 
 #[derive(Clone, Copy)]
