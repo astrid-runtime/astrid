@@ -570,4 +570,48 @@ fn cleanup_runs_on_the_retired_lease_paths<'a, Unlink, Prepare, Manifest, Direct
     result
 }
 
+// A success for a selected row requires filesystem completion for that row
+// before the guarded registry removal can issue the receipt.
+fn selected_retirement_receipt_carries_filesystem_effects<Unlink, Prepare, Manifest, Directory, Remove>(
+    id: u128, lease: &(u64, u64, u64), guard_matches: bool, replaced: String, foreign: String,
+    unlink: Unlink, prepare: Prepare, manifest: Manifest, directory: Directory, remove: Remove,
+) -> (receipt: Result<u128, String>)
+    where Unlink: FnOnce(&u64) -> Result<(), String>, Prepare: FnOnce(&u64) -> Result<(), String>,
+        Manifest: FnOnce(&u64) -> Result<(), String>, Directory: FnOnce(&u64) -> Result<(), String>,
+        Remove: FnOnce(&(), &bool, &u128, &(u64, u64, u64)) -> Result<(), String>,
+    requires
+        guard_matches ==> unlink.requires((&lease.2,)),
+        guard_matches && unlink.ensures((&lease.2,), Ok(())) ==> prepare.requires((&lease.1,)),
+        guard_matches && unlink.ensures((&lease.2,), Ok(())) && prepare.ensures((&lease.1,), Ok(()))
+            ==> manifest.requires((&lease.1,)),
+        guard_matches && unlink.ensures((&lease.2,), Ok(())) && prepare.ensures((&lease.1,), Ok(()))
+            && manifest.ensures((&lease.1,), Ok(())) ==> directory.requires((&lease.1,)),
+        guard_matches && directory.ensures((&lease.1,), Ok(()))
+            ==> remove.requires((&(), &guard_matches, &id, lease)),
+    ensures
+        !guard_matches ==> receipt == Err(foreign),
+        receipt.is_ok() ==> guard_matches && receipt == Ok(id)
+            && unlink.ensures((&lease.2,), Ok(())) && prepare.ensures((&lease.1,), Ok(()))
+            && manifest.ensures((&lease.1,), Ok(())) && directory.ensures((&lease.1,), Ok(()))
+            && remove.ensures((&(), &guard_matches, &id, lease), Ok(())),
+{
+    use crate::mount_retirement::RegistryObservation;
+    let observe = |_: &(), _: &bool, _: &u128, _: &(u64, u64, u64)|
+        -> (observation: RegistryObservation)
+        ensures observation is Selected,
+    { RegistryObservation::Selected };
+    let clean = |_: &(), held: &bool, selected: &(u64, u64, u64)| -> (out: Result<(), String>)
+        requires *held == guard_matches, *held, selected == lease,
+        ensures out.is_ok() ==> unlink.ensures((&selected.2,), Ok(()))
+            && prepare.ensures((&selected.1,), Ok(())) && manifest.ensures((&selected.1,), Ok(()))
+            && directory.ensures((&selected.1,), out),
+    {
+        cleanup_runs_on_the_retired_lease_paths(selected, unlink, prepare, manifest, directory)
+    };
+    crate::mount_retirement::cleanup_under_owning_registry_guard(
+        guard_matches, &(), &guard_matches, id, lease, observe, replaced, clean, remove,
+        |_: &u128| -> (error: String) ensures error == foreign { foreign },
+    )
+}
+
 }

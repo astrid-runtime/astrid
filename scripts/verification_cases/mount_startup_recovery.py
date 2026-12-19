@@ -25,6 +25,15 @@ def defects():
         ),
     )
     yield (
+        "selected mount retirement acknowledges without filesystem cleanup",
+        Path("verification/hosted_mount_retirement_receipts.rs"),
+        lambda text: replace_once(
+            text,
+            "        cleanup_runs_on_the_retired_lease_paths(selected, unlink, prepare, manifest, directory)",
+            "        Ok(())",
+        ),
+    )
+    yield (
         "guarded mount retirement acknowledges without observing or removing",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
         lambda text: replace_once(
