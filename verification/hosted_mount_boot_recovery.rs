@@ -667,20 +667,25 @@ fn claim_listener_after_mount_boot<K>(
 // same successful boot. A reserved socket can exist before either step.
 fn spawn_mount_ingress_with_boot_authority<K, Bus, Task, Select, Start>(
     boot: Result<K, u8>, claimed: bool, listener: Option<u64>, missing: u8,
-    select: Select, start: Start,
+    configured: Result<(), u8>, select: Select, start: Start,
 ) -> (out: Result<(Task, Ghost<(K, u64, Bus)>), u8>)
     where Select: FnOnce(&K) -> Bus, Start: FnOnce(K, u64, Bus) -> Task,
     requires
         forall|kernel: K| boot == Ok(kernel) && claimed
-            && listener.is_some() ==> #[trigger] select.requires((&kernel,)),
+            && listener.is_some() && configured.is_ok() ==> #[trigger] select.requires((&kernel,)),
         forall|kernel: K, endpoint: u64, bus: Bus| boot == Ok(kernel) && claimed
-            && listener == Some(endpoint) && #[trigger] select.ensures((&kernel,), bus)
+            && listener == Some(endpoint) && configured.is_ok() && #[trigger] select.ensures((&kernel,), bus)
                 ==> #[trigger] start.requires((kernel, endpoint, bus)),
     ensures
         boot matches Err(error) ==> out == Err(error),
         boot.is_ok() && (!claimed || listener.is_none()) ==> out == Err(missing),
-        boot.is_ok() && claimed && listener.is_some() ==> out.is_ok(),
+        boot.is_ok() && claimed && listener.is_some() ==> match configured {
+            Err(error) => out == Err(error),
+            Ok(()) => true,
+        },
+        boot.is_ok() && claimed && listener.is_some() && configured.is_ok() ==> out.is_ok(),
         out matches Ok((task, selected)) ==> {
+            &&& configured.is_ok()
             &&& claimed
             &&& boot == Ok(selected@.0)
             &&& listener == Some(selected@.1)
@@ -690,7 +695,9 @@ fn spawn_mount_ingress_with_boot_authority<K, Bus, Task, Select, Start>(
 {
     let ingress = claim_listener_after_mount_boot(boot, claimed, listener, missing)?;
     let ghost selected = ingress.pair();
-    let ingress = ingress.configure(|_: &K| -> (out: Result<(), u8>) ensures out == Ok(()) { Ok(()) })?;
+    let ingress = ingress.configure(
+        |_: &K| -> (out: Result<(), u8>) ensures out == configured { configured },
+    )?;
     let (task, Ghost(bus)) = ingress.start_on_bus(select,
         |kernel: K, listener: u64, bus: Bus, _: ()| -> (task: Task)
             requires start.requires((kernel, listener, bus)),
@@ -738,7 +745,7 @@ fn first_retired_mount_sync_at_native_ingress<K, Uid: Copy, Device: Copy, Bus, T
                 else if captured.is_some() { missing } else { unauthorized }),
 {
     let (outcome, _) = spawn_mount_ingress_with_boot_authority(
-        boot, claimed, listener, no_listener, bus_of,
+        boot, claimed, listener, no_listener, Ok(()), bus_of,
         |kernel: K, endpoint: u64, bus: Bus| -> (result: Result<Lease, u8>)
             requires boot == Ok(kernel), claimed, listener == Some(endpoint),
                 bus_of.ensures((&kernel,), bus),

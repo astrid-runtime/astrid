@@ -10,6 +10,17 @@ from .common import replace_once
 def defects():
     return [
         (
+            "retired mount ingress ignores boot policy configuration failure",
+            Path("verification/hosted_mount_boot_recovery.rs"),
+            lambda text: replace_once(
+                text,
+                "        boot.is_ok() && claimed && listener.is_some() ==> match configured {\n"
+                "            Err(error) => out == Err(error),",
+                "        boot.is_ok() && claimed && listener.is_some() ==> match configured {\n"
+                "            Err(_) => out.is_ok(),",
+            ),
+        ),
+        (
             "retired mount ingress substitutes a listener when binding fails",
             Path("verification/hosted_mount_boot_recovery.rs"),
             lambda text: replace_once(

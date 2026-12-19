@@ -176,8 +176,8 @@ def defects():
             Path("crates/astrid-daemon/src/native_ingress.rs"),
             lambda text: replace_once(
                 text,
-                "        ensures select.ensures((&self.pair().0,), out.1@)\n"
-                "            && start.ensures((self.pair().0, self.pair().1, out.1@), out.0),",
+                "        ensures select.ensures((&self.parts().0.0,), out.1@)\n"
+                "            && start.ensures((self.parts().0.0, self.parts().0.1, out.1@, self.parts().1), out.0),",
                 "        ensures true,",
             ),
             Path("verification/hosted_mount_boot_recovery.rs"),
