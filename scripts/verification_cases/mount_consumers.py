@@ -122,8 +122,8 @@ def consumer_defects():
         Path("verification/hosted_shutdown_collection.rs"),
         lambda text: replace_once(
             text,
-            "if removed { Ok(requested) } else { Err(removal_error) },\n                    },",
-            "if removed { reply } else { Err(removal_error) },\n                    },",
+            "if removed && absent { Ok(requested) } else { Err(removal_error) },\n                    },",
+            "if removed && absent { reply } else { Err(removal_error) },\n                    },",
         ),
     )
     yield (

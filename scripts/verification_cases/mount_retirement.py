@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "administrative revocation renders success without registry absence",
+            Path("verification/hosted_shutdown_collection.rs"),
+            lambda text: replace_once(
+                text,
+                "        drain_error, replaced, cleanup, removed, absent, removal_error,",
+                "        drain_error, replaced, cleanup, removed, true, removal_error,",
+            ),
+        ),
+        (
             "Windows mount retirement reply ignores the final registry observation",
             Path("verification/hosted_mount_admission.rs"),
             lambda text: replace_once(

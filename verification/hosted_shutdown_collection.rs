@@ -104,7 +104,7 @@ fn render_native_revocation<V>(
     callbacks: &crate::runtime_work_state::State,
     connections: &crate::runtime_work_state::State,
     requested: u64, lease: u64, listener: u64, exit: &Result<V, ()>,
-    callback_matches: bool, connection_matches: bool, removed: bool,
+    callback_matches: bool, connection_matches: bool, removed: bool, absent: bool,
     current: Option<u64>, drain_error: String, replaced: String,
     cleanup: Result<(), String>, removal_error: String, endpoint: Result<(), String>, endpoint_lease: u64,
 ) -> (reply: Result<u64, String>)
@@ -119,7 +119,7 @@ fn render_native_revocation<V>(
             Some(other) if other != lease => Err(replaced),
             Some(_) => match cleanup {
                 Err(error) => Err(error),
-                Ok(()) => if removed { Ok(requested) } else { Err(removal_error) },
+                Ok(()) => if removed && absent { Ok(requested) } else { Err(removal_error) },
             },
         }
     },
@@ -131,7 +131,7 @@ fn render_native_revocation<V>(
     let receipt = crate::hosted_mount_admission::windows_mount_revocation_receipt(
         observed, callbacks, connections, callback_matches, connection_matches,
         requested, lease, listener, exit, current,
-        drain_error, replaced, cleanup, removed, true, removal_error,
+        drain_error, replaced, cleanup, removed, absent, removal_error,
     );
     let checked = crate::mount_shutdown::check_retirement(
         &requested, receipt,
@@ -154,7 +154,7 @@ fn render_authorized_native_revocation<V>(
     issued: Option<[u8; 32]>, caller: Option<[u8; 32]>,
     grants: &crate::mount_management_authority::MountGrants,
     listener: u64, exit: &Result<V, ()>,
-    callback_matches: bool, connection_matches: bool, removed: bool,
+    callback_matches: bool, connection_matches: bool, removed: bool, absent: bool,
     missing: String, denied: String, drain_error: String, replaced: String,
     cleanup: Result<(), String>, removal_error: String, endpoint: Result<(), String>, endpoint_lease: u64,
 ) -> (reply: Result<u64, String>)
@@ -177,7 +177,7 @@ fn render_authorized_native_revocation<V>(
                     Some(other) if other != lease => Err(replaced),
                     Some(_) => match cleanup {
                         Err(error) => Err(error),
-                        Ok(()) => if removed { Ok(requested) } else { Err(removal_error) },
+                        Ok(()) => if removed && absent { Ok(requested) } else { Err(removal_error) },
                     },
                 }
             }
@@ -190,7 +190,7 @@ fn render_authorized_native_revocation<V>(
     )?;
     render_native_revocation(
         callbacks, connections, requested, lease, listener, exit,
-        callback_matches, connection_matches, removed, current,
+        callback_matches, connection_matches, removed, absent, current,
         drain_error, replaced, cleanup, removal_error, endpoint, endpoint_lease,
     )
 }
@@ -229,7 +229,7 @@ fn listener_retires_after_waiter_cancellation<V>(
         { sender_and_lease },
     );
     render_native_revocation(
-        callbacks, connections, requested, retired.0, lease, retired.1, true, true, true,
+        callbacks, connections, requested, retired.0, lease, retired.1, true, true, true, true,
         Some(lease), String::new(), String::new(), Ok(()), String::new(), endpoint, lease,
     )
 }
@@ -243,7 +243,7 @@ fn render_windows_revocation_from_probe_trace<V>(
     samples: &[Result<Result<bool, u8>, u8>], join_error: u8, timeout_error: u8,
     listener: u64, exit: &Result<V, ()>, callback_matches: bool,
     connection_matches: bool, current: Option<u64>, cleanup: Result<(), String>,
-    removed: bool,
+    removed: bool, absent: bool,
 ) -> (reply: Result<u64, String>)
     ensures
         (forall|i: int| 0 <= i < samples.len() ==> #[trigger] samples@[i] == Ok(Ok(true)))
@@ -251,7 +251,7 @@ fn render_windows_revocation_from_probe_trace<V>(
         reply.is_ok() ==> reply == Ok(requested) && *selected == *probe_lease
             && callbacks.parts() == (true, 0usize) && connections.parts() == (true, 0usize)
             && callback_matches && connection_matches && exit.is_err() && listener == selected.0
-            && (current.is_none() || (current == Some(selected.0) && cleanup.is_ok() && removed))
+            && (current.is_none() || (current == Some(selected.0) && cleanup.is_ok() && removed && absent))
             && exists|i: int| 0 <= i < samples.len() && #[trigger] samples@[i] == Ok(Ok(false))
                 && (forall|prior: int| 0 <= prior < i ==> #[trigger] samples@[prior] == Ok(Ok(true))),
 {
@@ -265,7 +265,7 @@ fn render_windows_revocation_from_probe_trace<V>(
     };
     render_native_revocation(
         callbacks, connections, requested, selected.0, listener, exit,
-        callback_matches, connection_matches, removed, current,
+        callback_matches, connection_matches, removed, absent, current,
         String::new(), String::new(), cleanup, String::new(), endpoint, identity,
     )
 }
@@ -282,7 +282,7 @@ fn render_authorized_windows_revocation_from_probe_trace<V>(
     samples: &[Result<Result<bool, u8>, u8>], join_error: u8, timeout_error: u8,
     listener: u64, exit: &Result<V, ()>, callback_matches: bool,
     connection_matches: bool, current: Option<u64>, cleanup: Result<(), String>,
-    removed: bool, missing: String, denied: String,
+    removed: bool, absent: bool, missing: String, denied: String,
 ) -> (reply: Result<u64, String>)
     ensures
         initial.is_none() ==> reply == Err(missing),
@@ -294,7 +294,7 @@ fn render_authorized_windows_revocation_from_probe_trace<V>(
             && (initial matches Some(lease) && lease == *probe_lease)
             && callbacks.parts() == (true, 0usize) && connections.parts() == (true, 0usize)
             && callback_matches && connection_matches && exit.is_err() && listener == probe_lease.0
-            && (current.is_none() || (current == Some(probe_lease.0) && cleanup.is_ok() && removed))
+            && (current.is_none() || (current == Some(probe_lease.0) && cleanup.is_ok() && removed && absent))
             && (grants.full || grants.write
                 || (issued matches Some(owner) && caller matches Some(uid) && uid@ == owner@))
             && exists|i: int| 0 <= i < samples.len() && #[trigger] samples@[i] == Ok(Ok(false))
@@ -307,7 +307,7 @@ fn render_authorized_windows_revocation_from_probe_trace<V>(
     render_windows_revocation_from_probe_trace(
         callbacks, connections, requested, &selected, probe_lease,
         samples, join_error, timeout_error, listener, exit, callback_matches,
-        connection_matches, current, cleanup, removed,
+        connection_matches, current, cleanup, removed, absent,
     )
 }
 
@@ -356,7 +356,7 @@ fn acknowledged_revocation_refuses_old_id_after_restart<V, L, Authorize>(
     let requester = [0u8; 32];
     let confirmed = render_authorized_native_revocation(
         callbacks, connections, requested, Some(lease), Some(lease),
-        Some(requester), Some(requester), &grants, lease, exit, true, true, true,
+        Some(requester), Some(requester), &grants, lease, exit, true, true, true, true,
         String::new(), String::new(), String::new(), String::new(), Ok(()), String::new(), Ok(()), lease,
     ).unwrap();
     assert(confirmed == requested);
@@ -408,7 +408,7 @@ fn windows_probe_trace_refuses_old_id_after_restart<V>(
     let receipt = render_authorized_windows_revocation_from_probe_trace(
         callbacks, connections, requested, Some(*lease), lease, Some(owner), Some(owner),
         &grants, samples, join_error, timeout_error, lease.0, exit, true, true,
-        Some(lease.0), Ok(()), true, String::new(), String::new(),
+        Some(lease.0), Ok(()), true, true, String::new(), String::new(),
     );
     let confirmed = receipt?;
     Ok(confirmed_mount_id_is_missing_on_fresh_boot(
