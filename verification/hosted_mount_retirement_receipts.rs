@@ -257,6 +257,26 @@ fn observed_native_retirement_leaves_key_absent<Lookup, Cleanup, Remove, ReadAft
     Ok((retired, observed))
 }
 
+// Model DashMap's conditional removal while its shard is held.
+// The write-side predicate selects an allocation, not just a key.
+proof fn conditional_mount_removal_preserves_unselected_entries<L>(
+    before: Map<u128, L>, after: Map<u128, L>, id: u128, allocation: L, removed: bool,
+)
+    requires
+        removed == (before.get(id) == Some(allocation)),
+        after == if removed { before.remove(id) } else { before },
+    ensures
+        removed ==> after.get(id).is_none(),
+        !removed ==> after == before,
+        forall|key: u128| key != id ==> #[trigger] after.get(key) == before.get(key),
+{
+    assert forall|key: u128| key != id implies #[trigger] after.get(key) == before.get(key) by {
+        if removed {
+            assert(after.contains_key(key) == before.contains_key(key));
+        }
+    };
+}
+
 // A successful wait for the original pipe to disappear cannot authorize
 // removal when the registry now contains a different allocation.
 fn windows_endpoint_retry_refuses_replacement<Cleanup, Remove>(
