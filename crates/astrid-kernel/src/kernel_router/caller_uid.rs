@@ -23,6 +23,17 @@ pub(super) fn capture_mount<P, U, Lookup>(
     })
 }
 
+/// Use a captured mount requester for admission, falling back to transport provenance.
+#[expect(clippy::option_option, reason = "preserve mount capture with no directory UID")]
+pub(super) fn mount_admission_uid<U>(captured:Option<Option<U>>,transport:Option<U>) -> (out:Option<U>)
+    ensures out==match captured { Some(Some(uid))=>Some(uid), _=>transport },
+{
+    match captured {
+        Some(Some(uid)) => Some(uid),
+        _ => transport,
+    }
+}
+
 pub(super) fn check<P,U,F>(caller:&P, expected:Option<U>, observe:F) -> (accepted:bool)
     where F:FnOnce(&P,U)->bool,
     requires expected matches Some(uid) ==> observe.requires((caller,uid)),

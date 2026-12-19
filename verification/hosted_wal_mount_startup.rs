@@ -448,7 +448,7 @@ impl ReplayedMountStartup {
         Ghost(observed_after):Ghost<int>,
         Ghost(shard):Ghost<Map<u128,L>>,
         Ghost(container):Ghost<int>,Ghost(region):Ghost<Seq<u8>>,
-    ) -> (out:Result<((Result<(),bool>,Result<(),bool>,Result<(),bool>),Ghost<(BTreeMap<u64,(RootState,u64)>,Option<Option<[u8;32]>>,Option<[u8;32]>,crate::mount_management_authority::MountGrants)>),()>)
+    ) -> (out:Result<((Result<(),bool>,Result<(),bool>,Result<(),bool>),Ghost<(BTreeMap<u64,(RootState,u64)>,Option<Option<[u8;32]>>,Option<[u8;32]>,crate::mount_management_authority::MountGrants,Option<[u8;32]>)>),()>)
         where X:crate::hosted_volume_reclaim_region::ExtentInput,D:Fn(&[u8])->Option<u64>+Copy,
             C:Fn(&u64)->Vec<u8>+Copy,Hash:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
             Pin:FnOnce(&u64)->M,Decode:FnOnce(u64,RootState,M)->Result<H,()>,
@@ -466,15 +466,19 @@ impl ReplayedMountStartup {
         requires
             self.valid(), btree_map_inv(regions),
             stamp.requires((session,)),
+            stamp.ensures((session,),None) ==> directory.requires((caller,)),
             forall|uid:Option<[u8;32]>| #[trigger] stamp.ensures((session,),uid)
                 ==> policy.requires((caller,retired,uid)),
+            forall|uid:Option<[u8;32]>| stamp.ensures((session,),None)
+                && #[trigger] directory.ensures((caller,),uid) ==> policy.requires((caller,retired,uid)),
             forall|uid:Option<[u8;32]>,snapshot:RestartMountPolicy<'a>|
                 #[trigger] policy.ensures((caller,retired,uid),Ok(snapshot))
                     ==> !policy.ensures((caller,retired,uid),Err(())),
             forall|uid:[u8;32]| #[trigger] stamp.ensures((session,),Some(uid))
                 ==> before_policy.requires((caller,uid)),
-            forall|uid:[u8;32]| stamp.ensures((session,),Some(uid))
-                && #[trigger] before_policy.ensures((caller,uid),true) && !retiring
+            forall|uid:[u8;32]| stamp.ensures((session,),None)
+                && #[trigger] directory.ensures((caller,),Some(uid)) ==> before_policy.requires((caller,uid)),
+            forall|uid:[u8;32]| #[trigger] before_policy.ensures((caller,uid),true) && !retiring
                 ==> after_policy.requires((caller,uid)),
             forall|uid:[u8;32]| !(#[trigger] before_policy.ensures((caller,uid),true)
                 && before_policy.ensures((caller,uid),false)),
@@ -483,7 +487,6 @@ impl ReplayedMountStartup {
             forall|uid:Option<[u8;32]>,other:Option<[u8;32]>|
                 #![trigger stamp.ensures((session,),uid), stamp.ensures((session,),other)]
                 stamp.ensures((session,),uid) && stamp.ensures((session,),other) ==> uid==other,
-            stamp.ensures((session,),None) ==> directory.requires((caller,)),
             obeys_cmp::<crate::hosted_volume_region_key::VolumeRegion>(),
             obeys_cmp_concrete_eq::<crate::hosted_volume_region_key::VolumeRegion>(),
             obeys_cmp::<u64>(),obeys_cmp_concrete_eq::<u64>(),btree_map_inv(&candidate),
@@ -527,28 +530,24 @@ impl ReplayedMountStartup {
             },
         ensures
             retiring ==> out==Err(()),
-            (exists|uid:Option<[u8;32]>| #[trigger] stamp.ensures((session,),uid)
-                && policy.ensures((caller,retired,uid),Err(()))) ==> out==Err(()),
             (submitted!=retired || actual_topic@!=expected_topic@) ==> out==Err(()),
-            (exists|uid:[u8;32]| #[trigger] stamp.ensures((session,),Some(uid))
-                && (before_policy.ensures((caller,uid),false)
-                    || (!retiring && after_policy.ensures((caller,uid),false))))
-                ==> out==Err(()),
             out matches Ok((result,witness)) ==> regions@.contains_key(*key) && {
                 let selected=regions@[*key];
                 let captured=witness@.1;
                 let transport_uid=witness@.2;
+                let admission_uid=witness@.4;
                 &&& !retiring
                 &&& submitted==retired && actual_topic@==expected_topic@
                 &&& stamp.ensures((session,),transport_uid)
-                &&& (match transport_uid {
+                &&& admission_uid==match captured { Some(Some(uid))=>Some(uid), _=>transport_uid }
+                &&& (match admission_uid {
                     Some(uid) => before_policy.ensures((caller,uid),true)
                         && after_policy.ensures((caller,uid),true),
                     None => true,
                 })
                 &&& exists|snapshot:RestartMountPolicy<'a>| {
                     let grants=witness@.3;
-                    &&& #[trigger] policy.ensures((caller,retired,transport_uid),Ok(snapshot))
+                    &&& #[trigger] policy.ensures((caller,retired,admission_uid),Ok(snapshot))
                     &&& grants.full==snapshot.permits("storage:mount".spec_bytes())
                     &&& grants.read==(snapshot.permits("storage:mount:read".spec_bytes())
                         || snapshot.permits("storage:mount:system:read".spec_bytes()))
@@ -576,11 +575,25 @@ impl ReplayedMountStartup {
             actual_topic,expected_topic,(submitted,transport_uid),
         ) else { return Err(()); };
         if requested!=retired { return Err(()); }
-        if !crate::management_caller_uid::check(caller,transport_uid,before_policy) {
+        let captured=crate::management_caller_uid::capture_mount(true,caller,transport_uid,directory);
+        let admission_uid=crate::management_caller_uid::mount_admission_uid(captured,transport_uid);
+        proof {
+            if transport_uid.is_none() {
+                assert(captured==Some(admission_uid));
+                assert(directory.ensures((caller,),admission_uid));
+            } else {
+                assert(admission_uid==transport_uid);
+            }
+            assert(policy.requires((caller,requested,admission_uid)));
+            if let Some(uid)=admission_uid {
+                assert(before_policy.requires((caller,uid)));
+            }
+        }
+        if !crate::management_caller_uid::check(caller,admission_uid,before_policy) {
             return Err(());
         }
-        let snapshot=policy(caller,requested,transport_uid)?;
-        crate::management_caller_uid::finish_management(caller,transport_uid,retiring,after_policy)
+        let snapshot=policy(caller,requested,admission_uid)?;
+        crate::management_caller_uid::finish_management(caller,admission_uid,retiring,after_policy)
             .map_err(|_| ())?;
         let namespace=self.floor.namespace;
         let sequence=self.floor.sequence;
@@ -613,7 +626,6 @@ impl ReplayedMountStartup {
             status,|_:L| -> (reply:Result<(),bool>) requires false { Ok(()) },
             |_:()| -> (reply:Result<(),bool>) ensures reply==Err(false) { Err(false) },
         );
-        let captured=crate::management_caller_uid::capture_mount(true,caller,transport_uid,directory);
         let carried=(snapshot,captured);
         let (grants,captured)=crate::mount_management_authority::dispatch_authority(
             Some(&carried),
@@ -665,7 +677,7 @@ impl ReplayedMountStartup {
                 )
             },
         };
-        Ok(((status,sync,revoke),Ghost((witness@,captured,transport_uid,grants))))
+        Ok(((status,sync,revoke),Ghost((witness@,captured,transport_uid,grants,admission_uid))))
     }
 
 }

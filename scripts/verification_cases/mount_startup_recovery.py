@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "mount policy ignores the captured directory UID",
+        Path("verification/hosted_wal_mount_startup.rs"),
+        lambda text: replace_once(
+            text,
+            "        let snapshot=policy(caller,requested,admission_uid)?;",
+            "        let snapshot=policy(caller,requested,transport_uid)?;",
+        ),
+    )
+    yield (
         "mount dispatch drops the requester from an approved authorization",
         Path("crates/astrid-kernel/src/kernel_router/admin/storage_mount_handlers/authority.rs"),
         lambda text: replace_once(
@@ -74,7 +83,7 @@ def defects():
         Path("verification/hosted_wal_mount_startup.rs"),
         lambda text: replace_once(
             text,
-            "        crate::management_caller_uid::finish_management(caller,transport_uid,retiring,after_policy)\n"
+            "        crate::management_caller_uid::finish_management(caller,admission_uid,retiring,after_policy)\n"
             "            .map_err(|_| ())?;",
             "        let _=after_policy;",
         ),
@@ -102,11 +111,11 @@ def defects():
         Path("verification/hosted_wal_mount_startup.rs"),
         lambda text: replace_once(
             text,
-            "        let snapshot=policy(caller,requested,transport_uid)?;",
-            "        let snapshot=match policy(caller,requested,transport_uid) {\n"
+            "        let snapshot=policy(caller,requested,admission_uid)?;",
+            "        let snapshot=match policy(caller,requested,admission_uid) {\n"
             "            Ok(capabilities)=>capabilities,\n"
             "            Err(())=>return Ok(((Err(false),Err(false),Err(false)),Ghost((BTreeMap::new(),None,\n"
-            "                transport_uid,crate::mount_management_authority::MountGrants {full:false,read:false,write:false})))),\n"
+            "                transport_uid,crate::mount_management_authority::MountGrants {full:false,read:false,write:false},admission_uid)))),\n"
             "        };",
         ),
     )
@@ -115,8 +124,8 @@ def defects():
         Path("verification/hosted_wal_mount_startup.rs"),
         lambda text: replace_once(
             text,
-            "        Ok(((status,sync,revoke),Ghost((witness@,captured,transport_uid,grants))))",
-            "        Ok(((status,Ok(()),revoke),Ghost((witness@,captured,transport_uid,grants))))",
+            "        Ok(((status,sync,revoke),Ghost((witness@,captured,transport_uid,grants,admission_uid))))",
+            "        Ok(((status,Ok(()),revoke),Ghost((witness@,captured,transport_uid,grants,admission_uid))))",
         ),
     )
     yield (

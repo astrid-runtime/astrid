@@ -170,9 +170,10 @@ pub(super) async fn authorize_admin_request(
     let mut authorization = match admit_management_request(
         kernel,
         context.caller,
-        mount_requester
-            .and_then(|requester| requester.0)
-            .or(context.expected_uid),
+        super::super::caller_uid::mount_admission_uid(
+            mount_requester.map(|requester| requester.0),
+            context.expected_uid,
+        ),
         context.device,
         context.required_cap,
     )
