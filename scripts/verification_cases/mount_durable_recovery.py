@@ -2,82 +2,14 @@
 
 from pathlib import Path
 
-from . import mount_watermark_publication
+from . import mount_reservation_boot, mount_watermark_publication
 
 from .common import replace_once
 
 
 def defects():
     return [
-        (
-            "reservation replay drops the acknowledged System frame relation",
-            Path("verification/hosted_mount_id_history.rs"),
-            lambda text: replace_once(
-                text,
-                "        recovered.history@[*system] == (ack.binding().0.binding().0, frame.offset),\n",
-                "",
-            ),
-        ),
-        (
-            "cold watermark reservation replay discards the recovered row",
-            Path("verification/hosted_mount_id_history.rs"),
-            lambda text: replace_once(
-                text,
-                "        namespace, initial, first_attempts, Some(bytes.as_slice()), later_attempts,",
-                "        namespace, initial, first_attempts, None, later_attempts,",
-            ),
-        ),
-        (
-            "mount reservation replay accepts a foreign recovered namespace",
-            Path("verification/hosted_mount_id_history.rs"),
-            lambda text: replace_once(
-                text,
-                "    if owner != namespace { return None; }",
-                "",
-            ),
-        ),
-        (
-            "mount reservation replay skips the recovered frontier check",
-            Path("verification/hosted_mount_id_history.rs"),
-            lambda text: replace_once(
-                text,
-                "    if recovered < committed { return None; }",
-                "",
-            ),
-        ),
-        (
-            "mount boot history permits an older later sequence",
-            Path("verification/hosted_mount_id_history.rs"),
-            lambda text: replace_once(
-                text,
-                "    ensures receipts[first][i].0 < receipts[later][j].0,",
-                "    ensures receipts[later][j].0 <= receipts[first][i].0,",
-            ),
-        ),
-        (
-            "retired mount ingress ignores boot policy configuration failure",
-            Path("verification/hosted_mount_boot_recovery.rs"),
-            lambda text: replace_once(
-                text,
-                "            Err(error) => out == Err(error),\n"
-                "            Ok(()) => true,\n"
-                "        },\n"
-                "        boot.is_ok() && claimed && listener.is_some() && configured.is_ok() ==> out.is_ok(),",
-                "            Err(_) => out.is_ok(),\n"
-                "            Ok(()) => true,\n"
-                "        },\n"
-                "        boot.is_ok() && claimed && listener.is_some() && configured.is_ok() ==> out.is_ok(),",
-            ),
-        ),
-        (
-            "retired mount ingress substitutes a listener when binding fails",
-            Path("verification/hosted_mount_boot_recovery.rs"),
-            lambda text: replace_once(
-                text,
-                "            listener.ok_or(no_listener)\n",
-                "            Ok(listener.unwrap_or(0))\n",
-            ),
-        ),
+        *mount_reservation_boot.defects(),
         (
             "cold watermark decoding reads the first delta row instead of its packed interval",
             Path("verification/hosted_retired_watermark.rs"),
