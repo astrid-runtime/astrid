@@ -517,8 +517,10 @@ fn resolve_bound_revocation_target<L,E>(
 
 // Compose the captured requester binding, registry key check and production
 // sealing gate before any explicit-revoke drain is constructed.
-fn seal_bound_explicit_retirement<'lease, Table, RowGuard, Get, CopyRow, Seal>(
-    alias: &[u8], pinned: &[u8; 32], forward: Option<&[u8; 32]>, reverse: Option<&[u8]>,
+fn seal_bound_explicit_retirement<'lease, Table, RowGuard, Get, CopyRow, Seal, Alias: Eq + std::hash::Hash>(
+    aliases: &std::collections::HashMap<Alias, [u8; 32]>,
+    principals: &std::collections::HashMap<[u8; 32], Alias>,
+    alias: &Alias, pinned: &[u8; 32],
     table: &Table, id: u128, get: Get, copy_row: CopyRow, current: Option<&'lease (u64, u64, u64)>, issued: Option<[u8; 32]>, cross_owner: bool,
     changed: String, missing: String, denied: String, wrong_row: String, seal: Seal,
 ) -> (out: Result<crate::mount_retirement::SealedLease<&'lease (u64, u64, u64)>, String>)
@@ -526,6 +528,12 @@ fn seal_bound_explicit_retirement<'lease, Table, RowGuard, Get, CopyRow, Seal>(
         CopyRow: FnOnce(&RowGuard) -> &'lease (u64, u64, u64),
         Seal: FnOnce(&&'lease (u64, u64, u64)),
     requires
+        vstd::std_specs::hash::hash_map_inv(aliases),
+        vstd::std_specs::hash::hash_map_inv(principals),
+        vstd::std_specs::hash::obeys_key_model::<Alias>(),
+        vstd::laws_eq::obeys_concrete_eq::<Alias>(),
+        vstd::std_specs::hash::obeys_key_model::<[u8; 32]>(),
+        vstd::laws_eq::obeys_concrete_eq::<[u8; 32]>(),
         get.requires((table, &id)),
         get.ensures((table, &id), None) ==> current.is_none(),
         forall|guard: &RowGuard| #[trigger] get.ensures((table, &id), Some(*guard))
@@ -535,8 +543,8 @@ fn seal_bound_explicit_retirement<'lease, Table, RowGuard, Get, CopyRow, Seal>(
             && #[trigger] copy_row.ensures((guard,), row) ==> current == Some(row),
         current matches Some(lease) ==> seal.requires((&lease,)),
     ensures
-        (forward matches Some(uid) && uid@ == pinned@)
-            && (reverse matches Some(name) && name@ == alias@)
+        aliases@.get(*alias) == Some(*pinned)
+            && principals@.get(*pinned) == Some(*alias)
             && (current matches Some(selected) && selected.0 as u128 == id)
             && (cross_owner || (issued matches Some(owner) && owner@ == pinned@))
             ==> out.is_ok(),
@@ -544,50 +552,66 @@ fn seal_bound_explicit_retirement<'lease, Table, RowGuard, Get, CopyRow, Seal>(
         Ok(sealed) => current == Some(sealed.selected()) && sealed.selected().0 as u128 == id
             && (exists|guard: RowGuard| #[trigger] get.ensures((table, &id), Some(guard))
                 && #[trigger] copy_row.ensures((&guard,), sealed.selected()))
-            && (forward matches Some(uid) && uid@ == pinned@)
-            && (reverse matches Some(name) && name@ == alias@)
+            && aliases@.get(*alias) == Some(*pinned)
+            && principals@.get(*pinned) == Some(*alias)
             && (cross_owner || (issued matches Some(owner) && owner@ == pinned@))
             && seal.ensures((&sealed.selected(),), ()),
         Err(error) => error == changed || error == missing || error == denied || error == wrong_row,
     },
 {
-    if !crate::principal_binding::matches_pair(alias, pinned, forward, reverse) {
-        return Err(changed);
-    }
-    let admitted = crate::storage_lease_requester::resolve_from_live_table(
-        table, &id,
-        |live: &Table, key: &u128| -> (row: Option<&'lease (u64, u64, u64)>)
-            requires live == table, *key == id,
-            ensures row == current, row.is_none() ==> get.ensures((live, key), None),
-                row matches Some(observed) ==> exists|guard: RowGuard|
-                    #[trigger] get.ensures((live, key), Some(guard)) && #[trigger] copy_row.ensures((&guard,), observed),
-        {
-            crate::storage_lease_requester::observe_row(live, key, get, copy_row, Ghost(current))
-        },
-        |row: &'lease (u64, u64, u64)| -> (out: Result<&'lease (u64, u64, u64), String>)
-            ensures out == if row.0 as u128 != id { Err(wrong_row) }
-                else if cross_owner || (issued matches Some(owner) && owner@ == pinned@) {
-                    Ok(row)
-                } else { Err(denied) },
-        {
-            crate::mount_shutdown::authorize_registry_row(
-                &id, row,
-                |selected: &&(u64, u64, u64)| -> (key: u128) ensures key == selected.0 as u128 { selected.0 as u128 },
-                || -> (error: String) ensures error == wrong_row { wrong_row },
-                |selected: &'lease (u64, u64, u64)| -> (out: Result<&'lease (u64, u64, u64), String>)
-                    ensures out == if cross_owner || (issued matches Some(owner) && owner@ == pinned@) {
-                        Ok(selected)
+    let authorized = crate::principal_binding::with_captured_alias(
+        aliases, principals, alias, Some(*pinned),
+        |requester: Option<[u8; 32]>| -> (selected: Result<Option<&'lease (u64, u64, u64)>, String>)
+            requires requester == Some(*pinned),
+            ensures
+                selected == match current {
+                    None => Ok(None),
+                    Some(row) if row.0 as u128 != id => Err(wrong_row),
+                    Some(row) => if cross_owner || (issued matches Some(owner) && owner@ == pinned@) {
+                        Ok(Some(row))
                     } else { Err(denied) },
+                },
+                selected matches Ok(Some(lease)) ==> exists|guard: RowGuard|
+                    #[trigger] get.ensures((table, &id), Some(guard))
+                    && #[trigger] copy_row.ensures((&guard,), lease),
+        {
+            crate::storage_lease_requester::resolve_from_live_table(
+                table, &id,
+                |live: &Table, key: &u128| -> (row: Option<&'lease (u64, u64, u64)>)
+                    requires live == table, *key == id,
+                    ensures row == current, row.is_none() ==> get.ensures((live, key), None),
+                        row matches Some(observed) ==> exists|guard: RowGuard|
+                            #[trigger] get.ensures((live, key), Some(guard)) && #[trigger] copy_row.ensures((&guard,), observed),
                 {
-                    crate::storage_lease_requester::authorize_management_lease(
-                        selected, issued, cross_owner,
-                        || -> (resolved: Option<[u8; 32]>) ensures resolved == Some(*pinned) { Some(*pinned) },
-                        || -> (error: String) ensures error == denied { denied },
+                    crate::storage_lease_requester::observe_row(live, key, get, copy_row, Ghost(current))
+                },
+                |row: &'lease (u64, u64, u64)| -> (out: Result<&'lease (u64, u64, u64), String>)
+                    ensures out == if row.0 as u128 != id { Err(wrong_row) }
+                        else if cross_owner || (issued matches Some(owner) && owner@ == pinned@) {
+                            Ok(row)
+                        } else { Err(denied) },
+                {
+                    crate::mount_shutdown::authorize_registry_row(
+                        &id, row,
+                        |selected: &&(u64, u64, u64)| -> (key: u128) ensures key == selected.0 as u128 { selected.0 as u128 },
+                        || -> (error: String) ensures error == wrong_row { wrong_row },
+                        |selected: &'lease (u64, u64, u64)| -> (out: Result<&'lease (u64, u64, u64), String>)
+                            ensures out == if cross_owner || (issued matches Some(owner) && owner@ == pinned@) {
+                                Ok(selected)
+                            } else { Err(denied) },
+                        {
+                            crate::storage_lease_requester::authorize_management_lease(
+                                selected, issued, cross_owner,
+                                || -> (resolved: Option<[u8; 32]>) ensures resolved == requester { requester },
+                                || -> (error: String) ensures error == denied { denied },
+                            )
+                        },
                     )
                 },
             )
         },
     );
+    let Some(admitted) = authorized else { return Err(changed); };
     crate::mount_retirement::seal_retirement_target(
         admitted, || -> (error: String) ensures error == missing { missing }, seal,
     )
@@ -667,9 +691,11 @@ fn cleanup_runs_on_the_retired_lease_paths<'a, Unlink, Prepare, Manifest, Direct
 // A success for a selected row requires filesystem completion for that row
 // before the guarded registry removal can issue the receipt. A supplied
 // endpoint result is the Windows observation. Unix has no pipe wait.
-fn selected_retirement_receipt_carries_filesystem_effects<'lease, 'work, Table, Guard, Lookup, Unlink, Prepare, Manifest, Directory, Remove, IsAbsent, Exit, Probe, Elapsed, SelectExit, ReadCallbacks, ReadConnections, RowGuard, Get, CopyRow, Seal>(
+fn selected_retirement_receipt_carries_filesystem_effects<'lease, 'work, Table, Guard, Lookup, Unlink, Prepare, Manifest, Directory, Remove, IsAbsent, Exit, Probe, Elapsed, SelectExit, ReadCallbacks, ReadConnections, RowGuard, Get, CopyRow, Seal, Alias: Eq + std::hash::Hash>(
     table: &Table, guard: &Guard, id: u128, lease: &'lease (u64, u64, u64),
-    alias: &[u8], pinned: &[u8; 32], forward: Option<&[u8; 32]>, reverse: Option<&[u8]>,
+    aliases: &std::collections::HashMap<Alias, [u8; 32]>,
+    principals: &std::collections::HashMap<[u8; 32], Alias>,
+    alias: &Alias, pinned: &[u8; 32],
     get: Get, copy_row: CopyRow, current: Option<&'lease (u64, u64, u64)>, issued: Option<[u8; 32]>, cross_owner: bool,
     changed: String, missing_target: String, denied: String, wrong_row: String, seal: Seal,
     callbacks: &'work crate::runtime_work_state::State, connections: &'work crate::runtime_work_state::State,
@@ -696,6 +722,12 @@ fn selected_retirement_receipt_carries_filesystem_effects<'lease, 'work, Table, 
         Remove: FnOnce(&Table, &Guard, &u128, &(u64, u64, u64)) -> bool,
         IsAbsent: FnOnce(&Table, &Guard, &u128) -> bool,
     requires
+        vstd::std_specs::hash::hash_map_inv(aliases),
+        vstd::std_specs::hash::hash_map_inv(principals),
+        vstd::std_specs::hash::obeys_key_model::<Alias>(),
+        vstd::laws_eq::obeys_concrete_eq::<Alias>(),
+        vstd::std_specs::hash::obeys_key_model::<[u8; 32]>(),
+        vstd::laws_eq::obeys_concrete_eq::<[u8; 32]>(),
         get.requires((table, &id)),
         get.ensures((table, &id), None) ==> current.is_none(),
         forall|row_guard: &RowGuard| #[trigger] get.ensures((table, &id), Some(*row_guard))
@@ -730,13 +762,13 @@ fn selected_retirement_receipt_carries_filesystem_effects<'lease, 'work, Table, 
         receipt.is_ok() ==> current == Some(lease) && lease.0 as u128 == id
             && (exists|row_guard: RowGuard| #[trigger] get.ensures((table, &id), Some(row_guard))
                 && #[trigger] copy_row.ensures((&row_guard,), lease))
-            && (forward matches Some(uid) && uid@ == pinned@)
-            && (reverse matches Some(name) && name@ == alias@)
+            && aliases@.get(*alias) == Some(*pinned)
+            && principals@.get(*pinned) == Some(*alias)
             && (cross_owner || (issued matches Some(owner) && owner@ == pinned@))
             && seal.ensures((&lease,), ()),
         current == Some(lease) && lease.0 as u128 == id
-            && (forward matches Some(uid) && uid@ == pinned@)
-            && (reverse matches Some(name) && name@ == alias@)
+            && aliases@.get(*alias) == Some(*pinned)
+            && principals@.get(*pinned) == Some(*alias)
             && (cross_owner || (issued matches Some(owner) && owner@ == pinned@)) ==> {
             &&& seal.ensures((&lease,), ())
             &&& (endpoint matches Some(probed) ==> probe.ensures((probed.2,), wait_result))
@@ -788,7 +820,7 @@ fn selected_retirement_receipt_carries_filesystem_effects<'lease, 'work, Table, 
         endpoint_wait_result, select_endpoint_probe, select_listener_exit,
     };
     let sealed = seal_bound_explicit_retirement(
-        alias, pinned, forward, reverse, table, id, get, copy_row, current, issued, cross_owner,
+        aliases, principals, alias, pinned, table, id, get, copy_row, current, issued, cross_owner,
         changed, missing_target, denied, wrong_row, seal,
     )?;
     let selected_lease = sealed.into_lease();

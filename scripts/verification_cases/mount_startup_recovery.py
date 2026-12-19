@@ -25,6 +25,15 @@ def defects():
         ),
     )
     yield (
+        "explicit revoke substitutes an unregistered requester for the observed binding",
+        Path("verification/hosted_mount_retirement_receipts.rs"),
+        lambda text: replace_once(
+            text,
+            "                                || -> (resolved: Option<[u8; 32]>) ensures resolved == requester { requester },",
+            "                                || -> (resolved: Option<[u8; 32]>) ensures resolved == requester { None },",
+        ),
+    )
+    yield (
         "explicit mount sealing resolves the row without the live registry lookup",
         Path("verification/hosted_mount_retirement_receipts.rs"),
         lambda text: replace_once(
@@ -38,8 +47,8 @@ def defects():
         Path("verification/hosted_mount_retirement_receipts.rs"),
         lambda text: replace_once(
             text,
-            "                |selected: &&(u64, u64, u64)| -> (key: u128) ensures key == selected.0 as u128 { selected.0 as u128 },",
-            "                |selected: &&(u64, u64, u64)| -> (key: u128) ensures key == selected.0 as u128 { id },",
+            "                        |selected: &&(u64, u64, u64)| -> (key: u128) ensures key == selected.0 as u128 { selected.0 as u128 },",
+            "                        |selected: &&(u64, u64, u64)| -> (key: u128) ensures key == selected.0 as u128 { id },",
         ),
     )
     yield (
@@ -48,7 +57,7 @@ def defects():
         lambda text: replace_once(
             text,
             "    let sealed = seal_bound_explicit_retirement(\n"
-            "        alias, pinned, forward, reverse, table, id, get, copy_row, current, issued, cross_owner,\n"
+            "        aliases, principals, alias, pinned, table, id, get, copy_row, current, issued, cross_owner,\n"
             "        changed, missing_target, denied, wrong_row, seal,\n"
             "    )?;\n"
             "    let selected_lease = sealed.into_lease();",
