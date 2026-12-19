@@ -662,33 +662,42 @@ fn deliver_mount_revocation_frame<'a, Decode>(
 }
 
 /// Use the mount ID observed by the requesting client in the fresh-boot lookup.
-fn restart_after_delivered_mount_revocation<'a, Decode, Observe>(
+fn restart_after_delivered_mount_revocation<'a, Decode, Table, Probe, Lookup>(
     requested: u64, reply: Option<Result<u64, String>>, scope_live: bool, device_live: bool,
     body: &'a [u8], wire: &'a [u8], counts: &[usize], limit: usize,
     topic: &'a str, request_id: &'a str, decode: Decode,
-    observe: Observe, missing: u64,
-) -> (lookup: Option<(u64, Result<u64, u64>)>)
+    pending: &Table, live: &Table, probe: Probe, lookup: Lookup, missing: u64,
+) -> (result: Option<(u64, Result<u64, u64>)>)
     where Decode: FnOnce(&'a [u8]) -> Option<(&'a str, Option<&'a str>, Result<u64, u8>)>,
-        Observe: FnOnce(u64) -> (Option<u64>, Option<u64>),
+        Probe: FnOnce(&Table, &u64) -> Option<u64>,
+        Lookup: FnOnce(&Table, &u64) -> Option<u64>,
     requires
-        observe.requires((requested,)),
+        probe.requires((pending, &requested)),
+        lookup.requires((live, &requested)),
+        forall|entry: u64| !lookup.ensures((live, &requested), Some(entry)),
         forall|input: &'a [u8]| input@ == body@ ==> #[trigger] decode.requires((input,)),
         forall|input: &'a [u8], decoded: Option<(&'a str, Option<&'a str>, Result<u64, u8>)>|
             input@ == body@ && #[trigger] decode.ensures((input,), decoded)
                 ==> decoded == Some((topic, Some(request_id), Ok(requested))),
     ensures
-        lookup matches Some((observed, refusal)) ==> observed == requested
+        result matches Some((observed, refusal)) ==> observed == requested
             && reply == Some(Ok(requested)) && scope_live && device_live
-            && observe.ensures((observed,), (None, None)) && refusal == Err(missing),
+            && probe.ensures((pending, &observed), None)
+            && lookup.ensures((live, &observed), None) && refusal == Err(missing),
 {
     let observed = deliver_mount_revocation_frame(
         requested, reply, scope_live, device_live, body, wire, counts, limit,
         topic, request_id, decode,
     )?;
-    let (pending, live) = observe(observed);
-    assert(observe.ensures((observed,), (pending, live)));
+    let pending_row = probe(pending, &observed);
+    assert(probe.ensures((pending, &observed), pending_row));
+    let live_row = crate::storage_lease_requester::resolve_from_live_table(
+        live, &observed, lookup,
+        |_entry: u64| -> (out: Result<u64, u64>) requires false { unreached() },
+    );
+    assert(live_row == Ok(None));
     let refusal = crate::hosted_shutdown_collection::confirmed_mount_id_is_missing_on_fresh_boot(
-        observed, pending, live, missing,
+        observed, pending_row, None::<u64>, missing,
         |entry: u64| -> (result: Result<u64, u64>) ensures result == Ok(entry) { Ok(entry) },
     )?;
     Some((observed, refusal))

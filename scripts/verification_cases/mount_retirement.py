@@ -12,8 +12,8 @@ def defects():
             Path("verification/hosted_broker_reply.rs"),
             lambda text: replace_once(
                 text,
-                "    let (pending, live) = observe(observed);",
-                "    let (pending, live) = observe(missing);",
+                "    let pending_row = probe(pending, &observed);",
+                "    let pending_row = probe(pending, &missing);",
             ),
         ),
         (
