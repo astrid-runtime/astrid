@@ -25,6 +25,15 @@ def defects():
         ),
     )
     yield (
+        "explicit mount sealing ignores the observed registry row identity",
+        Path("verification/hosted_mount_retirement_receipts.rs"),
+        lambda text: replace_once(
+            text,
+            "                |selected: &(u64, u64, u64)| -> (key: u64) ensures key == selected.0 { selected.0 },",
+            "                |selected: &(u64, u64, u64)| -> (key: u64) ensures key == selected.0 { id },",
+        ),
+    )
+    yield (
         "explicit mount retirement bypasses admission and sealing",
         Path("verification/hosted_mount_retirement_receipts.rs"),
         lambda text: replace_once(

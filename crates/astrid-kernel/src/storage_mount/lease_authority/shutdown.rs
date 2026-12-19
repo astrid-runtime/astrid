@@ -52,6 +52,9 @@ pub(crate) fn authorize_registry_row<I:Eq,L,E,Subject,Mismatch,Authorize>(
         subject.ensures((&row,),*expected) ==> authorize.requires((row,)),
     ensures
         out matches Ok(_) ==> subject.ensures((&row,),*expected) && authorize.ensures((row,),out),
+        exists|id:I| #[trigger] subject.ensures((&row,),id)
+            && if id == *expected { authorize.ensures((row,),out) }
+                else { out matches Err(error) && mismatch.ensures((),error) },
         (forall|id:I| subject.ensures((&row,),id) ==> id!=*expected)
             ==> (out matches Err(error) && mismatch.ensures((),error)),
 {

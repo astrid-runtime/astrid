@@ -515,6 +515,61 @@ fn resolve_bound_revocation_target<L,E>(
     resolve_explicit_revocation_target(id,current,issued,Some(*pinned),cross_owner,missing,denied)
 }
 
+// Compose the captured requester binding, registry key check and production
+// sealing gate before any explicit-revoke drain is constructed.
+fn seal_bound_explicit_retirement<Seal>(
+    alias: &[u8], pinned: &[u8; 32], forward: Option<&[u8; 32]>, reverse: Option<&[u8]>,
+    id: u64, current: Option<(u64, u64, u64)>, issued: Option<[u8; 32]>, cross_owner: bool,
+    changed: String, missing: String, denied: String, wrong_row: String, seal: Seal,
+) -> (out: Result<crate::mount_retirement::SealedLease<(u64, u64, u64)>, String>)
+    where Seal: FnOnce(&(u64, u64, u64)),
+    requires current matches Some(lease) ==> seal.requires((&lease,)),
+    ensures match out {
+        Ok(sealed) => current == Some(sealed.selected()) && sealed.selected().0 == id
+            && (forward matches Some(uid) && uid@ == pinned@)
+            && (reverse matches Some(name) && name@ == alias@)
+            && (cross_owner || (issued matches Some(owner) && owner@ == pinned@))
+            && seal.ensures((&sealed.selected(),), ()),
+        Err(error) => error == changed || error == missing || error == denied || error == wrong_row,
+    },
+{
+    if !crate::principal_binding::matches_pair(alias, pinned, forward, reverse) {
+        return Err(changed);
+    }
+    let admitted = crate::storage_lease_requester::resolve_live_entry(
+        &id,
+        |key: &u64| -> (row: Option<(u64, u64, u64)>)
+            requires *key == id, ensures row == current,
+        { current },
+        |row: (u64, u64, u64)| -> (out: Result<(u64, u64, u64), String>)
+            ensures out == if row.0 != id { Err(wrong_row) }
+                else if cross_owner || (issued matches Some(owner) && owner@ == pinned@) {
+                    Ok(row)
+                } else { Err(denied) },
+        {
+            crate::mount_shutdown::authorize_registry_row(
+                &id, row,
+                |selected: &(u64, u64, u64)| -> (key: u64) ensures key == selected.0 { selected.0 },
+                || -> (error: String) ensures error == wrong_row { wrong_row },
+                |selected: (u64, u64, u64)| -> (out: Result<(u64, u64, u64), String>)
+                    ensures out == if cross_owner || (issued matches Some(owner) && owner@ == pinned@) {
+                        Ok(selected)
+                    } else { Err(denied) },
+                {
+                    crate::storage_lease_requester::authorize_management_lease(
+                        selected, issued, cross_owner,
+                        || -> (resolved: Option<[u8; 32]>) ensures resolved == Some(*pinned) { Some(*pinned) },
+                        || -> (error: String) ensures error == denied { denied },
+                    )
+                },
+            )
+        },
+    );
+    crate::mount_retirement::seal_retirement_target(
+        admitted, || -> (error: String) ensures error == missing { missing }, seal,
+    )
+}
+
 fn cleanup_paths_belong_to_the_retired_lease(lease: &(u64, u64, u64)) -> (paths: (u64, u64))
     ensures paths == (lease.1, lease.2),
 {
