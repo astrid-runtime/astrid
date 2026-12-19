@@ -779,6 +779,10 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     assert(reply_id matches Some(id) && id@ == request_id@);
     assert(decode.ensures((body,), Ok(parsed)));
     assert(*selected == replies);
+    // Return the selected client body. Equality to the writer's body is a
+    // consequence of the checked correspondence, not the source of the result.
+    let received = (selected.0.clone(), selected.1.clone(), selected.2.clone());
+    assert(received == replies);
     assert(encode.ensures((&replies,), Some(emitted_pair)));
     assert(observed_decoded_mount_reply(
         bytes, limit, read_chunks@, response_topic, request_id, replies,
@@ -787,7 +791,7 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
         assert(decode.ensures((body,), Ok(parsed)));
         assert(encode.ensures((&replies,), Some(emitted_pair)));
     }
-    Ok(Some(replies))
+    Ok(Some(received))
 }
 
 // Use the same reply selection as the production management dispatcher.
