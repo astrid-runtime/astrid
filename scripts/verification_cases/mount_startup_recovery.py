@@ -7,6 +7,11 @@ from .common import replace_once
 
 def defects():
     yield (
+        "management reply envelope drops the captured UID",
+        Path("crates/astrid-kernel/src/kernel_router/response/recipient.rs"),
+        lambda text: replace_once(text, "    *uid = recipient.1;", "    *uid = None;"),
+    )
+    yield (
         "management reply capture discards the admitted owner",
         Path("crates/astrid-kernel/src/kernel_router/response/recipient.rs"),
         lambda text: replace_once(text, "    (owner, uid)", "    (None, uid)"),

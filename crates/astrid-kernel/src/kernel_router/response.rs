@@ -129,8 +129,11 @@ pub(super) fn response_event(
     .with_principal(principal);
     msg.device_key_id = device.fingerprint.map(str::to_owned);
     msg.device_registration_id = device.registration;
-    msg.request_owner = request_owner;
-    msg.transport_principal_uid = principal_uid.map(|uid| *uid.as_bytes());
+    recipient::stamp_reply_recipient(
+        &mut msg.request_owner,
+        &mut msg.transport_principal_uid,
+        (request_owner, principal_uid.map(|uid| *uid.as_bytes())),
+    );
     astrid_events::AstridEvent::Ipc {
         metadata: astrid_events::EventMetadata::new("kernel_router"),
         message: msg,

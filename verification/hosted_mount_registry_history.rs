@@ -694,8 +694,11 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
         render_retired_management_error(sync),
         render_retired_management_error(revoke),
     );
-    let (owner, reply_uid) =
+    let recipient =
         crate::hosted_broker_reply::reply_recipient::capture_reply_recipient(captured_owner, captured_uid);
+    let mut owner = None;
+    let mut reply_uid = None;
+    crate::hosted_broker_reply::reply_recipient::stamp_reply_recipient(&mut owner, &mut reply_uid, recipient);
     if !crate::native_recipient::management_owner(owner, socket_owner)
         || !crate::native_recipient::admits(
             offered, socket, true, false, crate::native_recipient::FrameKind::Ordinary,
