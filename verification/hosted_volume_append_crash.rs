@@ -227,6 +227,39 @@ pub(crate) fn load_synced_checkpoint<M:Media,H,R,D,T,K,P,N,E>(
     }
 }
 
+/// Carry the admitted footer limit through the native snapshot reader to the
+/// exact nonempty payload interval in the same reopened media.
+fn read_footer_snapshot_bytes<M,H,E,R,C,P>(
+    media:&M,boundary:&Boundary,read:R,is_commit:C,payload:P,
+    span:Ghost<spec_fn(H)->crate::hosted_volume_footer::PayloadSpan>,
+) -> (out:Result<Option<(H,Vec<u8>)>,E>)
+    where M:Media, R:FnOnce(&M,u64,u64)->Result<Option<H>,E>,
+        C:FnOnce(&H)->bool, P:FnOnce(&M,&H)->Result<Option<Vec<u8>>,E>,
+    requires boundary.end<=media.image().len(),
+        read.requires((media,boundary.checkpoint,boundary.end)),
+        forall|h:H| #[trigger] read.ensures((media,boundary.checkpoint,boundary.end),Ok(Some(h)))
+            ==> is_commit.requires((&h,))
+                && boundary.checkpoint<=(span@)(h).offset
+                && (span@)(h).offset as int+(span@)(h).length<=boundary.end,
+        forall|h:H| #[trigger] is_commit.ensures((&h,),true) ==> payload.requires((media,&h)),
+        forall|h:H,bytes:Vec<u8>| #[trigger] payload.ensures((media,&h),Ok(Some(bytes)))
+            ==> bytes.len()==(span@)(h).length
+                && bytes@==media.image().subrange((span@)(h).offset as int,
+                    (span@)(h).offset as int+(span@)(h).length),
+    ensures out matches Ok(Some((header,bytes))) ==> {
+        let selected=(span@)(header);
+        &&& boundary.checkpoint<=selected.offset
+        &&& selected.offset as int+selected.length<=boundary.end
+        &&& bytes.len()==selected.length && bytes.len()>0
+        &&& bytes@==media.image().subrange(selected.offset as int,
+            selected.offset as int+selected.length)
+    },
+{
+    crate::hosted_volume_footer::read_commit_snapshot(
+        media,boundary.checkpoint,boundary.end,read,is_commit,payload,
+    )
+}
+
 /// A retry starts at or beyond the acknowledged record. Induct through
 /// any number of retries, each of which can stop before its own record sync.
 pub(crate) proof fn append_retries_preserve_acknowledged_prefix(

@@ -14,9 +14,17 @@ def consumer_defects():
         lambda s: replace_once(s, "    if bytes.is_empty() { return Ok(None); }\n", ""),
     )
     yield (
+        "volume checkpoint snapshot loses its selected header provenance",
+        replay,
+        lambda s: replace_once(s,
+            "Ok(Some((header,bytes))) => read.ensures((media,offset,limit),Ok(Some(header)))",
+            "Ok(Some((header,bytes))) => true"),
+        Path("verification/hosted_volume_append_crash.rs"),
+    )
+    yield (
         "volume checkpoint loader reads beyond the selected durable limit",
         replay,
-        lambda s: replace_once(s, "read(offset,limit)?", "read(offset,u64::MAX)?"),
+        lambda s: replace_once(s, "read(media,offset,limit)?", "read(media,offset,u64::MAX)?"),
     )
     yield (
         "cold volume repair truncates to a different length",

@@ -8,36 +8,36 @@ use vstd::prelude::*;
 verus! {
 
 /// Admit only a commit record with a nonempty snapshot from the selected interval.
-pub(in super::super) fn read_commit_snapshot<H,E,R,C,P>(
-    offset:u64,limit:u64,read:R,is_commit:C,payload:P,
+pub(in super::super) fn read_commit_snapshot<M,H,E,R,C,P>(
+    media:&M,offset:u64,limit:u64,read:R,is_commit:C,payload:P,
 ) -> (out:Result<Option<(H,Vec<u8>)>,E>)
-    where R:FnOnce(u64,u64)->Result<Option<H>,E>, C:FnOnce(&H)->bool,
-        P:FnOnce(&H)->Result<Option<Vec<u8>>,E>,
-    requires read.requires((offset,limit)),
-        forall|header:H| #[trigger] read.ensures((offset,limit),Ok(Some(header)))
+    where R:FnOnce(&M,u64,u64)->Result<Option<H>,E>, C:FnOnce(&H)->bool,
+        P:FnOnce(&M,&H)->Result<Option<Vec<u8>>,E>,
+    requires read.requires((media,offset,limit)),
+        forall|header:H| #[trigger] read.ensures((media,offset,limit),Ok(Some(header)))
             ==> is_commit.requires((&header,)),
         forall|header:H| #[trigger] is_commit.ensures((&header,),true)
-            ==> payload.requires((&header,)),
+            ==> payload.requires((media,&header)),
     ensures match out {
-        Ok(Some((header,bytes))) => read.ensures((offset,limit),Ok(Some(header)))
+        Ok(Some((header,bytes))) => read.ensures((media,offset,limit),Ok(Some(header)))
             && is_commit.ensures((&header,),true)
-            && payload.ensures((&header,),Ok(Some(bytes))) && bytes.len()>0,
-        Ok(None) => read.ensures((offset,limit),Ok(None))
-            || exists|header:H| #[trigger] read.ensures((offset,limit),Ok(Some(header)))
+            && payload.ensures((media,&header),Ok(Some(bytes))) && bytes.len()>0,
+        Ok(None) => read.ensures((media,offset,limit),Ok(None))
+            || exists|header:H| #[trigger] read.ensures((media,offset,limit),Ok(Some(header)))
                 && (is_commit.ensures((&header,),false)
                     || (is_commit.ensures((&header,),true) && (
-                        payload.ensures((&header,),Ok(None))
-                        || exists|bytes:Vec<u8>| #[trigger] payload.ensures((&header,),Ok(Some(bytes)))
+                        payload.ensures((media,&header),Ok(None))
+                        || exists|bytes:Vec<u8>| #[trigger] payload.ensures((media,&header),Ok(Some(bytes)))
                             && bytes.len()==0
                     ))),
-        Err(error) => read.ensures((offset,limit),Err(error))
-            || exists|header:H| #[trigger] read.ensures((offset,limit),Ok(Some(header)))
-                && is_commit.ensures((&header,),true) && payload.ensures((&header,),Err(error)),
+        Err(error) => read.ensures((media,offset,limit),Err(error))
+            || exists|header:H| #[trigger] read.ensures((media,offset,limit),Ok(Some(header)))
+                && is_commit.ensures((&header,),true) && payload.ensures((media,&header),Err(error)),
     },
 {
-    let Some(header)=read(offset,limit)? else { return Ok(None); };
+    let Some(header)=read(media,offset,limit)? else { return Ok(None); };
     if !is_commit(&header) { return Ok(None); }
-    let Some(bytes)=payload(&header)? else { return Ok(None); };
+    let Some(bytes)=payload(media,&header)? else { return Ok(None); };
     if bytes.is_empty() { return Ok(None); }
     Ok(Some((header,bytes)))
 }

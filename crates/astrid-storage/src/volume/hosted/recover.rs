@@ -686,9 +686,10 @@ fn read_checkpoint(
     durable_len: u64,
 ) -> io::Result<Option<(RecordHeader, Vec<u8>)>> {
     footer::read_commit_snapshot(
+        file,
         offset,
         durable_len,
-        |offset, limit| read_header(file, offset, limit),
+        read_header,
         |header| {
             is_commit_boundary(
                 header.operation,
@@ -696,7 +697,7 @@ fn read_checkpoint(
                 header.logical_offset,
             )
         },
-        |header| read_record_payload(file, header),
+        read_record_payload,
     )
 }
 
