@@ -357,6 +357,15 @@ def defects():
             ),
         ),
         (
+            "mount publication returns a manifest without installing its prepared listener",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/reservation.rs"),
+            lambda text: replace_once(
+                text,
+                "    let installation = install(listener);",
+                "    let installation = Ok(());",
+            ),
+        ),
+        (
             "mount resource reservation ignores a parent confirmation failure",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/reservation.rs"),
             lambda text: replace_once(
