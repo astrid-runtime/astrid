@@ -148,7 +148,7 @@ def defects():
         ),
         (
             "mount restart uses the pre-lag subscriber cursor",
-            Path("verification/hosted_mount_boot_recovery.rs"),
+            Path("verification/hosted_mount_ingress_cursor.rs"),
             lambda text: replace_once(
                 text,
                 "\n    else if distance > capacity { Some(tail.wrapping_sub(capacity)) }",
@@ -367,7 +367,7 @@ def defects():
         ),
         (
             "mount registry history admits a publication at the recovered watermark",
-            Path("verification/hosted_mount_admission.rs"),
+            Path("verification/hosted_mount_registry_history.rs"),
             lambda text: replace_once(
                 text,
                 """                ((key & 0x3fff_ffff_ffff_ffff) | (((key >> 64) & 3) << 62)) > recovered as u128,

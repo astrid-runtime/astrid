@@ -85,7 +85,7 @@ def defects():
         ),
         (
             "mount listener accepts a reservation for a different resource",
-            Path("verification/hosted_lease_model.rs"),
+            Path("verification/hosted_mount_publication.rs"),
             lambda text: replace_once(
                 text, "    if claimed != resource { return Err(mismatched); }",
                 "    let _ = mismatched;",
@@ -484,7 +484,7 @@ def defects():
         ),
         (
             "fresh mount publication does not preserve retired key absence",
-            Path("verification/hosted_mount_admission.rs"),
+            Path("verification/hosted_mount_registry_history.rs"),
             lambda text: replace_once(
                 text,
                 "publish_mount_keys(mounts,published.drop_last()).insert(key,mount)",
