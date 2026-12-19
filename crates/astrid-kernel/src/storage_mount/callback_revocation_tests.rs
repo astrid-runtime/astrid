@@ -742,6 +742,15 @@ async fn admitted_administrative_sync_finishes_before_revocation_acknowledges() 
 
 #[tokio::test]
 async fn cancelling_administrative_sync_before_worker_handoff_releases_admission() {
+    check_administrative_sync_waiting_for_lock(true).await;
+}
+
+#[tokio::test]
+async fn sealing_administrative_sync_while_waiting_refuses_worker_handoff() {
+    check_administrative_sync_waiting_for_lock(false).await;
+}
+
+async fn check_administrative_sync_waiting_for_lock(cancel: bool) {
     let temporary = tempfile::tempdir().unwrap();
     let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
     let kernel = crate::test_kernel_with_home(home).await;
@@ -766,7 +775,10 @@ async fn cancelling_administrative_sync_before_worker_handoff_releases_admission
     let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
 
     assert!(state.dirty.load(Ordering::Acquire));
+    let gate = hold_worker(&state);
+    gate.release.add_permits(1);
     let mut drained = std::pin::pin!(state.callbacks.close_and_drain());
+    let mut guard = Some(guard);
     {
         let mut sync = std::pin::pin!(sync_lease(&kernel, &caller, true, lease.mount_id));
         std::future::poll_fn(|cx| {
@@ -775,13 +787,20 @@ async fn cancelling_administrative_sync_before_worker_handoff_releases_admission
             std::task::Poll::Ready(())
         })
         .await;
+        if !cancel {
+            drop(guard.take());
+            assert_eq!(sync.await.unwrap_err(), STALE_LEASE);
+        }
     }
 
     tokio::time::timeout(std::time::Duration::from_secs(5), drained)
         .await
-        .expect("dropping the sync before worker handoff must release callback admission");
+        .expect("sync must release callback admission without handing off the worker");
+    assert_eq!(gate.entered.available_permits(), 0);
     assert!(state.dirty.load(Ordering::Acquire));
-    assert!(kernel.storage_mount_mutations.try_lock().is_err());
+    if cancel {
+        assert!(kernel.storage_mount_mutations.try_lock().is_err());
+    }
     drop(guard);
     assert!(kernel.storage_mount_mutations.try_lock().is_ok());
     revoke_lease(&kernel, &caller, true, lease.mount_id)
