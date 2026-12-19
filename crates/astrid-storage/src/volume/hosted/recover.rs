@@ -66,7 +66,7 @@ pub(super) struct Recovery {
     pub(super) footer_present: bool,
 }
 
-type RecordHeader = footer::RecoveryHeader<Operation, VolumeRegion>;
+type RecordHeader = footer::RecoveryHeader<VolumeRegion>;
 
 pub(super) fn recover_container(file: &mut File) -> io::Result<Recovery> {
     if let Some(recovery) = recover_from_footer(file)? {
@@ -486,8 +486,13 @@ fn read_header(file: &File, offset: u64, physical_len: u64) -> io::Result<Option
 }
 
 fn read_record_name(file: &File, span: &footer::RecordSpan) -> io::Result<VolumeRegion> {
-    let bytes = footer::read_record_name(&HostedPositionalFile(file), span).map_err(read_error)?;
-    decode_region_key(&bytes, "non-UTF-8 region name")
+    footer::read_decoded_record_name(
+        &HostedPositionalFile(file),
+        span,
+        read_error,
+        || io::Error::new(io::ErrorKind::InvalidData, "non-UTF-8 region name"),
+        crate::volume::invalid_region_name,
+    )
 }
 
 pub(super) fn decode_region_key(

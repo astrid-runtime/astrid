@@ -9,6 +9,11 @@ def consumer_defects():
     footer = Path("crates/astrid-storage/src/volume/hosted/footer.rs")
     record = Path("crates/astrid-storage/src/volume/hosted/footer/record.rs")
     yield (
+        "volume record name decoder substitutes a different portable name for the framed name",
+        record,
+        lambda s: replace_once(s, "decode_region_text(&bytes,invalid_utf8,invalid_name)", 'decode_region_text(b"other",invalid_utf8,invalid_name)'),
+    )
+    yield (
         "volume header materialization substitutes the physical record length",
         record,
         lambda s: replace_once(s, "start:span.start,total_len:span.total,sequence:fields.0", "start:span.start,total_len:0,sequence:fields.0"),

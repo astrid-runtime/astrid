@@ -24,8 +24,8 @@ pub(super) use record::{
     AuthenticatedWrite, FixedHeader, PayloadHash, PayloadReadError, PayloadSpan, RecordSpan,
     RecoveryHeader, ScanPayloadError, SelectedPayloadError, TailWriteSpanError,
     add_record_checksum_prefix, install_authenticated_write, materialize_header,
-    read_framed_header, read_record_name, read_scan_payload, select_tail_write_span,
-    verify_buffered_payload, verify_streamed_payload,
+    read_decoded_record_name, read_framed_header, read_record_name, read_scan_payload,
+    select_tail_write_span, verify_buffered_payload, verify_streamed_payload,
 };
 
 #[cfg(verus_keep_ghost)]

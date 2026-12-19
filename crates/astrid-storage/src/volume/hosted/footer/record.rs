@@ -1,5 +1,12 @@
 //! Exact record framing and checksum input for hosted recovery.
-use super::positional;
+#[cfg(not(verus_keep_ghost))]
+use super::super::Operation;
+use super::{
+    positional,
+    volume_region_key_alias::{VolumeRegion, decode_region_text},
+};
+#[cfg(verus_keep_ghost)]
+use crate::hosted_volume_operation::Operation;
 use vstd::prelude::*;
 
 verus! {
@@ -150,23 +157,24 @@ pub(in super::super) fn read_framed_header<M:positional::Media>(
 
 /// The decoded record retains the physical positions from its framing.
 #[derive(Clone, Debug)]
-pub(in super::super) struct RecoveryHeader<O,N> {
+pub(in super::super) struct RecoveryHeader<N> {
     pub(in super::super) start:u64,
     pub(in super::super) total_len:u64,
     pub(in super::super) sequence:u64,
-    pub(in super::super) operation:O,
+    pub(in super::super) operation:Operation,
     pub(in super::super) logical_offset:u64,
     pub(in super::super) checksum:[u8;32],
     pub(in super::super) name:N,
     pub(in super::super) payload:PayloadSpan,
 }
 
-pub(in super::super) fn materialize_header<O,N>(
-    span:&RecordSpan,fields:RecordFields,operation:O,name:N,
-) -> (header:RecoveryHeader<O,N>)
+pub(in super::super) fn materialize_header<N>(
+    span:&RecordSpan,fields:RecordFields,operation:Operation,name:N,
+) -> (header:RecoveryHeader<N>)
+    requires operation as u8==fields.1,
     ensures header.start==span.start && header.total_len==span.total,
         header.sequence==fields.0 && header.logical_offset==fields.2 && header.checksum==fields.3,
-        header.operation==operation && header.name==name,
+        header.operation==operation && header.operation as u8==fields.1 && header.name==name,
         header.payload.offset==span.payload_offset && header.payload.length==span.payload_len,
 {
     RecoveryHeader {
@@ -185,6 +193,29 @@ pub(in super::super) fn read_record_name<M:positional::Media>(media:&M,span:&Rec
     let mut name=vec![0u8;usize::from(span.name_len)];
     positional::exact(media,span.name_offset,name.as_mut_slice())?;
     Ok(name)
+}
+
+/// Decode the region key directly from the framed name on the same backing.
+pub(in super::super) fn read_decoded_record_name<M,E,I,U,N>(
+    media:&M,span:&RecordSpan,io_error:I,invalid_utf8:U,invalid_name:N,
+) -> (out:Result<VolumeRegion,E>)
+    where M:positional::Media, I:FnOnce(positional::Error<M::Error>)->E,
+        U:FnOnce()->E, N:FnOnce(&str)->E,
+    requires forall|error:positional::Error<M::Error>| #[trigger] io_error.requires((error,)),
+        invalid_utf8.requires(()),
+        forall|text:&str| #[trigger] invalid_name.requires((text,)),
+    ensures out matches Ok(key) ==> key.portable()
+        && exists|bytes:Vec<u8>| #[trigger] read_record_name.ensures((media,span),Ok(bytes))
+            && vstd::utf8::encode_utf8(key.name())==bytes@
+            && bytes.len()==span.name_len
+            && (span.name_len>0 ==> span.name_offset as int+span.name_len<=media.image().len()
+                && bytes@==media.image().subrange(span.name_offset as int,span.name_offset as int+span.name_len)),
+{
+    let bytes=match read_record_name(media,span) {
+        Ok(bytes)=>bytes,
+        Err(error)=>return Err(io_error(error)),
+    };
+    decode_region_text(&bytes,invalid_utf8,invalid_name)
 }
 
 /// Equal retained record bytes give equal fixed header and name reads.
