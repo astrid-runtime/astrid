@@ -25,6 +25,35 @@ pub(super) fn principal_allows<Revoked,Direct,Inherited>(
     direct(cap) || inherited(cap)
 }
 
+/// Check an ordered pattern list without changing the requested capability.
+#[expect(clippy::arithmetic_side_effects, reason = "Verus checks the index bound")]
+pub(super) fn any_match<T,K:?Sized,Match>(patterns:&[T],cap:&K,matches:Match) -> (out:bool)
+    where Match:Fn(&T,&K)->bool,
+    requires forall|entry:&T| #[trigger] matches.requires((entry,cap)),
+        forall|i:int| 0<=i<patterns.len() && #[trigger] matches.ensures((&patterns@[i],cap),true)
+            ==> !matches.ensures((&patterns@[i],cap),false),
+    ensures if out {
+        exists|i:int| 0<=i<patterns.len() && #[trigger] matches.ensures((&patterns@[i],cap),true)
+    } else {
+        forall|i:int| 0<=i<patterns.len() ==> #[trigger] matches.ensures((&patterns@[i],cap),false)
+    },
+{
+    let mut i=0usize;
+    while i<patterns.len()
+        invariant i<=patterns.len(),
+            forall|entry:&T| #[trigger] matches.requires((entry,cap)),
+            forall|j:int| 0<=j<i ==> #[trigger] matches.ensures((&patterns@[j],cap),false),
+        decreases patterns.len()-i,
+    {
+        if matches(&patterns[i],cap) {
+            assert(exists|j:int| 0<=j<patterns.len() && #[trigger] matches.ensures((&patterns@[j],cap),true));
+            return true;
+        }
+        i+=1;
+    }
+    false
+}
+
 /// A scoped device must explicitly allow the capability and must not deny it.
 pub(super) fn device_allows<Allow,Deny>(cap:&str,scoped:bool,allow:Allow,deny:Deny) -> (allowed:bool)
     where Allow:FnOnce(&str)->bool,Deny:FnOnce(&str)->bool,

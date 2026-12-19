@@ -7,6 +7,11 @@ from .common import replace_once
 
 def defects():
     yield (
+        "capability list search ignores a matching pattern",
+        Path("crates/astrid-capabilities/src/policy/attenuation.rs"),
+        lambda text: replace_once(text, "        if matches(&patterns[i],cap) {", "        if false {"),
+    )
+    yield (
         "scoped device allows a capability despite a matching deny",
         Path("crates/astrid-capabilities/src/policy/attenuation.rs"),
         lambda text: replace_once(

@@ -247,8 +247,7 @@ impl<'a> CapabilityCheck<'a> {
             });
         }
         let principal_holds =
-            matches_any(profile.grants.iter().map(CapabilityPattern::as_str), cap)
-                || self.holds_via_groups(profile, cap);
+            matches_any(&profile.grants, cap) || self.holds_via_groups(profile, cap);
         if !principal_holds {
             return Err(PermissionError::MissingCapability {
                 principal: self.principal.as_ref().clone(),
@@ -270,8 +269,8 @@ impl<'a> CapabilityCheck<'a> {
     fn principal_has(&self, profile: &ValidatedProfileFields<'_>, cap: &str) -> bool {
         attenuation::principal_allows(
             cap,
-            |cap| matches_any(profile.revokes.iter().map(CapabilityPattern::as_str), cap),
-            |cap| matches_any(profile.grants.iter().map(CapabilityPattern::as_str), cap),
+            |cap| matches_any(&profile.revokes, cap),
+            |cap| matches_any(&profile.grants, cap),
             |cap| self.holds_via_groups(profile, cap),
         )
     }
@@ -296,7 +295,11 @@ impl<'a> CapabilityCheck<'a> {
                 cap,
                 true,
                 |cap| allow.iter().any(|parent| allow_matches(parent, cap)),
-                |cap| matches_any(deny.iter().map(String::as_str), cap),
+                |cap| {
+                    attenuation::any_match(deny, cap, |pattern, cap| {
+                        capability_matches(pattern, cap)
+                    })
+                },
             ),
         }
     }
@@ -335,10 +338,7 @@ impl<'a> CapabilityCheck<'a> {
                 );
                 continue;
             };
-            if matches_any(
-                group.capabilities.iter().map(CapabilityPattern::as_str),
-                cap,
-            ) {
+            if matches_any(&group.capabilities, cap) {
                 return true;
             }
         }
@@ -346,11 +346,10 @@ impl<'a> CapabilityCheck<'a> {
     }
 }
 
-fn matches_any<'b, I>(patterns: I, cap: &str) -> bool
-where
-    I: IntoIterator<Item = &'b str>,
-{
-    patterns.into_iter().any(|p| capability_matches(p, cap))
+fn matches_any(patterns: &[CapabilityPattern<&str>], cap: &str) -> bool {
+    attenuation::any_match(patterns, cap, |pattern, cap| {
+        capability_matches(pattern.as_str(), cap)
+    })
 }
 
 /// Validate that a requested device scope stays within the issuer's authority

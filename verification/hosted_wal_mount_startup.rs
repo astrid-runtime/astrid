@@ -88,6 +88,30 @@ fn observe_journal_on_volume<V,R,P,H,E:Copy,D,C,Hash,Open,Observe>(
     Ok((floor,Ghost((original,end,scanned))))
 }
 
+/// Tie an observed list decision to the production byte matcher.
+fn match_recovered_capability(patterns:&[&[u8]],cap:&[u8]) -> (out:bool)
+    ensures out == (exists|i:int| 0<=i<patterns.len()
+        && #[trigger] crate::matcher::matches_from(patterns@[i]@,cap@,0,0)),
+{
+    let matches=|pattern:&&[u8],name:&[u8]| -> (matched:bool)
+        ensures matched==crate::matcher::matches_from((*pattern)@,name@,0,0),
+    {
+        crate::matcher::matches(pattern,name)
+    };
+    let out=crate::management_attenuation::any_match(patterns,cap,matches);
+    if out {
+        let ghost i=choose|i:int| 0<=i<patterns.len()
+            && #[trigger] matches.ensures((&patterns@[i],cap),true);
+        assert(crate::matcher::matches_from(patterns@[i]@,cap@,0,0));
+    } else {
+        assert forall|i:int| 0<=i<patterns.len() implies
+            !#[trigger] crate::matcher::matches_from(patterns@[i]@,cap@,0,0) by {
+                assert(matches.ensures((&patterns@[i],cap),false));
+            }
+    }
+    out
+}
+
 impl ReplayedMountStartup {
     fn observe_installed<H,M,E:Copy,Pin,Decode,HeaderRoot,Read,Acquire>(
         self, system:u64, history:&BTreeMap<u64,(RootState,u64)>, candidate:BTreeMap<u64,RootState>,
