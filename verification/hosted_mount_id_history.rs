@@ -332,6 +332,42 @@ fn replay_post_restart_reservations(
     Some((first, later))
 }
 
+/// Feed the bytes selected by the cold System watermark component into
+/// repeated-boot replay without substituting a separately supplied sequence.
+fn replay_reservations_from_cold_watermark(
+    namespace: u64, initial: u64, first_attempts: &[ReservationAttempt],
+    component: &crate::ObjectRecord, predecessor: &crate::delta_writer::DeltaPredecessor,
+    totals: crate::checkpoint_totals::NodeTotals, version: crate::ObjectFormatVersion,
+    Ghost(rows): Ghost<Seq<crate::delta_mutation::Mutation>>, Ghost(expected): Ghost<Seq<u8>>,
+    later_attempts: &[ReservationAttempt],
+) -> (out: Result<Option<(Vec<(u64, u128)>, Vec<(u64, u128)>)>, ()>)
+    requires
+        namespace < (1u64 << 58),
+        crate::delta_writer::encodes(*component, version,
+            predecessor.head, predecessor.depth, predecessor.bytes, rows, totals),
+        rows.len() == 1,
+        rows[0].key@ == crate::hosted_mount_generation::mount_watermark_address(),
+        rows[0].value matches Some(crate::checkpoint_value::ValueSlot::Inline(value))
+            && value@ == expected && expected.len() == 16,
+    ensures
+        out.is_ok() ==> out.ok().unwrap().is_some() == match decoded_mount_watermark(expected) {
+            Some((owner, recovered)) => owner == namespace
+                && reservation_frontier(first_attempts@, first_attempts@.len(), namespace, initial) <= recovered,
+            None => false,
+        },
+        out matches Ok(Some((first, later))) ==> forall|i: int, j: int|
+            0 <= i < first@.len() && 0 <= j < later@.len()
+            ==> (#[trigger] first@[i]).0 < (#[trigger] later@[j]).0
+                && first@[i].1 != later@[j].1,
+{
+    let bytes = crate::hosted_kv_root_publication::read_cold_watermark_row_bytes(
+        component, predecessor, totals, version, Ghost(rows), Ghost(expected),
+    )?;
+    Ok(replay_post_restart_reservations(
+        namespace, initial, first_attempts, Some(bytes.as_slice()), later_attempts,
+    ))
+}
+
 /// Publish only an ID backed by a successful full-row reservation. For the
 /// old namespace, recovery bounds the retired sequence. A fresh namespace
 /// excludes that ID independently of its starting sequence.

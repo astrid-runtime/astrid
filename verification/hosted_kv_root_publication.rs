@@ -288,13 +288,13 @@ fn publish_watermark_delta<Identify>(
 
 /// Read the advancing row from a cold-loaded copy of the exact selected
 /// KV delta. Recovery must establish the component's identity and fields.
-pub(super) fn read_cold_watermark_delta(
+pub(super) fn read_cold_watermark_row_bytes(
     cold_component: &ObjectRecord,
     predecessor: &crate::delta_writer::DeltaPredecessor,
     totals: crate::checkpoint_totals::NodeTotals, version: ObjectFormatVersion,
     Ghost(rows): Ghost<Seq<crate::delta_mutation::Mutation>>,
     Ghost(expected): Ghost<Seq<u8>>,
-) -> (out: Result<(u64, u64), ()>)
+) -> (out: Result<Vec<u8>, ()>)
     requires
         crate::delta_writer::encodes(*cold_component, version,
             predecessor.head, predecessor.depth, predecessor.bytes, rows, totals),
@@ -302,8 +302,7 @@ pub(super) fn read_cold_watermark_delta(
         rows[0].key@ == crate::hosted_mount_generation::mount_watermark_address(),
         rows[0].value matches Some(crate::checkpoint_value::ValueSlot::Inline(value))
             && value@ == expected && expected.len() == 16,
-    ensures out.is_ok() ==> crate::mount_watermark_codec::decoded_mount_watermark(expected)
-        == out.ok(),
+    ensures out matches Ok(value) ==> value@ == expected,
 {
     use crate::{checkpoint_key_field, checkpoint_value::ValueSlot, delta_mutation, storage_words};
     let bytes = cold_component.canonical_bytes();
@@ -328,7 +327,30 @@ pub(super) fn read_cold_watermark_delta(
         assert(row.value matches Some(ValueSlot::Inline(value)) && value@ == expected);
     }
     let Some(ValueSlot::Inline(value)) = row.value else { return Err(()); };
-    crate::mount_watermark_codec::read_mount_watermark_bytes(value.as_slice()).ok_or(())
+    Ok(value)
+}
+
+pub(super) fn read_cold_watermark_delta(
+    cold_component: &ObjectRecord,
+    predecessor: &crate::delta_writer::DeltaPredecessor,
+    totals: crate::checkpoint_totals::NodeTotals, version: ObjectFormatVersion,
+    Ghost(rows): Ghost<Seq<crate::delta_mutation::Mutation>>,
+    Ghost(expected): Ghost<Seq<u8>>,
+) -> (out: Result<(u64, u64), ()>)
+    requires
+        crate::delta_writer::encodes(*cold_component, version,
+            predecessor.head, predecessor.depth, predecessor.bytes, rows, totals),
+        rows.len() == 1,
+        rows[0].key@ == crate::hosted_mount_generation::mount_watermark_address(),
+        rows[0].value matches Some(crate::checkpoint_value::ValueSlot::Inline(value))
+            && value@ == expected && expected.len() == 16,
+    ensures out.is_ok() ==> crate::mount_watermark_codec::decoded_mount_watermark(expected)
+        == out.ok(),
+{
+    let bytes = read_cold_watermark_row_bytes(
+        cold_component, predecessor, totals, version, Ghost(rows), Ghost(expected),
+    )?;
+    crate::mount_watermark_codec::read_mount_watermark_bytes(bytes.as_slice()).ok_or(())
 }
 
 /// Use the production root walker to obtain the cold watermark component

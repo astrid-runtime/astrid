@@ -10,6 +10,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "cold watermark reservation replay discards the recovered row",
+            Path("verification/hosted_mount_id_history.rs"),
+            lambda text: replace_once(
+                text,
+                "        namespace, initial, first_attempts, Some(bytes.as_slice()), later_attempts,",
+                "        namespace, initial, first_attempts, None, later_attempts,",
+            ),
+        ),
+        (
             "mount reservation replay accepts a foreign recovered namespace",
             Path("verification/hosted_mount_id_history.rs"),
             lambda text: replace_once(
@@ -734,8 +743,8 @@ def defects():
             Path("verification/hosted_kv_root_publication.rs"),
             lambda text: replace_once(
                 text,
-                "    crate::mount_watermark_codec::read_mount_watermark_bytes(value.as_slice()).ok_or(())",
-                "    let (namespace, sequence) = crate::mount_watermark_codec::read_mount_watermark_bytes(value.as_slice()).ok_or(())?;\n"
+                "    crate::mount_watermark_codec::read_mount_watermark_bytes(bytes.as_slice()).ok_or(())",
+                "    let (namespace, sequence) = crate::mount_watermark_codec::read_mount_watermark_bytes(bytes.as_slice()).ok_or(())?;\n"
                 "    Ok((namespace, sequence.wrapping_add(1)))",
             ),
         ),
