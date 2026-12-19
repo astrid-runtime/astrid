@@ -9,6 +9,11 @@ def consumer_defects():
     footer = Path("crates/astrid-storage/src/volume/hosted/footer.rs")
     record = Path("crates/astrid-storage/src/volume/hosted/footer/record.rs")
     yield (
+        "volume header materialization substitutes the physical record length",
+        record,
+        lambda s: replace_once(s, "start:span.start,total_len:span.total,sequence:fields.0", "start:span.start,total_len:0,sequence:fields.0"),
+    )
+    yield (
         "volume framed header reads from a different offset",
         record,
         lambda s: replace_once(s, "let fixed=read_fixed_record(media,offset)?;", "let fixed=read_fixed_record(media,0)?;"),

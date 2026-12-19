@@ -66,17 +66,7 @@ pub(super) struct Recovery {
     pub(super) footer_present: bool,
 }
 
-#[derive(Clone, Debug)]
-struct RecordHeader {
-    start: u64,
-    total_len: u64,
-    sequence: u64,
-    operation: Operation,
-    logical_offset: u64,
-    checksum: [u8; 32],
-    name: VolumeRegion,
-    payload: footer::PayloadSpan,
-}
+type RecordHeader = footer::RecoveryHeader<Operation, VolumeRegion>;
 
 pub(super) fn recover_container(file: &mut File) -> io::Result<Recovery> {
     if let Some(recovery) = recover_from_footer(file)? {
@@ -461,7 +451,7 @@ fn read_header(file: &File, offset: u64, physical_len: u64) -> io::Result<Option
     }
     #[cfg(test)]
     READ_HEADER_COUNT.with(|count| count.set(count.get().saturating_add(1)));
-    let (span, (sequence, operation, logical_offset, checksum)) = match footer::read_framed_header(
+    let (span, fields) = match footer::read_framed_header(
         &HostedPositionalFile(file),
         offset,
         physical_len,
@@ -483,23 +473,16 @@ fn read_header(file: &File, offset: u64, physical_len: u64) -> io::Result<Option
         },
         footer::FixedHeader::Framed(span, fields) => (span, fields),
     };
-    let operation = Operation::decode(operation).ok_or_else(|| {
+    let operation = Operation::decode(fields.1).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidData,
             "unknown Astrid volume operation",
         )
     })?;
     let name = read_record_name(file, &span)?;
-    Ok(Some(RecordHeader {
-        start: span.start,
-        total_len: span.total,
-        sequence,
-        operation,
-        logical_offset,
-        checksum,
-        name,
-        payload: span.payload(),
-    }))
+    Ok(Some(footer::materialize_header(
+        &span, fields, operation, name,
+    )))
 }
 
 fn read_record_name(file: &File, span: &footer::RecordSpan) -> io::Result<VolumeRegion> {
@@ -877,15 +860,14 @@ fn read_header_without_tail_scan(
     offset: u64,
     physical_len: u64,
 ) -> io::Result<Option<RecordHeader>> {
-    let footer::FixedHeader::Framed(span, (sequence, operation, logical_offset, checksum)) =
-        footer::read_framed_header(
-            &HostedPositionalFile(file),
-            offset,
-            physical_len,
-            MAX_REGION_NAME_BYTES,
-            RECORD_MAGIC,
-        )
-        .map_err(read_error)?
+    let footer::FixedHeader::Framed(span, fields) = footer::read_framed_header(
+        &HostedPositionalFile(file),
+        offset,
+        physical_len,
+        MAX_REGION_NAME_BYTES,
+        RECORD_MAGIC,
+    )
+    .map_err(read_error)?
     else {
         return Ok(None);
     };
@@ -893,19 +875,12 @@ fn read_header_without_tail_scan(
     let Ok(name) = decode_region_key(&name, "non-UTF-8 region name") else {
         return Ok(None);
     };
-    Ok(Some(RecordHeader {
-        start: span.start,
-        total_len: span.total,
-        sequence,
-        operation: match Operation::decode(operation) {
-            Some(operation) => operation,
-            None => return Ok(None),
-        },
-        logical_offset,
-        checksum,
-        name,
-        payload: span.payload(),
-    }))
+    let Some(operation) = Operation::decode(fields.1) else {
+        return Ok(None);
+    };
+    Ok(Some(footer::materialize_header(
+        &span, fields, operation, name,
+    )))
 }
 
 fn footer_checksum(prefix: &[u8; 32]) -> [u8; 32] {

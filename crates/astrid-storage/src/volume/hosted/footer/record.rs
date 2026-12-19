@@ -148,6 +148,33 @@ pub(in super::super) fn read_framed_header<M:positional::Media>(
     Ok(FixedHeader::Framed(span,fields))
 }
 
+/// The decoded record retains the physical positions from its framing.
+#[derive(Clone, Debug)]
+pub(in super::super) struct RecoveryHeader<O,N> {
+    pub(in super::super) start:u64,
+    pub(in super::super) total_len:u64,
+    pub(in super::super) sequence:u64,
+    pub(in super::super) operation:O,
+    pub(in super::super) logical_offset:u64,
+    pub(in super::super) checksum:[u8;32],
+    pub(in super::super) name:N,
+    pub(in super::super) payload:PayloadSpan,
+}
+
+pub(in super::super) fn materialize_header<O,N>(
+    span:&RecordSpan,fields:RecordFields,operation:O,name:N,
+) -> (header:RecoveryHeader<O,N>)
+    ensures header.start==span.start && header.total_len==span.total,
+        header.sequence==fields.0 && header.logical_offset==fields.2 && header.checksum==fields.3,
+        header.operation==operation && header.name==name,
+        header.payload.offset==span.payload_offset && header.payload.length==span.payload_len,
+{
+    RecoveryHeader {
+        start:span.start,total_len:span.total,sequence:fields.0,operation,
+        logical_offset:fields.2,checksum:fields.3,name,payload:span.payload(),
+    }
+}
+
 /// Read the name interval from the same positioned media view as the header.
 pub(in super::super) fn read_record_name<M:positional::Media>(media:&M,span:&RecordSpan)
     -> (out:Result<Vec<u8>,positional::Error<M::Error>>)
