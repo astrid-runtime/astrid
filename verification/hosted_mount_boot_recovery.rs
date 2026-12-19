@@ -823,6 +823,25 @@ proof fn wrapped_poll_matches_logical(
     }
 }
 
+/// Equality of physical slot positions identifies the exact publication
+/// provided the receiver and the observed slot are within one cycle.
+proof fn matching_slot_position_is_same_publication(
+    slot: int, cursor: int,
+)
+    requires
+        slot >= 0, cursor >= 0,
+        slot - cursor <= u64::MAX,
+        cursor - slot <= u64::MAX,
+        slot % (u64::MAX as int + 1) == cursor % (u64::MAX as int + 1),
+    ensures slot == cursor,
+{
+    if cursor <= slot {
+        wrapped_distance(slot, cursor);
+    } else {
+        wrapped_distance(cursor, slot);
+    }
+}
+
 // The first sync dispatched for the retired ID must resolve against
 // the live table installed on the claimed kernel.
 fn first_retired_mount_sync_at_native_ingress<K, Uid: Copy, Device: Copy, Bus, Table, Lease, Permit, BusOf, TableOf, Lookup, Authorize, Live, Acquire>(
