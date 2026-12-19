@@ -70,7 +70,7 @@ def log_mapping(name, device, log_device):
         run("dmsetup", "remove", name)
 
 
-def fixture(binary, mountpoint, phase, *, prefix=None):
+def fixture(binary, mountpoint, phase, *, prefix=None, watermark=False):
     wal_observation = phase.startswith(("wal-during-publish", "wal-after-publish", "wal-publication-confirmed", "wal-retirement-confirmed"))
     observe = wal_observation or (
         phase.startswith("explicit-flush-") and phase != "explicit-flush-write"
@@ -83,7 +83,7 @@ def fixture(binary, mountpoint, phase, *, prefix=None):
         env=dict(
             os.environ,
             ASTRID_TEST_BLOCK_REPLAY_VOLUME=str(mountpoint / "astrid.volume"),
-            ASTRID_TEST_BLOCK_REPLAY_PHASE=phase,
+            ASTRID_TEST_BLOCK_REPLAY_PHASE=f"watermark-{phase}" if watermark else phase,
             ASTRID_TEST_BLOCK_REPLAY_PREFIX=str(prefix) if prefix is not None else "",
         ),
         stdout=subprocess.PIPE if observe else None,
@@ -112,6 +112,8 @@ def fixture(binary, mountpoint, phase, *, prefix=None):
         )
         if result.stdout.splitlines().count("ASTRID_RETIRED_CANONICAL_EXACT=true") != int(retired):
             raise RuntimeError("unexpected retired canonical byte observation from the native fixture")
+        if watermark and result.stdout.splitlines().count("ASTRID_SYSTEM_WATERMARK_EXACT=true") != 1:
+            raise RuntimeError("System watermark byte equality is missing from the native fixture")
         return roots[0], wal[0] == "true"
     if observe:
         observations = re.findall(
@@ -267,7 +269,7 @@ def qualify(binary, replay_log, trace, scratch, scenario, prefix):
                 if scenario == "torn-wal-tail":
                     fixture(binary, mountpoint, "tail-trim-prepare", prefix=prefix)
                 elif scenario != "containment":
-                    fixture(binary, mountpoint, "seed")
+                    fixture(binary, mountpoint, "seed", watermark=scenario == "retained-wal")
                 run("sync", "-f", mountpoint)
                 run("dmsetup", "message", name, "0", "mark", BEFORE)
                 if scenario == "containment":
@@ -285,12 +287,12 @@ def qualify(binary, replay_log, trace, scratch, scenario, prefix):
                     run("sync", "-f", mountpoint)
                     run("dmsetup", "message", name, "0", "mark", WAL_TAIL_TRIMMED)
                 elif scenario == "retained-wal":
-                    fixture(binary, mountpoint, "wal-cut-published")
+                    fixture(binary, mountpoint, "wal-cut-published", watermark=True)
                     run("dmsetup", "message", name, "0", "mark", WAL_PUBLISHED)
-                    fixture(binary, mountpoint, "wal-capture-published", prefix=prefix)
-                    fixture(binary, mountpoint, "wal-cut-after-retirement")
+                    fixture(binary, mountpoint, "wal-capture-published", prefix=prefix, watermark=True)
+                    fixture(binary, mountpoint, "wal-cut-after-retirement", watermark=True)
                     run("dmsetup", "message", name, "0", "mark", WAL_RETIRED)
-                    fixture(binary, mountpoint, "wal-capture-retired-state", prefix=retired_state_path(trace))
+                    fixture(binary, mountpoint, "wal-capture-retired-state", prefix=retired_state_path(trace), watermark=True)
                 elif scenario == "explicit-flush":
                     fixture(binary, mountpoint, "explicit-flush-write")
                     run("dmsetup", "message", name, "0", "mark", AFTER)
@@ -330,7 +332,7 @@ def qualify(binary, replay_log, trace, scratch, scenario, prefix):
                     else:
                         retirement = expectation in ("wal-after-publish", "wal-retirement-confirmed")
                         reference = retired_state_path(trace) if retirement else prefix
-                        first = fixture(binary, mountpoint, expectation, prefix=reference)
+                        first = fixture(binary, mountpoint, expectation, prefix=reference, watermark=scenario == "retained-wal")
                 if expectation in ("wal-after-publish", "wal-retirement-confirmed"):
                     reopened = "wal-retirement-confirmed-settled"
                 elif expectation == "wal-publication-confirmed":
@@ -347,7 +349,7 @@ def qualify(binary, replay_log, trace, scratch, scenario, prefix):
                     if scenario == "containment":
                         second = containment_fixture(binary, mountpoint, expectation)
                     else:
-                        second = fixture(binary, mountpoint, reopened, prefix=reference)
+                        second = fixture(binary, mountpoint, reopened, prefix=reference, watermark=scenario == "retained-wal")
                 if expectation.startswith("wal-"):
                     first_root, first_wal = first
                     second_root, second_wal = second
@@ -398,6 +400,22 @@ def check_replay_log(log_path, cases, scenario):
         for case in cases
     ]:
         raise RuntimeError("recovered WAL observations differ from the retained replay log")
+    if scenario == "retained-wal":
+        expected = [[] if case["expectation"] == "before" else [0, 1] for case in cases]
+        observed = []
+        reopen = 0
+        for line in log_path.read_text().splitlines():
+            if line.startswith("Replay through entry "):
+                observed.append([])
+                reopen = 0
+            if line == "ASTRID_SYSTEM_WATERMARK_EXACT=true":
+                if not observed:
+                    raise RuntimeError("System watermark observation precedes its replay cut")
+                observed[-1].append(reopen)
+            if line.startswith("ASTRID_WAL_PRESENT_BEFORE_RECOVERY="):
+                reopen += 1
+        if observed != expected:
+            raise RuntimeError("System watermark observations differ from the retained replay log")
     if scenario == "containment":
         observations = [int(count) for count in re.findall(
             r"^ASTRID_CONTAINMENT_RECORDS=([012])$", log_path.read_text(), re.M

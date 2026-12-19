@@ -643,6 +643,10 @@ fn hosted_default_journal_block_replay() {
         run_explicit_flush_block_phase(path, phase, settled);
         return;
     }
+    if let Some(phase) = requested_phase.strip_prefix("watermark-") {
+        run_watermark_block_phase(path, phase);
+        return;
+    }
     let (phase, settled) = journal_replay_reopen_phase(&requested_phase);
     if prepare_block_replay_phase(path, phase) {
         return;
@@ -725,6 +729,83 @@ fn hosted_default_journal_block_replay() {
     if wal_replay {
         report_block_replay_root(selected == next, retained_wal);
     }
+}
+
+#[cfg(unix)]
+fn run_watermark_block_phase(path: &std::path::Path, requested: &str) {
+    use crate::kv::KvStore as _;
+
+    if requested == "wal-cut-published" {
+        run_hosted_wal_process_cut(path, "watermark-published");
+        return;
+    }
+    let (phase, settled) = journal_replay_reopen_phase(requested);
+    if prepare_block_replay_phase(path, phase) {
+        return;
+    }
+    let (volume, retained_wal) = open_block_replay_volume(path, phase, settled);
+    let engine = Arc::new(
+        DurableEngine::open_volume(
+            volume.clone(),
+            TestIdentity,
+            Utf8Codec,
+            limits(),
+            disabled_wal_policy(),
+        )
+        .unwrap(),
+    );
+    let store = mount_watermark_store(Arc::clone(&engine));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        if phase == "seed" {
+            store
+                .set(
+                    MOUNT_WATERMARK_NAMESPACE,
+                    MOUNT_WATERMARK_KEY,
+                    mount_watermark_row(41),
+                )
+                .await
+                .unwrap();
+            store.close().await.unwrap();
+            return;
+        }
+        let owner = SYSTEM_OWNER.to_owned();
+        let (root, row) = store
+            .read_owner_point(
+                owner.clone(),
+                MOUNT_WATERMARK_NAMESPACE,
+                MOUNT_WATERMARK_KEY,
+            )
+            .await
+            .unwrap();
+        let root = root.unwrap();
+        assert_eq!(Some(root), engine.root(&owner).unwrap());
+        let successor = if row == Some(mount_watermark_row(41)) {
+            assert_eq!(root.generation, RootGeneration::new(0));
+            false
+        } else {
+            assert_eq!(row, Some(mount_watermark_row(42)));
+            assert_eq!(root.generation, RootGeneration::new(1));
+            true
+        };
+        match phase {
+            "before" => assert!(!successor),
+            "wal-during-publish" => {},
+            "wal-after-publish" | "wal-publication-confirmed" | "wal-retirement-confirmed" => {
+                assert!(successor);
+            },
+            _ => unreachable!("validated before opening the volume"),
+        }
+        if phase.starts_with("wal-") {
+            assert_block_replay_wal_retired(volume.as_ref(), phase);
+            println!("ASTRID_SYSTEM_WATERMARK_EXACT=true");
+            report_block_replay_root(successor, retained_wal);
+        }
+        volume.finish_canonical_recovery().unwrap();
+    });
 }
 
 #[cfg(unix)]

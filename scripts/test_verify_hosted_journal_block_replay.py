@@ -82,7 +82,7 @@ class ReplayLogTests(unittest.TestCase):
                         if scenario == "retained-wal":
                             case["roots"] = ["predecessor", "predecessor"]
                             case["wal_present_before_recovery"] = [False, False]
-                            lines += ["ASTRID_WAL_RECOVERED_ROOT=predecessor\nASTRID_WAL_PRESENT_BEFORE_RECOVERY=false\n"] * 2
+                            lines += ["ASTRID_SYSTEM_WATERMARK_EXACT=true\nASTRID_WAL_RECOVERED_ROOT=predecessor\nASTRID_WAL_PRESENT_BEFORE_RECOVERY=false\n"] * 2
                         if scenario == "explicit-flush":
                             case["object_present"] = [False, False]
                             lines += ["ASTRID_EXPLICIT_FLUSH_OBJECT_PRESENT=false\n"] * 2
@@ -190,6 +190,10 @@ class ReplayLogTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "recovered WAL observations differ"):
                     check_replay_log(log, [case], "retained-wal")
             log.write_text(before + (marker + readback) * 2 + completed)
+            with self.assertRaisesRegex(RuntimeError, "System watermark observations differ"):
+                check_replay_log(log, [case], "retained-wal")
+            watermark = "ASTRID_SYSTEM_WATERMARK_EXACT=true\n"
+            log.write_text(before + (marker + watermark + readback) * 2 + completed)
             check_replay_log(log, [case], "retained-wal")
 
     def test_torn_tail_plan_covers_every_entry_through_trim_publication(self):
