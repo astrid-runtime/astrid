@@ -18,7 +18,6 @@ spec fn table_wal_object<D: Fn(&[u8], usize) -> Option<Vec<u8>>>(
                     && #[trigger] decode.ensures((block, body.len() as usize), Some(expanded)))
     }
 }
-
 /// Confirm that an existing index entry names these exact canonical bytes
 /// before replay skips appending the object.
 #[verifier::spinoff_prover]
@@ -163,7 +162,6 @@ fn validate_scanned_mount_objects<D, I, M, H>(
     }
     Some((missing, Ghost(reused)))
 }
-
 /// The closure walk can expand a record only from the synchronized replay
 /// batch or from an exact read of its retained arena location.
 struct MountReplaySource<'a, M, H> {
@@ -227,7 +225,6 @@ impl<M: crate::positional_read::Media, H: Fn([u8;8],u64,&[u8])->[u8;32]+Copy>
         Ok(())
     }
 }
-
 /// Startup may sample the watermark only for the exact System root retained
 /// by replay. This retains the row witness until the point read is checked.
 struct ReplayedMountStartup {
@@ -266,43 +263,49 @@ impl ReplayedMountStartup {
         )
     }
 
-    /// Sample the owner from the installed history, then decode and read
-    /// against the header produced from that same root.
     fn observe_installed<H,M,E:Copy,Pin,Decode,HeaderRoot,Read>(
-        self, system:u64, installed:&BTreeMap<u64,(RootState,u64)>,
+        self, system:u64, acquired:Result<&BTreeMap<u64,(RootState,u64)>,E>,
         pin:Pin, decode:Decode, header_root:HeaderRoot, read:Read, corrupt:E,
     ) -> (out:Result<crate::hosted_mount_generation::RecoveredMountFloor,E>)
         where Pin:FnOnce(&u64)->M, Decode:FnOnce(u64,RootState,M)->Result<H,E>,
             HeaderRoot:FnOnce(&H)->Option<RootState>,
             Read:FnOnce(&H,&[u8])->Result<Option<Vec<u8>>,E>,
-        requires self.valid(), btree_map_inv(installed), installed@.contains_key(system),
-            obeys_cmp::<u64>(), obeys_cmp_concrete_eq::<u64>(),
-            installed@[system].0==self.root, pin.requires((&system,)),
+        requires self.valid(), obeys_cmp::<u64>(), obeys_cmp_concrete_eq::<u64>(),
+            acquired matches Ok(installed) ==> btree_map_inv(installed)
+                && installed@.get(system).is_some() && installed@[system].0==self.root,
+            pin.requires((&system,)),
             forall|memo:M| #[trigger] pin.ensures((&system,),memo) ==> decode.requires((system,self.root,memo)),
             forall|memo:M,header:&H| #[trigger] decode.ensures((system,self.root,memo),Ok(*header))
                 ==> header_root.requires((header,)),
             forall|header:&H,key:&[u8]| key@==crate::hosted_mount_generation::mount_watermark_address()
                 ==> #[trigger] read.requires((header,key)),
-        ensures out matches Ok(floor) ==>
-            floor.namespace==self.floor.namespace && floor.sequence==self.floor.sequence
+        ensures acquired matches Err(e) ==> out==Err(e),
+            out matches Ok(floor) ==> floor.namespace==self.floor.namespace && floor.sequence==self.floor.sequence
             && exists|memo:M,header:&H,key:&[u8],bytes:Vec<u8>|
-                #[trigger] decode.ensures((system,installed@[system].0,memo),Ok(*header))
-                && header_root.ensures((header,),Some(installed@[system].0))
+                #[trigger] decode.ensures((system,self.root,memo),Ok(*header))
+                && header_root.ensures((header,),Some(self.root))
                 && key@==crate::hosted_mount_generation::mount_watermark_address()
                 && #[trigger] read.ensures((header,key),Ok(Some(bytes))) && bytes@==self.row@,
     {
-        broadcast use vstd::std_specs::btree::group_btree_axioms;
-        let selected=match installed.get(&system) { Some(entry)=>Some(entry.0), None=>None };
-        assert(selected==Some(self.root));
         let ghost expected=self.root;
+        let selected=crate::root_transition::read_guarded(&system,acquired,
+            |installed:&BTreeMap<u64,(RootState,u64)>,key:&u64| -> (root:Option<RootState>)
+                requires btree_map_inv(installed), *key==system,
+                    installed@.contains_key(system), installed@[system].0==expected,
+                ensures root==Some(expected),
+            {
+                match crate::root_transition::published(installed,key) { Some(entry)=>Some(entry.0), None=>None }
+            },
+        )?;
+        assert(selected==Some(self.root));
         let capture=|owner:u64| -> (result:Result<H,E>)
             requires owner==system,
             ensures result matches Ok(header) ==> exists|memo:M|
                 #[trigger] decode.ensures((system,expected,memo),Ok(header)),
         {
-            let sampled=|key:&u64| -> (selected:Result<Option<RootState>,E>)
+            let sampled=|key:&u64| -> (selected_root:Result<Option<RootState>,E>)
                 requires *key==system,
-                ensures selected==Ok(Some(expected)),
+                ensures selected_root==Ok(Some(expected)),
             { Ok(selected) };
             assert(!sampled.ensures((&owner,),Ok(None)));
             assert forall|e:E| !#[trigger] sampled.ensures((&owner,),Err(e)) by {};
@@ -315,12 +318,10 @@ impl ReplayedMountStartup {
             }
             header
         };
-        // The same adapter sets the header for the requested System owner.
         self.observe(system,capture,header_root,read,corrupt)
     }
 
 }
-
 /// Apply the single authenticated journal row if it is the exact prepared
 /// mount transition. A conflicting recovered root leaves history untouched.
 #[verifier::spinoff_prover]
@@ -513,7 +514,6 @@ fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I,A,Sum,Read,Ope
         crate::wal_root_history::Decision::Conflict(_) => None,
     }
 }
-
 /// Select the recovered System root from the folded history and reload its
 /// header graph from the synchronized arena used by replay.
 #[verifier::spinoff_prover]
@@ -588,7 +588,6 @@ spec fn replayed_header_record(
         retained.contains_key(id) && arena_entry(retained[id], raw, image, 0)
     }
 }
-
 /// Read the watermark written by the exact replayed update. A reservation
 /// writes one inline delta row at the System mount-watermark address.
 #[verifier::spinoff_prover]

@@ -103,8 +103,8 @@ def defects():
         Path("verification/hosted_wal_mount_restart.rs"),
         lambda text: replace_once(
             text,
-            "        let selected=match installed.get(&system) { Some(entry)=>Some(entry.0), None=>None };",
-            "        let selected=None;",
+            "                match crate::root_transition::published(installed,key) { Some(entry)=>Some(entry.0), None=>None }",
+            "                None",
         ),
     )
     return [
