@@ -997,6 +997,3 @@ mod audit_batch_commit;
 
 #[path = "../crates/astrid-audit/src/entry/http_binding.rs"]
 mod http_recovery_binding;
-
-#[path = "../crates/astrid-kernel/src/kernel_router/response/serialization.rs"]
-mod kernel_reply_serialization;

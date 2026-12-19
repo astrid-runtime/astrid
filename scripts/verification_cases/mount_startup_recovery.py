@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from . import mount_revoke_reply
 from .common import replace_once
 
 
@@ -24,47 +25,7 @@ def defects():
             "    let result = directory(endpoint);",
         ),
     )
-    yield (
-        "explicit revoke reports publication without serializing its correlated envelope",
-        Path("verification/hosted_mount_retirement_receipts.rs"),
-        lambda text: replace_once(
-            text,
-            "    let sent = crate::kernel_reply_serialization::publish_serialized_reply(envelope, encode, publish);",
-            "    let sent = true;",
-        ),
-    )
-    yield (
-        "kernel reply reports publication after serialization failed",
-        Path("crates/astrid-kernel/src/kernel_router/response/serialization.rs"),
-        lambda text: replace_once(text, "            false", "            true"),
-    )
-    yield (
-        "explicit mount revoke removes the request correlation before serialization",
-        Path("verification/hosted_mount_retirement_receipts.rs"),
-        lambda text: replace_once(
-            text,
-            "    let envelope = wrap(request_id, body);",
-            "    let envelope = wrap(None, body);",
-        ),
-    )
-    yield (
-        "explicit mount revoke renders the original result without checking receipt identity",
-        Path("verification/hosted_mount_retirement_receipts.rs"),
-        lambda text: replace_once(
-            text,
-            "    crate::mount_retirement::render_management_result(checked, render, refuse)",
-            "    crate::mount_retirement::render_management_result(Ok(requested), render, refuse)",
-        ),
-    )
-    yield (
-        "explicit mount revoke accepts a receipt for another request",
-        Path("verification/hosted_mount_retirement_receipts.rs"),
-        lambda text: replace_once(
-            text,
-            "        &requested, retired,",
-            "        &requested, Ok(requested),",
-        ),
-    )
+    yield from mount_revoke_reply.defects()
     yield (
         "explicit revoke replaces its observed requester change error",
         Path("verification/hosted_mount_retirement_receipts.rs"),

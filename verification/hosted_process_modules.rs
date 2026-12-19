@@ -70,3 +70,7 @@ mod persistent_process_quota;
 mod process_log_window;
 mod hosted_process_selection;
 mod hosted_process_custody;
+
+#[path = "../crates/astrid-kernel/src/kernel_router/response/serialization.rs"]
+mod kernel_reply_serialization;
+mod hosted_mount_revoke_reply;

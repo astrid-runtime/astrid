@@ -133,11 +133,9 @@ async fn exit_with_a_published_mount() {
         true
     );
     let revocation_mode = std::env::var(CHILD_REVOKE);
-    let router = if matches!(revocation_mode.as_deref(), Ok("yes" | "management-sync")) {
+    if matches!(revocation_mode.as_deref(), Ok("yes" | "management-sync")) {
         seed_operator(&kernel).await;
-        let router = crate::kernel_router::spawn_kernel_router(Arc::clone(&kernel));
         assert_mount_sync_through_router(&kernel, lease.mount_id).await;
-        Some(router)
     } else {
         assert!(matches!(
             callback(
@@ -148,8 +146,7 @@ async fn exit_with_a_published_mount() {
             .await,
             StorageFilesystemOutcomeV1::Success(_)
         ));
-        None
-    };
+    }
     assert_eq!(
         lease_status(&kernel, &PrincipalId::default(), system, lease.mount_id).unwrap()["dirty"],
         false
@@ -167,9 +164,6 @@ async fn exit_with_a_published_mount() {
         },
         Ok("no" | "management-sync") => {},
         _ => panic!("mount restart subprocess requires a revocation mode"),
-    }
-    if let Some(router) = router {
-        router.abort();
     }
     std::process::exit(ISSUED);
 }
@@ -372,7 +366,7 @@ async fn mount_request_through_router(
     let registration = device.registration_id.map(Into::into);
     let owner = RequestOwnerId::generate();
     let suffix = admin_topic_suffix(&request);
-    let request_id = format!("restart-test-{suffix}");
+    let request_id = format!("restart-test-{suffix}-{}", owner.as_u128());
     let response_topic = Topic::admin_response(suffix);
     let mut replies = kernel.event_bus.subscribe_topic(response_topic.as_str());
     let payload = serde_json::to_value(AdminKernelRequest {
@@ -404,7 +398,13 @@ async fn mount_request_through_router(
     let AstridEvent::Ipc { message, .. } = event.as_ref() else {
         panic!("expected IPC revocation response");
     };
-    assert_eq!(message.request_owner, Some(owner));
+    assert_eq!(message.topic, response_topic);
+    assert_eq!(
+        message.request_owner,
+        Some(owner),
+        "received {:?}",
+        message.payload
+    );
     assert_eq!(message.principal.as_deref(), Some(caller.as_str()));
     assert_eq!(
         message.transport_principal_uid,
@@ -538,6 +538,44 @@ async fn write_test_file(lease: &StorageMountLeaseV1, path: &str, bytes: &[u8]) 
             u64::try_from(bytes.len()).unwrap()
         ))
     );
+}
+
+#[tokio::test]
+async fn revoke_router_publishes_correlated_cleanup_failure_and_retry() {
+    let root = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(root.path().join("runtime"));
+    let kernel = crate::test_kernel_with_home(home).await;
+    seed_operator(&kernel).await;
+    let lease = issue(
+        &kernel,
+        root.path(),
+        true,
+        StorageProviderAccessV1::ReadOnly,
+    )
+    .await;
+    let retained = lease.resource_path.join("retained");
+    std::fs::write(&retained, b"keep").unwrap();
+
+    let request = || AdminRequestKind::StorageMountRevoke {
+        mount_id: lease.mount_id,
+    };
+    let failed = mount_request_through_router(&kernel, request()).await;
+    assert!(
+        matches!(&failed, AdminResponseBody::Error(message)
+        if message.starts_with("clean up storage mount ")),
+        "{failed:?}"
+    );
+    assert!(kernel.storage_mounts.contains_key(&lease.mount_id));
+    assert_eq!(std::fs::read(&retained).unwrap(), b"keep");
+
+    std::fs::remove_file(retained).unwrap();
+    let retried = mount_request_through_router(&kernel, request()).await;
+    assert!(
+        matches!(&retried, AdminResponseBody::Success(value)
+        if value["mount_id"] == serde_json::json!(lease.mount_id)),
+        "{retried:?}"
+    );
+    assert!(!kernel.storage_mounts.contains_key(&lease.mount_id));
 }
 
 #[tokio::test]
@@ -788,14 +826,12 @@ async fn check_mount_restart_with_retained_projection<Check: FnOnce()>(
     let management_sync = matches!(mode, BeforeExit::ManagementSync);
     let kernel = reopen_mount_test_kernel(&home, root.path(), revoke || management_sync).await;
     assert_recovered_mount_state(&kernel, root.path(), system, interrupt, old.mount_id);
-    let router = (revoke || management_sync)
-        .then(|| crate::kernel_router::spawn_kernel_router(Arc::clone(&kernel)));
     if revoke {
         #[cfg(unix)]
         assert!(retained_projection.as_ref().unwrap().is_dir());
         assert!(old_manifest.is_file());
     }
-    if router.is_some() {
+    if revoke || management_sync {
         assert_stale_mount_management(&kernel, old.mount_id).await;
         assert!(kernel.storage_mounts.is_empty());
         assert!(kernel.pending_mount_issues.lock().is_empty());
@@ -819,13 +855,12 @@ async fn check_mount_restart_with_retained_projection<Check: FnOnce()>(
     )
     .await;
     assert_replacement_mount_registration(&kernel, &old, &fresh, recovered_watermark).await;
-    if let Some(router) = router {
+    if revoke || management_sync {
         assert_stale_mount_management(&kernel, old.mount_id).await;
         assert_live_mount_management(&kernel, fresh.mount_id).await;
         if management_sync || matches!(mode, BeforeExit::Acknowledged) {
             assert_mount_sync_through_router(&kernel, fresh.mount_id).await;
         }
-        router.abort();
     }
     check_replacement_mount_authority(&old, &fresh, revoke).await;
     if interrupt.starts_with("rename-") {
