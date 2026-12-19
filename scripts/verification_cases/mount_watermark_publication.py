@@ -366,6 +366,15 @@ def defects():
             ),
         ),
         (
+            "mount retirement reads a different key after removal",
+            Path("verification/hosted_mount_retirement_receipts.rs"),
+            lambda text: replace_once(
+                text,
+                "    let observed = read_after(&retired);",
+                "    let observed = read_after(&(retired ^ 1));",
+            ),
+        ),
+        (
             "mount resource reservation ignores a parent confirmation failure",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/reservation.rs"),
             lambda text: replace_once(
