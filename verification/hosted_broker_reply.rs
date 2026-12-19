@@ -141,6 +141,54 @@ fn native_mount_sync_reply(
     poll_native_mount_sync_reply(receipt, scope_live, device_live).0
 }
 
+/// Carry the exact retirement outcome through the native recipient and poll gates.
+fn native_mount_revocation_reply<V>(
+    callbacks: &crate::runtime_work_state::State,
+    connections: &crate::runtime_work_state::State,
+    requested: u64, lease: u64, listener: u64, exit: &Result<V, ()>,
+    callback_matches: bool, connection_matches: bool, removed: bool, absent: bool,
+    current: Option<u64>, drain_error: String, replaced: String, cleanup: Result<(), String>,
+    removal_error: String, endpoint: Result<(), String>, endpoint_lease: u64,
+    owner: Option<u128>, socket_owner: u128,
+    offered: &crate::native_recipient::Address<'_>,
+    socket: &crate::native_recipient::Address<'_>,
+    socket_uid: Option<&[u8; 32]>, current_uid: Option<&[u8; 32]>,
+    reply_uid: Option<&[u8; 32]>, require_uid: bool, scope_live: bool, device_live: bool,
+) -> (reply: Option<Result<u64, String>>)
+    ensures
+        reply.is_some() ==> owner == Some(socket_owner) && scope_live && device_live
+            && crate::native_recipient::present_equal(offered.principal, socket.principal)
+            && (offered.device.is_some() ==> crate::native_recipient::present_equal(offered.device, socket.device)
+                && offered.registration == socket.registration)
+            && (match socket_uid {
+                Some(uid) => (current_uid matches Some(live_uid) && live_uid@ == uid@)
+                    && (match reply_uid { Some(target) => target@ == uid@, None => true }),
+                None => !require_uid && reply_uid.is_none(),
+            }),
+        reply matches Some(Ok(id)) ==> id == requested
+            && endpoint.is_ok() && endpoint_lease == lease && listener == lease && exit.is_err()
+            && callbacks.parts() == (true, 0usize) && connections.parts() == (true, 0usize)
+            && callback_matches && connection_matches
+            && (current.is_none() || current == Some(lease) && cleanup.is_ok() && removed && absent),
+{
+    let exact_request_owner = crate::native_recipient::management_owner(owner, socket_owner);
+    if !exact_request_owner
+        || !crate::native_recipient::admits(
+            offered, socket, true, false, crate::native_recipient::FrameKind::Ordinary,
+        )
+        || !crate::native_transport_identity::allows(socket_uid, current_uid, reply_uid, require_uid)
+        || !scope_live || !device_live {
+        return None;
+    }
+    let body = crate::hosted_shutdown_collection::render_native_revocation(
+        callbacks, connections, requested, lease, listener, exit, callback_matches,
+        connection_matches, removed, absent, current, drain_error, replaced, cleanup,
+        removal_error, endpoint, endpoint_lease,
+    );
+    let mut pending = Some(body);
+    crate::native_transport_identity::take_poll(&mut pending)
+}
+
 /// A refused installation supplies no credential. A published credential
 /// reaches the selected native poll only through the captured owner and
 /// current recipient, UID and device checks.

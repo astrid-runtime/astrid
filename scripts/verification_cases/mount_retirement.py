@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "native revocation reply skips request-owner admission",
+            Path("verification/hosted_broker_reply.rs"),
+            lambda text: replace_once(
+                text,
+                "let exact_request_owner = crate::native_recipient::management_owner(owner, socket_owner);",
+                "let exact_request_owner = crate::native_recipient::management_owner(Some(socket_owner), socket_owner);",
+            ),
+        ),
+        (
             "gateway revocation reply substitutes the expected request ID",
             Path("verification/hosted_gateway_admin_reply.rs"),
             lambda text: replace_once(
