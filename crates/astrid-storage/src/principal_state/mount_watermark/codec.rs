@@ -219,6 +219,33 @@ pub(crate) fn read_mount_watermark_bytes(bytes: &[u8]) -> (out: Option<(u64, u64
     Some((namespace, sequence))
 }
 
+/// Decode startup's owned KV observation using the same wire decoder as replay.
+pub(crate) fn decode_mount_watermark_observation<E>(
+    row: Result<Option<Vec<u8>>, E>, malformed: E,
+) -> (out: Result<Option<(u64,u64)>, E>)
+    ensures out == match row {
+        Err(error) => Err(error),
+        Ok(None) => Ok(None),
+        Ok(Some(bytes)) => match decoded_mount_watermark(bytes@) {
+            Some(value) => Ok(Some(value)),
+            None => Err(malformed),
+        },
+    },
+{
+    match row {
+        Err(error) => Err(error),
+        Ok(None) => Ok(None),
+        Ok(Some(bytes)) => {
+            let borrowed = bytes.as_slice();
+            assert(borrowed@ =~= bytes@);
+            match read_mount_watermark_row(Some(borrowed)) {
+                Ok(value) => Ok(value),
+                Err(()) => Err(malformed),
+            }
+        }
+    }
+}
+
 /// An absent row permits enrollment. A present malformed row must refuse it.
 pub(crate) fn read_mount_watermark_row(row: Option<&[u8]>) -> (out: Result<Option<(u64, u64)>, ()>)
     ensures out == match row {

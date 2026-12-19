@@ -58,9 +58,10 @@ impl MountWatermark {
         codec::encode_mount_watermark_bytes(self.namespace, self.sequence)
     }
 
-    fn decode_row(row: Option<&[u8]>) -> StorageResult<Option<Self>> {
-        let value = codec::read_mount_watermark_row(row).map_err(|()| {
-            let message = if row.is_some_and(|bytes| bytes.len() == 16) {
+    fn decode_row(row: Option<Vec<u8>>) -> StorageResult<Option<Self>> {
+        let valid_length = row.as_ref().is_some_and(|bytes| bytes.len() == 16);
+        let value = codec::decode_mount_watermark_observation(Ok(row), ()).map_err(|()| {
+            let message = if valid_length {
                 "mount namespace exceeds 58 bits"
             } else {
                 "invalid mount watermark record"
@@ -81,7 +82,7 @@ impl RuntimePrincipalStore {
     /// Returns a store or record validation error.
     pub async fn mount_watermark(&self) -> StorageResult<Option<MountWatermark>> {
         let row = self.system_control_kv(SCOPE)?.get(KEY).await?;
-        MountWatermark::decode_row(row.as_deref())
+        MountWatermark::decode_row(row)
     }
 
     /// Publish the initial namespace if the store has no mount watermark.

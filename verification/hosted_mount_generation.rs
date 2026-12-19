@@ -709,6 +709,29 @@ impl RecoveredMountFloor {
     }
 }
 
+/// Check the startup observation against the exact row supplied by the
+/// selected replay root. An absent or different row cannot supply that floor.
+pub(crate) fn bind_startup_mount_floor<E:Copy>(
+    expected: RecoveredMountFloor, reply: Result<Option<Vec<u8>>, E>, corrupt: E,
+    Ghost(row): Ghost<Seq<u8>>,
+) -> (out: Result<RecoveredMountFloor,E>)
+    requires crate::mount_watermark_codec::decoded_mount_watermark(row)==Some((expected.namespace,expected.sequence)),
+    ensures out matches Ok(floor) ==> floor.namespace==expected.namespace && floor.sequence==expected.sequence
+        && (reply matches Ok(Some(bytes)) && bytes@==row),
+{
+    let bytes = reply?.ok_or(corrupt)?;
+    let observed = crate::mount_watermark_codec::decode_mount_watermark_observation(Ok(Some(bytes)), corrupt)?;
+    let Some((namespace,sequence)) = observed else { return Err(corrupt); };
+    if namespace != expected.namespace || sequence != expected.sequence { return Err(corrupt); }
+    proof {
+        let read = choose|read:Vec<u8>| reply==Ok(Some(read));
+        crate::mount_watermark_codec::canonical_mount_watermark(
+            read@,row,expected.namespace,expected.sequence,
+        );
+    }
+    Ok(expected)
+}
+
 /// A successful advancing CAS must publish exactly one replacement at the
 /// System watermark address, using the root sampled for its comparison.
 pub(super) fn acknowledge_native_watermark_cas<E: Copy, Publish>(

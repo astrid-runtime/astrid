@@ -38,14 +38,14 @@ async fn mount_watermark_compares_namespace_and_survives_reopen() {
 #[test]
 fn mount_watermark_refuses_malformed_records() {
     assert_eq!(MountWatermark::decode_row(None).unwrap(), None);
-    assert!(MountWatermark::decode_row(Some(&[0; 15])).is_err());
-    assert!(MountWatermark::decode_row(Some(&[0xff; 16])).is_err());
+    assert!(MountWatermark::decode_row(Some(vec![0; 15])).is_err());
+    assert!(MountWatermark::decode_row(Some(vec![0xff; 16])).is_err());
     let maximum = MountWatermark {
         namespace: NAMESPACE_LIMIT - 1,
         sequence: u64::MAX,
     };
     assert_eq!(
-        MountWatermark::decode_row(Some(&maximum.encode())).unwrap(),
+        MountWatermark::decode_row(Some(maximum.encode())).unwrap(),
         Some(maximum)
     );
 }
