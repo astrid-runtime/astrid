@@ -342,7 +342,7 @@ fn replay_reservations_from_retained_watermark<P: Ord, D, C, H, Load, W>(
     scheme: crate::root_wire::Scheme,
     ack: crate::commit_outcome::Acknowledged<crate::group_receipt::Publication<crate::ArenaLocation, W>>,
     frame: crate::ArenaLocation, limit: u64,
-    Ghost(journal): Ghost<Seq<u8>>, Ghost(journal_body): Ghost<Seq<u8>>,
+    Ghost(journal): Ghost<Seq<u8>>,
     Ghost(decode): Ghost<D>, Ghost(recode): Ghost<C>, Ghost(hash): Ghost<H>,
     Ghost(image): Ghost<Seq<u8>>, Ghost(index): Ghost<Map<ObjectId, crate::ArenaLocation>>,
     predecessor: &crate::delta_writer::DeltaPredecessor,
@@ -359,11 +359,10 @@ fn replay_reservations_from_retained_watermark<P: Ord, D, C, H, Load, W>(
             recovered.history@, journal, recovered.end, limit, scheme, decode, recode, hash),
         ack.binding().1 == Some(crate::group_receipt::Publication::Journal(frame)),
         recovered.history@[*system] == (ack.binding().0.binding().0, frame.offset),
-        frame.payload_len == journal_body.len(),
         frame.offset as int + 52 + frame.payload_len <= journal.len(),
-        journal.subrange(frame.offset as int, frame.offset as int + 52 + frame.payload_len)
+        journal.subrange(frame.offset as int, frame.offset as int + 52)
             == crate::arena_frame::header_bytes(crate::arena_frame::ROOT_MAGIC,
-                crate::arena_frame::FRAME_VERSION, frame.payload_len, frame.checksum) + journal_body,
+                crate::arena_frame::FRAME_VERSION, frame.payload_len, frame.checksum),
         crate::hosted_recovered_roots::retained(recovered, image, index, scheme),
         vstd::laws_cmp::obeys_cmp::<P>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<P>(),
         recovered.history@.contains_key(*system),
@@ -385,7 +384,9 @@ fn replay_reservations_from_retained_watermark<P: Ord, D, C, H, Load, W>(
             && value@ == expected && expected.len() == 16,
     ensures
         out.is_ok() ==> crate::frame_scan::authentic(
-            journal, frame.offset, journal_body, crate::arena_frame::ROOT_MAGIC,
+            journal, frame.offset,
+            journal.subrange(frame.offset as int + 52, frame.offset as int + 52 + frame.payload_len),
+            crate::arena_frame::ROOT_MAGIC,
             crate::arena_frame::FRAME_VERSION, limit, hash)
             && frame.offset as int + 52 + frame.payload_len <= recovered.end,
         out.is_ok() ==> out.ok().unwrap().is_some() == match decoded_mount_watermark(expected) {
@@ -399,6 +400,13 @@ fn replay_reservations_from_retained_watermark<P: Ord, D, C, H, Load, W>(
                 && first@[i].1 != later@[j].1,
 {
     proof {
+        let start = frame.offset as int;
+        let header_end = start + 52;
+        let end = header_end + frame.payload_len;
+        let journal_body = journal.subrange(header_end, end);
+        assert(journal_body.len() == frame.payload_len);
+        assert(journal.subrange(start, end)
+            =~= journal.subrange(start, header_end) + journal_body);
         crate::hosted_recovered_roots::acknowledged_owner_frame(
             recovered.history@, journal, recovered.end, limit, scheme,
             decode, recode, hash, *system, ack, frame, journal_body,
