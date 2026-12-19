@@ -201,3 +201,21 @@ def defects():
             "        &requested, Ok(requested),",
         ),
     )
+    yield (
+        "native admin projects a payload before matching its topic",
+        Path("crates/astrid-uplink/src/admin_reply.rs"),
+        lambda text: replace_once(
+            text,
+            "    if matches_topic(expected, topic) { payload } else { None }",
+            "    if !matches_topic(expected, topic) { payload } else { None }",
+        ),
+    )
+    yield (
+        "native admin compatibility reads the inner value without a type tag",
+        Path("crates/astrid-uplink/src/admin_reply.rs"),
+        lambda text: replace_once(
+            text,
+            "    if has_type(payload) { inner(payload) } else { None }",
+            "    if !has_type(payload) { inner(payload) } else { None }",
+        ),
+    )
