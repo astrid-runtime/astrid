@@ -357,6 +357,15 @@ def defects():
             ),
         ),
         (
+            "mount issuance reply ignores the captured connection",
+            Path("verification/hosted_broker_reply.rs"),
+            lambda text: replace_once(
+                text,
+                "management_owner(captured_owner, socket_owner)",
+                "management_owner(Some(socket_owner), socket_owner)",
+            ),
+        ),
+        (
             "mount rollback removes files after directory preparation fails",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
             lambda text: replace_once(

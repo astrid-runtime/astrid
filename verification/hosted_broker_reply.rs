@@ -141,6 +141,40 @@ fn native_mount_sync_reply(
     poll_native_mount_sync_reply(receipt, scope_live, device_live).0
 }
 
+/// A refused installation supplies no credential. A published credential
+/// reaches the selected native poll only through the captured owner and
+/// current recipient, UID and device checks.
+fn native_mount_issuance_reply(
+    publication: Result<u64, String>, captured_owner: Option<u128>, socket_owner: u128,
+    offered: &crate::native_recipient::Address<'_>, socket: &crate::native_recipient::Address<'_>,
+    socket_uid: Option<&[u8; 32]>, current_uid: Option<&[u8; 32]>,
+    reply_uid: Option<&[u8; 32]>, require_uid: bool, scope_live: bool, device_live: bool,
+) -> (reply: Option<u64>)
+    ensures
+        reply matches Some(credential) ==> publication == Ok(credential)
+            && captured_owner == Some(socket_owner) && scope_live && device_live
+            && crate::native_recipient::present_equal(offered.principal, socket.principal)
+            && (offered.device.is_some() ==> crate::native_recipient::present_equal(offered.device, socket.device)
+                && offered.registration == socket.registration)
+            && match socket_uid {
+                Some(uid) => (current_uid matches Some(current) && current@ == uid@)
+                    && (match reply_uid { Some(target) => target@ == uid@, None => true }),
+                None => !require_uid && reply_uid.is_none(),
+            },
+        publication.is_err() || captured_owner != Some(socket_owner) || !scope_live || !device_live
+            ==> reply.is_none(),
+{
+    if !crate::native_recipient::management_owner(captured_owner, socket_owner)
+        || !crate::native_recipient::admits(
+            offered, socket, true, false, crate::native_recipient::FrameKind::Ordinary,
+        )
+        || !crate::native_transport_identity::allows(socket_uid, current_uid, reply_uid, require_uid)
+    {
+        return None;
+    }
+    poll_native_mount_sync_reply(publication.ok(), scope_live, device_live).0
+}
+
 /// A queued completion can supply at most one operation to a scoped poll.
 fn poll_native_mount_sync_reply(
     receipt: Option<u64>, scope_live: bool, device_live: bool,
