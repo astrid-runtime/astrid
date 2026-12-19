@@ -468,8 +468,8 @@ def defects():
         Path("verification/hosted_mount_reply_delivery.rs"),
         lambda text: replace_once(
             text,
-            "    let decoded = decode(body);",
-            "    let decoded = decode(bytes);",
+            "    let decoded = crate::native_admin_reply::decode_payload(\n        body, None,",
+            "    let decoded = crate::native_admin_reply::decode_payload(\n        bytes, None,",
         ),
     )
     yield (

@@ -7,6 +7,13 @@ from .common import replace_once
 
 def defects():
     yield (
+        "native admin decoder ignores the selected compatibility payload",
+        Path("crates/astrid-uplink/src/admin_reply.rs"),
+        lambda text: replace_once(
+            text, "    decode(wrapped.unwrap_or(payload))", "    decode(payload)",
+        ),
+    )
+    yield (
         "native write preparation substitutes an empty body",
         Path("crates/astrid-uplink/src/frame_segments.rs"),
         lambda text: replace_once(text, "    Some((body_prefix(body)?, body))", "    Some((body_prefix(body)?, &[]))"),

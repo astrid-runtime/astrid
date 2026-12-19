@@ -197,19 +197,18 @@ impl AdminClient {
                 tracing::warn!(topic = %topic, "matched response missing payload");
                 continue;
             };
-            // `payload` may be either the bare AdminKernelResponse JSON
-            // (after `to_guest_bytes` stripped the type tag) or a
-            // wrapped `{"type": "raw_json", "value": ...}`. Try the
-            // bare form first; fall back to extracting `value`.
-            let response_value = if payload
+            // The native reply can carry the bare payload or a compatibility
+            // wrapper with a nested value. Decode the selected value once.
+            let wrapped = payload
                 .as_object()
-                .is_some_and(|m| m.contains_key("type") && m.contains_key("value"))
-            {
-                payload.get("value").cloned().unwrap_or(payload)
-            } else {
-                payload
-            };
-            match serde_json::from_value::<AdminKernelResponse>(response_value) {
+                .filter(|object| object.contains_key("type"))
+                .and_then(|object| object.get("value"))
+                .cloned();
+            match crate::admin_reply::decode_payload(
+                payload,
+                wrapped,
+                serde_json::from_value::<AdminKernelResponse>,
+            ) {
                 Ok(resp) => {
                     let AdminKernelResponse {
                         request_id: echoed,

@@ -43,4 +43,15 @@ pub(super) fn select_reply<Body>(
     select_body(expected_id, actual_id, body)
 }
 
+/// Decode the exact payload selected by the native compatibility projection.
+pub(super) fn decode_payload<Value, Reply, Error, Decode>(
+    payload: Value, wrapped: Option<Value>, decode: Decode,
+) -> (decoded: Result<Reply, Error>)
+    where Decode: FnOnce(Value) -> Result<Reply, Error>,
+    requires decode.requires((wrapped.unwrap_or(payload),)),
+    ensures decode.ensures((wrapped.unwrap_or(payload),), decoded),
+{
+    decode(wrapped.unwrap_or(payload))
+}
+
 }
