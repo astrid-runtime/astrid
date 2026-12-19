@@ -23,7 +23,7 @@ impl<M:crate::positional_read::Media> ObjectRoot<M> {
 /// Transfer the framed group and scan the transferred bytes. The native object
 /// writer may select plain or compressed storage before this measured write.
 #[verifier::spinoff_prover]
-#[verifier::rlimit(40)]
+#[verifier::rlimit(55)]
 fn release<M:crate::positional_read::Media,H,F,T>(sequence:u64,begin:&[u8],object:&[u8],encoding:ObjectEncoding,root:&[u8],
     chunk_size:usize,hash:H,checksum:Ghost<spec_fn(Seq<u8>)->[u8;32]>,finish:F,
     digest:Ghost<spec_fn(Seq<u8>)->[u8;32]>,transfer:T,base:u64,prior:Ghost<Seq<u8>>,

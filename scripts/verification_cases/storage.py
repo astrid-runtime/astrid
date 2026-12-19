@@ -61,7 +61,7 @@ def defects():
         (
             "stream scan refuses every completed transaction",
             stream,
-            lambda source: replace_once(source, "return Some(Scan {end:r.next,marker:checked,batch,trace:Ghost((rs,r))});", "return None;"),
+            lambda source: replace_once(source, "return Some(Scan {end:r.next,marker:checked,batch,trace:Ghost((rs,r)),commit_at:cursor});", "return None;"),
         ),
         (
             "stream scan returns the start of Commit as the next cursor",

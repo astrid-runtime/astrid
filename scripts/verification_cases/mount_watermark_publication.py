@@ -357,6 +357,15 @@ def defects():
             ),
         ),
         (
+            "synced WAL replay ignores the recorded Commit offset",
+            Path("verification/hosted_wal_batch_writer.rs"),
+            lambda text: replace_once(
+                text,
+                "    if observed_commit as u64 != commit_at { return None; }",
+                "    if observed_commit as u64 == u64::MAX { return None; }",
+            ),
+        ),
+        (
             "WAL mount admission disregards a newer pending owner root",
             Path("verification/hosted_wal_prepared_batch.rs"),
             lambda text: replace_once(

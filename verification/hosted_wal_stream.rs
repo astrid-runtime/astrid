@@ -246,7 +246,7 @@ spec fn released(scan:Scan,start:usize) -> bool {
 }
 
 struct Scan<'a> {
-    end:usize, marker:CheckedMarker, batch:Batch<Record<'a>,Record<'a>>, trace:Ghost<(Seq<Record<'a>>,Record<'a>)>,
+    end:usize, commit_at:usize, marker:CheckedMarker, batch:Batch<Record<'a>,Record<'a>>, trace:Ghost<(Seq<Record<'a>>,Record<'a>)>,
 }
 
 /// A successful traversal binds the checked marker and digest to records read
@@ -265,7 +265,7 @@ fn scan_transaction<'a,H,F>(stream:&'a [u8],start:usize,limit:u64,chunk_size:usi
     ensures witness@ matches Some(w) ==> out matches Some(scanned) && scanned.end == w.commit.next && scanned.trace@.0 == w.rows && scanned.trace@.1 == w.commit &&
         scanned.marker.marker() == (commit_wire::Marker {counts:w.states.last(),digest:(digest@)(transcript(w.rows))}),
         out matches Some(scanned) ==> receipt(stream@,start,limit,checksum@,digest@,
-        scanned.end,scanned.marker,scanned.trace@.0,scanned.trace@.1) && released(scanned,start),
+        scanned.end,scanned.marker,scanned.trace@.0,scanned.trace@.1) && released(scanned,start) && scanned.commit_at==scanned.trace@.0.last().next,
 {
     proof { if let Some(w) = witness@ {begin_facts(w,stream@,start,limit,checksum@,digest@);} }
     let begin = read_record(stream,start,limit,chunk_size,hash,checksum,Ghost(match witness@ {Some(w)=>Some(w.rows[0]),None=>None}))?;
@@ -347,7 +347,7 @@ fn scan_transaction<'a,H,F>(stream:&'a [u8],start:usize,limit:u64,chunk_size:usi
                 let batch = match advance(Some(batch),Event::Commit(commit)) {
                     Ok(Step::Committed(batch)) => batch, _ => return None,
                 };
-                return Some(Scan {end:r.next,marker:checked,batch,trace:Ghost((rs,r))});
+                return Some(Scan {end:r.next,marker:checked,batch,trace:Ghost((rs,r)),commit_at:cursor});
             },
             WalRecordKind::Root => DataKind::Root,
             WalRecordKind::Object => {
@@ -391,7 +391,7 @@ fn recover<'a,H,F>(stream:&'a [u8],start:usize,limit:u64,chunk_size:usize,hash:H
         forall|p:&[u8]| #[trigger] finish.requires((p,)),
         forall|p:&[u8],v:[u8;32]| #[trigger] finish.ensures((p,),v) ==> v == (digest@)(p@),
     ensures (exists|w:Layout| #[trigger] complete(w,stream@,start,limit,checksum@,digest@)) ==> out.is_some(),
-        out matches Some(scan) ==> receipt(stream@,start,limit,checksum@,digest@,scan.end,scan.marker,scan.trace@.0,scan.trace@.1) && released(scan,start),
+        out matches Some(scan) ==> receipt(stream@,start,limit,checksum@,digest@,scan.end,scan.marker,scan.trace@.0,scan.trace@.1) && released(scan,start) && scan.commit_at==scan.trace@.0.last().next,
 {
     let ghost hint = if exists|w:Layout| #[trigger] complete(w,stream@,start,limit,checksum@,digest@) {
         Some(choose|w:Layout| #[trigger] complete(w,stream@,start,limit,checksum@,digest@))

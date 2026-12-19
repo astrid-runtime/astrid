@@ -417,6 +417,66 @@ struct SyncedWal<M> {
     descriptor: commit_wire::WalCommitDescriptor,
 }
 
+/// Re-read a synced transaction after an earlier readback failure. The scanner
+/// authenticates the complete transaction before the carried marker is used.
+#[verifier::spinoff_prover]
+fn scan_synced_wal<M:crate::positional_read::Media,H,F>(
+    stable: &SyncedWal<M>, chunk_size: usize, hash: H,
+    checksum: Ghost<spec_fn(Seq<u8>)->[u8;32]>, finish: F,
+    digest: Ghost<spec_fn(Seq<u8>)->[u8;32]>,
+) -> (out: Option<Vec<u8>>)
+    where H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy, F:FnOnce(&[u8])->[u8;32],
+    requires
+        forall|m:[u8;8],n:u64,p:&[u8]| #[trigger] hash.requires((m,n,p)),
+        forall|p:&[u8],v:[u8;32]| #[trigger] hash.ensures((physical::MAGIC,p.len() as u64,p),v)
+            ==> v==(checksum@)(p@),
+        forall|p:&[u8]| #[trigger] finish.requires((p,)),
+        forall|p:&[u8],v:[u8;32]| #[trigger] finish.ensures((p,),v) ==> v==(digest@)(p@),
+    ensures out matches Some(bytes) ==> {
+        let d = stable.descriptor;
+        &&& d.begin < d.offset
+        &&& d.offset as int + d.length <= stable.media.image().len()
+        &&& bytes@ == stable.media.image().subrange(d.begin as int,d.offset as int+d.length)
+        &&& exists|rows:Seq<Record>, commit:Record, checked:CheckedMarker|
+            #[trigger] receipt(bytes@,0,u64::MAX,checksum@,digest@,bytes.len(),checked,rows,commit)
+            && checked.marker()==d.marker
+            && rows.last().next as int==d.offset as int-d.begin
+    },
+{
+    let descriptor = stable.descriptor;
+    let (begin, end, marker) = descriptor.publication();
+    let end = end?;
+    let span = end.checked_sub(begin)?;
+    let length = usize::try_from(span).ok()?;
+    let commit_at = descriptor.offset.checked_sub(begin)?;
+    if commit_at == 0 || commit_at >= span { return None; }
+    let mut bytes = vec![0u8;length];
+    crate::positional_read::exact(&stable.media,begin,&mut bytes).ok()?;
+    let scanned = recover(&bytes,0,u64::MAX,chunk_size,hash,checksum,finish,digest)?;
+    if scanned.end != length || !scanned.marker.matches_publication(&marker) { return None; }
+    let observed_commit = scanned.commit_at;
+    if observed_commit as u64 != commit_at { return None; }
+    proof {
+        assert(descriptor.begin < descriptor.offset);
+        assert(end as int == descriptor.offset as int + descriptor.length);
+        assert(length as int == end as int - begin);
+        assert(commit_at as int == descriptor.offset as int - descriptor.begin);
+        assert(bytes.len() == length);
+        assert(end <= stable.media.image().len());
+        assert(bytes@ == stable.media.image().subrange(begin as int,end as int));
+        assert(scanned.marker.marker() == descriptor.marker);
+        assert(scanned.trace@.0.last().next == observed_commit);
+        assert(receipt(bytes@,0,u64::MAX,checksum@,digest@,bytes.len(),scanned.marker,scanned.trace@.0,scanned.trace@.1));
+        assert(exists|rows:Seq<Record>, commit:Record, checked:CheckedMarker|
+            #[trigger] receipt(bytes@,0,u64::MAX,checksum@,digest@,bytes.len(),checked,rows,commit)
+            && checked.marker()==descriptor.marker
+            && rows.last().next as int==descriptor.offset as int-descriptor.begin) by {
+            assert(receipt(bytes@,0,u64::MAX,checksum@,digest@,bytes.len(),scanned.marker,scanned.trace@.0,scanned.trace@.1));
+        }
+    }
+    Some(bytes)
+}
+
 enum SealedWalError<M> {
     Unconfirmed,
     StableReadback(SyncedWal<M>),
