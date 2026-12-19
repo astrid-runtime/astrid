@@ -20,7 +20,7 @@ def defects():
         Path("verification/hosted_mount_retirement_receipts.rs"),
         lambda text: replace_once(
             text,
-            "            let current = lookup(held, actual);",
+            "            let current = lookup(live, held, actual);",
             "            let current = Some(allocation);",
         ),
     )

@@ -187,34 +187,34 @@ fn observed_native_replacement_refuses_retirement<Lookup, Cleanup, Remove>(
 
 // A successful receipt for an observed live allocation requires
 // cleaning that allocation and confirming removal of the same key.
-fn retire_observed_native_mount<Guard, Lookup, Cleanup, Remove>(
-    guard: &Guard, id: u128, allocation: u64, replaced: String,
+fn retire_observed_native_mount<Table, Guard, Lookup, Cleanup, Remove>(
+    table: &Table, guard: &Guard, id: u128, allocation: u64, replaced: String,
     lookup: Lookup, cleanup: Cleanup, remove: Remove,
 ) -> (receipt: Result<u128, String>)
-    where Lookup: FnOnce(&Guard, &u128) -> Option<u64>,
-        Cleanup: FnOnce(&Guard, &u64) -> Result<(), String>,
-        Remove: FnOnce(&Guard, &u128, &u64) -> Result<(), String>,
+    where Lookup: FnOnce(&Table, &Guard, &u128) -> Option<u64>,
+        Cleanup: FnOnce(&Table, &Guard, &u64) -> Result<(), String>,
+        Remove: FnOnce(&Table, &Guard, &u128, &u64) -> Result<(), String>,
     requires
-        lookup.requires((guard, &id,)),
-        forall|observed: Option<u64>| #[trigger] lookup.ensures((guard, &id,), observed)
+        lookup.requires((table, guard, &id,)),
+        forall|observed: Option<u64>| #[trigger] lookup.ensures((table, guard, &id,), observed)
             ==> observed == Some(allocation),
-        cleanup.requires((guard, &allocation,)),
-        cleanup.ensures((guard, &allocation,), Ok(())) ==> remove.requires((guard, &id, &allocation)),
+        cleanup.requires((table, guard, &allocation,)),
+        cleanup.ensures((table, guard, &allocation,), Ok(())) ==> remove.requires((table, guard, &id, &allocation)),
     ensures
-        lookup.ensures((guard, &id,), Some(allocation)),
+        lookup.ensures((table, guard, &id,), Some(allocation)),
         receipt matches Ok(retired) ==> retired == id
-            && cleanup.ensures((guard, &allocation,), Ok(()))
-            && remove.ensures((guard, &id, &allocation), Ok(())),
+            && cleanup.ensures((table, guard, &allocation,), Ok(()))
+            && remove.ensures((table, guard, &id, &allocation), Ok(())),
 {
     use crate::mount_retirement::{RegistryObservation, observe_locked_cleanup_and_acknowledge};
     observe_locked_cleanup_and_acknowledge(
-        guard, id, &allocation,
-        |held: &Guard, actual: &u128, selected: &u64| -> (observation: RegistryObservation)
-            requires *held == *guard, *actual == id, *selected == allocation,
-            ensures observation is Selected, lookup.ensures((held, actual,), Some(allocation)),
+        table, guard, id, &allocation,
+        |live: &Table, held: &Guard, actual: &u128, selected: &u64| -> (observation: RegistryObservation)
+            requires *live == *table, *held == *guard, *actual == id, *selected == allocation,
+            ensures observation is Selected, lookup.ensures((live, held, actual,), Some(allocation)),
         {
-            let current = lookup(held, actual);
-            assert(lookup.ensures((held, actual,), current));
+            let current = lookup(live, held, actual);
+            assert(lookup.ensures((live, held, actual,), current));
             RegistryObservation::observe(
                 current, selected,
                 |stored: &u64, retiring: &u64| -> (same: bool)
@@ -233,16 +233,16 @@ fn observed_native_retirement_leaves_key_absent<Table, Guard, Lookup, Cleanup, R
     Ghost(before): Ghost<Map<u128, u64>>, Ghost(after): Ghost<Map<u128, u64>>,
     lookup: Lookup, cleanup: Cleanup, remove: Remove, missing: Missing, read_after: ReadAfter,
 ) -> (result: Result<(u128, Option<u64>), String>)
-    where Lookup: FnOnce(&Guard, &u128) -> Option<u64>,
-        Cleanup: FnOnce(&Guard, &u64) -> Result<(), String>,
+    where Lookup: FnOnce(&Table, &Guard, &u128) -> Option<u64>,
+        Cleanup: FnOnce(&Table, &Guard, &u64) -> Result<(), String>,
         Remove: FnOnce(&Table, &Guard, &u128, &u64) -> bool, Missing: FnOnce() -> String,
         ReadAfter: FnOnce(&Table, &Guard, &u128) -> Option<u64>,
     requires
-        lookup.requires((guard, &id,)),
-        forall|observed: Option<u64>| #[trigger] lookup.ensures((guard, &id,), observed)
+        lookup.requires((table, guard, &id,)),
+        forall|observed: Option<u64>| #[trigger] lookup.ensures((table, guard, &id,), observed)
             ==> observed == Some(allocation),
-        cleanup.requires((guard, &allocation,)),
-        cleanup.ensures((guard, &allocation,), Ok(())) ==> remove.requires((table, guard, &id, &allocation)),
+        cleanup.requires((table, guard, &allocation,)),
+        cleanup.ensures((table, guard, &allocation,), Ok(())) ==> remove.requires((table, guard, &id, &allocation)),
         remove.ensures((table, guard, &id, &allocation), false) ==> missing.requires(()),
         forall|removed: bool| #[trigger] remove.ensures((table, guard, &id, &allocation), removed)
             ==> removed == (before.get(id) == Some(allocation))
@@ -252,18 +252,18 @@ fn observed_native_retirement_leaves_key_absent<Table, Guard, Lookup, Cleanup, R
             ==> observed == after.get(id),
     ensures
         result.is_ok() ==> result == Ok((id, None))
-            && cleanup.ensures((guard, &allocation,), Ok(()))
+            && cleanup.ensures((table, guard, &allocation,), Ok(()))
             && after.get(id).is_none()
             && read_after.ensures((table, guard, &id), None),
 {
-    let remove_exact = |held: &Guard, key: &u128, selected: &u64| -> (removed: Result<(), String>)
-        requires *held == *guard, *key == id, *selected == allocation,
-            remove.requires((table, held, key, selected)),
+    let remove_exact = |registry: &Table, held: &Guard, key: &u128, selected: &u64| -> (removed: Result<(), String>)
+        requires *registry == *table, *held == *guard, *key == id, *selected == allocation,
+            remove.requires((registry, held, key, selected)),
         ensures removed.is_ok() ==> after.get(id).is_none()
-            && read_after.ensures((table, held, key), None),
+            && read_after.ensures((registry, held, key), None),
     {
         crate::mount_retirement::confirm_locked_registry_retirement(
-            table, held, key, selected, remove,
+            registry, held, key, selected, remove,
             |live: &Table, locked: &Guard, actual: &u128| -> (absent: bool)
                 requires *live == *table, *locked == *guard, *actual == id,
                     remove.ensures((live, locked, actual, selected), true),
@@ -279,7 +279,7 @@ fn observed_native_retirement_leaves_key_absent<Table, Guard, Lookup, Cleanup, R
         )
     };
     let retired = retire_observed_native_mount(
-        guard, id, allocation, replaced, lookup, cleanup, remove_exact,
+        table, guard, id, allocation, replaced, lookup, cleanup, remove_exact,
     )?;
     Ok((retired, None))
 }

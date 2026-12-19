@@ -568,25 +568,25 @@ pub(crate) fn observe_cleanup_and_acknowledge<I,L,Observe,Cleanup,Remove>(
 
 /// Keep the publication guard through initial registry observation, path
 /// cleanup and the final removal observation.
-pub(crate) fn observe_locked_cleanup_and_acknowledge<G, I, L, Observe, Cleanup, Remove>(
-    guard: &G, id: I, lease: &L, observe: Observe, replaced: String, cleanup: Cleanup, remove: Remove,
+pub(crate) fn observe_locked_cleanup_and_acknowledge<Table, G, I, L, Observe, Cleanup, Remove>(
+    table: &Table, guard: &G, id: I, lease: &L, observe: Observe, replaced: String, cleanup: Cleanup, remove: Remove,
 ) -> (receipt: Result<I, String>)
-    where Observe: FnOnce(&G, &I, &L) -> RegistryObservation,
-        Cleanup: FnOnce(&G, &L) -> Result<(), String>,
-        Remove: FnOnce(&G, &I, &L) -> Result<(), String>,
-    requires observe.requires((guard, &id, lease)), cleanup.requires((guard, lease)),
-        cleanup.ensures((guard, lease), Ok(())) ==> remove.requires((guard, &id, lease)),
+    where Observe: FnOnce(&Table, &G, &I, &L) -> RegistryObservation,
+        Cleanup: FnOnce(&Table, &G, &L) -> Result<(), String>,
+        Remove: FnOnce(&Table, &G, &I, &L) -> Result<(), String>,
+    requires observe.requires((table, guard, &id, lease)), cleanup.requires((table, guard, lease)),
+        cleanup.ensures((table, guard, lease), Ok(())) ==> remove.requires((table, guard, &id, lease)),
     ensures exists|observation: RegistryObservation|
-        #[trigger] observe.ensures((guard, &id, lease), observation)
+        #[trigger] observe.ensures((table, guard, &id, lease), observation)
         && match observation {
             RegistryObservation::Absent => receipt == Ok(id),
             RegistryObservation::Replacement => receipt == Err(replaced),
             RegistryObservation::Selected => match receipt {
-                Ok(confirmed) => confirmed == id && cleanup.ensures((guard, lease), Ok(()))
-                    && remove.ensures((guard, &id, lease), Ok(())),
-                Err(error) => cleanup.ensures((guard, lease), Err(error))
-                    || cleanup.ensures((guard, lease), Ok(()))
-                        && remove.ensures((guard, &id, lease), Err(error)),
+                Ok(confirmed) => confirmed == id && cleanup.ensures((table, guard, lease), Ok(()))
+                    && remove.ensures((table, guard, &id, lease), Ok(())),
+                Err(error) => cleanup.ensures((table, guard, lease), Err(error))
+                    || cleanup.ensures((table, guard, lease), Ok(()))
+                        && remove.ensures((table, guard, &id, lease), Err(error)),
             },
         },
 {
@@ -594,18 +594,18 @@ pub(crate) fn observe_locked_cleanup_and_acknowledge<G, I, L, Observe, Cleanup, 
         id, lease,
         |key: &I, selected: &L| -> (out: RegistryObservation)
             requires *key == id, selected == lease,
-            ensures observe.ensures((guard, key, selected), out),
-        { observe(guard, key, selected) },
+            ensures observe.ensures((table, guard, key, selected), out),
+        { observe(table, guard, key, selected) },
         replaced,
         |selected: &L| -> (out: Result<(), String>)
             requires selected == lease,
-            ensures cleanup.ensures((guard, selected), out),
-        { cleanup(guard, selected) },
+            ensures cleanup.ensures((table, guard, selected), out),
+        { cleanup(table, guard, selected) },
         |key: &I, selected: &L| -> (out: Result<(), String>)
             requires *key == id, selected == lease,
-                cleanup.ensures((guard, selected), Ok(())),
-            ensures remove.ensures((guard, key, selected), out),
-        { remove(guard, key, selected) },
+                cleanup.ensures((table, guard, selected), Ok(())),
+            ensures remove.ensures((table, guard, key, selected), out),
+        { remove(table, guard, key, selected) },
     )
 }
 

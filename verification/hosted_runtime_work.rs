@@ -524,7 +524,7 @@ pub(super) fn native_mount_revocation_receipt<I, V>(
         {
             let (confirmed, retired) = selected;
             let ghost expected_error = removal_error;
-            let observe = |guard: &u64, key: &I, allocation: &u64| -> (observation: RegistryObservation)
+            let observe = |table: &u64, guard: &u64, key: &I, allocation: &u64| -> (observation: RegistryObservation)
                 requires *guard == lease, (*key, *allocation) == (id, lease),
                 ensures observation == match current {
                     None => RegistryObservation::Absent,
@@ -533,10 +533,10 @@ pub(super) fn native_mount_revocation_receipt<I, V>(
                 },
             { RegistryObservation::observe(current, allocation,
                 |left: &u64, right: &u64| -> (matches: bool) ensures matches == (*left == *right) { *left == *right }) };
-            let clean = |guard: &u64, selected: &u64| -> (out: Result<(), String>)
+            let clean = |table: &u64, guard: &u64, selected: &u64| -> (out: Result<(), String>)
                 requires *guard == lease, *selected == lease, ensures out == cleanup
             { cleanup };
-            let remove = |guard: &u64, receipt_id: &I, selected: &u64| -> (out: Result<(), String>)
+            let remove = |table: &u64, guard: &u64, receipt_id: &I, selected: &u64| -> (out: Result<(), String>)
                 requires *guard == lease, (*receipt_id, *selected) == (id, lease),
                 ensures match out { Ok(()) => removed && absent, Err(error) => !(removed && absent) && error == expected_error }
             {
@@ -554,7 +554,7 @@ pub(super) fn native_mount_revocation_receipt<I, V>(
                     || -> (error: String) ensures error == expected_error { removal_error.clone() },
                 )
             };
-            observe_locked_cleanup_and_acknowledge(&lease, confirmed, &retired, observe, replaced, clean, remove)
+            observe_locked_cleanup_and_acknowledge(&lease, &lease, confirmed, &retired, observe, replaced, clean, remove)
         },
     )
 }
