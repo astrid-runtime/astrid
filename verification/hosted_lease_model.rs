@@ -881,6 +881,44 @@ fn publish_native_mount_after_preparation<E, L, P, Install, Rollback>(
     crate::mount_reservation::publish_prepared(prepared, install, rejected, rollback)
 }
 
+// Tie every successful publication to one resource, issued state, token,
+// and listener across preparation and installation.
+fn publish_reserved_native_mount<E, L, S, T, P, Ensure, Create, Bind, Write, Install, PrepareRollback, InstallRollback>(
+    parent: u64, resource: u64, state: S, token: T,
+    ensure_parent: Ensure, create: Create, bind: Bind, write: Write,
+    prepare_rollback: PrepareRollback, install: Install, rejected: E, install_rollback: InstallRollback,
+) -> (published: Result<P, E>)
+    where Ensure: FnOnce(&u64) -> Result<(), E>,
+        Create: FnOnce(&u64) -> Result<(), E>,
+        Bind: FnOnce(u64) -> Result<L, E>,
+        Write: FnOnce((S, T)) -> Result<P, E>,
+        PrepareRollback: FnOnce(L),
+        Install: FnOnce(L) -> Result<(), L>,
+        InstallRollback: FnOnce(L),
+    requires
+        ensure_parent.requires((&parent,)),
+        ensure_parent.ensures((&parent,), Ok(())) ==> create.requires((&resource,)),
+        ensure_parent.ensures((&parent,), Ok(()))
+            && create.ensures((&resource,), Ok(())) ==> bind.requires((resource,)),
+        forall|listener: L| #[trigger] bind.ensures((resource,), Ok(listener))
+            ==> write.requires(((state, token),)) && prepare_rollback.requires((listener,))
+                && install.requires((listener,)) && install_rollback.requires((listener,)),
+        forall|listener: L, refused: L| #[trigger] install.ensures((listener,), Err(refused))
+            ==> refused == listener,
+    ensures
+        published matches Ok(manifest) ==>
+            ensure_parent.ensures((&parent,), Ok(()))
+            && create.ensures((&resource,), Ok(()))
+            && write.ensures(((state, token),), Ok(manifest))
+            && (exists|listener: L| #[trigger] install.ensures((listener,), Ok(()))
+                && bind.ensures((resource,), Ok(listener))),
+{
+    let prepared = reserve_native_mount_and_prepare(
+        parent, resource, state, token, ensure_parent, create, bind, write, prepare_rollback,
+    );
+    publish_native_mount_after_preparation(prepared, install, rejected, install_rollback)
+}
+
 // A reservation refusal returns the exact listener even when retirement
 // races with publication. The checked publisher can therefore use that
 // same listener as its rollback subject.
