@@ -357,6 +357,15 @@ def defects():
             ),
         ),
         (
+            "retired mount rollback cleans a different resource root",
+            Path("verification/hosted_mount_publication.rs"),
+            lambda text: replace_once(
+                text,
+                "close_before_release(refused, (root, endpoint), close, cleanup);",
+                "close_before_release(refused, (root ^ 1, endpoint), close, cleanup);",
+            ),
+        ),
+        (
             "mount publication ignores the pending requester match",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/reservation.rs"),
             lambda text: replace_once(
