@@ -432,8 +432,8 @@ def defects():
         Path("verification/hosted_mount_reply_delivery.rs"),
         lambda text: replace_once(
             text,
-            "    if !crate::native_recipient::management_owner(owner, socket_owner)",
-            "    if !crate::native_recipient::management_owner(owner, owner.unwrap_or(socket_owner))",
+            "    if !native_mount_owner_admission(owner, socket_owner, None)",
+            "    if !native_mount_owner_admission(owner, owner.unwrap_or(socket_owner), None)",
         ),
     )
     yield (

@@ -230,10 +230,12 @@ impl ClientQueue {
                 )
             });
         }
-        request_owner_allows(message, self.queue.owner)
-            || session
-                .as_ref()
-                .is_some_and(|turn| request_owner_allows(message, turn.request_owner))
+        super::recipient::connection_or_turn_owner(
+            message,
+            self.queue.owner,
+            session.as_ref().map(|turn| turn.request_owner),
+            request_owner_allows,
+        )
     }
 }
 

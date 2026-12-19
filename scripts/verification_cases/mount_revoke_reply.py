@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "native queue admits a reply after both owner checks refuse it",
+        Path("crates/astrid-uplink/src/native/recipient.rs"),
+        lambda text: replace_once(
+            text,
+            "        Some(owner) => allows(event, owner),\n        None => false,",
+            "        Some(owner) => allows(event, owner),\n        None => true,",
+        ),
+    )
+    yield (
         "native mount observer admits a protected reply without checking its provenance",
         Path("crates/astrid-uplink/src/native/topic_policy.rs"),
         lambda text: replace_once(

@@ -92,6 +92,27 @@ pub(super) fn management_owner(stamp: Option<u128>, expected: u128) -> (allowed:
     stamp == Some(expected)
 }
 
+/// Check the connection owner, then the active turn owner on that connection.
+pub(super) fn connection_or_turn_owner<E, O, Allows>(
+    event: &E, connection: O, turn: Option<O>, allows: Allows,
+) -> (allowed: bool)
+    where O: Copy, Allows: Fn(&E, O) -> bool,
+    requires
+        allows.requires((event, connection)),
+        turn matches Some(owner) ==> allows.requires((event, owner)),
+    ensures
+        allowed ==> allows.ensures((event, connection), true)
+            || (turn matches Some(owner) && allows.ensures((event, owner), true)),
+        !allowed ==> allows.ensures((event, connection), false)
+            && (turn matches Some(owner) ==> allows.ensures((event, owner), false)),
+{
+    if allows(event, connection) { return true; }
+    match turn {
+        Some(owner) => allows(event, owner),
+        None => false,
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct ResponseCorrelation {
     pub(super) producer: u128,
