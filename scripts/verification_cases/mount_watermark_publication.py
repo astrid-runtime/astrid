@@ -357,6 +357,15 @@ def defects():
             ),
         ),
         (
+            "mount publication ignores the pending requester match",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/reservation.rs"),
+            lambda text: replace_once(
+                text,
+                "let matches = publication_matches_scope(same_mount, same_registry, requester_matches);",
+                "let matches = publication_matches_scope(same_mount, same_registry, true);",
+            ),
+        ),
+        (
             "mount installation substitutes the prepared ID for the durably reserved ID",
             Path("verification/hosted_mount_publication.rs"),
             lambda text: replace_once(

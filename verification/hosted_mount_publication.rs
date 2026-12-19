@@ -306,6 +306,14 @@ fn install_under_reserved_mount_id<R, Requester, Insert, Start>(
         insert.ensures((reserved, prepared), ()) ==> start.requires(((prepared, listener),)),
     ensures result.is_ok() ==> prepared == reserved && same_registry
         && insert.ensures((reserved, reserved), ()) && start.ensures(((reserved, listener),), ()),
+        result.is_ok() ==> match pending {
+                Some(entry) => match *entry {
+                    crate::mount_reservation::Reservation::Preparing(requester) =>
+                        same_requester.ensures((&requester,), true),
+                    crate::mount_reservation::Reservation::Closed => false,
+                },
+                None => false,
+            },
         result.is_err() ==> result == Err(listener),
 {
     install_prepared_mount_for_requester(
@@ -346,6 +354,14 @@ fn install_after_native_watermark_commit<R, Commit, Requester, Insert, Start>(
         forall|reserved: u128| insert.requires((reserved, prepared)),
         forall|reserved: u128| insert.ensures((reserved, prepared), ()) ==> start.requires(((prepared, listener),)),
     ensures
+        outcome == Ok(Some(())) ==> match pending {
+                Some(entry) => match *entry {
+                    crate::mount_reservation::Reservation::Preparing(requester) =>
+                        same_requester.ensures((&requester,), true),
+                    crate::mount_reservation::Reservation::Closed => false,
+                },
+                None => false,
+            },
         outcome == Ok(Some(())) ==> same_registry && insert.ensures((prepared, prepared), ())
             && start.ensures(((prepared, listener),), ())
             && ((prepared & 0x3fff_ffff_ffff_ffff) | (((prepared >> 64) & 3) << 62)) == (sequence + 1) as u128
