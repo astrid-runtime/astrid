@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "native egress treats mount management as guest response traffic",
+        Path("crates/astrid-uplink/src/native/topic_policy.rs"),
+        lambda text: replace_once(
+            text,
+            '    guest_origin && accepts_rule(b"astrid.v1.response.", topic, true)',
+            '    guest_origin && accepts_rule(b"astrid.v1.admin.response.", topic, true)',
+        ),
+    )
+    yield (
         "native queue releases a frame after its provenance check rejects it",
         Path("crates/astrid-uplink/src/native/delivery_queue.rs"),
         lambda text: replace_once(

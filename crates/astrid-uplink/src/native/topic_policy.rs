@@ -49,6 +49,13 @@ pub(super) fn requires_mount_reply_publisher(topic: &[u8]) -> (required: bool)
         || accepts_rule(b"astrid.v1.admin.response.storage.mount.revoke", topic, false)
 }
 
+/// Only a guest-produced kernel response requires a live producer ticket.
+pub(super) fn requires_guest_response_ticket(guest_origin: bool, topic: &[u8]) -> (required: bool)
+    ensures required == (guest_origin && b"astrid.v1.response."@.is_prefix_of(topic@)),
+{
+    guest_origin && accepts_rule(b"astrid.v1.response.", topic, true)
+}
+
 pub(super) fn ingress(blocked: bool, capsule: bool, control: bool) -> (allowed: bool)
     ensures allowed == (!blocked && (capsule || control)),
 {

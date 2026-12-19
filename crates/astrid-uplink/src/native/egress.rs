@@ -62,12 +62,10 @@ fn response_producer_allows(event: &AstridEvent) -> bool {
     // Native kernel publishers use a non-nil session source too. Only the
     // guest IPC host can set `wasm_guest`, and it cannot let the guest change
     // that metadata or attach a response ticket through the wire format.
-    if metadata.source != "wasm_guest"
-        || !message
-            .topic
-            .as_str()
-            .starts_with(Topic::KERNEL_RESPONSE_PREFIX)
-    {
+    if !super::topic_policy::requires_guest_response_ticket(
+        metadata.source == "wasm_guest",
+        message.topic.as_str().as_bytes(),
+    ) {
         return true;
     }
     message.response_ticket.as_ref().is_some_and(|ticket| {
