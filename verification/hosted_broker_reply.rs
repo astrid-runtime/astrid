@@ -388,6 +388,10 @@ pub(crate) fn poll_mount_sync_segment<'a, Poll>(
             ==> #[trigger] poll.requires((bytes,)),
     ensures
         status.is_some() == (scope_live && !retired && old(frame).remaining().len() > 0),
+        status == Some(Ok(None)) ==> exists|bytes: &'a [u8]|
+            #[trigger] poll.ensures((bytes,), Ok(None))
+            && bytes.len() == old(frame).offered()
+            && bytes@ == old(frame).remaining().take(bytes.len() as int),
         final(frame).remaining() == old(frame).remaining()
             || (status matches Some(Ok(Some(crate::native_frame_segments::WriteProgress::Advanced)))),
         status matches Some(Ok(Some(crate::native_frame_segments::WriteProgress::Advanced))) ==>
@@ -409,7 +413,10 @@ pub(crate) fn poll_mount_sync_segment<'a, Poll>(
             assert(poll.ensures((bytes,), Ok(Some(count))));
             Ok(Some(frame.complete_write(bytes, count)))
         },
-        Ok(None) => Ok(None),
+        Ok(None) => {
+            assert(poll.ensures((bytes,), Ok(None)));
+            Ok(None)
+        },
         Err(error) => Err(error),
     })
 }

@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "mount reply write history counts a pending poll as an accepted byte",
+        Path("verification/hosted_mount_reply_delivery.rs"),
+        lambda text: replace_once(
+            text,
+            "        let accepted = match polls[used - 1].2 { Some(count) => count as int, None => 0 };",
+            "        let accepted = match polls[used - 1].2 { Some(count) => count as int, None => 1 };",
+        ),
+    )
+    yield (
         "mount reply write poll ignores revoked device authority",
         Path("verification/hosted_mount_reply_delivery.rs"),
         lambda text: replace_once(
