@@ -859,6 +859,28 @@ fn reserve_native_mount_and_prepare<E, L, S, T, P, Ensure, Create, Bind, Write, 
     prepare_mount_manifest(bound, state, token, write, rollback)
 }
 
+// Only the listener from a successfully prepared manifest can be
+// installed. A retirement that refuses installation returns that handle
+// to rollback rather than exposing the manifest as a completed lease.
+fn publish_native_mount_after_preparation<E, L, P, Install, Rollback>(
+    prepared: Result<(L, P), E>, install: Install, rejected: E, rollback: Rollback,
+) -> (published: Result<P, E>)
+    where Install: FnOnce(L) -> Result<(), L>, Rollback: FnOnce(L),
+    requires
+        prepared matches Ok((listener, _)) ==> install.requires((listener,)),
+        forall|listener: L, manifest: P, refused: L|
+            prepared == Ok((listener, manifest)) && install.ensures((listener,), Err(refused))
+            ==> refused == listener && rollback.requires((listener,)),
+    ensures
+        published matches Ok(manifest) ==> exists|listener: L|
+            #[trigger] install.ensures((listener,), Ok(())) && prepared == Ok((listener, manifest)),
+        prepared matches Err(error) ==> published == Err(error),
+        prepared matches Ok((listener, _)) ==> published.is_err()
+            ==> published == Err(rejected) && rollback.ensures((listener,), ()),
+{
+    crate::mount_reservation::publish_prepared(prepared, install, rejected, rollback)
+}
+
 // A reservation refusal returns the exact listener even when retirement
 // races with publication. The checked publisher can therefore use that
 // same listener as its rollback subject.
