@@ -27,6 +27,7 @@ const PRINCIPAL: &str = "mount-restart-operator";
 const PHASE: &str = "ASTRID_BOOT_TEST_MOUNT_PHASE";
 const CHECKPOINT_FILE: &str = "restart-checkpoint";
 const CHECKPOINT: &[u8] = b"synced before daemon exit";
+const REPLACEMENT: &[u8] = b"synced by replacement";
 
 #[test]
 fn shipped_daemon_rejects_a_revoked_mount_at_first_ingress_after_restart() {
@@ -55,7 +56,10 @@ fn shipped_daemon_rejects_a_revoked_mount_at_first_ingress_after_restart() {
     kill_owned_daemon(&home, &mut original);
     let mut recovered = launch(&home, &workspace, &root.path().join("recovered.log"), false);
     run_mount_client(&home, &workspace, "reopen");
-    stop(&home, &mut recovered);
+    kill_owned_daemon(&home, &mut recovered);
+    let mut reopened = launch(&home, &workspace, &root.path().join("reopened.log"), false);
+    run_mount_client(&home, &workspace, "confirm-replacement");
+    stop(&home, &mut reopened);
 }
 
 fn run_mount_client(home: &AstridHome, workspace: &Path, phase: &str) {
@@ -161,8 +165,57 @@ async fn mount_client_child() {
                 StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Data(bytes))
                     if bytes == CHECKPOINT
             ));
+            assert!(matches!(
+                callback(
+                    &fresh,
+                    &fresh.lease_token,
+                    Operation::SetLength {
+                        path: CHECKPOINT_FILE.to_owned(),
+                        length: 0,
+                    }
+                )
+                .await,
+                StorageFilesystemOutcomeV1::Success(_)
+            ));
+            assert!(matches!(
+                callback(
+                    &fresh,
+                    &fresh.lease_token,
+                    Operation::Write {
+                        path: CHECKPOINT_FILE.to_owned(),
+                        offset: 0,
+                        data: REPLACEMENT.to_vec(),
+                    }
+                )
+                .await,
+                StorageFilesystemOutcomeV1::Success(_)
+            ));
+            assert_mount_sync_receipt(&mut client, fresh.mount_id).await;
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(lease_path)
+                .unwrap();
+            serde_json::to_writer(file, &fresh).unwrap();
+        },
+        "confirm-replacement" => {
+            let previous: StorageMountLeaseV1 =
+                serde_json::from_reader(std::fs::File::open(lease_path).unwrap()).unwrap();
+            std::fs::remove_file(lease_path).unwrap();
+            assert_retired_mount_is_missing(&mut client, previous.mount_id).await;
+            let fresh = issue_mount(&mut client, owner).await;
+            assert_ne!(fresh.mount_id, previous.mount_id);
+            assert!(matches!(
+                callback(&fresh, &fresh.lease_token, Operation::Read {
+                    path: CHECKPOINT_FILE.to_owned(),
+                    offset: 0,
+                    length: CHECKPOINT.len() as u64,
+                }).await,
+                StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Data(bytes))
+                    if bytes == REPLACEMENT
+            ));
             let mount_id = fresh.mount_id;
-            assert_mount_sync_receipt(&mut client, mount_id).await;
             assert!(matches!(
                 client.request(AdminRequestKind::StorageMountRevoke { mount_id }).await.unwrap(),
                 AdminResponseBody::Success(value) if value["mount_id"] == serde_json::json!(mount_id)
