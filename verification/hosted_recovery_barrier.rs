@@ -492,6 +492,52 @@ pub(crate) fn recovered_checkpoint<M:Files,W:Copy,S:crate::group_frontier::Resiz
     Ok(outcome)
 }
 
+/// After a successful volume checkpoint, inspect only a reopen of its exact
+/// stable canonical images. The readback adapter models the storage provider.
+fn inspect_retired_volume<S, Boot, Custody, Path, Rewind, Open, Inspect>(
+    initial:S, rewind:Rewind, custody:Custody, path:&Path, open:Open, inspect:Inspect,
+    Ghost(container):Ghost<int>,
+    Ghost(images):Ghost<spec_fn(Boot)->((int,Seq<u8>),Seq<u8>,(int,Seq<u8>),Seq<u8>)>,
+) -> (out:Result<(Boot,Custody),crate::group_frontier::CheckpointError<S::Error>>)
+    where S:crate::group_frontier::ResizeWal, Rewind:FnOnce(S)->Result<S,S::Error>,
+        Open:FnOnce(S)->Result<Boot,crate::group_frontier::CheckpointError<S::Error>>,
+        Inspect:FnOnce(&Custody,&Path)->Result<(),crate::group_frontier::CheckpointError<S::Error>>,
+    requires
+        initial.volume_wal(),
+        initial.roots_target().0==container && initial.arena_target().0==container
+            && initial.wal_target().0==container,
+        inspect.requires((&custody,path)),
+        forall|s:S| #[trigger] rewind.requires((s,)),
+        forall|s:S,r:S| #[trigger] rewind.ensures((s,),Ok(r)) ==>
+            r.roots_target()==s.roots_target() && r.arena_target()==s.arena_target()
+                && r.wal_target()==s.wal_target() && r.volume_wal()==s.volume_wal()
+                && r.canonical_pending()==s.canonical_pending() && r.canonical_stable()==s.canonical_stable()
+                && r.buffered_image()==s.buffered_image(),
+        forall|s:S| #[trigger] open.requires((s,)),
+        forall|s:S,boot:Boot| #[trigger] open.ensures((s,),Ok(boot)) ==>
+            images(boot)==(s.roots_target(),s.canonical_stable()[Target::Roots],
+                s.arena_target(),s.canonical_stable()[Target::Arena]),
+    ensures
+        out matches Ok((boot,kept)) ==> {
+            &&& kept==custody && inspect.ensures((&custody,path),Ok(()))
+            &&& images(boot)==(initial.roots_target(),initial.canonical_pending()[Target::Roots],
+                initial.arena_target(),initial.canonical_pending()[Target::Arena])
+            &&& exists|s:S| #[trigger] open.ensures((s,),Ok(boot))
+                && s.stable_image()==Seq::<u8>::empty() && s.wal_target().0==container
+                && s.canonical_stable()==initial.canonical_pending()
+        },
+{
+    let retired=retire_wal(initial,rewind)?;
+    let reopened=open(retired);
+    let out=crate::native_recovered_store::require_inspection_after_recovery(
+        reopened,custody,path,inspect,
+    );
+    if let Ok((boot,_))=&out {
+        assert(open.ensures((retired,),Ok(*boot)));
+    }
+    out
+}
+
 /// A root and child enter the known set together only after the validator accepts their loaded records.
 fn validate_pair(known:&mut std::collections::BTreeSet<u64>,commit:u64,child:u64,at:u64,readable:bool,accepted:bool)
     -> (out:Result<(),u8>)

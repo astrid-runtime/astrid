@@ -28,6 +28,15 @@ def defects():
         Path("verification/hosted_mount_boot_recovery.rs"),
         lambda text: replace_once(text, "canonical.0, canonical.1, canonical.2, 254u8,", "canonical.0, true, canonical.2, 254u8,"),
     )
+    yield (
+        "retired mount startup treats an empty arena as the stable image",
+        Path("verification/hosted_recovery_barrier.rs"),
+        lambda text: replace_once(
+            text,
+            "                s.arena_target(),s.canonical_stable()[Target::Arena]),",
+            "                s.arena_target(),Seq::<u8>::empty()),",
+        ),
+    )
     return [
         *mount_reservation_boot.defects(),
         (
