@@ -905,6 +905,53 @@ proof fn distinct_mount_publications_preserve_absence<L>(
     }
 }
 
+enum MountRegistryChange<L> {
+    Publish(u128, L),
+    RemoveObserved(u128, L),
+}
+
+spec fn mount_registry_after<L>(initial: Map<u128, L>, changes: Seq<MountRegistryChange<L>>) -> Map<u128, L>
+    decreases changes.len(),
+{
+    if changes.len() == 0 {
+        initial
+    } else {
+        let before = mount_registry_after(initial, changes.drop_last());
+        match changes.last() {
+            MountRegistryChange::Publish(key, lease) => before.insert(key, lease),
+            MountRegistryChange::RemoveObserved(key, lease) =>
+                if before.get(key) == Some(lease) { before.remove(key) } else { before },
+        }
+    }
+}
+
+// A serialized mix of later publications and conditional retirements
+// preserves absence of the old ID if no publication reuses it.
+proof fn mount_registry_history_preserves_retired_absence<L>(
+    initial: Map<u128, L>, changes: Seq<MountRegistryChange<L>>, retired: u128,
+)
+    requires
+        !initial.contains_key(retired),
+        forall|i: int| 0 <= i < changes.len() ==> match #[trigger] changes[i] {
+            MountRegistryChange::Publish(key, _) => key != retired,
+            MountRegistryChange::RemoveObserved(..) => true,
+        },
+    ensures !mount_registry_after(initial, changes).contains_key(retired),
+    decreases changes.len(),
+{
+    if changes.len() > 0 {
+        let prefix = changes.drop_last();
+        assert forall|i: int| 0 <= i < prefix.len() implies match #[trigger] prefix[i] {
+            MountRegistryChange::Publish(key, _) => key != retired,
+            MountRegistryChange::RemoveObserved(..) => true,
+        } by {
+            assert(prefix[i] == changes[i]);
+        };
+        mount_registry_history_preserves_retired_absence(initial, prefix, retired);
+        assert(changes.last() == changes[changes.len() - 1]);
+    }
+}
+
 // Connect publication to the subsequent old-ID lookup. The registry
 // adapter must project only keys present in the modeled registry.
 fn mount_publications_preserve_old_management_refusal<L, Insert, Start, Lookup, Authorize>(
