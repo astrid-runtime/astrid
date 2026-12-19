@@ -830,6 +830,35 @@ fn reserve_native_mount_then_bind<E, Listener, Ensure, Create, Bind>(
     bind(resource)
 }
 
+// A manifest can accompany only the listener bound after the
+// reservation for this resource, using the issued state and token.
+fn reserve_native_mount_and_prepare<E, L, S, T, P, Ensure, Create, Bind, Write, Rollback>(
+    parent: u64, resource: u64, state: S, token: T,
+    ensure_parent: Ensure, create: Create, bind: Bind, write: Write, rollback: Rollback,
+) -> (prepared: Result<(L, P), E>)
+    where Ensure: FnOnce(&u64) -> Result<(), E>,
+        Create: FnOnce(&u64) -> Result<(), E>,
+        Bind: FnOnce(u64) -> Result<L, E>,
+        Write: FnOnce((S, T)) -> Result<P, E>,
+        Rollback: FnOnce(L),
+    requires
+        ensure_parent.requires((&parent,)),
+        ensure_parent.ensures((&parent,), Ok(())) ==> create.requires((&resource,)),
+        ensure_parent.ensures((&parent,), Ok(()))
+            && create.ensures((&resource,), Ok(())) ==> bind.requires((resource,)),
+        forall|listener: L| bind.ensures((resource,), Ok(listener))
+            ==> write.requires(((state, token),)) && rollback.requires((listener,)),
+    ensures
+        prepared matches Ok((listener, manifest)) ==>
+            ensure_parent.ensures((&parent,), Ok(()))
+            && create.ensures((&resource,), Ok(()))
+            && bind.ensures((resource,), Ok(listener))
+            && write.ensures(((state, token),), Ok(manifest)),
+{
+    let bound = reserve_native_mount_then_bind(parent, resource, ensure_parent, create, bind)?;
+    prepare_mount_manifest(bound, state, token, write, rollback)
+}
+
 // A reservation refusal returns the exact listener even when retirement
 // races with publication. The checked publisher can therefore use that
 // same listener as its rollback subject.
