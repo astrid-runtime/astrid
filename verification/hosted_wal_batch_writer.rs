@@ -424,7 +424,7 @@ fn scan_synced_wal<M:crate::positional_read::Media,H,F>(
     stable: &SyncedWal<M>, chunk_size: usize, hash: H,
     checksum: Ghost<spec_fn(Seq<u8>)->[u8;32]>, finish: F,
     digest: Ghost<spec_fn(Seq<u8>)->[u8;32]>,
-) -> (out: Option<Vec<u8>>)
+) -> (out: Option<(Vec<u8>, Vec<u8>)>)
     where H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy, F:FnOnce(&[u8])->[u8;32],
     requires
         forall|m:[u8;8],n:u64,p:&[u8]| #[trigger] hash.requires((m,n,p)),
@@ -432,7 +432,7 @@ fn scan_synced_wal<M:crate::positional_read::Media,H,F>(
             ==> v==(checksum@)(p@),
         forall|p:&[u8]| #[trigger] finish.requires((p,)),
         forall|p:&[u8],v:[u8;32]| #[trigger] finish.ensures((p,),v) ==> v==(digest@)(p@),
-    ensures out matches Some(bytes) ==> {
+    ensures out matches Some((bytes, body)) ==> {
         let d = stable.descriptor;
         &&& d.begin < d.offset
         &&& d.offset as int + d.length <= stable.media.image().len()
@@ -441,6 +441,8 @@ fn scan_synced_wal<M:crate::positional_read::Media,H,F>(
             #[trigger] receipt(bytes@,0,u64::MAX,checksum@,digest@,bytes.len(),checked,rows,commit)
             && checked.marker()==d.marker
             && rows.last().next as int==d.offset as int-d.begin
+            && selected(rows,WalRecordKind::Root).len()==1
+            && selected(rows,WalRecordKind::Root)[0].body@==body@
     },
 {
     let descriptor = stable.descriptor;
@@ -456,6 +458,10 @@ fn scan_synced_wal<M:crate::positional_read::Media,H,F>(
     if scanned.end != length || !scanned.marker.matches_publication(&marker) { return None; }
     let observed_commit = scanned.commit_at;
     if observed_commit as u64 != commit_at { return None; }
+    let roots = scanned.batch.roots();
+    if roots.len() != 1 { return None; }
+    let mut body = Vec::new();
+    body.extend_from_slice(roots[0].body);
     proof {
         assert(descriptor.begin < descriptor.offset);
         assert(end as int == descriptor.offset as int + descriptor.length);
@@ -467,14 +473,18 @@ fn scan_synced_wal<M:crate::positional_read::Media,H,F>(
         assert(scanned.marker.marker() == descriptor.marker);
         assert(scanned.trace@.0.last().next == observed_commit);
         assert(receipt(bytes@,0,u64::MAX,checksum@,digest@,bytes.len(),scanned.marker,scanned.trace@.0,scanned.trace@.1));
+        assert(selected(scanned.trace@.0,WalRecordKind::Root).len()==1);
+        assert(selected(scanned.trace@.0,WalRecordKind::Root)[0].body@==body@);
         assert(exists|rows:Seq<Record>, commit:Record, checked:CheckedMarker|
             #[trigger] receipt(bytes@,0,u64::MAX,checksum@,digest@,bytes.len(),checked,rows,commit)
             && checked.marker()==descriptor.marker
-            && rows.last().next as int==descriptor.offset as int-descriptor.begin) by {
+            && rows.last().next as int==descriptor.offset as int-descriptor.begin
+            && selected(rows,WalRecordKind::Root).len()==1
+            && selected(rows,WalRecordKind::Root)[0].body@==body@) by {
             assert(receipt(bytes@,0,u64::MAX,checksum@,digest@,bytes.len(),scanned.marker,scanned.trace@.0,scanned.trace@.1));
         }
     }
-    Some(bytes)
+    Some((bytes, body))
 }
 
 enum SealedWalError<M> {

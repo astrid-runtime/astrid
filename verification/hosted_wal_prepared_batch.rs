@@ -854,6 +854,62 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, S: crate::g
     )
 }
 
+/// Apply the single authenticated journal row if it is the exact prepared
+/// mount transition. A conflicting recovered root leaves history untouched.
+#[verifier::spinoff_prover]
+fn fold_synced_mount_root<M:crate::positional_read::Media,H,F>(
+    stable: &SyncedWal<M>, prepared: &crate::root_transition::PreparedRoot<u64,RootState>,
+    history: &mut BTreeMap<u64,(RootState,u64)>, system: u64, name: &[u8],
+    prior: RootState, replacement: RootState, scheme: root_wire::Scheme,
+    chunk_size: usize, hash: H, checksum: Ghost<spec_fn(Seq<u8>)->[u8;32]>,
+    finish: F, digest: Ghost<spec_fn(Seq<u8>)->[u8;32]>,
+) -> (out: Option<bool>)
+    where H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy, F:FnOnce(&[u8])->[u8;32],
+    requires
+        btree_map_inv(old(history)), obeys_cmp::<u64>(), obeys_cmp_concrete_eq::<u64>(),
+        name.len()<u64::MAX,
+        prepared.binding().0==system, prepared.binding().1==Some(prior), prepared.binding().2==replacement,
+        prepared.binding().3@==crate::journal_transition::wire(name@,scheme,Some(prior),replacement),
+        forall|m:[u8;8],n:u64,p:&[u8]| #[trigger] hash.requires((m,n,p)),
+        forall|p:&[u8],v:[u8;32]| #[trigger] hash.ensures((physical::MAGIC,p.len() as u64,p),v)
+            ==> v==(checksum@)(p@),
+        forall|p:&[u8]| #[trigger] finish.requires((p,)),
+        forall|p:&[u8],v:[u8;32]| #[trigger] finish.ensures((p,),v) ==> v==(digest@)(p@),
+    ensures
+        btree_map_inv(final(history)),
+        final(history)@ == if out==Some(true) {
+            old(history)@.insert(system,(replacement,stable.descriptor.offset))
+        } else { old(history)@ },
+        out==Some(true) ==> (old(history)@.get(system) matches Some(entry) && entry.0==prior),
+        out==Some(false) ==> (old(history)@.get(system) matches Some(entry) && entry.0==replacement),
+{
+    let (_, body) = scan_synced_wal(stable,chunk_size,hash,checksum,finish,digest)?;
+    if body.as_slice() != prepared.journal().as_slice() { return None; }
+    assert(body@ =~= prepared.binding().3@);
+    let record = crate::hosted_acknowledged_root::parse_written(
+        body.as_slice(),name,scheme,Some(prior),replacement,
+    );
+    let descriptor = stable.descriptor;
+    let bound = crate::wal_root_history::BoundJournal::bind(
+        record.principal.as_slice(), record.expected, record.replacement, descriptor.offset,
+        |encoded: &[u8]| -> (out: Option<u64>)
+            ensures encoded@ == name@ ==> out==Some(system),
+        { Some(system) },
+        |_: &u64| -> (out: Vec<u8>) ensures out@==name@,
+        {
+            let mut canonical = Vec::new();
+            canonical.extend_from_slice(name);
+            assert(canonical@ =~= name@);
+            canonical
+        },
+    )?;
+    match bound.fold(history,scheme)? {
+        crate::wal_root_history::Decision::Applied(_) => Some(true),
+        crate::wal_root_history::Decision::AlreadyPublished => Some(false),
+        crate::wal_root_history::Decision::Conflict(_) => None,
+    }
+}
+
 enum RecoveryError<E,A> { Arena(ArenaError<A>), Compression(usize,E), References(usize), Closure(crate::frontier::JournalFlush<()>,crate::closure_walk::Failure<ObjectId,ObjectId>) }
 
 spec fn codec_failure<E,D:Fn(&[u8],usize)->Result<Vec<u8>,E>>(block:Seq<u8>,size:usize,decode:D,error:E) -> bool {

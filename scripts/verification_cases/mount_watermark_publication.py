@@ -357,6 +357,15 @@ def defects():
             ),
         ),
         (
+            "synced WAL root replay folds a different owner",
+            Path("verification/hosted_wal_prepared_batch.rs"),
+            lambda text: replace_once(
+                text,
+                "        { Some(system) },\n        |_: &u64| -> (out: Vec<u8>)",
+                "        { Some(system.wrapping_add(1)) },\n        |_: &u64| -> (out: Vec<u8>)",
+            ),
+        ),
+        (
             "synced WAL replay ignores the recorded Commit offset",
             Path("verification/hosted_wal_batch_writer.rs"),
             lambda text: replace_once(
