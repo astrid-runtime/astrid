@@ -145,9 +145,13 @@ fn native_mount_sync_reply(
 fn native_mount_revocation_reply<V>(
     callbacks: &crate::runtime_work_state::State,
     connections: &crate::runtime_work_state::State,
-    requested: u64, lease: u64, listener: u64, exit: &Result<V, ()>,
+    requested: u64, initial: Option<u64>, current: Option<u64>,
+    issued: Option<[u8; 32]>, caller: Option<[u8; 32]>,
+    grants: &crate::mount_management_authority::MountGrants,
+    listener: u64, exit: &Result<V, ()>,
     callback_matches: bool, connection_matches: bool, removed: bool, absent: bool,
-    current: Option<u64>, drain_error: String, replaced: String, cleanup: Result<(), String>,
+    missing: String, denied: String, drain_error: String, replaced: String,
+    cleanup: Result<(), String>,
     removal_error: String, endpoint: Result<(), String>, endpoint_lease: u64,
     owner: Option<u128>, socket_owner: u128,
     offered: &crate::native_recipient::Address<'_>,
@@ -166,10 +170,13 @@ fn native_mount_revocation_reply<V>(
                 None => !require_uid && reply_uid.is_none(),
             }),
         reply matches Some(Ok(id)) ==> id == requested
-            && endpoint.is_ok() && endpoint_lease == lease && listener == lease && exit.is_err()
+            && (initial matches Some(lease) && endpoint_lease == lease && listener == lease
+                && (current.is_none() || current == Some(lease) && cleanup.is_ok() && removed && absent))
+            && (grants.full || grants.write
+                || (issued matches Some(issued_uid) && caller matches Some(uid) && uid@ == issued_uid@))
+            && endpoint.is_ok() && exit.is_err()
             && callbacks.parts() == (true, 0usize) && connections.parts() == (true, 0usize)
-            && callback_matches && connection_matches
-            && (current.is_none() || current == Some(lease) && cleanup.is_ok() && removed && absent),
+            && callback_matches && connection_matches,
 {
     let exact_request_owner = crate::native_recipient::management_owner(owner, socket_owner);
     if !exact_request_owner
@@ -180,9 +187,10 @@ fn native_mount_revocation_reply<V>(
         || !scope_live || !device_live {
         return None;
     }
-    let body = crate::hosted_shutdown_collection::render_native_revocation(
-        callbacks, connections, requested, lease, listener, exit, callback_matches,
-        connection_matches, removed, absent, current, drain_error, replaced, cleanup,
+    let body = crate::hosted_shutdown_collection::render_authorized_native_revocation(
+        callbacks, connections, requested, initial, current, issued, caller, grants, listener,
+        exit, callback_matches, connection_matches, removed, absent, missing, denied,
+        drain_error, replaced, cleanup,
         removal_error, endpoint, endpoint_lease,
     );
     let mut pending = Some(body);

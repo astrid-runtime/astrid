@@ -147,7 +147,7 @@ pub(super) fn render_native_revocation<V>(
 
 // Follow the request from its first registry observation to the administrative
 // response. The later registry observation is independently sampled.
-fn render_authorized_native_revocation<V>(
+pub(super) fn render_authorized_native_revocation<V>(
     callbacks: &crate::runtime_work_state::State,
     connections: &crate::runtime_work_state::State,
     requested: u64, initial: Option<u64>, current: Option<u64>,
