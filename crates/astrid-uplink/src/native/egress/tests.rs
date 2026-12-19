@@ -694,6 +694,9 @@ async fn native_mount_refusal_keeps_payload_and_charge_through_a_busy_queue() {
     let queue = subscription
         .egress_queue(owner, "alice", Some(uid), device)
         .unwrap();
+    assert!(subscription.begin_turn("chat"));
+    let turn_owner = subscription.turn_owner().unwrap();
+    assert_ne!(turn_owner, owner);
     let prior = event();
     queue.enqueue(prior.clone(), 17);
 
@@ -714,13 +717,18 @@ async fn native_mount_refusal_keeps_payload_and_charge_through_a_busy_queue() {
     .with_principal("alice")
     .with_request_owner(owner);
     message.transport_principal_uid = Some(*uid.as_bytes());
-    let _ = publisher.publish(
-        &bus,
-        AstridEvent::Ipc {
-            metadata: EventMetadata::new("kernel_router"),
-            message,
-        },
-    );
+    let publish = |message| {
+        let _ = publisher.publish(
+            &bus,
+            AstridEvent::Ipc {
+                metadata: EventMetadata::new("kernel_router"),
+                message,
+            },
+        );
+    };
+    publish(message.clone().with_request_owner(turn_owner));
+    assert_eq!(queue.state.lock().unwrap().events.retained_size(), (1, 17));
+    publish(message);
 
     let charge = serde_json::to_vec(&payload).unwrap().len() + topic.as_str().len() + 5 + 1024;
     assert_eq!(

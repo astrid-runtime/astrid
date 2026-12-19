@@ -18,19 +18,6 @@ type RetiredMountReplies = (Result<(), String>, Result<(), String>, Result<(), S
 
 // The codec supplies both the serialized payload measured by egress and the
 // complete frame body written by the socket, for the same refusal.
-// The native queue can also carry the authenticated connection's active turn.
-fn native_mount_owner_admission(stamp: Option<u128>, connection: u128, turn: Option<u128>)
-    -> (allowed: bool)
-    ensures allowed == (stamp == Some(connection) || (turn.is_some() && stamp == turn)),
-{
-    crate::native_recipient::connection_or_turn_owner(
-        &stamp, connection, turn,
-        |stamp: &Option<u128>, expected: u128| -> (allowed: bool)
-            ensures allowed == (*stamp == Some(expected)),
-        { crate::native_recipient::management_owner(*stamp, expected) },
-    )
-}
-
 type EncodedMountReply = (Vec<u8>, Vec<u8>);
 
 // The adapter projects the exact admitted reply fields into the wire object.
@@ -587,7 +574,7 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     let mut owner = None;
     let mut reply_uid = None;
     crate::hosted_broker_reply::reply_recipient::stamp_reply_recipient(&mut owner, &mut reply_uid, recipient);
-    if !native_mount_owner_admission(owner, socket_owner, None)
+    if !crate::native_recipient::management_owner(owner, socket_owner)
         || !crate::native_recipient::admits(
             offered, socket, true, false, crate::native_recipient::FrameKind::Ordinary,
         )

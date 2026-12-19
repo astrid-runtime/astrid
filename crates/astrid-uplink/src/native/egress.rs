@@ -230,6 +230,14 @@ impl ClientQueue {
                 )
             });
         }
+        // Mount administration is independently bound to the connection.
+        // An active chat turn must not affect who receives these replies.
+        if super::topic_policy::requires_mount_reply_publisher(message.topic.as_str().as_bytes()) {
+            return super::recipient::management_owner(
+                message.request_owner.map(RequestOwnerId::as_u128),
+                self.queue.owner.as_u128(),
+            );
+        }
         super::recipient::connection_or_turn_owner(
             message,
             self.queue.owner,
