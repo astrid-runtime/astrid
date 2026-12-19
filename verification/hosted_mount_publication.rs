@@ -405,16 +405,22 @@ fn install_after_native_watermark_commit<R, Commit, Requester, Insert, Start>(
 
 // The retirement pass closes the preparation under the pending lock.
 // Resuming with the old listener rolls it back and withholds the manifest.
-fn retired_mount_preparation_refuses_publication<Insert, Start, Rollback>(
+fn retired_mount_preparation_refuses_publication<Insert, Start, Close, Cleanup>(
     requester: [u8; 32], alias: &str, reserved: u128, listener: u64,
-    manifest: u64, rejected: u64, insert: Insert, start: Start, rollback: Rollback,
+    manifest: u64, rejected: u64, root: u64, endpoint: u64,
+    insert: Insert, start: Start, close: Close, cleanup: Cleanup,
 ) -> (result: Result<u64, u64>)
-    where Insert: FnOnce(u128, u128), Start: FnOnce((u128, u64)), Rollback: FnOnce(u64),
+    where Insert: FnOnce(u128, u128), Start: FnOnce((u128, u64)),
+        Close: FnOnce(u64) -> u64, Cleanup: FnOnce((u64, u64), u64),
     requires
-        rollback.requires((listener,)),
+        close.requires((listener,)),
+        forall|receipt: u64| #[trigger] close.ensures((listener,), receipt)
+            ==> cleanup.requires(((root, endpoint), receipt)),
         insert.requires((reserved, reserved)),
         insert.ensures((reserved, reserved), ()) ==> start.requires(((reserved, listener),)),
-    ensures result == Err(rejected) && rollback.ensures((listener,), ()),
+    ensures result == Err(rejected),
+        exists|receipt: u64| close.ensures((listener,), receipt)
+            && cleanup.ensures(((root, endpoint), receipt), ()),
 {
     use crate::mount_reservation::{RequesterKey, RequesterRetirement, Reservation};
     let mut pending = Reservation::Preparing(requester);
@@ -435,6 +441,13 @@ fn retired_mount_preparation_refuses_publication<Insert, Start, Rollback>(
         );
         assert(pending is Closed);
         result
+    };
+    let rollback = |refused: u64|
+        requires refused == listener,
+        ensures exists|receipt: u64| close.ensures((listener,), receipt)
+            && cleanup.ensures(((root, endpoint), receipt), ()),
+    {
+        crate::mount_retirement::close_before_release(refused, (root, endpoint), close, cleanup);
     };
     crate::mount_reservation::publish_prepared(Ok((listener, manifest)), install, rejected, rollback)
 }
