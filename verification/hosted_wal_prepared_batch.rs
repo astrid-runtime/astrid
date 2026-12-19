@@ -873,44 +873,92 @@ spec fn table_wal_object<D: Fn(&[u8], usize) -> Option<Vec<u8>>>(
     }
 }
 
+/// Confirm that an existing index entry names these exact canonical bytes
+/// before replay skips appending the object.
 #[verifier::spinoff_prover]
-fn validate_scanned_mount_objects<D, I>(
+fn retained_arena_matches<M, H>(
+    media: &M, loc: crate::ArenaLocation, canonical: &[u8], hash: H,
+) -> (out: bool)
+    where M: crate::positional_read::Media, H: Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
+    requires hash.requires((crate::arena_frame::ARENA_MAGIC, canonical.len() as u64, canonical)),
+    ensures out ==> arena_entry(loc, canonical@, media.image(), 0)
+        && crate::arena_frame::hashed(hash, crate::arena_frame::ARENA_MAGIC, canonical@, loc.checksum),
+{
+    use crate::arena_frame as frame;
+    if canonical.len() as u64 != loc.payload_len { return false; }
+    let checksum = hash(frame::ARENA_MAGIC, loc.payload_len, canonical);
+    if checksum.as_slice() != loc.checksum.as_slice() { return false; }
+    let Some(size) = 52usize.checked_add(canonical.len()) else { return false; };
+    let mut observed = Vec::new();
+    if observed.try_reserve_exact(size).is_err() { return false; }
+    observed.resize(size, 0u8);
+    if crate::positional_read::exact(media, loc.offset, observed.as_mut_slice()).is_err() {
+        return false;
+    }
+    let header = frame::header(frame::ARENA_MAGIC, frame::FRAME_VERSION, loc.payload_len, checksum);
+    if &observed[..52] != header.as_slice() || &observed[52..] != canonical { return false; }
+    proof {
+        assert(checksum =~= loc.checksum);
+        assert(observed@ == frame::header_bytes(
+            frame::ARENA_MAGIC, frame::FRAME_VERSION, loc.payload_len, loc.checksum,
+        ) + canonical@) by {
+            assert(observed@.take(52) =~= header@);
+            assert(observed@.skip(52) =~= canonical@);
+            assert(observed@ =~= observed@.take(52) + observed@.skip(52));
+        }
+        assert(crate::arena_frame::hashed(hash, frame::ARENA_MAGIC, canonical@, loc.checksum));
+    }
+    true
+}
+
+#[verifier::spinoff_prover]
+fn validate_scanned_mount_objects<D, I, M, H>(
     captures: &[Captured], records: &BTreeMap<ObjectId, ObjectRecord>,
-    present: &std::collections::BTreeSet<ObjectId>,
+    present: &BTreeMap<ObjectId, crate::ArenaLocation>, media: &M, arena_hash: H,
     scheme: root_wire::Scheme, limit: u64, decode: D, identify: I,
-) -> (out: Option<Vec<(ObjectId, Vec<u8>)>>)
+) -> (out: Option<(Vec<(ObjectId, Vec<u8>)>, Ghost<Set<ObjectId>>)>)
     where D: Fn(&[u8], usize) -> Option<Vec<u8>>, I: Fn(&ObjectRecord) -> ObjectId + Copy,
+        M: crate::positional_read::Media, H: Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
     requires
-        btree_set_inv(present),
+        btree_map_inv(present),
         crate::closure_load::Preload(records).valid(),
+        forall|bytes: &[u8]| #[trigger] arena_hash.requires((crate::arena_frame::ARENA_MAGIC, bytes.len() as u64, bytes)),
         forall|bytes: &[u8], size: usize| #[trigger] decode.requires((bytes, size)),
         forall|record: &ObjectRecord| #[trigger] identify.requires((record,)),
-    ensures out matches Some(rows) ==> {
+    ensures out matches Some((rows, reused)) ==> {
+        &&& forall|id: ObjectId| #[trigger] reused@.contains(id) ==> records@.contains_key(id)
+            && present@.contains_key(id) && arena_entry(present@[id],
+                crate::recovered_record::encoding(scheme, id, records@[id]), media.image(), 0)
         &&& forall|i: int| 0 <= i < captures.len()
             ==> #[trigger] table_wal_object(captures@[i], records@, scheme, limit, decode)
         &&& forall|i: int, j: int| 0 <= i < j < rows.len()
             ==> (#[trigger] rows@[i].0) != (#[trigger] rows@[j].0)
         &&& forall|i: int| 0 <= i < rows.len() ==> {
             let row = #[trigger] rows@[i];
-            records@.contains_key(row.0) && !present@.contains(row.0)
+            records@.contains_key(row.0) && !present@.contains_key(row.0)
                 && row.1@ == crate::recovered_record::encoding(scheme, row.0, records@[row.0])
         }
     },
 {
     let mut seen = std::collections::BTreeSet::new();
+    let ghost mut reused = Set::<ObjectId>::empty();
     let mut missing = Vec::<(ObjectId, Vec<u8>)>::new();
     let mut i = 0;
     while i < captures.len()
         invariant
-            btree_set_inv(present), btree_set_inv(&seen),
+            btree_map_inv(present), btree_set_inv(&seen),
+            forall|id: ObjectId| #[trigger] reused.contains(id) ==> records@.contains_key(id)
+                && present@.contains_key(id) && arena_entry(present@[id],
+                    crate::recovered_record::encoding(scheme, id, records@[id]), media.image(), 0),
             forall|j: int, k: int| 0 <= j < k < missing.len()
                 ==> (#[trigger] missing@[j].0) != (#[trigger] missing@[k].0),
             forall|j: int| 0 <= j < missing.len() ==> {
                 let row = #[trigger] missing@[j];
-                records@.contains_key(row.0) && seen@.contains(row.0) && !present@.contains(row.0)
+                records@.contains_key(row.0) && seen@.contains(row.0) && !present@.contains_key(row.0)
                     && row.1@ == crate::recovered_record::encoding(scheme, row.0, records@[row.0])
             },
             i <= captures.len(), crate::closure_load::Preload(records).valid(),
+            forall|bytes: &[u8]| #[trigger] arena_hash.requires((crate::arena_frame::ARENA_MAGIC, bytes.len() as u64, bytes)),
             forall|bytes: &[u8], size: usize| #[trigger] decode.requires((bytes, size)),
             forall|record: &ObjectRecord| #[trigger] identify.requires((record,)),
             forall|j: int| 0 <= j < i
@@ -951,7 +999,12 @@ fn validate_scanned_mount_objects<D, I>(
         assert(!prior_seen.contains(id));
         seen.insert(id);
         assert(seen@ == prior_seen.insert(id));
-        if !present.contains(&id) {
+        if let Some(location) = present.get(&id) {
+            if !retained_arena_matches(media, *location, canonical.as_slice(), arena_hash) {
+                return None;
+            }
+            proof { reused = reused.insert(id); }
+        } else {
             missing.push((id, canonical));
             proof {
                 assert forall|j: int| 0 <= j < prior_missing.len()
@@ -962,27 +1015,28 @@ fn validate_scanned_mount_objects<D, I>(
         }
         i += 1;
     }
-    Some(missing)
+    Some((missing, Ghost(reused)))
 }
 
 /// Apply the single authenticated journal row if it is the exact prepared
 /// mount transition. A conflicting recovered root leaves history untouched.
 #[verifier::spinoff_prover]
-fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I,A,Sum>(
+fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I,A,Sum,Read>(
     stable: &SyncedWal<M>, prepared: &crate::root_transition::PreparedRoot<u64,RootState>,
     history: &mut BTreeMap<u64,(RootState,u64)>, records: &BTreeMap<ObjectId,ObjectRecord>,
-    arena: &mut A, present: &std::collections::BTreeSet<ObjectId>, arena_sum: Sum,
+    arena: &mut A, present: &BTreeMap<ObjectId, crate::ArenaLocation>, retained: &Read, arena_sum: Sum,
     system: u64, name: &[u8],
     prior: RootState, replacement: RootState, scheme: root_wire::Scheme,
     limit: u64, decode: D, identify: I,
     chunk_size: usize, hash: H, checksum: Ghost<spec_fn(Seq<u8>)->[u8;32]>,
     finish: F, digest: Ghost<spec_fn(Seq<u8>)->[u8;32]>,
-) -> (out: Option<(bool, Ghost<Seq<Captured>>, BTreeMap<ObjectId,crate::ArenaLocation>)>)
+) -> (out: Option<(bool, Ghost<(Seq<Captured>, Set<ObjectId>)>, BTreeMap<ObjectId,crate::ArenaLocation>)>)
     where H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy, F:FnOnce(&[u8])->[u8;32],
         D: Fn(&[u8], usize) -> Option<Vec<u8>>, I: Fn(&ObjectRecord) -> ObjectId + Copy,
-        A: crate::arena_frame::ReplayArena, Sum: Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
+        A: crate::arena_frame::ReplayArena, Read: crate::positional_read::Media, Sum: Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
     requires
-        btree_set_inv(present),
+        btree_map_inv(present),
+        retained.target() == old(arena).target(), retained.image() == old(arena).stable(),
         old(arena).image().len() <= u64::MAX, old(arena).target() != stable.media.target(),
         forall|n: u64, b: &[u8]| #[trigger] arena_sum.requires((crate::arena_frame::ARENA_MAGIC,n,b)),
         forall|bytes: &[u8], size: usize| #[trigger] decode.requires((bytes, size)),
@@ -1001,7 +1055,7 @@ fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I,A,Sum>(
         final(arena).target() == old(arena).target(),
         out matches Some((_, _, index)) ==> final(arena).stable() == final(arena).image()
             && forall|id: ObjectId| #[trigger] index@.contains_key(id) ==> records@.contains_key(id)
-                && !present@.contains(id) && arena_entry(index@[id],
+                && !present@.contains_key(id) && arena_entry(index@[id],
                     crate::recovered_record::encoding(scheme, id, records@[id]),
                     final(arena).stable(), old(arena).image().len()),
         final(history)@ == if (out matches Some((true, _, _))) {
@@ -1009,8 +1063,13 @@ fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I,A,Sum>(
         } else { old(history)@ },
         (out matches Some((true, _, _))) ==> (old(history)@.get(system) matches Some(entry) && entry.0==prior),
         (out matches Some((false, _, _))) ==> (old(history)@.get(system) matches Some(entry) && entry.0==replacement),
-        out matches Some((_, objects, _)) ==> forall|i: int| 0 <= i < objects@.len()
-            ==> #[trigger] table_wal_object(objects@[i], records@, scheme, limit, decode),
+        out matches Some((_, evidence, _)) ==> {
+            &&& forall|i: int| 0 <= i < evidence@.0.len()
+                ==> #[trigger] table_wal_object(evidence@.0[i], records@, scheme, limit, decode)
+            &&& forall|id: ObjectId| #[trigger] evidence@.1.contains(id) ==> records@.contains_key(id)
+                && present@.contains_key(id) && arena_entry(present@[id],
+                    crate::recovered_record::encoding(scheme, id, records@[id]), old(arena).stable(), 0)
+        },
         out.is_some() ==> exists|nodes:Set<ObjectId>|
             #[trigger] crate::closure_walk::closed(
                 replacement.commit, Set::empty(), crate::closure_load::Preload(records).edges(), nodes,
@@ -1018,7 +1077,7 @@ fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I,A,Sum>(
 {
     let (_, body, objects) = scan_synced_wal(stable,chunk_size,hash,checksum,finish,digest)?;
     if body.as_slice() != prepared.journal().as_slice() { return None; }
-    let missing = validate_scanned_mount_objects(objects.as_slice(), records, present, scheme, limit, decode, identify)?;
+    let (missing, reused) = validate_scanned_mount_objects(objects.as_slice(), records, present, retained, arena_sum, scheme, limit, decode, identify)?;
     let (index, flush) = append_fresh_arena(arena, missing.as_slice(), arena_sum).ok()?;
     if !matches!(flush, crate::frontier::JournalFlush::StableFile) { return None; }
     assert(body@ =~= prepared.binding().3@);
@@ -1054,8 +1113,8 @@ fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I,A,Sum>(
         }
     }
     match validated.fold(history,scheme)? {
-        crate::wal_root_history::Decision::Applied(_) => Some((true, Ghost(objects@), index)),
-        crate::wal_root_history::Decision::AlreadyPublished => Some((false, Ghost(objects@), index)),
+        crate::wal_root_history::Decision::Applied(_) => Some((true, Ghost((objects@, reused@)), index)),
+        crate::wal_root_history::Decision::AlreadyPublished => Some((false, Ghost((objects@, reused@)), index)),
         crate::wal_root_history::Decision::Conflict(_) => None,
     }
 }
