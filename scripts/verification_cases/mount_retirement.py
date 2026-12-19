@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "mount replacement accepts a declined System watermark CAS",
+            Path("verification/hosted_broker_reply.rs"),
+            lambda text: replace_once(
+                text,
+                "        Ok(matches!(accepted, Some(true)))",
+                "        Ok(accepted.is_some())",
+            ),
+        ),
+        (
             "mount publication ignores the selected recovered watermark sequence",
             Path("verification/hosted_broker_reply.rs"),
             lambda text: replace_once(

@@ -774,7 +774,7 @@ fn durable_history_after_delivered_revocation<'a, Decode>(
 
 /// Reserve the first replacement from the recovered System watermark.
 /// The retired ID stays absent and publication requires the advancing CAS.
-fn reserve_after_delivered_revocation<'a, P: Ord, Decode, Checkpoint, Commit>(
+fn reserve_after_delivered_revocation<'a, P: Ord, Decode, Checkpoint, Publish>(
     requested: u128, reply: Option<Result<u128, String>>, scope_live: bool, device_live: bool,
     body: &'a [u8], wire: &'a [u8], counts: &[usize], limit: usize,
     topic: &'a str, request_id: &'a str, decode: Decode,
@@ -782,12 +782,13 @@ fn reserve_after_delivered_revocation<'a, P: Ord, Decode, Checkpoint, Commit>(
     recovered: &crate::hosted_recovered_roots::Loaded<P>, system: &P,
     captured_root: crate::RootState, overlay: &crate::overlay::OverlayMap, checkpoint: Checkpoint,
     namespace: u64, acknowledged: u64, frontier: u64,
-    allocation: u64, pending: bool, checked_registry: Result<(), u8>, commit: Commit,
+    allocation: u64, pending: bool, checked_registry: Result<(), u8>,
+    observed: Result<Option<Vec<u8>>, u8>, publish: Publish,
     missing: u8, mismatch: u8, absent: u8, malformed: u8, exhausted: u8,
 ) -> (out: Option<Result<Option<u128>, u8>>)
     where Decode: FnOnce(&'a [u8]) -> Option<(&'a str, Option<&'a str>, Result<u128, u8>)>,
         Checkpoint: FnOnce(crate::RootState, &[u8]) -> Result<Option<Vec<u8>>, u8>,
-        Commit: FnOnce(Vec<u8>, Vec<u8>) -> Result<bool, u8>,
+        Publish: FnOnce(crate::RootState, Vec<crate::kv_replacement::Replacement>) -> Result<bool, u8>,
     requires
         vstd::std_specs::hash::hash_map_inv(old(live)), !old(live)@.contains_key(requested),
         vstd::std_specs::btree::btree_map_inv(&recovered.roots),
@@ -804,11 +805,9 @@ fn reserve_after_delivered_revocation<'a, P: Ord, Decode, Checkpoint, Commit>(
         overlay.value_at(crate::hosted_mount_generation::mount_watermark_address()) matches Some(Some(row))
             ==> frontier >= acknowledged
                 && crate::mount_watermark_codec::decoded_mount_watermark(row@) == Some((namespace, frontier)),
-        forall|expected: Vec<u8>, replacement: Vec<u8>|
-            crate::mount_watermark_codec::decoded_mount_watermark(expected@) == Some((namespace, frontier))
-            && crate::mount_watermark_codec::decoded_mount_watermark(replacement@)
-                == Some((namespace, (frontier + 1) as u64))
-            ==> #[trigger] commit.requires((expected, replacement)),
+        forall|rows: Vec<crate::kv_replacement::Replacement>|
+            rows.len() == 1 && rows@[0].fields().0 == crate::hosted_mount_generation::mount_watermark_address()
+            ==> #[trigger] publish.requires((captured_root, rows)),
         forall|input: &'a [u8]| input@ == body@ ==> #[trigger] decode.requires((input,)),
         forall|input: &'a [u8], decoded: Option<(&'a str, Option<&'a str>, Result<u128, u8>)>|
             input@ == body@ && #[trigger] decode.ensures((input,), decoded)
@@ -820,11 +819,15 @@ fn reserve_after_delivered_revocation<'a, P: Ord, Decode, Checkpoint, Commit>(
             && final(live)@ == old(live)@.insert(id, allocation)
             && recovered.roots@.get(*system) == Some(captured_root)
             && acknowledged <= frontier && reply == Some(Ok(requested))
-            && exists|expected: Vec<u8>, replacement: Vec<u8>|
-                #[trigger] commit.ensures((expected, replacement), Ok(true))
-                && crate::mount_watermark_codec::decoded_mount_watermark(expected@) == Some((namespace, frontier))
-                && crate::mount_watermark_codec::decoded_mount_watermark(replacement@)
-                    == Some((namespace, (frontier + 1) as u64)),
+            && (observed matches Ok(Some(old))
+                && crate::mount_watermark_codec::decoded_mount_watermark(old@) == Some((namespace, frontier)))
+            && exists|rows: Vec<crate::kv_replacement::Replacement>|
+                #[trigger] publish.ensures((captured_root, rows), Ok(true))
+                && rows.len() == 1
+                && rows@[0].fields().0 == crate::hosted_mount_generation::mount_watermark_address()
+                && (rows@[0].fields().1 matches Some(next)
+                    && crate::mount_watermark_codec::decoded_mount_watermark(next)
+                        == Some((namespace, (frontier + 1) as u64))),
 {
     let retired = deliver_mount_revocation_frame(
         requested, reply, scope_live, device_live, body, wire, counts, limit,
@@ -835,10 +838,37 @@ fn reserve_after_delivered_revocation<'a, P: Ord, Decode, Checkpoint, Commit>(
         namespace, acknowledged, missing, mismatch, absent, malformed,
     ).ok()?;
     if watermark.sequence != frontier { return None; }
-    Some(crate::hosted_mount_id_history::reserve_and_publish_after_recovery(
+    let commit = |_: Vec<u8>, _: Vec<u8>| -> (out: Result<bool, u8>)
+        ensures out == Ok(true) ==> (observed matches Ok(Some(old))
+            && crate::mount_watermark_codec::decoded_mount_watermark(old@) == Some((namespace, frontier)))
+            && exists|rows: Vec<crate::kv_replacement::Replacement>|
+                #[trigger] publish.ensures((captured_root, rows), Ok(true))
+                && rows.len() == 1
+                && rows@[0].fields().0 == crate::hosted_mount_generation::mount_watermark_address()
+                && (rows@[0].fields().1 matches Some(next)
+                    && crate::mount_watermark_codec::decoded_mount_watermark(next)
+                        == Some((namespace, (frontier + 1) as u64))),
+    {
+        let accepted = crate::hosted_mount_generation::acknowledge_native_watermark_cas(
+            captured_root, namespace, frontier, observed, exhausted, publish,
+        )?;
+        Ok(matches!(accepted, Some(true)))
+    };
+    let replacement = crate::hosted_mount_id_history::reserve_and_publish_after_recovery(
         live, retired, namespace, acknowledged, watermark.namespace, watermark.sequence,
         allocation, pending, checked_registry, exhausted, commit,
-    ))
+    );
+    proof {
+        if replacement matches Ok(Some(_)) {
+            let (expected, replacement_row) = choose|expected: Vec<u8>, replacement_row: Vec<u8>|
+                #[trigger] commit.ensures((expected, replacement_row), Ok(true))
+                && crate::mount_watermark_codec::decoded_mount_watermark(expected@) == Some((namespace, frontier))
+                && crate::mount_watermark_codec::decoded_mount_watermark(replacement_row@)
+                    == Some((namespace, (frontier + 1) as u64));
+            assert(commit.ensures((expected, replacement_row), Ok(true)));
+        }
+    }
+    Some(replacement)
 }
 
 /// Replay accepted writes for the exact encoded credential before
