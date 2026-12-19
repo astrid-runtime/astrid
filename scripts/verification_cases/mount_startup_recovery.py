@@ -7,6 +7,16 @@ from .common import replace_once
 
 def defects():
     yield (
+        "named journal read treats a selected region as missing",
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region/read_selection.rs"),
+        lambda text: replace_once(
+            text,
+            "    let Some(selected)=select_read_region(regions,key) else { return Err(missing()); };",
+            "    if regions.contains_key(key) { return Err(missing()); }\n"
+            "    let Some(selected)=select_read_region(regions,key) else { return Err(missing()); };",
+        ),
+    )
+    yield (
         "paged journal read drops the base extents",
         Path("verification/hosted_reclaim_crash/reclaimed_frame_reader.rs"),
         lambda text: replace_once(

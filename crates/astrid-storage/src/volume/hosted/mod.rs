@@ -511,10 +511,12 @@ impl AstridVolume for HostedFileVolume {
         buffer: &mut [u8],
     ) -> io::Result<usize> {
         let state = self.state.lock();
-        let Some(region_state) = reclaim_region::select_read_region(&state.regions, region) else {
-            return Err(io::Error::new(io::ErrorKind::NotFound, region.as_str()));
-        };
-        region_io::read(&state.file, region_state, offset, buffer)
+        reclaim_region::with_read_region(
+            &state.regions,
+            region,
+            |region_state| region_io::read(&state.file, region_state, offset, buffer),
+            || io::Error::new(io::ErrorKind::NotFound, region.as_str()),
+        )
     }
 
     fn write_region_from(

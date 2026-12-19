@@ -2,6 +2,12 @@
 use std::collections::BTreeMap;
 use vstd::prelude::*;
 
+#[path = "reclaim_region/read_selection.rs"]
+mod read_selection;
+#[cfg(verus_keep_ghost)]
+pub(super) use read_selection::select_read_region;
+pub(super) use read_selection::with_read_region;
+
 #[cfg(verus_keep_ghost)]
 #[path = "reclaim_region/overlay_replay.rs"]
 mod overlay_replay;
@@ -686,20 +692,6 @@ pub(super) fn paged_base_window<R:Copy>(
     let root=root?;
     let stop=if end<base_limit {end} else {base_limit};
     if offset<stop {Some((root,stop))} else {None}
-}
-
-/// Read only the region selected by the exact key from this namespace.
-pub(super) fn select_read_region<'a,K:Ord,V>(
-    regions:&'a BTreeMap<K,V>,key:&K,
-) -> (out:Option<&'a V>)
-    requires vstd::std_specs::btree::btree_map_inv(regions),
-        vstd::laws_cmp::obeys_cmp::<K>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<K>(),
-    ensures
-        out.is_some()==regions@.contains_key(*key),
-        out matches Some(selected) ==> *selected==regions@[*key],
-{
-    broadcast use vstd::std_specs::btree::group_btree_axioms;
-    regions.get(key)
 }
 
 /// Assemble sparse bytes, giving the overlay priority over the base.

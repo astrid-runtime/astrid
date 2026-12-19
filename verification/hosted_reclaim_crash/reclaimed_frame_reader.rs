@@ -252,7 +252,7 @@ fn scan_layered_root_history<L,P,D,C,H>(
 
 /// Reconstruct journal history from physical base and overlay extents.
 fn scan_paged_root_history<M,P,D,C,H>(
-    journal:PagedJournal<'_,M>,limit:u64,scheme:crate::root_wire::Scheme,
+    journal:&PagedJournal<'_,M>,limit:u64,scheme:crate::root_wire::Scheme,
     decode:D,recode:C,hash:H,Ghost(target):Ghost<(int,Seq<u8>)>,
 ) -> (out:Result<BTreeMap<P,(crate::RootState,u64)>,crate::hosted_journal_scan::ScanError<P,()>>)
     where M:ExtentInput,P:Ord,
@@ -266,8 +266,52 @@ fn scan_paged_root_history<M,P,D,C,H>(
         crate::hosted_journal_scan::recovered(history@,journal.logical(),journal.length,limit,scheme,decode,recode,hash),
 {
     let length=journal.length;
-    let mut reader=ReclaimedFrameReader {input:journal,length,cursor:0,target:Ghost(target)};
+    proof { use_type_invariant(journal); }
+    let input=PagedJournal {
+        media:journal.media,base:journal.base,overlay:journal.overlay,
+        length,base_limit:journal.base_limit,
+    };
+    let mut reader=ReclaimedFrameReader {input,length,cursor:0,target:Ghost(target)};
     crate::hosted_journal_scan::recover(&mut reader,length,limit,scheme,decode,recode,hash)
+}
+
+/// Recover only the journal selected from the borrowed volume namespace.
+fn scan_named_paged_journal<'a,M,P,D,C,H>(
+    regions:&'a BTreeMap<crate::hosted_volume_region_key::VolumeRegion,PagedJournal<'a,M>>,
+    key:&crate::hosted_volume_region_key::VolumeRegion,limit:u64,scheme:crate::root_wire::Scheme,
+    decode:D,recode:C,hash:H,Ghost(container):Ghost<int>,Ghost(region):Ghost<Seq<u8>>,
+) -> (out:Result<BTreeMap<P,(crate::RootState,u64)>,()>)
+    where M:ExtentInput,P:Ord,
+        D:Fn(&[u8])->Option<P>+Copy,C:Fn(&P)->Vec<u8>+Copy,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
+    requires vstd::std_specs::btree::btree_map_inv(regions),
+        vstd::laws_cmp::obeys_cmp::<crate::hosted_volume_region_key::VolumeRegion>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::hosted_volume_region_key::VolumeRegion>(),
+        vstd::laws_cmp::obeys_cmp::<P>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<P>(),
+        forall|b:&[u8]| #[trigger] decode.requires((b,)),
+        forall|p:&P| #[trigger] recode.requires((p,)),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((crate::arena_frame::ROOT_MAGIC,n,b)),
+    ensures out matches Ok(history) ==> regions@.contains_key(*key) && {
+        let selected=regions@[*key];
+        crate::hosted_journal_scan::recovered(
+            history@,selected.logical(),selected.length,limit,scheme,decode,recode,hash,
+        )
+    },
+{
+    let read=|selected:&'a PagedJournal<'a,M>| -> (result:Result<BTreeMap<P,(crate::RootState,u64)>,()>)
+        ensures result matches Ok(history) ==> crate::hosted_journal_scan::recovered(
+            history@,selected.logical(),selected.length,limit,scheme,decode,recode,hash,
+        ),
+    {
+        scan_paged_root_history(selected,limit,scheme,decode,recode,hash,Ghost((container,region)))
+            .map_err(|_| ())
+    };
+    let out=crate::hosted_volume_reclaim_region::with_read_region(regions,key,read,|| ());
+    if let Ok(history)=&out {
+        let ghost selected=choose|selected:&'a PagedJournal<'a,M>| *selected==regions@[*key]
+            && #[trigger] read.ensures((selected,),Ok(*history));
+        assert(read.ensures((selected,),Ok(*history)));
+    }
+    out
 }
 
 }

@@ -99,7 +99,7 @@ def defects():
         ),
         (
             "hosted recovered region selection refuses a present region",
-            Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
+            Path("crates/astrid-storage/src/volume/hosted/reclaim_region/read_selection.rs"),
             lambda text: replace_once(
                 text,
                 "    regions.get(key)\n",
