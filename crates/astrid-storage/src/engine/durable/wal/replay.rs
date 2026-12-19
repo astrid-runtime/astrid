@@ -8,7 +8,7 @@
 
 use super::super::{File, arena_frame, frontier::JournalFlush};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{BufWriter, Read, Seek};
+use std::io::{Read, Seek};
 
 use crate::storage_model::{ModelError, ObjectId, ObjectRecord, RootState};
 
@@ -252,7 +252,7 @@ where
     let resume = scanner
         .into_scanned()
         .map_err(durable_error)?
-        .map_reader(|file| BufWriter::with_capacity(super::super::WAL_WRITE_BUFFER_BYTES, file));
+        .into_buffered();
 
     // Preserve the committed WAL prefix while the canonical files are flushed.
     // A buffered volume WAL syncs the container before it trims an incomplete tail.

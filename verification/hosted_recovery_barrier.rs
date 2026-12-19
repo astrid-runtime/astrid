@@ -133,9 +133,9 @@ fn resume_committed_prefix<S:crate::group_frontier::ResizeWal,End,Seek,Short>(
 
 /// Use the same terminal boundary as the production scanner when trimming a WAL.
 fn resume_at_scan_boundary<S:crate::group_frontier::ResizeWal,End,Seek,Short>(
-    sink:S,active_begin:Option<u64>,cursor:u64,damaged:bool,
+    sink:S,active_begin:Option<u64>,cursor:u64,damaged:bool,last_sequence:Option<u64>,
     end:End,seek:Seek,short:Short,
-) -> (out:Result<S,S::Error>)
+) -> (out:Result<(S,Option<u64>),S::Error>)
     where End:FnOnce(S)->Result<(S,u64),S::Error>,
         Seek:FnOnce(S,u64)->Result<S,S::Error>,
         Short:FnOnce()->S::Error,
@@ -150,8 +150,9 @@ fn resume_at_scan_boundary<S:crate::group_frontier::ResizeWal,End,Seek,Short>(
         forall|s:S,n:u64,ready:S| #[trigger] seek.ensures((s,n),Ok(ready)) ==>
             ready.buffered_image()==s.buffered_image() && ready.wal_target()==s.wal_target(),
     ensures
-        out matches Ok(ready) ==> {
+        out matches Ok((ready,sequence)) ==> {
             let offset=match active_begin { Some(begin)=>begin, None=>cursor };
+            &&& sequence==last_sequence
             &&& offset<=sink.buffered_image().len()
             &&& ready.buffered_image()==sink.buffered_image().take(offset as int)
             &&& ready.wal_target()==sink.wal_target()
@@ -160,11 +161,12 @@ fn resume_at_scan_boundary<S:crate::group_frontier::ResizeWal,End,Seek,Short>(
     use crate::wal_interior::{self,Boundary};
     let boundary=wal_interior::boundary(active_begin,cursor,damaged);
     let offset=match boundary { Boundary::End(end)=>end, Boundary::Tail(start)=>start };
-    let offset=match wal_interior::finished_offset(true,Some(offset)) {
-        Ok(offset)=>offset,
+    let (bound,append,sequence)=match wal_interior::bind_finished_stream(sink,true,Some(offset),last_sequence) {
+        Ok(bound)=>bound,
         Err(_)=>{assert(false); return Err(short());},
     };
-    resume_committed_prefix(sink,offset,end,seek,short)
+    let ready=resume_committed_prefix(bound,append,end,seek,short)?;
+    Ok((ready,sequence))
 }
 
 /// A completed resize call records its requested length and the canonical images stable at that call.

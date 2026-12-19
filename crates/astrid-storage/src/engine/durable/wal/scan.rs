@@ -1,4 +1,4 @@
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufWriter, Read, Seek, SeekFrom};
 use std::marker::PhantomData;
 
 use super::super::{PersistentObjectIdentity, PrincipalCodec};
@@ -38,10 +38,12 @@ impl<R, I, C, P> ScannedWal<R, I, C, P> {
     pub(super) fn into_parts(self) -> (R, I, C, WalResumeState) {
         (self.reader, self.identity, self.codec, self.state)
     }
+}
 
-    pub(super) fn map_reader<S>(self, map: impl FnOnce(R) -> S) -> ScannedWal<S, I, C, P> {
+impl<I, C, P> ScannedWal<super::super::File, I, C, P> {
+    pub(super) fn into_buffered(self) -> ScannedWal<BufWriter<super::super::File>, I, C, P> {
         ScannedWal {
-            reader: map(self.reader),
+            reader: BufWriter::with_capacity(super::super::WAL_WRITE_BUFFER_BYTES, self.reader),
             identity: self.identity,
             codec: self.codec,
             state: self.state,
@@ -231,19 +233,24 @@ where
 
     /// Consume a scanner that reached clean EOF or a truncatable tail.
     pub(super) fn into_scanned(self) -> Result<ScannedWal<R, I, C, P>, WalError> {
-        use super::interior::{ScanFinish, finished_offset};
-        let append_offset =
-            finished_offset(self.finished, self.resume_offset).map_err(|error| {
-                WalError::InvalidTransaction(match error {
-                    ScanFinish::StillScanning => "WAL scanner has not reached a resume boundary",
-                    ScanFinish::MissingOffset => "WAL scanner has no resume offset",
-                })
-            })?;
+        use super::interior::{ScanFinish, bind_finished_stream};
+        let (reader, append_offset, last_sequence) = bind_finished_stream(
+            self.reader,
+            self.finished,
+            self.resume_offset,
+            self.last_sequence,
+        )
+        .map_err(|error| {
+            WalError::InvalidTransaction(match error {
+                ScanFinish::StillScanning => "WAL scanner has not reached a resume boundary",
+                ScanFinish::MissingOffset => "WAL scanner has no resume offset",
+            })
+        })?;
         Ok(ScannedWal {
-            reader: self.reader,
+            reader,
             identity: self.identity,
             codec: self.codec,
-            state: WalResumeState::new(append_offset, self.last_sequence),
+            state: WalResumeState::new(append_offset, last_sequence),
             _principal: PhantomData,
         })
     }

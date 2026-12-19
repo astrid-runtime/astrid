@@ -18,6 +18,11 @@ def defects():
         Path("crates/astrid-storage/src/engine/durable/recovery_barrier.rs"),
         lambda text: replace_once(text, "    if !matches {", "    if false {"),
     )
+    yield (
+        "WAL resume discards the scanner's last committed sequence",
+        Path("crates/astrid-storage/src/engine/durable/wal/interior.rs"),
+        lambda text: replace_once(text, "    Ok((reader,append,last_sequence))", "    Ok((reader,append,None))"),
+    )
     return [
         *mount_reservation_boot.defects(),
         (

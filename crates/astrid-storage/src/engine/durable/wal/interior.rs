@@ -34,6 +34,21 @@ pub(super) fn finished_offset<T>(finished: bool, offset: Option<T>) -> (out: Res
     offset.ok_or(ScanFinish::MissingOffset)
 }
 
+/// Keep the reader and its last committed sequence with the validated boundary.
+pub(super) fn bind_finished_stream<R,T,S>(
+    reader:R,finished:bool,offset:Option<T>,last_sequence:Option<S>,
+) -> (out:Result<(R,T,Option<S>),ScanFinish>)
+    ensures match out {
+        Ok((bound,append,sequence)) => finished && offset==Some(append)
+            && bound==reader && sequence==last_sequence,
+        Err(ScanFinish::StillScanning) => !finished,
+        Err(ScanFinish::MissingOffset) => finished && offset.is_none(),
+    },
+{
+    let append=finished_offset(finished,offset)?;
+    Ok((reader,append,last_sequence))
+}
+
 pub(super) enum ScanFinish { StillScanning, MissingOffset }
 
 pub(super) open spec fn observed<R,E,F:Fn(R,u64)->(R,Result<Probe,E>)>(probe:F, at:u64, value:Result<Probe,E>) -> bool {
