@@ -52,11 +52,10 @@ use drain::{
 use drain::{drain_retired_lease, retire_lease};
 use lease_authority::worker::Queued;
 use lease_authority::{LeaseAuthority, LeaseTarget, resolve_owner, subtree::Subtree};
-#[cfg(unix)]
 mod private_resources;
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 use private_resources::private_mount_resource_path;
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 use private_resources::private_mount_resource_root;
 
 mod requester_lifecycle;
@@ -342,7 +341,7 @@ async fn issue_bound_lease(
     )
     .await?;
     #[cfg(unix)]
-    let resource_path = private_mount_resource_path(mount_id)?;
+    let resource_path = private_mount_resource_root().join(mount_id.to_string());
     #[cfg(not(unix))]
     let resource_path = kernel
         .astrid_home
@@ -364,7 +363,7 @@ async fn issue_bound_lease(
     #[cfg(not(unix))]
     let callback_path = resource_path.join("control.endpoint");
     let expiry = LeaseExpiry::new()?;
-    reserve_mount_resource(&resource_path)
+    private_resources::reserve(&resource_path)
         .map_err(|error| format!("reserve private mount resource: {error}"))?;
     let state = Arc::new(StorageMountLeaseState {
         view,
@@ -864,14 +863,6 @@ fn rollback_private_listener(listener: LocalListener, resource_path: &Path, call
         drop,
         |(root, endpoint), ()| cleanup_resource(root, endpoint),
     );
-}
-
-fn reserve_mount_resource(path: &Path) -> io::Result<()> {
-    let parent = path.parent().ok_or_else(|| {
-        io::Error::new(io::ErrorKind::InvalidInput, "mount resource has no parent")
-    })?;
-    astrid_core::platform_fs::ensure_private_directory(parent)?;
-    astrid_core::platform_fs::create_private_directory(path)
 }
 
 fn cleanup_resource(resource_path: &Path, callback_path: &Path) {
