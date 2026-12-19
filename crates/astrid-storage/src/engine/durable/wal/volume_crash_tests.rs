@@ -563,9 +563,13 @@ fn open_block_replay_volume(
         }));
     }
     let volume = match phase {
-        "wal-publication-confirmed" => HostedFileVolume::open_existing_canonical(path).unwrap(),
-        "before" | "during" | "after" | "reopen-settled" | "wal-during-publish"
-        | "wal-after-publish" => HostedFileVolume::open_existing_canonical(path).unwrap(),
+        "before"
+        | "during"
+        | "after"
+        | "reopen-settled"
+        | "wal-during-publish"
+        | "wal-after-publish"
+        | "wal-publication-confirmed" => HostedFileVolume::open_existing_canonical(path).unwrap(),
         _ => HostedFileVolume::open(path).unwrap(),
     };
     if settled {
@@ -608,7 +612,10 @@ fn capture_published_block_wal(path: &std::path::Path) -> ! {
 #[cfg(unix)]
 fn assert_published_block_wal(volume: &dyn AstridVolume) {
     let prefix = std::env::var_os("ASTRID_TEST_BLOCK_REPLAY_PREFIX").unwrap();
-    assert_eq!(published_block_wal(volume), std::fs::read(prefix).unwrap());
+    assert!(
+        published_block_wal(volume) == std::fs::read(prefix).unwrap(),
+        "published WAL changed bytes"
+    );
     println!("ASTRID_PUBLISHED_WAL_EXACT=true");
 }
 
