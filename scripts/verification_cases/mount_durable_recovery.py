@@ -100,11 +100,20 @@ def defects():
     )
     yield (
         "startup watermark capture ignores the installed System root table",
-        Path("verification/hosted_wal_mount_restart.rs"),
+        Path("verification/hosted_wal_mount_startup.rs"),
         lambda text: replace_once(
             text,
-            "                match crate::root_transition::published(installed,key) { Some(entry)=>Some(entry.0), None=>None }",
-            "                None",
+            "            { crate::root_transition::published(installed,key) },",
+            "            { None },",
+        ),
+    )
+    yield (
+        "startup watermark uses unchecked root projection after journal replay",
+        Path("verification/hosted_wal_mount_startup.rs"),
+        lambda text: replace_once(
+            text,
+            "        let roots=crate::journal_closure::project(history,candidate).ok_or(corrupt)?;",
+            "        let roots=candidate;",
         ),
     )
     return [
