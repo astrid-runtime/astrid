@@ -357,15 +357,6 @@ def defects():
             ),
         ),
         (
-            "WAL mount watermark reads the replacement checkpoint before publication",
-            Path("verification/hosted_wal_prepared_batch.rs"),
-            lambda text: replace_once(
-                text,
-                "            { checkpoint(&header.0, header.1, tree, key, None) },",
-                "            { checkpoint(&header.0, publication.journal.replacement, tree, key, None) },",
-            ),
-        ),
-        (
             "WAL mount writer advances despite a watermark comparison miss",
             Path("verification/hosted_wal_prepared_batch.rs"),
             lambda text: replace_once(

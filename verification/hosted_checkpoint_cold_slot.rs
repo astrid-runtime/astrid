@@ -511,7 +511,7 @@ pub(crate) closed spec fn contains_watermark(rows: Seq<Row>, namespace: u64, min
     exists|i: int| 0 <= i < rows.len() && #[trigger] watermark_at(rows[i], namespace, minimum)
 }
 
-pub(crate) closed spec fn watermark_value(row: Row, namespace: u64, sequence: u64) -> bool {
+pub(crate) open spec fn watermark_value(row: Row, namespace: u64, sequence: u64) -> bool {
     row.key@ == mount_watermark_address()
     && (row.value matches ValueSlot::Inline(bytes)
         && mount_watermark_codec::decoded_mount_watermark(bytes@) == Some((namespace, sequence)))
@@ -734,7 +734,7 @@ proof fn authenticate_retained_watermark_route<P: Ord, K, Validate>(
 /// For a certified route, derive the terminal leaf from the native read
 /// trace and recover the watermark bytes from that leaf.
 #[verifier::spinoff_prover]
-fn read_routed_mount_bytes<P: Ord, E, K, Load, F>(
+pub(super) fn read_routed_mount_bytes<P: Ord, E, K, Load, F>(
     recovered: &Loaded<P>, system: &P, root: ObjectId, key: &[u8],
     version: ObjectFormatVersion, scheme: Scheme, load: Load, validate: F,
     Ghost(image): Ghost<&Seq<u8>>, Ghost(index): Ghost<&Map<ObjectId, ArenaLocation>>,

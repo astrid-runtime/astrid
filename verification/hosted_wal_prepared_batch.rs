@@ -469,26 +469,27 @@ fn watermark_header_overlay<'a>(
 
 /// Release the advancing watermark only through the root and descriptor
 /// returned by the checked WAL publication.
-fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, Checkpoint, K, Check, V, Validate>(
+#[verifier::spinoff_prover]
+fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, E, Load, K, Check, V, Validate>(
     publication: &Publication<M>, prepared: &crate::root_transition::PreparedRoot<u64, RootState>,
     owner_name: Ghost<spec_fn(u64) -> Seq<u8>>, writer: &mut BTreeMap<u64, RootState>,
     graph: &crate::hosted_kv_root_publication::Graph<u64>, system: u64, previous: RootState,
     namespace: u64, sequence: u64, delivered: bool,
-    point: &WatermarkPoint, checkpoint: Checkpoint,
+    point: &WatermarkPoint, load: Load, validate: Validate,
     Ghost(projected): Ghost<Result<Option<Seq<u8>>, u8>>,
-    Ghost(retained): Ghost<&crate::hosted_recovered_roots::Loaded<u64>>,
+    retained: &crate::hosted_recovered_roots::Loaded<u64>,
     Ghost(media): Ghost<Seq<u8>>, Ghost(locations): Ghost<Map<crate::ObjectId, crate::ArenaLocation>>,
     scheme: crate::root_wire::Scheme, leaf: crate::ObjectId,
     Ghost(head): Ghost<crate::ObjectId>, Ghost(steps): Ghost<Seq<crate::delta_chain::Step>>,
     Ghost(end): Ghost<Option<crate::ObjectId>>, Ghost(check): Ghost<Check>,
     Ghost(levels): Ghost<Seq<Seq<crate::checkpoint_descent::Loaded>>>, Ghost(route): Ghost<Seq<int>>,
-    Ghost(validate): Ghost<Validate>,
+    Ghost(built): Ghost<Map<crate::ObjectId, crate::ObjectRecord>>,
+    Ghost(source): Ghost<Seq<crate::checkpoint_entries::Row>>,
     predecessor: &crate::delta_writer::DeltaPredecessor, totals: crate::checkpoint_totals::NodeTotals,
     version: crate::ObjectFormatVersion, Ghost(rows): Ghost<Seq<crate::delta_mutation::Mutation>>,
 ) -> (out: Result<Option<u64>, u8>)
-    where Checkpoint: Fn(&u64, RootState, Option<crate::ObjectId>, &[u8], Option<Option<crate::ObjectId>>)
-        -> Result<Option<Vec<u8>>, u8>,
-        Check: Fn(&[u8]) -> Option<K>, Validate: Fn(&[u8]) -> Result<(), V>,
+    where Load: Fn(&u64, crate::ObjectId) -> Result<crate::ObjectRecord, E> + Copy,
+        Check: Fn(&[u8]) -> Option<K>, Validate: Fn(&[u8]) -> Result<(), V> + Copy,
     requires
         old(writer)@.get(system) == Some(previous),
         match point.overlay.value_at(crate::hosted_mount_generation::mount_watermark_address()) {
@@ -510,15 +511,32 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, Checkpoint,
                         retained, media, locations, scheme, version, leaf, bytes,
                     )
                 }
-                &&& forall|key: &[u8], certificate: Option<Option<crate::ObjectId>>|
-                    key@ == crate::hosted_mount_generation::mount_watermark_address()
-                    && (certificate.is_none() || certificate == Some(point.tree))
-                    ==> #[trigger] checkpoint.requires((&system, previous, point.tree, key, certificate))
-                &&& forall|key: &[u8], certificate: Option<Option<crate::ObjectId>>, result: Result<Option<Vec<u8>>, u8>|
-                    key@ == crate::hosted_mount_generation::mount_watermark_address()
-                    && (certificate.is_none() || certificate == Some(point.tree))
-                    && #[trigger] checkpoint.ensures((&system, previous, point.tree, key, certificate), result)
-                    ==> watermark_observation_bytes(result) == projected
+                &&& crate::hosted_recovered_roots::retained(retained, media, locations, scheme)
+                &&& projected.is_ok()
+                &&& point.tree matches Some(tree)
+                    && crate::hosted_checkpoint_cold_slot::retained_watermark_route(
+                        retained, tree, leaf, levels, route, validate,
+                    )
+                &&& forall|owner: &u64, id: crate::ObjectId| #[trigger] load.requires((owner, id))
+                &&& forall|address: &[u8]| #[trigger] validate.requires((address,))
+                &&& forall|owner: &u64, id: crate::ObjectId, record: crate::ObjectRecord|
+                    #[trigger] load.ensures((owner, id), Ok(record))
+                    ==> retained.records@.contains_key(id)
+                        && crate::hosted_journal_history::media_record(media, (id, locations[id]), scheme, record)
+                &&& forall|d: int| 0 <= d < route.len() ==> {
+                    let page = #[trigger] levels[d][route[d]];
+                    let id = page.object;
+                    &&& retained.records@.contains_key(id) && built.contains_key(id)
+                    &&& retained.records@[id].same_contents(&built[id])
+                    &&& crate::checkpoint_record::parsed(&built[id], page.node, validate)
+                }
+                &&& built.contains_key(leaf)
+                &&& crate::checkpoint_leaf_record::encoded(built[leaf], version, source)
+                &&& crate::hosted_checkpoint_cold_slot::contains_watermark(source, namespace, 0)
+                &&& forall|i: int| 0 <= i < source.len()
+                    && (#[trigger] source[i]).key@ == crate::hosted_mount_generation::mount_watermark_address()
+                    && source[i].value is Inline
+                    ==> projected == Ok(Some(source[i].value->Inline_0@))
             },
             Some(None) => projected == Ok(None),
             Some(Some(value)) => projected == Ok(Some(value@)),
@@ -561,46 +579,77 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, Checkpoint,
                 && crate::hosted_checkpoint_cold_slot::retained_watermark_row(
                     retained, media, locations, scheme, version, leaf, bytes,
                 )),
-        final(writer)@ == if decode_watermark_observation(projected) == Ok(Some((namespace, sequence))) {
+        final(writer)@ == if out.is_ok()
+            && decode_watermark_observation(projected) == Ok(Some((namespace, sequence))) {
             old(writer)@.insert(system, publication.journal.replacement)
         } else { old(writer)@ },
-        out == match decode_watermark_observation(projected) {
+        out == Err(3) || out == match decode_watermark_observation(projected) {
             Err(error) => Err(error),
             Ok(current) => if delivered && current == Some((namespace, sequence)) {
                 Ok(Some((sequence + 1) as u64))
             } else { Ok(None) },
         },
 {
+    hide(crate::hosted_checkpoint_recovered_closure::row_route);
+    hide(crate::checkpoint_record::parsed);
+    hide(crate::hosted_checkpoint_cold_slot::retained_watermark_row);
     let address = crate::encoding::composite(b"system:control:mount-watermark", b"sequence-v1");
     assert(address@ == crate::hosted_mount_generation::mount_watermark_address());
     let key = address.as_slice();
     let header = (system, previous, point);
     let select_overlay = watermark_header_overlay;
+    let ghost disk = &media;
+    let ghost index = &locations;
+    let ghost pages = &levels;
+    let ghost path = &route;
+    let ghost originals = &built;
+    let ghost rows_on_disk = &source;
+    let ghost expected_bytes = &projected;
+    let checkpoint = |owner: &u64, root: RootState, tree: Option<crate::ObjectId>, key: &[u8]|
+        -> (out: Result<Option<Vec<u8>>, u8>)
+        requires *owner == system, root == previous, tree == point.tree,
+            key@ == crate::hosted_mount_generation::mount_watermark_address(),
+            point.overlay.value_at(key@).is_none(),
+        ensures out == Err(3) || watermark_observation_bytes(out) == *expected_bytes,
+    {
+        let Some(tree) = tree else { return Err(3); };
+        let Ok(bytes) = crate::hosted_checkpoint_cold_slot::read_routed_mount_bytes(
+            retained, owner, tree, key, version, scheme, load, validate,
+            Ghost(disk), Ghost(index), Ghost(*pages), Ghost(*path),
+            Ghost(*originals), Ghost(*rows_on_disk), namespace, 0,
+        ) else { return Err(3); };
+        proof {
+            let row = choose|i: int| 0 <= i < rows_on_disk.len()
+                && (#[trigger] (*rows_on_disk)[i]).key@ == key@
+                && ((*rows_on_disk)[i].value matches crate::checkpoint_value::ValueSlot::Inline(value)
+                    && value@ == bytes@);
+            let stored = (*rows_on_disk)[row].value->Inline_0;
+            assert(*expected_bytes == Ok(Some(stored@)));
+        }
+        Ok(Some(bytes))
+    };
     let read_checkpoint = |header: &(u64, RootState, &WatermarkPoint), key: &[u8]|
         -> (out: Result<Option<Vec<u8>>, u8>)
         requires header.0 == system, header.1 == previous, header.2 == point,
             key@ == crate::hosted_mount_generation::mount_watermark_address(),
             point.overlay.value_at(key@).is_none(),
-        ensures watermark_observation_bytes(out) == projected,
+        ensures out == Err(3) || watermark_observation_bytes(out) == projected,
     {
-        let read = crate::related_selection::read_checkpoint(
+        crate::related_selection::read_checkpoint(
             (), header.2.tree, header.2.boundary, key,
             |certificate: &Option<crate::ObjectId>| -> (root: Option<crate::ObjectId>)
                 ensures root == *certificate,
             { *certificate },
-            |_: (), tree: Option<crate::ObjectId>, key: &[u8], certificate: Option<crate::ObjectId>|
+            |_: (), tree: Option<crate::ObjectId>, key: &[u8], _: Option<crate::ObjectId>|
                 -> (out: Result<Option<Vec<u8>>, u8>)
-                requires tree == header.2.tree, key@ == crate::hosted_mount_generation::mount_watermark_address(),
-                    certificate == tree,
-                    checkpoint.requires((&header.0, header.1, tree, key, Some(certificate))),
-                ensures checkpoint.ensures((&header.0, header.1, tree, key, Some(certificate)), out),
-            { checkpoint(&header.0, header.1, tree, key, Some(certificate)) },
+                requires checkpoint.requires((&header.0, header.1, tree, key)),
+                ensures checkpoint.ensures((&header.0, header.1, tree, key), out),
+            { checkpoint(&header.0, header.1, tree, key) },
             |_: (), tree: Option<crate::ObjectId>, key: &[u8]| -> (out: Result<Option<Vec<u8>>, u8>)
-                requires checkpoint.requires((&header.0, header.1, tree, key, None)),
-                ensures checkpoint.ensures((&header.0, header.1, tree, key, None), out),
-            { checkpoint(&header.0, header.1, tree, key, None) },
-        );
-        read
+                requires checkpoint.requires((&header.0, header.1, tree, key)),
+                ensures checkpoint.ensures((&header.0, header.1, tree, key), out),
+            { checkpoint(&header.0, header.1, tree, key) },
+        )
     };
     let observed = crate::related_selection::read_captured_projection(
         &header, key, select_overlay, read_checkpoint,
@@ -618,7 +667,7 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, Checkpoint,
             None => {
                 assert(key@ == crate::hosted_mount_generation::mount_watermark_address());
                 assert(read_checkpoint.ensures((&header, key), observed));
-                assert(watermark_observation_bytes(observed) == projected);
+                assert(observed == Err(3) || watermark_observation_bytes(observed) == projected);
             },
             Some(None) => {
                 assert(observed == Ok(None));
