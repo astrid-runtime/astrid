@@ -150,7 +150,7 @@ pub(super) fn read_checkpoint<'a, State, C, T, Root, Certified, Ordinary>(
         Ordinary: FnOnce(State, Option<super::ObjectId>, &'a [u8]) -> T,
     requires ordinary.requires((state,tree,key)),
         boundary matches Some(certificate) ==> root.requires((&certificate,))
-            && certified.requires((state,tree,key,certificate)),
+            && (root.ensures((&certificate,), tree) ==> certified.requires((state,tree,key,certificate))),
     ensures match boundary {
         None => ordinary.ensures((state,tree,key),out),
         Some(certificate) => exists|observed: Option<super::ObjectId>|

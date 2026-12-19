@@ -361,8 +361,8 @@ def defects():
             Path("verification/hosted_wal_prepared_batch.rs"),
             lambda text: replace_once(
                 text,
-                "    { checkpoint(&header.0, header.1, key) };",
-                "    { checkpoint(&header.0, publication.journal.replacement, key) };",
+                "            { checkpoint(&header.0, header.1, tree, key, None) },",
+                "            { checkpoint(&header.0, publication.journal.replacement, tree, key, None) },",
             ),
         ),
         (
