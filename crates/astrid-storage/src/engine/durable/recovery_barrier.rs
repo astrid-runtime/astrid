@@ -109,6 +109,24 @@ pub(super) fn open_recovery_regions<V,F,E,A,J>(
     Ok((arena,journal))
 }
 
+/// Open the recovery inputs and retained WAL from one selected volume.
+pub(super) fn open_recovery_regions_with_wal<V,F,W,E,A,J,L>(
+    volume:&V,open_arena:A,open_journal:J,open_wal:L,
+) -> (out:Result<(F,F,W),E>)
+    where A:FnOnce(&V)->Result<F,E>, J:FnOnce(&V)->Result<F,E>, L:FnOnce(&V)->Result<W,E>,
+    requires open_arena.requires((volume,)), open_journal.requires((volume,)), open_wal.requires((volume,)),
+    ensures match out {
+        Ok((arena,journal,wal)) => open_arena.ensures((volume,),Ok(arena))
+            && open_journal.ensures((volume,),Ok(journal))
+            && open_wal.ensures((volume,),Ok(wal)),
+        Err(_) => true,
+    },
+{
+    let (arena,journal)=open_recovery_regions(volume,open_arena,open_journal)?;
+    let wal=open_wal(volume)?;
+    Ok((arena,journal,wal))
+}
+
 /// Recover on the selected volume, then checkpoint that recovery before publication.
 pub(super) fn recover_and_checkpoint<V,S,E,Recover,Checkpoint>(
     volume:&V,recover:Recover,checkpoint:Checkpoint,

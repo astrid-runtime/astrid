@@ -590,8 +590,17 @@ def defects():
             Path("verification/hosted_mount_boot_recovery.rs"),
             lambda text: replace_once(
                 text,
-                "let opened = crate::recovery_barrier::open_recovery_regions(volume, open_arena, open_journal);",
-                "let opened = crate::recovery_barrier::open_recovery_regions(volume, open_journal, open_arena);",
+                "let opened = crate::recovery_barrier::open_recovery_regions_with_wal(volume, open_arena, open_journal, open_wal);",
+                "let opened = crate::recovery_barrier::open_recovery_regions_with_wal(volume, open_journal, open_arena, open_wal);",
+            ),
+        ),
+        (
+            "mount recovery silently drops the retained WAL region",
+            Path("verification/hosted_mount_boot_recovery.rs"),
+            lambda text: replace_once(
+                text,
+                "open_recovery_regions_with_wal(volume, open_arena, open_journal, open_wal);",
+                "open_recovery_regions_with_wal(volume, open_arena, open_journal, |_| Ok(None));",
             ),
         ),
         (

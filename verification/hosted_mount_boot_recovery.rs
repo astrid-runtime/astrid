@@ -357,35 +357,44 @@ fn inspect_mount_sync_from_journal<P: Ord, R: crate::frame_repair::FrameReader,
     ready
 }
 
-/// The native opening sequence passes the same selected container to both region openers.
-fn open_mount_sync_volume_regions<V, F, E, Arena, Journal>(
-    volume: &V, container: Ghost<int>, open_arena: Arena, open_journal: Journal,
+/// Native recovery opens the canonical regions and any retained WAL on one container.
+fn open_mount_sync_volume_regions<V, F, E, Arena, Journal, Wal>(
+    volume: &V, container: Ghost<int>, open_arena: Arena, open_journal: Journal, open_wal: Wal,
     target: Ghost<spec_fn(F) -> (int, Seq<char>)>,
-) -> (out: Result<(F, F), E>)
+) -> (out: Result<(F, F, Option<F>), E>)
     where Arena: FnOnce(&V) -> Result<F, E>, Journal: FnOnce(&V) -> Result<F, E>,
+        Wal: FnOnce(&V) -> Result<Option<F>, E>,
     requires
-        open_arena.requires((volume,)), open_journal.requires((volume,)),
+        open_arena.requires((volume,)), open_journal.requires((volume,)), open_wal.requires((volume,)),
         forall|file: F| #[trigger] open_arena.ensures((volume,), Ok(file))
             ==> (target@)(file) == (container@, "objects.arena"@),
         forall|file: F| #[trigger] open_journal.ensures((volume,), Ok(file))
             ==> (target@)(file) == (container@, "roots.journal"@),
+        forall|file: F| #[trigger] open_wal.ensures((volume,), Ok(Some(file)))
+            ==> (target@)(file) == (container@, "transactions.wal"@),
     ensures
-        out matches Ok((arena, journal)) ==>
+        out matches Ok((arena, journal, wal)) ==>
             (target@)(arena) == (container@, "objects.arena"@)
             && (target@)(journal) == (container@, "roots.journal"@)
-            && (target@)(arena).1 != (target@)(journal).1,
+            && (target@)(arena).1 != (target@)(journal).1
+            && open_wal.ensures((volume,), Ok(wal))
+            && (wal matches Some(file) ==> (target@)(file) == (container@, "transactions.wal"@)
+                && (target@)(file).1 != (target@)(arena).1 && (target@)(file).1 != (target@)(journal).1),
 {
-    let opened = crate::recovery_barrier::open_recovery_regions(volume, open_arena, open_journal);
-    if let Ok((arena, journal)) = &opened {
+    let opened = crate::recovery_barrier::open_recovery_regions_with_wal(volume, open_arena, open_journal, open_wal);
+    if let Ok((arena, journal, wal)) = &opened {
         assert(open_arena.ensures((volume,), Ok(*arena)));
         assert(open_journal.ensures((volume,), Ok(*journal)));
-        assert((target@)(*arena) == (container@, "objects.arena"@));
-        assert((target@)(*journal) == (container@, "roots.journal"@));
         proof {
             reveal_strlit("objects.arena");
             reveal_strlit("roots.journal");
+            reveal_strlit("transactions.wal");
             assert("objects.arena"@[0] == 'o');
             assert("roots.journal"@[0] == 'r');
+            assert("transactions.wal"@[0] == 't');
+        }
+        if let Some(file) = wal {
+            assert(open_wal.ensures((volume,), Ok(Some(*file))));
         }
     }
     opened
