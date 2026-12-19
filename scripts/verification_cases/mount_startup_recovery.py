@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "retired mount reply accepts bytes from a different encoding",
+        Path("verification/hosted_mount_registry_history.rs"),
+        lambda text: replace_once(
+            text,
+            "    if body != encoded.as_slice() {\n        return Ok(None);\n    }",
+            "",
+        ),
+    )
+    yield (
         "retired mount refusal decodes outside its declared frame",
         Path("verification/hosted_mount_registry_history.rs"),
         lambda text: replace_once(

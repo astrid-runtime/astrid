@@ -559,7 +559,7 @@ spec fn mount_reply_frame_body(bytes: &[u8], limit: usize, body: &[u8]) -> bool 
     &&& body@ == bytes@.subrange(4, 4 + crate::native_frame_segments::declared(bytes@))
 }
 
-fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, Cleanup, Remove, Missing, ReadAfter, Get, CopyLease, Authorize, Decode>(
+fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, Cleanup, Remove, Missing, ReadAfter, Get, CopyLease, Authorize, Encode, Decode>(
     retired: u128, allocation: u64, table: &Table, guard: &Guard, replaced: String,
     lookup: Lookup, cleanup: Cleanup, remove: Remove, missing: Missing, read_after: ReadAfter,
     Ghost(before): Ghost<Map<u128, u64>>, Ghost(expected_after): Ghost<Map<u128, u64>>,
@@ -567,7 +567,7 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     Ghost(commits): Ghost<Seq<int>>, Ghost(read_point): Ghost<spec_fn(Row) -> int>,
     get: Get, copy_lease: CopyLease, authorize: Authorize,
     missing_mount: String, missing_sync: String, missing_revoke: String, stale: String,
-    bytes: &'a [u8], limit: usize, response_topic: &str, request_id: &str, decode: Decode,
+    bytes: &'a [u8], limit: usize, response_topic: &str, request_id: &str, encode: Encode, decode: Decode,
 ) -> (result: Result<Option<(Result<(), String>, Result<(), String>, Result<(), String>)>, String>)
     where Lookup: FnOnce(&Table, &Guard, &u128) -> Option<u64>,
         Cleanup: FnOnce(&Table, &Guard, &u64) -> Result<(), String>,
@@ -575,13 +575,17 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
         ReadAfter: FnOnce(&Table, &Guard, &u128) -> Option<u64>,
         Get: FnOnce(&Table, &u128) -> Option<Row>, CopyLease: FnOnce(&Row) -> u64,
         Authorize: FnOnce(u64) -> Result<u64, String>,
+        Encode: FnOnce(&RetiredMountReplies) -> Option<Vec<u8>>,
         Decode: FnOnce(&'a [u8]) -> Option<(&'a str, Option<&'a str>, RetiredMountReplies)>,
     requires
         forall|body: &'a [u8]| mount_reply_frame_body(bytes, limit, body)
             ==> #[trigger] decode.requires((body,)),
-        forall|body: &'a [u8], topic: &'a str, id: Option<&'a str>, replies: RetiredMountReplies|
-            #[trigger] decode.ensures((body,), Some((topic, id, replies)))
-                ==> replies == (Err(missing_mount), Err(missing_sync), Err(missing_revoke)),
+        encode.requires((&(Err(missing_mount), Err(missing_sync), Err(missing_revoke)),)),
+        forall|replies: &RetiredMountReplies, encoded: Vec<u8>, body: &'a [u8],
+            topic: &'a str, id: Option<&'a str>, decoded: RetiredMountReplies|
+            #![trigger encode.ensures((replies,), Some(encoded)), decode.ensures((body,), Some((topic, id, decoded)))]
+            encode.ensures((replies,), Some(encoded)) && body@ == encoded@
+            && decode.ensures((body,), Some((topic, id, decoded))) ==> decoded == *replies,
         before.get(retired) == Some(allocation),
         lookup.requires((table, guard, &retired)),
         forall|observed: Option<u64>| #[trigger] lookup.ensures((table, guard, &retired), observed)
@@ -612,8 +616,10 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
             ) == Some(value(*row)),
     ensures result.is_ok() ==> {
         &&& result matches Ok(Some(replies)) ==> replies == (Err(missing_mount), Err(missing_sync), Err(missing_revoke))
-            && exists|body: &'a [u8], topic: &'a str, id: &'a str|
-                #[trigger] decode.ensures((body,), Some((topic, Some(id), replies)))
+            && exists|body: &'a [u8], topic: &'a str, id: &'a str, encoded: Vec<u8>|
+                #![trigger decode.ensures((body,), Some((topic, Some(id), replies))), encode.ensures((&replies,), Some(encoded))]
+                decode.ensures((body,), Some((topic, Some(id), replies)))
+                && encode.ensures((&replies,), Some(encoded)) && body@ == encoded@
                 && mount_reply_frame_body(bytes, limit, body)
                 && topic@ == response_topic@ && id@ == request_id@
         &&& get.ensures((table, &retired), None)
@@ -667,8 +673,13 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
         render_retired_management_error(sync),
         render_retired_management_error(revoke),
     );
+    let Some(encoded) = encode(&replies) else { return Ok(None); };
     let crate::native_frame_segments::Incoming::Complete { body, .. } =
         crate::native_frame_segments::incoming(bytes, limit) else { return Ok(None); };
+    if body != encoded.as_slice() {
+        return Ok(None);
+    }
+    assert(body@ == encoded@);
     assert(mount_reply_frame_body(bytes, limit, body));
     let decoded = decode(body);
     assert(decode.ensures((body,), decoded));
@@ -681,8 +692,10 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
         let ghost id = reply_id.unwrap();
         assert(decode.ensures((body,), Some((reply_topic, Some(id), *selected))));
         assert(*selected == replies);
-        assert(exists|frame: &'a [u8], topic: &'a str, id: &'a str|
-            #[trigger] decode.ensures((frame,), Some((topic, Some(id), *selected)))
+        assert(exists|frame: &'a [u8], topic: &'a str, id: &'a str, emitted: Vec<u8>|
+            #![trigger decode.ensures((frame,), Some((topic, Some(id), *selected))), encode.ensures((selected,), Some(emitted))]
+            decode.ensures((frame,), Some((topic, Some(id), *selected)))
+            && encode.ensures((selected,), Some(emitted)) && frame@ == emitted@
             && mount_reply_frame_body(bytes, limit, frame)
             && topic@ == response_topic@ && id@ == request_id@);
     }
