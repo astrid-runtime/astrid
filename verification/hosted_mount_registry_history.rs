@@ -326,6 +326,44 @@ proof fn mount_registry_prefixes_preserve_durable_retirement<L>(
     };
 }
 
+// A live retirement starts the suffix with the map produced by its
+// conditional removal, including when lookup happens before any new write.
+proof fn mount_registry_suffix_after_selected_removal<L>(
+    before: Map<u128, L>, after: Map<u128, L>, retired: u128, allocation: L,
+    changes: Seq<MountRegistryChange<L>>,
+)
+    requires
+        before.get(retired) == Some(allocation),
+        after == mount_registry_after(
+            before, seq![MountRegistryChange::RemoveObserved(retired, allocation)],
+        ),
+        forall|i: int| 0 <= i < changes.len() ==> match #[trigger] changes[i] {
+            MountRegistryChange::Publish(key, _) => key != retired,
+            MountRegistryChange::RemoveObserved(..) => true,
+        },
+    ensures
+        !after.contains_key(retired),
+        forall|count: int| 0 <= count <= changes.len()
+            ==> !(#[trigger] mount_registry_after(after, changes.take(count))).contains_key(retired),
+{
+    let removal = seq![MountRegistryChange::RemoveObserved(retired, allocation)];
+    reveal_with_fuel(mount_registry_after, 2);
+    assert(removal.drop_last() =~= Seq::<MountRegistryChange<L>>::empty());
+    assert(removal.last() == MountRegistryChange::RemoveObserved(retired, allocation));
+    assert(after == before.remove(retired));
+    assert forall|count: int| 0 <= count <= changes.len()
+        implies !(#[trigger] mount_registry_after(after, changes.take(count))).contains_key(retired) by {
+        let prefix = changes.take(count);
+        assert forall|i: int| 0 <= i < prefix.len() implies match #[trigger] prefix[i] {
+            MountRegistryChange::Publish(key, _) => key != retired,
+            MountRegistryChange::RemoveObserved(..) => true,
+        } by {
+            assert(prefix[i] == changes[i]);
+        };
+        mount_registry_history_preserves_retired_absence(after, prefix, retired);
+    };
+}
+
 // A lookup after later registry changes must sample the shard of the
 // resulting live table, carrying the exact full-width retired key.
 fn retired_lookup_after_mount_registry_history<L, Table, Lookup, Authorize>(
