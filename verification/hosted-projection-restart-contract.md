@@ -80,8 +80,16 @@ refusal, then retires them with the owning gate's receipt. The per-lease
 retirement adapter also refuses a listener exit, callback drain, or connection
 drain belonging to another lease. The native path uses the checked retirement
 gate before registry access. The composed proof preserves the refusal for a
-mismatched listener or a missing callback or connection drain. A successful
-selected-slot receipt requires matching drain evidence, cleanup of the selected
+mismatched listener or a missing callback or connection drain. Listener exit
+uses the receiver created for that mount. The listener owns its sender and
+closes the transport before dropping the sender. In the pinned Tokio 1.53.1
+watch implementation, the last sender marks the channel closed and wakes
+receivers. The production observer supplies a predicate that rejects every
+value, so only receiver closure can produce the exit observation. Linux and
+Windows CI require the regression that delivers a value, checks that the
+waiter stays pending, then closes the sender and checks the original lease.
+These are the channel custody and closure premises for the checked listener
+selector. A successful selected-slot receipt requires matching drain evidence, cleanup of the selected
 lease, and confirmation of that lease's removal. The native regression checks
 that each refusal preserves the registered allocation and manifest until all
 three observations match. The native adapter runs one checked sequence:

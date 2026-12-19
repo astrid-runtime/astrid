@@ -138,6 +138,7 @@ $RequiredMountTests = @(
     "storage_mount::tests::callback_revocation_tests::revoke_drains_administrative_sync_after_its_waiter_is_cancelled",
     "storage_mount::tests::callback_revocation_tests::admitted_administrative_sync_finishes_before_revocation_acknowledges",
     "storage_mount::tests::shutdown_tests::cancelled_mount_listener_drains_its_admitted_worker",
+    "storage_mount::tests::shutdown_tests::listener_exit_waiter_ignores_values_until_sender_closure",
     "storage_mount::tests::shutdown_tests::another_leases_drain_evidence_cannot_authorize_mount_cleanup",
     "storage_mount::tests::shutdown_tests::failed_mount_cleanup_retains_the_sealed_lease_for_retry",
     "storage_mount::tests::retirement_retry_tests::partial_cleanup_can_be_retried_without_reopening_the_lease",

@@ -203,6 +203,7 @@ jobs:
             "storage_mount::tests::retained_shutdown_tests::foreign_lifecycle_drain_preserves_live_mount_until_own_gate_drains"
             "storage_mount::tests::retained_shutdown_tests::endpoint_removal_failure_preserves_mount_manifest_and_root"
             "storage_mount::tests::retained_shutdown_tests::blocked_endpoint_withholds_retirement_receipt_and_retains_lease_for_retry"
+            "storage_mount::tests::shutdown_tests::listener_exit_waiter_ignores_values_until_sender_closure"
             "storage_mount::tests::shutdown_tests::another_leases_drain_evidence_cannot_authorize_mount_cleanup"
             "storage_mount::tests::shutdown_tests::retired_mount_cannot_remove_a_replaced_registry_slot"
             "storage_mount::live_registry::tests::guarded_read_orders_removal_and_retains_its_selected_lease"
