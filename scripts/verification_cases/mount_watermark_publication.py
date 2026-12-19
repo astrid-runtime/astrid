@@ -361,8 +361,8 @@ def defects():
             Path("verification/hosted_mount_publication.rs"),
             lambda text: replace_once(
                 text,
-                "        Some(&mut pending), reserved, prepared, true, listener,",
-                "        Some(&mut pending), prepared, prepared, true, listener,",
+                "        pending, reserved, prepared, same_registry, listener,",
+                "        pending, prepared, prepared, same_registry, listener,",
             ),
         ),
         (

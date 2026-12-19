@@ -321,14 +321,23 @@ fn install_under_reserved_mount_id<R, Requester, Insert, Start>(
 
 // No install can consume the prepared listener until the exact
 // watermark comparison has issued the reserved ID.
-fn install_after_native_watermark_commit<Commit, Insert, Start>(
+fn install_after_native_watermark_commit<R, Commit, Requester, Insert, Start>(
+    pending: Option<&mut crate::mount_reservation::Reservation<R>>, same_registry: bool,
     namespace: u64, sequence: u64, prepared: u128, listener: u64,
-    commit: Commit, insert: Insert, start: Start,
+    commit: Commit, same_requester: Requester, insert: Insert, start: Start,
 ) -> (outcome: Result<Option<()>, u64>)
     where Commit: FnOnce(Vec<u8>, Vec<u8>) -> Result<bool, u64>,
-        Insert: FnOnce(u128, u128), Start: FnOnce((u128, u64)),
+        Requester: FnOnce(&R) -> bool, Insert: FnOnce(u128, u128), Start: FnOnce((u128, u64)),
     requires
         namespace < (1u64 << 58),
+        match pending {
+            Some(entry) => match *entry {
+                crate::mount_reservation::Reservation::Preparing(requester) =>
+                    same_requester.requires((&requester,)),
+                crate::mount_reservation::Reservation::Closed => true,
+            },
+            None => true,
+        },
         forall|expected: Vec<u8>, replacement: Vec<u8>|
             crate::mount_watermark_codec::decoded_mount_watermark(expected@) == Some((namespace, sequence))
             && crate::mount_watermark_codec::decoded_mount_watermark(replacement@)
@@ -337,7 +346,7 @@ fn install_after_native_watermark_commit<Commit, Insert, Start>(
         forall|reserved: u128| insert.requires((reserved, prepared)),
         forall|reserved: u128| insert.ensures((reserved, prepared), ()) ==> start.requires(((prepared, listener),)),
     ensures
-        outcome == Ok(Some(())) ==> insert.ensures((prepared, prepared), ())
+        outcome == Ok(Some(())) ==> same_registry && insert.ensures((prepared, prepared), ())
             && start.ensures(((prepared, listener),), ())
             && ((prepared & 0x3fff_ffff_ffff_ffff) | (((prepared >> 64) & 3) << 62)) == (sequence + 1) as u128
             && ((((prepared >> 80) << 10) | ((prepared >> 66) & 0x3ff)) == namespace as u128)
@@ -352,10 +361,9 @@ fn install_after_native_watermark_commit<Commit, Insert, Start>(
     )? else {
         return Ok(None);
     };
-    let mut pending = crate::mount_reservation::Reservation::Preparing(());
     install_under_reserved_mount_id(
-        Some(&mut pending), reserved, prepared, true, listener,
-        |_: &()| -> (matches: bool) ensures matches { true },
+        pending, reserved, prepared, same_registry, listener,
+        same_requester,
         insert, start,
     )?;
     Ok(Some(()))
