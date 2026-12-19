@@ -550,7 +550,16 @@ fn record_selected_mount_removal<Table, G, L, Remove>(
 
 // The production lookup adapter supplies the exact slot observed by
 // its read guard. Compose that observation with history after live retirement.
-fn live_retirement_refuses_later_registry_lookup<Table, Guard, Row, Lookup, Cleanup, Remove, Missing, ReadAfter, Get, CopyLease, Authorize>(
+type RetiredMountReplies = (Result<(), String>, Result<(), String>, Result<(), String>);
+
+spec fn mount_reply_frame_body(bytes: &[u8], limit: usize, body: &[u8]) -> bool {
+    &&& bytes.len() >= 4
+    &&& crate::native_frame_segments::declared(bytes@) <= limit
+    &&& 4 + crate::native_frame_segments::declared(bytes@) <= bytes.len()
+    &&& body@ == bytes@.subrange(4, 4 + crate::native_frame_segments::declared(bytes@))
+}
+
+fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, Cleanup, Remove, Missing, ReadAfter, Get, CopyLease, Authorize, Decode>(
     retired: u128, allocation: u64, table: &Table, guard: &Guard, replaced: String,
     lookup: Lookup, cleanup: Cleanup, remove: Remove, missing: Missing, read_after: ReadAfter,
     Ghost(before): Ghost<Map<u128, u64>>, Ghost(expected_after): Ghost<Map<u128, u64>>,
@@ -558,7 +567,7 @@ fn live_retirement_refuses_later_registry_lookup<Table, Guard, Row, Lookup, Clea
     Ghost(commits): Ghost<Seq<int>>, Ghost(read_point): Ghost<spec_fn(Row) -> int>,
     get: Get, copy_lease: CopyLease, authorize: Authorize,
     missing_mount: String, missing_sync: String, missing_revoke: String, stale: String,
-    response_topic: &str, reply_topic: &str, request_id: &str, reply_id: Option<&str>,
+    bytes: &'a [u8], limit: usize, response_topic: &str, request_id: &str, decode: Decode,
 ) -> (result: Result<Option<(Result<(), String>, Result<(), String>, Result<(), String>)>, String>)
     where Lookup: FnOnce(&Table, &Guard, &u128) -> Option<u64>,
         Cleanup: FnOnce(&Table, &Guard, &u64) -> Result<(), String>,
@@ -566,7 +575,13 @@ fn live_retirement_refuses_later_registry_lookup<Table, Guard, Row, Lookup, Clea
         ReadAfter: FnOnce(&Table, &Guard, &u128) -> Option<u64>,
         Get: FnOnce(&Table, &u128) -> Option<Row>, CopyLease: FnOnce(&Row) -> u64,
         Authorize: FnOnce(u64) -> Result<u64, String>,
+        Decode: FnOnce(&'a [u8]) -> Option<(&'a str, Option<&'a str>, RetiredMountReplies)>,
     requires
+        forall|body: &'a [u8]| mount_reply_frame_body(bytes, limit, body)
+            ==> #[trigger] decode.requires((body,)),
+        forall|body: &'a [u8], topic: &'a str, id: Option<&'a str>, replies: RetiredMountReplies|
+            #[trigger] decode.ensures((body,), Some((topic, id, replies)))
+                ==> replies == (Err(missing_mount), Err(missing_sync), Err(missing_revoke)),
         before.get(retired) == Some(allocation),
         lookup.requires((table, guard, &retired)),
         forall|observed: Option<u64>| #[trigger] lookup.ensures((table, guard, &retired), observed)
@@ -596,10 +611,11 @@ fn live_retirement_refuses_later_registry_lookup<Table, Guard, Row, Lookup, Clea
                 retired,
             ) == Some(value(*row)),
     ensures result.is_ok() ==> {
-        &&& result == Ok(if response_topic@ == reply_topic@
-            && (reply_id matches Some(id) && id@ == request_id@) {
-            Some((Err(missing_mount), Err(missing_sync), Err(missing_revoke)))
-        } else { None })
+        &&& result matches Ok(Some(replies)) ==> replies == (Err(missing_mount), Err(missing_sync), Err(missing_revoke))
+            && exists|body: &'a [u8], topic: &'a str, id: &'a str|
+                #[trigger] decode.ensures((body,), Some((topic, Some(id), replies)))
+                && mount_reply_frame_body(bytes, limit, body)
+                && topic@ == response_topic@ && id@ == request_id@
         &&& get.ensures((table, &retired), None)
         &&& read_after.ensures((table, guard, &retired), None)
     },
@@ -651,10 +667,26 @@ fn live_retirement_refuses_later_registry_lookup<Table, Guard, Row, Lookup, Clea
         render_retired_management_error(sync),
         render_retired_management_error(revoke),
     );
+    let crate::native_frame_segments::Incoming::Complete { body, .. } =
+        crate::native_frame_segments::incoming(bytes, limit) else { return Ok(None); };
+    assert(mount_reply_frame_body(bytes, limit, body));
+    let decoded = decode(body);
+    assert(decode.ensures((body,), decoded));
+    let Some((reply_topic, reply_id, received)) = decoded else { return Ok(None); };
     if !crate::native_admin_reply::matches_topic(response_topic, reply_topic) {
         return Ok(None);
     }
-    Ok(crate::native_admin_reply::select_body(request_id, reply_id, replies))
+    let selected = crate::native_admin_reply::select_body(request_id, reply_id, received);
+    if let Some(selected) = &selected {
+        let ghost id = reply_id.unwrap();
+        assert(decode.ensures((body,), Some((reply_topic, Some(id), *selected))));
+        assert(*selected == replies);
+        assert(exists|frame: &'a [u8], topic: &'a str, id: &'a str|
+            #[trigger] decode.ensures((frame,), Some((topic, Some(id), *selected)))
+            && mount_reply_frame_body(bytes, limit, frame)
+            && topic@ == response_topic@ && id@ == request_id@);
+    }
+    Ok(selected)
 }
 
 // Use the same reply selection as the production management dispatcher.

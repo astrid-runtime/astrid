@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "retired mount refusal decodes outside its declared frame",
+        Path("verification/hosted_mount_registry_history.rs"),
+        lambda text: replace_once(
+            text,
+            "    let decoded = decode(body);",
+            "    let decoded = decode(bytes);",
+        ),
+    )
+    yield (
         "retired mount refusal accepts a different native reply topic",
         Path("verification/hosted_mount_registry_history.rs"),
         lambda text: replace_once(
@@ -20,8 +29,8 @@ def defects():
         Path("verification/hosted_mount_registry_history.rs"),
         lambda text: replace_once(
             text,
-            "    Ok(crate::native_admin_reply::select_body(request_id, reply_id, replies))",
-            "    Ok(Some(replies))",
+            "    let selected = crate::native_admin_reply::select_body(request_id, reply_id, received);",
+            "    let selected = Some(received);",
         ),
     )
     yield (
