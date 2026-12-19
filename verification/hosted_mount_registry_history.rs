@@ -428,30 +428,43 @@ fn live_retirement_refuses_later_registry_lookup<L, Table, Lookup, Authorize>(
     crate::storage_lease_requester::resolve_from_live_table(table, &retired, lookup, authorize)
 }
 
-// Compose the production identity check with the resolver's observed row.
-// An inconsistent row must fail before reaching requester authorization.
-fn management_lookup_refuses_inconsistent_registry_row<Authorize>(
-    requested: u128, published: u128, mismatched: String, authorize: Authorize,
+// An inconsistent row in the guarded shard fails before requester authorization.
+fn management_lookup_refuses_inconsistent_registry_row<Table, Guard, Get, CopyLease, Authorize>(
+    table: &Table, requested: u128, published: u128, mismatched: String,
+    Ghost(shard): Ghost<Map<u128, u128>>, Ghost(value): Ghost<spec_fn(Guard) -> u128>,
+    get: Get, copy_lease: CopyLease, authorize: Authorize,
 ) -> (result: Result<Option<u128>, String>)
-    where Authorize: FnOnce(u128) -> Result<u128, String>,
-    requires requested != published,
+    where Get: FnOnce(&Table, &u128) -> Option<Guard>,
+        CopyLease: FnOnce(&Guard) -> u128,
+        Authorize: FnOnce(u128) -> Result<u128, String>,
+    requires
+        requested != published,
+        shard.get(requested) == Some(published),
+        get.requires((table, &requested)),
+        !get.ensures((table, &requested), None),
+        forall|guard: &Guard| #[trigger] get.ensures((table, &requested), Some(*guard))
+            ==> value(*guard) == published && copy_lease.requires((guard,)),
+        forall|guard: &Guard, lease: u128| #[trigger] copy_lease.ensures((guard,), lease)
+            ==> lease == value(*guard),
     ensures result == Err(mismatched),
 {
     crate::storage_lease_requester::resolve_from_live_table(
-        &published, &requested,
-        |table: &u128, key: &u128| -> (row: Option<u128>)
-            requires *table == published, *key == requested,
+        table, &requested,
+        |live: &Table, key: &u128| -> (row: Option<u128>)
+            requires *live == *table, *key == requested,
             ensures row == Some(published),
-        { Some(*table) },
+        {
+            observe_mount_shard(live, key, get, copy_lease, Ghost(shard), Ghost(value))
+        },
         |row: u128| -> (outcome: Result<u128, String>)
             requires row == published,
             ensures outcome == Err(mismatched),
         {
             crate::mount_shutdown::authorize_registry_row(
-                &requested,row,
-                |lease:&u128| -> (id:u128) ensures id==*lease { *lease },
-                || -> (error:String) ensures error==mismatched { mismatched },
-                |lease:u128| -> (out:Result<u128,String>) requires false { authorize(lease) },
+                &requested, row,
+                |lease: &u128| -> (id: u128) ensures id == *lease { *lease },
+                || -> (error: String) ensures error == mismatched { mismatched },
+                |lease: u128| -> (out: Result<u128, String>) requires false { authorize(lease) },
             )
         },
     )

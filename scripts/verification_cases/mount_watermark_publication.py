@@ -574,8 +574,8 @@ def defects():
             Path("verification/hosted_mount_registry_history.rs"),
             lambda text: replace_once(
                 text,
-                "    crate::storage_lease_requester::resolve_from_live_table(table, &retired, lookup, authorize)\n}\n\n// Compose the production identity check",
-                "    crate::storage_lease_requester::resolve_from_live_table(table, &(retired ^ 1), lookup, authorize)\n}\n\n// Compose the production identity check",
+                "    crate::storage_lease_requester::resolve_from_live_table(table, &retired, lookup, authorize)\n}\n\n// An inconsistent row in the guarded shard",
+                "    crate::storage_lease_requester::resolve_from_live_table(table, &(retired ^ 1), lookup, authorize)\n}\n\n// An inconsistent row in the guarded shard",
             ),
         ),
         (
