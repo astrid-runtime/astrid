@@ -441,38 +441,38 @@ pub(crate) fn remove_from_live_table<Table, G, I, L, Remove>(
 }
 
 /// Confirm removal and absence while retaining the same publication guard.
-pub(crate) fn confirm_locked_registry_retirement<G, I, L, E, Remove, IsAbsent, Missing, Present>(
-    guard: &G, id: &I, lease: &L, remove: Remove, is_absent: IsAbsent, missing: Missing, present: Present,
+pub(crate) fn confirm_locked_registry_retirement<Table, G, I, L, E, Remove, IsAbsent, Missing, Present>(
+    table: &Table, guard: &G, id: &I, lease: &L, remove: Remove, is_absent: IsAbsent, missing: Missing, present: Present,
 ) -> (result: Result<(), E>)
-    where Remove: FnOnce(&G, &I, &L) -> bool, IsAbsent: FnOnce(&G, &I) -> bool,
+    where Remove: FnOnce(&Table, &G, &I, &L) -> bool, IsAbsent: FnOnce(&Table, &G, &I) -> bool,
         Missing: FnOnce() -> E, Present: FnOnce() -> E,
     requires
-        remove.requires((guard, id, lease)),
-        remove.ensures((guard, id, lease), false) ==> missing.requires(()),
-        remove.ensures((guard, id, lease), true) ==> is_absent.requires((guard, id)),
-        remove.ensures((guard, id, lease), true) && is_absent.ensures((guard, id), false)
+        remove.requires((table, guard, id, lease)),
+        remove.ensures((table, guard, id, lease), false) ==> missing.requires(()),
+        remove.ensures((table, guard, id, lease), true) ==> is_absent.requires((table, guard, id)),
+        remove.ensures((table, guard, id, lease), true) && is_absent.ensures((table, guard, id), false)
             ==> present.requires(()),
     ensures
-        result.is_ok() ==> remove.ensures((guard, id, lease), true)
-            && is_absent.ensures((guard, id), true),
-        result matches Err(error) ==> (remove.ensures((guard, id, lease), false)
-            && missing.ensures((), error)) || (remove.ensures((guard, id, lease), true)
-            && is_absent.ensures((guard, id), false) && present.ensures((), error)),
+        result.is_ok() ==> remove.ensures((table, guard, id, lease), true)
+            && is_absent.ensures((table, guard, id), true),
+        result matches Err(error) ==> (remove.ensures((table, guard, id, lease), false)
+            && missing.ensures((), error)) || (remove.ensures((table, guard, id, lease), true)
+            && is_absent.ensures((table, guard, id), false) && present.ensures((), error)),
 {
     confirm_registry_removal(
         id, lease,
         |key: &I, selected: &L| -> (observed: bool)
             requires key == id, selected == lease,
-            ensures remove.ensures((guard, key, selected), observed),
-        { remove(guard, key, selected) },
+            ensures remove.ensures((table, guard, key, selected), observed),
+        { remove(table, guard, key, selected) },
         missing,
     )?;
     confirm_registry_absence(
         id,
         |key: &I| -> (observed: bool)
             requires key == id,
-            ensures is_absent.ensures((guard, key), observed),
-        { is_absent(guard, key) },
+            ensures is_absent.ensures((table, guard, key), observed),
+        { is_absent(table, guard, key) },
         present,
     )
 }

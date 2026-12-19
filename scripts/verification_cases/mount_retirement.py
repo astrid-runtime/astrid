@@ -174,8 +174,8 @@ def defects():
                 "        id,\n"
                 "        |key: &I| -> (observed: bool)\n"
                 "            requires key == id,\n"
-                "            ensures is_absent.ensures((guard, key), observed),\n"
-                "        { is_absent(guard, key) },\n"
+                "            ensures is_absent.ensures((table, guard, key), observed),\n"
+                "        { is_absent(table, guard, key) },\n"
                 "        present,\n"
                 "    )",
                 "    Ok(())",

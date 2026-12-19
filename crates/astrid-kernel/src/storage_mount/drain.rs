@@ -181,11 +181,12 @@ fn remove_drained_lease(
                 return Ok(());
             };
             lease_authority::retirement::confirm_locked_registry_retirement(
+                &kernel.storage_mounts,
                 guard,
                 id,
                 retired,
-                |guard, key, selected| kernel.storage_mounts.remove_selected(guard, key, selected),
-                |_, key| !kernel.storage_mounts.contains_key(key),
+                |table, guard, key, selected| table.remove_selected(guard, key, selected),
+                |table, _, key| !table.contains_key(key),
                 || format!("storage mount {id} removal was not confirmed"),
                 || format!("storage mount {id} remained registered after removal"),
             )

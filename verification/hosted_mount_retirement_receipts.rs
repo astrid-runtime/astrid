@@ -228,49 +228,49 @@ fn retire_observed_native_mount<Guard, Lookup, Cleanup, Remove>(
 
 // Connect the successful receipt to an exact lookup after removal.
 // Removal and readback complete under the same guard before receipt issuance.
-fn observed_native_retirement_leaves_key_absent<Guard, Lookup, Cleanup, Remove, Missing, ReadAfter>(
-    guard: &Guard, id: u128, allocation: u64, replaced: String,
+fn observed_native_retirement_leaves_key_absent<Table, Guard, Lookup, Cleanup, Remove, Missing, ReadAfter>(
+    table: &Table, guard: &Guard, id: u128, allocation: u64, replaced: String,
     Ghost(before): Ghost<Map<u128, u64>>, Ghost(after): Ghost<Map<u128, u64>>,
     lookup: Lookup, cleanup: Cleanup, remove: Remove, missing: Missing, read_after: ReadAfter,
 ) -> (result: Result<(u128, Option<u64>), String>)
     where Lookup: FnOnce(&Guard, &u128) -> Option<u64>,
         Cleanup: FnOnce(&Guard, &u64) -> Result<(), String>,
-        Remove: FnOnce(&Guard, &u128, &u64) -> bool, Missing: FnOnce() -> String,
-        ReadAfter: FnOnce(&Guard, &u128) -> Option<u64>,
+        Remove: FnOnce(&Table, &Guard, &u128, &u64) -> bool, Missing: FnOnce() -> String,
+        ReadAfter: FnOnce(&Table, &Guard, &u128) -> Option<u64>,
     requires
         lookup.requires((guard, &id,)),
         forall|observed: Option<u64>| #[trigger] lookup.ensures((guard, &id,), observed)
             ==> observed == Some(allocation),
         cleanup.requires((guard, &allocation,)),
-        cleanup.ensures((guard, &allocation,), Ok(())) ==> remove.requires((guard, &id, &allocation)),
-        remove.ensures((guard, &id, &allocation), false) ==> missing.requires(()),
-        forall|removed: bool| #[trigger] remove.ensures((guard, &id, &allocation), removed)
+        cleanup.ensures((guard, &allocation,), Ok(())) ==> remove.requires((table, guard, &id, &allocation)),
+        remove.ensures((table, guard, &id, &allocation), false) ==> missing.requires(()),
+        forall|removed: bool| #[trigger] remove.ensures((table, guard, &id, &allocation), removed)
             ==> removed == (before.get(id) == Some(allocation))
                 && after == (if removed { before.remove(id) } else { before }),
-        after.get(id).is_none() ==> read_after.requires((guard, &id)),
-        forall|observed: Option<u64>| #[trigger] read_after.ensures((guard, &id), observed)
+        after.get(id).is_none() ==> read_after.requires((table, guard, &id)),
+        forall|observed: Option<u64>| #[trigger] read_after.ensures((table, guard, &id), observed)
             ==> observed == after.get(id),
     ensures
         result.is_ok() ==> result == Ok((id, None))
             && cleanup.ensures((guard, &allocation,), Ok(()))
             && after.get(id).is_none()
-            && read_after.ensures((guard, &id), None),
+            && read_after.ensures((table, guard, &id), None),
 {
     let remove_exact = |held: &Guard, key: &u128, selected: &u64| -> (removed: Result<(), String>)
         requires *held == *guard, *key == id, *selected == allocation,
-            remove.requires((held, key, selected)),
+            remove.requires((table, held, key, selected)),
         ensures removed.is_ok() ==> after.get(id).is_none()
-            && read_after.ensures((held, key), None),
+            && read_after.ensures((table, held, key), None),
     {
         crate::mount_retirement::confirm_locked_registry_retirement(
-            held, key, selected, remove,
-            |locked: &Guard, actual: &u128| -> (absent: bool)
-                requires *locked == *guard, *actual == id,
-                    remove.ensures((locked, actual, selected), true),
-                ensures absent, read_after.ensures((locked, actual), None),
+            table, held, key, selected, remove,
+            |live: &Table, locked: &Guard, actual: &u128| -> (absent: bool)
+                requires *live == *table, *locked == *guard, *actual == id,
+                    remove.ensures((live, locked, actual, selected), true),
+                ensures absent, read_after.ensures((live, locked, actual), None),
             {
                 assert(after == before.remove(id));
-                let observed = read_after(locked, actual);
+                let observed = read_after(live, locked, actual);
                 assert(observed.is_none());
                 observed.is_none()
             },

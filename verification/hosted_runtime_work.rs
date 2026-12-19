@@ -541,13 +541,13 @@ pub(super) fn native_mount_revocation_receipt<I, V>(
                 ensures match out { Ok(()) => removed && absent, Err(error) => !(removed && absent) && error == expected_error }
             {
                 confirm_locked_registry_retirement(
-                    guard, receipt_id, selected,
-                    |guard: &u64, key: &I, allocation: &u64| -> (observed: bool)
-                        requires *guard == lease, (*key, *allocation) == (id, lease),
+                    receipt_id, guard, receipt_id, selected,
+                    |table: &I, guard: &u64, key: &I, allocation: &u64| -> (observed: bool)
+                        requires *table == id, *guard == lease, (*key, *allocation) == (id, lease),
                         ensures observed == removed,
                     { removed },
-                    |guard: &u64, key: &I| -> (observed: bool)
-                        requires *guard == lease, *key == id,
+                    |table: &I, guard: &u64, key: &I| -> (observed: bool)
+                        requires *table == id, *guard == lease, *key == id,
                         ensures observed == absent,
                     { absent },
                     || -> (error: String) ensures error == expected_error { removal_error.clone() },
