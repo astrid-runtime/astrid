@@ -938,21 +938,28 @@ fn message_frame(message: &IpcMessage) -> std::io::Result<serde_json::Value> {
                 .map_err(|error| std::io::Error::other(format!("decode IPC payload: {error}")))?
         },
     };
+    let fields = crate::frame_segments::wire_fields(
+        &message.topic,
+        payload,
+        message.source_id,
+        message.principal.as_deref(),
+        message.request_owner,
+    );
     let mut frame = serde_json::json!({
-        "topic": message.topic,
-        "payload": payload,
-        "source_id": message.source_id,
+        "topic": fields.topic,
+        "payload": fields.payload,
+        "source_id": fields.source,
     });
-    if let Some(principal) = &message.principal {
+    if let Some(principal) = fields.principal {
         frame
             .as_object_mut()
             .expect("wire frame is an object")
             .insert(
                 "principal".to_owned(),
-                serde_json::Value::String(principal.clone()),
+                serde_json::Value::String(principal.to_owned()),
             );
     }
-    if let Some(request_owner) = message.request_owner {
+    if let Some(request_owner) = fields.owner {
         frame
             .as_object_mut()
             .expect("wire frame is an object")

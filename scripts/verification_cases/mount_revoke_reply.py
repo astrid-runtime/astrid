@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "native wire field projection drops the captured owner",
+        Path("crates/astrid-uplink/src/frame_segments.rs"),
+        lambda text: replace_once(
+            text,
+            "    WireFields { topic, payload, source, principal, owner }",
+            "    WireFields { topic, payload, source, principal, owner: None }",
+        ),
+    )
+    yield (
         "native wire encoding has a reachable projected frame",
         Path("crates/astrid-uplink/src/frame_segments.rs"),
         lambda text: replace_once(text, "    let encoded = encode(frame);", "    assert(false);\n    let encoded = encode(frame);"),

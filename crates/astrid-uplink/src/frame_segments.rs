@@ -28,6 +28,23 @@ pub(super) fn encode_wire_frame<'a, Message, Frame, Bytes, Error, Project, Encod
     encoded
 }
 
+/// Fields carried from an admitted IPC message to the native wire object.
+pub(super) struct WireFields<Topic, Payload, Source, Principal, Owner> {
+    pub topic: Topic,
+    pub payload: Payload,
+    pub source: Source,
+    pub principal: Option<Principal>,
+    pub owner: Option<Owner>,
+}
+
+pub(super) fn wire_fields<Topic, Payload, Source, Principal, Owner>(
+    topic: Topic, payload: Payload, source: Source, principal: Option<Principal>, owner: Option<Owner>,
+) -> (fields: WireFields<Topic, Payload, Source, Principal, Owner>)
+    ensures fields.topic == topic, fields.payload == payload, fields.source == source,
+        fields.principal == principal, fields.owner == owner,
+{
+    WireFields { topic, payload, source, principal, owner }
+}
 
 /// Construct the wire header for this body, rejecting unrepresentable lengths.
 #[expect(clippy::cast_possible_truncation, reason = "Verus checks exact representability of the four wire bytes")]

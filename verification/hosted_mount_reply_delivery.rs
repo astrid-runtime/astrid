@@ -60,6 +60,47 @@ fn encode_admitted_mount_wire_frame<'a, Message, Frame, Fields, Project, Encode>
     encoded
 }
 
+type Fields<'a, Payload> = crate::native_frame_segments::WireFields<&'a str, &'a Payload, u128, &'a str, u128>;
+
+// Compose direct wire-field projection with the production encoder adapter.
+fn encode_projected_mount_wire_fields<'a, Payload, Encode>(
+    message: &'a (&'a str, Payload, u128, Option<&'a str>, Option<u128>), encode: Encode,
+) -> (result: Result<Vec<u8>, u8>)
+    where Encode: FnOnce(crate::native_frame_segments::WireFields<&'a str, &'a Payload, u128, &'a str, u128>)
+        -> Result<Vec<u8>, u8>,
+    requires forall|frame: crate::native_frame_segments::WireFields<&'a str, &'a Payload, u128, &'a str, u128>|
+        encode.requires((frame,)),
+    ensures result.is_ok() ==> exists|frame: crate::native_frame_segments::WireFields<&'a str, &'a Payload, u128, &'a str, u128>|
+        #[trigger] encode.ensures((frame,), result)
+        && frame.topic == message.0 && *frame.payload == message.1 && frame.source == message.2
+        && frame.principal == message.3 && frame.owner == message.4,
+{
+    let project = |source: &'a (&'a str, Payload, u128, Option<&'a str>, Option<u128>)|
+        -> (projected: Result<Fields<'a, Payload>, u8>)
+        ensures projected matches Ok(frame) && frame.topic == source.0 && *frame.payload == source.1
+            && frame.source == source.2 && frame.principal == source.3 && frame.owner == source.4,
+    {
+        Ok(crate::native_frame_segments::wire_fields(source.0, &source.1, source.2, source.3, source.4))
+    };
+    let result = encode_admitted_mount_wire_frame(
+        message, Ghost(*message), project, encode,
+        Ghost(|frame: Fields<'a, Payload>| (frame.topic, *frame.payload, frame.source, frame.principal, frame.owner)),
+    );
+    proof {
+        if result.is_ok() {
+            let frame = choose|frame: Fields<'a, Payload>| #[trigger] project.ensures((message,), Ok(frame))
+                && #[trigger] encode.ensures((frame,), result)
+                && (frame.topic, *frame.payload, frame.source, frame.principal, frame.owner) == *message;
+            assert(exists|projected: Fields<'a, Payload>| #[trigger] encode.ensures((projected,), result)
+                && projected.topic == message.0 && *projected.payload == message.1 && projected.source == message.2
+                && projected.principal == message.3 && projected.owner == message.4) by {
+                assert(encode.ensures((frame,), result));
+            }
+        }
+    }
+    result
+}
+
 spec fn mount_reply_frame_body(bytes: &[u8], limit: usize, body: &[u8]) -> bool {
     &&& bytes.len() >= 4
     &&& crate::native_frame_segments::declared(bytes@) <= limit
