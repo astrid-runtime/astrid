@@ -141,6 +141,10 @@ pub(crate) fn publish_scoped<R, L, Requester, Insert, Start>(
         },
         out.is_ok() ==> insert.ensures((&candidate,), ()) && start.ensures((candidate,), ()),
         out.is_err() ==> out == Err(candidate),
+        match pending {
+            Some(entry) => *final(entry) == if out.is_ok() { Reservation::Closed } else { *entry },
+            None => true,
+        },
 {
     let Some(entry) = pending else { return Err(candidate); };
     let ghost before = *entry;
