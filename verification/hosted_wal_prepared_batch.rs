@@ -1099,7 +1099,7 @@ fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I,A,Sum,Read,Ope
     limit: u64, decode: D, identify: I,
     chunk_size: usize, hash: H, checksum: Ghost<spec_fn(Seq<u8>)->[u8;32]>,
     finish: F, digest: Ghost<spec_fn(Seq<u8>)->[u8;32]>,
-) -> (out: Option<(bool, Ghost<(Seq<Captured>, Set<ObjectId>, Set<ObjectId>)>, BTreeMap<ObjectId,crate::ArenaLocation>, Option<A::Container>, (ObjectId,ObjectId,u64), bool)>)
+) -> (out: Option<(bool, Ghost<(Seq<Captured>, Set<ObjectId>, Set<ObjectId>)>, BTreeMap<ObjectId,crate::ArenaLocation>, Option<A::Container>, (ObjectId,ObjectId,u64), Option<(RootState,ObjectId,ObjectId,u64)>)>)
     where H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy, F:FnOnce(&[u8])->[u8;32],
         D: Fn(&[u8], usize) -> Option<Vec<u8>>, I: Fn(&ObjectRecord) -> ObjectId + Copy,
         A: crate::arena_frame::ReplayArena, Read: crate::positional_read::Media, Open: FnOnce(&A, &Option<A::Container>) -> Option<Read>,
@@ -1115,6 +1115,7 @@ fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I,A,Sum,Read,Ope
         forall|arena: &A, container: &Option<A::Container>, media: Read|
             #[trigger] open_synced.ensures((arena,container),Some(media)) ==>
                 media.target()==arena.target() && media.image()==arena.image(),
+        obeys_cmp::<Vec<u8>>(), vstd::laws_cmp::obeys_cmp_deep_eq::<Vec<u8>>(),
         btree_map_inv(present),
         retained.target() == old(arena).target(), retained.image() == old(arena).stable(),
         old(arena).image().len() <= u64::MAX, old(arena).target() != stable.media.target(),
@@ -1134,12 +1135,18 @@ fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I,A,Sum,Read,Ope
         btree_map_inv(final(history)), btree_set_inv(final(caught)),
         final(journal).frames()==old(journal).frames(),
         *old(journal_cursor)<=*final(journal_cursor)<=captured_end,
-        out matches Some((_, _, _, _, _, true)) ==> {
+        out matches Some((_, _, successor_index, _, (_,_,historical_sequence), Some((successor,state,head,sequence)))) ==> {
             let needle = prepared.binding().3@;
             let frames = old(journal).frames();
             &&& final(history)@ == old(history)@
             &&& old(history)@.get(system) matches Some(entry)
-                && entry.0.generation.value()>replacement.generation.value()
+                && entry.0==successor && successor.generation.value()>replacement.generation.value()
+            &&& sequence >= historical_sequence
+            &&& replayed_header_record(successor.commit, records@, successor_index@, present@, scheme, final(arena).image())
+            &&& crate::header_graph::state_edge(records@[successor.commit]) matches Some(edge)
+                && edge.fields() == (b"state"@,state,crate::ReferenceKind::Owns)
+            &&& crate::header_graph::kv_edge(records@[state]) matches Some(edge)
+                && edge.fields() == (b"kv"@,head,crate::ReferenceKind::Owns)
             &&& exists|path: Seq<u64>, at: u64|
                 #[trigger] crate::folded_scan::skipped(frames,path,*old(journal_cursor),at,needle)
                 && frames.contains_key(at) && frames[at]==needle
@@ -1153,7 +1160,7 @@ fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I,A,Sum,Read,Ope
                     && handle.durable_image() == final(arena).image(),
             }
             &&& acknowledged <= sequence
-            &&& !historical ==> (final(history)@.get(system) matches Some(entry) && entry.0 == replacement)
+            &&& historical.is_none() ==> (final(history)@.get(system) matches Some(entry) && entry.0 == replacement)
             &&& crate::header_graph::state_edge(records@[replacement.commit]) matches Some(edge)
                 && edge.fields() == (b"state"@,state,crate::ReferenceKind::Owns)
             &&& crate::header_graph::kv_edge(records@[state]) matches Some(edge)
@@ -1166,11 +1173,11 @@ fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I,A,Sum,Read,Ope
                     crate::recovered_record::encoding(scheme, id, records@[id]),
                     final(arena).image(), old(arena).image().len())
         },
-        final(history)@ == if (out matches Some((true, _, _, _, _, false))) {
+        final(history)@ == if (out matches Some((true, _, _, _, _, None))) {
             old(history)@.insert(system,(replacement,stable.descriptor.offset))
         } else { old(history)@ },
-        (out matches Some((true, _, _, _, _, false))) ==> (old(history)@.get(system) matches Some(entry) && entry.0==prior),
-        (out matches Some((false, _, _, _, _, false))) ==> (old(history)@.get(system) matches Some(entry) && entry.0==replacement),
+        (out matches Some((true, _, _, _, _, None))) ==> (old(history)@.get(system) matches Some(entry) && entry.0==prior),
+        (out matches Some((false, _, _, _, _, None))) ==> (old(history)@.get(system) matches Some(entry) && entry.0==replacement),
         out matches Some((_, evidence, _, _, _, _)) ==> {
             &&& forall|i: int| 0 <= i < evidence@.0.len()
                 ==> #[trigger] table_wal_object(evidence@.0[i], records@, scheme, limit, decode)
@@ -1245,11 +1252,18 @@ fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I,A,Sum,Read,Ope
     )?;
     let projection = (selected.0, selected.1, sequence);
     let Some(validated) = validated else {
-        return Some((false, Ghost((objects@, reused@, seen@)), index, container, projection, true));
+        let successor = history.get(&system)?.0;
+        let (state, head, effective) = read_successor_mount_watermark(
+            history, system, successor, &index, present, records, &reopened,
+            version, scheme, arena_sum, check, namespace, sequence,
+        )?;
+        return Some((false, Ghost((objects@, reused@, seen@)), index, container,
+            projection, Some((successor,state,head,effective))));
+
     };
     match validated.fold(history,scheme)? {
-        crate::wal_root_history::Decision::Applied(_) => Some((true, Ghost((objects@, reused@, seen@)), index, container, projection, false)),
-        crate::wal_root_history::Decision::AlreadyPublished => Some((false, Ghost((objects@, reused@, seen@)), index, container, projection, false)),
+        crate::wal_root_history::Decision::Applied(_) => Some((true, Ghost((objects@, reused@, seen@)), index, container, projection, None)),
+        crate::wal_root_history::Decision::AlreadyPublished => Some((false, Ghost((objects@, reused@, seen@)), index, container, projection, None)),
         crate::wal_root_history::Decision::Conflict(_) => None,
     }
 }
@@ -1400,6 +1414,140 @@ fn read_replayed_mount_watermark<M,H,K,Check>(
         ));
     }
     Some(sequence)
+}
+
+/// Resolve the latest watermark using newest-first delta precedence and
+/// the checkpoint reached by that same component's predecessor chain.
+#[verifier::spinoff_prover]
+fn read_effective_replay_watermark<Read, Page>(
+    system: u64, head: ObjectId, read: Read, page: Page, namespace: u64, floor: u64,
+) -> (out: Option<(u64,Ghost<(Option<ObjectId>,Seq<crate::delta_chain::Step>,Option<ObjectId>,Seq<u8>)>)>)
+    where Read: Fn(&u64,ObjectId)->Result<crate::delta_chain::Head,()>+Copy,
+        Page: Fn((),ObjectId)->Result<((),crate::checkpoint_descent::Loaded),()>,
+    requires obeys_cmp::<ObjectId>(), obeys_cmp_concrete_eq::<ObjectId>(),
+        obeys_cmp::<Vec<u8>>(), vstd::laws_cmp::obeys_cmp_deep_eq::<Vec<u8>>(),
+        forall|owner: &u64,id: ObjectId| #[trigger] read.requires((owner,id)),
+        forall|state: (),id: ObjectId| #[trigger] page.requires((state,id)),
+    ensures out matches Some((sequence,witness)) ==> {
+        let (tree,steps,end,bytes) = witness@;
+        let key = crate::hosted_mount_generation::mount_watermark_address();
+        let updates = crate::checkpoint_fold::chain_slots(steps);
+        &&& floor <= sequence
+        &&& crate::mount_watermark_codec::decoded_mount_watermark(bytes)==Some((namespace,sequence))
+        &&& exists|owner: &u64| *owner==system
+            && #[trigger] crate::checkpoint_fold::follows(owner,Some(head),steps,end,read)
+            && crate::checkpoint_fold::ends_at(owner,steps,end,tree,read)
+        &&& if updates.contains_key(key) {
+            updates[key]==Some(Ok(bytes))
+        } else {
+            tree matches Some(root) && exists|value:Vec<u8>| value@==bytes
+                && #[trigger] crate::checkpoint_descent::finished((),root,key,page,
+                    Ok(Some(crate::checkpoint_value::ValueSlot::Inline(value))))
+        }
+    },
+{
+    use crate::checkpoint_value::ValueSlot;
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let chain = crate::delta_chain::walk(&system,head,read).ok()?;
+    let depth = u64::try_from(chain.newest_first.len()).ok()?;
+    let updates = crate::checkpoint_fold::collect(&system,Some(head),chain.tree,depth,read).ok()?;
+    let address = crate::encoding::composite(b"system:control:mount-watermark",b"sequence-v1");
+    assert(address@==crate::hosted_mount_generation::mount_watermark_address());
+    let slot;
+    let overlay = updates.get(&address);
+    let selected = match overlay {
+        Some(row) => row.as_ref(),
+        None => {
+            slot = crate::checkpoint_descent::lookup((),chain.tree,address.as_slice(),page).ok()?;
+            slot.as_ref()
+        },
+    };
+    let Some(ValueSlot::Inline(bytes)) = selected else { return None; };
+    let (observed, sequence) = crate::mount_watermark_codec::read_mount_watermark_bytes(bytes.as_slice())?;
+    if observed != namespace || sequence < floor { return None; }
+    let ghost (steps,end) = choose|steps:Seq<crate::delta_chain::Step>,end:Option<ObjectId>|
+        #[trigger] crate::checkpoint_fold::follows(&system,Some(head),steps,end,read)
+        && crate::checkpoint_fold::ends_at(&system,steps,end,chain.tree,read)
+        && steps.len()==depth && updates.deep_view()==crate::checkpoint_fold::chain_slots(steps);
+    proof {
+        vstd::std_specs::btree::lemma_btree_map_deepview_dom(updates);
+        assert(address.deep_view() =~= address@);
+        let key = address@;
+        let folded = crate::checkpoint_fold::chain_slots(steps);
+        assert(updates.deep_view() == folded);
+        if let Some(row) = overlay {
+            assert(row matches Some(ValueSlot::Inline(data)) && data@ == bytes@);
+            if let Some(value) = row {
+                value.view_matches_slot();
+            }
+            assert(updates.deep_view()[key]==Some(Ok(bytes@)));
+        } else {
+            assert(!folded.contains_key(key));
+            assert(chain.tree.is_some());
+            assert(slot matches Some(ValueSlot::Inline(data)) && data@==bytes@);
+        }
+    }
+    Some((sequence,Ghost((chain.tree,steps,end,bytes@))))
+}
+
+/// Read the selected successor rather than returning the historical
+/// reservation as the live mount allocator floor.
+#[verifier::spinoff_prover]
+fn read_successor_mount_watermark<M,H,K,Check>(
+    history: &BTreeMap<u64,(RootState,u64)>, system: u64, successor: RootState,
+    fresh: &BTreeMap<ObjectId,crate::ArenaLocation>,
+    retained: &BTreeMap<ObjectId,crate::ArenaLocation>,
+    records: &BTreeMap<ObjectId,ObjectRecord>, media: &M,
+    version: crate::ObjectFormatVersion, scheme: root_wire::Scheme, hash: H, check: Check,
+    namespace: u64, floor: u64,
+) -> (out: Option<(ObjectId,ObjectId,u64)>)
+    where M: crate::positional_read::Media, H: Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
+        Check: Fn(&[u8])->Option<K>+Copy,
+    requires btree_map_inv(history), btree_map_inv(fresh), btree_map_inv(retained),
+        crate::closure_load::Preload(records).valid(),
+        obeys_cmp::<u64>(), obeys_cmp_concrete_eq::<u64>(),
+        obeys_cmp::<Vec<u8>>(), vstd::laws_cmp::obeys_cmp_deep_eq::<Vec<u8>>(),
+        forall|key: &[u8]| #[trigger] check.requires((key,)),
+        forall|n: u64, bytes: &[u8]| #[trigger] hash.requires((crate::arena_frame::ARENA_MAGIC,n,bytes)),
+    ensures out matches Some((state,head,sequence)) ==> {
+        &&& sequence>=floor
+        &&& history@.get(system) matches Some(entry) && entry.0==successor
+        &&& replayed_header_record(successor.commit,records@,fresh@,retained@,scheme,media.image())
+        &&& crate::header_graph::state_edge(records@[successor.commit])
+            matches Some(edge) && edge.fields()==(b"state"@,state,crate::ReferenceKind::Owns)
+        &&& crate::header_graph::kv_edge(records@[state])
+            matches Some(edge) && edge.fields()==(b"kv"@,head,crate::ReferenceKind::Owns)
+    },
+{
+    let (state,head) = read_replayed_mount_head(
+        history,system,successor,fresh,retained,records,media,version,scheme,hash,
+    )?;
+    let load = |_: &u64,id:ObjectId| -> (out: Result<ObjectRecord,()>)
+        ensures out matches Ok(record) ==> record.same_contents(&records@[id])
+            && replayed_header_record(id,records@,fresh@,retained@,scheme,media.image()),
+    {
+        let record=records.get(&id).ok_or(())?;
+        let location=match fresh.get(&id) {
+            Some(location)=>location,
+            None=>retained.get(&id).ok_or(())?,
+        };
+        let canonical=crate::verified_record::encode(scheme,id,record)?;
+        if !retained_arena_matches(media,*location,canonical.as_slice(),hash) {return Err(());}
+        Ok(record.owned_record())
+    };
+    let read=|owner:&u64,id:ObjectId| -> Result<crate::delta_chain::Head,()> {
+        crate::projection_record::read_owned_at(
+            owner,id,version,crate::projection_record::ROOT_LABEL,load,check,
+        ).map_err(|_| ())
+    };
+    let validate=|key:&[u8]| -> Result<(),()> { check(key).map(|_| ()).ok_or(()) };
+    let page=|_:(),id:ObjectId| -> Result<((),crate::checkpoint_descent::Loaded),()> {
+        let record=load(&system,id)?;
+        let handle=crate::checkpoint_record::read(id,&record,version,validate).map_err(|_| ())?;
+        Ok(((),handle))
+    };
+    let (sequence,_) = read_effective_replay_watermark(system,head,read,page,namespace,floor)?;
+    Some((state,head,sequence))
 }
 
 enum RecoveryError<E,A,C> { Arena(ArenaError<A>), Compression(usize,E), References(usize), Closure(crate::frontier::JournalFlush<C>,crate::closure_walk::Failure<ObjectId,ObjectId>) }
