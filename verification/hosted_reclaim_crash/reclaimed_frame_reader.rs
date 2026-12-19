@@ -263,7 +263,8 @@ fn scan_paged_root_history<M,P,D,C,H>(
         forall|p:&P| #[trigger] recode.requires((p,)),
         forall|n:u64,b:&[u8]| #[trigger] hash.requires((crate::arena_frame::ROOT_MAGIC,n,b)),
     ensures out matches Ok(history) ==>
-        crate::hosted_journal_scan::recovered(history@,journal.logical(),journal.length,limit,scheme,decode,recode,hash),
+        vstd::std_specs::btree::btree_map_inv(&history)
+        && crate::hosted_journal_scan::recovered(history@,journal.logical(),journal.length,limit,scheme,decode,recode,hash),
 {
     let length=journal.length;
     proof { use_type_invariant(journal); }
@@ -292,13 +293,14 @@ fn scan_named_paged_journal<'a,M,P,D,C,H>(
         forall|n:u64,b:&[u8]| #[trigger] hash.requires((crate::arena_frame::ROOT_MAGIC,n,b)),
     ensures out matches Ok(history) ==> regions@.contains_key(*key) && {
         let selected=regions@[*key];
-        crate::hosted_journal_scan::recovered(
+        vstd::std_specs::btree::btree_map_inv(&history) && crate::hosted_journal_scan::recovered(
             history@,selected.logical(),selected.length,limit,scheme,decode,recode,hash,
         )
     },
 {
     let read=|selected:&'a PagedJournal<'a,M>| -> (result:Result<BTreeMap<P,(crate::RootState,u64)>,()>)
-        ensures result matches Ok(history) ==> crate::hosted_journal_scan::recovered(
+        ensures result matches Ok(history) ==> vstd::std_specs::btree::btree_map_inv(&history)
+            && crate::hosted_journal_scan::recovered(
             history@,selected.logical(),selected.length,limit,scheme,decode,recode,hash,
         ),
     {
@@ -312,6 +314,45 @@ fn scan_named_paged_journal<'a,M,P,D,C,H>(
         assert(read.ensures((selected,),Ok(*history)));
     }
     out
+}
+
+/// Hand only the scanned history of the selected System root to startup.
+fn observe_named_paged_journal<'a,M,P,T,D,C,H,Observe>(
+    regions:&'a BTreeMap<crate::hosted_volume_region_key::VolumeRegion,PagedJournal<'a,M>>,
+    key:&crate::hosted_volume_region_key::VolumeRegion,limit:u64,scheme:crate::root_wire::Scheme,
+    decode:D,recode:C,hash:H,system:P,expected:crate::RootState,observe:Observe,
+    Ghost(container):Ghost<int>,Ghost(region):Ghost<Seq<u8>>,
+) -> (out:Result<(T,Ghost<BTreeMap<P,(crate::RootState,u64)>>),()>)
+    where M:ExtentInput,P:Ord,
+        D:Fn(&[u8])->Option<P>+Copy,C:Fn(&P)->Vec<u8>+Copy,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
+        Observe:FnOnce(BTreeMap<P,(crate::RootState,u64)>)->Result<T,()>,
+    requires vstd::std_specs::btree::btree_map_inv(regions),
+        vstd::laws_cmp::obeys_cmp::<crate::hosted_volume_region_key::VolumeRegion>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::hosted_volume_region_key::VolumeRegion>(),
+        vstd::laws_cmp::obeys_cmp::<P>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<P>(),
+        forall|b:&[u8]| #[trigger] decode.requires((b,)),
+        forall|p:&P| #[trigger] recode.requires((p,)),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((crate::arena_frame::ROOT_MAGIC,n,b)),
+        forall|history:BTreeMap<P,(crate::RootState,u64)>|
+            vstd::std_specs::btree::btree_map_inv(&history) && history@.contains_key(system)
+                && history@[system].0==expected ==> #[trigger] observe.requires((history,)),
+    ensures out matches Ok((value,history)) ==> regions@.contains_key(*key) && {
+        let selected=regions@[*key];
+        &&& (history@)@.contains_key(system) && (history@)@[system].0==expected
+        &&& observe.ensures((history@,),Ok(value))
+        &&& crate::hosted_journal_scan::recovered(
+            (history@)@,selected.logical(),selected.length,limit,scheme,decode,recode,hash,
+        )
+    },
+{
+    let history=scan_named_paged_journal(regions,key,limit,scheme,decode,recode,hash,
+        Ghost(container),Ghost(region),
+    )?;
+    let Some(root)=crate::root_transition::published(&history,&system) else { return Err(()); };
+    if !root.0.same(expected) { return Err(()); }
+    let ghost scanned=history;
+    let value=observe(history)?;
+    Ok((value,Ghost(scanned)))
 }
 
 }

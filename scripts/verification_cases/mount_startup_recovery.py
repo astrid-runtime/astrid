@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "named paged journal startup accepts a different System root",
+        Path("verification/hosted_reclaim_crash/reclaimed_frame_reader.rs"),
+        lambda text: replace_once(
+            text,
+            "    if !root.0.same(expected) { return Err(()); }",
+            "    if false { return Err(()); }",
+        ),
+    )
+    yield (
         "named journal read treats a selected region as missing",
         Path("crates/astrid-storage/src/volume/hosted/reclaim_region/read_selection.rs"),
         lambda text: replace_once(
