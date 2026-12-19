@@ -342,6 +342,49 @@ fn pre_ready_status_disconnect_preserves_host_handoff() -> Result<()> {
 }
 
 #[test]
+fn native_input_configuration_failure_prevents_readiness() -> Result<()> {
+    const POLICY_TEST: &str =
+        "tests::startup::native_input_configuration_failure_prevents_readiness";
+    if std::env::var(CHILD).ok().as_deref() != Some(POLICY_TEST) {
+        return isolated_child(POLICY_TEST);
+    }
+    let home = AstridHome::resolve()?;
+    ensure!(
+        home.root() == std::env::current_dir()?.join("home") && !home.root().exists(),
+        "native input refusal requires its own absent fixture home"
+    );
+    let observation = Arc::new(BootObservation::default());
+    observation.skip_pause.store(true, Ordering::Release);
+    Registry::default()
+        .with(BootObserver(Arc::clone(&observation)))
+        .try_init()?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let running = start_observed_daemon();
+        tokio::time::timeout(Duration::from_secs(15), observation.ready.notified()).await?;
+        let wrote_config = std::fs::write(
+            home.config_path(),
+            "[native_input.responders]\nalice = '0123456789abcdef'\n\n[rate_limits]\nmax_pending_requests = 0\n",
+        );
+        shutdown_observed_daemon(running).await?;
+        wrote_config.context("write native input boot policy")
+    })?;
+    drop(runtime);
+
+    let error = run_to_completion_with_args(Args::parse_from(["astrid-daemon"]))
+        .expect_err("boot must refuse a configured responder with no pending-request capacity");
+    ensure!(
+        error.to_string() == "native input needs a positive pending-request limit",
+        "boot failed at an unexpected boundary: {error:#}"
+    );
+    ensure!(!home.ready_path().exists(), "refused boot published Ready");
+    Ok(())
+}
+
+#[test]
 fn pre_ready_mount_sync_denies_revoked_lease_after_restart() -> Result<()> {
     if std::env::var(CHILD).ok().as_deref() != Some(MOUNT_TEST) {
         return isolated_child(MOUNT_TEST);
@@ -359,39 +402,39 @@ fn pre_ready_mount_sync_denies_revoked_lease_after_restart() -> Result<()> {
         .block_on(check_mount_restart(observation))
 }
 
+fn start_observed_daemon() -> oneshot::Receiver<Result<()>> {
+    let (finished, completion) = oneshot::channel();
+    std::thread::spawn(move || {
+        let args = Args::parse_from(["astrid-daemon"]);
+        let _ = finished.send(run_to_completion_with_args(args));
+    });
+    completion
+}
+
+async fn shutdown_observed_daemon(completion: oneshot::Receiver<Result<()>>) -> Result<()> {
+    let mut client = status_client().await?;
+    let reply = client
+        .request(KernelRequest::Shutdown { reason: None })
+        .await?;
+    ensure!(
+        !matches!(reply, KernelResponse::Error { .. }),
+        "shutdown refused: {reply:?}"
+    );
+    drop(client);
+    tokio::time::timeout(Duration::from_secs(10), completion)
+        .await
+        .context("daemon did not finalize")???;
+    Ok(())
+}
+
 async fn check_mount_restart(observation: Arc<BootObservation>) -> Result<()> {
-    fn start_daemon() -> oneshot::Receiver<Result<()>> {
-        let (finished, completion) = oneshot::channel();
-        std::thread::spawn(move || {
-            let args = Args::parse_from(["astrid-daemon"]);
-            let _ = finished.send(run_to_completion_with_args(args));
-        });
-        completion
-    }
-
-    async fn shutdown(completion: oneshot::Receiver<Result<()>>) -> Result<()> {
-        let mut client = status_client().await?;
-        let reply = client
-            .request(KernelRequest::Shutdown { reason: None })
-            .await?;
-        ensure!(
-            !matches!(reply, KernelResponse::Error { .. }),
-            "shutdown refused: {reply:?}"
-        );
-        drop(client);
-        tokio::time::timeout(Duration::from_secs(10), completion)
-            .await
-            .context("daemon did not finalize")???;
-        Ok(())
-    }
-
     let _release_on_error = ReleaseBoot(Arc::clone(&observation));
     let home = AstridHome::resolve()?;
     ensure!(
         home.root() == std::env::current_dir()?.join("home") && !home.root().exists(),
         "mount restart requires its own absent fixture home"
     );
-    let first = start_daemon();
+    let first = start_observed_daemon();
     tokio::time::timeout(Duration::from_secs(15), observation.ready.notified()).await?;
     let owner = PrincipalId::default();
     let mut client = AdminClient::connect(owner.clone())
@@ -424,11 +467,11 @@ async fn check_mount_restart(observation: Arc<BootObservation>) -> Result<()> {
         "mount revocation refused: {reply:?}"
     );
     drop(client);
-    shutdown(first).await?;
+    shutdown_observed_daemon(first).await?;
     ensure!(!home.ready_path().exists(), "old Ready survived shutdown");
 
     observation.skip_pause.store(false, Ordering::Release);
-    let restarted = start_daemon();
+    let restarted = start_observed_daemon();
     tokio::time::timeout(Duration::from_secs(15), observation.entered.notified()).await?;
     ensure!(
         !home.ready_path().exists(),
@@ -449,7 +492,7 @@ async fn check_mount_restart(observation: Arc<BootObservation>) -> Result<()> {
     drop(client);
     observation.resume();
     tokio::time::timeout(Duration::from_secs(10), observation.ready.notified()).await?;
-    shutdown(restarted).await
+    shutdown_observed_daemon(restarted).await
 }
 
 // The socket test proves production behavior at its boot barrier. This narrower
