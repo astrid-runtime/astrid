@@ -8,9 +8,7 @@ use astrid_core::platform_fs::{
     PrivateFileProjection, create_private_directory, verify_no_redirects,
 };
 use astrid_core::storage_provider::StorageMountId;
-use astrid_storage::principal_state::{
-    MountWatermark, NativeMountAllocator, RuntimePrincipalStore,
-};
+use astrid_storage::principal_state::{MountWatermark, NativeMountAllocator};
 
 use crate::Kernel;
 
@@ -22,8 +20,9 @@ pub(crate) struct StartupMountWatermark {
     pub(crate) watermark: MountWatermark,
 }
 
+#[cfg(any(unix, all(windows, test)))]
 pub(crate) async fn capture_startup_watermark(
-    store: Option<&RuntimePrincipalStore>,
+    store: Option<&astrid_storage::principal_state::RuntimePrincipalStore>,
 ) -> io::Result<Option<StartupMountWatermark>> {
     let Some(store) = store else {
         return Ok(None);
