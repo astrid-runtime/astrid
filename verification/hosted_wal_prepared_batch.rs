@@ -513,12 +513,24 @@ fn admit_wal_mount_root(
     }
 }
 
+spec fn wal_mount_flush_matches<M: crate::positional_read::Media>(
+    publication: &Publication<M>, prepared: &crate::root_transition::PreparedRoot<u64, RootState>,
+    owner_name: spec_fn(u64) -> Seq<u8>, wal_target: (int, Seq<u8>),
+) -> bool {
+    &&& publication.wal_target@ == wal_target
+    &&& owner_name(prepared.binding().0) == publication.journal.principal@
+    &&& prepared.binding().1 == publication.journal.expected
+    &&& prepared.binding().2 == publication.journal.replacement
+    &&& publication.group.roots.len() == 1
+    &&& prepared.binding().3@ == publication.group.roots@[0].body@
+}
+
 /// Release the advancing watermark only through the root and descriptor
 /// returned by the checked WAL publication.
 #[verifier::spinoff_prover]
 #[verifier::rlimit(25)]
-fn acknowledge_wal_mount_watermark<'a, M: crate::positional_read::Media, K, Check, V, Validate, Flush>(
-    Ghost(planned): Ghost<&'a Publication<M>>, flush: Flush, prepared: &crate::root_transition::PreparedRoot<u64, RootState>,
+fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, K, Check, V, Validate, Flush>(
+    Ghost(wal_target): Ghost<(int, Seq<u8>)>, flush: Flush, prepared: &crate::root_transition::PreparedRoot<u64, RootState>,
     owner_name: Ghost<spec_fn(u64) -> Seq<u8>>, writer: &mut BTreeMap<u64, RootState>,
     pending: &BTreeMap<u64, RootState>,
     graph: &crate::hosted_kv_root_publication::Graph<u64>, system: u64, previous: RootState,
@@ -538,12 +550,13 @@ fn acknowledge_wal_mount_watermark<'a, M: crate::positional_read::Media, K, Chec
 ) -> (out: Result<Option<u64>, u8>)
     where Check: Fn(&[u8]) -> Option<K>, Validate: Fn(&[u8]) -> Result<(), V> + Copy,
         Flush: FnOnce(&crate::root_transition::PreparedRoot<u64, RootState>)
-            -> Result<&'a Publication<M>, u8>,
+            -> Result<Publication<M>, u8>,
     requires
         btree_map_inv(pending),
         flush.requires((prepared,)),
-        forall|result: Result<&'a Publication<M>, u8>| #[trigger] flush.ensures((prepared,), result)
-            ==> result == Ok(planned) || result == Err(6),
+        forall|publication: Publication<M>| #[trigger] flush.ensures((prepared,), Ok(publication))
+            ==> wal_mount_flush_matches(&publication, prepared, owner_name@, wal_target),
+        forall|error: u8| #[trigger] flush.ensures((prepared,), Err(error)) ==> error == 6,
         match point.overlay.value_at(crate::hosted_mount_generation::mount_watermark_address()) {
             None => {
                 &&& retained.history@.get(system) matches Some(entry) && entry.0 == previous
@@ -592,14 +605,9 @@ fn acknowledge_wal_mount_watermark<'a, M: crate::positional_read::Media, K, Chec
         btree_map_inv(old(writer)), obeys_cmp::<u64>(), obeys_cmp_concrete_eq::<u64>(),
         vstd::pervasive::obeys_clone_eq::<u64>(),
         prepared.binding().0 == system,
-        (owner_name@)(system) == planned.journal.principal@,
         prepared.binding().1 == Some(previous),
-        prepared.binding().1 == planned.journal.expected,
-        prepared.binding().2 == planned.journal.replacement,
-        planned.group.roots.len() == 1,
-        prepared.binding().3@ == planned.group.roots@[0].body@,
         graph.links(system, Some(previous), graph.records@[graph.component], version),
-        graph.selected.binding().2 == planned.journal.replacement,
+        graph.selected.binding().2 == prepared.binding().2,
         sequence < u64::MAX, namespace < (1u64 << 58),
         crate::delta_writer::encodes(graph.records@[graph.component], version,
             predecessor.head, predecessor.depth, predecessor.bytes, rows, totals),
@@ -609,7 +617,9 @@ fn acknowledge_wal_mount_watermark<'a, M: crate::positional_read::Media, K, Chec
                 == Some((namespace, (sequence + 1) as u64)),
     ensures
         btree_map_inv(final(writer)),
-        out matches Ok(Some(_)) ==> flush.ensures((prepared,), Ok(planned)),
+        out matches Ok(Some(_)) ==> exists|publication: Publication<M>|
+            #[trigger] flush.ensures((prepared,), Ok(publication))
+            && wal_mount_flush_matches(&publication, prepared, owner_name@, wal_target),
         out == Err(6) ==> flush.ensures((prepared,), Err(6)),
         out.is_ok() && out != Ok(None)
             && point.overlay.value_at(crate::hosted_mount_generation::mount_watermark_address()).is_none()
@@ -631,7 +641,7 @@ fn acknowledge_wal_mount_watermark<'a, M: crate::positional_read::Media, K, Chec
                 )),
         final(writer)@ == if out.is_ok()
             && decode_watermark_observation(projected) == Ok(Some((namespace, sequence))) {
-            old(writer)@.insert(system, planned.journal.replacement)
+            old(writer)@.insert(system, prepared.binding().2)
         } else { old(writer)@ },
         out == if wal_mount_current(pending@, old(writer)@, system) != Some(previous) {
             Err(4)
@@ -756,7 +766,12 @@ fn acknowledge_wal_mount_watermark<'a, M: crate::positional_read::Media, K, Chec
         Ok(flushed) => flushed,
         Err(error) => return Err(error),
     };
-    assert(publication == planned);
+    assert(flush.ensures((prepared,), Ok(publication)));
+    assert(wal_mount_flush_matches(&publication, prepared, owner_name@, wal_target));
+    assert(exists|flushed: Publication<M>| #[trigger] flush.ensures((prepared,), Ok(flushed))
+        && wal_mount_flush_matches(&flushed, prepared, owner_name@, wal_target)) by {
+        assert(flush.ensures((prepared,), Ok(publication)));
+    }
 
     let submissions = vec![crate::group_receipt::Accepted {
         prepared, receipt: system, observer: (),
@@ -766,7 +781,7 @@ fn acknowledge_wal_mount_watermark<'a, M: crate::positional_read::Media, K, Chec
     let selected = select_wal_mount_submission(batch, descriptors, 0).unwrap();
     assert(selected.receipt == system && selected.prepared.0 == prepared);
     let descriptor = selected.prepared.1.unwrap();
-    let ack = acknowledge_published_root(publication, selected.prepared.0, owner_name, writer, 0);
+    let ack = acknowledge_published_root(&publication, selected.prepared.0, owner_name, writer, 0);
     let peer = if selected.receipt == 0 { 1 } else { 0 };
     let Some(received) = deliver_mount_ack_with_peers(selected.receipt, peer, peer, ack, delivered)
     else { return Ok(None); };
