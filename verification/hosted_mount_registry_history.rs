@@ -122,7 +122,7 @@ proof fn mount_shard_lookup_refines_registry<L>(
 }
 
 /// The shared native read adapter transfers only the guard's lease.
-fn observe_mount_shard<L,Table,Guard,Get,CopyLease>(
+pub(crate) fn observe_mount_shard<L,Table,Guard,Get,CopyLease>(
     table:&Table,id:&u128,get:Get,copy_lease:CopyLease,
     Ghost(shard):Ghost<Map<u128,L>>,Ghost(value):Ghost<spec_fn(Guard)->L>,
 ) -> (out:Option<L>)
@@ -133,7 +133,7 @@ fn observe_mount_shard<L,Table,Guard,Get,CopyLease>(
             ==> shard.get(*id)==Some(value(*guard)) && copy_lease.requires((guard,)),
         forall|guard:&Guard,lease:L| #[trigger] copy_lease.ensures((guard,),lease)
             ==> lease==value(*guard),
-    ensures out==shard.get(*id),
+    ensures out==shard.get(*id), out.is_none() ==> get.ensures((table,id),None),
 {
     crate::storage_lease_requester::observe_row(table,id,get,copy_lease,Ghost(shard.get(*id)))
 }

@@ -82,7 +82,7 @@ pub(crate) fn observe_row<'a, Table, K, Guard, L, Get, CopyLease>(
             ==> copy_lease.requires((guard,)),
         forall|guard: &Guard, lease: L| #[trigger] get.ensures((table, id), Some(*guard))
             && #[trigger] copy_lease.ensures((guard,), lease) ==> expected == Some(lease),
-    ensures out == expected,
+    ensures out == expected, out.is_none() ==> get.ensures((table, id), None),
 {
     let Some(guard) = get(table, id) else { return None; };
     let lease = copy_lease(&guard);

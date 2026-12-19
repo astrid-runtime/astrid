@@ -297,7 +297,7 @@ def defects():
         Path("verification/hosted_recovery_barrier.rs"),
         lambda text: replace_once(
             text,
-            "    let entry=crate::hosted_mount_admission::hosted_mount_registry_history::retired_lookup_after_mount_registry_history(\n"
+            "    let entry=retired_lookup_after_mount_registry_history(\n"
             "        old_id,retired_namespace,retired_sequence,recovered_floor,&selected_live,\n"
             "        Ghost(Map::empty()),Ghost(changes),Ghost(observed_after),Ghost(shard),lookup,authorize,\n"
             "    )?;",

@@ -495,17 +495,18 @@ pub(crate) fn recovered_checkpoint<M:Files,W:Copy,S:crate::group_frontier::Resiz
 /// After a successful volume checkpoint, inspect only a reopen of its exact
 /// stable canonical images and start with the same empty mount tables.
 /// The readback adapter models the storage provider.
-fn start_mount_from_retired_volume<S, Boot, Custody, Path, Pending, Live, Kernel, Listener, Policy, Bus, Task, Lease, Observation,
-    Rewind, Open, Inspect, CaptureFloor, NewPending, NewLive, PendingEmpty, LiveEmpty, Install, Claim, Configure, Select, Start, ReadLive, Lookup, Authorize>(
+fn start_mount_from_retired_volume<S, Boot, Custody, Path, Pending, Live, Kernel, Listener, Policy, Bus, Task, Lease, Guard, Observation,
+    Rewind, Open, Inspect, CaptureFloor, NewPending, NewLive, PendingEmpty, LiveEmpty, Install, Claim, Configure, Select, Start, ReadLive, Get, CopyLease, Authorize>(
     initial:S, rewind:Rewind, custody:Custody, path:&Path, open:Open, inspect:Inspect, capture_floor:CaptureFloor,
     new_pending:NewPending, new_live:NewLive, pending_empty:PendingEmpty, live_empty:LiveEmpty,
     tables_error:crate::group_frontier::CheckpointError<S::Error>, install:Install,
     claim:Claim, configure:Configure, select:Select, start:Start,
     old_id:u128, retired_namespace:u64, retired_sequence:u64, recovered_floor:u64,
-    live_from_kernel:ReadLive, lookup:Lookup, authorize:Authorize,
+    live_from_kernel:ReadLive, get:Get, copy_lease:CopyLease, authorize:Authorize,
     Ghost(startup_floor):Ghost<spec_fn(Observation)->u64>,
     Ghost(changes):Ghost<Seq<crate::hosted_mount_admission::hosted_mount_registry_history::MountRegistryChange<Lease>>>,
     Ghost(observed_after):Ghost<int>, Ghost(shard):Ghost<Map<u128,Lease>>,
+    Ghost(value):Ghost<spec_fn(Guard)->Lease>,
     Ghost(container):Ghost<int>,
     Ghost(images):Ghost<spec_fn(Boot)->((int,Seq<u8>),Seq<u8>,(int,Seq<u8>),Seq<u8>)>,
 ) -> (out:Result<(Task,Option<Lease>,Ghost<(Boot,S,Pending,Live,Kernel,Listener,Policy,Bus,Observation)>),
@@ -520,7 +521,8 @@ fn start_mount_from_retired_volume<S, Boot, Custody, Path, Pending, Live, Kernel
         Claim:FnOnce(&Kernel)->Result<Listener,crate::group_frontier::CheckpointError<S::Error>>,
         Configure:FnOnce(&Kernel)->Result<Policy,crate::group_frontier::CheckpointError<S::Error>>,
         Select:FnOnce(&Kernel)->Bus, Start:FnOnce(Kernel,Listener,Bus,Policy)->Task,
-        ReadLive:FnOnce(&Kernel)->Live, Lookup:FnOnce(&Live,&u128)->Option<Lease>,
+        ReadLive:FnOnce(&Kernel)->Live, Get:FnOnce(&Live,&u128)->Option<Guard>,
+        CopyLease:FnOnce(&Guard)->Lease,
         Authorize:FnOnce(Lease)->Result<Lease,crate::group_frontier::CheckpointError<S::Error>>,
     requires
         initial.volume_wal(),
@@ -554,9 +556,13 @@ fn start_mount_from_retired_volume<S, Boot, Custody, Path, Pending, Live, Kernel
         shard.get(old_id)==crate::hosted_mount_admission::hosted_mount_registry_history::mount_registry_after(
             Map::<u128,Lease>::empty(),changes.take(observed_after)).get(old_id),
         forall|table:Live| #[trigger] live_empty.ensures((&table,),true)
-            ==> lookup.requires((&table,&old_id)),
-        forall|table:Live,entry:Option<Lease>| #[trigger] lookup.ensures((&table,&old_id),entry)
-            ==> entry==shard.get(old_id),
+            ==> get.requires((&table,&old_id)),
+        forall|table:&Live| #[trigger] get.ensures((table,&old_id),None)
+            ==> !shard.contains_key(old_id),
+        forall|table:&Live,guard:&Guard| #[trigger] get.ensures((table,&old_id),Some(*guard))
+            ==> shard.get(old_id)==Some(value(*guard)) && copy_lease.requires((guard,)),
+        forall|guard:&Guard,lease:Lease| #[trigger] copy_lease.ensures((guard,),lease)
+            ==> lease==value(*guard),
         forall|kernel:Kernel,listener:Listener| #[trigger] claim.ensures((&kernel,),Ok(listener))
             ==> configure.requires((&kernel,)),
         forall|kernel:Kernel,policy:Policy| #[trigger] configure.ensures((&kernel,),Ok(policy))
@@ -584,7 +590,7 @@ fn start_mount_from_retired_volume<S, Boot, Custody, Path, Pending, Live, Kernel
         out matches Ok((task,entry,witness)) ==> {
             let (boot,s,pending,live,kernel,listener,policy,bus,observed)=witness@;
             &&& entry.is_none()
-            &&& live_from_kernel.ensures((&kernel,),live) && lookup.ensures((&live,&old_id),None)
+            &&& live_from_kernel.ensures((&kernel,),live) && get.ensures((&live,&old_id),None)
             &&& capture_floor.ensures((&boot,),Ok(observed)) && startup_floor(observed)==recovered_floor
             &&& inspect.ensures((&custody,path),Ok(()))
             &&& install.ensures(((boot,custody,pending,live,observed),),kernel)
@@ -618,11 +624,21 @@ fn start_mount_from_retired_volume<S, Boot, Custody, Path, Pending, Live, Kernel
     let ready=claimed.configure(configure)?;
     let ghost parts=ready.parts();
     let (task,Ghost(bus))=ready.start_on_bus(select,start);
-    let entry=crate::hosted_mount_admission::hosted_mount_registry_history::retired_lookup_after_mount_registry_history(
+    use crate::hosted_mount_admission::hosted_mount_registry_history::{
+        observe_mount_shard, retired_lookup_after_mount_registry_history,
+    };
+    let lookup = |table: &Live, id: &u128| -> (entry: Option<Lease>)
+        requires *table == selected_live, *id == old_id,
+        ensures entry == shard.get(old_id), entry.is_none() ==> get.ensures((table,id),None),
+    {
+        observe_mount_shard(table,id,get,copy_lease,Ghost(shard),Ghost(value))
+    };
+    let entry=retired_lookup_after_mount_registry_history(
         old_id,retired_namespace,retired_sequence,recovered_floor,&selected_live,
         Ghost(Map::empty()),Ghost(changes),Ghost(observed_after),Ghost(shard),lookup,authorize,
     )?;
     assert(entry.is_none());
+    assert(get.ensures((&selected_live,&old_id),None));
     proof {
         assert(parts.0.0==kernel);
         assert(claim.ensures((&kernel,),Ok(parts.0.1)));
