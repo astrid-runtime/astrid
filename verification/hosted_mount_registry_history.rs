@@ -422,14 +422,16 @@ fn record_selected_mount_removal<G, L, Remove>(
 
 // The production lookup adapter supplies the exact slot observed by
 // its read guard. Compose that observation with history after live retirement.
-fn live_retirement_refuses_later_registry_lookup<L, Table, Guard, Remove, Lookup, Authorize>(
+fn live_retirement_refuses_later_registry_lookup<L, Table, Guard, Row, Remove, Get, CopyLease, Authorize>(
     retired: u128, allocation: L, table: &Table, guard: &Guard, remove: Remove,
     Ghost(before): Ghost<Map<u128, L>>, Ghost(expected_after): Ghost<Map<u128, L>>,
     Ghost(changes): Ghost<Seq<MountRegistryChange<L>>>, Ghost(observed_after): Ghost<int>,
-    lookup: Lookup, authorize: Authorize,
+    Ghost(shard): Ghost<Map<u128, L>>, Ghost(value): Ghost<spec_fn(Row) -> L>,
+    get: Get, copy_lease: CopyLease, authorize: Authorize,
 ) -> (result: Result<Option<L>, String>)
     where Remove: FnOnce(&Guard, &u128, &L) -> Option<L>,
-        Lookup: FnOnce(&Table, &u128) -> Option<L>, Authorize: FnOnce(L) -> Result<L, String>,
+        Get: FnOnce(&Table, &u128) -> Option<Row>, CopyLease: FnOnce(&Row) -> L,
+        Authorize: FnOnce(L) -> Result<L, String>,
     requires
         before.get(retired) == Some(allocation),
         remove.requires((guard, &retired, &allocation)),
@@ -444,10 +446,14 @@ fn live_retirement_refuses_later_registry_lookup<L, Table, Guard, Remove, Lookup
             MountRegistryChange::RemoveObserved(..) => true,
         },
         0 <= observed_after <= changes.len(),
-        lookup.requires((table, &retired)),
-        forall|observed: Option<L>| #[trigger] lookup.ensures((table, &retired), observed)
-            ==> observed == mount_registry_after(expected_after, changes.take(observed_after)).get(retired),
-    ensures result == Ok(None), lookup.ensures((table, &retired), None),
+        shard.get(retired) == mount_registry_after(expected_after, changes.take(observed_after)).get(retired),
+        get.requires((table, &retired)),
+        get.ensures((table, &retired), None) ==> !shard.contains_key(retired),
+        forall|row: &Row| #[trigger] get.ensures((table, &retired), Some(*row))
+            ==> shard.get(retired) == Some(value(*row)) && copy_lease.requires((row,)),
+        forall|row: &Row, lease: L| #[trigger] copy_lease.ensures((row,), lease)
+            ==> lease == value(*row),
+    ensures result == Ok(None), get.ensures((table, &retired), None),
         remove.ensures((guard, &retired, &allocation), Some(allocation)),
 {
     let (removed, Ghost(after)) =
@@ -458,12 +464,19 @@ fn live_retirement_refuses_later_registry_lookup<L, Table, Guard, Remove, Lookup
     proof {
         mount_registry_suffix_after_selected_removal(before, after, retired, allocation, changes);
         assert(!mount_registry_after(after, changes.take(observed_after)).contains_key(retired));
-        assert forall|entry: L| #[trigger] lookup.ensures((table, &retired), Some(entry))
-            implies false by {
-            assert(mount_registry_after(after, changes.take(observed_after)).get(retired).is_none());
-        };
+        assert(shard.get(retired).is_none());
     }
-    crate::storage_lease_requester::resolve_from_live_table(table, &retired, lookup, authorize)
+    let lookup = |installed: &Table, key: &u128| -> (entry: Option<L>)
+        requires *installed == *table, *key == retired,
+        ensures entry.is_none(), get.ensures((installed, key), None),
+    {
+        let entry = observe_mount_shard(installed, key, get, copy_lease, Ghost(shard), Ghost(value));
+        assert(entry.is_none());
+        entry
+    };
+    let result = crate::storage_lease_requester::resolve_from_live_table(table, &retired, lookup, authorize);
+    assert(get.ensures((table, &retired), None));
+    result
 }
 
 // An inconsistent row in the guarded shard fails before requester authorization.

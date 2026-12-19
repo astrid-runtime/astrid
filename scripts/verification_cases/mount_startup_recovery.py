@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "live mount retirement reports a miss without reading the shard",
+        Path("verification/hosted_mount_registry_history.rs"),
+        lambda text: replace_once(
+            text,
+            "        let entry = observe_mount_shard(installed, key, get, copy_lease, Ghost(shard), Ghost(value));",
+            "        let entry: Option<L> = None;",
+        ),
+    )
+    yield (
         "live mount retirement assumes removal without invoking it",
         Path("verification/hosted_mount_registry_history.rs"),
         lambda text: replace_once(
