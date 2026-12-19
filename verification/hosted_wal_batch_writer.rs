@@ -264,7 +264,16 @@ proof fn located(rows:Seq<Record>,states:Seq<Counts>,kind:WalRecordKind,c:Seq<Ca
     }
 }
 
+proof fn wal_prefix_append(prior: Seq<u8>, group: Seq<u8>, start: int, end: int)
+    requires 0 <= start <= end <= group.len(),
+    ensures (prior + group.take(start)) + group.subrange(start,end) == prior + group.take(end),
+{
+    assert(group.take(start) + group.subrange(start,end) =~= group.take(end));
+    assert((prior + group.take(start)) + group.subrange(start,end) =~= prior + group.take(end));
+}
+
 /// Submit one slice per physical frame, including the trailing Commit frame.
+#[verifier::spinoff_prover]
 fn submit_frames<S:crate::group_frontier::BufferedWal>(sink:S,stream:&[u8],ends:&[usize],last:usize,base:u64) -> (out:Option<S>)
     requires sink.at_end(),ends.len()>0,ends@.last()==last,last<stream.len(),
         sink.buffered_image().len()==base,base as int+stream.len()<=u64::MAX,
@@ -287,13 +296,16 @@ fn submit_frames<S:crate::group_frontier::BufferedWal>(sink:S,stream:&[u8],ends:
         decreases ends.len()-i,
     {
         let end=ends[i];
-        crate::group_frontier::append_at_end(&mut wal,base+start as u64,&stream[start..end]).ok()?;
-        assert(wal.buffered_image() =~= prior+stream@.take(end as int));
+        let Ok(_) = crate::group_frontier::append_at_end(&mut wal,base+start as u64,&stream[start..end])
+            else { return None; };
+        proof { wal_prefix_append(prior, stream@, start as int, end as int); }
         start=end;
         i+=1;
     }
-    crate::group_frontier::append_at_end(&mut wal,base+start as u64,&stream[start..]).ok()?;
-    assert(wal.buffered_image() =~= prior+stream@);
+    let Ok(_) = crate::group_frontier::append_at_end(&mut wal,base+start as u64,&stream[start..])
+        else { return None; };
+    proof { wal_prefix_append(prior, stream@, start as int, stream.len() as int); }
+    assert(stream@.take(stream.len() as int) =~= stream@);
     Some(wal)
 }
 
@@ -400,6 +412,16 @@ fn acknowledge<S:crate::group_frontier::BufferedWal,M:crate::positional_read::Me
     sync_and_read_status(wal,stream,base,reopen,target,Ghost(prior))
 }
 
+struct SyncedWal<M> {
+    media: M,
+    descriptor: commit_wire::WalCommitDescriptor,
+}
+
+enum SealedWalError<M> {
+    Unconfirmed,
+    StableReadback(SyncedWal<M>),
+}
+
 impl<'a> Prefix<'a> {
     /// Append Commit, acknowledge the buffered WAL, then scan its stable bytes.
     #[verifier::spinoff_prover]
@@ -407,7 +429,7 @@ impl<'a> Prefix<'a> {
     fn seal<M:crate::positional_read::Media,S:crate::group_frontier::BufferedWal,H,F,Open>(mut self,sink:S,base:u64,chunk_size:usize,
         hash:H,checksum:Ghost<spec_fn(Seq<u8>)->[u8;32]>,finish:F,digest:Ghost<spec_fn(Seq<u8>)->[u8;32]>,
         reopen:Open,target:Ghost<spec_fn(M)->(int,Seq<u8>)>)
-        -> (result:Result<Released<M>,WalReleaseError<M>>)
+        -> (result:Result<Released<M>,SealedWalError<M>>)
         where H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,F:Fn(&[u8])->[u8;32]+Copy,Open:FnOnce(&S)->M,
         requires self.valid(self.counts.sequence,checksum@),self.counts.roots>0,sink.at_end(),sink.buffered_image().len()==base,
             base as int+self.stream.len()+144<=u64::MAX,self.stream.len()+144<=usize::MAX,
@@ -427,9 +449,15 @@ impl<'a> Prefix<'a> {
             &&& released_rows(out.objects@,selected(self.rows@,WalRecordKind::Object),base,out.media.image())
             &&& released_rows(out.roots@,selected(self.rows@,WalRecordKind::Root),base,out.media.image())
         },
-        result matches Err(WalReleaseError::StableReadback(media)) ==>
-            (target@)(media)==sink.wal_target() && media.image().take(base as int)==sink.buffered_image()
-            && media.image().subrange(base as int,base as int+self.stream.len())==self.stream@,
+        result matches Err(SealedWalError::StableReadback(stable)) ==>
+            (target@)(stable.media)==sink.wal_target()
+            && stable.media.image().take(base as int)==sink.buffered_image()
+            && stable.media.image().subrange(base as int,base as int+self.stream.len())==self.stream@
+            && stable.descriptor.begin==base
+            && stable.descriptor.offset as int==base as int+self.stream.len()
+            && stable.descriptor.length==144
+            && stable.descriptor.offset as int+stable.descriptor.length==stable.media.image().len()
+            && stable.descriptor.marker==(commit_wire::Marker{counts:self.counts,digest:(digest@)(transcript(self.rows@))}),
     {
         let ghost old=self;
         let text=self.data.as_slice();
@@ -449,7 +477,18 @@ impl<'a> Prefix<'a> {
         assert(self.ends.len()>0);
         assert forall|j:int| 0<=j<self.ends.len() implies 0<(#[trigger] self.ends@[j])<=start_of_commit &&
             (j>0 ==> self.ends@[j-1]<self.ends@[j]) by {assert(self.ends@[j]==old.ends@[j]);}
-        let (media,bytes)=acknowledge(sink,&self.stream,&self.ends,start_of_commit,base,reopen,target)?;
+        let (media,bytes)=match acknowledge(sink,&self.stream,&self.ends,start_of_commit,base,reopen,target) {
+            Ok(released) => released,
+            Err(WalReleaseError::Unconfirmed) => return Err(SealedWalError::Unconfirmed),
+            Err(WalReleaseError::StableReadback(media)) => {
+                let descriptor = commit_wire::WalCommitDescriptor::appended(
+                    base, base + start_of_commit as u64, 144, marker,
+                );
+                assert(media.image().take(base as int) =~= prior);
+                assert(media.image().subrange(base as int,base as int+old.stream.len()) =~= old.stream@);
+                return Err(SealedWalError::StableReadback(SyncedWal { media, descriptor }));
+            },
+        };
         proof {
             assert(media.image().take(base as int) =~= prior);
             assert(media.image().subrange(base as int,base as int+old.stream.len()) =~= old.stream@);
@@ -570,7 +609,7 @@ fn build<'a,H>(sequence:u64,begin:&'a [u8],objects:&[Stored<'a>],root:&'a [u8],h
 fn write_group<M:crate::positional_read::Media,S:crate::group_frontier::BufferedWal,H,F,Open>(
     sequence:u64,begin:&[u8],objects:&[Stored],root:&[u8],sink:S,base:u64,chunk_size:usize,
     hash:H,checksum:Ghost<spec_fn(Seq<u8>)->[u8;32]>,finish:F,digest:Ghost<spec_fn(Seq<u8>)->[u8;32]>,
-    reopen:Open,target:Ghost<spec_fn(M)->(int,Seq<u8>)>) -> (out:Result<Released<M>,WalReleaseError<M>>)
+    reopen:Open,target:Ghost<spec_fn(M)->(int,Seq<u8>)>) -> (out:Result<Released<M>,SealedWalError<M>>)
     where H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,F:Fn(&[u8])->[u8;32]+Copy,Open:FnOnce(&S)->M,
     requires sequence!=0,sink.at_end(),sink.buffered_image().len()==base,
         288+begin.len()+extent(objects@,objects.len() as nat)+root.len()<=usize::MAX,
@@ -605,8 +644,13 @@ fn write_group<M:crate::positional_read::Media,S:crate::group_frontier::Buffered
             &&& r.media.image().subrange(o.start as int+72,o.start as int+72+o.body.len())==o.body@
         }
     },
-    out matches Err(WalReleaseError::StableReadback(media)) ==>
-        (target@)(media)==sink.wal_target() && media.image().take(base as int)==sink.buffered_image(),
+    out matches Err(SealedWalError::StableReadback(stable)) ==>
+        (target@)(stable.media)==sink.wal_target()
+        && stable.media.image().take(base as int)==sink.buffered_image()
+        && stable.descriptor.begin==base
+        && stable.descriptor.offset as int+stable.descriptor.length==stable.media.image().len()
+        && stable.descriptor.marker.counts.sequence==sequence
+        && stable.descriptor.marker.counts.roots==1,
 {
     let prefix=build(sequence,begin,objects,root,hash,checksum);
     let r=prefix.seal(sink,base,chunk_size,hash,checksum,finish,digest,reopen,target)?;

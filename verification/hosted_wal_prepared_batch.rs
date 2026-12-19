@@ -178,8 +178,13 @@ fn submit<M:crate::positional_read::Media,S:crate::group_frontier::BufferedWal,H
     out matches Err(SubmitError::Rejected(Error::Limit(i))) ==> i<rows.len() && rows@[i as int].1.len()>limit,
     out matches Err(SubmitError::Rejected(Error::Order(i))) ==> 0<i<rows.len() && !ObjectId::digest_before(rows@[i as int-1].0.digest(),rows@[i as int].0.digest()),
     out matches Err(SubmitError::Rejected(Error::Envelope(i))) ==> i<rows.len() && (compression@)(rows@[i as int].1@).len()+8>usize::MAX,
-    out matches Err(SubmitError::StableReadback(media)) ==>
-        (target@)(media)==sink.wal_target() && media.image().take(base as int)==sink.buffered_image(),
+    out matches Err(SubmitError::StableReadback(stable)) ==>
+        (target@)(stable.media)==sink.wal_target()
+        && stable.media.image().take(base as int)==sink.buffered_image()
+        && stable.descriptor.begin==base
+        && stable.descriptor.offset as int+stable.descriptor.length==stable.media.image().len()
+        && stable.descriptor.marker.counts.sequence==sequence
+        && stable.descriptor.marker.counts.roots==1,
 {
     let packed_rows=match pack_rows(rows,scheme,limit,encode,compression) {
         Ok(packed) => packed,
@@ -195,8 +200,8 @@ fn submit<M:crate::positional_read::Media,S:crate::group_frontier::BufferedWal,H
     }
     let r=match write_group(sequence,begin,&stored,root,sink,base,chunk_size,hash,checksum,finish,digest,reopen,target) {
         Ok(released) => released,
-        Err(WalReleaseError::Unconfirmed) => return Err(SubmitError::Rejected(Error::Io)),
-        Err(WalReleaseError::StableReadback(media)) => return Err(SubmitError::StableReadback(media)),
+        Err(SealedWalError::Unconfirmed) => return Err(SubmitError::Rejected(Error::Io)),
+        Err(SealedWalError::StableReadback(stable)) => return Err(SubmitError::StableReadback(stable)),
     };
     proof {
         assert forall|i:int| 0<=i<rows.len() implies #[trigger] bound(r.objects@[i],rows@[i].0,rows@[i].1@,scheme,limit,compression@,r.media.image()) by {
@@ -245,8 +250,8 @@ spec fn refused(rows:Seq<(ObjectId,Vec<u8>)>,scheme:root_wire::Scheme,limit:u64,
     }
 }
 
-enum SubmitError<M> { Rejected(Error), StableReadback(M) }
-enum GraphError<M> { Closure(crate::closure_walk::Failure<ObjectId,ObjectId>), Capacity, Batch(Error), StableReadback(M) }
+enum SubmitError<M> { Rejected(Error), StableReadback(SyncedWal<M>) }
+enum GraphError<M> { Closure(crate::closure_walk::Failure<ObjectId,ObjectId>), Capacity, Batch(Error), StableReadback(SyncedWal<M>) }
 
 struct Publication<M> {
     wal_target:Ghost<(int,Seq<u8>)>, group:Released<M>, journal:crate::journal_transition::Record, rows:Ghost<Seq<(ObjectId,Vec<u8>)>>,
@@ -309,8 +314,13 @@ fn publish_fresh<M:crate::positional_read::Media,S:crate::group_frontier::Buffer
     !(out matches Err(GraphError::Batch(Error::Identity(_)))),
     out matches Err(GraphError::Batch(e)) ==> exists|rs:Seq<(ObjectId,Vec<u8>)>| #[trigger] crate::hosted_kv_root_publication::canonical_rows(graph,rs,scheme) &&
         refused(rs,scheme,limit,compression@,e),
-    out matches Err(GraphError::StableReadback(media)) ==>
-        (target@)(media)==sink.wal_target() && media.image().take(base as int)==sink.buffered_image(),
+    out matches Err(GraphError::StableReadback(stable)) ==>
+        (target@)(stable.media)==sink.wal_target()
+        && stable.media.image().take(base as int)==sink.buffered_image()
+        && stable.descriptor.begin==base
+        && stable.descriptor.offset as int+stable.descriptor.length==stable.media.image().len()
+        && stable.descriptor.marker.counts.sequence==sequence
+        && stable.descriptor.marker.counts.roots==1,
 {
     let rows=match crate::hosted_kv_root_publication::fresh_rows(graph,table,version,scheme) {Ok(r)=>r,Err(e)=>return Err(GraphError::Closure(e))};
     let name=owner.encode();
@@ -563,7 +573,7 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, S: crate::g
     Ghost(levels): Ghost<Seq<Seq<crate::checkpoint_descent::Loaded>>>, Ghost(route): Ghost<Seq<int>>,
     Ghost(built): Ghost<Map<crate::ObjectId, crate::ObjectRecord>>,
     Ghost(source): Ghost<Seq<crate::checkpoint_entries::Row>>,
-    stable_readback: &mut Option<M>,
+    stable_readback: &mut Option<SyncedWal<M>>,
     predecessor: &crate::delta_writer::DeltaPredecessor, totals: crate::checkpoint_totals::NodeTotals,
     version: crate::ObjectFormatVersion, Ghost(rows): Ghost<Seq<crate::delta_mutation::Mutation>>,
 ) -> (out: Result<Option<u64>, u8>)
@@ -651,9 +661,13 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, S: crate::g
     ensures
         btree_map_inv(final(writer)),
         final(stable_readback).is_some() == (out == Err(7)),
-        *final(stable_readback) matches Some(media) ==>
-            (target@)(media) == sink.wal_target()
-            && media.image().take(base as int) == sink.buffered_image(),
+        *final(stable_readback) matches Some(stable) ==>
+            (target@)(stable.media) == sink.wal_target()
+            && stable.media.image().take(base as int) == sink.buffered_image()
+            && stable.descriptor.begin == base
+            && stable.descriptor.offset as int + stable.descriptor.length == stable.media.image().len()
+            && stable.descriptor.marker.counts.sequence == wal_sequence
+            && stable.descriptor.marker.counts.roots == 1,
         out matches Ok(Some(_)) ==> exists|publication: Publication<M>|
             #[trigger] wal_mount_flush_matches(&publication, prepared, owner_name@, sink.wal_target())
             && (target@)(publication.group.media) == sink.wal_target()
