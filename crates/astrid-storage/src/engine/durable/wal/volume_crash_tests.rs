@@ -769,6 +769,11 @@ fn run_watermark_block_phase(path: &std::path::Path, requested: &str) {
                 )
                 .await
                 .unwrap();
+            let root = engine.root(&SYSTEM_OWNER.to_owned()).unwrap().unwrap();
+            println!(
+                "ASTRID_SOURCE_SYSTEM_ROOT={}",
+                hex::encode(root.commit.as_bytes())
+            );
             store.close().await.unwrap();
             return;
         }
@@ -794,10 +799,20 @@ fn run_watermark_block_phase(path: &std::path::Path, requested: &str) {
         match phase {
             "before" => assert!(!successor),
             "wal-during-publish" => {},
-            "wal-after-publish" | "wal-publication-confirmed" | "wal-retirement-confirmed" => {
+            "source-retired"
+            | "wal-after-publish"
+            | "wal-publication-confirmed"
+            | "wal-retirement-confirmed" => {
                 assert!(successor);
             },
             _ => unreachable!("validated before opening the volume"),
+        }
+        if phase == "source-retired" {
+            assert_block_replay_wal_retired(volume.as_ref(), phase);
+            println!(
+                "ASTRID_SOURCE_SYSTEM_ROOT={}",
+                hex::encode(root.commit.as_bytes())
+            );
         }
         if phase.starts_with("wal-") {
             assert_block_replay_wal_retired(volume.as_ref(), phase);
@@ -1102,7 +1117,8 @@ fn prepare_block_replay_phase(path: &std::path::Path, phase: &str) -> bool {
     }
     match phase {
         "seed" => assert!(!path.exists(), "seed requires a fresh volume"),
-        "append"
+        "source-retired"
+        | "append"
         | "reclaim"
         | "before"
         | "during"

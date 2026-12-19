@@ -112,6 +112,7 @@ class ReplayLogTests(unittest.TestCase):
             }
             report = {
                 "scenario": "retained-wal", "trace_sha256": evidence_digest(trace),
+                "source_system_roots": {"predecessor": "0" * 64, "successor": "1" * 64},
                 "wal_prefix_sha256": evidence_digest(prefix),
                 "retired_state_sha256": evidence_digest(retired_state_path(trace)), "cases": [entry], "reopens_per_case": 2, "counts": {"wal-retirement": 1},
             }
@@ -134,6 +135,9 @@ class ReplayLogTests(unittest.TestCase):
                 entry["roots"] = ["successor", "successor"]
                 entry["system_root_commits"] = ["1" * 64, "2" * 64]
                 with self.assertRaisesRegex(RuntimeError, "unexpected System root commits"):
+                    check_coverage("unused", trace, report, "retained-wal")
+                entry["system_root_commits"] = ["2" * 64] * 2
+                with self.assertRaisesRegex(RuntimeError, "recovered System root differs from the source"):
                     check_coverage("unused", trace, report, "retained-wal")
                 entry["system_root_commits"] = ["1" * 64] * 2
                 entry["wal_present_before_recovery"] = [True, True]
@@ -169,6 +173,7 @@ class ReplayLogTests(unittest.TestCase):
                     }
                     report = {
                         "scenario": "retained-wal", "trace_sha256": evidence_digest(trace),
+                        "source_system_roots": {"predecessor": "0" * 64, "successor": "1" * 64},
                         "wal_prefix_sha256": evidence_digest(prefix),
                         "retired_state_sha256": evidence_digest(retired_state_path(trace)),
                         "cases": [case], "reopens_per_case": 2, "counts": {phase: 1},
@@ -207,6 +212,12 @@ class ReplayLogTests(unittest.TestCase):
             commit = f"ASTRID_SYSTEM_ROOT_COMMIT={'1' * 64}\n"
             log.write_text(before + (marker + watermark + commit + readback) * 2 + completed)
             check_replay_log(log, [case], "retained-wal")
+            source = {"predecessor": "0" * 64, "successor": "1" * 64}
+            with self.assertRaisesRegex(RuntimeError, "source System roots differ"):
+                check_replay_log(log, [case], "retained-wal", source)
+            anchors = "".join(f"ASTRID_SOURCE_SYSTEM_ROOT={value}\n" for value in source.values())
+            log.write_text(anchors + log.read_text())
+            check_replay_log(log, [case], "retained-wal", source)
 
     def test_torn_tail_plan_covers_every_entry_through_trim_publication(self):
         marks = {BEFORE: "12@0", WAL_TAIL_TRIMMED: "16@0"}

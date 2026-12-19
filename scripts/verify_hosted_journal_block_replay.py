@@ -72,7 +72,8 @@ def log_mapping(name, device, log_device):
 
 def fixture(binary, mountpoint, phase, *, prefix=None, watermark=False):
     wal_observation = phase.startswith(("wal-during-publish", "wal-after-publish", "wal-publication-confirmed", "wal-retirement-confirmed"))
-    observe = wal_observation or (
+    source_root = watermark and phase in ("seed", "source-retired")
+    observe = wal_observation or source_root or (
         phase.startswith("explicit-flush-") and phase != "explicit-flush-write"
     )
     args = [binary, "--ignored", "--exact", TEST]
@@ -98,6 +99,11 @@ def fixture(binary, mountpoint, phase, *, prefix=None, watermark=False):
     } else 0
     if result.returncode != expected:
         raise RuntimeError(f"{phase} returned {result.returncode}, expected {expected}")
+    if source_root:
+        commits = re.findall(r"^ASTRID_SOURCE_SYSTEM_ROOT=([0-9a-f]{64})$", result.stdout, re.M)
+        if len(commits) != 1:
+            raise RuntimeError(f"{phase} must report its exact source System root")
+        return commits[0]
     if wal_observation:
         roots = re.findall(r"^ASTRID_WAL_RECOVERED_ROOT=(predecessor|successor)$", result.stdout, re.M)
         wal = re.findall(r"^ASTRID_WAL_PRESENT_BEFORE_RECOVERY=(true|false)$", result.stdout, re.M)
@@ -256,6 +262,7 @@ def sparse_file(path, size):
 
 
 def qualify(binary, replay_log, trace, scratch, scenario, prefix):
+    source_system_roots = {}
     source = scratch / "source.img"
     copy = scratch / "replay.img"
     mountpoint = scratch / "mount"
@@ -271,8 +278,10 @@ def qualify(binary, replay_log, trace, scratch, scenario, prefix):
             with mounted(mapped, mountpoint, report=True):
                 if scenario == "torn-wal-tail":
                     fixture(binary, mountpoint, "tail-trim-prepare", prefix=prefix)
+                elif scenario == "retained-wal":
+                    source_system_roots["predecessor"] = fixture(binary, mountpoint, "seed", watermark=True)
                 elif scenario != "containment":
-                    fixture(binary, mountpoint, "seed", watermark=scenario == "retained-wal")
+                    fixture(binary, mountpoint, "seed")
                 run("sync", "-f", mountpoint)
                 run("dmsetup", "message", name, "0", "mark", BEFORE)
                 if scenario == "containment":
@@ -296,6 +305,7 @@ def qualify(binary, replay_log, trace, scratch, scenario, prefix):
                     fixture(binary, mountpoint, "wal-cut-after-retirement", watermark=True)
                     run("dmsetup", "message", name, "0", "mark", WAL_RETIRED)
                     fixture(binary, mountpoint, "wal-capture-retired-state", prefix=retired_state_path(trace), watermark=True)
+                    source_system_roots["successor"] = fixture(binary, mountpoint, "source-retired", watermark=True)
                 elif scenario == "explicit-flush":
                     fixture(binary, mountpoint, "explicit-flush-write")
                     run("dmsetup", "message", name, "0", "mark", AFTER)
@@ -358,6 +368,8 @@ def qualify(binary, replay_log, trace, scratch, scenario, prefix):
                     second_root, second_wal, second_commit = second
                     if first_root != second_root or first_commit != second_commit or second_wal:
                         raise RuntimeError(f"{phase} did not settle at the same recovered root")
+                    if first_commit != source_system_roots[first_root]:
+                        raise RuntimeError(f"{phase} recovered a different System root from the source")
                 elif first != second:
                     raise RuntimeError(f"{phase} changed its recovered state across reopens")
             case = {"entry": limit - 1, "phase": phase, "expectation": expectation}
@@ -373,7 +385,7 @@ def qualify(binary, replay_log, trace, scratch, scenario, prefix):
             print(f"ASTRID_REPLAY_COMPLETED={json.dumps(case, sort_keys=True)}", flush=True)
         finally:
             copy.unlink()
-    return completed
+    return completed, source_system_roots
 
 
 def retired_state_path(trace):
@@ -392,7 +404,7 @@ def completed_cases_from_log(log_path):
         return [json.loads(line[len(prefix):]) for line in log if line.startswith(prefix)]
 
 
-def check_replay_log(log_path, cases, scenario):
+def check_replay_log(log_path, cases, scenario, source_system_roots=None):
     if completed_cases_from_log(log_path) != cases:
         raise RuntimeError("completed cuts differ from the retained replay log")
     if scenario == "explicit-flush" and explicit_observations_by_cut(log_path) != cases:
@@ -405,6 +417,10 @@ def check_replay_log(log_path, cases, scenario):
     ]:
         raise RuntimeError("recovered WAL observations differ from the retained replay log")
     if scenario == "retained-wal":
+        if source_system_roots is not None:
+            source_commits = re.findall(r"^ASTRID_SOURCE_SYSTEM_ROOT=([0-9a-f]{64})$", log_path.read_text(), re.M)
+            if source_commits != [source_system_roots["predecessor"], source_system_roots["successor"]]:
+                raise RuntimeError("source System roots differ from the retained replay log")
         expected = [[] if case["expectation"] == "before" else [0, 1] for case in cases]
         observed = []
         commits_by_cut = []
@@ -509,6 +525,12 @@ def check_coverage(replay_log, trace, report, scenario):
         retired = retired_state_path(trace)
         if not retired.stat().st_size or report["retired_state_sha256"] != evidence_digest(retired):
             raise RuntimeError("coverage report identifies a different retired canonical state")
+        source_system_roots = report.get("source_system_roots")
+        if (not isinstance(source_system_roots, dict) or set(source_system_roots) != {"predecessor", "successor"}
+                or any(not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{64}", commit)
+                       for commit in source_system_roots.values())
+                or source_system_roots["predecessor"] == source_system_roots["successor"]):
+            raise RuntimeError("invalid source System roots")
         allowed_roots = {
             "before": (None,),
             "wal-during-publish": (["predecessor", "predecessor"], ["successor", "successor"]),
@@ -530,6 +552,8 @@ def check_coverage(replay_log, trace, report, scenario):
             if (not isinstance(commits, list) or len(commits) != 2 or commits[0] != commits[1]
                     or not isinstance(commits[0], str) or not re.fullmatch(r"[0-9a-f]{64}", commits[0])):
                 raise RuntimeError("unexpected System root commits across reopens")
+            if commits[0] != source_system_roots[case["roots"][0]]:
+                raise RuntimeError("recovered System root differs from the source")
             if case["phase"] == "wal-publication-confirmed" and not wal[0]:
                 raise RuntimeError("published WAL missing before recovery")
             if case["phase"] == "wal-retirement-confirmed" and wal[0]:
@@ -603,7 +627,7 @@ def main():
             raise RuntimeError("coverage report identifies a different replay tool")
         check_coverage(args.replay_log, args.trace_output, report, args.scenario)
         if args.check_replay_log is not None:
-            check_replay_log(args.check_replay_log, report["cases"], args.scenario)
+            check_replay_log(args.check_replay_log, report["cases"], args.scenario, report.get("source_system_roots"))
         print(f"Verified crash replay artifact coverage: {report['counts']}", flush=True)
         return
     if args.check_replay_log is not None:
@@ -625,7 +649,7 @@ def main():
     if args.scenario == "retained-wal" and retired_state_path(trace).exists():
         parser.error("the retired canonical state reference path must be new")
     with tempfile.TemporaryDirectory(prefix="astrid-block-") as scratch:
-        completed = qualify(binary, replay_log, trace, Path(scratch), args.scenario, prefix)
+        completed, source_system_roots = qualify(binary, replay_log, trace, Path(scratch), args.scenario, prefix)
     report = {
         "kernel": os.uname().release,
         "filesystem": "ext4",
@@ -641,6 +665,7 @@ def main():
         report["wal_prefix_sha256"] = evidence_digest(prefix)
     if args.scenario == "retained-wal":
         report["retired_state_sha256"] = evidence_digest(retired_state_path(trace))
+        report["source_system_roots"] = source_system_roots
     check_coverage(replay_log, trace, report, args.scenario)
     with trace.with_name(f"{trace.name}.coverage.json").open("x") as file:
         json.dump(report, file, indent=2)
