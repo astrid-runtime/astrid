@@ -7,6 +7,11 @@ from .common import replace_once
 
 def defects():
     yield (
+        "layered journal frame reader reports success without assembling the layers",
+        Path("verification/hosted_reclaim_crash/reclaimed_frame_reader.rs"),
+        lambda text: replace_once(text, "        read_layers(&layers,buffer)?;", "        let _=&layers;"),
+    )
+    yield (
         "recovered journal frame reader accepts an incomplete payload",
         Path("verification/hosted_reclaim_crash/reclaimed_frame_reader.rs"),
         lambda text: replace_once(

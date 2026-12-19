@@ -45,6 +45,10 @@ struct ReclaimedInput<'a,M:crate::hosted_volume_reclaim_region::ExtentInput> {
 }
 
 impl<'a,M:crate::hosted_volume_reclaim_region::ExtentInput> ReclaimedInput<'a,M> {
+    proof fn cursor_image(&self)
+        ensures <Self as crate::hosted_volume_read_cursor::RegionInput>::image(self)==self.copied@,
+    {}
+
     #[verifier::type_invariant]
     spec fn valid(self) -> bool {
         self.length>0 && self.physical as int+self.length<=self.media.image().len()
