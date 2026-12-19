@@ -12,6 +12,8 @@ from scripts.verify_hosted_journal_block_replay import (
     CONTAINMENT_APPENDED,
     CONTAINMENT_RETIRED,
     CONTAINMENT_RESET,
+    WAL_PUBLISHED,
+    WAL_RETIRED,
     WAL_TAIL_TRIMMED,
     check_coverage,
     check_replay_log,
@@ -126,6 +128,39 @@ class ReplayLogTests(unittest.TestCase):
                 entry["wal_present_before_recovery"] = [True, True]
                 with self.assertRaisesRegex(RuntimeError, "unexpected WAL presence"):
                     check_coverage("unused", trace, report, "retained-wal")
+
+    def test_retained_wal_checks_custody_at_the_two_confirmed_boundaries(self):
+        marks = {BEFORE: "12@0", WAL_PUBLISHED: "15@0", WAL_RETIRED: "18@0"}
+        with patch("scripts.verify_hosted_journal_block_replay.output",
+                   side_effect=lambda *flags: marks[flags[-1]]):
+            cuts = list(trace_limits("replayer", "trace.img", "retained-wal"))
+        self.assertEqual([limit for _, _, limit in cuts], list(range(13, 20)))
+        self.assertIn(("wal-publication-confirmed", "wal-after-publish", 16), cuts)
+        self.assertEqual(cuts[-1], ("wal-retirement-confirmed", "wal-after-publish", 19))
+
+        with TemporaryDirectory() as scratch:
+            trace = Path(scratch) / "trace.img"
+            trace.write_bytes(b"trace")
+            for phase, present, message in (
+                ("wal-publication-confirmed", True, "published WAL missing"),
+                ("wal-retirement-confirmed", False, "retired WAL still present"),
+            ):
+                with self.subTest(phase=phase):
+                    case = {
+                        "entry": 15, "phase": phase, "expectation": "wal-after-publish",
+                        "roots": ["successor", "successor"],
+                        "wal_present_before_recovery": [present, False],
+                    }
+                    report = {
+                        "scenario": "retained-wal", "trace_sha256": evidence_digest(trace),
+                        "cases": [case], "reopens_per_case": 2, "counts": {phase: 1},
+                    }
+                    with patch("scripts.verify_hosted_journal_block_replay.trace_limits",
+                               return_value=[(phase, "wal-after-publish", 16)]):
+                        check_coverage("unused", trace, report, "retained-wal")
+                        case["wal_present_before_recovery"] = [not present, False]
+                        with self.assertRaisesRegex(RuntimeError, message):
+                            check_coverage("unused", trace, report, "retained-wal")
 
     def test_torn_tail_plan_covers_every_entry_through_trim_publication(self):
         marks = {BEFORE: "12@0", WAL_TAIL_TRIMMED: "16@0"}

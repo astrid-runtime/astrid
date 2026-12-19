@@ -159,8 +159,10 @@ def trace_limits(replay_log, trace, scenario):
         yield "seed", "before", before + 1
         for entry in range(before + 1, published):
             yield "wal-publication", "wal-during-publish", entry + 1
-        for entry in range(published, retired + 1):
+        yield "wal-publication-confirmed", "wal-after-publish", published + 1
+        for entry in range(published + 1, retired):
             yield "wal-retirement", "wal-after-publish", entry + 1
+        yield "wal-retirement-confirmed", "wal-after-publish", retired + 1
         return
     after = find("--end-mark", AFTER)
     if scenario == "containment":
@@ -435,21 +437,25 @@ def check_coverage(replay_log, trace, report, scenario):
             raise RuntimeError("coverage report identifies a different committed WAL prefix")
     cases = report["cases"]
     if scenario == "retained-wal":
+        allowed_roots = {
+            "before": (None,),
+            "wal-during-publish": (["predecessor", "predecessor"], ["successor", "successor"]),
+            "wal-after-publish": (["successor", "successor"],),
+        }
         for case in cases:
-            allowed = {
-                "before": (None,),
-                "wal-during-publish": (["predecessor", "predecessor"], ["successor", "successor"]),
-                "wal-after-publish": (["successor", "successor"],),
-            }
-            if case.get("roots") not in allowed.get(case["expectation"], ()):
+            if case.get("roots") not in allowed_roots.get(case["expectation"], ()):
                 raise RuntimeError("unexpected recovered WAL roots")
             wal = case.get("wal_present_before_recovery")
             if case["expectation"] == "before":
-                valid_wal = wal is None
-            else:
-                valid_wal = isinstance(wal, list) and len(wal) == 2 and type(wal[0]) is bool and wal[1] is False
-            if not valid_wal:
+                if wal is not None:
+                    raise RuntimeError("unexpected WAL evidence for the seed image")
+                continue
+            if not isinstance(wal, list) or len(wal) != 2 or type(wal[0]) is not bool or wal[1] is not False:
                 raise RuntimeError("unexpected WAL presence across reopens")
+            if case["phase"] == "wal-publication-confirmed" and not wal[0]:
+                raise RuntimeError("published WAL missing before recovery")
+            if case["phase"] == "wal-retirement-confirmed" and wal[0]:
+                raise RuntimeError("retired WAL still present before recovery")
         cases = [
             {key: value for key, value in case.items() if key not in ("roots", "wal_present_before_recovery")}
             for case in cases
