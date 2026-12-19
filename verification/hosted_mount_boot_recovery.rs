@@ -809,14 +809,18 @@ proof fn wrapped_poll_matches_logical(
         cursor == logical_cursor % (u64::MAX as int + 1),
     ensures
         tail.wrapping_sub(cursor) == logical_tail - logical_cursor,
-        logical_tail - logical_cursor > capacity ==>
-            tail.wrapping_sub(capacity) == (logical_tail - capacity) % (u64::MAX as int + 1),
+        logical_tail - logical_cursor > capacity ==> {
+            &&& tail.wrapping_sub(capacity) == (logical_tail - capacity) % (u64::MAX as int + 1)
+            &&& tail.wrapping_sub(capacity).wrapping_sub(cursor)
+                == logical_tail - logical_cursor - capacity
+        },
 {
     wrapped_distance(logical_tail, logical_cursor);
     if logical_tail - logical_cursor > capacity {
         let oldest = logical_tail - capacity as int;
         let cycle = u64::MAX as int + 1;
         wrapped_distance(logical_tail, oldest);
+        wrapped_distance(oldest, logical_cursor);
         let encoded_oldest = (oldest % cycle) as u64;
         assert(tail.wrapping_sub(encoded_oldest) == capacity);
         assert(tail.wrapping_sub(capacity) == encoded_oldest);
