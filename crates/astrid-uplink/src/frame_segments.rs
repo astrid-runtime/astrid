@@ -97,6 +97,18 @@ pub(super) fn bounded_body_length(prefix: &[u8], limit: usize) -> (length: Resul
     if count as usize > limit { Err(count) } else { Ok(count as usize) }
 }
 
+/// Release the original body only at its declared read boundary.
+pub(super) fn complete_body(body: &[u8], delivered: usize, declared_length: usize)
+    -> (complete: Option<&[u8]>)
+    ensures complete == if delivered == declared_length && body.len() == declared_length {
+        Some(body)
+    } else {
+        None
+    },
+{
+    if delivered == declared_length && body.len() == declared_length { Some(body) } else { None }
+}
+
 /// A complete body borrows the original buffer and carries its consumption boundary.
 pub(super) enum Incoming<'a> {
     Incomplete,

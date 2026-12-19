@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "native reader releases a body before its declared read completes",
+        Path("crates/astrid-uplink/src/frame_segments.rs"),
+        lambda text: replace_once(
+            text,
+            "    if delivered == declared_length && body.len() == declared_length { Some(body) } else { None }",
+            "    if body.len() == declared_length { Some(body) } else { None }",
+        ),
+    )
+    yield (
         "native admin decoder ignores the selected compatibility payload",
         Path("crates/astrid-uplink/src/admin_reply.rs"),
         lambda text: replace_once(

@@ -636,6 +636,9 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
         assert(write_prefix_bytes(write_polls@, used as int) == (prefix@ + encoded@).len());
         assert(bytes.len() == 4 + body.len());
     };
+    let Some(body) = crate::native_frame_segments::complete_body(
+        body, body.len(), encoded.len(),
+    ) else { return Ok(None); };
     let decoded = crate::native_admin_reply::decode_payload(
         body, None,
         |value: &'a [u8]| -> (out: Result<(&'a str, Option<&'a str>, RetiredMountReplies), ()>)
