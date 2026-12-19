@@ -114,7 +114,10 @@ def fixture(binary, mountpoint, phase, *, prefix=None, watermark=False):
             raise RuntimeError("unexpected retired canonical byte observation from the native fixture")
         if watermark and result.stdout.splitlines().count("ASTRID_SYSTEM_WATERMARK_EXACT=true") != 1:
             raise RuntimeError("System watermark byte equality is missing from the native fixture")
-        return roots[0], wal[0] == "true"
+        commits = re.findall(r"^ASTRID_SYSTEM_ROOT_COMMIT=([0-9a-f]{64})$", result.stdout, re.M)
+        if watermark and len(commits) != 1:
+            raise RuntimeError("System root commit is missing from the native fixture")
+        return roots[0], wal[0] == "true", commits[0] if commits else None
     if observe:
         observations = re.findall(
             r"^ASTRID_EXPLICIT_FLUSH_OBJECT_PRESENT=(true|false)$", result.stdout, re.M
@@ -351,9 +354,9 @@ def qualify(binary, replay_log, trace, scratch, scenario, prefix):
                     else:
                         second = fixture(binary, mountpoint, reopened, prefix=reference, watermark=scenario == "retained-wal")
                 if expectation.startswith("wal-"):
-                    first_root, first_wal = first
-                    second_root, second_wal = second
-                    if first_root != second_root or second_wal:
+                    first_root, first_wal, first_commit = first
+                    second_root, second_wal, second_commit = second
+                    if first_root != second_root or first_commit != second_commit or second_wal:
                         raise RuntimeError(f"{phase} did not settle at the same recovered root")
                 elif first != second:
                     raise RuntimeError(f"{phase} changed its recovered state across reopens")
@@ -364,6 +367,7 @@ def qualify(binary, replay_log, trace, scratch, scenario, prefix):
                 case["records"] = [first, second]
             if expectation.startswith("wal-"):
                 case["roots"] = [first_root, second_root]
+                case["system_root_commits"] = [first_commit, second_commit]
                 case["wal_present_before_recovery"] = [first_wal, second_wal]
             completed.append(case)
             print(f"ASTRID_REPLAY_COMPLETED={json.dumps(case, sort_keys=True)}", flush=True)
@@ -403,19 +407,27 @@ def check_replay_log(log_path, cases, scenario):
     if scenario == "retained-wal":
         expected = [[] if case["expectation"] == "before" else [0, 1] for case in cases]
         observed = []
+        commits_by_cut = []
         reopen = 0
         for line in log_path.read_text().splitlines():
             if line.startswith("Replay through entry "):
                 observed.append([])
+                commits_by_cut.append([])
                 reopen = 0
             if line == "ASTRID_SYSTEM_WATERMARK_EXACT=true":
                 if not observed:
                     raise RuntimeError("System watermark observation precedes its replay cut")
                 observed[-1].append(reopen)
+            if line.startswith("ASTRID_SYSTEM_ROOT_COMMIT="):
+                if not commits_by_cut:
+                    raise RuntimeError("System root commit precedes its replay cut")
+                commits_by_cut[-1].append(line.removeprefix("ASTRID_SYSTEM_ROOT_COMMIT="))
             if line.startswith("ASTRID_WAL_PRESENT_BEFORE_RECOVERY="):
                 reopen += 1
         if observed != expected:
             raise RuntimeError("System watermark observations differ from the retained replay log")
+        if commits_by_cut != [case.get("system_root_commits", []) for case in cases]:
+            raise RuntimeError("System root commits differ from the retained replay log")
     if scenario == "containment":
         observations = [int(count) for count in re.findall(
             r"^ASTRID_CONTAINMENT_RECORDS=([012])$", log_path.read_text(), re.M
@@ -514,12 +526,16 @@ def check_coverage(replay_log, trace, report, scenario):
                 continue
             if not isinstance(wal, list) or len(wal) != 2 or type(wal[0]) is not bool or wal[1] is not False:
                 raise RuntimeError("unexpected WAL presence across reopens")
+            commits = case.get("system_root_commits")
+            if (not isinstance(commits, list) or len(commits) != 2 or commits[0] != commits[1]
+                    or not isinstance(commits[0], str) or not re.fullmatch(r"[0-9a-f]{64}", commits[0])):
+                raise RuntimeError("unexpected System root commits across reopens")
             if case["phase"] == "wal-publication-confirmed" and not wal[0]:
                 raise RuntimeError("published WAL missing before recovery")
             if case["phase"] == "wal-retirement-confirmed" and wal[0]:
                 raise RuntimeError("retired WAL still present before recovery")
         cases = [
-            {key: value for key, value in case.items() if key not in ("roots", "wal_present_before_recovery")}
+            {key: value for key, value in case.items() if key not in ("roots", "wal_present_before_recovery", "system_root_commits")}
             for case in cases
         ]
     if scenario == "containment":

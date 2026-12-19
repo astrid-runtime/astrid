@@ -81,8 +81,9 @@ class ReplayLogTests(unittest.TestCase):
                         lines = [f"Replay through entry {case['entry']}: {phase}, expect {expectation}\n"]
                         if scenario == "retained-wal":
                             case["roots"] = ["predecessor", "predecessor"]
+                            case["system_root_commits"] = ["1" * 64] * 2
                             case["wal_present_before_recovery"] = [False, False]
-                            lines += ["ASTRID_SYSTEM_WATERMARK_EXACT=true\nASTRID_WAL_RECOVERED_ROOT=predecessor\nASTRID_WAL_PRESENT_BEFORE_RECOVERY=false\n"] * 2
+                            lines += [f"ASTRID_SYSTEM_ROOT_COMMIT={'1' * 64}\nASTRID_SYSTEM_WATERMARK_EXACT=true\nASTRID_WAL_RECOVERED_ROOT=predecessor\nASTRID_WAL_PRESENT_BEFORE_RECOVERY=false\n"] * 2
                         if scenario == "explicit-flush":
                             case["object_present"] = [False, False]
                             lines += ["ASTRID_EXPLICIT_FLUSH_OBJECT_PRESENT=false\n"] * 2
@@ -107,6 +108,7 @@ class ReplayLogTests(unittest.TestCase):
                 "entry": 15, "phase": "wal-retirement",
                 "expectation": "wal-after-publish", "roots": ["successor", "successor"],
                 "wal_present_before_recovery": [True, False],
+                "system_root_commits": ["1" * 64] * 2,
             }
             report = {
                 "scenario": "retained-wal", "trace_sha256": evidence_digest(trace),
@@ -130,6 +132,10 @@ class ReplayLogTests(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, "unexpected recovered WAL roots"):
                         check_coverage("unused", trace, report, "retained-wal")
                 entry["roots"] = ["successor", "successor"]
+                entry["system_root_commits"] = ["1" * 64, "2" * 64]
+                with self.assertRaisesRegex(RuntimeError, "unexpected System root commits"):
+                    check_coverage("unused", trace, report, "retained-wal")
+                entry["system_root_commits"] = ["1" * 64] * 2
                 entry["wal_present_before_recovery"] = [True, True]
                 with self.assertRaisesRegex(RuntimeError, "unexpected WAL presence"):
                     check_coverage("unused", trace, report, "retained-wal")
@@ -159,6 +165,7 @@ class ReplayLogTests(unittest.TestCase):
                         "entry": 15, "phase": phase, "expectation": expectation,
                         "roots": ["successor", "successor"],
                         "wal_present_before_recovery": [present, False],
+                        "system_root_commits": ["1" * 64] * 2,
                     }
                     report = {
                         "scenario": "retained-wal", "trace_sha256": evidence_digest(trace),
@@ -180,6 +187,7 @@ class ReplayLogTests(unittest.TestCase):
                 "entry": 19, "phase": "wal-retirement-confirmed",
                 "expectation": "wal-retirement-confirmed", "roots": ["successor", "successor"],
                 "wal_present_before_recovery": [False, False],
+                "system_root_commits": ["1" * 64] * 2,
             }
             before = "Replay through entry 19: wal-retirement-confirmed, expect wal-retirement-confirmed\n"
             readback = "ASTRID_WAL_RECOVERED_ROOT=successor\nASTRID_WAL_PRESENT_BEFORE_RECOVERY=false\n"
@@ -194,6 +202,10 @@ class ReplayLogTests(unittest.TestCase):
                 check_replay_log(log, [case], "retained-wal")
             watermark = "ASTRID_SYSTEM_WATERMARK_EXACT=true\n"
             log.write_text(before + (marker + watermark + readback) * 2 + completed)
+            with self.assertRaisesRegex(RuntimeError, "System root commits differ"):
+                check_replay_log(log, [case], "retained-wal")
+            commit = f"ASTRID_SYSTEM_ROOT_COMMIT={'1' * 64}\n"
+            log.write_text(before + (marker + watermark + commit + readback) * 2 + completed)
             check_replay_log(log, [case], "retained-wal")
 
     def test_torn_tail_plan_covers_every_entry_through_trim_publication(self):
