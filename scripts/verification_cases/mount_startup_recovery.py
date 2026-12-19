@@ -7,6 +7,18 @@ from .common import replace_once
 
 def defects():
     yield (
+        "paged journal restart skips the retired key lookup",
+        Path("verification/hosted_wal_mount_startup.rs"),
+        lambda text: replace_once(
+            text,
+            "        let selected=retired_lookup_after_mount_registry_history(\n"
+            "            retired,namespace,retired_sequence,sequence,&table,\n"
+            "            Ghost(initial),Ghost(later),Ghost(observed_after),Ghost(shard),lookup,authorize,\n"
+            "        );",
+            "        let selected: Result<Option<L>, ()> = Ok(None);",
+        ),
+    )
+    yield (
         "mount registry lease observation discards a present row",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/requester.rs"),
         lambda text: replace_once(

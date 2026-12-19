@@ -434,7 +434,7 @@ impl ReplayedMountStartup {
     }
 
     /// Refuse mount management after publication and a prefix of later registry changes.
-    fn reject_retired_after_paged_journal<'a,X,H,M,D,C,Hash,Pin,Decode,HeaderRoot,Read,Acquire,Commit,L,Table,Publish,Advance,Lookup,Authorize,Principal,Session,Stamp,BeforePolicy,Policy,AfterPolicy,Directory>(
+    fn reject_retired_after_paged_journal<'a,X,H,M,D,C,Hash,Pin,Decode,HeaderRoot,Read,Acquire,Commit,L,Table,Guard,Publish,Advance,Get,CopyLease,Authorize,Principal,Session,Stamp,BeforePolicy,Policy,AfterPolicy,Directory>(
         self, regions:&BTreeMap<crate::hosted_volume_region_key::VolumeRegion,crate::hosted_reclaim_crash::PagedJournal<'_,X>>,
         key:&crate::hosted_volume_region_key::VolumeRegion,limit:u64,scheme:root_wire::Scheme,
         decode_owner:D,recode:C,hash:Hash,system:u64,
@@ -443,10 +443,10 @@ impl ReplayedMountStartup {
         retired:u128,retired_sequence:u64,lease:L,caller:&Principal,session:&Session,stamp:Stamp,
         submitted:u128,actual_topic:&str,expected_topic:&str,
         policy:Policy,retiring:bool,before_policy:BeforePolicy,after_policy:AfterPolicy,directory:Directory,
-        publish:Publish,advance:Advance,lookup:Lookup,authorize:Authorize,
+        publish:Publish,advance:Advance,get:Get,copy_lease:CopyLease,authorize:Authorize,
         Ghost(later):Ghost<Seq<crate::hosted_mount_admission::hosted_mount_registry_history::MountRegistryChange<L>>>,
         Ghost(observed_after):Ghost<int>,
-        Ghost(shard):Ghost<Map<u128,L>>,
+        Ghost(shard):Ghost<Map<u128,L>>, Ghost(value):Ghost<spec_fn(Guard)->L>,
         Ghost(container):Ghost<int>,Ghost(region):Ghost<Seq<u8>>,
     ) -> (out:Result<((Result<(),bool>,Result<(),bool>,Result<(),bool>),Ghost<(BTreeMap<u64,(RootState,u64)>,Option<Option<[u8;32]>>,Option<[u8;32]>,crate::mount_management_authority::MountGrants,Option<[u8;32]>)>),()>)
         where X:crate::hosted_volume_reclaim_region::ExtentInput,D:Fn(&[u8])->Option<u64>+Copy,
@@ -457,7 +457,8 @@ impl ReplayedMountStartup {
             Commit:FnOnce(Vec<u8>,Vec<u8>)->Result<bool,()>,
             Publish:FnOnce(u128,L)->Result<Table,()>,
             Advance:FnOnce(&Table)->Result<Table,()>,
-            Lookup:FnOnce(&Table,&u128)->Option<L>,Authorize:FnOnce(L)->Result<L,()>,
+            Get:FnOnce(&Table,&u128)->Option<Guard>,CopyLease:FnOnce(&Guard)->L,
+            Authorize:FnOnce(L)->Result<L,()>,
             Stamp:FnOnce(&Session)->Option<[u8;32]>,
             BeforePolicy:FnOnce(&Principal,[u8;32])->bool,
             Policy:FnOnce(&Principal,u128,Option<[u8;32]>)->Result<RestartMountPolicy<'a>,()>,
@@ -522,12 +523,16 @@ impl ReplayedMountStartup {
             forall|id:u128,first:&Table,table:&Table|
                 #![trigger publish.ensures((id,lease),Ok(*first)), advance.ensures((first,),Ok(*table))]
                 publish.ensures((id,lease),Ok(*first)) && advance.ensures((first,),Ok(*table)) ==> {
-                &&& lookup.requires((table,&retired))
+                &&& get.requires((table,&retired))
                 &&& shard.get(retired)==crate::hosted_mount_admission::hosted_mount_registry_history::mount_registry_after(
                     Map::<u128,L>::empty().insert(id,lease),later.take(observed_after)).get(retired)
-                &&& forall|row:Option<L>| #[trigger] lookup.ensures((table,&retired),row)
-                    ==> row==shard.get(retired)
             },
+            forall|table:&Table| #[trigger] get.ensures((table,&retired),None)
+                ==> !shard.contains_key(retired),
+            forall|table:&Table,guard:&Guard| #[trigger] get.ensures((table,&retired),Some(*guard))
+                ==> shard.get(retired)==Some(value(*guard)) && copy_lease.requires((guard,)),
+            forall|guard:&Guard,row:L| #[trigger] copy_lease.ensures((guard,),row)
+                ==> row==value(*guard),
         ensures
             retiring ==> out==Err(()),
             (submitted!=retired || actual_topic@!=expected_topic@) ==> out==Err(()),
@@ -561,14 +566,14 @@ impl ReplayedMountStartup {
                 &&& exists|id:u128,first:&Table,table:&Table|
                     #![trigger publish.ensures((id,lease),Ok(*first)), advance.ensures((first,),Ok(*table))]
                     publish.ensures((id,lease),Ok(*first)) && advance.ensures((first,),Ok(*table))
-                    && lookup.ensures((table,&retired),None)
+                    && get.ensures((table,&retired),None)
                     && ((id & 0x3fff_ffff_ffff_ffff) | (((id >> 64) & 3) << 62)) > self.floor.sequence as u128
                 &&& crate::hosted_journal_scan::recovered((witness@.0)@,selected.logical(),selected.extent_len(),
                     limit,scheme,decode_owner,recode,hash)
             },
     {
         use crate::hosted_mount_admission::hosted_mount_registry_history::{
-            mount_registry_after,retired_lookup_after_mount_registry_history,
+            mount_registry_after,observe_mount_shard,retired_lookup_after_mount_registry_history,
         };
         let (submitted,transport_uid)=crate::native_transport_identity::bind_ingress(submitted,session,stamp);
         let Ok((requested,transport_uid))=crate::admin_request_route::select(
@@ -609,14 +614,21 @@ impl ReplayedMountStartup {
         assert(publish.ensures((id,lease),Ok(first)));
         assert(advance.ensures((&first,),Ok(table)));
         assert(shard.get(retired)==mount_registry_after(initial,later.take(observed_after)).get(retired));
+        let lookup = |installed: &Table, key: &u128| -> (entry: Option<L>)
+            requires *installed == table, *key == retired,
+            ensures entry == shard.get(retired), entry.is_none() ==> get.ensures((installed,key),None),
+        {
+            observe_mount_shard(installed,key,get,copy_lease,Ghost(shard),Ghost(value))
+        };
         let selected=retired_lookup_after_mount_registry_history(
             retired,namespace,retired_sequence,sequence,&table,
             Ghost(initial),Ghost(later),Ghost(observed_after),Ghost(shard),lookup,authorize,
         );
+        assert(get.ensures((&table,&retired),None));
         assert(exists|published:u128,first:&Table,live:&Table|
             #![trigger publish.ensures((published,lease),Ok(*first)), advance.ensures((first,),Ok(*live))]
             publish.ensures((published,lease),Ok(*first)) && advance.ensures((first,),Ok(*live))
-            && lookup.ensures((live,&retired),None)
+            && get.ensures((live,&retired),None)
             && ((published & 0x3fff_ffff_ffff_ffff) | (((published >> 64) & 3) << 62)) > sequence as u128);
         let Ok(None)=selected else { return Err(()); };
         let status=crate::storage_lease_requester::require_live_entry(
