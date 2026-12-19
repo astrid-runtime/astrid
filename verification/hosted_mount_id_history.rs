@@ -279,20 +279,32 @@ fn replay_reservations(
 }
 
 /// Replay two boots using their own checked reservation attempts. A boot
-/// that reports a frontier below the prior committed sequence is refused.
+/// that supplies a missing, malformed, foreign or regressed durable row
+/// is refused by the same decoder used for live reservations.
 fn replay_post_restart_reservations(
     namespace: u64, initial: u64, first_attempts: &[ReservationAttempt],
-    recovered: u64, later_attempts: &[ReservationAttempt],
+    recovered_row: Option<&[u8]>, later_attempts: &[ReservationAttempt],
 ) -> (out: Option<(Vec<(u64, u128)>, Vec<(u64, u128)>)>)
     requires namespace < (1u64 << 58),
     ensures
-        out.is_some() == (reservation_frontier(first_attempts@, first_attempts@.len(), namespace, initial) <= recovered),
+        out.is_some() == match recovered_row {
+            Some(row) => match decoded_mount_watermark(row@) {
+                Some((owner, recovered)) => owner == namespace
+                    && reservation_frontier(first_attempts@, first_attempts@.len(), namespace, initial) <= recovered,
+                None => false,
+            },
+            None => false,
+        },
         out matches Some((first, later)) ==> forall|i: int, j: int|
             0 <= i < first@.len() && 0 <= j < later@.len()
             ==> (#[trigger] first@[i]).0 < (#[trigger] later@[j]).0
                 && first@[i].1 != later@[j].1,
 {
     let (committed, first) = replay_reservations(namespace, initial, first_attempts);
+    let Ok(Some((owner, recovered))) =
+        crate::mount_watermark_codec::read_mount_watermark_row(recovered_row)
+    else { return None; };
+    if owner != namespace { return None; }
     if recovered < committed { return None; }
     let (later_committed, later) = replay_reservations(namespace, recovered, later_attempts);
     proof {

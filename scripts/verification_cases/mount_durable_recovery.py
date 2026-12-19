@@ -10,6 +10,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "mount reservation replay accepts a foreign recovered namespace",
+            Path("verification/hosted_mount_id_history.rs"),
+            lambda text: replace_once(
+                text,
+                "    if owner != namespace { return None; }",
+                "",
+            ),
+        ),
+        (
             "mount reservation replay skips the recovered frontier check",
             Path("verification/hosted_mount_id_history.rs"),
             lambda text: replace_once(
