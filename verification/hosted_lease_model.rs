@@ -959,6 +959,63 @@ fn install_prepared_mount_for_requester<R, L, S, Requester, Insert, Start>(
     }
 }
 
+// A publication receipt requires the locked scope check and startup
+// of the exact prepared listener. Refusal sends that listener to rollback.
+fn publish_prepared_mount_for_requester<R, L, S, P, E, Requester, Insert, Start, Rollback>(
+    pending: Option<&mut crate::mount_reservation::Reservation<R>>,
+    same_mount: bool, same_registry: bool, state: S, listener: L, manifest: P,
+    same_requester: Requester, insert: Insert, start: Start, rejected: E, rollback: Rollback,
+) -> (published: Result<P, E>)
+    where Requester: FnOnce(&R) -> bool, Insert: FnOnce(&(S, L)),
+        Start: FnOnce((S, L)), Rollback: FnOnce(L),
+    requires
+        match pending {
+            Some(entry) => match *entry {
+                crate::mount_reservation::Reservation::Preparing(requester) =>
+                    same_requester.requires((&requester,)),
+                crate::mount_reservation::Reservation::Closed => true,
+            },
+            None => true,
+        },
+        insert.requires((&(state, listener),)),
+        insert.ensures((&(state, listener),), ()) ==> start.requires(((state, listener),)),
+        rollback.requires((listener,)),
+    ensures
+        published.is_ok() ==> published == Ok(manifest) && same_mount && same_registry
+            && insert.ensures((&(state, listener),), ()) && start.ensures(((state, listener),), ())
+            && match pending {
+                Some(entry) => match *entry {
+                    crate::mount_reservation::Reservation::Preparing(requester) =>
+                        same_requester.ensures((&requester,), true),
+                    crate::mount_reservation::Reservation::Closed => false,
+                },
+                None => false,
+            },
+        published.is_err() ==> published == Err(rejected) && rollback.ensures((listener,), ()),
+{
+    let install = |selected: L| -> (out: Result<(), L>)
+        requires selected == listener,
+        ensures
+            out.is_ok() ==> same_mount && same_registry
+                && insert.ensures((&(state, listener),), ())
+                && start.ensures(((state, listener),), ())
+                && match pending {
+                    Some(entry) => match *entry {
+                        crate::mount_reservation::Reservation::Preparing(requester) =>
+                            same_requester.ensures((&requester,), true),
+                        crate::mount_reservation::Reservation::Closed => false,
+                    },
+                    None => false,
+                },
+            out.is_err() ==> out == Err(listener),
+    {
+        install_prepared_mount_for_requester(
+            pending, same_mount, same_registry, state, selected, same_requester, insert, start,
+        )
+    };
+    publish_native_mount_after_preparation(Ok((listener, manifest)), install, rejected, rollback)
+}
+
 // A reservation refusal returns the exact listener even when retirement
 // races with publication. The checked publisher can therefore use that
 // same listener as its rollback subject.
