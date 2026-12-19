@@ -777,13 +777,14 @@ async fn check_administrative_sync_waiting_for_lock(cancel: bool) {
     assert!(state.dirty.load(Ordering::Acquire));
     let gate = hold_worker(&state);
     gate.release.add_permits(1);
-    let mut drained = std::pin::pin!(state.callbacks.close_and_drain());
+    let mut revocation = std::pin::pin!(revoke_lease(&kernel, &caller, true, lease.mount_id));
     let mut guard = Some(guard);
     {
         let mut sync = std::pin::pin!(sync_lease(&kernel, &caller, true, lease.mount_id));
         std::future::poll_fn(|cx| {
             assert!(sync.as_mut().poll(cx).is_pending());
-            assert!(drained.as_mut().poll(cx).is_pending());
+            assert!(revocation.as_mut().poll(cx).is_pending());
+            assert!(!state.is_live());
             std::task::Poll::Ready(())
         })
         .await;
@@ -793,19 +794,19 @@ async fn check_administrative_sync_waiting_for_lock(cancel: bool) {
         }
     }
 
-    tokio::time::timeout(std::time::Duration::from_secs(5), drained)
-        .await
-        .expect("sync must release callback admission without handing off the worker");
-    assert_eq!(gate.entered.available_permits(), 0);
-    assert!(state.dirty.load(Ordering::Acquire));
     if cancel {
         assert!(kernel.storage_mount_mutations.try_lock().is_err());
     }
     drop(guard);
-    assert!(kernel.storage_mount_mutations.try_lock().is_ok());
-    revoke_lease(&kernel, &caller, true, lease.mount_id)
+    let receipt = tokio::time::timeout(std::time::Duration::from_secs(5), revocation)
         .await
+        .expect("sync must release callback admission before revocation acknowledges")
         .unwrap();
+    assert_eq!(receipt.mount_id(), lease.mount_id);
+    assert_eq!(gate.entered.available_permits(), 0);
+    assert!(state.dirty.load(Ordering::Acquire));
+    assert!(kernel.storage_mount_mutations.try_lock().is_ok());
+    assert!(!kernel.storage_mounts.contains_key(&lease.mount_id));
 }
 
 #[derive(Clone, Copy)]
