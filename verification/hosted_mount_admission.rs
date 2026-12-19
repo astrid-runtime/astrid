@@ -648,7 +648,7 @@ pub(super) fn windows_mount_revocation_receipt<V>(
     endpoint: Result<u64, String>, callbacks: &State, connections: &State,
     callback_matches: bool, connection_matches: bool,
     id: u64, lease: u64, listener: u64, exit: &Result<V, ()>, current: Option<u64>,
-    drain_error: String, replaced: String, cleanup: Result<(), String>, removed: bool,
+    drain_error: String, replaced: String, cleanup: Result<(), String>, removed: bool, absent: bool,
     removal_error: String,
 ) -> (receipt: Result<u64, String>)
     ensures receipt == match endpoint {
@@ -662,7 +662,7 @@ pub(super) fn windows_mount_revocation_receipt<V>(
                     Some(other) if other != lease => Err(replaced),
                     Some(_) => match cleanup {
                         Err(error) => Err(error),
-                        Ok(()) => if removed { Ok(id) } else { Err(removal_error) },
+                        Ok(()) => if removed && absent { Ok(id) } else { Err(removal_error) },
                     },
                 }
             },
@@ -671,7 +671,7 @@ pub(super) fn windows_mount_revocation_receipt<V>(
     let endpoint_lease = endpoint?;
     crate::hosted_runtime_work::native_mount_revocation_receipt(
         callbacks, connections, callback_matches, connection_matches, endpoint_lease == lease, id, lease, listener,
-        exit, current, drain_error, replaced, cleanup, removed, true, removal_error,
+        exit, current, drain_error, replaced, cleanup, removed, absent, removal_error,
     )
 }
 
@@ -702,7 +702,7 @@ fn refuse_missing_mount_management<L>(
 fn revoked_mount_is_missing_after_unix_restart<V, P, Table, L, PendingEmpty, LiveEmpty, Lookup, Authorize>(
     callbacks: &State, connections: &State, callback_matches: bool, connection_matches: bool,
     id: u64, lease: u64, listener: u64, exit: &Result<V, ()>, current: Option<u64>,
-    drain_error: String, replaced: String, cleanup: Result<(), String>, removed: bool,
+    drain_error: String, replaced: String, cleanup: Result<(), String>, removed: bool, absent: bool,
     removal_error: String, pending: P, live: Table,
     pending_empty: PendingEmpty, live_empty: LiveEmpty, lookup: Lookup, authorize: Authorize,
     missing: String, revoke_missing: String, stale: String,
@@ -718,14 +718,14 @@ fn revoked_mount_is_missing_after_unix_restart<V, P, Table, L, PendingEmpty, Liv
             && callback_matches && connection_matches && exit.is_err() && listener == lease,
         result.is_ok() ==> match current {
             None => true,
-            Some(observed) => observed == lease && cleanup.is_ok() && removed,
+            Some(observed) => observed == lease && cleanup.is_ok() && removed && absent,
         },
         result matches Ok(Some(refused)) ==> refused == (Err(missing), Err(revoke_missing))
             && pending_empty.ensures((&pending,), true) && live_empty.ensures((&live,), true),
 {
     let receipt = crate::hosted_runtime_work::native_mount_revocation_receipt(
         callbacks, connections, callback_matches, connection_matches, true,
-        id, lease, listener, exit, current, drain_error, replaced, cleanup, removed, true, removal_error,
+        id, lease, listener, exit, current, drain_error, replaced, cleanup, removed, absent, removal_error,
     )?;
     assert(receipt == id);
     let selected = crate::lease_model::fresh_boot_mount_lookup(
@@ -740,7 +740,7 @@ fn revoked_mount_is_missing_after_unix_restart<V, P, Table, L, PendingEmpty, Liv
 fn revoked_mount_is_missing_after_windows_restart<V, P, Table, L, PendingEmpty, LiveEmpty, Lookup, Authorize>(
     endpoint: Result<u64, String>, callbacks: &State, connections: &State, callback_matches: bool, connection_matches: bool,
     id: u64, lease: u64, listener: u64, exit: &Result<V, ()>, current: Option<u64>,
-    drain_error: String, replaced: String, cleanup: Result<(), String>, removed: bool,
+    drain_error: String, replaced: String, cleanup: Result<(), String>, removed: bool, absent: bool,
     removal_error: String, pending: P, live: Table,
     pending_empty: PendingEmpty, live_empty: LiveEmpty, lookup: Lookup, authorize: Authorize,
     missing: String, revoke_missing: String, stale: String,
@@ -757,14 +757,14 @@ fn revoked_mount_is_missing_after_windows_restart<V, P, Table, L, PendingEmpty, 
             && callback_matches && connection_matches && endpoint == Ok(lease) && exit.is_err() && listener == lease,
         result.is_ok() ==> match current {
             None => true,
-            Some(observed) => observed == lease && cleanup.is_ok() && removed,
+            Some(observed) => observed == lease && cleanup.is_ok() && removed && absent,
         },
         result matches Ok(Some(refused)) ==> refused == (Err(missing), Err(revoke_missing))
             && pending_empty.ensures((&pending,), true) && live_empty.ensures((&live,), true),
 {
     let receipt = windows_mount_revocation_receipt(
         endpoint, callbacks, connections, callback_matches, connection_matches,
-        id, lease, listener, exit, current, drain_error, replaced, cleanup, removed, removal_error,
+        id, lease, listener, exit, current, drain_error, replaced, cleanup, removed, absent, removal_error,
     )?;
     assert(receipt == id);
     let selected = crate::lease_model::fresh_boot_mount_lookup(

@@ -79,7 +79,7 @@ fn revoke_after_sync_drain_trace<V>(
     callbacks: &mut State, connections: &State, peers: usize, trace: &[DrainStep],
     callback_matches: bool, connection_matches: bool, endpoint_matches: bool,
     id: u64, lease: u64, listener: u64, exit: &Result<V, ()>, current: Option<u64>,
-    drain_error: String, replaced: String, cleanup: Result<(), String>, removed: bool,
+    drain_error: String, replaced: String, cleanup: Result<(), String>, removed: bool, absent: bool,
     removal_error: String,
 ) -> (receipt: Result<u64, String>)
     requires
@@ -92,14 +92,14 @@ fn revoke_after_sync_drain_trace<V>(
             &&& connections.parts() == (true, 0usize)
             &&& callback_matches && connection_matches && endpoint_matches
             &&& exit.is_err() && listener == lease
-            &&& (current.is_none() || (current == Some(lease) && cleanup.is_ok() && removed))
+            &&& (current.is_none() || (current == Some(lease) && cleanup.is_ok() && removed && absent))
         },
 {
     let counted = observe_sync_drain_trace(callbacks, peers, trace);
     let Some((true, _, _, _)) = counted else { return Err(drain_error); };
     crate::hosted_runtime_work::native_mount_revocation_receipt(
         callbacks, connections, callback_matches, connection_matches, endpoint_matches,
-        id, lease, listener, exit, current, drain_error, replaced, cleanup, removed, true, removal_error,
+        id, lease, listener, exit, current, drain_error, replaced, cleanup, removed, absent, removal_error,
     )
 }
 

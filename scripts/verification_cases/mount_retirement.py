@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "Windows mount retirement reply ignores the final registry observation",
+            Path("verification/hosted_mount_admission.rs"),
+            lambda text: replace_once(
+                text,
+                "        exit, current, drain_error, replaced, cleanup, removed, absent, removal_error,",
+                "        exit, current, drain_error, replaced, cleanup, removed, true, removal_error,",
+            ),
+        ),
+        (
             "locked mount retirement omits the registry absence check",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
             lambda text: replace_once(
@@ -302,8 +311,8 @@ def defects():
             Path("verification/hosted_sync_drain_trace.rs"),
             lambda text: replace_once(
                 text,
-                "        id, lease, listener, exit, current, drain_error, replaced, cleanup, removed, true, removal_error,",
-                "        id, listener, listener, exit, current, drain_error, replaced, cleanup, removed, true, removal_error,",
+                "        id, lease, listener, exit, current, drain_error, replaced, cleanup, removed, absent, removal_error,",
+                "        id, listener, listener, exit, current, drain_error, replaced, cleanup, removed, absent, removal_error,",
             ),
         ),
         (
