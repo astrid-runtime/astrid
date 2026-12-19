@@ -480,6 +480,9 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
                 && write_prefix_bytes(write_polls@, used) == bytes.len()
                 && (forall|i: int| 1 <= i < used && #[trigger] write_polls@[i] is ProfileContended
                     ==> !(write_polls@[i - 1] is ProfileContended)))
+            && (exists|prefix: [u8; 4], payload: Seq<u8>| bytes@ == prefix@ + payload
+                && prefix@ == bytes@.take(4)
+                && crate::native_frame_segments::declared(prefix@) == payload.len())
             && exists|body: &'a [u8], topic: &'a str, id: &'a str, encoded: EncodedMountReply|
                 #![trigger decode.ensures((body,), Some((topic, Some(id), replies))), encode.ensures((&replies,), Some(encoded))]
                 decode.ensures((body,), Some((topic, Some(id), replies)))
@@ -670,6 +673,12 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
         return Ok(None);
     };
     assert(flush_completed(flush_polls@, flushed as int));
+    // The observed receive stream must contain the same prefix and body
+    // accepted by the guarded writer, including the four header bytes.
+    if bytes.len() < prefix.len() { return Ok(None); }
+    let (received_prefix, _) = bytes.split_at(prefix.len());
+    if received_prefix != prefix.as_slice() { return Ok(None); }
+    assert(received_prefix@ =~= prefix@);
     let crate::native_frame_segments::Incoming::Complete { body, consumed } =
         crate::native_frame_segments::incoming(bytes, limit) else { return Ok(None); };
     if consumed != bytes.len() {
@@ -679,6 +688,17 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
         return Ok(None);
     }
     assert(body@ == encoded@);
+    proof {
+        assert(received_prefix@ == bytes@.take(4));
+        assert(body@ == bytes@.skip(4));
+        assert(bytes@ =~= prefix@ + encoded@);
+    }
+    assert(exists|header: [u8; 4], payload: Seq<u8>| bytes@ == header@ + payload
+        && header@ == bytes@.take(4)
+        && crate::native_frame_segments::declared(header@) == payload.len()) by {
+        assert(crate::native_frame_segments::declared(prefix@) == encoded.len());
+        assert(bytes@ == prefix@ + encoded@);
+    }
     assert(mount_reply_frame_body(bytes, limit, body));
     assert(exists|n: int| 0 < n <= write_polls.len()
         && #[trigger] write_prefix_authorized(write_polls@, n)

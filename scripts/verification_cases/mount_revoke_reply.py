@@ -7,6 +7,13 @@ from .common import replace_once
 
 def defects():
     yield (
+        "mount reply accepts uncorrelated received header bytes",
+        Path("verification/hosted_mount_reply_delivery.rs"),
+        lambda text: replace_once(
+            text, "    if received_prefix != prefix.as_slice() { return Ok(None); }", "",
+        ),
+    )
+    yield (
         "mount reply read trace accepts different bytes of the same length",
         Path("verification/hosted_mount_reply_delivery.rs"),
         lambda text: replace_once(
