@@ -527,4 +527,47 @@ fn cleanup_paths_belong_to_the_retired_lease(lease: &(u64, u64, u64)) -> (paths:
     )
 }
 
+// Compose lease-owned path selection with the filesystem sequence used by
+// guarded native retirement. The adapters report effects on these inputs.
+fn cleanup_runs_on_the_retired_lease_paths<'a, Unlink, Prepare, Manifest, Directory>(
+    lease: &'a (u64, u64, u64), unlink: Unlink, prepare: Prepare, manifest: Manifest, directory: Directory,
+) -> (result: Result<(), String>)
+    where Unlink: FnOnce(&u64) -> Result<(), String>, Prepare: FnOnce(&u64) -> Result<(), String>,
+        Manifest: FnOnce(&u64) -> Result<(), String>, Directory: FnOnce(&u64) -> Result<(), String>,
+    requires
+        unlink.requires((&lease.2,)),
+        unlink.ensures((&lease.2,), Ok(())) ==> prepare.requires((&lease.1,)),
+        unlink.ensures((&lease.2,), Ok(())) && prepare.ensures((&lease.1,), Ok(()))
+            ==> manifest.requires((&lease.1,)),
+        unlink.ensures((&lease.2,), Ok(())) && prepare.ensures((&lease.1,), Ok(()))
+            && manifest.ensures((&lease.1,), Ok(())) ==> directory.requires((&lease.1,)),
+    ensures result.is_ok() ==> unlink.ensures((&lease.2,), Ok(()))
+        && prepare.ensures((&lease.1,), Ok(()))
+        && manifest.ensures((&lease.1,), Ok(()))
+        && directory.ensures((&lease.1,), result),
+{
+    let remove = |root: &u64, endpoint: &u64| -> (removed: Result<(), String>)
+        requires root == &lease.1, endpoint == &lease.2,
+        ensures removed.is_ok() ==> unlink.ensures((endpoint,), Ok(()))
+            && prepare.ensures((root,), Ok(()))
+            && manifest.ensures((root,), Ok(()))
+            && directory.ensures((root,), removed),
+    {
+        crate::mount_retirement::cleanup_mount_resources(
+            root, endpoint, unlink, prepare, manifest, directory,
+        )
+    };
+    let select = |selected: &'a (u64, u64, u64)| -> (paths: (&'a u64, &'a u64))
+        ensures paths == (&selected.1, &selected.2),
+    { (&selected.1, &selected.2) };
+    let result = crate::mount_retirement::remove_selected_paths(lease, select, remove);
+    proof {
+        let (root, endpoint) = choose|root: &u64, endpoint: &u64|
+            #[trigger] select.ensures((lease,), (root, endpoint))
+            && #[trigger] remove.ensures((root, endpoint), result);
+        assert(root == &lease.1 && endpoint == &lease.2);
+    }
+    result
+}
+
 }

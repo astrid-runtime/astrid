@@ -16,6 +16,15 @@ def defects():
         ),
     )
     yield (
+        "mount resource cleanup removes the endpoint as the resource directory",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda text: replace_once(
+            text,
+            "    let result = directory(root);",
+            "    let result = directory(endpoint);",
+        ),
+    )
+    yield (
         "guarded mount retirement acknowledges without observing or removing",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
         lambda text: replace_once(
