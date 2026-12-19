@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "mount reply flush treats a pending poll as completion",
+        Path("verification/hosted_mount_reply_delivery.rs"),
+        lambda text: replace_once(
+            text,
+            "                if status == Ok(Some(())) && result == Ok(Some(())) {",
+            "                if status.is_ok() {",
+        ),
+    )
+    yield (
         "native writer retries a second profile contention",
         Path("crates/astrid-uplink/src/native/transport_identity.rs"),
         lambda text: replace_once(
@@ -147,8 +156,8 @@ def defects():
         Path("verification/hosted_mount_reply_delivery.rs"),
         lambda text: replace_once(
             text,
-            "    let flushed = crate::hosted_broker_reply::poll_mount_sync_flush(&frame, scope_live, !device_live, flush);",
-            "    let flushed = Some(Ok::<Option<()>, u8>(Some(())));",
+            "    let Some(flushed) = flush_scoped_mount_reply(&frame, flush_polls) else {\n        return Ok(None);\n    };",
+            "    let flushed = 0usize;",
         ),
     )
     yield (

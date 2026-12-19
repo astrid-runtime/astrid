@@ -353,6 +353,60 @@ async fn contended_hosted_poll_checks_fresh_authority_once_before_touching_the_s
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn contended_hosted_flush_rechecks_authority_before_touching_the_socket() {
+    use tokio::io::AsyncWriteExt as _;
+
+    let uid = PrincipalUid::from_bytes([1; 32]);
+    let identity = identity(uid);
+    let registry = DeviceSessions::default();
+    let session = session_for(&registry, &identity);
+    for allowed in [true, false] {
+        let live = Arc::new(Mutex::new(true));
+        let gate = Arc::clone(&live);
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let checks = Arc::clone(&attempts);
+        let authority = PrincipalAuthority::with_checked_device_scope(
+            Arc::new(move |_| Some(uid)),
+            Arc::new(move |_, _, _, poll| {
+                let guard = gate.lock().unwrap();
+                if checks.fetch_add(1, Ordering::Relaxed) == 0 {
+                    return WriteScopeOutcome::ProfileContended;
+                }
+                if *guard {
+                    poll();
+                }
+                WriteScopeOutcome::Checked
+            }),
+        );
+        let flushes = Arc::new(AtomicUsize::new(0));
+        let socket = RecordingSocket {
+            live: Arc::clone(&live),
+            writes: Arc::new(AtomicUsize::new(0)),
+            flushes: Arc::clone(&flushes),
+            shutdowns: Arc::new(AtomicUsize::new(0)),
+            suspend_body: false,
+            suspend_flush: false,
+        };
+        let mut writer = ScopedWriter::new(socket, &identity, Some(&authority), Some(&session));
+        let mut flush = pin!(writer.flush());
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(flush.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(attempts.load(Ordering::Relaxed), 1);
+        assert_eq!(flushes.load(Ordering::Relaxed), 0);
+
+        *live.lock().unwrap() = allowed;
+        let result = flush.await;
+        assert_eq!(attempts.load(Ordering::Relaxed), 2);
+        assert_eq!(flushes.load(Ordering::Relaxed), usize::from(allowed));
+        if allowed {
+            result.unwrap();
+        } else {
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        }
+    }
+}
+
 #[test]
 fn signed_socket_poll_passes_the_captured_registration_to_the_host_scope() {
     let uid = PrincipalUid::from_bytes([1; 32]);

@@ -138,7 +138,85 @@ fn write_scoped_mount_reply<'a>(
     if frame.next_write().is_some() { None } else { Some((frame, used)) }
 }
 
-fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, Cleanup, Remove, Missing, ReadAfter, Get, CopyLease, Authorize, Encode, Flush, Decode>(
+#[derive(Clone, Copy)]
+enum MountFlushPoll {
+    ProfileContended,
+    Scoped { scope_live: bool, device_live: bool, result: Result<Option<()>, u8> },
+}
+
+spec fn flush_prefix_waits(polls: Seq<MountFlushPoll>, used: int) -> bool
+    decreases used,
+{
+    if used <= 0 {
+        true
+    } else {
+        let waits = match polls[used - 1] {
+            MountFlushPoll::ProfileContended => used == 1 || !(polls[used - 2] is ProfileContended),
+            MountFlushPoll::Scoped { scope_live, device_live, result } =>
+                scope_live && device_live && result == Ok(None),
+        };
+        waits && flush_prefix_waits(polls, used - 1)
+    }
+}
+
+spec fn flush_completed(polls: Seq<MountFlushPoll>, index: int) -> bool {
+    &&& 0 <= index < polls.len()
+    &&& flush_prefix_waits(polls, index)
+    &&& match polls[index] {
+        MountFlushPoll::Scoped { scope_live, device_live, result } =>
+            scope_live && device_live && result == Ok(Some(())),
+        MountFlushPoll::ProfileContended => false,
+    }
+}
+
+/// A completed frame is released only after a fresh authorized flush succeeds.
+fn flush_scoped_mount_reply(
+    frame: &crate::native_frame_segments::FrameSegments<'_>, polls: &[MountFlushPoll],
+) -> (out: Option<usize>)
+    requires frame.remaining().len() == 0,
+    ensures out matches Some(index) ==> flush_completed(polls@, index as int),
+{
+    let mut index = 0;
+    let mut retrying = false;
+    while index < polls.len()
+        invariant
+            frame.remaining().len() == 0,
+            index <= polls.len(),
+            retrying == (index > 0 && polls@[index - 1] is ProfileContended),
+            flush_prefix_waits(polls@, index as int),
+        decreases polls.len() - index,
+    {
+        let sample = polls[index];
+        assert(sample == polls@[index as int]);
+        match sample {
+            MountFlushPoll::ProfileContended => {
+                if !crate::native_transport_identity::retry_profile_contention(true, true, retrying) {
+                    return None;
+                }
+                retrying = true;
+            },
+            MountFlushPoll::Scoped { scope_live, device_live, result } => {
+                retrying = false;
+                let status = crate::hosted_broker_reply::poll_mount_sync_flush(frame, scope_live, !device_live,
+                    || -> (out: Result<Option<()>, u8>) ensures out == result { result })?;
+                assert(scope_live && device_live && status == result);
+                if status == Ok(Some(())) && result == Ok(Some(())) {
+                    assert(flush_completed(polls@, index as int));
+                    return Some(index);
+                }
+                if status != Ok(None) || result != Ok(None) {
+                    return None;
+                }
+            },
+        }
+        proof { reveal_with_fuel(flush_prefix_waits, 2); }
+        assert(flush_prefix_waits(polls@, (index as int) + 1));
+        index += 1;
+    }
+    None
+}
+
+fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, Cleanup, Remove, Missing, ReadAfter, Get, CopyLease, Authorize, Encode, Decode>(
     retired: u128, allocation: u64, table: &Table, guard: &Guard, replaced: String,
     lookup: Lookup, cleanup: Cleanup, remove: Remove, missing: Missing, read_after: ReadAfter,
     Ghost(before): Ghost<Map<u128, u64>>, Ghost(expected_after): Ghost<Map<u128, u64>>,
@@ -159,7 +237,7 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     offered: &crate::native_recipient::Address<'_>, socket: &crate::native_recipient::Address<'_>,
     socket_uid: Option<&[u8; 32]>, current_uid: Option<&[u8; 32]>,
     captured_uid: Option<&[u8; 32]>, require_uid: bool,
-    scope_live: bool, device_live: bool, flush: Flush,
+    flush_polls: &[MountFlushPoll],
     response_topic: &str, request_id: &str, encode: Encode, decode: Decode,
 ) -> (result: Result<Option<(Result<(), String>, Result<(), String>, Result<(), String>)>, String>)
     where Lookup: FnOnce(&Table, &Guard, &u128) -> Option<u64>,
@@ -169,7 +247,6 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
         Get: FnOnce(&Table, &u128) -> Option<Row>, CopyLease: FnOnce(&Row) -> u64,
         Authorize: FnOnce(u64) -> Result<u64, String>,
         Encode: FnOnce(&RetiredMountReplies) -> Option<EncodedMountReply>,
-        Flush: FnOnce() -> Result<Option<()>, u8>,
         Decode: FnOnce(&'a [u8]) -> Option<(&'a str, Option<&'a str>, RetiredMountReplies)>,
     requires
         queue.consistent(),
@@ -182,7 +259,6 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
             (None, None) => true,
             _ => false,
         },
-        scope_live && device_live ==> flush.requires(()),
         forall|body: &'a [u8]| mount_reply_frame_body(bytes, limit, body)
             ==> #[trigger] decode.requires((body,)),
         encode.requires((&(Err(missing_mount), Err(missing_sync), Err(missing_revoke)),)),
@@ -220,8 +296,7 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
                 retired,
             ) == Some(value(*row)),
     ensures result.is_ok() ==> {
-        &&& result matches Ok(Some(replies)) ==> scope_live && device_live
-            && (response_topic.spec_bytes() == b"astrid.v1.admin.response.storage.mount.status"@
+        &&& result matches Ok(Some(replies)) ==> (response_topic.spec_bytes() == b"astrid.v1.admin.response.storage.mount.status"@
                 || response_topic.spec_bytes() == b"astrid.v1.admin.response.storage.mount.sync"@
                 || response_topic.spec_bytes() == b"astrid.v1.admin.response.storage.mount.revoke"@)
             && !b"astrid.v1.response."@.is_prefix_of(response_topic.spec_bytes())
@@ -241,7 +316,7 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
                     && (match captured_uid { Some(target) => target@ == uid@, None => true }),
                 None => !require_uid && captured_uid.is_none(),
             })
-            && flush.ensures((), Ok(Some(())))
+            && (exists|i: int| #[trigger] flush_completed(flush_polls@, i))
             && replies == (Err(missing_mount), Err(missing_sync), Err(missing_revoke))
             && (exists|used: int| 0 < used <= write_polls.len()
                 && #[trigger] write_prefix_authorized(write_polls@, used)
@@ -420,15 +495,10 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     if frame.next_write().is_some() {
         return Ok(None);
     }
-    let flushed = crate::hosted_broker_reply::poll_mount_sync_flush(&frame, scope_live, !device_live, flush);
-    let Some(status) = flushed else {
+    let Some(flushed) = flush_scoped_mount_reply(&frame, flush_polls) else {
         return Ok(None);
     };
-    assert(scope_live && device_live && flush.ensures((), status));
-    if status != Ok(Some(())) {
-        return Ok(None);
-    };
-    assert(flush.ensures((), Ok(Some(()))));
+    assert(flush_completed(flush_polls@, flushed as int));
     let crate::native_frame_segments::Incoming::Complete { body, consumed } =
         crate::native_frame_segments::incoming(bytes, limit) else { return Ok(None); };
     if consumed != bytes.len() {
