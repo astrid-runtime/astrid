@@ -67,7 +67,7 @@ pub(super) async fn dispatch(
             let captured =
                 authorization.and_then(|request| request.mount_requester.map(|uid| uid.0));
             let Some((requester, mount_id, cross_owner)) =
-                authority::sync_inputs(captured, mount_id, &grants)
+                authority::mutation_inputs(captured, mount_id, &grants)
             else {
                 return AdminResponseBody::Error(
                     "storage mount sync requires captured requester authorization".to_owned(),
@@ -87,7 +87,11 @@ pub(super) async fn dispatch(
             )
         },
         AdminRequestKind::StorageMountRevoke { mount_id } => {
-            let Some(requester) = authorization.and_then(|request| request.mount_requester) else {
+            let captured =
+                authorization.and_then(|request| request.mount_requester.map(|uid| uid.0));
+            let Some((requester, mount_id, cross_owner)) =
+                authority::mutation_inputs(captured, mount_id, &grants)
+            else {
                 return AdminResponseBody::Error(
                     "storage mount revoke requires captured requester authorization".to_owned(),
                 );
@@ -95,8 +99,8 @@ pub(super) async fn dispatch(
             let result = crate::storage_mount::revoke_admitted_lease(
                 kernel,
                 caller,
-                requester.0,
-                grants.allows_cross_owner(true),
+                requester,
+                cross_owner,
                 mount_id,
             )
             .await;

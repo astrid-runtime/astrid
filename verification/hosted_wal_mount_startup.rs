@@ -353,12 +353,13 @@ impl ReplayedMountStartup {
         decode_owner:D,recode:C,hash:Hash,system:u64,
         candidate:BTreeMap<u64,RootState>,acquire:Acquire,pin:Pin,
         decode:Decode,header_root:HeaderRoot,read:Read,observed:(u64,u64),commit:Commit,
-        retired:u128,retired_sequence:u64,lease:L,publish:Publish,advance:Advance,lookup:Lookup,authorize:Authorize,
+        retired:u128,retired_sequence:u64,lease:L,captured:Option<Option<[u8;32]>>,
+        grants:&crate::mount_management_authority::MountGrants,publish:Publish,advance:Advance,lookup:Lookup,authorize:Authorize,
         Ghost(later):Ghost<Seq<crate::hosted_mount_admission::hosted_mount_registry_history::MountRegistryChange<L>>>,
         Ghost(observed_after):Ghost<int>,
         Ghost(shard):Ghost<Map<u128,L>>,
         Ghost(container):Ghost<int>,Ghost(region):Ghost<Seq<u8>>,
-    ) -> (out:Result<((Result<(),()>,Result<(),()>,Result<(),()>),Ghost<BTreeMap<u64,(RootState,u64)>>),()>)
+    ) -> (out:Result<((Result<(),bool>,Result<(),bool>,Result<(),bool>),Ghost<BTreeMap<u64,(RootState,u64)>>),()>)
         where X:crate::hosted_volume_reclaim_region::ExtentInput,D:Fn(&[u8])->Option<u64>+Copy,
             C:Fn(&u64)->Vec<u8>+Copy,Hash:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
             Pin:FnOnce(&u64)->M,Decode:FnOnce(u64,RootState,M)->Result<H,()>,
@@ -414,7 +415,7 @@ impl ReplayedMountStartup {
         ensures
             out matches Ok((result,witness)) ==> regions@.contains_key(*key) && {
                 let selected=regions@[*key];
-                &&& result==(Err(()),Err(()),Err(()))
+                &&& result==(Err(false),Err(captured.is_none()),Err(captured.is_none()))
                 &&& exists|id:u128,first:&Table,table:&Table|
                     #![trigger publish.ensures((id,lease),Ok(*first)), advance.ensures((first,),Ok(*table))]
                     publish.ensures((id,lease),Ok(*first)) && advance.ensures((first,),Ok(*table))
@@ -454,23 +455,31 @@ impl ReplayedMountStartup {
         let status=crate::storage_lease_requester::require_live_entry(
             Ok(None),|| (),(),|_:&L| -> (live:bool) requires false { false },
         );
-        let sync=crate::storage_lease_requester::begin_sync(
-            Ok(None),|| (),(),|_:&L| -> (live:bool) requires false { false },
-            |_:&L| -> (permit:Option<()>) requires false { None },|| (),
-        );
-        let revoke=crate::mount_retirement::retirement_target(Ok(None),|| ());
         let status=crate::mount_retirement::render_management_result(
-            status,|_:L| -> (reply:Result<(),()>) requires false { Ok(()) },
-            |_:()| -> (reply:Result<(),()>) ensures reply==Err(()) { Err(()) },
+            status,|_:L| -> (reply:Result<(),bool>) requires false { Ok(()) },
+            |_:()| -> (reply:Result<(),bool>) ensures reply==Err(false) { Err(false) },
         );
-        let sync=crate::mount_retirement::render_management_result(
-            sync,|_:(L,())| -> (reply:Result<(),()>) requires false { Ok(()) },
-            |_:()| -> (reply:Result<(),()>) ensures reply==Err(()) { Err(()) },
-        );
-        let revoke=crate::mount_retirement::render_management_result(
-            revoke,|_:L| -> (reply:Result<(),()>) requires false { Ok(()) },
-            |_:()| -> (reply:Result<(),()>) ensures reply==Err(()) { Err(()) },
-        );
+        let (sync,revoke)=match crate::mount_management_authority::mutation_inputs(captured,retired,grants) {
+            None => (Err(true),Err(true)),
+            Some((requester,requested,cross_owner)) => {
+                assert(captured==Some(requester) && requested==retired && cross_owner==(grants.full || grants.write));
+                let sync=crate::storage_lease_requester::begin_sync(
+                    Ok(None),|| (),(),|_:&L| -> (live:bool) requires false { false },
+                    |_:&L| -> (permit:Option<()>) requires false { None },|| (),
+                );
+                let revoke=crate::mount_retirement::retirement_target(Ok(None),|| ());
+                (
+                    crate::mount_retirement::render_management_result(
+                        sync,|_:(L,())| -> (reply:Result<(),bool>) requires false { Ok(()) },
+                        |_:()| -> (reply:Result<(),bool>) ensures reply==Err(false) { Err(false) },
+                    ),
+                    crate::mount_retirement::render_management_result(
+                        revoke,|_:L| -> (reply:Result<(),bool>) requires false { Ok(()) },
+                        |_:()| -> (reply:Result<(),bool>) ensures reply==Err(false) { Err(false) },
+                    ),
+                )
+            },
+        };
         Ok(((status,sync,revoke),witness))
     }
 

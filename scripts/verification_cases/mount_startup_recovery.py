@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "post-restart revoke waives the captured requester gate",
+        Path("verification/hosted_wal_mount_startup.rs"),
+        lambda text: replace_once(
+            text,
+            "            None => (Err(true),Err(true)),",
+            "            None => (Err(true),Err(false)),",
+        ),
+    )
+    yield (
         "post-restart sync claims success for an absent retired mount",
         Path("verification/hosted_wal_mount_startup.rs"),
         lambda text: replace_once(

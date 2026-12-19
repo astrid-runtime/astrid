@@ -20,9 +20,9 @@ impl MountGrants {
     }
 }
 
-/// Bind the signed requester and requested mount to the sync handler inputs.
+/// Bind the captured requester, requested mount and write authority for sync and revoke.
 #[expect(clippy::option_option, reason = "distinguish non-mount admission from a mount without a UID")]
-pub(super) fn sync_inputs<U, K>(
+pub(super) fn mutation_inputs<U, K>(
     requester: Option<Option<U>>, mount_id: K, grants: &MountGrants,
 ) -> (out: Option<(Option<U>, K, bool)>)
     ensures out == match requester {

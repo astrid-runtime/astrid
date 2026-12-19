@@ -853,7 +853,7 @@ fn first_retired_mount_sync_at_native_ingress<K, Uid: Copy, Device: Copy, Bus, T
             };
             assert(admitted == captured);
             let Some((_, mount_id, _)) =
-                crate::mount_management_authority::sync_inputs(admitted, requested_id, grants)
+                crate::mount_management_authority::mutation_inputs(admitted, requested_id, grants)
             else { return Err(unauthorized); };
             let table = table_of(kernel, bus);
             assert(mount_id == retired_id);
