@@ -312,6 +312,15 @@ def defects():
             ),
         ),
         (
+            "WAL mount receipt uses a peer submission's descriptor",
+            Path("verification/hosted_wal_prepared_batch.rs"),
+            lambda text: replace_once(
+                text,
+                "    let row = entries.remove(index);",
+                "    let row = entries.remove(0);",
+            ),
+        ),
+        (
             "WAL mount watermark reports success after receipt delivery is lost",
             Path("verification/hosted_wal_prepared_batch.rs"),
             lambda text: replace_once(

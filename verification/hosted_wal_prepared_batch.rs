@@ -352,6 +352,23 @@ fn acknowledge_published_root<M:crate::positional_read::Media>(
     crate::commit_outcome::Acknowledged::new(outcome,Some(publication.group.descriptor))
 }
 
+/// Select the exact submitter and descriptor from the production batch pairing.
+fn select_wal_mount_submission<P, R, W>(
+    batch: crate::group_frontier::Published<Vec<crate::group_receipt::Accepted<P, R, ()>>>,
+    descriptors: Vec<W>, index: usize,
+) -> (out: Option<crate::group_receipt::Accepted<(P, Option<W>), R, ()>>)
+    requires index < batch.batch().len(),
+    ensures
+        out.is_some() == (descriptors.len() == batch.batch().len()),
+        out matches Some(row) ==> row.receipt == batch.batch()@[index as int].receipt
+            && row.prepared == (batch.batch()@[index as int].prepared, Some(descriptors@[index as int])),
+{
+    let paired = crate::group_receipt::pair_publications(batch, Some(descriptors)).ok()?;
+    let mut entries = paired.into_batch();
+    let row = entries.remove(index);
+    Some(row)
+}
+
 /// Release the advancing watermark only through the root and descriptor
 /// returned by the checked WAL publication.
 fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media>(
@@ -388,7 +405,15 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media>(
 {
     use crate::group_receipt::{Action, Slot};
 
-    let ack = acknowledge_published_root(publication, prepared, owner_name, writer, 0);
+    let submissions = vec![crate::group_receipt::Accepted {
+        prepared, receipt: system, observer: (),
+    }];
+    let batch = crate::group_frontier::Published::from_bound_batch(submissions);
+    let descriptors = vec![publication.group.descriptor];
+    let selected = select_wal_mount_submission(batch, descriptors, 0).unwrap();
+    assert(selected.receipt == system && selected.prepared.0 == prepared);
+    let descriptor = selected.prepared.1.unwrap();
+    let ack = acknowledge_published_root(publication, selected.prepared.0, owner_name, writer, 0);
     let mut receipt = Slot::Waiting;
     if delivered {
         let completed = receipt.complete(ack);
@@ -399,7 +424,7 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media>(
     let repeated = receipt.poll();
     assert(repeated.is_none());
     crate::hosted_kv_root_publication::finish_watermark_from_durable_ack(
-        graph, &system, previous, namespace, sequence, received, publication.group.descriptor,
+        graph, &system, previous, namespace, sequence, received, descriptor,
         true, predecessor, totals, version, Ghost(rows),
     )
 }
