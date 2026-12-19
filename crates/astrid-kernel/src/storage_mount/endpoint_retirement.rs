@@ -85,6 +85,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn probe_wait_stops_at_first_terminal_observation() {
+        for terminal in [Ok(false), Err(io::ErrorKind::PermissionDenied)] {
+            let observations = std::cell::RefCell::new([Ok(true), Ok(true), terminal].into_iter());
+            let result = wait_for_probe(|| {
+                let observation = observations
+                    .borrow_mut()
+                    .next()
+                    .expect("the probe must stop at the first terminal observation");
+                std::future::ready(observation.map_err(io::Error::from))
+            })
+            .await;
+
+            assert_eq!(result.map_err(|error| error.kind()), terminal.map(|_| ()));
+            assert!(
+                observations.into_inner().next().is_none(),
+                "presence must trigger another probe before completion"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn live_endpoint_times_out_without_removing_the_endpoint() {
         let work = tempfile::tempdir().unwrap();
         let endpoint = work.path().join("callback");
