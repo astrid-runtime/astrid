@@ -589,7 +589,8 @@ fn cleanup_runs_on_the_retired_lease_paths<'a, Unlink, Prepare, Manifest, Direct
 // A success for a selected row requires filesystem completion for that row
 // before the guarded registry removal can issue the receipt.
 fn selected_retirement_receipt_carries_filesystem_effects<Table, Guard, Lookup, Unlink, Prepare, Manifest, Directory, Remove, IsAbsent>(
-    table: &Table, guard: &Guard, id: u128, lease: &(u64, u64, u64), guard_matches: bool, replaced: String, foreign: String,
+    table: &Table, guard: &Guard, id: u128, lease: &(u64, u64, u64),
+    drained: Option<(u128, &(u64, u64, u64))>, drain_error: String, guard_matches: bool, replaced: String, foreign: String,
     lookup: Lookup, unlink: Unlink, prepare: Prepare, manifest: Manifest, directory: Directory, remove: Remove, is_absent: IsAbsent,
     missing: String, present: String,
 ) -> (receipt: Result<u128, String>)
@@ -599,6 +600,7 @@ fn selected_retirement_receipt_carries_filesystem_effects<Table, Guard, Lookup, 
         Remove: FnOnce(&Table, &Guard, &u128, &(u64, u64, u64)) -> bool,
         IsAbsent: FnOnce(&Table, &Guard, &u128) -> bool,
     requires
+        drained.is_some() ==> drained == Some((id, lease)),
         guard_matches ==> lookup.requires((table, guard, &id)),
         guard_matches ==> unlink.requires((&lease.2,)),
         guard_matches && unlink.ensures((&lease.2,), Ok(())) ==> prepare.requires((&lease.1,)),
@@ -611,8 +613,9 @@ fn selected_retirement_receipt_carries_filesystem_effects<Table, Guard, Lookup, 
         guard_matches && remove.ensures((table, guard, &id, lease), true)
             ==> is_absent.requires((table, guard, &id)),
     ensures
-        !guard_matches ==> receipt == Err(foreign),
-        guard_matches ==> exists|row: Option<(u64, u64, u64)>|
+        drained.is_none() ==> receipt == Err(drain_error),
+        drained.is_some() && !guard_matches ==> receipt == Err(foreign),
+        drained.is_some() && guard_matches ==> exists|row: Option<(u64, u64, u64)>|
             #[trigger] lookup.ensures((table, guard, &id), row)
             && match row {
                 None => receipt == Ok(id),
@@ -640,7 +643,16 @@ fn selected_retirement_receipt_carries_filesystem_effects<Table, Guard, Lookup, 
                 },
             },
 {
-    use crate::mount_retirement::RegistryObservation;
+    use crate::mount_retirement::{RegistryObservation, retire_after_drain};
+    let confirmed = retire_after_drain(
+        drained,
+        || -> (error: String) ensures error == drain_error { drain_error },
+        |subject: (u128, &(u64, u64, u64))| -> (out: Result<(u128, &(u64, u64, u64)), String>)
+            ensures out == Ok(subject),
+        { Ok(subject) },
+    )?;
+    let (confirmed_id, confirmed_lease) = confirmed;
+    assert(confirmed == (id, lease));
     let observe = |live: &Table, held: &Guard, key: &u128, selected: &(u64, u64, u64)|
         -> (observation: RegistryObservation)
         requires live == table, held == guard, *key == id, selected == lease,
@@ -703,7 +715,7 @@ fn selected_retirement_receipt_carries_filesystem_effects<Table, Guard, Lookup, 
         )
     };
     crate::mount_retirement::cleanup_under_owning_registry_guard(
-        guard_matches, table, guard, id, lease, observe, replaced, clean, confirm,
+        guard_matches, table, guard, confirmed_id, confirmed_lease, observe, replaced, clean, confirm,
         |_: &u128| -> (error: String) ensures error == foreign { foreign },
     )
 }

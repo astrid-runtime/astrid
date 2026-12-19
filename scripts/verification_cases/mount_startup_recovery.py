@@ -25,6 +25,15 @@ def defects():
         ),
     )
     yield (
+        "mount retirement enters guarded cleanup without matching drain evidence",
+        Path("verification/hosted_mount_retirement_receipts.rs"),
+        lambda text: replace_once(
+            text,
+            "    let confirmed = retire_after_drain(\n        drained,",
+            "    let confirmed = retire_after_drain(\n        Some((id, lease)),",
+        ),
+    )
+    yield (
         "selected mount retirement reports an unconfirmed removal for a key still present",
         Path("verification/hosted_mount_retirement_receipts.rs"),
         lambda text: replace_once(
