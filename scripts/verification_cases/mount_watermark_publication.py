@@ -312,6 +312,15 @@ def defects():
             ),
         ),
         (
+            "watermark CAS reports success without the caller receiving the durable acknowledgement",
+            Path("verification/hosted_kv_root_publication.rs"),
+            lambda text: replace_once(
+                text,
+                "        { Ok(receipt == Some(next)) },",
+                "        { Ok(true) },",
+            ),
+        ),
+        (
             "durable watermark acknowledgement substitutes the sampled root for the committed root",
             Path("verification/hosted_kv_root_publication.rs"),
             lambda text: replace_once(

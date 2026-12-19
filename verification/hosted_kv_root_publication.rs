@@ -648,6 +648,46 @@ fn acknowledge_durable_watermark_step<P,W>(
     (after,delivered_worker_sequence(before,after,attempt,received))
 }
 
+/// Compose the exact staged watermark replacement with the durable worker
+/// acknowledgement before releasing the successful CAS result.
+fn finish_watermark_from_durable_ack<P, W>(
+    graph: &Graph<P>, system: &P, previous: RootState, namespace: u64, sequence: u64,
+    ack: crate::commit_outcome::Acknowledged<crate::group_receipt::Publication<crate::ArenaLocation, W>>,
+    frame: crate::ArenaLocation, delivered: bool,
+    predecessor: &crate::delta_writer::DeltaPredecessor, totals: crate::checkpoint_totals::NodeTotals,
+    version: ObjectFormatVersion, Ghost(rows): Ghost<Seq<crate::delta_mutation::Mutation>>,
+) -> (result: Result<Option<u64>, u8>)
+    requires
+        graph.links(*system, Some(previous), graph.records@[graph.component], version),
+        ack.binding().0.binding().0 == graph.selected.binding().2,
+        ack.binding().1 == Some(crate::group_receipt::Publication::Journal(frame)),
+        sequence < u64::MAX,
+        crate::delta_writer::encodes(graph.records@[graph.component], version,
+            predecessor.head, predecessor.depth, predecessor.bytes, rows, totals),
+        rows.len() == 1, rows[0].key@ == crate::hosted_mount_generation::mount_watermark_address(),
+        rows[0].value matches Some(crate::checkpoint_value::ValueSlot::Inline(bytes))
+            && crate::mount_watermark_codec::decoded_mount_watermark(bytes@)
+                == Some((namespace, (sequence + 1) as u64)),
+    ensures
+        result == if delivered { Ok(Some((sequence + 1) as u64)) } else { Ok(None) },
+        result matches Ok(Some(next)) ==> next > sequence
+            && graph.selected.binding().1 == Some(previous)
+            && ack.binding().0.binding().0 == graph.selected.binding().2
+            && ack.binding().1 == Some(crate::group_receipt::Publication::Journal(frame)),
+{
+    let (_, accepted) = acknowledge_durable_watermark_step(
+        graph, system, previous, namespace, sequence, ack, frame, true, delivered,
+        predecessor, totals, version, Ghost(rows),
+    );
+    let next = sequence + 1;
+    crate::mutation_ack::finish(next, accepted, true,
+        |receipt: Option<u64>| -> (published: Result<bool, u8>)
+            requires receipt == accepted,
+            ensures published == Ok(delivered),
+        { Ok(receipt == Some(next)) },
+    )
+}
+
 /// Carry the acknowledged System watermark into the first post-restart mount lookup.
 #[verifier::spinoff_prover]
 pub(crate) fn deny_retired_sync_after_acknowledged_restart<P,D,C,H,Load,W>(
