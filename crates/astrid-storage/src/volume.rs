@@ -399,22 +399,14 @@ impl Write for VolumeFile {
 
 impl Seek for VolumeFile {
     fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
-        let next = match position {
-            SeekFrom::Start(offset) => i128::from(offset),
-            SeekFrom::Current(delta) => i128::from(self.cursor)
-                .checked_add(i128::from(delta))
-                .ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::InvalidInput, "volume seek overflow")
-                })?,
-            SeekFrom::End(delta) => i128::from(self.volume.region_len(&self.region)?)
-                .checked_add(i128::from(delta))
-                .ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::InvalidInput, "volume seek overflow")
-                })?,
+        let (base, delta) = match position {
+            SeekFrom::Start(offset) => (offset, 0),
+            SeekFrom::Current(delta) => (self.cursor, delta),
+            SeekFrom::End(delta) => (self.volume.region_len(&self.region)?, delta),
         };
-        self.cursor = u64::try_from(next)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "negative volume seek"))?;
-        Ok(self.cursor)
+        read_cursor::seek(&mut self.cursor, base, delta, || {
+            io::Error::new(io::ErrorKind::InvalidInput, "negative volume seek")
+        })
     }
 }
 

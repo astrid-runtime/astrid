@@ -7,6 +7,11 @@ from .common import replace_once
 
 def defects():
     yield (
+        "volume recovery seek reports success without installing the position",
+        Path("crates/astrid-storage/src/volume/read_cursor.rs"),
+        lambda text: replace_once(text, "    *cursor=at;", "    let _=cursor;"),
+    )
+    yield (
         "live recovery accepts a seek that reports the wrong position",
         Path("crates/astrid-storage/src/engine/durable/frame_repair.rs"),
         lambda text: replace_once(
