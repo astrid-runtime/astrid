@@ -1018,6 +1018,70 @@ fn validate_scanned_mount_objects<D, I, M, H>(
     Some((missing, Ghost(reused)))
 }
 
+/// The closure walk can expand a record only from the synchronized replay
+/// batch or from an exact read of its retained arena location.
+struct MountReplaySource<'a, M, H> {
+    records: &'a BTreeMap<ObjectId, ObjectRecord>,
+    fresh: &'a BTreeMap<ObjectId, crate::ArenaLocation>,
+    present: &'a BTreeMap<ObjectId, crate::ArenaLocation>,
+    retained: &'a M,
+    scheme: root_wire::Scheme,
+    hash: H,
+    checked: Ghost<Set<ObjectId>>,
+}
+
+impl<M: crate::positional_read::Media, H: Fn([u8;8],u64,&[u8])->[u8;32]+Copy>
+    Source<ObjectId> for MountReplaySource<'_, M, H>
+{
+    type Error = ObjectId;
+    type View = (Map<ObjectId,ObjectRecord>,Map<ObjectId,crate::ArenaLocation>,
+        Map<ObjectId,crate::ArenaLocation>, Seq<u8>, root_wire::Scheme);
+    closed spec fn view_identity(&self) -> Self::View {
+        (self.records@, self.fresh@, self.present@, self.retained.image(), self.scheme)
+    }
+    closed spec fn tracks_expansion(&self) -> bool { true }
+    closed spec fn expanded(&self) -> Set<ObjectId> { self.checked@ }
+    closed spec fn edges(&self) -> Map<ObjectId, Set<ObjectId>> {
+        crate::closure_load::Preload(self.records).edges()
+    }
+    closed spec fn valid(&self) -> bool {
+        &&& crate::closure_load::Preload(self.records).valid()
+        &&& btree_map_inv(self.fresh)
+        &&& btree_map_inv(self.present)
+        &&& forall|bytes: &[u8]| #[trigger] self.hash.requires((
+            crate::arena_frame::ARENA_MAGIC, bytes.len() as u64, bytes,
+        ))
+        &&& forall|id: ObjectId| #[trigger] self.checked@.contains(id)
+            ==> self.records@.contains_key(id) && (self.fresh@.contains_key(id)
+                || self.present@.contains_key(id) && arena_entry(self.present@[id],
+                    crate::recovered_record::encoding(self.scheme, id, self.records@[id]),
+                    self.retained.image(), 0))
+    }
+    closed spec fn failed(_graph: Map<ObjectId, Set<ObjectId>>, id: ObjectId, error: ObjectId) -> bool {
+        error == id
+    }
+    closed spec fn commit(&self, _root: ObjectId) -> bool { true }
+    closed spec fn root_failed(&self, _root: ObjectId, _error: ObjectId) -> bool { false }
+
+    fn check_root(&mut self, _root: ObjectId) -> Result<(), ObjectId> { Ok(()) }
+
+    fn expand(&mut self, id: ObjectId, stack: &mut Vec<crate::closure_walk::Work<ObjectId>>)
+        -> (out: Result<(), ObjectId>)
+    {
+        let record = self.records.get(&id).ok_or(id)?;
+        if !self.fresh.contains_key(&id) {
+            let loc = self.present.get(&id).ok_or(id)?;
+            let canonical = crate::verified_record::encode(self.scheme, id, record).map_err(|_| id)?;
+            if !retained_arena_matches(self.retained, *loc, canonical.as_slice(), self.hash) {
+                return Err(id);
+            }
+        }
+        self.checked = Ghost(self.checked@.insert(id));
+        crate::closure_walk::schedule(record.references(), stack);
+        Ok(())
+    }
+}
+
 /// Apply the single authenticated journal row if it is the exact prepared
 /// mount transition. A conflicting recovered root leaves history untouched.
 #[verifier::spinoff_prover]
@@ -1030,7 +1094,7 @@ fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I,A,Sum,Read>(
     limit: u64, decode: D, identify: I,
     chunk_size: usize, hash: H, checksum: Ghost<spec_fn(Seq<u8>)->[u8;32]>,
     finish: F, digest: Ghost<spec_fn(Seq<u8>)->[u8;32]>,
-) -> (out: Option<(bool, Ghost<(Seq<Captured>, Set<ObjectId>)>, BTreeMap<ObjectId,crate::ArenaLocation>)>)
+) -> (out: Option<(bool, Ghost<(Seq<Captured>, Set<ObjectId>, Set<ObjectId>)>, BTreeMap<ObjectId,crate::ArenaLocation>)>)
     where H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy, F:FnOnce(&[u8])->[u8;32],
         D: Fn(&[u8], usize) -> Option<Vec<u8>>, I: Fn(&ObjectRecord) -> ObjectId + Copy,
         A: crate::arena_frame::ReplayArena, Read: crate::positional_read::Media, Sum: Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
@@ -1070,10 +1134,14 @@ fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I,A,Sum,Read>(
                 && present@.contains_key(id) && arena_entry(present@[id],
                     crate::recovered_record::encoding(scheme, id, records@[id]), old(arena).stable(), 0)
         },
-        out.is_some() ==> exists|nodes:Set<ObjectId>|
-            #[trigger] crate::closure_walk::closed(
-                replacement.commit, Set::empty(), crate::closure_load::Preload(records).edges(), nodes,
-            ) && crate::closure_load::Preload(records).commit(replacement.commit),
+        out matches Some((_, evidence, index)) ==> {
+            &&& crate::closure_walk::closed(replacement.commit, Set::empty(),
+                crate::closure_load::Preload(records).edges(), evidence@.2)
+            &&& forall|id: ObjectId| #[trigger] evidence@.2.contains(id)
+                ==> records@.contains_key(id) && (index@.contains_key(id)
+                    || present@.contains_key(id) && arena_entry(present@[id],
+                        crate::recovered_record::encoding(scheme, id, records@[id]), old(arena).stable(), 0))
+        },
 {
     let (_, body, objects) = scan_synced_wal(stable,chunk_size,hash,checksum,finish,digest)?;
     if body.as_slice() != prepared.journal().as_slice() { return None; }
@@ -1098,23 +1166,21 @@ fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I,A,Sum,Read>(
             canonical
         },
     )?;
-    let mut source = crate::closure_load::Preload(records);
+    let mut source = MountReplaySource {
+        records, fresh: &index, present, retained, scheme, hash: arena_sum, checked: Ghost(Set::empty()),
+    };
+    let ghost initial_view = source.view_identity();
     let known = std::collections::BTreeSet::new();
     let Ok((seen, Some(validated))) = bound.validate_replay(&mut source,&known,false)
         else { return None; };
     proof {
         assert(known@ == Set::<ObjectId>::empty());
-        assert(exists|nodes:Set<ObjectId>| #[trigger] crate::closure_walk::closed(
-            replacement.commit, Set::empty(), crate::closure_load::Preload(records).edges(), nodes,
-        ) && crate::closure_load::Preload(records).commit(replacement.commit)) by {
-            assert(crate::closure_walk::closed(
-                replacement.commit, Set::empty(), crate::closure_load::Preload(records).edges(), seen@,
-            ));
-        }
+        assert(source.view_identity() == initial_view);
+        assert(source.checked@ =~= seen@);
     }
     match validated.fold(history,scheme)? {
-        crate::wal_root_history::Decision::Applied(_) => Some((true, Ghost((objects@, reused@)), index)),
-        crate::wal_root_history::Decision::AlreadyPublished => Some((false, Ghost((objects@, reused@)), index)),
+        crate::wal_root_history::Decision::Applied(_) => Some((true, Ghost((objects@, reused@, seen@)), index)),
+        crate::wal_root_history::Decision::AlreadyPublished => Some((false, Ghost((objects@, reused@, seen@)), index)),
         crate::wal_root_history::Decision::Conflict(_) => None,
     }
 }

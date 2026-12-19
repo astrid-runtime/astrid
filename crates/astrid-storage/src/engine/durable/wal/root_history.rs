@@ -203,11 +203,14 @@ impl<'a,P:Ord> BoundJournal<'a,P> {
         requires old(source).valid(), obeys_cmp::<super::ObjectId>(), obeys_cmp_concrete_eq::<super::ObjectId>(),
             vstd::std_specs::btree::btree_set_inv(known),
         ensures final(source).valid(),final(source).edges()==old(source).edges(),
+            final(source).view_identity()==old(source).view_identity(),
             out matches Err(error) ==> super::closure_walk::rejected(*old(source),known@,self.binding().3.commit,error),
             out matches Ok((seen,publish)) ==> {
                 let graph=old(source).edges();
                 let id=self.binding().3.commit;
                 &&& vstd::std_specs::btree::btree_set_inv(&seen)
+                &&& (old(source).tracks_expansion() ==>
+                    final(source).expanded() == old(source).expanded().union(seen@.difference(known@)))
                 &&& publish==(if superseded {None} else {Some(self)})
                 &&& old(source).commit(id)
                 &&& super::closure_walk::closed(id,known@,graph,seen@)

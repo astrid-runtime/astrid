@@ -361,8 +361,8 @@ def defects():
             Path("verification/hosted_wal_prepared_batch.rs"),
             lambda text: replace_once(
                 text,
-                "crate::closure_walk::closed(\n                replacement.commit, Set::empty(), crate::closure_load::Preload(records).edges(), nodes,",
-                "crate::closure_walk::closed(\n                prior.commit, Set::empty(), crate::closure_load::Preload(records).edges(), nodes,",
+                "crate::closure_walk::closed(replacement.commit, Set::empty(),\n                crate::closure_load::Preload(records).edges(), evidence@.2)",
+                "crate::closure_walk::closed(prior.commit, Set::empty(),\n                crate::closure_load::Preload(records).edges(), evidence@.2)",
             ),
         ),
         (
