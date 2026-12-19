@@ -589,17 +589,18 @@ fn cleanup_runs_on_the_retired_lease_paths<'a, Unlink, Prepare, Manifest, Direct
 // A success for a selected row requires filesystem completion for that row
 // before the guarded registry removal can issue the receipt. A supplied
 // endpoint result is the Windows observation. Unix has no pipe wait.
-fn selected_retirement_receipt_carries_filesystem_effects<Table, Guard, Lookup, Unlink, Prepare, Manifest, Directory, Remove, IsAbsent, Exit, Probe>(
+fn selected_retirement_receipt_carries_filesystem_effects<Table, Guard, Lookup, Unlink, Prepare, Manifest, Directory, Remove, IsAbsent, Exit, Probe, Elapsed>(
     table: &Table, guard: &Guard, id: u128, lease: &(u64, u64, u64),
     callbacks: &crate::runtime_work_state::State, connections: &crate::runtime_work_state::State,
     callback_matches: bool, connection_matches: bool,
-    endpoint: Option<&(u64, u64, u64)>, probe: Probe, Ghost(probe_result): Ghost<Result<(), String>>,
+    endpoint: Option<&(u64, u64, u64)>, probe: Probe,
+    Ghost(wait_result): Ghost<Result<Result<(), String>, Elapsed>>, timeout_error: String,
     listener: &(u64, u64, u64), exit: &Result<Exit, ()>,
     drain_error: String, guard_matches: bool, replaced: String, foreign: String,
     lookup: Lookup, unlink: Unlink, prepare: Prepare, manifest: Manifest, directory: Directory, remove: Remove, is_absent: IsAbsent,
     missing: String, present: String,
 ) -> (receipt: Result<u128, String>)
-    where Probe: FnOnce(u64) -> Result<(), String>,
+    where Probe: FnOnce(u64) -> Result<Result<(), String>, Elapsed>,
         Lookup: FnOnce(&Table, &Guard, &u128) -> Option<(u64, u64, u64)>,
         Unlink: FnOnce(&u64) -> Result<(), String>, Prepare: FnOnce(&u64) -> Result<(), String>,
         Manifest: FnOnce(&u64) -> Result<(), String>, Directory: FnOnce(&u64) -> Result<(), String>,
@@ -607,8 +608,8 @@ fn selected_retirement_receipt_carries_filesystem_effects<Table, Guard, Lookup, 
         IsAbsent: FnOnce(&Table, &Guard, &u128) -> bool,
     requires
         endpoint matches Some(probed) ==> probe.requires((probed.2,))
-            && forall|outcome: Result<(), String>| #[trigger] probe.ensures((probed.2,), outcome)
-                ==> outcome == probe_result,
+            && forall|outcome: Result<Result<(), String>, Elapsed>| #[trigger] probe.ensures((probed.2,), outcome)
+                ==> outcome == wait_result,
         guard_matches ==> lookup.requires((table, guard, &id)),
         guard_matches ==> unlink.requires((&lease.2,)),
         guard_matches && unlink.ensures((&lease.2,), Ok(())) ==> prepare.requires((&lease.1,)),
@@ -621,9 +622,10 @@ fn selected_retirement_receipt_carries_filesystem_effects<Table, Guard, Lookup, 
         guard_matches && remove.ensures((table, guard, &id, lease), true)
             ==> is_absent.requires((table, guard, &id)),
     ensures
-        endpoint matches Some(probed) ==> probe.ensures((probed.2,), probe_result),
-        endpoint.is_some() && probe_result.is_err() ==> receipt == Err(probe_result.unwrap_err()),
-        (endpoint.is_none() || probe_result.is_ok()) ==> {
+        endpoint matches Some(probed) ==> probe.ensures((probed.2,), wait_result),
+        endpoint.is_some() && wait_result.is_err() ==> receipt == Err(timeout_error),
+        wait_result matches Ok(Err(error)) ==> (endpoint.is_some() ==> receipt == Err(error)),
+        (endpoint.is_none() || wait_result == Ok(Ok(()))) ==> {
             let endpoint_matches = match endpoint { None => true, Some(probed) => probed == lease };
             let drained = callbacks.parts() == (true, 0usize) && connections.parts() == (true, 0usize)
                 && callback_matches && connection_matches && endpoint_matches && exit.is_err() && listener == lease;
@@ -660,7 +662,7 @@ fn selected_retirement_receipt_carries_filesystem_effects<Table, Guard, Lookup, 
 {
     use crate::mount_retirement::{
         EndpointAbsent, ListenerExited, RegistryObservation, acknowledge_observed_listener, retire_after_drain,
-        select_endpoint_probe,
+        endpoint_wait_result, select_endpoint_probe,
     };
     let endpoint_matches = match endpoint {
         None => true,
@@ -670,12 +672,16 @@ fn selected_retirement_receipt_carries_filesystem_effects<Table, Guard, Lookup, 
             { actual.2 };
             let (selected, outcome) = select_endpoint_probe(probed, accessor, probe);
             proof {
-                let (path, observed) = choose|path: u64, observed: Result<(), String>|
+                let (path, observed) = choose|path: u64, observed: Result<Result<(), String>, Elapsed>|
                     #[trigger] accessor.ensures((probed,), path) && #[trigger] probe.ensures((path,), observed)
                         && (selected, outcome) == (probed, observed);
                 assert(path == probed.2 && observed == outcome);
-                assert(outcome == probe_result);
+                assert(outcome == wait_result);
             }
+            let outcome = endpoint_wait_result(
+                outcome,
+                |_: Elapsed| -> (error: String) ensures error == timeout_error { timeout_error },
+            );
             EndpointAbsent::observe(selected, outcome)?.into_lease() == lease
         },
     };

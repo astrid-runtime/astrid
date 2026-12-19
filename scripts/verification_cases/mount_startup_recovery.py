@@ -25,6 +25,15 @@ def defects():
         ),
     )
     yield (
+        "mount retirement overwrites the selected endpoint timeout error",
+        Path("verification/hosted_mount_retirement_receipts.rs"),
+        lambda text: replace_once(
+            text,
+            "                |_: Elapsed| -> (error: String) ensures error == timeout_error { timeout_error },",
+            "                |_: Elapsed| String::new(),",
+        ),
+    )
+    yield (
         "mount retirement probes the resource directory in place of the selected callback endpoint",
         Path("verification/hosted_mount_retirement_receipts.rs"),
         lambda text: replace_once(
