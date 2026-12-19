@@ -680,6 +680,15 @@ async fn delayed_retirement_preserves_a_replaced_registry_entry() {
     assert_eq!(receipt.mount_id(), old.mount_id);
     let repeated = retire_lease(Some(&kernel), &state).await.unwrap();
     assert_eq!(repeated.mount_id(), old.mount_id);
+    assert!(!kernel.storage_mounts.contains_key(&old.mount_id));
+    assert!(Arc::ptr_eq(
+        kernel
+            .storage_mounts
+            .get(&replacement.mount_id)
+            .unwrap()
+            .value(),
+        &successor,
+    ));
     revoke_lease(
         &kernel,
         &PrincipalId::default(),
