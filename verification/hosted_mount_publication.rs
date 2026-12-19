@@ -219,6 +219,12 @@ fn install_prepared_mount_for_requester<R, L, S, Requester, Insert, Start>(
         installed.is_ok() ==> insert.ensures((&(state, listener),), ())
             && start.ensures(((state, listener),), ()),
         installed.is_err() ==> installed == Err(listener),
+        match pending {
+            Some(entry) => *final(entry) == if installed.is_ok() {
+                crate::mount_reservation::Reservation::Closed
+            } else { *entry },
+            None => true,
+        },
 {
     match crate::mount_reservation::publish_scoped(
         pending, same_mount, same_registry, (state, listener), same_requester, insert, start,
@@ -315,6 +321,12 @@ fn install_under_reserved_mount_id<R, Requester, Insert, Start>(
                 None => false,
             },
         result.is_err() ==> result == Err(listener),
+        match pending {
+            Some(entry) => *final(entry) == if result.is_ok() {
+                crate::mount_reservation::Reservation::Closed
+            } else { *entry },
+            None => true,
+        },
 {
     install_prepared_mount_for_requester(
         pending, reserved == prepared, same_registry, prepared, listener,
@@ -371,6 +383,12 @@ fn install_after_native_watermark_commit<R, Commit, Requester, Insert, Start>(
                 && crate::mount_watermark_codec::decoded_mount_watermark(expected@) == Some((namespace, sequence))
                 && crate::mount_watermark_codec::decoded_mount_watermark(replacement@)
                     == Some((namespace, (sequence + 1) as u64)),
+        match pending {
+            Some(entry) => *final(entry) == if outcome == Ok(Some(())) {
+                crate::mount_reservation::Reservation::Closed
+            } else { *entry },
+            None => true,
+        },
 {
     let Some(reserved) = crate::hosted_mount_generation::reserve_from_native_watermark_rows(
         namespace, sequence, listener, commit,
