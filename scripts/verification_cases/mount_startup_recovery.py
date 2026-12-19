@@ -25,6 +25,15 @@ def defects():
         ),
     )
     yield (
+        "mount retirement treats a failed selected endpoint probe as successful",
+        Path("verification/hosted_mount_retirement_receipts.rs"),
+        lambda text: replace_once(
+            text,
+            "EndpointAbsent::observe(probed, outcome)?.into_lease()",
+            "EndpointAbsent::observe(probed, Ok::<(), String>(()))?.into_lease()",
+        ),
+    )
+    yield (
         "mount retirement accepts drain evidence without the selected endpoint observation",
         Path("verification/hosted_mount_retirement_receipts.rs"),
         lambda text: replace_once(

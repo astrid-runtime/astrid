@@ -587,11 +587,13 @@ fn cleanup_runs_on_the_retired_lease_paths<'a, Unlink, Prepare, Manifest, Direct
 }
 
 // A success for a selected row requires filesystem completion for that row
-// before the guarded registry removal can issue the receipt.
+// before the guarded registry removal can issue the receipt. A supplied
+// endpoint result is the Windows observation. Unix has no pipe wait.
 fn selected_retirement_receipt_carries_filesystem_effects<Table, Guard, Lookup, Unlink, Prepare, Manifest, Directory, Remove, IsAbsent, Exit>(
     table: &Table, guard: &Guard, id: u128, lease: &(u64, u64, u64),
     callbacks: &crate::runtime_work_state::State, connections: &crate::runtime_work_state::State,
-    callback_matches: bool, connection_matches: bool, endpoint_matches: bool,
+    callback_matches: bool, connection_matches: bool,
+    endpoint: Option<(&(u64, u64, u64), Result<(), String>)>,
     listener: &(u64, u64, u64), exit: &Result<Exit, ()>,
     drain_error: String, guard_matches: bool, replaced: String, foreign: String,
     lookup: Lookup, unlink: Unlink, prepare: Prepare, manifest: Manifest, directory: Directory, remove: Remove, is_absent: IsAbsent,
@@ -615,42 +617,49 @@ fn selected_retirement_receipt_carries_filesystem_effects<Table, Guard, Lookup, 
         guard_matches && remove.ensures((table, guard, &id, lease), true)
             ==> is_absent.requires((table, guard, &id)),
     ensures
-        !(callbacks.parts() == (true, 0usize) && connections.parts() == (true, 0usize)
-            && callback_matches && connection_matches && endpoint_matches && exit.is_err() && listener == lease) ==> receipt == Err(drain_error),
-        callbacks.parts() == (true, 0usize) && connections.parts() == (true, 0usize)
-            && callback_matches && connection_matches && endpoint_matches && exit.is_err() && listener == lease
-            && !guard_matches ==> receipt == Err(foreign),
-        callbacks.parts() == (true, 0usize) && connections.parts() == (true, 0usize)
-            && callback_matches && connection_matches && endpoint_matches && exit.is_err() && listener == lease
-            && guard_matches ==> exists|row: Option<(u64, u64, u64)>|
-            #[trigger] lookup.ensures((table, guard, &id), row)
-            && match row {
-                None => receipt == Ok(id),
-                Some(stored) => if stored != *lease { receipt == Err(replaced) } else {
-                    match receipt {
-                        Ok(confirmed) => confirmed == id
-                            && unlink.ensures((&lease.2,), Ok(())) && prepare.ensures((&lease.1,), Ok(()))
-                            && manifest.ensures((&lease.1,), Ok(())) && directory.ensures((&lease.1,), Ok(()))
-                            && remove.ensures((table, guard, &id, lease), true)
-                            && is_absent.ensures((table, guard, &id), true),
-                        Err(error) => (unlink.ensures((&lease.2,), Err(error))
-                            || (unlink.ensures((&lease.2,), Ok(())) && (
-                                prepare.ensures((&lease.1,), Err(error))
-                                || (prepare.ensures((&lease.1,), Ok(())) && (
-                                    manifest.ensures((&lease.1,), Err(error))
-                                    || (manifest.ensures((&lease.1,), Ok(())) && directory.ensures((&lease.1,), Err(error)))
-                                ))
-                            )))
-                            || (directory.ensures((&lease.1,), Ok(())) && (
-                                remove.ensures((table, guard, &id, lease), false) && error == missing
-                                || remove.ensures((table, guard, &id, lease), true)
-                                    && is_absent.ensures((table, guard, &id), false) && error == present
-                            )),
-                    }
-                },
-            },
+        endpoint matches Some((_, Err(error))) ==> receipt == Err(error),
+        !(endpoint matches Some((_, Err(_)))) ==> {
+            let endpoint_matches = match endpoint { None => true, Some((probed, _)) => probed == lease };
+            let drained = callbacks.parts() == (true, 0usize) && connections.parts() == (true, 0usize)
+                && callback_matches && connection_matches && endpoint_matches && exit.is_err() && listener == lease;
+            (!drained ==> receipt == Err(drain_error))
+            && (drained && !guard_matches ==> receipt == Err(foreign))
+            && (drained && guard_matches ==> exists|row: Option<(u64, u64, u64)>|
+                #[trigger] lookup.ensures((table, guard, &id), row)
+                && match row {
+                    None => receipt == Ok(id),
+                    Some(stored) => if stored != *lease { receipt == Err(replaced) } else {
+                        match receipt {
+                            Ok(confirmed) => confirmed == id
+                                && unlink.ensures((&lease.2,), Ok(())) && prepare.ensures((&lease.1,), Ok(()))
+                                && manifest.ensures((&lease.1,), Ok(())) && directory.ensures((&lease.1,), Ok(()))
+                                && remove.ensures((table, guard, &id, lease), true)
+                                && is_absent.ensures((table, guard, &id), true),
+                            Err(error) => (unlink.ensures((&lease.2,), Err(error))
+                                || (unlink.ensures((&lease.2,), Ok(())) && (
+                                    prepare.ensures((&lease.1,), Err(error))
+                                    || (prepare.ensures((&lease.1,), Ok(())) && (
+                                        manifest.ensures((&lease.1,), Err(error))
+                                        || (manifest.ensures((&lease.1,), Ok(())) && directory.ensures((&lease.1,), Err(error)))
+                                    ))
+                                )))
+                                || (directory.ensures((&lease.1,), Ok(())) && (
+                                    remove.ensures((table, guard, &id, lease), false) && error == missing
+                                    || remove.ensures((table, guard, &id, lease), true)
+                                        && is_absent.ensures((table, guard, &id), false) && error == present
+                                )),
+                        }
+                    },
+                })
+        },
 {
-    use crate::mount_retirement::{ListenerExited, RegistryObservation, acknowledge_observed_listener, retire_after_drain};
+    use crate::mount_retirement::{
+        EndpointAbsent, ListenerExited, RegistryObservation, acknowledge_observed_listener, retire_after_drain,
+    };
+    let endpoint_matches = match endpoint {
+        None => true,
+        Some((probed, outcome)) => EndpointAbsent::observe(probed, outcome)?.into_lease() == lease,
+    };
     let listener_exit = ListenerExited::observe(listener, exit);
     let drained = acknowledge_observed_listener(
         listener_exit, &lease,
