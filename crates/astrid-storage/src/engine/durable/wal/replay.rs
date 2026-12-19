@@ -320,9 +320,11 @@ where
     // Even an idempotent object fold may publish a missing direct
     // representation for an already-indexed frame. Make the entire arena
     // source durable before any representation StateCas/flush is published.
-    arena
-        .sync_data()
-        .map_err(|source| io_error("flush WAL-replayed object arena", source))?;
+    match arena {
+        File::Native(file) => file.sync_data(),
+        File::Volume(region) => region.sync_data(),
+    }
+    .map_err(|source| io_error("flush WAL-replayed object arena", source))?;
     for ((id, _payload), location) in new_objects.into_iter().zip(locations) {
         index.insert(id, location);
     }
