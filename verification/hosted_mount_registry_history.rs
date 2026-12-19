@@ -393,6 +393,32 @@ proof fn mount_registry_suffix_after_selected_removal<L>(
     };
 }
 
+// Project a native conditional removal into the corresponding history step.
+fn record_selected_mount_removal<G, L, Remove>(
+    guard: &G, key: &u128, selected: &L, remove: Remove,
+    Ghost(before): Ghost<Map<u128, L>>,
+) -> (out: (bool, Ghost<Map<u128, L>>))
+    where Remove: FnOnce(&G, &u128, &L) -> Option<L>,
+    requires remove.requires((guard, key, selected)),
+        forall|row: L| #[trigger] remove.ensures((guard, key, selected), Some(row))
+            ==> row == *selected && before.get(*key) == Some(row),
+        remove.ensures((guard, key, selected), None) ==> before.get(*key) != Some(*selected),
+    ensures
+        out.1@ == mount_registry_after(before, seq![MountRegistryChange::RemoveObserved(*key, *selected)]),
+        out.0 ==> out.1@ == before.remove(*key),
+        !out.0 ==> out.1@ == before,
+{
+    let removed = crate::mount_retirement::removed_selected_row(guard, key, selected, remove);
+    let ghost after = if removed { before.remove(*key) } else { before };
+    proof {
+        reveal_with_fuel(mount_registry_after, 2);
+        let removal = seq![MountRegistryChange::RemoveObserved(*key, *selected)];
+        assert(removal.drop_last() =~= Seq::<MountRegistryChange<L>>::empty());
+        assert(removal.last() == MountRegistryChange::RemoveObserved(*key, *selected));
+    }
+    (removed, Ghost(after))
+}
+
 // The production lookup adapter supplies the exact slot observed by
 // its read guard. Compose that observation with history after live retirement.
 fn live_retirement_refuses_later_registry_lookup<L, Table, Lookup, Authorize>(

@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "conditional mount removal acknowledges an absent row",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda text: replace_once(
+            text,
+            "    let Some(_row) = remove(guard, id, selected) else {\n        return false;",
+            "    let Some(_row) = remove(guard, id, selected) else {\n        return true;",
+        ),
+    )
+    yield (
         "paged journal restart skips the retired key lookup",
         Path("verification/hosted_wal_mount_startup.rs"),
         lambda text: replace_once(

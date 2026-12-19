@@ -40,13 +40,20 @@ impl LiveMounts {
 
     pub(super) fn remove_selected(
         &self,
-        _reservations: &MutexGuard<'_, Reservations>,
+        reservations: &MutexGuard<'_, Reservations>,
         id: &StorageMountId,
         selected: &Lease,
     ) -> bool {
-        self.entries
-            .remove_if(id, |_, current| Arc::ptr_eq(current, selected))
-            .is_some()
+        super::lease_authority::retirement::removed_selected_row(
+            reservations,
+            id,
+            selected,
+            |_, key, lease| {
+                self.entries
+                    .remove_if(key, |_, current| Arc::ptr_eq(current, lease))
+                    .map(|(_, removed)| removed)
+            },
+        )
     }
 
     #[cfg(test)]

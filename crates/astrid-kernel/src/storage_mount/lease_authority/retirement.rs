@@ -400,6 +400,26 @@ pub(crate) fn confirm_registry_absence<I, E, IsAbsent, Present>(
     if is_absent(id) { Ok(()) } else { Err(present()) }
 }
 
+/// Keep the result of conditional removal tied to the allocation returned by the table.
+pub(crate) fn removed_selected_row<G, I, L, Remove>(
+    guard: &G, id: &I, selected: &L, remove: Remove,
+) -> (removed: bool)
+    where Remove: FnOnce(&G, &I, &L) -> Option<L>,
+    requires remove.requires((guard, id, selected)),
+        forall|row: L| #[trigger] remove.ensures((guard, id, selected), Some(row))
+            ==> row == *selected,
+    ensures removed ==> remove.ensures((guard, id, selected), Some(*selected)),
+        !removed ==> remove.ensures((guard, id, selected), None),
+{
+    let Some(_row) = remove(guard, id, selected) else {
+        return false;
+    };
+    assert(remove.ensures((guard, id, selected), Some(_row)));
+    assert(_row == *selected);
+    assert(remove.ensures((guard, id, selected), Some(*selected)));
+    true
+}
+
 /// Confirm removal and absence while retaining the same publication guard.
 pub(crate) fn confirm_locked_registry_retirement<G, I, L, E, Remove, IsAbsent, Missing, Present>(
     guard: &G, id: &I, lease: &L, remove: Remove, is_absent: IsAbsent, missing: Missing, present: Present,
