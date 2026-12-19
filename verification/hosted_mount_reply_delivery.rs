@@ -639,11 +639,11 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     let decoded = decode(body);
     assert(decode.ensures((body,), decoded));
     let Some((reply_topic, reply_id, received)) = decoded else { return Ok(None); };
-    if !crate::native_admin_reply::matches_topic(response_topic, reply_topic) {
-        return Ok(None);
-    }
-    let selected = crate::native_admin_reply::select_body(request_id, reply_id, received);
+    let selected = crate::native_admin_reply::select_reply(
+        response_topic, reply_topic, request_id, reply_id, received,
+    );
     if let Some(selected) = &selected {
+        assert(reply_id matches Some(id) && id@ == request_id@);
         let ghost id = reply_id.unwrap();
         assert(decode.ensures((body,), Some((reply_topic, Some(id), *selected))));
         assert(*selected == replies);

@@ -477,8 +477,8 @@ def defects():
         Path("verification/hosted_mount_reply_delivery.rs"),
         lambda text: replace_once(
             text,
-            "    if !crate::native_admin_reply::matches_topic(response_topic, reply_topic) {",
-            "    if !crate::native_admin_reply::matches_topic(response_topic, response_topic) {",
+            "        response_topic, reply_topic, request_id, reply_id, received,",
+            "        response_topic, response_topic, request_id, reply_id, received,",
         ),
     )
     yield (
@@ -486,8 +486,8 @@ def defects():
         Path("verification/hosted_mount_reply_delivery.rs"),
         lambda text: replace_once(
             text,
-            "    let selected = crate::native_admin_reply::select_body(request_id, reply_id, received);",
-            "    let selected = Some(received);",
+            "        response_topic, reply_topic, request_id, reply_id, received,",
+            "        response_topic, reply_topic, request_id, Some(request_id), received,",
         ),
     )
     yield (

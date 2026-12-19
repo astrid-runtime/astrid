@@ -32,4 +32,15 @@ pub(super) fn select_body<Body>(expected: &str, actual: Option<&str>, body: Body
     if matches_request(expected, actual) { Some(body) } else { None }
 }
 
+/// Apply both native admin reply selectors to the same decoded frame.
+pub(super) fn select_reply<Body>(
+    expected_topic: &str, actual_topic: &str, expected_id: &str, actual_id: Option<&str>, body: Body,
+) -> (selected: Option<Body>)
+    ensures selected == if expected_topic@ == actual_topic@
+        && (actual_id matches Some(id) && id@ == expected_id@) { Some(body) } else { None },
+{
+    if !matches_topic(expected_topic, actual_topic) { return None; }
+    select_body(expected_id, actual_id, body)
+}
+
 }

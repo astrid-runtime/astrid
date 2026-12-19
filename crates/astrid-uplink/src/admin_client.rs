@@ -215,9 +215,13 @@ impl AdminClient {
                         request_id: echoed,
                         body,
                     } = resp;
-                    if let Some(body) =
-                        crate::admin_reply::select_body(&request_id, echoed.as_deref(), body)
-                    {
+                    if let Some(body) = crate::admin_reply::select_reply(
+                        want_response.as_str(),
+                        topic,
+                        &request_id,
+                        echoed.as_deref(),
+                        body,
+                    ) {
                         return Ok(body);
                     }
                     tracing::debug!(
