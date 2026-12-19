@@ -71,7 +71,10 @@ def log_mapping(name, device, log_device):
 
 
 def fixture(binary, mountpoint, phase, *, prefix=None):
-    observe = phase.startswith("explicit-flush-") and phase != "explicit-flush-write"
+    wal_observation = phase.startswith(("wal-during-publish", "wal-after-publish"))
+    observe = wal_observation or (
+        phase.startswith("explicit-flush-") and phase != "explicit-flush-write"
+    )
     args = [binary, "--ignored", "--exact", TEST]
     if observe:
         args.append("--nocapture")
@@ -96,13 +99,11 @@ def fixture(binary, mountpoint, phase, *, prefix=None):
     if result.returncode != expected:
         raise RuntimeError(f"{phase} returned {result.returncode}, expected {expected}")
     if observe:
-        observations = re.findall(
-            r"^ASTRID_EXPLICIT_FLUSH_OBJECT_PRESENT=(true|false)$",
-            result.stdout,
-            re.MULTILINE,
-        )
+        pattern = (r"^ASTRID_WAL_RECOVERED_ROOT=(predecessor|successor)$" if wal_observation
+                   else r"^ASTRID_EXPLICIT_FLUSH_OBJECT_PRESENT=(true|false)$")
+        observations = re.findall(pattern, result.stdout, re.MULTILINE)
         if len(observations) != 1:
-            raise RuntimeError(f"{phase} must report exactly one object observation")
+            raise RuntimeError(f"{phase} must report exactly one recovery observation")
         return observations[0]
     return None
 
@@ -329,6 +330,8 @@ def qualify(binary, replay_log, trace, scratch, scenario, prefix):
                 case["object_present"] = [first == "true", second == "true"]
             if scenario == "containment":
                 case["records"] = [first, second]
+            if expectation.startswith("wal-"):
+                case["roots"] = [first, second]
             completed.append(case)
             print(f"ASTRID_REPLAY_COMPLETED={json.dumps(case, sort_keys=True)}", flush=True)
         finally:
@@ -353,12 +356,29 @@ def check_replay_log(log_path, cases, scenario):
         raise RuntimeError("completed cuts differ from the retained replay log")
     if scenario == "explicit-flush" and explicit_observations_by_cut(log_path) != cases:
         raise RuntimeError("explicit flush observations differ from the retained replay log")
+    if scenario == "retained-wal" and wal_roots_by_cut(log_path) != [
+        case.get("roots", []) for case in cases
+    ]:
+        raise RuntimeError("recovered WAL roots differ from the retained replay log")
     if scenario == "containment":
         observations = [int(count) for count in re.findall(
             r"^ASTRID_CONTAINMENT_RECORDS=([012])$", log_path.read_text(), re.M
         )]
         if observations != [count for case in cases for count in case["records"]]:
             raise RuntimeError("containment observations differ from the retained replay log")
+
+
+def wal_roots_by_cut(log_path):
+    roots = []
+    for line in log_path.read_text().splitlines():
+        if re.fullmatch(r"Replay through entry [0-9]+: .+, expect (?:before|wal-[\w-]+)", line):
+            roots.append([])
+        observed = re.fullmatch(r"ASTRID_WAL_RECOVERED_ROOT=(predecessor|successor)", line)
+        if observed:
+            if not roots:
+                raise RuntimeError("recovered WAL root precedes its replay cut")
+            roots[-1].append(observed[1])
+    return roots
 
 
 def explicit_observations_by_cut(log_path):
@@ -398,6 +418,16 @@ def check_coverage(replay_log, trace, report, scenario):
         if not prefix.stat().st_size or report["wal_prefix_sha256"] != evidence_digest(prefix):
             raise RuntimeError("coverage report identifies a different committed WAL prefix")
     cases = report["cases"]
+    if scenario == "retained-wal":
+        for case in cases:
+            allowed = {
+                "before": (None,),
+                "wal-during-publish": (["predecessor", "predecessor"], ["successor", "successor"]),
+                "wal-after-publish": (["successor", "successor"],),
+            }
+            if case.get("roots") not in allowed.get(case["expectation"], ()):
+                raise RuntimeError("unexpected recovered WAL roots")
+        cases = [{key: value for key, value in case.items() if key != "roots"} for case in cases]
     if scenario == "containment":
         allowed = {
             "containment-empty": (0,),

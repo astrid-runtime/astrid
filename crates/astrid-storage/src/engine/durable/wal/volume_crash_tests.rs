@@ -557,6 +557,19 @@ fn hosted_default_journal_block_replay() {
         assert_block_replay_wal_retired(volume.as_ref(), phase);
     }
     volume.finish_canonical_recovery().unwrap();
+    if wal_replay {
+        report_block_replay_root(selected == next);
+    }
+}
+
+#[cfg(unix)]
+fn report_block_replay_root(successor: bool) {
+    let root = if successor {
+        "successor"
+    } else {
+        "predecessor"
+    };
+    println!("ASTRID_WAL_RECOVERED_ROOT={root}");
 }
 
 #[cfg(unix)]
