@@ -558,7 +558,7 @@ fn live_retirement_refuses_later_registry_lookup<Table, Guard, Row, Lookup, Clea
     Ghost(commits): Ghost<Seq<int>>, Ghost(read_point): Ghost<spec_fn(Row) -> int>,
     get: Get, copy_lease: CopyLease, authorize: Authorize,
     missing_mount: String, missing_sync: String, missing_revoke: String, stale: String,
-    request_id: &str, reply_id: Option<&str>,
+    response_topic: &str, reply_topic: &str, request_id: &str, reply_id: Option<&str>,
 ) -> (result: Result<Option<(Result<(), String>, Result<(), String>, Result<(), String>)>, String>)
     where Lookup: FnOnce(&Table, &Guard, &u128) -> Option<u64>,
         Cleanup: FnOnce(&Table, &Guard, &u64) -> Result<(), String>,
@@ -596,7 +596,8 @@ fn live_retirement_refuses_later_registry_lookup<Table, Guard, Row, Lookup, Clea
                 retired,
             ) == Some(value(*row)),
     ensures result.is_ok() ==> {
-        &&& result == Ok(if reply_id matches Some(id) && id@ == request_id@ {
+        &&& result == Ok(if response_topic@ == reply_topic@
+            && (reply_id matches Some(id) && id@ == request_id@) {
             Some((Err(missing_mount), Err(missing_sync), Err(missing_revoke)))
         } else { None })
         &&& get.ensures((table, &retired), None)
@@ -650,6 +651,9 @@ fn live_retirement_refuses_later_registry_lookup<Table, Guard, Row, Lookup, Clea
         render_retired_management_error(sync),
         render_retired_management_error(revoke),
     );
+    if !crate::native_admin_reply::matches_topic(response_topic, reply_topic) {
+        return Ok(None);
+    }
     Ok(crate::native_admin_reply::select_body(request_id, reply_id, replies))
 }
 
