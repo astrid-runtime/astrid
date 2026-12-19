@@ -186,15 +186,17 @@ impl AdminClient {
                         continue;
                     },
                 };
-            let topic = raw
-                .get("topic")
-                .and_then(|t| t.as_str())
-                .unwrap_or_default();
+            let (topic, payload) = crate::admin_reply::frame_parts(
+                &raw,
+                |frame| frame.get("topic").and_then(Value::as_str),
+                |frame| frame.get("payload"),
+            );
+            let topic = topic.unwrap_or_default();
             if !crate::admin_reply::matches_topic(want_response.as_str(), topic) {
                 tracing::debug!(topic = %topic, "ignoring non-matching message");
                 continue;
             }
-            let Some(payload) = raw.get("payload").cloned() else {
+            let Some(payload) = payload.cloned() else {
                 tracing::warn!(topic = %topic, "matched response missing payload");
                 continue;
             };

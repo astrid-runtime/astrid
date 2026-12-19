@@ -7,6 +7,11 @@ from .common import replace_once
 
 def defects():
     yield (
+        "native reply projection drops the parsed payload",
+        Path("crates/astrid-uplink/src/admin_reply.rs"),
+        lambda text: replace_once(text, "    (topic(frame), body(frame))", "    (topic(frame), None)"),
+    )
+    yield (
         "native admin frame decoder substitutes an empty byte slice",
         Path("crates/astrid-uplink/src/admin_reply.rs"),
         lambda text: replace_once(text, "    parse(bytes)", "    parse(&[])"),

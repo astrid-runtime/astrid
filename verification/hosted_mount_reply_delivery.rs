@@ -169,6 +169,32 @@ spec fn mount_read_bytes(chunks: Seq<&[u8]>, used: int) -> Seq<u8>
     if used <= 0 { Seq::empty() } else { mount_read_bytes(chunks, used - 1) + chunks[used - 1]@ }
 }
 
+// A successful parser supplies one native frame from which both fields are projected.
+fn project_mount_reply_frame<'a, Frame: 'a, Payload: 'a, Parse, Topic, Body>(
+    bytes: &'a [u8], parse: Parse, topic: Topic, payload: Body,
+) -> (parts: Option<(Option<&'a str>, Option<&'a Payload>)>)
+    where Parse: FnOnce(&'a [u8]) -> Result<&'a Frame, ()>,
+        Topic: FnOnce(&'a Frame) -> Option<&'a str>,
+        Body: FnOnce(&'a Frame) -> Option<&'a Payload>,
+    requires parse.requires((bytes,)),
+        forall|frame: &'a Frame| #[trigger] parse.ensures((bytes,), Ok(frame))
+            ==> topic.requires((frame,)) && payload.requires((frame,)),
+    ensures parts matches Some((name, body)) ==> exists|frame: &'a Frame|
+        #[trigger] parse.ensures((bytes,), Ok(frame))
+        && #[trigger] topic.ensures((frame,), name) && #[trigger] payload.ensures((frame,), body),
+{
+    let frame = crate::native_admin_reply::decode_frame(bytes, parse).ok()?;
+    let (name, body) = crate::native_admin_reply::frame_parts(frame, topic, payload);
+    proof {
+        assert(exists|parsed: &'a Frame| #[trigger] parse.ensures((bytes,), Ok(parsed))
+            && #[trigger] topic.ensures((parsed,), name) && #[trigger] payload.ensures((parsed,), body)) by {
+            assert(parse.ensures((bytes,), Ok(frame)));
+            assert(topic.ensures((frame,), name) && payload.ensures((frame,), body));
+        }
+    }
+    Some((name, body))
+}
+
 spec fn mount_reply_frame_body(bytes: &[u8], limit: usize, body: &[u8]) -> bool {
     &&& bytes.len() >= 4
     &&& crate::native_frame_segments::declared(bytes@) <= limit

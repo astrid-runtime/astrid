@@ -54,6 +54,18 @@ pub(super) fn decode_frame<'a, Frame, Error, Parse>(
     parse(bytes)
 }
 
+/// Read the topic and payload from the same parsed native object.
+pub(super) fn frame_parts<'a, Frame, Payload, Topic, Body>(
+    frame: &'a Frame, topic: Topic, body: Body,
+) -> (parts: (Option<&'a str>, Option<&'a Payload>))
+    where Topic: FnOnce(&'a Frame) -> Option<&'a str>,
+        Body: FnOnce(&'a Frame) -> Option<&'a Payload>,
+    requires topic.requires((frame,)), body.requires((frame,)),
+    ensures topic.ensures((frame,), parts.0), body.ensures((frame,), parts.1),
+{
+    (topic(frame), body(frame))
+}
+
 /// Decode the exact payload selected by the native compatibility projection.
 pub(super) fn decode_payload<Value, Reply, Error, Decode>(
     payload: Value, wrapped: Option<Value>, decode: Decode,
