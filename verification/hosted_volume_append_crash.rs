@@ -588,13 +588,25 @@ fn settle_recovered_footer<S,E,T,F,B,P,C>(
             ==> prepare.requires((&backing,)),
         forall|backing:S| #[trigger] prepare.ensures((&backing,),Ok(()))
             ==> flush_footer.requires((&backing,)),
-    ensures out matches Ok(backing) ==> {
-        &&& (physical==selected ==> backing==original)
-        &&& (physical!=selected ==> truncate.ensures((original,selected),Ok(backing))
-            && flush_tail.ensures((&backing,),Ok(())))
-        &&& barrier.ensures((&backing,),Ok(()))
-        &&& prepare.ensures((&backing,),Ok(()))
-        &&& flush_footer.ensures((&backing,),Ok(()))
+    ensures match out {
+        Ok(backing) => {
+            &&& (physical==selected ==> backing==original)
+            &&& (physical!=selected ==> truncate.ensures((original,selected),Ok(backing))
+                && flush_tail.ensures((&backing,),Ok(())))
+            &&& barrier.ensures((&backing,),Ok(()))
+            &&& prepare.ensures((&backing,),Ok(()))
+            &&& flush_footer.ensures((&backing,),Ok(()))
+        },
+        Err(error) => crate::hosted_volume_footer::repair_recovered_tail.ensures(
+            (original,physical,selected,false,truncate,flush_tail),Err(error))
+            || exists|backing:S| #[trigger] crate::hosted_volume_footer::repair_recovered_tail.ensures(
+                (original,physical,selected,false,truncate,flush_tail),Ok(backing))
+                && (barrier.ensures((&backing,),Err(error))
+                    || (barrier.ensures((&backing,),Ok(())) && (
+                        prepare.ensures((&backing,),Err(error))
+                        || (prepare.ensures((&backing,),Ok(()))
+                            && flush_footer.ensures((&backing,),Err(error)))
+                    ))),
     },
 {
     let backing=crate::hosted_volume_footer::repair_recovered_tail(

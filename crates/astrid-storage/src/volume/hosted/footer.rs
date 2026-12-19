@@ -156,12 +156,19 @@ pub(super) fn confirm_prepared<S,E,B,P,F>(
     requires barrier.requires((backing,)),
         barrier.ensures((backing,),Ok(())) ==> prepare.requires((backing,)),
         prepare.ensures((backing,),Ok(())) ==> flush.requires((backing,)),
-    ensures
-        out.is_ok() ==> *final(state)==FlushState::Confirmed
+    ensures match out {
+        Ok(()) => *final(state)==FlushState::Confirmed
             && barrier.ensures((backing,),Ok(()))
             && prepare.ensures((backing,),Ok(()))
             && flush.ensures((backing,),Ok(())),
-        out.is_err() ==> *final(state)==*old(state),
+        Err(error) => *final(state)==*old(state) && (
+            barrier.ensures((backing,),Err(error))
+            || (barrier.ensures((backing,),Ok(())) && (
+                prepare.ensures((backing,),Err(error))
+                || (prepare.ensures((backing,),Ok(())) && flush.ensures((backing,),Err(error)))
+            ))
+        ),
+    },
 {
     let persisted=barrier(backing);
     persisted?;

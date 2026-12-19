@@ -626,6 +626,14 @@ def consumer_defects():
                                "    let shortened=truncate(backing,0)?;"),
     )
     yield (
+        "volume confirmation loses the error boundary of its final backing flush",
+        footer,
+        lambda s: replace_once(s,
+            "|| (prepare.ensures((backing,),Ok(())) && flush.ensures((backing,),Err(error)))",
+            "|| prepare.ensures((backing,),Ok(()))"),
+        Path("verification/hosted_volume_append_crash.rs"),
+    )
+    yield (
         "volume begins writing the footer before flushing its records",
         footer,
         lambda s: replace_once(s,
