@@ -84,12 +84,24 @@ fn reject_mount_sync_after_lock<Notify: FnOnce()>(
 
 // Revocation observes a counted sync before lock handoff. Both cancelling
 // that waiter and resuming it after sealing release only its admission.
-fn revoke_mount_sync_before_handoff(id: u64, allocation: u64, cancel: bool, peer: bool)
+fn revoke_mount_sync_before_handoff(
+    id: u64, allocation: u64, cancel: bool, peer: bool, connection: bool,
+    current: Option<u64>, cleanup: Result<(), String>, removed: bool,
+)
     -> (observed: (bool, Result<u64, String>))
-    ensures observed.0 == !peer, observed.1 == Ok(id),
+    ensures observed.0 == (!peer && !connection),
+        observed.1.is_ok() == match current {
+            None => true,
+            Some(other) => other == allocation && cleanup.is_ok() && removed,
+        },
+        observed.1.is_ok() ==> observed.1 == Ok(id),
 {
     let mut callbacks = State::new();
     let mut connections = State::new();
+    if connection {
+        let admitted = connections.admit();
+        assert(admitted);
+    }
     connections.close();
     let peers = if peer { 1usize } else { 0usize };
     if peer {
@@ -112,17 +124,21 @@ fn revoke_mount_sync_before_handoff(id: u64, allocation: u64, cancel: bool, peer
         &Err::<(), ()>(()), Some(allocation),
         String::new(), String::new(), Ok(()), true, String::new(),
     );
-    assert(receipt.is_ok() == !peer);
+    assert(receipt.is_ok() == (!peer && !connection));
     if peer {
         let released = callbacks.release_and_notify(|| ());
         assert(released.is_some());
     }
+    if connection {
+        let released = connections.release_and_notify(|| ());
+        assert(released.is_some());
+    }
     let receipt = crate::hosted_runtime_work::native_mount_revocation_receipt(
         &callbacks, &connections, true, true, true, id, allocation, allocation,
-        &Err::<(), ()>(()), Some(allocation),
-        String::new(), String::new(), Ok(()), true, String::new(),
+        &Err::<(), ()>(()), current,
+        String::new(), String::new(), cleanup, removed, String::new(),
     );
-    (drained, receipt)
+    (drained && !connection, receipt)
 }
 
 // The checked post-lock constructor and worker boundary preserve exactly

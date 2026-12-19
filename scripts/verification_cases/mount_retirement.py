@@ -8,11 +8,22 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "pre-handoff revocation acknowledges a different lease allocation",
+            Path("verification/hosted_mount_sync_worker.rs"),
+            lambda text: replace_once(
+                text,
+                "        &Err::<(), ()>(()), current,\n"
+                "        String::new(), String::new(), cleanup, removed, String::new(),",
+                "        &Err::<(), ()>(()), Some(allocation),\n"
+                "        String::new(), String::new(), cleanup, removed, String::new(),",
+            ),
+        ),
+        (
             "pre-handoff revocation acknowledges while an unrelated callback remains",
             Path("verification/hosted_mount_sync_worker.rs"),
             lambda text: replace_once(
                 text,
-                "    assert(receipt.is_ok() == !peer);",
+                "    assert(receipt.is_ok() == (!peer && !connection));",
                 "    assert(receipt.is_ok());",
             ),
         ),
