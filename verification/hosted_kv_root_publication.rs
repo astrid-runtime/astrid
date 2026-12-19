@@ -426,7 +426,7 @@ pub(super) fn read_watermark_row_at_cold_system_root<P, Load>(
 
 /// Compose the cold root walk with the arena certification of the records
 /// retained by journal recovery. A read of another frame cannot supply a row.
-fn read_watermark_from_retained_arena<P: Ord, Load>(
+pub(super) fn read_watermark_row_from_retained_arena<P: Ord, Load>(
     recovered: &crate::hosted_recovered_roots::Loaded<P>, graph: &Graph<P>,
     system: &P, load: Load, predecessor: &crate::delta_writer::DeltaPredecessor,
     totals: crate::checkpoint_totals::NodeTotals, version: ObjectFormatVersion,
@@ -434,7 +434,7 @@ fn read_watermark_from_retained_arena<P: Ord, Load>(
     Ghost(image): Ghost<Seq<u8>>, Ghost(index): Ghost<Map<ObjectId, crate::ArenaLocation>>,
     Ghost(rows): Ghost<Seq<crate::delta_mutation::Mutation>>,
     Ghost(expected): Ghost<Seq<u8>>,
-) -> (out: Result<(u64, u64), ()>)
+) -> (out: Result<Vec<u8>, ()>)
     where Load: Fn(&P, ObjectId) -> Result<std::sync::Arc<ObjectRecord>, ()> + Copy,
     requires
         crate::hosted_recovered_roots::retained(recovered, image, index, scheme),
@@ -456,7 +456,7 @@ fn read_watermark_from_retained_arena<P: Ord, Load>(
         rows[0].value matches Some(crate::checkpoint_value::ValueSlot::Inline(value))
             && value@ == expected && expected.len() == 16,
     ensures
-        out.is_ok() ==> crate::mount_watermark_codec::decoded_mount_watermark(expected) == out.ok(),
+        out matches Ok(value) ==> value@ == expected,
         out.is_ok() ==> exists|record: std::sync::Arc<ObjectRecord>|
             #[trigger] load.ensures((system, graph.component), Ok(record))
             && crate::hosted_journal_history::media_record(
@@ -494,7 +494,49 @@ fn read_watermark_from_retained_arena<P: Ord, Load>(
             assert(load.ensures((system, graph.component), Ok(record)));
         }
     }
-    let bytes = out?;
+    out
+}
+
+fn read_watermark_from_retained_arena<P: Ord, Load>(
+    recovered: &crate::hosted_recovered_roots::Loaded<P>, graph: &Graph<P>,
+    system: &P, load: Load, predecessor: &crate::delta_writer::DeltaPredecessor,
+    totals: crate::checkpoint_totals::NodeTotals, version: ObjectFormatVersion,
+    scheme: crate::root_wire::Scheme,
+    Ghost(image): Ghost<Seq<u8>>, Ghost(index): Ghost<Map<ObjectId, crate::ArenaLocation>>,
+    Ghost(rows): Ghost<Seq<crate::delta_mutation::Mutation>>,
+    Ghost(expected): Ghost<Seq<u8>>,
+) -> (out: Result<(u64, u64), ()>)
+    where Load: Fn(&P, ObjectId) -> Result<std::sync::Arc<ObjectRecord>, ()> + Copy,
+    requires
+        crate::hosted_recovered_roots::retained(recovered, image, index, scheme),
+        obeys_cmp::<P>(), obeys_cmp_concrete_eq::<P>(),
+        recovered.history@.contains_key(*system),
+        graph.selected.binding().2 == recovered.history@[*system].0,
+        graph.links(*system, graph.selected.binding().1, graph.records@[graph.component], version),
+        graph.records@.dom().subset_of(recovered.records@.dom()),
+        forall|id: ObjectId| #[trigger] graph.records@.contains_key(id) ==>
+            recovered.records@[id] == graph.records@[id],
+        forall|id: ObjectId| #[trigger] load.requires((system, id)),
+        forall|id: ObjectId, record: std::sync::Arc<ObjectRecord>|
+            graph.records@.contains_key(id) && #[trigger] load.ensures((system, id), Ok(record))
+            ==> crate::hosted_journal_history::media_record(image, (id, index[id]), scheme, *record),
+        crate::delta_writer::encodes(graph.records@[graph.component], version,
+            predecessor.head, predecessor.depth, predecessor.bytes, rows, totals),
+        rows.len() == 1,
+        rows[0].key@ == crate::hosted_mount_generation::mount_watermark_address(),
+        rows[0].value matches Some(crate::checkpoint_value::ValueSlot::Inline(value))
+            && value@ == expected && expected.len() == 16,
+    ensures
+        out.is_ok() ==> crate::mount_watermark_codec::decoded_mount_watermark(expected) == out.ok(),
+        out.is_ok() ==> exists|record: std::sync::Arc<ObjectRecord>|
+            #[trigger] load.ensures((system, graph.component), Ok(record))
+            && crate::hosted_journal_history::media_record(
+                image, (graph.component, index[graph.component]), scheme, *record),
+{
+    let bytes = read_watermark_row_from_retained_arena(
+        recovered, graph, system, load, predecessor, totals, version, scheme,
+        Ghost(image), Ghost(index), Ghost(rows), Ghost(expected),
+    )?;
     crate::mount_watermark_codec::read_mount_watermark_bytes(bytes.as_slice()).ok_or(())
 }
 

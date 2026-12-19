@@ -334,9 +334,12 @@ fn replay_post_restart_reservations(
 
 /// Feed the bytes selected by the cold System watermark component into
 /// repeated-boot replay without substituting a separately supplied sequence.
-fn replay_reservations_from_cold_watermark<P, Load>(
+fn replay_reservations_from_retained_watermark<P: Ord, Load>(
     namespace: u64, initial: u64, first_attempts: &[ReservationAttempt],
-    graph: &crate::hosted_kv_root_publication::Graph<P>, system: &P, root: RootState, load: Load,
+    recovered: &crate::hosted_recovered_roots::Loaded<P>,
+    graph: &crate::hosted_kv_root_publication::Graph<P>, system: &P, load: Load,
+    scheme: crate::root_wire::Scheme,
+    Ghost(image): Ghost<Seq<u8>>, Ghost(index): Ghost<Map<ObjectId, crate::ArenaLocation>>,
     predecessor: &crate::delta_writer::DeltaPredecessor,
     totals: crate::checkpoint_totals::NodeTotals, version: crate::ObjectFormatVersion,
     Ghost(rows): Ghost<Seq<crate::delta_mutation::Mutation>>, Ghost(expected): Ghost<Seq<u8>>,
@@ -344,12 +347,18 @@ fn replay_reservations_from_cold_watermark<P, Load>(
 ) -> (out: Result<Option<(Vec<(u64, u128)>, Vec<(u64, u128)>)>, ()>)
     where Load: Fn(&P, ObjectId) -> Result<std::sync::Arc<crate::ObjectRecord>, ()> + Copy,
     requires
-        graph.selected.binding().2 == root,
+        crate::hosted_recovered_roots::retained(recovered, image, index, scheme),
+        vstd::laws_cmp::obeys_cmp::<P>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<P>(),
+        recovered.history@.contains_key(*system),
+        graph.selected.binding().2 == recovered.history@[*system].0,
+        graph.records@.dom().subset_of(recovered.records@.dom()),
+        forall|id: ObjectId| #[trigger] graph.records@.contains_key(id)
+            ==> recovered.records@[id] == graph.records@[id],
         graph.links(*system, graph.selected.binding().1, graph.records@[graph.component], version),
         forall|id: ObjectId| #[trigger] load.requires((system, id)),
         forall|id: ObjectId, record: std::sync::Arc<crate::ObjectRecord>|
             graph.records@.contains_key(id) && #[trigger] load.ensures((system, id), Ok(record))
-                ==> crate::hosted_record_roundtrip::same_fields(*record, graph.records@[id]),
+                ==> crate::hosted_journal_history::media_record(image, (id, index[id]), scheme, *record),
         namespace < (1u64 << 58),
         crate::delta_writer::encodes(graph.records@[graph.component], version,
             predecessor.head, predecessor.depth, predecessor.bytes, rows, totals),
@@ -368,8 +377,9 @@ fn replay_reservations_from_cold_watermark<P, Load>(
             ==> (#[trigger] first@[i]).0 < (#[trigger] later@[j]).0
                 && first@[i].1 != later@[j].1,
 {
-    let bytes = crate::hosted_kv_root_publication::read_watermark_row_at_cold_system_root(
-        graph, system, root, load, predecessor, totals, version, Ghost(rows), Ghost(expected),
+    let bytes = crate::hosted_kv_root_publication::read_watermark_row_from_retained_arena(
+        recovered, graph, system, load, predecessor, totals, version, scheme,
+        Ghost(image), Ghost(index), Ghost(rows), Ghost(expected),
     )?;
     Ok(replay_post_restart_reservations(
         namespace, initial, first_attempts, Some(bytes.as_slice()), later_attempts,
