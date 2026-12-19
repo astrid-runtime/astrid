@@ -105,6 +105,16 @@ impl NativeMountAllocator {
         self.reserve_at_or_above(observed, observed).await
     }
 
+    /// Reserve using the watermark sampled when the same store was opened.
+    ///
+    /// # Errors
+    /// Returns an error if the live observation is absent, below the supplied
+    /// floor, or in a different namespace, or if store admission or CAS fails.
+    pub async fn reserve_from_floor(&self, floor: MountWatermark) -> StorageResult<StorageMountId> {
+        let observed = self.read_watermark().await?;
+        self.reserve_at_or_above(floor, observed).await
+    }
+
     async fn reserve_at_or_above(
         &self,
         mut floor: MountWatermark,

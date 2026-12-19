@@ -341,6 +341,9 @@ pub struct Kernel {
     /// resource is absent.
     #[cfg(not(target_family = "wasm"))]
     pub(crate) principal_store: Option<astrid_storage::RuntimePrincipalStore>,
+    /// Mount watermark sampled from the recovered native store before admission.
+    #[cfg(any(unix, windows))]
+    mount_startup_watermark: Option<astrid_storage::principal_state::MountWatermark>,
     /// Kernel-wide canonical workspace branch service shared by all capsule
     /// engines. Branch bindings are keyed by immutable principal UID.
     #[cfg(not(target_family = "wasm"))]
@@ -1430,6 +1433,9 @@ impl Kernel {
         let native_log_root = capsule_runtime::capture_native_log_root(&home);
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         let (pending_mount_issues, storage_mounts) = storage_mount::new_mount_authority()?;
+        #[cfg(any(unix, windows))]
+        let mount_startup_watermark =
+            storage_mount::capture_startup_watermark(principal_store.as_ref()).await?;
         #[cfg(not(target_family = "wasm"))]
         let sink_log = prepared_audit.into_log();
         #[cfg(all(
@@ -1466,6 +1472,8 @@ impl Kernel {
             principal_directory: principal_directory.clone(),
             #[cfg(not(target_family = "wasm"))]
             principal_store: principal_store.clone(),
+            #[cfg(any(unix, windows))]
+            mount_startup_watermark,
             #[cfg(not(target_family = "wasm"))]
             workspace_branches,
             #[cfg(not(target_family = "wasm"))]
@@ -3656,6 +3664,10 @@ pub(crate) async fn test_kernel_with_home_and_limits(
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     let (pending_mount_issues, storage_mounts) =
         storage_mount::new_mount_authority().expect("test kernel: fresh mount authority");
+    #[cfg(any(unix, windows))]
+    let mount_startup_watermark = storage_mount::capture_startup_watermark(Some(&principal_store))
+        .await
+        .expect("test kernel: read recovered mount watermark");
     let kernel = Arc::new(Kernel {
         session_id: session_id.clone(),
         event_bus,
@@ -3680,6 +3692,8 @@ pub(crate) async fn test_kernel_with_home_and_limits(
         principal_directory: principal_directory.clone(),
         #[cfg(not(target_family = "wasm"))]
         principal_store: Some(principal_store.clone()),
+        #[cfg(any(unix, windows))]
+        mount_startup_watermark,
         #[cfg(not(target_family = "wasm"))]
         workspace_branches: Some(Arc::new(
             astrid_capsule::context::WorkspaceBranchService::new_with_ownership(

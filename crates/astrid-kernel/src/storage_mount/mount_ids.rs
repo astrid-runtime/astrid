@@ -8,12 +8,26 @@ use astrid_core::platform_fs::{
     PrivateFileProjection, create_private_directory, verify_no_redirects,
 };
 use astrid_core::storage_provider::StorageMountId;
-use astrid_storage::principal_state::NativeMountAllocator;
+use astrid_storage::principal_state::{
+    MountWatermark, NativeMountAllocator, RuntimePrincipalStore,
+};
 
 use crate::Kernel;
 
 // Store enrollment is unusual. Steady-state issuance uses only the storage CAS.
 static ENROLLMENT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+pub(crate) async fn capture_startup_watermark(
+    store: Option<&RuntimePrincipalStore>,
+) -> io::Result<Option<MountWatermark>> {
+    let Some(store) = store else {
+        return Ok(None);
+    };
+    store
+        .mount_watermark()
+        .await
+        .map_err(|error| io::Error::other(format!("read recovered mount watermark: {error}")))
+}
 
 pub(super) async fn reserve(kernel: &Kernel) -> Result<StorageMountId, String> {
     let store = kernel
@@ -28,6 +42,12 @@ pub(super) async fn reserve(kernel: &Kernel) -> Result<StorageMountId, String> {
     let allocator = NativeMountAllocator::open(store, &registry, &kernel.astrid_home)
         .await
         .map_err(|error| error.to_string())?;
+    if let Some(floor) = kernel.mount_startup_watermark {
+        return allocator
+            .reserve_from_floor(floor)
+            .await
+            .map_err(|error| error.to_string());
+    }
     if !allocator
         .is_enrolled()
         .await
