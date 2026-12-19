@@ -601,12 +601,12 @@ fn receive_mount_revocation_frame<'a, Decode>(
     let decoded = decode(body);
     assert(decode.ensures((body,), decoded));
     let (actual_topic, actual_id, outcome) = decoded?;
-    if !crate::native_admin_reply::matches_topic(topic, actual_topic)
-        || !crate::native_admin_reply::matches_request(request_id, actual_id) {
+    if !crate::native_admin_reply::matches_topic(topic, actual_topic) {
         return None;
     }
+    let selected = crate::native_admin_reply::select_body(request_id, actual_id, outcome)?;
     let Some(id) = actual_id else { return None; };
-    let Ok(mount) = outcome else { return None; };
+    let Ok(mount) = selected else { return None; };
     assert(decode.ensures((body,), Some((actual_topic, Some(id), Ok(mount)))));
     assert(id@ == request_id@);
     Some((mount, body, actual_topic, id))

@@ -42,8 +42,8 @@ def defects():
             Path("verification/hosted_broker_reply.rs"),
             lambda text: replace_once(
                 text,
-                "        || !crate::native_admin_reply::matches_request(request_id, actual_id)",
-                "        || !crate::native_admin_reply::matches_request(request_id, Some(request_id))",
+                "crate::native_admin_reply::select_body(request_id, actual_id, outcome)",
+                "crate::native_admin_reply::select_body(request_id, Some(request_id), outcome)",
             ),
         ),
         (

@@ -19,4 +19,17 @@ pub(super) fn matches_request(expected: &str, actual: Option<&str>) -> (matches:
     }
 }
 
+/// Return the decoded body unchanged, only for its own request ID.
+pub(super) fn select_body<Body>(expected: &str, actual: Option<&str>, body: Body)
+    -> (selected: Option<Body>)
+    ensures
+        selected == if actual matches Some(id) && id@ == expected@ {
+            Some(body)
+        } else {
+            None
+        },
+{
+    if matches_request(expected, actual) { Some(body) } else { None }
+}
+
 }

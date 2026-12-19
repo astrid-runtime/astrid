@@ -176,12 +176,8 @@ impl AdminClient {
                 },
             };
 
-            // The host serializes IPC envelopes through `to_guest_bytes`
-            // which strips the `type` tag for `IpcPayload::RawJson`, so
-            // the bytes the uplink sees from the proxy embed the
-            // response directly under `payload` (no `IpcPayload`
-            // wrapper). Match by topic, then deserialize
-            // `AdminKernelResponse` straight out of the `payload` field.
+            // Native RawJson replies embed the typed response directly in
+            // payload. Check the topic before decoding the admin response.
             let raw: Value = match serde_json::from_slice(&frame) {
                 Ok(v) => v,
                 Err(e) => {
@@ -215,12 +211,17 @@ impl AdminClient {
             };
             match serde_json::from_value::<AdminKernelResponse>(response_value) {
                 Ok(resp) => {
-                    if crate::admin_reply::matches_request(&request_id, resp.request_id.as_deref())
+                    let AdminKernelResponse {
+                        request_id: echoed,
+                        body,
+                    } = resp;
+                    if let Some(body) =
+                        crate::admin_reply::select_body(&request_id, echoed.as_deref(), body)
                     {
-                        return Ok(resp.body);
+                        return Ok(body);
                     }
                     tracing::debug!(
-                        echoed = ?resp.request_id,
+                        echoed = ?echoed,
                         expected = %request_id,
                         "ignoring response with non-matching request_id"
                     );
@@ -428,6 +429,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn native_retirement_reply_reaches_only_the_matching_admin_request() {
+        use astrid_core::kernel_api::AdminRetirementReply;
         use astrid_core::storage_provider::StorageMountId;
         use tokio::io::AsyncReadExt;
 
@@ -457,10 +459,13 @@ mod tests {
                 (expected_topic.clone(), None, StorageMountId::new()),
                 (expected_topic, Some(request_id), retired),
             ] {
-                let response = AdminKernelResponse::for_request(
-                    id.map(str::to_owned),
-                    AdminResponseBody::Success(serde_json::json!({ "mount_id": mount_id })),
-                );
+                let response = AdminRetirementReply {
+                    response: AdminKernelResponse::for_request(
+                        id.map(str::to_owned),
+                        AdminResponseBody::Success(serde_json::json!({ "mount_id": mount_id })),
+                    ),
+                    self_retirement: None,
+                };
                 let message = IpcMessage::new(
                     topic,
                     IpcPayload::RawJson(serde_json::to_value(response).unwrap()),
