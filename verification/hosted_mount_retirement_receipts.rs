@@ -588,18 +588,18 @@ fn cleanup_runs_on_the_retired_lease_paths<'a, Unlink, Prepare, Manifest, Direct
 
 // A success for a selected row requires filesystem completion for that row
 // before the guarded registry removal can issue the receipt.
-fn selected_retirement_receipt_carries_filesystem_effects<Lookup, Unlink, Prepare, Manifest, Directory, Remove, IsAbsent>(
-    id: u128, lease: &(u64, u64, u64), guard_matches: bool, replaced: String, foreign: String,
+fn selected_retirement_receipt_carries_filesystem_effects<Table, Guard, Lookup, Unlink, Prepare, Manifest, Directory, Remove, IsAbsent>(
+    table: &Table, guard: &Guard, id: u128, lease: &(u64, u64, u64), guard_matches: bool, replaced: String, foreign: String,
     lookup: Lookup, unlink: Unlink, prepare: Prepare, manifest: Manifest, directory: Directory, remove: Remove, is_absent: IsAbsent,
     missing: String, present: String,
 ) -> (receipt: Result<u128, String>)
-    where Lookup: FnOnce(&u128) -> Option<(u64, u64, u64)>,
+    where Lookup: FnOnce(&Table, &Guard, &u128) -> Option<(u64, u64, u64)>,
         Unlink: FnOnce(&u64) -> Result<(), String>, Prepare: FnOnce(&u64) -> Result<(), String>,
         Manifest: FnOnce(&u64) -> Result<(), String>, Directory: FnOnce(&u64) -> Result<(), String>,
-        Remove: FnOnce(&(), &bool, &u128, &(u64, u64, u64)) -> bool,
-        IsAbsent: FnOnce(&(), &bool, &u128) -> bool,
+        Remove: FnOnce(&Table, &Guard, &u128, &(u64, u64, u64)) -> bool,
+        IsAbsent: FnOnce(&Table, &Guard, &u128) -> bool,
     requires
-        guard_matches ==> lookup.requires((&id,)),
+        guard_matches ==> lookup.requires((table, guard, &id)),
         guard_matches ==> unlink.requires((&lease.2,)),
         guard_matches && unlink.ensures((&lease.2,), Ok(())) ==> prepare.requires((&lease.1,)),
         guard_matches && unlink.ensures((&lease.2,), Ok(())) && prepare.ensures((&lease.1,), Ok(()))
@@ -607,13 +607,13 @@ fn selected_retirement_receipt_carries_filesystem_effects<Lookup, Unlink, Prepar
         guard_matches && unlink.ensures((&lease.2,), Ok(())) && prepare.ensures((&lease.1,), Ok(()))
             && manifest.ensures((&lease.1,), Ok(())) ==> directory.requires((&lease.1,)),
         guard_matches && directory.ensures((&lease.1,), Ok(()))
-            ==> remove.requires((&(), &guard_matches, &id, lease)),
-        guard_matches && remove.ensures((&(), &guard_matches, &id, lease), true)
-            ==> is_absent.requires((&(), &guard_matches, &id)),
+            ==> remove.requires((table, guard, &id, lease)),
+        guard_matches && remove.ensures((table, guard, &id, lease), true)
+            ==> is_absent.requires((table, guard, &id)),
     ensures
         !guard_matches ==> receipt == Err(foreign),
         guard_matches ==> exists|row: Option<(u64, u64, u64)>|
-            #[trigger] lookup.ensures((&id,), row)
+            #[trigger] lookup.ensures((table, guard, &id), row)
             && match row {
                 None => receipt == Ok(id),
                 Some(stored) => if stored != *lease { receipt == Err(replaced) } else {
@@ -621,8 +621,8 @@ fn selected_retirement_receipt_carries_filesystem_effects<Lookup, Unlink, Prepar
                         Ok(confirmed) => confirmed == id
                             && unlink.ensures((&lease.2,), Ok(())) && prepare.ensures((&lease.1,), Ok(()))
                             && manifest.ensures((&lease.1,), Ok(())) && directory.ensures((&lease.1,), Ok(()))
-                            && remove.ensures((&(), &guard_matches, &id, lease), true)
-                            && is_absent.ensures((&(), &guard_matches, &id), true),
+                            && remove.ensures((table, guard, &id, lease), true)
+                            && is_absent.ensures((table, guard, &id), true),
                         Err(error) => (unlink.ensures((&lease.2,), Err(error))
                             || (unlink.ensures((&lease.2,), Ok(())) && (
                                 prepare.ensures((&lease.1,), Err(error))
@@ -631,26 +631,27 @@ fn selected_retirement_receipt_carries_filesystem_effects<Lookup, Unlink, Prepar
                                     || (manifest.ensures((&lease.1,), Ok(())) && directory.ensures((&lease.1,), Err(error)))
                                 ))
                             )))
-                                            || (directory.ensures((&lease.1,), Ok(())) && (
-                                remove.ensures((&(), &guard_matches, &id, lease), false) && error == missing
-                                || remove.ensures((&(), &guard_matches, &id, lease), true)
-                                    && is_absent.ensures((&(), &guard_matches, &id), false) && error == present
+                            || (directory.ensures((&lease.1,), Ok(())) && (
+                                remove.ensures((table, guard, &id, lease), false) && error == missing
+                                || remove.ensures((table, guard, &id, lease), true)
+                                    && is_absent.ensures((table, guard, &id), false) && error == present
                             )),
                     }
                 },
             },
 {
     use crate::mount_retirement::RegistryObservation;
-    let observe = |_: &(), held: &bool, key: &u128, selected: &(u64, u64, u64)|
+    let observe = |live: &Table, held: &Guard, key: &u128, selected: &(u64, u64, u64)|
         -> (observation: RegistryObservation)
-        requires *held, *key == id, selected == lease, lookup.requires((key,)),
-        ensures exists|row: Option<(u64, u64, u64)>| #[trigger] lookup.ensures((key,), row)
+        requires live == table, held == guard, *key == id, selected == lease,
+            lookup.requires((live, held, key)),
+        ensures exists|row: Option<(u64, u64, u64)>| #[trigger] lookup.ensures((live, held, key), row)
             && match row {
                 None => observation is Absent,
                 Some(stored) => if stored == *selected { observation is Selected } else { observation is Replacement },
             },
     {
-        let row = lookup(key);
+        let row = lookup(live, held, key);
         let observation = RegistryObservation::observe(
             row, selected,
             |stored: &(u64, u64, u64), retiring: &(u64, u64, u64)| -> (same: bool)
@@ -658,18 +659,18 @@ fn selected_retirement_receipt_carries_filesystem_effects<Lookup, Unlink, Prepar
             { stored == retiring },
         );
         proof {
-            assert(exists|observed: Option<(u64, u64, u64)>| #[trigger] lookup.ensures((key,), observed)
+            assert(exists|observed: Option<(u64, u64, u64)>| #[trigger] lookup.ensures((live, held, key), observed)
                 && match observed {
                     None => observation is Absent,
                     Some(stored) => if stored == *selected { observation is Selected } else { observation is Replacement },
                 }) by {
-                assert(lookup.ensures((key,), row));
+                assert(lookup.ensures((live, held, key), row));
             }
         }
         observation
     };
-    let clean = |_: &(), held: &bool, selected: &(u64, u64, u64)| -> (out: Result<(), String>)
-        requires *held == guard_matches, *held, selected == lease,
+    let clean = |live: &Table, held: &Guard, selected: &(u64, u64, u64)| -> (out: Result<(), String>)
+        requires live == table, held == guard, guard_matches, selected == lease,
         ensures out.is_ok() ==> unlink.ensures((&selected.2,), Ok(()))
             && prepare.ensures((&selected.1,), Ok(())) && manifest.ensures((&selected.1,), Ok(()))
             && directory.ensures((&selected.1,), out),
@@ -681,28 +682,28 @@ fn selected_retirement_receipt_carries_filesystem_effects<Lookup, Unlink, Prepar
                         || (manifest.ensures((&selected.1,), Ok(())) && directory.ensures((&selected.1,), Err(error)))
                     ))
                 )),
-        {
+    {
         cleanup_runs_on_the_retired_lease_paths(selected, unlink, prepare, manifest, directory)
     };
-    let confirm = |table: &(), held: &bool, key: &u128, selected: &(u64, u64, u64)| -> (out: Result<(), String>)
-        requires *held == guard_matches, *held, *key == id, selected == lease,
+    let confirm = |live: &Table, held: &Guard, key: &u128, selected: &(u64, u64, u64)| -> (out: Result<(), String>)
+        requires live == table, held == guard, guard_matches, *key == id, selected == lease,
             directory.ensures((&selected.1,), Ok(())),
-        ensures out.is_ok() ==> remove.ensures((table, held, key, selected), true)
-            && is_absent.ensures((table, held, key), true),
+        ensures out.is_ok() ==> remove.ensures((live, held, key, selected), true)
+            && is_absent.ensures((live, held, key), true),
             out matches Err(error) ==> (
-                remove.ensures((table, held, key, selected), false) && error == missing
-                || remove.ensures((table, held, key, selected), true)
-                    && is_absent.ensures((table, held, key), false) && error == present
+                remove.ensures((live, held, key, selected), false) && error == missing
+                || remove.ensures((live, held, key, selected), true)
+                    && is_absent.ensures((live, held, key), false) && error == present
             ),
     {
         crate::mount_retirement::confirm_locked_registry_retirement(
-            table, held, key, selected, remove, is_absent,
+            live, held, key, selected, remove, is_absent,
             || -> (error: String) ensures error == missing { missing },
             || -> (error: String) ensures error == present { present },
         )
     };
     crate::mount_retirement::cleanup_under_owning_registry_guard(
-        guard_matches, &(), &guard_matches, id, lease, observe, replaced, clean, confirm,
+        guard_matches, table, guard, id, lease, observe, replaced, clean, confirm,
         |_: &u128| -> (error: String) ensures error == foreign { foreign },
     )
 }

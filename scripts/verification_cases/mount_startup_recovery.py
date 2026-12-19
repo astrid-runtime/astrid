@@ -40,8 +40,18 @@ def defects():
         Path("verification/hosted_mount_retirement_receipts.rs"),
         lambda text: replace_once(
             text,
-            "            table, held, key, selected, remove, is_absent,",
-            "            table, held, key, selected, remove, |_, _, _| true,",
+            "            live, held, key, selected, remove, is_absent,",
+            "            live, held, key, selected, remove, |_, _, _| true,",
+        ),
+    )
+    yield (
+        "mount retirement lookup is allowed to lose its reservation guard identity",
+        Path("verification/hosted_mount_retirement_receipts.rs"),
+        lambda text: replace_once(
+            text,
+            "        ensures exists|row: Option<(u64, u64, u64)>| #[trigger] lookup.ensures((live, held, key), row)",
+            "        ensures exists|other: &Guard, row: Option<(u64, u64, u64)>|"
+            " #[trigger] lookup.ensures((live, other, key), row)",
         ),
     )
     yield (
@@ -49,7 +59,7 @@ def defects():
         Path("verification/hosted_mount_retirement_receipts.rs"),
         lambda text: replace_once(
             text,
-            "        let row = lookup(key);",
+            "        let row = lookup(live, held, key);",
             "        let row = Some(*selected);",
         ),
     )
