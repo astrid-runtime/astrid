@@ -935,20 +935,13 @@ pub(crate) fn projection_mount(
                     },
                 }
             };
-            let selected = closing.selected();
-            let cleanup_ok = (selected.cleanup)().await;
-            if !projection_release::complete_teardown(selected, cleanup_ok, |selected| {
+            let cleanup_ok = (closing.selected().cleanup)().await;
+            let Some(selected) = closing.finish(cleanup_ok, |selected| {
                 selected.cleanup_failed.store(true, Ordering::Release);
-            }) {
+            }) else {
                 return false;
-            }
-            evict_cleaned_projection(
-                &mut *projections.lock().await,
-                &key,
-                selected,
-                cleanup_ok,
-                false,
-            );
+            };
+            evict_cleaned_projection(&mut *projections.lock().await, &key, selected, true, false);
             true
         })
     };

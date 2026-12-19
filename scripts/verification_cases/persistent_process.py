@@ -313,6 +313,15 @@ def defects():
     )
     projection_release = Path("crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs")
     yield (
+        "Failed projection teardown may hand its row to eviction",
+        projection_release,
+        lambda text: replace_once(
+            text,
+            "        if complete_teardown(self.selected, cleanup_ok, failed) {\n            Some(self.selected)\n        } else {\n            None\n        }",
+            "        complete_teardown(self.selected, cleanup_ok, failed);\n        Some(self.selected)",
+        ),
+    )
+    yield (
         "Projection teardown may be admitted without a final release",
         projection_release,
         lambda text: replace_once(

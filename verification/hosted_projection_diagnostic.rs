@@ -188,6 +188,33 @@ fn projection_count_and_fence_use_the_same_row<Fence: FnOnce(&u64)>(
     }
 }
 
+// Only an admitted close and successful cleanup release the exact row for eviction.
+fn admitted_projection_teardown_preserves_outcome<Failed: FnOnce(&u64)>(
+    selected: u64, previous: u64, current: Option<u64>, cleanup_ok: bool, failed: Failed,
+) -> (outcome: Option<u64>)
+    requires previous == 1 && current == Some(selected) && !cleanup_ok
+        ==> failed.requires((&selected,)),
+    ensures outcome == if previous == 1 && current == Some(selected) && cleanup_ok {
+        Some(selected)
+    } else { None },
+    previous == 1 && current == Some(selected) && !cleanup_ok
+        ==> failed.ensures((&selected,), ()),
+{
+    let closing = crate::process_projection_release::release_reference(
+        &current, &selected, &selected,
+        |row: &u64| -> (count: Result<u64, u64>)
+            requires *row == selected,
+            ensures count == Ok(previous),
+        { Ok(previous) },
+        |cache: &Option<u64>, key: &u64, row: &u64| -> (same: bool)
+            requires *cache == current, *key == selected, *row == selected,
+            ensures same == (current == Some(selected)),
+        { *cache == Some(*row) },
+        |_: &u64| {},
+    ).ok()??;
+    closing.finish(cleanup_ok, failed).copied()
+}
+
 // A failed teardown fences its original row and does not authorize eviction.
 fn failed_projection_teardown_fences_original_row<P, Failed: FnOnce(&P)>(
     selected: &P, failed: Failed,

@@ -49,6 +49,22 @@ impl<'a, P: ?Sized> ClosingProjection<'a, P> {
     {
         self.selected
     }
+
+    /// Allow eviction only after the admitted row reports completed teardown.
+    pub(super) fn finish<Failed: FnOnce(&P)>(
+        self, cleanup_ok: bool, failed: Failed,
+    ) -> (completed: Option<&'a P>)
+        requires !cleanup_ok ==> failed.requires((self.selected_spec(),)),
+        ensures completed == if cleanup_ok { Some(self.selected_spec()) } else { None },
+            !cleanup_ok ==> failed.ensures((self.selected_spec(),), ()),
+    {
+        if complete_teardown(self.selected, cleanup_ok, failed) {
+            Some(self.selected)
+        } else {
+            None
+        }
+    }
+
 }
 
 /// Consume one reference on the same row examined by the final-close gate.
