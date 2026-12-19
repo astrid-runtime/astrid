@@ -66,7 +66,22 @@ async fn native_wire_frame_preserves_typed_mount_issuance_reply() {
     };
     use tokio::io::AsyncReadExt;
 
+    let (bus, publisher) = EventBus::new_hosted_kernel();
+    let bus = Arc::new(bus);
+    let registry = egress::Registry::install(&bus);
     let owner = astrid_types::ipc::RequestOwnerId::generate();
+    let uid = PrincipalUid::from_bytes([1; 32]);
+    let device = DeviceStamp {
+        fingerprint: Some("fixture-device"),
+        registration: Some(Uuid::new_v4()),
+    };
+    let mut exact = registry.subscribe_bound("alice".into(), Some(uid), device, owner);
+    let mut unrelated = registry.subscribe_bound(
+        "alice".into(),
+        Some(uid),
+        device,
+        astrid_types::ipc::RequestOwnerId::generate(),
+    );
     let response = AdminKernelResponse {
         request_id: Some("mount-request".to_owned()),
         body: AdminResponseBody::StorageMountLease(Box::new(StorageMountLeaseV1 {
@@ -82,12 +97,40 @@ async fn native_wire_frame_preserves_typed_mount_issuance_reply() {
     let payload = serde_json::to_value(response).unwrap();
     let topic = Topic::admin_response("storage.mount.issue.mount-request");
     let source = Uuid::new_v4();
-    let message = IpcMessage::new(topic.clone(), IpcPayload::RawJson(payload.clone()), source)
+    let mut message = IpcMessage::new(topic.clone(), IpcPayload::RawJson(payload.clone()), source)
         .with_principal("alice")
         .with_request_owner(owner);
+    message.transport_principal_uid = Some(*uid.as_bytes());
+    message.device_key_id = device.fingerprint.map(str::to_owned);
+    message.device_registration_id = device.registration;
+    let mut ownerless = message.clone();
+    ownerless.request_owner = None;
+    for message in [ownerless, message] {
+        let _ = publisher.publish(
+            &bus,
+            AstridEvent::Ipc {
+                metadata: EventMetadata::new("kernel_router"),
+                message,
+            },
+        );
+    }
+    let event = exact
+        .try_recv()
+        .expect("matching connection receives issuance reply");
+    assert!(
+        exact.try_recv().is_err(),
+        "ownerless replies must be refused"
+    );
+    assert!(
+        unrelated.try_recv().is_err(),
+        "another connection must not receive the lease"
+    );
+    let AstridEvent::Ipc { message, .. } = event.as_ref() else {
+        panic!("expected a mount issue reply");
+    };
     let (mut writer, mut reader) = tokio::io::duplex(1);
     let send = async {
-        write_message(&mut writer, &message).await.unwrap();
+        write_message(&mut writer, message).await.unwrap();
         drop(writer);
     };
     let receive = async {
