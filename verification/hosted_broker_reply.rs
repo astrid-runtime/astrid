@@ -589,6 +589,55 @@ fn receive_mount_revocation_frame<'a, Decode>(
     Some((mount, body, actual_topic, id))
 }
 
+/// Relate a fully accepted writer frame to the exact success read by AdminClient.
+fn deliver_mount_revocation_frame<'a, Decode>(
+    requested: u64, reply: Option<Result<u64, String>>, scope_live: bool, device_live: bool,
+    body: &'a [u8], wire: &'a [u8], counts: &[usize], limit: usize,
+    topic: &'a str, request_id: &'a str, decode: Decode,
+) -> (delivered: Option<u64>)
+    where Decode: FnOnce(&'a [u8]) -> Option<(&'a str, Option<&'a str>, Result<u64, u8>)>,
+    requires
+        forall|input: &'a [u8]| input@ == body@ ==> #[trigger] decode.requires((input,)),
+        forall|input: &'a [u8], decoded: Option<(&'a str, Option<&'a str>, Result<u64, u8>)>|
+            input@ == body@ && #[trigger] decode.ensures((input,), decoded)
+                ==> decoded == Some((topic, Some(request_id), Ok(requested))),
+    ensures
+        delivered matches Some(mount) ==> mount == requested && reply == Some(Ok(requested))
+            && scope_live && device_live && body.len() <= limit && wire.len() >= 4
+            && crate::native_frame_segments::declared(wire@) == body.len()
+            && wire@.subrange(4, 4 + body.len() as int) == body@
+            && exists|used: int| 0 <= used <= counts.len()
+                && mount_sync_written(counts@.take(used)) == wire.len(),
+{
+    let Some(Ok(mount)) = reply else { return None; };
+    if mount != requested || !scope_live || !device_live || body.len() > limit {
+        return None;
+    }
+    let expected_prefix = crate::native_frame_segments::body_prefix(body)?;
+    let (frame, used) = mount_sync_frame_write_history(&expected_prefix, body, counts);
+    if frame.next_write().is_some() {
+        return None;
+    }
+    let ghost written = mount_sync_written(counts@.take(used as int));
+    assert(written == (expected_prefix@ + body@).len());
+    let crate::native_frame_segments::Incoming::Complete { body: received, consumed } =
+        crate::native_frame_segments::incoming(wire, limit) else { return None; };
+    if consumed != wire.len() || received != body {
+        return None;
+    }
+    assert(received@ =~= body@);
+    assert(crate::native_frame_segments::declared(wire@) == body.len());
+    let (id, checked_body, _, _) = receive_mount_revocation_frame(wire, limit, topic, request_id, decode)?;
+    assert(checked_body@ =~= received@);
+    assert(id == requested);
+    assert(exists|accepted: int| 0 <= accepted <= counts.len()
+        && mount_sync_written(counts@.take(accepted)) == wire.len()) by {
+        assert(0 <= used as int <= counts.len());
+        assert(written == wire.len());
+    }
+    Some(id)
+}
+
 /// Replay accepted writes for the exact encoded credential before
 /// admitting its final flush. Counts describe prior accepted writes.
 fn flush_encoded_mount_issuance<'a, Encode, Flush>(

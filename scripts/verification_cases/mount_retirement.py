@@ -8,6 +8,18 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "native retirement delivery loses the accepted write history",
+            Path("verification/hosted_broker_reply.rs"),
+            lambda text: replace_once(
+                text,
+                "    if frame.next_write().is_some() {\n"
+                "        return None;\n"
+                "    }\n"
+                "    let ghost written = mount_sync_written(counts@.take(used as int));",
+                "    let ghost written = mount_sync_written(counts@.take(used as int));",
+            ),
+        ),
+        (
             "native retirement receiver skips request ID correlation",
             Path("verification/hosted_broker_reply.rs"),
             lambda text: replace_once(
