@@ -417,6 +417,35 @@ struct SyncedWal<M> {
     descriptor: commit_wire::WalCommitDescriptor,
 }
 
+proof fn scanned_data_position(
+    stream: Seq<u8>, rows: Seq<Record>, index: int,
+    checksum: spec_fn(Seq<u8>)->[u8;32],
+)
+    requires data_chain(stream,0,rows,u64::MAX,checksum), 0<=index<rows.len(),
+    ensures
+        at_record(stream,if index==0 { 0int } else { rows[index-1].next as int },
+            rows[index],u64::MAX,checksum),
+        72+rows[index].body.len()<=rows[index].next<=rows.last().next,
+    decreases rows.len(),
+{
+    reveal(data_chain);
+    reveal(at_record);
+    if index < rows.len()-1 {
+        scanned_data_position(stream,rows.drop_last(),index,checksum);
+    }
+}
+
+proof fn scanned_body_bytes(stream: Seq<u8>, start: int, row: Record,
+    checksum: spec_fn(Seq<u8>)->[u8;32])
+    requires at_record(stream,start,row,u64::MAX,checksum),
+    ensures stream.subrange(row.next as int-row.body.len(),row.next as int)==row.body@,
+{
+    reveal(at_record);
+    let head = stream.subrange(start,row.next as int);
+    assert(head.skip(72) =~= row.body@);
+    assert(stream.subrange(row.next as int-row.body.len(),row.next as int) =~= head.skip(72));
+}
+
 /// Re-read a synced transaction after an earlier readback failure. The scanner
 /// authenticates the complete transaction before the carried marker is used.
 #[verifier::spinoff_prover]
@@ -424,7 +453,7 @@ fn scan_synced_wal<M:crate::positional_read::Media,H,F>(
     stable: &SyncedWal<M>, chunk_size: usize, hash: H,
     checksum: Ghost<spec_fn(Seq<u8>)->[u8;32]>, finish: F,
     digest: Ghost<spec_fn(Seq<u8>)->[u8;32]>,
-) -> (out: Option<(Vec<u8>, Vec<u8>)>)
+) -> (out: Option<(Vec<u8>, Vec<u8>, Vec<Captured>)>)
     where H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy, F:FnOnce(&[u8])->[u8;32],
     requires
         forall|m:[u8;8],n:u64,p:&[u8]| #[trigger] hash.requires((m,n,p)),
@@ -432,7 +461,7 @@ fn scan_synced_wal<M:crate::positional_read::Media,H,F>(
             ==> v==(checksum@)(p@),
         forall|p:&[u8]| #[trigger] finish.requires((p,)),
         forall|p:&[u8],v:[u8;32]| #[trigger] finish.ensures((p,),v) ==> v==(digest@)(p@),
-    ensures out matches Some((bytes, body)) ==> {
+    ensures out matches Some((bytes, body, objects)) ==> {
         let d = stable.descriptor;
         &&& d.begin < d.offset
         &&& d.offset as int + d.length <= stable.media.image().len()
@@ -443,6 +472,7 @@ fn scan_synced_wal<M:crate::positional_read::Media,H,F>(
             && rows.last().next as int==d.offset as int-d.begin
             && selected(rows,WalRecordKind::Root).len()==1
             && selected(rows,WalRecordKind::Root)[0].body@==body@
+            && released_rows(objects@,selected(rows,WalRecordKind::Object),d.begin,stable.media.image())
     },
 {
     let descriptor = stable.descriptor;
@@ -458,6 +488,22 @@ fn scan_synced_wal<M:crate::positional_read::Media,H,F>(
     if scanned.end != length || !scanned.marker.matches_publication(&marker) { return None; }
     let observed_commit = scanned.commit_at;
     if observed_commit as u64 != commit_at { return None; }
+    let rows = scanned.batch.objects();
+    proof {
+        assert forall|i:int| 0<=i<rows.len() implies
+            72+rows@[i].body.len()<=#[trigger] rows@[i].next && begin as int+rows@[i].next<=u64::MAX by {
+            let row = rows@[i];
+            assert(selected(scanned.trace@.0,WalRecordKind::Object).contains(row));
+            selection_members(scanned.trace@.0,WalRecordKind::Object,row);
+            reveal(receipt);
+            let at = choose|j:int| 0<=j<scanned.trace@.0.len() && scanned.trace@.0[j]==row;
+            scanned_data_position(bytes@,scanned.trace@.0,at,checksum@);
+            reveal(at_record);
+            assert(row.next <= scanned.end);
+            assert(72+row.body.len()<=row.next) by { reveal(at_record); }
+        }
+    }
+    let objects = capture(rows,begin);
     let roots = scanned.batch.roots();
     if roots.len() != 1 { return None; }
     let mut body = Vec::new();
@@ -475,16 +521,42 @@ fn scan_synced_wal<M:crate::positional_read::Media,H,F>(
         assert(receipt(bytes@,0,u64::MAX,checksum@,digest@,bytes.len(),scanned.marker,scanned.trace@.0,scanned.trace@.1));
         assert(selected(scanned.trace@.0,WalRecordKind::Root).len()==1);
         assert(selected(scanned.trace@.0,WalRecordKind::Root)[0].body@==body@);
+        let retained = scanned.trace@.0;
+        assert forall|i:int| 0<=i<objects.len() implies
+            #[trigger] captures(objects@[i],selected(retained,WalRecordKind::Object)[i],begin)
+            && begin<=objects@[i].start
+            && objects@[i].start as int+72+objects@[i].body.len()<=stable.media.image().len()
+            && stable.media.image().subrange(objects@[i].start as int+72,
+                objects@[i].start as int+72+objects@[i].body.len())==objects@[i].body@ by {
+            let row = selected(retained,WalRecordKind::Object)[i];
+            let object = objects@[i];
+            selection_members(retained,WalRecordKind::Object,row);
+            let j = choose|j:int| 0<=j<retained.len() && retained[j]==row;
+            reveal(receipt);
+            scanned_data_position(bytes@,retained,j,checksum@);
+            let start = if j==0 { 0int } else { retained[j-1].next as int };
+            assert(at_record(bytes@,start,row,u64::MAX,checksum@));
+            scanned_body_bytes(bytes@,start,row,checksum@);
+            assert(captures(object,row,begin));
+            assert(object.start as int+72==begin as int+row.next-row.body.len());
+            assert(object.start as int+72+object.body.len()==begin as int+row.next);
+            assert(stable.media.image().subrange(object.start as int+72,
+                object.start as int+72+object.body.len()) =~= row.body@);
+        }
+        assert(released_rows(objects@,selected(retained,WalRecordKind::Object),begin,stable.media.image()));
+        assert(released_rows(objects@,selected(retained,WalRecordKind::Object),descriptor.begin,stable.media.image()));
         assert(exists|rows:Seq<Record>, commit:Record, checked:CheckedMarker|
             #[trigger] receipt(bytes@,0,u64::MAX,checksum@,digest@,bytes.len(),checked,rows,commit)
             && checked.marker()==descriptor.marker
             && rows.last().next as int==descriptor.offset as int-descriptor.begin
             && selected(rows,WalRecordKind::Root).len()==1
-            && selected(rows,WalRecordKind::Root)[0].body@==body@) by {
-            assert(receipt(bytes@,0,u64::MAX,checksum@,digest@,bytes.len(),scanned.marker,scanned.trace@.0,scanned.trace@.1));
+            && selected(rows,WalRecordKind::Root)[0].body@==body@
+            && released_rows(objects@,selected(rows,WalRecordKind::Object),descriptor.begin,stable.media.image())) by {
+            assert(receipt(bytes@,0,u64::MAX,checksum@,digest@,bytes.len(),scanned.marker,retained,scanned.trace@.1));
+            assert(released_rows(objects@,selected(retained,WalRecordKind::Object),descriptor.begin,stable.media.image()));
         }
     }
-    Some((bytes, body))
+    Some((bytes, body, objects))
 }
 
 enum SealedWalError<M> {

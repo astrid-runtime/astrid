@@ -889,7 +889,7 @@ fn fold_synced_mount_root<M:crate::positional_read::Media,H,F>(
                 replacement.commit, Set::empty(), crate::closure_load::Preload(records).edges(), nodes,
             ) && crate::closure_load::Preload(records).commit(replacement.commit),
 {
-    let (_, body) = scan_synced_wal(stable,chunk_size,hash,checksum,finish,digest)?;
+    let (_, body, _) = scan_synced_wal(stable,chunk_size,hash,checksum,finish,digest)?;
     if body.as_slice() != prepared.journal().as_slice() { return None; }
     assert(body@ =~= prepared.binding().3@);
     let record = crate::hosted_acknowledged_root::parse_written(
