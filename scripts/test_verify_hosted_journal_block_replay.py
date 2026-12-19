@@ -18,6 +18,7 @@ from scripts.verify_hosted_journal_block_replay import (
     check_coverage,
     check_replay_log,
     evidence_digest,
+    retired_roots_path,
     trace_limits,
 )
 
@@ -101,6 +102,7 @@ class ReplayLogTests(unittest.TestCase):
             trace.write_bytes(b"trace")
             prefix = trace.with_name(f"{trace.name}.wal-prefix.bin")
             prefix.write_bytes(b"published WAL")
+            retired_roots_path(trace).write_bytes(b"retired roots")
             entry = {
                 "entry": 15, "phase": "wal-retirement",
                 "expectation": "wal-after-publish", "roots": ["successor", "successor"],
@@ -108,7 +110,8 @@ class ReplayLogTests(unittest.TestCase):
             }
             report = {
                 "scenario": "retained-wal", "trace_sha256": evidence_digest(trace),
-                "wal_prefix_sha256": evidence_digest(prefix), "cases": [entry], "reopens_per_case": 2, "counts": {"wal-retirement": 1},
+                "wal_prefix_sha256": evidence_digest(prefix),
+                "retired_roots_sha256": evidence_digest(retired_roots_path(trace)), "cases": [entry], "reopens_per_case": 2, "counts": {"wal-retirement": 1},
             }
             log = trace.with_suffix(".log")
             log.write_text(
@@ -138,19 +141,20 @@ class ReplayLogTests(unittest.TestCase):
             cuts = list(trace_limits("replayer", "trace.img", "retained-wal"))
         self.assertEqual([limit for _, _, limit in cuts], list(range(13, 20)))
         self.assertIn(("wal-publication-confirmed", "wal-publication-confirmed", 16), cuts)
-        self.assertEqual(cuts[-1], ("wal-retirement-confirmed", "wal-after-publish", 19))
+        self.assertEqual(cuts[-1], ("wal-retirement-confirmed", "wal-retirement-confirmed", 19))
 
         with TemporaryDirectory() as scratch:
             trace = Path(scratch) / "trace.img"
             trace.write_bytes(b"trace")
             prefix = trace.with_name(f"{trace.name}.wal-prefix.bin")
             prefix.write_bytes(b"published WAL")
+            retired_roots_path(trace).write_bytes(b"retired roots")
             for phase, present, message in (
                 ("wal-publication-confirmed", True, "published WAL missing"),
                 ("wal-retirement-confirmed", False, "retired WAL still present"),
             ):
                 with self.subTest(phase=phase):
-                    expectation = phase if present else "wal-after-publish"
+                    expectation = phase
                     case = {
                         "entry": 15, "phase": phase, "expectation": expectation,
                         "roots": ["successor", "successor"],
@@ -159,6 +163,7 @@ class ReplayLogTests(unittest.TestCase):
                     report = {
                         "scenario": "retained-wal", "trace_sha256": evidence_digest(trace),
                         "wal_prefix_sha256": evidence_digest(prefix),
+                        "retired_roots_sha256": evidence_digest(retired_roots_path(trace)),
                         "cases": [case], "reopens_per_case": 2, "counts": {phase: 1},
                     }
                     with patch("scripts.verify_hosted_journal_block_replay.trace_limits",
@@ -167,6 +172,24 @@ class ReplayLogTests(unittest.TestCase):
                         case["wal_present_before_recovery"] = [not present, False]
                         with self.assertRaisesRegex(RuntimeError, message):
                             check_coverage("unused", trace, report, "retained-wal")
+
+    def test_retired_journal_observation_must_appear_under_its_cut(self):
+        with TemporaryDirectory() as scratch:
+            log = Path(scratch) / "replay.log"
+            case = {
+                "entry": 19, "phase": "wal-retirement-confirmed",
+                "expectation": "wal-retirement-confirmed", "roots": ["successor", "successor"],
+                "wal_present_before_recovery": [False, False],
+            }
+            before = "Replay through entry 19: wal-retirement-confirmed, expect wal-retirement-confirmed\n"
+            observations = (
+                "ASTRID_WAL_RECOVERED_ROOT=successor\nASTRID_WAL_PRESENT_BEFORE_RECOVERY=false\n"
+            ) * 2 + f"ASTRID_REPLAY_COMPLETED={json.dumps(case)}\n"
+            log.write_text(before + observations)
+            with self.assertRaisesRegex(RuntimeError, "recovered WAL observations differ"):
+                check_replay_log(log, [case], "retained-wal")
+            log.write_text(before + "ASTRID_RETIRED_ROOT_JOURNAL_EXACT=true\n" + observations)
+            check_replay_log(log, [case], "retained-wal")
 
     def test_torn_tail_plan_covers_every_entry_through_trim_publication(self):
         marks = {BEFORE: "12@0", WAL_TAIL_TRIMMED: "16@0"}

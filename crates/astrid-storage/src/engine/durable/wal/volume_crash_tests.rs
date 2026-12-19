@@ -519,6 +519,7 @@ fn hosted_default_journal_block_replay() {
         "before" => assert_eq!(selected, previous),
         "during" | "wal-during-publish" => assert!(selected == previous || selected == next),
         "wal-publication-confirmed"
+        | "wal-retirement-confirmed"
         | "wal-after-publish"
         | "reclaim"
         | "after"
@@ -569,7 +570,8 @@ fn open_block_replay_volume(
         | "reopen-settled"
         | "wal-during-publish"
         | "wal-after-publish"
-        | "wal-publication-confirmed" => HostedFileVolume::open_existing_canonical(path).unwrap(),
+        | "wal-publication-confirmed"
+        | "wal-retirement-confirmed" => HostedFileVolume::open_existing_canonical(path).unwrap(),
         _ => HostedFileVolume::open(path).unwrap(),
     };
     if settled {
@@ -584,39 +586,48 @@ fn open_block_replay_volume(
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
             Err(error) => panic!("read WAL before engine recovery: {error}"),
         };
-    if phase == "wal-publication-confirmed" {
-        assert_published_block_wal(volume.as_ref());
+    match phase {
+        "wal-publication-confirmed" => assert_block_region_reference(volume.as_ref(), WAL_FILE),
+        "wal-retirement-confirmed" => {
+            assert_block_replay_wal_retired(volume.as_ref(), phase);
+            assert_block_region_reference(volume.as_ref(), super::super::ROOT_FILE);
+        },
+        _ => {},
     }
     (volume, retained_wal)
 }
 
 #[cfg(unix)]
-fn published_block_wal(volume: &dyn AstridVolume) -> Vec<u8> {
-    let wal = VolumeRegion::new(WAL_FILE).unwrap();
-    let size = usize::try_from(volume.region_len(&wal).unwrap()).unwrap();
+fn block_region_bytes(volume: &dyn AstridVolume, name: &str) -> Vec<u8> {
+    let region = VolumeRegion::new(name).unwrap();
+    let size = usize::try_from(volume.region_len(&region).unwrap()).unwrap();
     assert!(size > 0);
     let mut bytes = vec![0; size];
-    assert_eq!(volume.read_region_at(&wal, 0, &mut bytes).unwrap(), size);
+    assert_eq!(volume.read_region_at(&region, 0, &mut bytes).unwrap(), size);
     bytes
 }
 
 #[cfg(unix)]
-fn capture_published_block_wal(path: &std::path::Path) -> ! {
+fn capture_block_region(path: &std::path::Path, name: &str) -> ! {
     let volume = HostedFileVolume::open_existing_canonical(path).unwrap();
-    let prefix = std::env::var_os("ASTRID_TEST_BLOCK_REPLAY_PREFIX").unwrap();
-    std::fs::write(prefix, published_block_wal(volume.as_ref())).unwrap();
-    // The reference read must not introduce a volume sync before the trace mark.
+    let reference = std::env::var_os("ASTRID_TEST_BLOCK_REPLAY_PREFIX").unwrap();
+    std::fs::write(reference, block_region_bytes(volume.as_ref(), name)).unwrap();
+    // Keep the reference read from introducing any additional volume publication.
     std::process::exit(0);
 }
 
 #[cfg(unix)]
-fn assert_published_block_wal(volume: &dyn AstridVolume) {
-    let prefix = std::env::var_os("ASTRID_TEST_BLOCK_REPLAY_PREFIX").unwrap();
+fn assert_block_region_reference(volume: &dyn AstridVolume, name: &str) {
+    let reference = std::env::var_os("ASTRID_TEST_BLOCK_REPLAY_PREFIX").unwrap();
     assert!(
-        published_block_wal(volume) == std::fs::read(prefix).unwrap(),
-        "published WAL changed bytes"
+        block_region_bytes(volume, name) == std::fs::read(reference).unwrap(),
+        "recovered {name} differs from the acknowledged bytes"
     );
-    println!("ASTRID_PUBLISHED_WAL_EXACT=true");
+    if name == WAL_FILE {
+        println!("ASTRID_PUBLISHED_WAL_EXACT=true");
+    } else {
+        println!("ASTRID_RETIRED_ROOT_JOURNAL_EXACT=true");
+    }
 }
 
 #[cfg(unix)]
@@ -790,7 +801,10 @@ fn assert_block_replay_wal_retired(volume: &dyn AstridVolume, phase: &str) {
 #[cfg(unix)]
 fn prepare_block_replay_phase(path: &std::path::Path, phase: &str) -> bool {
     if phase == "wal-capture-published" {
-        capture_published_block_wal(path);
+        capture_block_region(path, WAL_FILE);
+    }
+    if phase == "wal-capture-retired-roots" {
+        capture_block_region(path, super::super::ROOT_FILE);
     }
     if let Some(mode) = phase.strip_prefix("wal-cut-") {
         assert!(path.is_file(), "the acknowledged volume name must survive");
@@ -814,7 +828,8 @@ fn prepare_block_replay_phase(path: &std::path::Path, phase: &str) -> bool {
         | "reopen-settled"
         | "wal-during-publish"
         | "wal-after-publish"
-        | "wal-publication-confirmed" => {
+        | "wal-publication-confirmed"
+        | "wal-retirement-confirmed" => {
             assert!(path.is_file(), "the acknowledged volume name must survive");
         },
         _ => panic!("invalid block replay phase: {phase}"),

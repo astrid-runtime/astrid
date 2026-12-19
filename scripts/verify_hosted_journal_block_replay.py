@@ -71,7 +71,7 @@ def log_mapping(name, device, log_device):
 
 
 def fixture(binary, mountpoint, phase, *, prefix=None):
-    wal_observation = phase.startswith(("wal-during-publish", "wal-after-publish", "wal-publication-confirmed"))
+    wal_observation = phase.startswith(("wal-during-publish", "wal-after-publish", "wal-publication-confirmed", "wal-retirement-confirmed"))
     observe = wal_observation or (
         phase.startswith("explicit-flush-") and phase != "explicit-flush-write"
     )
@@ -107,6 +107,10 @@ def fixture(binary, mountpoint, phase, *, prefix=None):
             "ASTRID_PUBLISHED_WAL_EXACT=true"
         ) != 1:
             raise RuntimeError("published WAL byte equality is missing from the native fixture")
+        if phase == "wal-retirement-confirmed" and result.stdout.splitlines().count(
+            "ASTRID_RETIRED_ROOT_JOURNAL_EXACT=true"
+        ) != 1:
+            raise RuntimeError("retired root journal byte equality is missing from the native fixture")
         return roots[0], wal[0] == "true"
     if observe:
         observations = re.findall(
@@ -166,7 +170,7 @@ def trace_limits(replay_log, trace, scenario):
         yield "wal-publication-confirmed", "wal-publication-confirmed", published + 1
         for entry in range(published + 1, retired):
             yield "wal-retirement", "wal-after-publish", entry + 1
-        yield "wal-retirement-confirmed", "wal-after-publish", retired + 1
+        yield "wal-retirement-confirmed", "wal-retirement-confirmed", retired + 1
         return
     after = find("--end-mark", AFTER)
     if scenario == "containment":
@@ -285,6 +289,7 @@ def qualify(binary, replay_log, trace, scratch, scenario, prefix):
                     fixture(binary, mountpoint, "wal-capture-published", prefix=prefix)
                     fixture(binary, mountpoint, "wal-cut-after-retirement")
                     run("dmsetup", "message", name, "0", "mark", WAL_RETIRED)
+                    fixture(binary, mountpoint, "wal-capture-retired-roots", prefix=retired_roots_path(trace))
                 elif scenario == "explicit-flush":
                     fixture(binary, mountpoint, "explicit-flush-write")
                     run("dmsetup", "message", name, "0", "mark", AFTER)
@@ -322,8 +327,9 @@ def qualify(binary, replay_log, trace, scratch, scenario, prefix):
                     if scenario == "containment":
                         first = containment_fixture(binary, mountpoint, expectation)
                     else:
-                        first = fixture(binary, mountpoint, expectation, prefix=prefix)
-                if expectation == "wal-publication-confirmed":
+                        reference = retired_roots_path(trace) if expectation == "wal-retirement-confirmed" else prefix
+                        first = fixture(binary, mountpoint, expectation, prefix=reference)
+                if expectation in ("wal-publication-confirmed", "wal-retirement-confirmed"):
                     reopened = "wal-after-publish-settled"
                 elif expectation.startswith(("wal-", "explicit-flush-")):
                     reopened = f"{expectation}-settled"
@@ -360,6 +366,10 @@ def qualify(binary, replay_log, trace, scratch, scenario, prefix):
     return completed
 
 
+def retired_roots_path(trace):
+    return trace.with_name(f"{trace.name}.retired-roots.bin")
+
+
 def evidence_digest(path):
     with path.open("rb") as file:
         return file_digest(file, "sha256").hexdigest()
@@ -379,7 +389,8 @@ def check_replay_log(log_path, cases, scenario):
         raise RuntimeError("explicit flush observations differ from the retained replay log")
     if scenario == "retained-wal" and wal_observations_by_cut(log_path) != [
         (case.get("roots", []), case.get("wal_present_before_recovery", []),
-         case["expectation"] == "wal-publication-confirmed")
+         case["expectation"] == "wal-publication-confirmed",
+         case["expectation"] == "wal-retirement-confirmed")
         for case in cases
     ]:
         raise RuntimeError("recovered WAL observations differ from the retained replay log")
@@ -395,12 +406,17 @@ def wal_observations_by_cut(log_path):
     cases = []
     for line in log_path.read_text().splitlines():
         if re.fullmatch(r"Replay through entry [0-9]+: .+, expect (?:before|wal-[\w-]+)", line):
-            cases.append(([], [], False))
+            cases.append(([], [], False, False))
         if line == "ASTRID_PUBLISHED_WAL_EXACT=true":
             if not cases or cases[-1][2]:
                 raise RuntimeError("misplaced published WAL byte observation")
-            roots, wal, _ = cases[-1]
-            cases[-1] = (roots, wal, True)
+            roots, wal, _, retired = cases[-1]
+            cases[-1] = (roots, wal, True, retired)
+        if line == "ASTRID_RETIRED_ROOT_JOURNAL_EXACT=true":
+            if not cases or cases[-1][3]:
+                raise RuntimeError("misplaced retired root journal byte observation")
+            roots, wal, published, _ = cases[-1]
+            cases[-1] = (roots, wal, published, True)
         root = re.fullmatch(r"ASTRID_WAL_RECOVERED_ROOT=(predecessor|successor)", line)
         wal = re.fullmatch(r"ASTRID_WAL_PRESENT_BEFORE_RECOVERY=(true|false)", line)
         if (root or wal) and not cases:
@@ -450,11 +466,15 @@ def check_coverage(replay_log, trace, report, scenario):
             raise RuntimeError("coverage report identifies a different committed WAL prefix")
     cases = report["cases"]
     if scenario == "retained-wal":
+        retired = retired_roots_path(trace)
+        if not retired.stat().st_size or report["retired_roots_sha256"] != evidence_digest(retired):
+            raise RuntimeError("coverage report identifies a different retired root journal")
         allowed_roots = {
             "before": (None,),
             "wal-during-publish": (["predecessor", "predecessor"], ["successor", "successor"]),
             "wal-after-publish": (["successor", "successor"],),
             "wal-publication-confirmed": (["successor", "successor"],),
+            "wal-retirement-confirmed": (["successor", "successor"],),
         }
         for case in cases:
             if case.get("roots") not in allowed_roots.get(case["expectation"], ()):
@@ -558,6 +578,8 @@ def main():
     prefix = trace.with_name(f"{trace.name}.wal-prefix.bin") if args.scenario in ("torn-wal-tail", "retained-wal") else None
     if prefix is not None and prefix.exists():
         parser.error("the retained WAL prefix path must be new")
+    if args.scenario == "retained-wal" and retired_roots_path(trace).exists():
+        parser.error("the retired root journal reference path must be new")
     with tempfile.TemporaryDirectory(prefix="astrid-block-") as scratch:
         completed = qualify(binary, replay_log, trace, Path(scratch), args.scenario, prefix)
     report = {
@@ -573,6 +595,8 @@ def main():
     }
     if prefix is not None:
         report["wal_prefix_sha256"] = evidence_digest(prefix)
+    if args.scenario == "retained-wal":
+        report["retired_roots_sha256"] = evidence_digest(retired_roots_path(trace))
     check_coverage(replay_log, trace, report, args.scenario)
     with trace.with_name(f"{trace.name}.coverage.json").open("x") as file:
         json.dump(report, file, indent=2)
