@@ -984,6 +984,39 @@ proof fn mount_registry_history_preserves_durable_retirement<L>(
     mount_registry_history_preserves_retired_absence(initial, changes, retired);
 }
 
+// Absence holds at every lookup point in the serialized history,
+// including before any later registry operation.
+proof fn mount_registry_prefixes_preserve_durable_retirement<L>(
+    initial: Map<u128, L>, changes: Seq<MountRegistryChange<L>>,
+    retired: u128, retired_sequence: u64, recovered: u64,
+)
+    requires
+        !initial.contains_key(retired),
+        retired_sequence <= recovered,
+        ((retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62))
+            == retired_sequence as u128,
+        forall|i: int| 0 <= i < changes.len() ==> match #[trigger] changes[i] {
+            MountRegistryChange::Publish(key, _) =>
+                ((key & 0x3fff_ffff_ffff_ffff) | (((key >> 64) & 3) << 62)) > recovered as u128,
+            MountRegistryChange::RemoveObserved(..) => true,
+        },
+    ensures forall|count: int| 0 <= count <= changes.len()
+        ==> !(#[trigger] mount_registry_after(initial, changes.take(count))).contains_key(retired),
+{
+    assert forall|count: int| 0 <= count <= changes.len()
+        implies !(#[trigger] mount_registry_after(initial, changes.take(count))).contains_key(retired) by {
+        let prefix = changes.take(count);
+        assert forall|i: int| 0 <= i < prefix.len() implies match #[trigger] prefix[i] {
+            MountRegistryChange::Publish(key, _) =>
+                ((key & 0x3fff_ffff_ffff_ffff) | (((key >> 64) & 3) << 62)) > recovered as u128,
+            MountRegistryChange::RemoveObserved(..) => true,
+        } by {
+            assert(prefix[i] == changes[i]);
+        };
+        mount_registry_history_preserves_durable_retirement(initial, prefix, retired, retired_sequence, recovered);
+    };
+}
+
 // A lookup after later registry changes must sample the shard of the
 // resulting live table, carrying the exact full-width retired key.
 fn retired_lookup_after_mount_registry_history<L, Table, Lookup, Authorize>(
