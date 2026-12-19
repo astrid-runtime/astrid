@@ -589,7 +589,7 @@ fn open_block_replay_volume(
     match phase {
         "wal-publication-confirmed" => {
             assert_block_reference(
-                block_region_bytes(volume.as_ref(), WAL_FILE),
+                &block_region_bytes(volume.as_ref(), WAL_FILE),
                 "published WAL",
             );
             println!("ASTRID_PUBLISHED_WAL_EXACT=true");
@@ -597,7 +597,7 @@ fn open_block_replay_volume(
         "wal-retirement-confirmed" => {
             assert_block_replay_wal_retired(volume.as_ref(), phase);
             assert_block_reference(
-                retired_block_state(volume.as_ref()),
+                &retired_block_state(volume.as_ref()),
                 "retired canonical state",
             );
             println!("ASTRID_RETIRED_CANONICAL_EXACT=true");
@@ -640,7 +640,7 @@ fn capture_block_reference(
 }
 
 #[cfg(unix)]
-fn assert_block_reference(observed: Vec<u8>, label: &str) {
+fn assert_block_reference(observed: &[u8], label: &str) {
     let reference = std::env::var_os("ASTRID_TEST_BLOCK_REPLAY_PREFIX").unwrap();
     assert!(
         observed == std::fs::read(reference).unwrap(),
