@@ -82,6 +82,28 @@ pub(super) enum Selection<T> {
     Event(T),
 }
 
+impl<T> Selection<T> {
+    /// Transfer a selected frame into the writer's admission wrapper.
+    pub(super) fn map_event<Output, Wrap>(self, wrap: Wrap) -> (out: Selection<Output>)
+        where Wrap: FnOnce(T) -> Output,
+        requires self matches Selection::Event(event) ==> wrap.requires((event,)),
+        ensures match (self, out) {
+            (Selection::Event(event), Selection::Event(wrapped)) => wrap.ensures((event,), wrapped),
+            (Selection::Closed, Selection::Closed)
+            | (Selection::Empty, Selection::Empty)
+            | (Selection::Rejected, Selection::Rejected) => true,
+            _ => false,
+        },
+    {
+        match self {
+            Selection::Closed => Selection::Closed,
+            Selection::Empty => Selection::Empty,
+            Selection::Rejected => Selection::Rejected,
+            Selection::Event(event) => Selection::Event(wrap(event)),
+        }
+    }
+}
+
 spec fn weight<T>(entries: Seq<(T, usize)>) -> nat
     decreases entries.len(),
 {

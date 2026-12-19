@@ -847,8 +847,9 @@ impl EgressQueue {
                 match state
                     .events
                     .receive_selected(|frame| queued_response_producer_allows(&frame.event))
+                    .map_event(AdmittedFrame)
                 {
-                    Selection::Event(event) => return Ok(AdmittedFrame(event)),
+                    Selection::Event(event) => return Ok(event),
                     Selection::Rejected => continue,
                     Selection::Closed => return Err(RecvError::Lagged),
                     Selection::Empty => {},
@@ -867,8 +868,9 @@ impl EgressQueue {
             match state
                 .events
                 .receive_selected(|frame| queued_response_producer_allows(&frame.event))
+                .map_event(AdmittedFrame)
             {
-                Selection::Event(event) => return Ok(AdmittedFrame(event)),
+                Selection::Event(event) => return Ok(event),
                 Selection::Rejected => {},
                 Selection::Closed => return Err(TryRecvError::Lagged),
                 Selection::Empty => return Err(TryRecvError::Empty),

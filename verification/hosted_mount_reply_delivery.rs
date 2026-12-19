@@ -509,7 +509,11 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     {
         !crate::native_topic_policy::requires_guest_response_ticket(true, response_topic.as_bytes())
     };
-    let crate::native_delivery_queue::Selection::Event((encoded, published_stamp)) = queue.receive_selected(allows)
+    let wrap = |event: (Vec<u8>, Option<u64>)| -> (admitted: ((Vec<u8>, Option<u64>), ()))
+        ensures admitted.0 == event,
+    { (event, ()) };
+    let crate::native_delivery_queue::Selection::Event(((encoded, published_stamp), ())) =
+        queue.receive_selected(allows).map_event(wrap)
     else {
         return Ok(None);
     };

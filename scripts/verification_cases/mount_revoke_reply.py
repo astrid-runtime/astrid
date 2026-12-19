@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "native writer loses the rejected queue disposition",
+        Path("crates/astrid-uplink/src/native/delivery_queue.rs"),
+        lambda text: replace_once(
+            text,
+            "            Selection::Rejected => Selection::Rejected,",
+            "            Selection::Rejected => Selection::Empty,",
+        ),
+    )
+    yield (
         "native queue admits a reply after both owner checks refuse it",
         Path("crates/astrid-uplink/src/native/recipient.rs"),
         lambda text: replace_once(
