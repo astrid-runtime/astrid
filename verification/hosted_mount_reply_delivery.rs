@@ -101,6 +101,18 @@ fn encode_projected_mount_wire_fields<'a, Payload, Encode>(
     result
 }
 
+fn build_admitted_mount_wire_object<'a, Payload, Object, Build>(
+    topic: &'a str, payload: &'a Payload, source: u128, principal: Option<&'a str>,
+    owner: Option<u128>, build: Build,
+) -> (object: Object)
+    where Build: FnOnce(&'a str, &'a Payload, u128, Option<&'a str>, Option<u128>) -> Object,
+    requires build.requires((topic, payload, source, principal, owner)),
+    ensures build.ensures((topic, payload, source, principal, owner), object),
+{
+    let fields = crate::native_frame_segments::wire_fields(topic, payload, source, principal, owner);
+    crate::native_frame_segments::build_wire_object(fields, build)
+}
+
 spec fn mount_reply_frame_body(bytes: &[u8], limit: usize, body: &[u8]) -> bool {
     &&& bytes.len() >= 4
     &&& crate::native_frame_segments::declared(bytes@) <= limit

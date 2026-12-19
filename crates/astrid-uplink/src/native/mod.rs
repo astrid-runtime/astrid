@@ -945,28 +945,26 @@ fn message_frame(message: &IpcMessage) -> std::io::Result<serde_json::Value> {
         message.principal.as_deref(),
         message.request_owner,
     );
-    let mut frame = serde_json::json!({
-        "topic": fields.topic,
-        "payload": fields.payload,
-        "source_id": fields.source,
-    });
-    if let Some(principal) = fields.principal {
-        frame
-            .as_object_mut()
-            .expect("wire frame is an object")
-            .insert(
-                "principal".to_owned(),
-                serde_json::Value::String(principal.to_owned()),
-            );
-    }
-    if let Some(request_owner) = fields.owner {
-        frame
-            .as_object_mut()
-            .expect("wire frame is an object")
-            .insert(
-                "request_owner".to_owned(),
-                serde_json::Value::String(request_owner.to_string()),
-            );
-    }
-    Ok(frame)
+    Ok(crate::frame_segments::build_wire_object(
+        fields,
+        |topic, payload, source, principal, owner| {
+            let mut frame = serde_json::Map::new();
+            frame.insert("topic".to_owned(), serde_json::json!(topic));
+            frame.insert("payload".to_owned(), payload);
+            frame.insert("source_id".to_owned(), serde_json::json!(source));
+            if let Some(principal) = principal {
+                frame.insert(
+                    "principal".to_owned(),
+                    serde_json::Value::String(principal.to_owned()),
+                );
+            }
+            if let Some(owner) = owner {
+                frame.insert(
+                    "request_owner".to_owned(),
+                    serde_json::Value::String(owner.to_string()),
+                );
+            }
+            serde_json::Value::Object(frame)
+        },
+    ))
 }

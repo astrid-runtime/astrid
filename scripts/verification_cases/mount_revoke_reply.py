@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "native wire object builder drops the projected principal",
+        Path("crates/astrid-uplink/src/frame_segments.rs"),
+        lambda text: replace_once(
+            text,
+            "    build(fields.topic, fields.payload, fields.source, fields.principal, fields.owner)",
+            "    build(fields.topic, fields.payload, fields.source, None, fields.owner)",
+        ),
+    )
+    yield (
         "native wire field projection drops the captured owner",
         Path("crates/astrid-uplink/src/frame_segments.rs"),
         lambda text: replace_once(

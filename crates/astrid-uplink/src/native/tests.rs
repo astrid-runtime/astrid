@@ -57,6 +57,34 @@ fn native_wire_frame_preserves_request_owner() {
     assert_eq!(frame["payload"]["request_owner"], owner.to_string());
 }
 
+#[test]
+fn mount_revoke_wire_object_preserves_raw_payload_and_optional_address() {
+    let payload = serde_json::json!({
+        "request_id": "revoke-42",
+        "status": "success",
+        "data": { "mount_id": "mount-42" },
+    });
+    let owner = astrid_types::ipc::RequestOwnerId::generate();
+    let source = Uuid::new_v4();
+    let message = IpcMessage::new(
+        Topic::admin_response("storage.mount.revoke"),
+        IpcPayload::RawJson(payload.clone()),
+        source,
+    );
+    let expected = serde_json::json!({
+        "topic": "astrid.v1.admin.response.storage.mount.revoke",
+        "payload": payload,
+        "source_id": source,
+    });
+    assert_eq!(message_frame(&message).unwrap(), expected);
+
+    let addressed = message.with_principal("alice").with_request_owner(owner);
+    let mut expected = expected;
+    expected["principal"] = serde_json::json!("alice");
+    expected["request_owner"] = serde_json::json!(owner.to_string());
+    assert_eq!(message_frame(&addressed).unwrap(), expected);
+}
+
 #[tokio::test]
 async fn native_mount_management_queue_requires_its_bus_publisher() {
     let (bus, publisher) = EventBus::new_kernel();

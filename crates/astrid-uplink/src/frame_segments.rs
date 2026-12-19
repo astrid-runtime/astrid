@@ -46,6 +46,17 @@ pub(super) fn wire_fields<Topic, Payload, Source, Principal, Owner>(
     WireFields { topic, payload, source, principal, owner }
 }
 
+/// Give the wire-object builder the exact projected values, including optional fields.
+pub(super) fn build_wire_object<Topic, Payload, Source, Principal, Owner, Object, Build>(
+    fields: WireFields<Topic, Payload, Source, Principal, Owner>, build: Build,
+) -> (object: Object)
+    where Build: FnOnce(Topic, Payload, Source, Option<Principal>, Option<Owner>) -> Object,
+    requires build.requires((fields.topic, fields.payload, fields.source, fields.principal, fields.owner)),
+    ensures build.ensures((fields.topic, fields.payload, fields.source, fields.principal, fields.owner), object),
+{
+    build(fields.topic, fields.payload, fields.source, fields.principal, fields.owner)
+}
+
 /// Construct the wire header for this body, rejecting unrepresentable lengths.
 #[expect(clippy::cast_possible_truncation, reason = "Verus checks exact representability of the four wire bytes")]
 pub(super) fn body_prefix(body: &[u8]) -> (prefix: Option<[u8; 4]>)
