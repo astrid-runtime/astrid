@@ -42,10 +42,10 @@ def defects():
         Path("verification/hosted_recovery_barrier.rs"),
         lambda text: replace_once(
             text,
-            "    let (checked_pending,checked_live)=crate::storage_lease_requester::confirm_fresh_tables(\n"
-            "        pending,live,pending_empty,live_empty,\n"
+            "    let (pending,live)=crate::storage_lease_requester::initialize_fresh_tables(\n"
+            "        new_pending,new_live,pending_empty,live_empty,\n"
             "    ).ok_or(tables_error)?;",
-            "    let (checked_pending,checked_live)=(pending,live);",
+            "    let (pending,live)=(new_pending(),new_live());",
         ),
     )
     return [

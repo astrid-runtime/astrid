@@ -496,9 +496,9 @@ pub(crate) fn recovered_checkpoint<M:Files,W:Copy,S:crate::group_frontier::Resiz
 /// stable canonical images and start with the same empty mount tables.
 /// The readback adapter models the storage provider.
 fn start_mount_from_retired_volume<S, Boot, Custody, Path, Pending, Live, Kernel,
-    Rewind, Open, Inspect, PendingEmpty, LiveEmpty, Install, Start>(
+    Rewind, Open, Inspect, NewPending, NewLive, PendingEmpty, LiveEmpty, Install, Start>(
     initial:S, rewind:Rewind, custody:Custody, path:&Path, open:Open, inspect:Inspect,
-    pending:Pending, live:Live, pending_empty:PendingEmpty, live_empty:LiveEmpty,
+    new_pending:NewPending, new_live:NewLive, pending_empty:PendingEmpty, live_empty:LiveEmpty,
     tables_error:crate::group_frontier::CheckpointError<S::Error>, install:Install, start:Start,
     Ghost(container):Ghost<int>,
     Ghost(images):Ghost<spec_fn(Boot)->((int,Seq<u8>),Seq<u8>,(int,Seq<u8>),Seq<u8>)>,
@@ -506,6 +506,7 @@ fn start_mount_from_retired_volume<S, Boot, Custody, Path, Pending, Live, Kernel
     where S:crate::group_frontier::ResizeWal, Rewind:FnOnce(S)->Result<S,S::Error>,
         Open:FnOnce(S)->Result<Boot,crate::group_frontier::CheckpointError<S::Error>>,
         Inspect:FnOnce(&Custody,&Path)->Result<(),crate::group_frontier::CheckpointError<S::Error>>,
+        NewPending:FnOnce()->Pending, NewLive:FnOnce()->Live,
         PendingEmpty:FnOnce(&Pending)->bool, LiveEmpty:FnOnce(&Live)->bool,
         Install:FnOnce((Boot,Custody,Pending,Live))->Kernel, Start:FnOnce(&Kernel),
     requires
@@ -513,10 +514,14 @@ fn start_mount_from_retired_volume<S, Boot, Custody, Path, Pending, Live, Kernel
         initial.roots_target().0==container && initial.arena_target().0==container
             && initial.wal_target().0==container,
         inspect.requires((&custody,path)),
-        pending_empty.requires((&pending,)), live_empty.requires((&live,)),
-        forall|boot:Boot| #[trigger] install.requires(((boot,custody,pending,live),)),
-        forall|boot:Boot,kernel:Kernel| #[trigger] install.ensures(((boot,custody,pending,live),),kernel)
-            ==> start.requires((&kernel,)),
+        new_pending.requires(()), new_live.requires(()),
+        forall|pending:Pending| #[trigger] new_pending.ensures((),pending) ==> pending_empty.requires((&pending,)),
+        forall|live:Live| #[trigger] new_live.ensures((),live) ==> live_empty.requires((&live,)),
+        forall|boot:Boot,pending:Pending,live:Live|
+            new_pending.ensures((),pending) && new_live.ensures((),live)
+                ==> #[trigger] install.requires(((boot,custody,pending,live),)),
+        forall|boot:Boot,pending:Pending,live:Live,kernel:Kernel|
+            #[trigger] install.ensures(((boot,custody,pending,live),),kernel) ==> start.requires((&kernel,)),
         forall|s:S| #[trigger] rewind.requires((s,)),
         forall|s:S,r:S| #[trigger] rewind.ensures((s,),Ok(r)) ==>
             r.roots_target()==s.roots_target() && r.arena_target()==s.arena_target()
@@ -530,8 +535,10 @@ fn start_mount_from_retired_volume<S, Boot, Custody, Path, Pending, Live, Kernel
     ensures
         out matches Ok(kernel) ==> {
             &&& inspect.ensures((&custody,path),Ok(())) && start.ensures((&kernel,),())
-            &&& pending_empty.ensures((&pending,),true) && live_empty.ensures((&live,),true)
-            &&& exists|boot:Boot,s:S| #[trigger] install.ensures(((boot,custody,pending,live),),kernel)
+            &&& exists|boot:Boot,s:S,pending:Pending,live:Live|
+                #[trigger] install.ensures(((boot,custody,pending,live),),kernel)
+                && new_pending.ensures((),pending) && new_live.ensures((),live)
+                && pending_empty.ensures((&pending,),true) && live_empty.ensures((&live,),true)
                 && #[trigger] open.ensures((s,),Ok(boot))
                 && images(boot)==(initial.roots_target(),initial.canonical_pending()[Target::Roots],
                     initial.arena_target(),initial.canonical_pending()[Target::Arena])
@@ -545,12 +552,11 @@ fn start_mount_from_retired_volume<S, Boot, Custody, Path, Pending, Live, Kernel
         reopened,custody,path,inspect,
     )?;
     assert(open.ensures((retired,),Ok(boot)));
-    let (checked_pending,checked_live)=crate::storage_lease_requester::confirm_fresh_tables(
-        pending,live,pending_empty,live_empty,
+    let (pending,live)=crate::storage_lease_requester::initialize_fresh_tables(
+        new_pending,new_live,pending_empty,live_empty,
     ).ok_or(tables_error)?;
-    let outcome=barrier::install_before_ready(
-        Ok((boot,kept,checked_pending,checked_live)),install,start,
-    );
+    assert(new_pending.ensures((),pending) && new_live.ensures((),live));
+    let outcome=barrier::install_before_ready(Ok((boot,kept,pending,live)),install,start);
     if let Ok(kernel)=&outcome {
         assert(install.ensures(((boot,custody,pending,live),),*kernel));
     }
