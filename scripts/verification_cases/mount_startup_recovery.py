@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "mount registry row authorization bypasses the lease identity check",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
+        lambda text: replace_once(
+            text,
+            "    let selected=check_retirement(expected,Ok(row),subject,mismatch)?;",
+            "    let selected=row;",
+        ),
+    )
+    yield (
         "mount policy ignores the captured directory UID",
         Path("verification/hosted_wal_mount_startup.rs"),
         lambda text: replace_once(

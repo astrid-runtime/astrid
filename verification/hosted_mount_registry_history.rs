@@ -430,13 +430,12 @@ fn management_lookup_refuses_inconsistent_registry_row<Authorize>(
             requires row == published,
             ensures outcome == Err(mismatched),
         {
-            let state = crate::mount_shutdown::check_retirement(
-                &requested, Ok(row),
-                |lease: &u128| -> (id: u128) ensures id == *lease { *lease },
-                || -> (error: String) ensures error == mismatched { mismatched },
-            )?;
-            proof { assert(false); }
-            authorize(state)
+            crate::mount_shutdown::authorize_registry_row(
+                &requested,row,
+                |lease:&u128| -> (id:u128) ensures id==*lease { *lease },
+                || -> (error:String) ensures error==mismatched { mismatched },
+                |lease:u128| -> (out:Result<u128,String>) requires false { authorize(lease) },
+            )
         },
     )
 }

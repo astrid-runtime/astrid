@@ -41,6 +41,24 @@ pub(crate) fn check_retirement<I: Eq, R, E, Subject: FnOnce(&R) -> I, Mismatch: 
     if I::eq(&subject(&value), expected) { Ok(value) } else { Err(mismatch()) }
 }
 
+/// Authorize only the exact lease carried by the requested live registry row.
+pub(crate) fn authorize_registry_row<I:Eq,L,E,Subject,Mismatch,Authorize>(
+    expected:&I,row:L,subject:Subject,mismatch:Mismatch,authorize:Authorize,
+) -> (out:Result<L,E>)
+    where Subject:FnOnce(&L)->I,Mismatch:FnOnce()->E,Authorize:FnOnce(L)->Result<L,E>,
+    requires vstd::laws_eq::obeys_concrete_eq::<I>(),
+        subject.requires((&row,)),
+        forall|id:I| subject.ensures((&row,),id) && id!=*expected ==> mismatch.requires(()),
+        subject.ensures((&row,),*expected) ==> authorize.requires((row,)),
+    ensures
+        out matches Ok(_) ==> subject.ensures((&row,),*expected) && authorize.ensures((row,),out),
+        (forall|id:I| subject.ensures((&row,),id) ==> id!=*expected)
+            ==> (out matches Err(error) && mismatch.ensures((),error)),
+{
+    let selected=check_retirement(expected,Ok(row),subject,mismatch)?;
+    authorize(selected)
+}
+
 /// Retain the errors in retirement order while successful receipts add nothing.
 pub(crate) fn record_retirement<R, E>(failures: &mut Vec<E>, result: Result<R,E>)
     ensures final(failures)@ == match result {

@@ -742,24 +742,26 @@ fn select_lease(
         &mount_id,
         |table, id: &StorageMountId| table.get(id).map(|entry| Arc::clone(entry.value())),
         |state: Arc<StorageMountLeaseState>| {
-            let state = lease_authority::shutdown::check_retirement(
+            lease_authority::shutdown::authorize_registry_row(
                 &mount_id,
-                Ok(state),
+                state,
                 |lease| lease.issued.scope.id,
                 || format!("storage mount registry row {mount_id} has a different lease identity"),
-            )?;
-            let issued = state
-                .issued
-                .scope
-                .requester
-                .uid()
-                .map(|uid| *uid.as_bytes());
-            lease_authority::authorize_management_lease(
-                state,
-                issued,
-                allow_cross_owner,
-                || resolve_requester().map(|uid| *uid.as_bytes()),
-                || "storage mount lease belongs to another principal".to_owned(),
+                |state| {
+                    let issued = state
+                        .issued
+                        .scope
+                        .requester
+                        .uid()
+                        .map(|uid| *uid.as_bytes());
+                    lease_authority::authorize_management_lease(
+                        state,
+                        issued,
+                        allow_cross_owner,
+                        || resolve_requester().map(|uid| *uid.as_bytes()),
+                        || "storage mount lease belongs to another principal".to_owned(),
+                    )
+                },
             )
         },
     )
