@@ -495,27 +495,28 @@ pub(crate) fn recovered_checkpoint<M:Files,W:Copy,S:crate::group_frontier::Resiz
 /// After a successful volume checkpoint, inspect only a reopen of its exact
 /// stable canonical images and start with the same empty mount tables.
 /// The readback adapter models the storage provider.
-fn start_mount_from_retired_volume<S, Boot, Custody, Path, Pending, Live, Kernel, Listener, Policy, Bus, Task, Lease,
-    Rewind, Open, Inspect, NewPending, NewLive, PendingEmpty, LiveEmpty, Install, Claim, Configure, Select, Start, ReadLive, Lookup, Authorize>(
-    initial:S, rewind:Rewind, custody:Custody, path:&Path, open:Open, inspect:Inspect,
+fn start_mount_from_retired_volume<S, Boot, Custody, Path, Pending, Live, Kernel, Listener, Policy, Bus, Task, Lease, Observation,
+    Rewind, Open, Inspect, CaptureFloor, NewPending, NewLive, PendingEmpty, LiveEmpty, Install, Claim, Configure, Select, Start, ReadLive, Lookup, Authorize>(
+    initial:S, rewind:Rewind, custody:Custody, path:&Path, open:Open, inspect:Inspect, capture_floor:CaptureFloor,
     new_pending:NewPending, new_live:NewLive, pending_empty:PendingEmpty, live_empty:LiveEmpty,
     tables_error:crate::group_frontier::CheckpointError<S::Error>, install:Install,
     claim:Claim, configure:Configure, select:Select, start:Start,
     old_id:u128, retired_namespace:u64, retired_sequence:u64, recovered_floor:u64,
     live_from_kernel:ReadLive, lookup:Lookup, authorize:Authorize,
-    Ghost(startup_floor):Ghost<spec_fn(Boot)->u64>,
+    Ghost(startup_floor):Ghost<spec_fn(Observation)->u64>,
     Ghost(changes):Ghost<Seq<crate::hosted_mount_admission::hosted_mount_registry_history::MountRegistryChange<Lease>>>,
     Ghost(observed_after):Ghost<int>, Ghost(shard):Ghost<Map<u128,Lease>>,
     Ghost(container):Ghost<int>,
     Ghost(images):Ghost<spec_fn(Boot)->((int,Seq<u8>),Seq<u8>,(int,Seq<u8>),Seq<u8>)>,
-) -> (out:Result<(Task,Option<Lease>,Ghost<(Boot,S,Pending,Live,Kernel,Listener,Policy,Bus)>),
+) -> (out:Result<(Task,Option<Lease>,Ghost<(Boot,S,Pending,Live,Kernel,Listener,Policy,Bus,Observation)>),
     crate::group_frontier::CheckpointError<S::Error>>)
     where S:crate::group_frontier::ResizeWal, Rewind:FnOnce(S)->Result<S,S::Error>,
         Open:FnOnce(S)->Result<Boot,crate::group_frontier::CheckpointError<S::Error>>,
         Inspect:FnOnce(&Custody,&Path)->Result<(),crate::group_frontier::CheckpointError<S::Error>>,
+        CaptureFloor:FnOnce(&Boot)->Result<Observation,crate::group_frontier::CheckpointError<S::Error>>,
         NewPending:FnOnce()->Pending, NewLive:FnOnce()->Live,
         PendingEmpty:FnOnce(&Pending)->bool, LiveEmpty:FnOnce(&Live)->bool,
-        Install:FnOnce((Boot,Custody,Pending,Live))->Kernel,
+        Install:FnOnce((Boot,Custody,Pending,Live,Observation))->Kernel,
         Claim:FnOnce(&Kernel)->Result<Listener,crate::group_frontier::CheckpointError<S::Error>>,
         Configure:FnOnce(&Kernel)->Result<Policy,crate::group_frontier::CheckpointError<S::Error>>,
         Select:FnOnce(&Kernel)->Bus, Start:FnOnce(Kernel,Listener,Bus,Policy)->Task,
@@ -531,13 +532,13 @@ fn start_mount_from_retired_volume<S, Boot, Custody, Path, Pending, Live, Kernel
         new_pending.requires(()), new_live.requires(()),
         forall|pending:Pending| #[trigger] new_pending.ensures((),pending) ==> pending_empty.requires((&pending,)),
         forall|live:Live| #[trigger] new_live.ensures((),live) ==> live_empty.requires((&live,)),
-        forall|boot:Boot,pending:Pending,live:Live|
+        forall|boot:Boot,pending:Pending,live:Live,observed:Observation|
             new_pending.ensures((),pending) && new_live.ensures((),live)
-                ==> #[trigger] install.requires(((boot,custody,pending,live),)),
-        forall|boot:Boot,pending:Pending,live:Live,kernel:Kernel|
-            #[trigger] install.ensures(((boot,custody,pending,live),),kernel) ==> claim.requires((&kernel,)) && live_from_kernel.requires((&kernel,)),
-        forall|boot:Boot,pending:Pending,live:Live,kernel:Kernel,selected:Live|
-            #[trigger] install.ensures(((boot,custody,pending,live),),kernel)
+                && #[trigger] capture_floor.ensures((&boot,),Ok(observed)) ==> #[trigger] install.requires(((boot,custody,pending,live,observed),)),
+        forall|boot:Boot,pending:Pending,live:Live,kernel:Kernel,observed:Observation|
+            #[trigger] install.ensures(((boot,custody,pending,live,observed),),kernel) ==> claim.requires((&kernel,)) && live_from_kernel.requires((&kernel,)),
+        forall|boot:Boot,pending:Pending,live:Live,kernel:Kernel,selected:Live,observed:Observation|
+            #[trigger] install.ensures(((boot,custody,pending,live,observed),),kernel)
             && #[trigger] live_from_kernel.ensures((&kernel,),selected) ==> selected==live,
         (old_id >> 76) & 0xf == 8 ==> retired_sequence<=recovered_floor,
         (((old_id >> 80) << 10) | ((old_id >> 66) & 0x3ff)) == retired_namespace as u128,
@@ -572,17 +573,21 @@ fn start_mount_from_retired_volume<S, Boot, Custody, Path, Pending, Live, Kernel
                 && r.buffered_image()==s.buffered_image(),
         forall|s:S| #[trigger] open.requires((s,)),
         forall|s:S,boot:Boot| #[trigger] open.ensures((s,),Ok(boot)) ==>
-            startup_floor(boot)==recovered_floor
+            capture_floor.requires((&boot,))
             && images(boot)==(s.roots_target(),s.canonical_stable()[Target::Roots],
                 s.arena_target(),s.canonical_stable()[Target::Arena]),
+        forall|s:S,boot:Boot,observed:Observation|
+            #[trigger] open.ensures((s,),Ok(boot))
+                && #[trigger] capture_floor.ensures((&boot,),Ok(observed))
+                ==> startup_floor(observed)==recovered_floor,
     ensures
         out matches Ok((task,entry,witness)) ==> {
-            let (boot,s,pending,live,kernel,listener,policy,bus)=witness@;
+            let (boot,s,pending,live,kernel,listener,policy,bus,observed)=witness@;
             &&& entry.is_none()
             &&& live_from_kernel.ensures((&kernel,),live) && lookup.ensures((&live,&old_id),None)
-            &&& startup_floor(boot)==recovered_floor
+            &&& capture_floor.ensures((&boot,),Ok(observed)) && startup_floor(observed)==recovered_floor
             &&& inspect.ensures((&custody,path),Ok(()))
-            &&& install.ensures(((boot,custody,pending,live),),kernel)
+            &&& install.ensures(((boot,custody,pending,live,observed),),kernel)
                 && claim.ensures((&kernel,),Ok(listener)) && configure.ensures((&kernel,),Ok(policy))
                 && select.ensures((&kernel,),bus) && start.ensures((kernel,listener,bus,policy),task)
                 && new_pending.ensures((),pending) && new_live.ensures((),live)
@@ -600,14 +605,15 @@ fn start_mount_from_retired_volume<S, Boot, Custody, Path, Pending, Live, Kernel
         reopened,custody,path,inspect,
     )?;
     assert(open.ensures((retired,),Ok(boot)));
+    let observed=capture_floor(&boot)?;
+    assert(startup_floor(observed)==recovered_floor);
     let (pending,live)=crate::storage_lease_requester::initialize_fresh_tables(
         new_pending,new_live,pending_empty,live_empty,
     ).ok_or(tables_error)?;
     assert(new_pending.ensures((),pending) && new_live.ensures((),live));
-    let kernel=install((boot,kept,pending,live));
+    let kernel=install((boot,kept,pending,live,observed));
     let selected_live=live_from_kernel(&kernel);
     assert(selected_live==live);
-    assert(startup_floor(boot)==recovered_floor);
     let claimed=crate::native_ingress::claim_for_ingress(kernel,claim)?;
     let ready=claimed.configure(configure)?;
     let ghost parts=ready.parts();
@@ -623,13 +629,13 @@ fn start_mount_from_retired_volume<S, Boot, Custody, Path, Pending, Live, Kernel
         assert(configure.ensures((&kernel,),Ok(parts.1)));
         assert(select.ensures((&kernel,),bus));
         assert(start.ensures((kernel,parts.0.1,bus,parts.1),task));
-        assert(install.ensures(((boot,custody,pending,live),),kernel));
+        assert(install.ensures(((boot,custody,pending,live,observed),),kernel));
         assert(pending_empty.ensures((&pending,),true) && live_empty.ensures((&live,),true));
         assert(images(boot)==(initial.roots_target(),initial.canonical_pending()[Target::Roots],
             initial.arena_target(),initial.canonical_pending()[Target::Arena]));
         assert(inspect.ensures((&custody,path),Ok(())));
     }
-    Ok((task,entry,Ghost((boot,retired,pending,live,kernel,parts.0.1,parts.1,bus))))
+    Ok((task,entry,Ghost((boot,retired,pending,live,kernel,parts.0.1,parts.1,bus,observed))))
 }
 
 /// A root and child enter the known set together only after the validator accepts their loaded records.

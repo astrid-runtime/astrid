@@ -80,6 +80,15 @@ def defects():
             "        old_id,retired_namespace,retired_sequence,0,&selected_live,",
         ),
     )
+    yield (
+        "retired mount startup loses the captured allocator floor",
+        Path("verification/hosted_recovery_barrier.rs"),
+        lambda text: replace_once(
+            text,
+            "                ==> startup_floor(observed)==recovered_floor,",
+            "                ==> true,",
+        ),
+    )
     return [
         *mount_reservation_boot.defects(),
         (
