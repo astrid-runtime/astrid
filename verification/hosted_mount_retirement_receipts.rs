@@ -572,14 +572,16 @@ fn cleanup_runs_on_the_retired_lease_paths<'a, Unlink, Prepare, Manifest, Direct
 
 // A success for a selected row requires filesystem completion for that row
 // before the guarded registry removal can issue the receipt.
-fn selected_retirement_receipt_carries_filesystem_effects<Unlink, Prepare, Manifest, Directory, Remove>(
+fn selected_retirement_receipt_carries_filesystem_effects<Lookup, Unlink, Prepare, Manifest, Directory, Remove>(
     id: u128, lease: &(u64, u64, u64), guard_matches: bool, replaced: String, foreign: String,
-    unlink: Unlink, prepare: Prepare, manifest: Manifest, directory: Directory, remove: Remove,
+    lookup: Lookup, unlink: Unlink, prepare: Prepare, manifest: Manifest, directory: Directory, remove: Remove,
 ) -> (receipt: Result<u128, String>)
-    where Unlink: FnOnce(&u64) -> Result<(), String>, Prepare: FnOnce(&u64) -> Result<(), String>,
+    where Lookup: FnOnce(&u128) -> Option<(u64, u64, u64)>,
+        Unlink: FnOnce(&u64) -> Result<(), String>, Prepare: FnOnce(&u64) -> Result<(), String>,
         Manifest: FnOnce(&u64) -> Result<(), String>, Directory: FnOnce(&u64) -> Result<(), String>,
         Remove: FnOnce(&(), &bool, &u128, &(u64, u64, u64)) -> Result<(), String>,
     requires
+        guard_matches ==> lookup.requires((&id,)),
         guard_matches ==> unlink.requires((&lease.2,)),
         guard_matches && unlink.ensures((&lease.2,), Ok(())) ==> prepare.requires((&lease.1,)),
         guard_matches && unlink.ensures((&lease.2,), Ok(())) && prepare.ensures((&lease.1,), Ok(()))
@@ -590,16 +592,46 @@ fn selected_retirement_receipt_carries_filesystem_effects<Unlink, Prepare, Manif
             ==> remove.requires((&(), &guard_matches, &id, lease)),
     ensures
         !guard_matches ==> receipt == Err(foreign),
-        receipt.is_ok() ==> guard_matches && receipt == Ok(id)
-            && unlink.ensures((&lease.2,), Ok(())) && prepare.ensures((&lease.1,), Ok(()))
-            && manifest.ensures((&lease.1,), Ok(())) && directory.ensures((&lease.1,), Ok(()))
-            && remove.ensures((&(), &guard_matches, &id, lease), Ok(())),
+        guard_matches ==> exists|row: Option<(u64, u64, u64)>|
+            #[trigger] lookup.ensures((&id,), row)
+            && match row {
+                None => receipt == Ok(id),
+                Some(stored) => if stored != *lease { receipt == Err(replaced) } else {
+                    receipt.is_ok() ==> receipt == Ok(id)
+                        && unlink.ensures((&lease.2,), Ok(())) && prepare.ensures((&lease.1,), Ok(()))
+                        && manifest.ensures((&lease.1,), Ok(())) && directory.ensures((&lease.1,), Ok(()))
+                        && remove.ensures((&(), &guard_matches, &id, lease), Ok(()))
+                },
+            },
 {
     use crate::mount_retirement::RegistryObservation;
-    let observe = |_: &(), _: &bool, _: &u128, _: &(u64, u64, u64)|
+    let observe = |_: &(), held: &bool, key: &u128, selected: &(u64, u64, u64)|
         -> (observation: RegistryObservation)
-        ensures observation is Selected,
-    { RegistryObservation::Selected };
+        requires *held, *key == id, selected == lease, lookup.requires((key,)),
+        ensures exists|row: Option<(u64, u64, u64)>| #[trigger] lookup.ensures((key,), row)
+            && match row {
+                None => observation is Absent,
+                Some(stored) => if stored == *selected { observation is Selected } else { observation is Replacement },
+            },
+    {
+        let row = lookup(key);
+        let observation = RegistryObservation::observe(
+            row, selected,
+            |stored: &(u64, u64, u64), retiring: &(u64, u64, u64)| -> (same: bool)
+                ensures same == (*stored == *retiring),
+            { stored == retiring },
+        );
+        proof {
+            assert(exists|observed: Option<(u64, u64, u64)>| #[trigger] lookup.ensures((key,), observed)
+                && match observed {
+                    None => observation is Absent,
+                    Some(stored) => if stored == *selected { observation is Selected } else { observation is Replacement },
+                }) by {
+                assert(lookup.ensures((key,), row));
+            }
+        }
+        observation
+    };
     let clean = |_: &(), held: &bool, selected: &(u64, u64, u64)| -> (out: Result<(), String>)
         requires *held == guard_matches, *held, selected == lease,
         ensures out.is_ok() ==> unlink.ensures((&selected.2,), Ok(()))

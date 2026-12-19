@@ -25,6 +25,15 @@ def defects():
         ),
     )
     yield (
+        "mount retirement classifies the selected row without reading the registry",
+        Path("verification/hosted_mount_retirement_receipts.rs"),
+        lambda text: replace_once(
+            text,
+            "        let row = lookup(key);",
+            "        let row = Some(*selected);",
+        ),
+    )
+    yield (
         "selected mount retirement acknowledges without filesystem cleanup",
         Path("verification/hosted_mount_retirement_receipts.rs"),
         lambda text: replace_once(
