@@ -211,10 +211,12 @@ pub(crate) fn reserve_resource<P: ?Sized, E, EnsureParent, Create>(
     requires
         ensure_parent.requires((parent,)),
         ensure_parent.ensures((parent,), Ok(())) ==> create.requires((resource,)),
-    ensures
-        (exists|error: E| #[trigger] ensure_parent.ensures((parent,), Err(error))
-            && result == Err(error))
-        || (ensure_parent.ensures((parent,), Ok(())) && create.ensures((resource,), result)),
+    ensures match result {
+        Ok(()) => ensure_parent.ensures((parent,), Ok(()))
+            && create.ensures((resource,), result),
+        Err(error) => ensure_parent.ensures((parent,), Err(error))
+            || (ensure_parent.ensures((parent,), Ok(())) && create.ensures((resource,), result)),
+    },
 {
     ensure_parent(parent)?;
     create(resource)
