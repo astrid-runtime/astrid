@@ -69,6 +69,35 @@ fn conditional_append_rejects_changed_file_but_allows_unrelated_catalog_changes(
 }
 
 #[test]
+fn exact_append_refuses_a_different_file_with_the_same_length() {
+    let store =
+        PrincipalContentStore::from_engine(Arc::new(InMemoryEngine::new(Blake3ObjectIdentityV1)));
+    let owner = "alice".to_owned();
+    let name = ContentName::new("file").unwrap();
+    store.put(&owner, &name, b"old").unwrap();
+    let original = store.open_read(&owner, &name).unwrap().unwrap();
+
+    store.put(&owner, &name, b"new").unwrap();
+    store
+        .open_read(&owner, &name)
+        .unwrap()
+        .unwrap()
+        .read()
+        .unwrap();
+    assert!(matches!(
+        store.try_append(
+            &owner,
+            &name,
+            original.descriptor().logical_bytes(),
+            Some(original.descriptor().file()),
+            b"!"
+        ),
+        Err(PrincipalContentError::BatchPreconditionFailed)
+    ));
+    assert_eq!(store.read(&owner, &name).unwrap().unwrap(), b"new");
+}
+
+#[test]
 fn conditional_stream_replacement_keeps_a_same_length_peer_write() {
     use std::io::{self, Read};
 
