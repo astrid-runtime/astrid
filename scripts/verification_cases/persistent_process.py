@@ -313,6 +313,15 @@ def defects():
     )
     projection_release = Path("crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs")
     yield (
+        "Projection teardown may be admitted without a final release",
+        projection_release,
+        lambda text: replace_once(
+            text,
+            "    let closing = if admitted { Some(ClosingProjection { selected }) } else { None };",
+            "    let closing = Some(ClosingProjection { selected });",
+        ),
+    )
+    yield (
         "Final projection release substitutes one for the observed prior count",
         projection_release,
         lambda text: replace_once(

@@ -903,7 +903,7 @@ pub(crate) fn projection_mount(
     let cleanup_projection = Arc::clone(&projection);
     let cleanup = move || -> Pin<Box<dyn Future<Output = bool> + Send>> {
         Box::pin(async move {
-            {
+            let closing = {
                 let projections = projections.lock().await;
                 match projection_release::release_reference(
                     &*projections,
@@ -923,8 +923,8 @@ pub(crate) fn projection_mount(
                     },
                     |selected| selected.closing.store(true, Ordering::Release),
                 ) {
-                    Ok(true) => {},
-                    Ok(false) => return true,
+                    Ok(Some(closing)) => closing,
+                    Ok(None) => return true,
                     Err(current_refs) => {
                         tracing::error!(
                             ?key,
@@ -934,9 +934,10 @@ pub(crate) fn projection_mount(
                         return false;
                     },
                 }
-            }
-            let cleanup_ok = (cleanup_projection.cleanup)().await;
-            if !projection_release::complete_teardown(&cleanup_projection, cleanup_ok, |selected| {
+            };
+            let selected = closing.selected();
+            let cleanup_ok = (selected.cleanup)().await;
+            if !projection_release::complete_teardown(selected, cleanup_ok, |selected| {
                 selected.cleanup_failed.store(true, Ordering::Release);
             }) {
                 return false;
@@ -944,7 +945,7 @@ pub(crate) fn projection_mount(
             evict_cleaned_projection(
                 &mut *projections.lock().await,
                 &key,
-                &cleanup_projection,
+                selected,
                 cleanup_ok,
                 false,
             );

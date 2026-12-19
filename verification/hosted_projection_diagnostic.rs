@@ -166,7 +166,7 @@ fn projection_count_and_fence_use_the_same_row<Fence: FnOnce(&u64)>(
     },
     outcome == Ok(true) ==> fence.ensures((&selected,), ()),
 {
-    crate::process_projection_release::release_reference(
+    let closing = crate::process_projection_release::release_reference(
         &current, &selected, &selected,
         |row: &u64| -> (count: Result<u64, u64>)
             requires *row == selected,
@@ -177,7 +177,15 @@ fn projection_count_and_fence_use_the_same_row<Fence: FnOnce(&u64)>(
             ensures same == (current == Some(selected)),
         { *cache == Some(*row) },
         fence,
-    )
+    )?;
+    match closing {
+        Some(ticket) => {
+            let row = ticket.selected();
+            assert(*row == selected);
+            Ok(true)
+        },
+        None => Ok(false),
+    }
 }
 
 // A failed teardown fences its original row and does not authorize eviction.

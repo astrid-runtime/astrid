@@ -36,10 +36,25 @@ pub(super) fn fence_last_reference<Cache, Key, P: ?Sized, Matches, Fence>(
     true
 }
 
+/// The exact cached row admitted to final teardown.
+pub(super) struct ClosingProjection<'a, P: ?Sized> {
+    selected: &'a P,
+}
+
+impl<'a, P: ?Sized> ClosingProjection<'a, P> {
+    pub(super) closed spec fn selected_spec(&self) -> &'a P { self.selected }
+
+    pub(super) fn selected(&self) -> (selected: &'a P)
+        ensures selected == self.selected_spec(),
+    {
+        self.selected
+    }
+}
+
 /// Consume one reference on the same row examined by the final-close gate.
-pub(super) fn release_reference<Cache, Key, P: ?Sized, Decrement, Matches, Fence>(
-    cache: &Cache, key: &Key, selected: &P, decrement: Decrement, matches: Matches, fence: Fence,
-) -> (outcome: Result<bool, u64>)
+pub(super) fn release_reference<'a, Cache, Key, P: ?Sized, Decrement, Matches, Fence>(
+    cache: &Cache, key: &Key, selected: &'a P, decrement: Decrement, matches: Matches, fence: Fence,
+) -> (outcome: Result<Option<ClosingProjection<'a, P>>, u64>)
     where Decrement: FnOnce(&P) -> Result<u64, u64>,
         Matches: FnOnce(&Cache, &Key, &P) -> bool, Fence: FnOnce(&P),
     requires decrement.requires((selected,)),
@@ -48,24 +63,27 @@ pub(super) fn release_reference<Cache, Key, P: ?Sized, Decrement, Matches, Fence
             ==> fence.requires((selected,)),
     ensures match outcome {
         Err(count) => decrement.ensures((selected,), Err(count)),
-        Ok(admitted) => exists|previous: u64|
+        Ok(closing) => exists|previous: u64|
             #[trigger] decrement.ensures((selected,), Ok(previous))
-            && (previous != 1 ==> !admitted)
-            && (previous == 1 ==> matches.ensures((cache, key, selected), admitted))
-            && (admitted ==> fence.ensures((selected,), ())),
+            && (previous != 1 ==> closing.is_none())
+            && (previous == 1 ==> matches.ensures((cache, key, selected), closing.is_some()))
+            && (closing matches Some(ticket) ==> ticket.selected_spec() == selected
+                && fence.ensures((selected,), ())),
     },
 {
     let previous = decrement(selected)?;
     let admitted = fence_last_reference(cache, key, selected, previous, matches, fence);
+    let closing = if admitted { Some(ClosingProjection { selected }) } else { None };
     proof {
         assert(exists|count: u64| #[trigger] decrement.ensures((selected,), Ok(count))
-            && (count != 1 ==> !admitted)
-            && (count == 1 ==> matches.ensures((cache, key, selected), admitted))
-            && (admitted ==> fence.ensures((selected,), ()))) by {
+            && (count != 1 ==> closing.is_none())
+            && (count == 1 ==> matches.ensures((cache, key, selected), closing.is_some()))
+            && (closing matches Some(ticket) ==> ticket.selected_spec() == selected
+                && fence.ensures((selected,), ()))) by {
             assert(decrement.ensures((selected,), Ok(previous)));
         }
     }
-    Ok(admitted)
+    Ok(closing)
 }
 
 /// Only a selected entry without a cleanup fence may be reused.
