@@ -265,6 +265,60 @@ impl ReplayedMountStartup {
             system,self.root,self.floor,capture,root,read,corrupt,self.row,
         )
     }
+
+    /// Sample the owner from the installed history, then decode and read
+    /// against the header produced from that same root.
+    fn observe_installed<H,M,E:Copy,Pin,Decode,HeaderRoot,Read>(
+        self, system:u64, installed:&BTreeMap<u64,(RootState,u64)>,
+        pin:Pin, decode:Decode, header_root:HeaderRoot, read:Read, corrupt:E,
+    ) -> (out:Result<crate::hosted_mount_generation::RecoveredMountFloor,E>)
+        where Pin:FnOnce(&u64)->M, Decode:FnOnce(u64,RootState,M)->Result<H,E>,
+            HeaderRoot:FnOnce(&H)->Option<RootState>,
+            Read:FnOnce(&H,&[u8])->Result<Option<Vec<u8>>,E>,
+        requires self.valid(), btree_map_inv(installed), installed@.contains_key(system),
+            obeys_cmp::<u64>(), obeys_cmp_concrete_eq::<u64>(),
+            installed@[system].0==self.root, pin.requires((&system,)),
+            forall|memo:M| #[trigger] pin.ensures((&system,),memo) ==> decode.requires((system,self.root,memo)),
+            forall|memo:M,header:&H| #[trigger] decode.ensures((system,self.root,memo),Ok(*header))
+                ==> header_root.requires((header,)),
+            forall|header:&H,key:&[u8]| key@==crate::hosted_mount_generation::mount_watermark_address()
+                ==> #[trigger] read.requires((header,key)),
+        ensures out matches Ok(floor) ==>
+            floor.namespace==self.floor.namespace && floor.sequence==self.floor.sequence
+            && exists|memo:M,header:&H,key:&[u8],bytes:Vec<u8>|
+                #[trigger] decode.ensures((system,installed@[system].0,memo),Ok(*header))
+                && header_root.ensures((header,),Some(installed@[system].0))
+                && key@==crate::hosted_mount_generation::mount_watermark_address()
+                && #[trigger] read.ensures((header,key),Ok(Some(bytes))) && bytes@==self.row@,
+    {
+        broadcast use vstd::std_specs::btree::group_btree_axioms;
+        let selected=match installed.get(&system) { Some(entry)=>Some(entry.0), None=>None };
+        assert(selected==Some(self.root));
+        let ghost expected=self.root;
+        let capture=|owner:u64| -> (result:Result<H,E>)
+            requires owner==system,
+            ensures result matches Ok(header) ==> exists|memo:M|
+                #[trigger] decode.ensures((system,expected,memo),Ok(header)),
+        {
+            let sampled=|key:&u64| -> (selected:Result<Option<RootState>,E>)
+                requires *key==system,
+                ensures selected==Ok(Some(expected)),
+            { Ok(selected) };
+            assert(!sampled.ensures((&owner,),Ok(None)));
+            assert forall|e:E| !#[trigger] sampled.ensures((&owner,),Err(e)) by {};
+            let empty=|_:u64| -> (out:H) requires false { unreached() };
+            let header=crate::root_capture::read(owner,pin,sampled,empty,decode);
+            if let Ok(decoded)=&header {
+                assert(exists|memo:M| #[trigger] decode.ensures((owner,expected,memo),Ok(*decoded))) by {
+                    assert(crate::root_capture::captured(owner,pin,sampled,empty,decode,header));
+                }
+            }
+            header
+        };
+        // The same adapter sets the header for the requested System owner.
+        self.observe(system,capture,header_root,read,corrupt)
+    }
+
 }
 
 /// Apply the single authenticated journal row if it is the exact prepared
