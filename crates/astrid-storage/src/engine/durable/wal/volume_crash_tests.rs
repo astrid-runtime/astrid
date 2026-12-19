@@ -30,6 +30,9 @@ impl FaultInjector for FailAt {
     }
 }
 
+#[path = "volume_crash_tests/replay_arena_sync.rs"]
+mod replay_arena_sync;
+
 fn wal_policy() -> DurableEnginePolicy<String> {
     DurableEnginePolicy::new(
         GroupCommitPolicy::immediate(),
