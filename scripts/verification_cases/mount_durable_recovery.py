@@ -361,7 +361,7 @@ def defects():
         ),
         (
             "checkpoint watermark selection ignores the recovered overlay",
-            Path("verification/hosted_checkpoint_cold_slot.rs"),
+            Path("verification/hosted_checkpoint_cold_retirement.rs"),
             lambda text: replace_once(
                 text,
                 "    if updates.contains_key(&address) {\n        return Err(());\n    }\n    proof {",
@@ -370,7 +370,7 @@ def defects():
         ),
         (
             "checkpoint-backed mount lookup substitutes an unverified watermark",
-            Path("verification/hosted_checkpoint_cold_slot.rs"),
+            Path("verification/hosted_checkpoint_cold_retirement.rs"),
             lambda text: replace_once(
                 text,
                 "        Ok(sequence), inspected, configured, claimed, listener, retired_id, retired_sequence,",
@@ -908,7 +908,7 @@ def defects():
         ),
         (
             "FSKit retirement cleanup substitutes the replacement endpoint",
-            Path("verification/hosted_mount_generation.rs"),
+            Path("verification/hosted_mount_endpoint_restart.rs"),
             lambda text: replace_once(
                 text,
                 "Ghost((directory, retired@)));",
@@ -924,7 +924,7 @@ def defects():
         ),
         (
             "replacement FSKit filename uses the retired UUID",
-            Path("verification/hosted_mount_generation.rs"),
+            Path("verification/hosted_mount_endpoint_restart.rs"),
             lambda text: replace_once(
                 text,
                 "    let fresh = crate::fskit_name::fskit_durable_filename_bytes(b);",

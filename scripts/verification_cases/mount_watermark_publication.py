@@ -27,7 +27,7 @@ def defects():
         ),
         (
             "mount restart admits a sequence without the recovered watermark floor",
-            Path("verification/hosted_checkpoint_cold_slot.rs"),
+            Path("verification/hosted_checkpoint_cold_retirement.rs"),
             lambda text: replace_once(
                 text,
                 "    let (_, sequence) = match watermark {",
@@ -248,7 +248,7 @@ def defects():
         ),
         (
             "mount restart omits the authenticated preload payload proof",
-            Path("verification/hosted_checkpoint_cold_slot.rs"),
+            Path("verification/hosted_checkpoint_cold_retirement.rs"),
             lambda text: replace_once(
                 text,
                 "        crate::hosted_checkpoint_recovered_closure::checkpoint_payloads_from_preload(\n"
@@ -358,7 +358,7 @@ def defects():
         ),
         (
             "synced WAL root replay validates a different closure",
-            Path("verification/hosted_wal_prepared_batch.rs"),
+            Path("verification/hosted_wal_mount_restart.rs"),
             lambda text: replace_once(
                 text,
                 "crate::closure_walk::closed(replacement.commit, Set::empty(),\n                crate::closure_load::Preload(records).edges(), evidence@.2)",
@@ -367,7 +367,7 @@ def defects():
         ),
         (
             "synced WAL root replay folds a different owner",
-            Path("verification/hosted_wal_prepared_batch.rs"),
+            Path("verification/hosted_wal_mount_restart.rs"),
             lambda text: replace_once(
                 text,
                 "        { Some(system) },\n        |_: &u64| -> (out: Vec<u8>)",
@@ -625,7 +625,7 @@ def defects():
         ),
         (
             "mount watermark decode bypasses the selected checkpoint bytes",
-            Path("verification/hosted_checkpoint_cold_slot.rs"),
+            Path("verification/hosted_checkpoint_cold_retirement.rs"),
             lambda text: replace_once(
                 text,
                 "    let watermark = mount_watermark_codec::read_mount_watermark_row(Some(bytes.as_slice()));",

@@ -331,7 +331,7 @@ def defects():
         ),
         (
             "retired checkpoint recovery reports the checkpoint root as the journal-selected KV head",
-            Path("verification/hosted_checkpoint_cold_slot.rs"),
+            Path("verification/hosted_checkpoint_cold_retirement.rs"),
             lambda text: replace_once(
                 text,
                 "        recovered, sink, image, index, scheme, *system, head, journal, folded, prior_resizes,",

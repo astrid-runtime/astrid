@@ -217,7 +217,7 @@ def defects():
         ),
         (
             "durable FSKit name drops the last five UUID bits",
-            Path("verification/hosted_mount_generation.rs"),
+            Path("verification/hosted_mount_endpoint_restart.rs"),
             lambda text: replace_once(text, "    (high, low)", "    (high, 0)"),
         ),
         (
@@ -235,12 +235,12 @@ def defects():
         ),
         (
             "FSKit callback name drops the UUID suffix",
-            Path("verification/hosted_mount_generation.rs"),
+            Path("verification/hosted_mount_endpoint_restart.rs"),
             lambda text: replace_once(text, "    (first, last)", "    (first, 0)"),
         ),
         (
             "mount endpoint resolution substitutes a different UUID",
-            Path("verification/hosted_mount_generation.rs"),
+            Path("verification/hosted_mount_endpoint_restart.rs"),
             lambda text: replace_once(
                 text, "    let endpoint = resolve(provider, id)?;",
                 "    let endpoint = resolve(provider, 0)?;",

@@ -237,6 +237,7 @@ def consumer_defects():
         )
 
     named_batch = Path("verification/hosted_wal_prepared_batch.rs")
+    restart_batch = Path("verification/hosted_wal_mount_restart.rs")
     publication_rows = Path("verification/hosted_kv_publication_rows.rs")
     for label, source, clause, weakness, consumer in [
         ("tagged identity", Path("crates/astrid-storage/src/engine/durable/format/verified_record.rs"),
@@ -262,19 +263,19 @@ def consumer_defects():
         ("decoded identity", "table.insert(key,record);", "table.insert(ObjectId::new([0;32]),record);"),
     ]:
         yield (
-            f"fresh table recovery loses {label}", named_batch,
-            lambda s, a=clause, b=weakness: replace_once(s, a, b), named_batch,
+            f"fresh table recovery loses {label}", restart_batch,
+            lambda s, a=clause, b=weakness: replace_once(s, a, b), restart_batch,
         )
 
     for label, source, clause, weakness, consumer in [
-        ("WAL root", named_batch, "let root=p.journal.replacement.commit;",
-         "let root=ObjectId::new([0;32]);", named_batch),
-        ("walk refusal", named_batch, "Ok(rows)=>rows,Err(e)=>return Err(RecoveryError::Closure(receipt.flush,e)),",
-         "Ok(rows)=>rows,Err(_)=>return Ok((table,receipt)),", named_batch),
+        ("WAL root", restart_batch, "let root=p.journal.replacement.commit;",
+         "let root=ObjectId::new([0;32]);", restart_batch),
+        ("walk refusal", restart_batch, "Ok(rows)=>rows,Err(e)=>return Err(RecoveryError::Closure(receipt.flush,e)),",
+         "Ok(rows)=>rows,Err(_)=>return Ok((table,receipt)),", restart_batch),
         ("owning path", publication, "owning_child(decoded.contents().3,i);",
          "owning_child(source.contents().3,i);", publication),
         ("acyclicity", publication, "rank.dom()==ids && #[trigger] crate::closure_walk::ranked(",
-         "rank.dom().subset_of(ids) && #[trigger] crate::closure_walk::ranked(", named_batch),
+         "rank.dom().subset_of(ids) && #[trigger] crate::closure_walk::ranked(", restart_batch),
     ]:
         yield (
             f"recovered publication walk loses {label}", source,
@@ -290,20 +291,20 @@ def consumer_defects():
     ]:
         yield (
             f"cold table recovery loses {label}", reader,
-            lambda s, a=clause, b=weakness: replace_once(s, a, b), named_batch,
+            lambda s, a=clause, b=weakness: replace_once(s, a, b), restart_batch,
         )
 
     arena_batch = Path("verification/hosted_wal_recovered_arena.rs")
     for label, source, clause, weakness, consumer in [
-        ("canonical body", named_batch, "payload.extend_from_slice(bytes);",
-         "payload.extend_from_slice(&bytes[..0]);", named_batch),
+        ("canonical body", restart_batch, "payload.extend_from_slice(bytes);",
+         "payload.extend_from_slice(&bytes[..0]);", restart_batch),
         ("arena location", arena_batch, "index.insert(rows[i].0,loc);",
          "index.insert(rows[i].0,locations[0]);", arena_batch),
         ("arena header", arena_batch,
          "frame::append_batch(arena,rows,payload_of,hash,frame::ARENA_MAGIC",
          "frame::append_batch(arena,rows,payload_of,hash,frame::ROOT_MAGIC", arena_batch),
         ("physical contents", arena_batch, "arena_entry(index@[row.0],row.1@,final(arena).image(),old(arena).image().len())",
-         "index@[row.0].payload_len==row.1.len()", named_batch),
+         "index@[row.0].payload_len==row.1.len()", restart_batch),
     ]:
         yield (
             f"recovered arena batch loses {label}", source,
@@ -338,7 +339,7 @@ def consumer_defects():
          "if record.references().is_empty() {table.insert(*id,record);}", reopen),
         ("confirmed checksum", arena_batch,
          "crate::arena_frame::hashed(hash,crate::arena_frame::ARENA_MAGIC,row.1@,index@[row.0].checksum)",
-         "index@[row.0].payload_len==row.1.len()", named_batch),
+         "index@[row.0].payload_len==row.1.len()", restart_batch),
         ("container decision", reopen,
          "if let crate::frontier::JournalFlush::AwaitingContainer(_)=flush",
          "if let crate::frontier::JournalFlush::StableFile=flush", reopen),
