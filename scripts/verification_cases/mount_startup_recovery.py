@@ -7,12 +7,21 @@ from .common import replace_once
 
 def defects():
     yield (
+        "native writer retries a second profile contention",
+        Path("crates/astrid-uplink/src/native/transport_identity.rs"),
+        lambda text: replace_once(
+            text,
+            "    contended && untouched && !retrying",
+            "    contended && untouched",
+        ),
+    )
+    yield (
         "mount reply write history counts a pending poll as an accepted byte",
         Path("verification/hosted_mount_reply_delivery.rs"),
         lambda text: replace_once(
             text,
-            "        let accepted = match polls[used - 1].2 { Some(count) => count as int, None => 0 };",
-            "        let accepted = match polls[used - 1].2 { Some(count) => count as int, None => 1 };",
+            "            MountWritePoll::Scoped { accepted: Some(count), .. } => count as int,\n            _ => 0,",
+            "            MountWritePoll::Scoped { accepted: Some(count), .. } => count as int,\n            _ => 1,",
         ),
     )
     yield (

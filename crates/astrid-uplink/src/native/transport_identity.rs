@@ -76,6 +76,13 @@ pub(super) fn matches_session(
         && captured == session_registration
 }
 
+/// Delay only an untouched poll on its first profile contention.
+pub(super) fn retry_profile_contention(contended: bool, untouched: bool, retrying: bool) -> (retry: bool)
+    ensures retry == (contended && untouched && !retrying),
+{
+    contended && untouched && !retrying
+}
+
 /// Consume the pending effect so a scope cannot poll it twice.
 pub(super) fn take_poll<F>(operation: &mut Option<F>) -> (claimed: Option<F>)
     ensures claimed == *old(operation), final(operation).is_none(),

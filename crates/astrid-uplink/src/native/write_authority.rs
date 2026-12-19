@@ -325,10 +325,11 @@ impl<'a, W> ScopedWriter<'a, W> {
                     audit_scope(principal, *uid, *stamp, capability, &mut poll);
                 } else {
                     let check = scope(principal, *uid, *stamp, &mut poll);
-                    if check == WriteScopeOutcome::ProfileContended
-                        && operation.is_some()
-                        && !retrying
-                    {
+                    if transport_identity::retry_profile_contention(
+                        check == WriteScopeOutcome::ProfileContended,
+                        operation.is_some(),
+                        retrying,
+                    ) {
                         // Retry only the untouched socket poll. No authority guard
                         // or handler execution crosses this asynchronous wait.
                         // Match the hosted HTTP handoff's one scheduler delay.
