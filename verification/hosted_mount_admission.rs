@@ -771,6 +771,29 @@ proof fn publish_preparing_mount_key<L, R>(
     };
 }
 
+// Installing the reserved replacement cannot reintroduce the retired
+// key or change any unrelated live lease.
+proof fn publish_replacement_preserves_retired_mount<L, R>(
+    retired: u128, replacement: u128, lease: L,
+    preparing: Map<u128, R>, live: Map<u128, L>,
+)
+    requires
+        retired != replacement,
+        preparing.contains_key(replacement),
+        !live.contains_key(retired),
+        forall|key: u128| #[trigger] preparing.contains_key(key) ==> !live.contains_key(key),
+    ensures
+        !live.insert(replacement, lease).contains_key(retired),
+        live.insert(replacement, lease)[replacement] == lease,
+        forall|key: u128| key != replacement && #[trigger] live.contains_key(key)
+            ==> live.insert(replacement, lease).contains_key(key)
+                && live.insert(replacement, lease)[key] == live[key],
+        forall|key: u128| #[trigger] preparing.remove(replacement).contains_key(key)
+            ==> !live.insert(replacement, lease).contains_key(key),
+{
+    publish_preparing_mount_key(replacement, lease, preparing, live);
+}
+
 // A restored registry begins empty. Publishing any number of different
 // keys leaves the retired key absent, regardless of replacement order.
 spec fn publish_mount_keys<L>(mounts: Map<u64,L>, published: Seq<(u64,L)>) -> Map<u64,L>
