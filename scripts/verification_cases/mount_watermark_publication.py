@@ -357,6 +357,15 @@ def defects():
             ),
         ),
         (
+            "mount resource reservation ignores a parent confirmation failure",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/reservation.rs"),
+            lambda text: replace_once(
+                text,
+                "    ensure_parent(parent)?;\n    create(resource)",
+                "    let _ = ensure_parent(parent);\n    create(resource)",
+            ),
+        ),
+        (
             "live mount installation ignores the pending registry identity",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/reservation.rs"),
             lambda text: replace_once(
