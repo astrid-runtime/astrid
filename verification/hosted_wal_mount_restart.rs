@@ -772,7 +772,7 @@ fn recover_closure<M:crate::positional_read::Media,E,D,H,A:crate::arena_frame::R
     p:&Publication<M>,Ghost(graph):Ghost<&crate::hosted_kv_root_publication::Graph<Vec<u8>>>,
     version:crate::ObjectFormatVersion,scheme:root_wire::Scheme,limit:u64,compression:Ghost<spec_fn(Seq<u8>)->Seq<u8>>,
     decode:D,hash:H,arena:&mut A,checksum:F)
-    -> (out:Result<(BTreeMap<ObjectId,ObjectRecord>,ArenaReceipt<A::Container>),RecoveryError<E,A::Error,A::Container>>)
+    -> (out:Result<(BTreeMap<ObjectId,ObjectRecord>,ArenaReceipt<A::Container>,Ghost<Map<ObjectId,nat>>),RecoveryError<E,A::Error,A::Container>>)
     where D:Fn(&[u8],usize)->Result<Vec<u8>,E>,H:Fn(&ObjectRecord)->[u8;32]+Copy,
     requires old(arena).image().len()<=u64::MAX,old(arena).target()!=p.wal_target@,
         ordered(p.rows@,p.rows@.len()),
@@ -793,17 +793,17 @@ fn recover_closure<M:crate::positional_read::Media,E,D,H,A:crate::arena_frame::R
             #[trigger] decode.ensures((b,p.rows@[i].1.len()),Ok(v)) ==> v@==p.rows@[i].1@,
     ensures final(arena).target()==old(arena).target(),
         out matches Err(RecoveryError::Arena(ArenaError::Sync(e))) ==> A::sync_failed(old(arena).target(),e),
-        ((out matches Ok((_,r)) && r.flush is StableFile) || (out matches Err(RecoveryError::Closure(crate::frontier::JournalFlush::StableFile,_)))) ==> final(arena).stable()==final(arena).image(),
-        out matches Ok((_,receipt)) ==> receipt.covers(graph.records@,scheme,limit,checksum),
-        out matches Ok((_,receipt)) ==> receipt.target@==final(arena).target()
+        ((out matches Ok((_,r,_)) && r.flush is StableFile) || (out matches Err(RecoveryError::Closure(crate::frontier::JournalFlush::StableFile,_)))) ==> final(arena).stable()==final(arena).image(),
+        out matches Ok((_,receipt,_)) ==> receipt.covers(graph.records@,scheme,limit,checksum),
+        out matches Ok((_,receipt,_)) ==> receipt.target@==final(arena).target()
             && receipt.image@==final(arena).image() && receipt.start@==old(arena).image().len(),
         out.is_ok() ==> final(arena).image().take(old(arena).image().len() as int)==old(arena).image(),
-        out matches Ok((t,_)) ==> crate::closure_walk::closed(p.journal.replacement.commit,Set::empty(),
+        out matches Ok((t,_,_)) ==> crate::closure_walk::closed(p.journal.replacement.commit,Set::empty(),
             crate::hosted_kv_root_publication::owning_edges(t@),t@.dom()),
-        out matches Ok((t,_)) ==> exists|rank:Map<ObjectId,nat>| rank.dom()==t@.dom() && #[trigger] crate::closure_walk::ranked(
-            crate::hosted_kv_root_publication::owning_edges(t@),Set::empty(),rank),
-        out matches Ok((t,_)) ==> t@.dom()==graph.records@.dom(),
-        out matches Ok((t,_)) ==> forall|k:ObjectId| #[trigger] t@.contains_key(k)
+        out matches Ok((t,_,rank)) ==> rank@.dom()==t@.dom() && crate::closure_walk::ranked(
+            crate::hosted_kv_root_publication::owning_edges(t@),Set::empty(),rank@),
+        out matches Ok((t,_,_)) ==> t@.dom()==graph.records@.dom(),
+        out matches Ok((t,_,_)) ==> forall|k:ObjectId| #[trigger] t@.contains_key(k)
             ==> crate::hosted_record_roundtrip::same_fields(t@[k],graph.records@[k]),
         ((out matches Err(RecoveryError::References(_))) || (out matches Err(RecoveryError::Compression(_,_)))) ==> final(arena).image()==old(arena).image(),
         out matches Err(RecoveryError::Closure(_,_)) ==> final(arena).image().take(old(arena).image().len() as int)==old(arena).image() &&
@@ -929,11 +929,12 @@ fn recover_closure<M:crate::positional_read::Media,E,D,H,A:crate::arena_frame::R
     let rows=match crate::hosted_kv_root_publication::materialize::<Vec<u8>>(Ghost(graph),&table,root,version) {
         Ok(rows)=>rows,Err(e)=>return Err(RecoveryError::Closure(receipt.flush,e)),
     };
+    let ghost rank;
     proof {
         let ids=crate::closure_load::row_ids(rows@).to_set();
         let owning = crate::hosted_kv_root_publication::owning_edges(table@);
         assert(crate::closure_walk::closed(root, Set::empty(), owning, ids));
-        let rank = choose|rank: Map<ObjectId, nat>| rank.dom() == ids
+        rank = choose|rank: Map<ObjectId, nat>| rank.dom() == ids
             && #[trigger] crate::closure_walk::ranked(owning, Set::empty(), rank);
         assert(ids =~= table@.dom());
         assert(crate::closure_walk::closed(root, Set::empty(), owning, table@.dom()));
@@ -947,10 +948,7 @@ fn recover_closure<M:crate::positional_read::Media,E,D,H,A:crate::arena_frame::R
         assert(receipt.start@ == old(arena).image().len());
         assert(arena.image().take(old(arena).image().len() as int) == old(arena).image());
         assert(table@.dom() == graph.records@.dom());
-        assert(exists|witness: Map<ObjectId,nat>|
-            witness.dom() == table@.dom()
-            && #[trigger] crate::closure_walk::ranked(owning, Set::empty(), witness));
     }
-    Ok((table,receipt))
+    Ok((table,receipt,Ghost(rank)))
 }
 }
