@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "delivered mount retirement uses an older reservation frontier after recovery",
+            Path("verification/hosted_broker_reply.rs"),
+            lambda text: replace_once(
+                text,
+                "        live, retired, acknowledged, frontier, admissions,",
+                "        live, retired, acknowledged, frontier.saturating_sub(1), admissions,",
+            ),
+        ),
+        (
             "mount restart accepts the delivered retirement after a failed listener claim",
             Path("verification/hosted_broker_reply.rs"),
             lambda text: replace_once(

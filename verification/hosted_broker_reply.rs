@@ -580,8 +580,8 @@ fn flush_encoded_mount_revocation<'a, Encode, Flush>(
 fn receive_mount_revocation_frame<'a, Decode>(
     bytes: &'a [u8], limit: usize, topic: &str, request_id: &str,
     decode: Decode,
-) -> (reply: Option<(u64, &'a [u8], &'a str, &'a str)>)
-    where Decode: FnOnce(&'a [u8]) -> Option<(&'a str, Option<&'a str>, Result<u64, u8>)>,
+) -> (reply: Option<(u128, &'a [u8], &'a str, &'a str)>)
+    where Decode: FnOnce(&'a [u8]) -> Option<(&'a str, Option<&'a str>, Result<u128, u8>)>,
     requires
         forall|body: &'a [u8]| bytes.len() >= 4
             && crate::native_frame_segments::declared(bytes@) <= limit
@@ -614,14 +614,14 @@ fn receive_mount_revocation_frame<'a, Decode>(
 
 /// Relate a fully accepted writer frame to the exact success read by AdminClient.
 fn deliver_mount_revocation_frame<'a, Decode>(
-    requested: u64, reply: Option<Result<u64, String>>, scope_live: bool, device_live: bool,
+    requested: u128, reply: Option<Result<u128, String>>, scope_live: bool, device_live: bool,
     body: &'a [u8], wire: &'a [u8], counts: &[usize], limit: usize,
     topic: &'a str, request_id: &'a str, decode: Decode,
-) -> (delivered: Option<u64>)
-    where Decode: FnOnce(&'a [u8]) -> Option<(&'a str, Option<&'a str>, Result<u64, u8>)>,
+) -> (delivered: Option<u128>)
+    where Decode: FnOnce(&'a [u8]) -> Option<(&'a str, Option<&'a str>, Result<u128, u8>)>,
     requires
         forall|input: &'a [u8]| input@ == body@ ==> #[trigger] decode.requires((input,)),
-        forall|input: &'a [u8], decoded: Option<(&'a str, Option<&'a str>, Result<u64, u8>)>|
+        forall|input: &'a [u8], decoded: Option<(&'a str, Option<&'a str>, Result<u128, u8>)>|
             input@ == body@ && #[trigger] decode.ensures((input,), decoded)
                 ==> decoded == Some((topic, Some(request_id), Ok(requested))),
     ensures
@@ -663,16 +663,16 @@ fn deliver_mount_revocation_frame<'a, Decode>(
 
 /// Use the mount ID observed by the requesting client in the fresh-boot lookup.
 fn restart_after_delivered_mount_revocation<'a, Decode, Table, PendingEmpty, LiveEmpty, Probe, Lookup>(
-    requested: u64, reply: Option<Result<u64, String>>, scope_live: bool, device_live: bool,
+    requested: u128, reply: Option<Result<u128, String>>, scope_live: bool, device_live: bool,
     body: &'a [u8], wire: &'a [u8], counts: &[usize], limit: usize,
     topic: &'a str, request_id: &'a str, decode: Decode,
     pending: &Table, live: &Table, pending_empty: PendingEmpty, live_empty: LiveEmpty,
     probe: Probe, lookup: Lookup, listener: Result<u64, u8>, policy: Result<(), u8>, missing: u64,
-) -> (result: Option<(u64, Result<u64, u64>)>)
-    where Decode: FnOnce(&'a [u8]) -> Option<(&'a str, Option<&'a str>, Result<u64, u8>)>,
+) -> (result: Option<(u128, Result<u64, u64>)>)
+    where Decode: FnOnce(&'a [u8]) -> Option<(&'a str, Option<&'a str>, Result<u128, u8>)>,
         PendingEmpty: FnOnce(&&Table) -> bool, LiveEmpty: FnOnce(&&Table) -> bool,
-        Probe: FnOnce(&Table, &u64) -> Option<u64>,
-        Lookup: FnOnce(&Table, &u64) -> Option<u64>,
+        Probe: FnOnce(&Table, &u128) -> Option<u64>,
+        Lookup: FnOnce(&Table, &u128) -> Option<u64>,
     requires
         probe.requires((pending, &requested)),
         pending_empty.requires((&pending,)), live_empty.requires((&live,)),
@@ -680,7 +680,7 @@ fn restart_after_delivered_mount_revocation<'a, Decode, Table, PendingEmpty, Liv
         live_empty.ensures((&live,), true) ==> forall|entry: u64|
             !lookup.ensures((live, &requested), Some(entry)),
         forall|input: &'a [u8]| input@ == body@ ==> #[trigger] decode.requires((input,)),
-        forall|input: &'a [u8], decoded: Option<(&'a str, Option<&'a str>, Result<u64, u8>)>|
+        forall|input: &'a [u8], decoded: Option<(&'a str, Option<&'a str>, Result<u128, u8>)>|
             input@ == body@ && #[trigger] decode.ensures((input,), decoded)
                 ==> decoded == Some((topic, Some(request_id), Ok(requested))),
     ensures
@@ -697,7 +697,7 @@ fn restart_after_delivered_mount_revocation<'a, Decode, Table, PendingEmpty, Liv
     )?;
     let live_row = crate::lease_model::fresh_boot_mount_lookup(
         pending, live, &observed, pending_empty, live_empty,
-        |table: &&Table, id: &u64| -> (entry: Option<u64>)
+        |table: &&Table, id: &u128| -> (entry: Option<u64>)
             requires lookup.requires((*table, id)),
             ensures lookup.ensures((*table, id), entry),
         { lookup(*table, id) },
@@ -725,6 +725,51 @@ fn restart_after_delivered_mount_revocation<'a, Decode, Table, PendingEmpty, Liv
         |entry: u64| -> (result: Result<u64, u64>) ensures result == Ok(entry) { Ok(entry) },
     )?;
     Some((observed, refusal))
+}
+
+/// A retirement ID observed on the wire stays missing through every later
+/// reservation covered by the recovered durable allocator history.
+fn durable_history_after_delivered_revocation<'a, Decode>(
+    requested: u128, reply: Option<Result<u128, String>>, scope_live: bool, device_live: bool,
+    body: &'a [u8], wire: &'a [u8], counts: &[usize], limit: usize,
+    topic: &'a str, request_id: &'a str, decode: Decode,
+    live: &mut std::collections::HashMap<u128, u64>,
+    namespace: u64, acknowledged: u64, recovered: u64,
+    Ghost(history): Ghost<Seq<(u64, u64)>>, Ghost(indices): Ghost<(int, int)>,
+    admissions: &[(u64, u128, u64, bool)],
+) -> (out: Option<u128>)
+    where Decode: FnOnce(&'a [u8]) -> Option<(&'a str, Option<&'a str>, Result<u128, u8>)>,
+    requires
+        vstd::std_specs::hash::hash_map_inv(old(live)), !old(live)@.contains_key(requested),
+        (requested & 0x3fff_ffff_ffff_ffff) | (((requested >> 64) & 3) << 62) == acknowledged as u128,
+        0 <= indices.0 <= indices.1 < history.len(),
+        history[indices.0] == (namespace, acknowledged), history[indices.1] == (namespace, recovered),
+        forall|i: int| 0 <= i < history.len() - 1 ==>
+            (#[trigger] history[i]).0 == history[i + 1].0 && history[i].1 <= history[i + 1].1,
+        forall|i: int| 0 <= i < admissions.len() ==>
+            recovered < (#[trigger] admissions@[i]).0
+            && ((admissions@[i].1 & 0x3fff_ffff_ffff_ffff)
+                | (((admissions@[i].1 >> 64) & 3) << 62)) == admissions@[i].0 as u128,
+        forall|input: &'a [u8]| input@ == body@ ==> #[trigger] decode.requires((input,)),
+        forall|input: &'a [u8], decoded: Option<(&'a str, Option<&'a str>, Result<u128, u8>)>|
+            input@ == body@ && #[trigger] decode.ensures((input,), decoded)
+                ==> decoded == Some((topic, Some(request_id), Ok(requested))),
+    ensures
+        out.is_none() ==> final(live)@ == old(live)@,
+        out matches Some(id) ==> id == requested && !final(live)@.contains_key(id)
+            && acknowledged <= recovered && reply == Some(Ok(requested)) && scope_live && device_live,
+{
+    let retired = deliver_mount_revocation_frame(
+        requested, reply, scope_live, device_live, body, wire, counts, limit,
+        topic, request_id, decode,
+    )?;
+    let frontier = crate::hosted_mount_generation::recover_mount_sequence_from_history(
+        namespace, acknowledged, recovered, Ghost(history), Ghost(indices),
+    );
+    crate::hosted_mount_id_history::publish_mount_history_without_reviving_retired_id(
+        live, retired, acknowledged, frontier, admissions,
+    );
+    Some(retired)
 }
 
 /// Replay accepted writes for the exact encoded credential before

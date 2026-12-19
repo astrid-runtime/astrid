@@ -313,8 +313,8 @@ fn render_authorized_windows_revocation_from_probe_trace<V>(
 
 // If the initial registry lookup cannot select a lease, the response carries
 // its refusal. An absent lookup never invokes the authorization adapter.
-fn render_revocation_lookup_refusal<L, Authorize>(
-    requested: u64, absent: bool, missing: u64, denied: u64, authorize: Authorize,
+fn render_revocation_lookup_refusal<K, L, Authorize>(
+    requested: K, absent: bool, missing: u64, denied: u64, authorize: Authorize,
 ) -> (reply: Result<L, u64>)
     where Authorize: FnOnce(L) -> Result<L, u64>,
     ensures reply == if absent { Err(missing) } else { Err(denied) },
@@ -364,8 +364,8 @@ fn acknowledged_revocation_refuses_old_id_after_restart<V, L, Authorize>(
 }
 
 // The startup lookup uses the ID carried by the completed retirement.
-pub(super) fn confirmed_mount_id_is_missing_on_fresh_boot<L, Authorize>(
-    confirmed: u64, pending: Option<u64>, live: Option<L>, missing: u64, authorize: Authorize,
+pub(super) fn confirmed_mount_id_is_missing_on_fresh_boot<K, L, Authorize>(
+    confirmed: K, pending: Option<u64>, live: Option<L>, missing: u64, authorize: Authorize,
 ) -> (result: Option<Result<L, u64>>)
     where Authorize: FnOnce(L) -> Result<L, u64>,
     ensures result == if pending.is_none() && live.is_none() {
