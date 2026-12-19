@@ -872,16 +872,24 @@ fn rollback_private_listener(listener: LocalListener, resource_path: &Path, call
 }
 
 fn cleanup_resource(resource_path: &Path, callback_path: &Path) {
-    let _ = local_transport::remove_endpoint(callback_path);
-    #[cfg(windows)]
-    if let Err(error) =
-        astrid_core::platform_fs::retire_private_file_transaction_lock(resource_path)
-    {
-        tracing::warn!(directory = %resource_path.display(), %error, "storage mount transaction lock retirement deferred");
-        return;
-    }
-    let _ = std::fs::remove_file(resource_path.join(LEASE_MANIFEST_NAME));
-    let _ = std::fs::remove_dir(resource_path);
+    let prepare = cfg_select! {
+        windows => |root: &Path| {
+            if let Err(error) = astrid_core::platform_fs::retire_private_file_transaction_lock(root) {
+                tracing::warn!(directory = %root.display(), %error, "storage mount transaction lock retirement deferred");
+                return false;
+            }
+            true
+        },
+        _ => |_: &Path| true,
+    };
+    lease_authority::retirement::rollback_mount_paths(
+        resource_path,
+        callback_path,
+        local_transport::remove_endpoint,
+        prepare,
+        |root| std::fs::remove_file(root.join(LEASE_MANIFEST_NAME)),
+        std::fs::remove_dir,
+    );
     // The parent is shared across leases (and Unix daemon processes). Another
     // creator may already hold it open before creating its UUID directory;
     // unlinking the empty parent here would make that mkdirat fail with ENOENT.

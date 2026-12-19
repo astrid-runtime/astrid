@@ -668,6 +668,37 @@ pub(crate) fn close_before_release<L, E, Receipt, R, Close, Signal>(
     signal(exit, receipt)
 }
 
+/// Attempt endpoint cleanup, then remove the manifest and mount directory
+/// only after the directory is ready. Keep trying the directory after a
+/// manifest removal error because the manifest may already be absent.
+pub(crate) fn rollback_mount_paths<P, E, Endpoint, Prepare, Manifest, Root>(
+    root: P, endpoint: P, remove_endpoint: Endpoint, prepare: Prepare,
+    remove_manifest: Manifest, remove_root: Root,
+)
+    where Endpoint: FnOnce(P) -> Result<(), E>, Prepare: FnOnce(P) -> bool,
+        Manifest: FnOnce(P) -> Result<(), E>, Root: FnOnce(P) -> Result<(), E>,
+        P: Copy,
+    requires
+        remove_endpoint.requires((endpoint,)),
+        prepare.requires((root,)),
+        prepare.ensures((root,), true) ==> remove_manifest.requires((root,)) && remove_root.requires((root,)),
+    ensures
+        exists|result: Result<(), E>| remove_endpoint.ensures((endpoint,), result),
+        exists|ready: bool| prepare.ensures((root,), ready)
+            && (ready ==> exists|manifest: Result<(), E>, directory: Result<(), E>|
+                remove_manifest.ensures((root,), manifest) && remove_root.ensures((root,), directory)),
+{
+    let _endpoint_result = remove_endpoint(endpoint);
+    assert(remove_endpoint.ensures((endpoint,), _endpoint_result));
+    let ready = prepare(root);
+    assert(prepare.ensures((root,), ready));
+    if ready {
+        let _manifest = remove_manifest(root);
+        let _directory = remove_root(root);
+        assert(remove_manifest.ensures((root,), _manifest) && remove_root.ensures((root,), _directory));
+    }
+}
+
 /// Consume the socket and exit signal before closing either one.
 #[cfg(any(unix, windows, verus_keep_ghost))]
 pub(crate) fn close_listener_once<L, E, Receipt, R, Close, Signal>(
