@@ -30,6 +30,17 @@ pub(crate) enum HeadlessError {
         /// The configured idle budget in whole seconds.
         timeout_secs: u64,
     },
+    /// The daemon closed the connection before this run reached a final
+    /// response.
+    #[error(
+        "daemon disconnected before this run reached a final response (accepted {frames} run frame(s), collected {partial_bytes} byte(s) of text)"
+    )]
+    Disconnected {
+        /// Active-run frames accepted for this run before the connection closed.
+        frames: usize,
+        /// Bytes of response text collected for this run so far.
+        partial_bytes: usize,
+    },
     /// The daemon connection failed while collecting the response.
     #[error(transparent)]
     Read(#[from] anyhow::Error),
@@ -236,11 +247,7 @@ pub(crate) async fn run_headless_with_timeout(
         collect_response_with_cleanup(&mut client, &session_id, format, idle_timeout).await;
     let (response_text, tool_calls) = match collected {
         Ok(collected) => collected,
-        Err(HeadlessError::IdleTimeout { timeout_secs }) => {
-            eprintln!("[headless] Timed out waiting for response after {timeout_secs}s idle");
-            return Ok(TIMEOUT_EXIT_CODE);
-        },
-        Err(HeadlessError::Read(error)) => return Err(error),
+        Err(error) => return collection_failure(error, &session_id),
     };
 
     // Final output
@@ -291,6 +298,24 @@ async fn send_disconnect_with_budget(
     send_message_bounded(client, disconnect, budget).await;
 }
 
+/// Map a collection failure onto the headless exit path.
+///
+/// An idle timeout is a reported outcome with its own exit code. A read
+/// failure and a lost response are errors. The lost response also names the
+/// session, so the run can be found in the daemon logs.
+fn collection_failure(error: HeadlessError, session_id: &astrid_core::SessionId) -> Result<u8> {
+    match error {
+        HeadlessError::IdleTimeout { timeout_secs } => {
+            eprintln!("[headless] Timed out waiting for response after {timeout_secs}s idle");
+            Ok(TIMEOUT_EXIT_CODE)
+        },
+        HeadlessError::Read(error) => Err(error),
+        error @ HeadlessError::Disconnected { .. } => {
+            Err(anyhow::Error::new(error).context(format!("Headless session {}", session_id.0)))
+        },
+    }
+}
+
 /// Ensure an idle timeout performs cleanup before its typed error propagates.
 async fn collect_response_with_cleanup(
     client: &mut impl ResponseSource,
@@ -335,6 +360,7 @@ async fn collect_response(
 ) -> std::result::Result<(String, Vec<serde_json::Value>), HeadlessError> {
     let mut response_text = String::new();
     let mut tool_calls: Vec<serde_json::Value> = Vec::new();
+    let mut frames = 0usize;
     let timeout_secs = idle_timeout.as_secs();
     let now = tokio::time::Instant::now();
     let mut deadline = now.checked_add(idle_timeout).unwrap_or(now);
@@ -346,7 +372,12 @@ async fn collect_response(
         }
         let message = match client.read_message_before(remaining).await {
             ReadOutcome::Message(message) => message,
-            ReadOutcome::Closed => break,
+            ReadOutcome::Closed => {
+                return Err(HeadlessError::Disconnected {
+                    frames,
+                    partial_bytes: response_text.len(),
+                });
+            },
             ReadOutcome::Error(error) => {
                 return Err(HeadlessError::Read(
                     error.context("Failed to read from daemon"),
@@ -358,6 +389,7 @@ async fn collect_response(
         if !is_active_run_message(&message, session_id) {
             continue;
         }
+        frames = frames.saturating_add(1);
         deadline = tokio::time::Instant::now()
             .checked_add(idle_timeout)
             .unwrap_or_else(tokio::time::Instant::now);
