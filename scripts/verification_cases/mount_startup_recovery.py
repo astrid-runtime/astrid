@@ -25,6 +25,15 @@ def defects():
         ),
     )
     yield (
+        "explicit revoke replaces its observed requester change error",
+        Path("verification/hosted_mount_retirement_receipts.rs"),
+        lambda text: replace_once(
+            text,
+            "    let Some(admitted) = authorized else { return Err(changed); };",
+            "    let Some(admitted) = authorized else { return Err(String::new()); };",
+        ),
+    )
+    yield (
         "explicit revoke substitutes an unregistered requester for the observed binding",
         Path("verification/hosted_mount_retirement_receipts.rs"),
         lambda text: replace_once(

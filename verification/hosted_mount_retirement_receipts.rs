@@ -556,7 +556,14 @@ fn seal_bound_explicit_retirement<'lease, Table, RowGuard, Get, CopyRow, Seal, A
             && principals@.get(*pinned) == Some(*alias)
             && (cross_owner || (issued matches Some(owner) && owner@ == pinned@))
             && seal.ensures((&sealed.selected(),), ()),
-        Err(error) => error == changed || error == missing || error == denied || error == wrong_row,
+        Err(error) => error == if aliases@.get(*alias) != Some(*pinned)
+            || principals@.get(*pinned) != Some(*alias) { changed } else {
+                match current {
+                    None => missing,
+                    Some(row) if row.0 as u128 != id => wrong_row,
+                    Some(_) => denied,
+                }
+            },
     },
 {
     let authorized = crate::principal_binding::with_captured_alias(
@@ -759,6 +766,15 @@ fn selected_retirement_receipt_carries_filesystem_effects<'lease, 'work, Table, 
         guard_matches && remove.ensures((table, guard, &id, lease), true)
             ==> is_absent.requires((table, guard, &id)),
     ensures
+        aliases@.get(*alias) != Some(*pinned) || principals@.get(*pinned) != Some(*alias)
+            ==> receipt == Err(changed),
+        aliases@.get(*alias) == Some(*pinned) && principals@.get(*pinned) == Some(*alias)
+            ==> (match current {
+                None => receipt == Err(missing_target),
+                Some(row) if row.0 as u128 != id => receipt == Err(wrong_row),
+                Some(_) => (!cross_owner && !(issued matches Some(owner) && owner@ == pinned@))
+                    ==> receipt == Err(denied),
+            }),
         receipt.is_ok() ==> current == Some(lease) && lease.0 as u128 == id
             && (exists|row_guard: RowGuard| #[trigger] get.ensures((table, &id), Some(row_guard))
                 && #[trigger] copy_row.ensures((&row_guard,), lease))
