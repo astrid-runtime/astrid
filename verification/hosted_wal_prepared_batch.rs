@@ -1083,27 +1083,6 @@ impl<M: crate::positional_read::Media, H: Fn([u8;8],u64,&[u8])->[u8;32]+Copy>
     }
 }
 
-/// Finish a deferred arena write on the container belonging to that arena.
-fn finish_mount_replay_arena<A: crate::arena_frame::ReplayArena>(
-    arena: &A, flush: crate::frontier::JournalFlush<A::Container>,
-) -> (out: Option<Option<A::Container>>)
-    requires match flush {
-        crate::frontier::JournalFlush::StableFile => arena.stable() == arena.image(),
-        crate::frontier::JournalFlush::AwaitingContainer(handle) =>
-            (handle.container_id(), handle.region_id()) == arena.target()
-                && handle.journal_image() == arena.image(),
-    },
-    ensures
-        out matches Some(None) ==> arena.stable() == arena.image(),
-        out matches Some(Some(handle)) ==>
-            (handle.container_id(), handle.region_id()) == arena.target()
-                && handle.durable_image() == arena.image(),
-{
-    crate::frontier::finish_journal(flush, || -> Result<(), <A::Container as crate::frontier::JournalContainer>::Error> {
-        Ok(())
-    }).ok()
-}
-
 /// Apply the single authenticated journal row if it is the exact prepared
 /// mount transition. A conflicting recovered root leaves history untouched.
 #[verifier::spinoff_prover]
@@ -1175,7 +1154,7 @@ fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I,A,Sum,Read>(
     if body.as_slice() != prepared.journal().as_slice() { return None; }
     let (missing, reused) = validate_scanned_mount_objects(objects.as_slice(), records, present, retained, arena_sum, scheme, limit, decode, identify)?;
     let (index, flush) = append_fresh_arena(arena, missing.as_slice(), arena_sum).ok()?;
-    let container = finish_mount_replay_arena(arena, flush)?;
+    let container = crate::arena_frame::finish_replayed(arena, flush).ok()?;
     assert(body@ =~= prepared.binding().3@);
     let record = crate::hosted_acknowledged_root::parse_written(
         body.as_slice(),name,scheme,Some(prior),replacement,

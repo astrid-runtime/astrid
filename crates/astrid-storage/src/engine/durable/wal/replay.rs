@@ -336,7 +336,7 @@ where
     // source durable before any representation StateCas/flush is published.
     let (locations, flush) = arena_frame::release_replayed(arena, locations)
         .map_err(|source| io_error("flush WAL-replayed object arena", source))?;
-    super::super::frontier::finish_journal(flush, || Ok(()))?;
+    arena_frame::finish_replayed(arena, flush)?;
     for ((id, _payload), location) in new_objects.into_iter().zip(locations) {
         index.insert(id, location);
     }

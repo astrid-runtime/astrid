@@ -341,6 +341,29 @@ pub(super) fn release_replayed<S:ReplayArena>(file:&mut S,locations:Vec<ArenaLoc
     Ok((locations,flush))
 }
 
+/// A deferred region flush must finish on its owning container before
+/// recovered object locations can be published.
+pub(super) fn finish_replayed<A:ReplayArena>(
+    arena:&A, flush:JournalFlush<A::Container>,
+) -> (out:Result<Option<A::Container>,<A::Container as super::frontier::JournalContainer>::Error>)
+    requires match flush {
+        JournalFlush::StableFile => arena.stable()==arena.image(),
+        JournalFlush::AwaitingContainer(handle) =>
+            (handle.container_id(),handle.region_id())==arena.target()
+            && handle.journal_image()==arena.image(),
+    },
+    ensures
+        out matches Ok(None) ==> arena.stable()==arena.image(),
+        out matches Ok(Some(handle)) ==>
+            (handle.container_id(),handle.region_id())==arena.target()
+            && handle.durable_image()==arena.image(),
+{
+    let _ = arena;
+    super::frontier::finish_journal(flush, || -> Result<(),<A::Container as super::frontier::JournalContainer>::Error> {
+        Ok(())
+    })
+}
+
 pub(super) type FrameBatch = (Vec<u8>,Vec<ArenaLocation>);
 
 pub(super) enum BatchError<E> { Seek(E), Overflow, Write(E) }

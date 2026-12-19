@@ -278,7 +278,7 @@ fn reopen_retained<CapturedContainer,S:crate::frame_repair::FrameReader,R:crate:
                 crate::hosted_recovered_roots::retained(&loaded,arena.image(),receipt.index@,scheme)),
         },
 {
-    let index=rebuild(scan,0,arena_end,scheme,limit,hash,identify,Ghost(receipt),Ghost(records))?;
+    let index=rebuild::<CapturedContainer,_,_,_>(scan,0,arena_end,scheme,limit,hash,identify,Ghost(receipt),Ghost(records))?;
     Ok(crate::hosted_recovered_roots::recover_indexed(reader,media,arena,&index,end,protected,batch,limit,
         scheme,decode,recode,hash,identify,project))
 }
@@ -422,7 +422,7 @@ fn reopen_native<A:crate::arena_frame::ReplayArena,M:crate::positional_read::Med
     hide(crate::journal_closure::admitted);
     if let crate::frontier::JournalFlush::AwaitingContainer(_)=flush {return ColdRead::AwaitingContainer;}
     let (mut reader,media,start,end)=open(arena);
-    let index=match rebuild(&mut reader,start,end,scheme,limit,hash,identify,Ghost(receipt),Ghost(records)) {
+    let index=match rebuild::<A::Container,_,_,_>(&mut reader,start,end,scheme,limit,hash,identify,Ghost(receipt),Ghost(records)) {
         Ok(index)=>index,Err(e)=>return ColdRead::Scan(e),
     };
     let table=match read_index(&media,&index,scheme,limit,hash,identify,Ghost(records)) {
