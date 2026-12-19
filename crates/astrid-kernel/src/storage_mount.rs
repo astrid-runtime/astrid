@@ -42,8 +42,12 @@ use crate::Kernel;
 
 mod admin_projection;
 mod requester_lifecycle;
+mod sync;
 use requester_lifecycle::{Issue, Requester};
 pub(crate) use requester_lifecycle::{PendingMountIssues, retire_disabled_alias, retire_requester};
+pub(crate) use sync::sync_admitted_lease;
+#[cfg(test)]
+use sync::sync_lease;
 mod callback_frame;
 mod lease_authority;
 use lease_authority::{LeaseAuthority, admitted_requester_uid, resolve_owner};
@@ -54,12 +58,13 @@ mod endpoint_retirement;
 mod expiry;
 mod filesystem;
 mod lease_token;
+mod private_resources;
 mod volume_info;
 use callback_frame::{CallbackRequest, CallbackResponse, response_v2};
 #[cfg(any(unix, windows))]
 use callback_frame::{read_request, write_response};
 use expiry::LeaseExpiry;
-use filesystem::{CallbackFilesystem, PrefixedFilesystem, execute_blocking};
+use filesystem::{PrefixedFilesystem, execute_blocking};
 use lease_token::{generate_lease_token, token_matches};
 #[cfg(any(unix, windows))]
 mod process_broker;
@@ -276,7 +281,7 @@ async fn issue_bound_lease(
     let (owner, target) =
         resolve_owner(kernel, &caller, authority, requester_uid, &view, target).await?;
     #[cfg(unix)]
-    let resource_path = private_mount_resource_path(mount_id)?;
+    let resource_path = private_mount_resource_root().join(mount_id.to_string());
     #[cfg(not(unix))]
     let resource_path = kernel
         .astrid_home
@@ -298,8 +303,8 @@ async fn issue_bound_lease(
     #[cfg(not(unix))]
     let callback_path = resource_path.join("control.endpoint");
     let expiry = LeaseExpiry::new()?;
-    astrid_core::platform_fs::ensure_private_directory(&resource_path)
-        .map_err(|error| format!("create private mount resource: {error}"))?;
+    private_resources::reserve(&resource_path)
+        .map_err(|error| format!("reserve private mount resource: {error}"))?;
     let state = Arc::new(StorageMountLeaseState {
         mount_id,
         requester,
@@ -378,82 +383,46 @@ pub(crate) fn lease_status(
     }))
 }
 
-/// Flush one lease's authoritative owner store.
-pub(crate) async fn sync_lease(
-    kernel: &Kernel,
-    caller: &PrincipalId,
-    allow_cross_owner: bool,
-    mount_id: StorageMountId,
-) -> Result<(), String> {
-    let state = owned_lease(kernel, caller, allow_cross_owner, mount_id)?;
-    let Some(accepted) = AcceptedCallback::try_begin(&state) else {
-        return Err("storage mount lease is expired or revoked".to_owned());
-    };
-    let guard = Arc::clone(&kernel.storage_mount_mutations)
-        .lock_owned()
-        .await;
-    if !state.is_live() {
-        return Err("storage mount lease is expired or revoked".to_owned());
-    }
-    let store = kernel
-        .principal_store
-        .clone()
-        .ok_or_else(|| "native principal store is unavailable".to_owned())?;
-    let owner = state.owner;
-    let target = state.target.clone();
-    tokio::task::spawn_blocking(move || {
-        let _guard = guard;
-        let _accepted = accepted;
-        #[cfg(test)]
-        tokio::runtime::Handle::current().block_on(pause_mutation_for_test(&state));
-        if !state.is_live() {
-            return Err("storage mount lease is expired or revoked".to_owned());
-        }
-        match target {
-            StorageFilesystemTargetV1::OwnerRoot => AstridFilesystem::new(store.content(), owner)
-                .sync()
-                .map_err(|error| error.to_string()),
-            StorageFilesystemTargetV1::WorkspaceBranch { workspace } => {
-                WorkspaceBranchStore::new(store.content())
-                    .filesystem(owner, workspace)
-                    .sync()
-                    .map_err(|error| error.to_string())
-            },
-            StorageFilesystemTargetV1::OwnerSubtree { prefix } => {
-                if prefix == "shared" {
-                    AstridFilesystem::new_fleet_shared(store.content(), owner)
-                        .sync()
-                        .map_err(|error| error.to_string())
-                } else {
-                    let filesystem = PrefixedFilesystem {
-                        inner: AstridFilesystem::new(store.content(), owner),
-                        prefix,
-                    };
-                    filesystem.sync().map_err(|error| error.to_string())
-                }
-            },
-        }?;
-        if !state.is_live() {
-            return Err("storage mount lease is expired or revoked".to_owned());
-        }
-        state.dirty.store(false, Ordering::Release);
-        state.renew();
-        Ok(())
-    })
-    .await
-    .map_err(|error| format!("mount sync worker failed: {error}"))?
-}
-
 /// Revoke one lease and drain accepted callbacks before cleanup.
+#[cfg(test)]
 pub(crate) async fn revoke_lease(
     kernel: &Kernel,
     caller: &PrincipalId,
     allow_cross_owner: bool,
     mount_id: StorageMountId,
 ) -> Result<(), String> {
-    let state = lookup_lease(kernel, caller, allow_cross_owner, mount_id)?
-        .ok_or_else(|| format!("storage mount lease {mount_id} was not found"))?;
+    let requester = kernel.principal_directory.uid_for(caller).ok();
+    revoke_admitted_lease(kernel, caller, requester, allow_cross_owner, mount_id).await
+}
+
+/// Select a lease while the binding captured by management admission is current.
+pub(crate) async fn revoke_admitted_lease(
+    kernel: &Kernel,
+    caller: &PrincipalId,
+    requester: Option<astrid_core::PrincipalUid>,
+    allow_cross_owner: bool,
+    mount_id: StorageMountId,
+) -> Result<(), String> {
+    let state = select_admitted_lease(kernel, caller, requester, allow_cross_owner, mount_id)?;
     finish_revoke(kernel, state).await
+}
+
+fn select_admitted_lease(
+    kernel: &Kernel,
+    caller: &PrincipalId,
+    requester: Option<astrid_core::PrincipalUid>,
+    allow_cross_owner: bool,
+    mount_id: StorageMountId,
+) -> Result<Arc<StorageMountLeaseState>, String> {
+    kernel
+        .principal_directory
+        .with_alias_binding(caller, |live| {
+            if live != requester {
+                return Err("storage mount requester changed during authorization".to_owned());
+            }
+            select_lease(kernel, requester, allow_cross_owner, mount_id)
+        })?
+        .ok_or_else(|| format!("storage mount lease {mount_id} was not found"))
 }
 
 /// Revoke a projection lease if it is still recorded.
@@ -480,6 +449,16 @@ fn lookup_lease(
     allow_cross_owner: bool,
     mount_id: StorageMountId,
 ) -> Result<Option<Arc<StorageMountLeaseState>>, String> {
+    let requester = kernel.principal_directory.uid_for(caller).ok();
+    select_lease(kernel, requester, allow_cross_owner, mount_id)
+}
+
+fn select_lease(
+    kernel: &Kernel,
+    requester: Option<astrid_core::PrincipalUid>,
+    allow_cross_owner: bool,
+    mount_id: StorageMountId,
+) -> Result<Option<Arc<StorageMountLeaseState>>, String> {
     let Some(state) = kernel
         .storage_mounts
         .get(&mount_id)
@@ -487,7 +466,7 @@ fn lookup_lease(
     else {
         return Ok(None);
     };
-    if !allow_cross_owner && !state.is_owned_by(kernel.principal_directory.uid_for(caller).ok()) {
+    if !allow_cross_owner && !state.is_owned_by(requester) {
         return Err("storage mount lease belongs to another principal".to_owned());
     }
     Ok(Some(state))
@@ -635,7 +614,7 @@ fn bind_private_listener(
     resource_path: &Path,
     callback_path: &Path,
 ) -> Result<LocalListener, String> {
-    let listener = local_transport::bind(callback_path).map_err(|error| {
+    let listener = local_transport::bind_exclusive(callback_path).map_err(|error| {
         // This attempt did not acquire the endpoint. Remove only its empty
         // resource directory, which may be separate from the endpoint.
         let _ = std::fs::remove_dir(resource_path);
@@ -686,14 +665,6 @@ fn private_mount_resource_root() -> PathBuf {
     #[cfg(not(target_os = "macos"))]
     let temporary_root = "/tmp";
     PathBuf::from(temporary_root).join(format!("astrid-mounts-{}", nix::unistd::getuid()))
-}
-
-#[cfg(unix)]
-fn private_mount_resource_path(mount_id: StorageMountId) -> Result<PathBuf, String> {
-    let root = private_mount_resource_root();
-    astrid_core::platform_fs::ensure_private_directory(&root)
-        .map_err(|error| format!("create private mount resource root: {error}"))?;
-    Ok(root.join(mount_id.to_string()))
 }
 
 #[cfg(any(unix, windows))]

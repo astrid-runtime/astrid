@@ -43,7 +43,7 @@ impl NativeBootAdmission {
         let store = open_state(&self.home, quota, principals, self.layout).await?;
         // This module is built on Unix only. Windows records launches and has
         // no boot caller for the scan (#2708).
-        crate::storage_mount::inspect_previous_launches(&self.home.run_dir());
+        crate::storage_mount::inspect_previous_launches(&self.home.run_dir())?;
         Ok((store, self.singleton_lock, self.layout.origin()))
     }
 }
