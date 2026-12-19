@@ -458,6 +458,71 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn mount_issue_accepts_only_the_correlated_typed_lease() {
+        use astrid_core::storage_filesystem::StorageMountLeaseV1;
+        use astrid_core::storage_provider::{
+            StorageMountId, StorageProviderAccessV1, StorageProviderViewV1,
+        };
+        use tokio::io::AsyncReadExt;
+
+        let (mut client, mut peer) = socket_client(Duration::from_secs(5));
+        let request = AdminRequestKind::StorageMountIssue {
+            view: StorageProviderViewV1::Admin,
+            access: StorageProviderAccessV1::ReadOnly,
+            provider: "fixture-provider".to_owned(),
+            mountpoint: "/fixture-mount".into(),
+        };
+        let topic = response_topic(&request);
+        let expected = StorageMountLeaseV1 {
+            mount_id: StorageMountId::new(),
+            view: StorageProviderViewV1::Admin,
+            access: StorageProviderAccessV1::ReadOnly,
+            resource_path: "fixture-mount".into(),
+            callback_path: "fixture-callback".into(),
+            lease_token: "fixture-token".to_owned(),
+            expires_at_epoch_secs: 100,
+        };
+        let issued = expected.clone();
+        let server = tokio::spawn(async move {
+            let len = peer.read_u32().await.unwrap() as usize;
+            let mut bytes = vec![0; len];
+            peer.read_exact(&mut bytes).await.unwrap();
+            let wire: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(wire["topic"], "astrid.v1.admin.storage.mount.issue");
+            let request_id = wire["payload"]["request_id"].as_str().unwrap().to_owned();
+
+            let mut unrelated = issued.clone();
+            unrelated.lease_token = "unrelated-token".to_owned();
+            for (id, lease) in [
+                ("unrelated-request".to_owned(), unrelated),
+                (request_id, issued),
+            ] {
+                let frame = serde_json::to_vec(&serde_json::json!({
+                    "topic": &topic,
+                    "payload": AdminKernelResponse {
+                        request_id: Some(id),
+                        body: AdminResponseBody::StorageMountLease(Box::new(lease)),
+                    },
+                }))
+                .unwrap();
+                crate::frame_writer::write_frame(&mut peer, &frame)
+                    .await
+                    .unwrap();
+            }
+        });
+        let response = client.request(request).await.unwrap();
+        server.await.unwrap();
+        let AdminResponseBody::StorageMountLease(lease) = response else {
+            panic!("expected a typed mount lease");
+        };
+        assert_eq!(
+            serde_json::to_value(lease).unwrap(),
+            serde_json::to_value(expected).unwrap()
+        );
+    }
+
     #[test]
     fn topic_suffixes_match_kernel_constants() {
         assert_eq!(
