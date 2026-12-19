@@ -278,12 +278,12 @@ def defects():
         (
             "incoming socket frame consumes a byte of its successor",
             NATIVE_FRAME,
-            lambda text: replace_once(text, "consumed: 4 + len as usize", "consumed: 5 + len as usize"),
+            lambda text: replace_once(text, "consumed: 4 + len", "consumed: 5 + len"),
         ),
         (
             "incoming socket frame admits an oversized declaration",
             NATIVE_FRAME,
-            lambda text: replace_once(text, "if len as usize > limit", "if false && len as usize > limit"),
+            lambda text: replace_once(text, "if count as usize > limit", "if false && count as usize > limit"),
         ),
         (
             "incoming socket frame supplies the suffix as its body",

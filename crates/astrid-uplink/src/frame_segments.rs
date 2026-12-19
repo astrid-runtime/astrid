@@ -84,6 +84,19 @@ pub(super) fn frame_length(prefix: &[u8]) -> (length: u32)
         + u32::from(prefix[2]) * 256 + u32::from(prefix[3])
 }
 
+/// Admit a frame body length before allocating or reading it.
+pub(super) fn bounded_body_length(prefix: &[u8], limit: usize) -> (length: Result<usize, u32>)
+    requires prefix.len() >= 4,
+    ensures length == if declared(prefix@) <= limit {
+        Ok(declared(prefix@) as usize)
+    } else {
+        Err(declared(prefix@) as u32)
+    },
+{
+    let count = frame_length(prefix);
+    if count as usize > limit { Err(count) } else { Ok(count as usize) }
+}
+
 /// A complete body borrows the original buffer and carries its consumption boundary.
 pub(super) enum Incoming<'a> {
     Incomplete,
@@ -111,12 +124,14 @@ pub(super) fn incoming(bytes: &[u8], limit: usize) -> (result: Incoming<'_>)
         },
 {
     if bytes.len() < 4 { return Incoming::Incomplete; }
-    let len = frame_length(bytes);
-    if len as usize > limit { return Incoming::Oversized(len); }
+    let len = match bounded_body_length(bytes, limit) {
+        Ok(len) => len,
+        Err(len) => return Incoming::Oversized(len),
+    };
     let (_, payload) = bytes.split_at(4);
-    if payload.len() < len as usize { return Incoming::Incomplete; }
-    let (body, _) = payload.split_at(len as usize);
-    Incoming::Complete { body, consumed: 4 + len as usize }
+    if payload.len() < len { return Incoming::Incomplete; }
+    let (body, _) = payload.split_at(len);
+    Incoming::Complete { body, consumed: 4 + len }
 }
 
 pub(super) enum WriteProgress {

@@ -296,10 +296,8 @@ impl SocketClient {
         if self.read_half.read_exact(&mut len_buf).await.is_err() {
             return Ok(None);
         }
-        let len = crate::frame_segments::frame_length(&len_buf) as usize;
-        if len > 50 * 1024 * 1024 {
-            anyhow::bail!("Message too large from kernel: {len} bytes");
-        }
+        let len = crate::frame_segments::bounded_body_length(&len_buf, 50 * 1024 * 1024)
+            .map_err(|len| anyhow::anyhow!("Message too large from kernel: {len} bytes"))?;
         let mut payload = vec![0u8; len];
         self.read_half.read_exact(&mut payload).await?;
         Ok(Some(payload))
