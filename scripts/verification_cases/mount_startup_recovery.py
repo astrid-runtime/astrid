@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "native delivery stops charging the envelope overhead",
+        Path("crates/astrid-uplink/src/native/delivery_queue.rs"),
+        lambda text: replace_once(
+            text,
+            ".saturating_add(principal).saturating_add(1024)",
+            ".saturating_add(principal)",
+        ),
+    )
+    yield (
         "retired mount reply skips a queued predecessor",
         Path("verification/hosted_mount_registry_history.rs"),
         lambda text: replace_once(

@@ -5,6 +5,27 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Charge the serialized payload and the envelope fields retained by egress.
+pub(super) open spec fn estimated_charge(payload: Option<usize>, topic: usize, principal: usize) -> int {
+    match payload {
+        None => usize::MAX as int,
+        Some(payload) => if (payload as int) + topic + principal + 1024 > usize::MAX {
+            usize::MAX as int
+        } else {
+            (payload as int) + topic + principal + 1024
+        },
+    }
+}
+
+pub(super) fn frame_charge(payload: Option<usize>, topic: usize, principal: usize) -> (charge: usize)
+    ensures charge as int == estimated_charge(payload, topic, principal),
+{
+    match payload {
+        None => usize::MAX,
+        Some(payload) => payload.saturating_add(topic).saturating_add(principal).saturating_add(1024),
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Writer<'a> {
     pub owner: u128,

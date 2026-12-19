@@ -571,6 +571,7 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     bytes: &'a [u8], counts: &[usize], limit: usize,
     mut queue: crate::native_delivery_queue::DeliveryQueue<(Vec<u8>, Option<u64>)>,
     ahead: usize, queue_slots: usize, queue_budget: usize,
+    payload_bytes: Option<usize>,
     configured_publisher: Option<u64>, presented_publisher: Option<u64>,
     captured_owner: Option<u128>, socket_owner: u128,
     offered: &crate::native_recipient::Address<'_>, socket: &crate::native_recipient::Address<'_>,
@@ -634,7 +635,10 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
                 || response_topic.spec_bytes() == b"astrid.v1.admin.response.storage.mount.sync"@
                 || response_topic.spec_bytes() == b"astrid.v1.admin.response.storage.mount.revoke"@)
             && !queue.terminal() && ahead < queue_slots
-            && queue.retained() + (bytes.len() - 4) <= queue_budget
+            && queue.retained() + crate::native_delivery_queue::estimated_charge(
+                payload_bytes, response_topic.spec_bytes().len() as usize,
+                match offered.principal { Some(principal) => principal.len(), None => 0 },
+            ) <= queue_budget
             && configured_publisher.is_some() && presented_publisher == configured_publisher
             && captured_owner == Some(socket_owner)
             && crate::native_recipient::present_equal(offered.principal, socket.principal)
@@ -737,7 +741,10 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     let ghost pending = queue.contents();
     let ghost retained = queue.retained();
     let ghost published = (encoded, stamp);
-    let charged = encoded.len();
+    let principal_bytes = match offered.principal { Some(principal) => principal.len(), None => 0 };
+    let charged = crate::native_delivery_queue::frame_charge(
+        payload_bytes, response_topic.as_bytes().len(), principal_bytes,
+    );
     if !queue.enqueue((encoded, stamp), charged, queue_slots, queue_budget, false) {
         return Ok(None);
     }
@@ -770,7 +777,6 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     };
     assert((encoded, published_stamp) == published);
     assert(retained + charged <= queue_budget);
-    assert(encoded.len() == charged);
     let (frame, used) =
         crate::hosted_broker_reply::mount_sync_frame_write_history(&prefix, encoded.as_slice(), counts);
     if frame.next_write().is_some() {

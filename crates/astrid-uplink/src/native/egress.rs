@@ -4,7 +4,7 @@ use astrid_core::PrincipalUid;
 use astrid_events::ipc::DeviceStamp;
 use std::collections::HashMap;
 
-use super::delivery_queue::{DeliveryQueue, Receipt};
+use super::delivery_queue::{DeliveryQueue, Receipt, frame_charge};
 use super::reply_claim::Phase;
 use std::sync::{Arc, Mutex, RwLock, Weak};
 
@@ -362,16 +362,16 @@ impl Registry {
         // is intentionally not the local wire shape). The fixed overhead
         // conservatively covers topic, principal, source UUID, and JSON
         // field syntax.
-        let event_bytes = message
+        let payload_bytes = message
             .payload
             .to_guest_bytes()
-            .map_or(usize::MAX, |bytes| {
-                bytes
-                    .len()
-                    .saturating_add(message.topic.as_str().len())
-                    .saturating_add(message.principal.as_deref().map_or(0, str::len))
-                    .saturating_add(1024)
-            });
+            .ok()
+            .map(|bytes| bytes.len());
+        let event_bytes = frame_charge(
+            payload_bytes,
+            message.topic.as_str().len(),
+            message.principal.as_deref().map_or(0, str::len),
+        );
         let event = Arc::new(event.clone());
         let clients = self
             .clients
