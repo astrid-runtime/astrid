@@ -195,9 +195,7 @@ impl<'a> Issue<'a> {
             (Arc::clone(state), listener),
             |requester| requester == &scope.requester,
             |(selected, _)| {
-                kernel
-                    .storage_mounts
-                    .insert(selected.issued.scope.id, Arc::clone(selected));
+                kernel.storage_mounts.insert(self.id, Arc::clone(selected));
             },
             |(published, selected_listener)| start_listener(published, selected_listener),
         )

@@ -285,6 +285,40 @@ fn publish_prepared_mount_for_requester<R, L, S, P, E, Requester, Insert, Start,
     publish_native_mount_after_preparation(Ok((listener, manifest)), install, rejected, rollback)
 }
 
+// An installation writes through the original issue key, and can reach
+// that write only when the prepared lease carries the same identity.
+fn install_under_reserved_mount_id<R, Requester, Insert, Start>(
+    pending: Option<&mut crate::mount_reservation::Reservation<R>>,
+    reserved: u128, prepared: u128, same_registry: bool, listener: u64,
+    same_requester: Requester, insert: Insert, start: Start,
+) -> (result: Result<(), u64>)
+    where Requester: FnOnce(&R) -> bool, Insert: FnOnce(u128, u128), Start: FnOnce((u128, u64)),
+    requires
+        match pending {
+            Some(entry) => match *entry {
+                crate::mount_reservation::Reservation::Preparing(requester) =>
+                    same_requester.requires((&requester,)),
+                crate::mount_reservation::Reservation::Closed => true,
+            },
+            None => true,
+        },
+        insert.requires((reserved, prepared)),
+        insert.ensures((reserved, prepared), ()) ==> start.requires(((prepared, listener),)),
+    ensures result.is_ok() ==> prepared == reserved && same_registry
+        && insert.ensures((reserved, reserved), ()) && start.ensures(((reserved, listener),), ()),
+        result.is_err() ==> result == Err(listener),
+{
+    install_prepared_mount_for_requester(
+        pending, reserved == prepared, same_registry, prepared, listener,
+        same_requester,
+        |candidate: &(u128, u64)|
+            requires *candidate == (prepared, listener),
+            ensures insert.ensures((reserved, prepared), ()),
+        { insert(reserved, candidate.0); },
+        start,
+    )
+}
+
 // A reservation refusal returns the exact listener even when retirement
 // races with publication. The checked publisher can therefore use that
 // same listener as its rollback subject.
