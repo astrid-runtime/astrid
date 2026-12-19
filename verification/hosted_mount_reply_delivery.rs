@@ -2,7 +2,7 @@
 use super::{
     MountRegistryChange, mount_registry_after, mount_registry_commit_prefix,
     mount_registry_commit_prefix_cuts_at_read, mount_registry_key_after,
-    mount_registry_key_history_refines_map, mount_registry_suffix_after_selected_removal,
+    mount_registry_suffix_after_selected_removal, observe_registry_at_read,
     refuse_missing_mount_management,
 };
 use vstd::prelude::*;
@@ -221,7 +221,7 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     lookup: Lookup, cleanup: Cleanup, remove: Remove, missing: Missing, read_after: ReadAfter,
     Ghost(before): Ghost<Map<u128, u64>>, Ghost(expected_after): Ghost<Map<u128, u64>>,
     Ghost(changes): Ghost<Seq<MountRegistryChange<u64>>>, Ghost(value): Ghost<spec_fn(Row) -> u64>,
-    Ghost(commits): Ghost<Seq<int>>, Ghost(read_point): Ghost<spec_fn(Row) -> int>,
+    Ghost(commits): Ghost<Seq<int>>, Ghost(read_point): Ghost<int>,
     get: Get, copy_lease: CopyLease, authorize: Authorize,
     missing_mount: String, missing_sync: String, missing_revoke: String, stale: String,
     bytes: &'a [u8], write_polls: &[MountWritePoll], limit: usize,
@@ -289,12 +289,18 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
         forall|i: int, j: int| 0 <= i < j < commits.len()
             ==> #[trigger] commits[i] < #[trigger] commits[j],
         get.requires((table, &retired)),
+        get.ensures((table, &retired), None) ==> mount_registry_key_after(
+            expected_after.get(retired), changes.take(mount_registry_commit_prefix(commits, read_point)),
+            retired,
+        ).is_none(),
         forall|row: &Row| #[trigger] get.ensures((table, &retired), Some(*row))
-            ==> mount_registry_key_after(
+            ==> copy_lease.requires((row,)) && mount_registry_key_after(
                 expected_after.get(retired),
-                changes.take(mount_registry_commit_prefix(commits, read_point(*row))),
+                changes.take(mount_registry_commit_prefix(commits, read_point)),
                 retired,
             ) == Some(value(*row)),
+        forall|row: &Row, lease: u64| #[trigger] copy_lease.ensures((row,), lease)
+            ==> lease == value(*row),
     ensures result.is_ok() ==> {
         &&& result matches Ok(Some(replies)) ==> (response_topic.spec_bytes() == b"astrid.v1.admin.response.storage.mount.status"@
                 || response_topic.spec_bytes() == b"astrid.v1.admin.response.storage.mount.sync"@
@@ -351,20 +357,16 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
         assert(removal.last() == MountRegistryChange::RemoveObserved(retired, allocation));
         assert(after == mount_registry_after(before, removal));
         mount_registry_suffix_after_selected_removal(before, after, retired, allocation, changes);
-        assert forall|row: &Row| #[trigger] get.ensures((table, &retired), Some(*row))
-            implies false by {
-            let point = read_point(*row);
-            mount_registry_commit_prefix_cuts_at_read(commits, point);
-            let prefix = mount_registry_commit_prefix(commits, point);
-            mount_registry_key_history_refines_map(after, changes.take(prefix), retired);
-            assert(!mount_registry_after(after, changes.take(prefix)).contains_key(retired));
-        };
+        mount_registry_commit_prefix_cuts_at_read(commits, read_point);
+        assert(!mount_registry_after(after,
+            changes.take(mount_registry_commit_prefix(commits, read_point))).contains_key(retired));
     }
     let lookup = |installed: &Table, key: &u128| -> (entry: Option<u64>)
         requires *installed == *table, *key == retired,
         ensures entry.is_none(), get.ensures((installed, key), None),
     {
-        crate::storage_lease_requester::observe_row(installed, key, get, copy_lease, Ghost(None))
+        observe_registry_at_read(installed, key, get, copy_lease,
+            Ghost(after), Ghost(changes), Ghost(commits), Ghost(read_point), Ghost(value))
     };
     let result = crate::storage_lease_requester::resolve_from_live_table(table, &retired, lookup, authorize);
     assert(get.ensures((table, &retired), None));

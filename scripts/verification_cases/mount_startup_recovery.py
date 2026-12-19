@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "mount registry samples commits after the guarded read",
+        Path("verification/hosted_mount_registry_history.rs"),
+        lambda text: replace_once(
+            text,
+            "    let ghost prefix = mount_registry_commit_prefix(commits, read_point);",
+            "    let ghost prefix = commits.len() as int;",
+        ),
+    )
+    yield (
         "mount reply flush treats a pending poll as completion",
         Path("verification/hosted_mount_reply_delivery.rs"),
         lambda text: replace_once(
@@ -282,7 +291,7 @@ def defects():
         Path("verification/hosted_mount_reply_delivery.rs"),
         lambda text: replace_once(
             text,
-            "        crate::storage_lease_requester::observe_row(installed, key, get, copy_lease, Ghost(None))",
+            "        observe_registry_at_read(installed, key, get, copy_lease,\n            Ghost(after), Ghost(changes), Ghost(commits), Ghost(read_point), Ghost(value))",
             "        None",
         ),
     )

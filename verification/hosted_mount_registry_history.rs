@@ -360,6 +360,44 @@ pub(super) proof fn mount_registry_commit_prefix_cuts_at_read(commits: Seq<int>,
     }
 }
 
+// A whole-key shard observation, including an absent row, is the value of
+// that key at the read's cut in the serialized commit history.
+pub(super) fn observe_registry_at_read<L, Table, Guard, Get, CopyLease>(
+    table: &Table, key: &u128, get: Get, copy: CopyLease,
+    Ghost(initial): Ghost<Map<u128, L>>, Ghost(changes): Ghost<Seq<MountRegistryChange<L>>>,
+    Ghost(commits): Ghost<Seq<int>>, Ghost(read_point): Ghost<int>,
+    Ghost(value): Ghost<spec_fn(Guard) -> L>,
+) -> (observed: Option<L>)
+    where Get: FnOnce(&Table, &u128) -> Option<Guard>, CopyLease: FnOnce(&Guard) -> L,
+    requires
+        commits.len() == changes.len(),
+        forall|i: int, j: int| 0 <= i < j < commits.len()
+            ==> #[trigger] commits[i] < #[trigger] commits[j],
+        get.requires((table, key)),
+        get.ensures((table, key), None) ==> mount_registry_key_after(
+            initial.get(*key), changes.take(mount_registry_commit_prefix(commits, read_point)), *key,
+        ).is_none(),
+        forall|guard: &Guard| #[trigger] get.ensures((table, key), Some(*guard)) ==>
+            copy.requires((guard,)) && mount_registry_key_after(
+                initial.get(*key), changes.take(mount_registry_commit_prefix(commits, read_point)), *key,
+            ) == Some(value(*guard)),
+        forall|guard: &Guard, lease: L| #[trigger] copy.ensures((guard,), lease)
+            ==> lease == value(*guard),
+    ensures
+        observed == mount_registry_after(
+            initial, changes.take(mount_registry_commit_prefix(commits, read_point)),
+        ).get(*key),
+        observed.is_none() ==> get.ensures((table, key), None),
+{
+    let ghost prefix = mount_registry_commit_prefix(commits, read_point);
+    let ghost expected = mount_registry_key_after(initial.get(*key), changes.take(prefix), *key);
+    proof {
+        mount_registry_commit_prefix_cuts_at_read(commits, read_point);
+        mount_registry_key_history_refines_map(initial, changes.take(prefix), *key);
+    }
+    crate::storage_lease_requester::observe_row(table, key, get, copy, Ghost(expected))
+}
+
 // A serialized mix of later publications and conditional retirements
 // preserves absence of the old ID if no publication reuses it.
 proof fn mount_registry_history_preserves_retired_absence<L>(
