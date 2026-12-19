@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "mount retirement assumes the held guard observed the selected slot",
+        Path("verification/hosted_mount_retirement_receipts.rs"),
+        lambda text: replace_once(
+            text,
+            "            let current = lookup(held, actual);",
+            "            let current = Some(allocation);",
+        ),
+    )
+    yield (
         "registry commit at the read point counts as an earlier write",
         Path("verification/hosted_mount_registry_history.rs"),
         lambda text: replace_once(
