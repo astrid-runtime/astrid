@@ -168,6 +168,45 @@ async fn byte_budget_fail_closes_and_releases_retained_events() {
 }
 
 #[tokio::test]
+async fn waiting_native_writer_observes_queue_admission_and_overflow() {
+    use std::future::{Future, poll_fn};
+    use std::task::Poll;
+
+    let queue = EgressQueue::new(
+        "alice".into(),
+        None,
+        DeviceStamp::default(),
+        RequestOwnerId::generate(),
+    );
+    let first = event();
+    let mut recv = std::pin::pin!(queue.recv());
+    poll_fn(|cx| {
+        assert!(recv.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    queue.enqueue(first.clone(), 1);
+    let received = tokio::time::timeout(std::time::Duration::from_secs(2), recv)
+        .await
+        .expect("admission wakes the waiting writer")
+        .unwrap();
+    assert!(Arc::ptr_eq(received.event(), &first));
+
+    let mut recv = std::pin::pin!(queue.recv());
+    poll_fn(|cx| {
+        assert!(recv.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    queue.enqueue(event(), CLIENT_EGRESS_BYTE_BUDGET.saturating_add(1));
+    let received = tokio::time::timeout(std::time::Duration::from_secs(2), recv)
+        .await
+        .expect("overflow wakes the waiting writer");
+    assert!(matches!(received, Err(RecvError::Lagged)));
+    assert_eq!(queue.state.lock().unwrap().events.retained_size(), (0, 0));
+}
+
+#[tokio::test]
 async fn request_owned_event_reaches_only_the_originating_connection() {
     let bus = Arc::new(EventBus::new());
     let registry = Registry::install(&bus);

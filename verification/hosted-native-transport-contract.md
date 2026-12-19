@@ -234,3 +234,27 @@ The [native security refinements](hosted-native-security-contract.md) continue
 the contract with private native replies, outbound network selectors,
 runtime and process lifecycle, durable storage, and the evidence and trust
 boundaries for those paths.
+
+
+### Native egress queue scheduling
+
+Each subscription owns one queue, and its authenticated socket binds that exact
+queue before serving. The connection loop has one asynchronous dequeue branch.
+Shutdown drains the same queue synchronously after the serving loop stops.
+Publication, byte accounting, queue closure on overflow, and dequeue all take
+the per-queue state mutex. The publisher notifies after releasing the lock, for
+both successful admission and overflow. The writer checks queue state before
+waiting. With one writer, Tokio 1.53.1's documented single stored permit
+covers notification after the empty check even when the notification future
+has yet to be polled. If multiple notifications coalesce, the next dequeue
+still reads the queue state under the lock. A cancelled wait has removed no
+frame. Once dequeue returns an admitted frame, the same serving branch carries
+it to the scoped writer, where the existing per-poll authority checks apply.
+
+The queue proof checks the transitions serialized by the lock. The runtime
+regression polls the native receiver to Pending, then separately admits a
+frame or overflows an empty queue. It requires a wake, exact frame identity on
+admission, and a lagged result with empty retained state on overflow. The
+Tokio wake contract and the adapter's mutex custody are source-level
+correspondence arguments. Cancellation at socket and dispatcher boundaries,
+native codec refinement, and live registry history remain separate obligations.

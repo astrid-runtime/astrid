@@ -833,8 +833,8 @@ impl EgressQueue {
 
     pub(super) async fn recv(&self) -> Result<AdmittedFrame, RecvError> {
         loop {
-            // Register before inspecting state so a publisher cannot notify
-            // between the empty check and this task beginning to wait.
+            // This queue has one socket writer. After an empty check,
+            // notify_one either wakes its waiter or leaves a permit for it.
             let ready = self.ready.notified();
             {
                 let mut state = self
