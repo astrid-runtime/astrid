@@ -711,6 +711,43 @@ fn reserve_absent_mount_id(
     )
 }
 
+// Under the pending-issues lock, a successful admission can add
+// only the requested key, and only if that key is absent from live mounts.
+// The snapshot tracks preparing rows. Closed rows can still block admission.
+fn reserve_mount_registry_key<L, R>(
+    id: u128, requester: R,
+    Ghost(pending): Ghost<Map<u128, R>>, Ghost(live): Ghost<Map<u128, L>>,
+    pending_contains: bool, live_contains: bool,
+) -> (reservation: Option<R>)
+    requires
+        pending.contains_key(id) ==> pending_contains,
+        !pending_contains ==> live_contains == live.contains_key(id),
+        forall|key: u128| #[trigger] pending.contains_key(key) ==> !live.contains_key(key),
+    ensures
+        reservation == if pending_contains || live.contains_key(id) {
+            None
+        } else { Some(requester) },
+        reservation.is_some() ==> forall|key: u128|
+            #[trigger] pending.insert(id, requester).contains_key(key) ==> !live.contains_key(key),
+{
+    let available = crate::mount_reservation::mount_id_available(
+        &id, pending_contains,
+        |key: &u128| -> (present: bool)
+            requires *key == id,
+            ensures present == live_contains,
+        { live_contains },
+    );
+    if available {
+        assert forall|key: u128| #[trigger] pending.insert(id, requester).contains_key(key)
+            implies !live.contains_key(key) by {
+            if key != id { assert(pending.contains_key(key)); }
+        };
+        Some(requester)
+    } else {
+        None
+    }
+}
+
 // A restored registry begins empty. Publishing any number of different
 // keys leaves the retired key absent, regardless of replacement order.
 spec fn publish_mount_keys<L>(mounts: Map<u64,L>, published: Seq<(u64,L)>) -> Map<u64,L>
