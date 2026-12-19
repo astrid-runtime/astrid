@@ -666,6 +666,25 @@ pub(super) open spec fn retained_watermark_row<P: Ord>(
             && (rows[i].value matches ValueSlot::Inline(stored) && stored@ == bytes)
 }
 
+/// Tie the retained terminal leaf to the watermark route from this tree.
+pub(super) open spec fn retained_watermark_route<P: Ord, K, Validate>(
+    recovered: &Loaded<P>, tree: ObjectId, leaf: ObjectId,
+    levels: Seq<Seq<descent::Loaded>>, route: Seq<int>, validate: Validate,
+) -> bool
+    where Validate: Fn(&[u8]) -> Result<(), K>,
+{
+    &&& 0 < levels.len()
+    &&& levels.last().len() == 1 && levels.last()[0].object == tree
+    &&& crate::hosted_checkpoint_recovered_closure::row_route(levels, (levels.len() - 1) as nat, 0, route)
+    &&& levels[0][route.first()].object == leaf
+    &&& levels[0][route.first()].node is Leaf
+    &&& forall|d: int| 0 <= d < route.len() ==> {
+        let page = #[trigger] levels[d][route[d]];
+        recovered.records@.contains_key(page.object)
+            && physical::parsed(&recovered.records@[page.object], page.node, validate)
+    }
+}
+
 /// For a certified route, derive the terminal leaf from the native read
 /// trace and recover the watermark bytes from that leaf.
 #[verifier::spinoff_prover]

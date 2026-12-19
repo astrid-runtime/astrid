@@ -469,7 +469,7 @@ fn watermark_header_overlay<'a>(
 
 /// Release the advancing watermark only through the root and descriptor
 /// returned by the checked WAL publication.
-fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, Checkpoint>(
+fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, Checkpoint, K, Check, V, Validate>(
     publication: &Publication<M>, prepared: &crate::root_transition::PreparedRoot<u64, RootState>,
     owner_name: Ghost<spec_fn(u64) -> Seq<u8>>, writer: &mut BTreeMap<u64, RootState>,
     graph: &crate::hosted_kv_root_publication::Graph<u64>, system: u64, previous: RootState,
@@ -479,20 +479,37 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, Checkpoint>
     Ghost(retained): Ghost<&crate::hosted_recovered_roots::Loaded<u64>>,
     Ghost(media): Ghost<Seq<u8>>, Ghost(locations): Ghost<Map<crate::ObjectId, crate::ArenaLocation>>,
     scheme: crate::root_wire::Scheme, leaf: crate::ObjectId,
+    Ghost(head): Ghost<crate::ObjectId>, Ghost(steps): Ghost<Seq<crate::delta_chain::Step>>,
+    Ghost(end): Ghost<Option<crate::ObjectId>>, Ghost(check): Ghost<Check>,
+    Ghost(levels): Ghost<Seq<Seq<crate::checkpoint_descent::Loaded>>>, Ghost(route): Ghost<Seq<int>>,
+    Ghost(validate): Ghost<Validate>,
     predecessor: &crate::delta_writer::DeltaPredecessor, totals: crate::checkpoint_totals::NodeTotals,
     version: crate::ObjectFormatVersion, Ghost(rows): Ghost<Seq<crate::delta_mutation::Mutation>>,
 ) -> (out: Result<Option<u64>, u8>)
     where Checkpoint: Fn(&u64, RootState, Option<crate::ObjectId>, &[u8], Option<Option<crate::ObjectId>>)
         -> Result<Option<Vec<u8>>, u8>,
+        Check: Fn(&[u8]) -> Option<K>, Validate: Fn(&[u8]) -> Result<(), V>,
     requires
         old(writer)@.get(system) == Some(previous),
         match point.overlay.value_at(crate::hosted_mount_generation::mount_watermark_address()) {
             None => {
                 &&& retained.history@.get(system) matches Some(entry) && entry.0 == previous
-                &&& projected matches Ok(Some(bytes)) ==>
-                    crate::hosted_checkpoint_cold_slot::retained_watermark_row(
+                &&& projected matches Ok(Some(bytes)) ==> {
+                    &&& crate::hosted_checkpoint_compaction::recovered_kv_head(retained, system, head)
+                    &&& crate::hosted_checkpoint_compaction::authenticated_chain(
+                        retained, media, locations, scheme, head, point.tree, steps.len() as u64,
+                        version, check, crate::checkpoint_fold::chain_slots(steps), steps, end,
+                    )
+                    &&& !crate::checkpoint_fold::chain_slots(steps)
+                        .contains_key(crate::hosted_mount_generation::mount_watermark_address())
+                    &&& point.tree matches Some(tree)
+                        && crate::hosted_checkpoint_cold_slot::retained_watermark_route(
+                            retained, tree, leaf, levels, route, validate,
+                        )
+                    &&& crate::hosted_checkpoint_cold_slot::retained_watermark_row(
                         retained, media, locations, scheme, version, leaf, bytes,
                     )
+                }
                 &&& forall|key: &[u8], certificate: Option<Option<crate::ObjectId>>|
                     key@ == crate::hosted_mount_generation::mount_watermark_address()
                     && (certificate.is_none() || certificate == Some(point.tree))
@@ -530,6 +547,17 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, Checkpoint>
             && point.overlay.value_at(crate::hosted_mount_generation::mount_watermark_address()).is_none()
             ==> (projected matches Ok(Some(bytes))
                 && (retained.history@.get(system) matches Some(entry) && entry.0 == previous)
+                && crate::hosted_checkpoint_compaction::recovered_kv_head(retained, system, head)
+                && crate::hosted_checkpoint_compaction::authenticated_chain(
+                    retained, media, locations, scheme, head, point.tree, steps.len() as u64,
+                    version, check, crate::checkpoint_fold::chain_slots(steps), steps, end,
+                )
+                && !crate::checkpoint_fold::chain_slots(steps)
+                    .contains_key(crate::hosted_mount_generation::mount_watermark_address())
+                && (point.tree matches Some(tree)
+                    && crate::hosted_checkpoint_cold_slot::retained_watermark_route(
+                        retained, tree, leaf, levels, route, validate,
+                    ))
                 && crate::hosted_checkpoint_cold_slot::retained_watermark_row(
                     retained, media, locations, scheme, version, leaf, bytes,
                 )),
