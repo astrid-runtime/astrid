@@ -2,6 +2,7 @@
 use super::*;
 use crate::wal_object_storage as storage;
 use crate::closure_walk::Source;
+use crate::frontier::JournalContainer;
 use vstd::std_specs::btree::btree_set_inv;
 #[path = "hosted_wal_recovered_arena.rs"]
 mod recovered_arena;
@@ -1083,53 +1084,43 @@ impl<M: crate::positional_read::Media, H: Fn([u8;8],u64,&[u8])->[u8;32]+Copy>
 }
 
 /// Finish a deferred arena write on the container belonging to that arena.
-fn finish_mount_replay_arena<A, C, Capture>(
-    arena: &A, flush: crate::frontier::JournalFlush<()>, capture: Capture,
-) -> (out: Option<Option<C>>)
-    where A: crate::arena_frame::ReplayArena, C: crate::frontier::JournalContainer,
-        Capture: FnOnce(&A) -> C,
-    requires
-        flush is StableFile ==> arena.stable() == arena.image(),
-        capture.requires((arena,)),
-        forall|handle: C| #[trigger] capture.ensures((arena,), handle) ==>
+fn finish_mount_replay_arena<A: crate::arena_frame::ReplayArena>(
+    arena: &A, flush: crate::frontier::JournalFlush<A::Container>,
+) -> (out: Option<Option<A::Container>>)
+    requires match flush {
+        crate::frontier::JournalFlush::StableFile => arena.stable() == arena.image(),
+        crate::frontier::JournalFlush::AwaitingContainer(handle) =>
             (handle.container_id(), handle.region_id()) == arena.target()
                 && handle.journal_image() == arena.image(),
+    },
     ensures
         out matches Some(None) ==> arena.stable() == arena.image(),
         out matches Some(Some(handle)) ==>
             (handle.container_id(), handle.region_id()) == arena.target()
                 && handle.durable_image() == arena.image(),
 {
-    use crate::frontier::JournalFlush;
-    let receipt = match flush {
-        JournalFlush::StableFile => JournalFlush::StableFile,
-        JournalFlush::AwaitingContainer(()) => JournalFlush::AwaitingContainer(capture(arena)),
-    };
-    crate::frontier::finish_journal(receipt, || -> Result<(), C::Error> { Ok(()) }).ok()
+    crate::frontier::finish_journal(flush, || -> Result<(), <A::Container as crate::frontier::JournalContainer>::Error> {
+        Ok(())
+    }).ok()
 }
 
 /// Apply the single authenticated journal row if it is the exact prepared
 /// mount transition. A conflicting recovered root leaves history untouched.
 #[verifier::spinoff_prover]
-fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I,A,Sum,Read,C,Capture>(
+fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I,A,Sum,Read>(
     stable: &SyncedWal<M>, prepared: &crate::root_transition::PreparedRoot<u64,RootState>,
     history: &mut BTreeMap<u64,(RootState,u64)>, records: &BTreeMap<ObjectId,ObjectRecord>,
-    arena: &mut A, present: &BTreeMap<ObjectId, crate::ArenaLocation>, retained: &Read, arena_sum: Sum, capture_container: Capture,
+    arena: &mut A, present: &BTreeMap<ObjectId, crate::ArenaLocation>, retained: &Read, arena_sum: Sum,
     system: u64, name: &[u8],
     prior: RootState, replacement: RootState, scheme: root_wire::Scheme,
     limit: u64, decode: D, identify: I,
     chunk_size: usize, hash: H, checksum: Ghost<spec_fn(Seq<u8>)->[u8;32]>,
     finish: F, digest: Ghost<spec_fn(Seq<u8>)->[u8;32]>,
-) -> (out: Option<(bool, Ghost<(Seq<Captured>, Set<ObjectId>, Set<ObjectId>)>, BTreeMap<ObjectId,crate::ArenaLocation>, Option<C>)>)
+) -> (out: Option<(bool, Ghost<(Seq<Captured>, Set<ObjectId>, Set<ObjectId>)>, BTreeMap<ObjectId,crate::ArenaLocation>, Option<A::Container>)>)
     where H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy, F:FnOnce(&[u8])->[u8;32],
         D: Fn(&[u8], usize) -> Option<Vec<u8>>, I: Fn(&ObjectRecord) -> ObjectId + Copy,
         A: crate::arena_frame::ReplayArena, Read: crate::positional_read::Media, Sum: Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
-        C: crate::frontier::JournalContainer, Capture: FnOnce(&A) -> C,
     requires
-        forall|arena: &A| #[trigger] capture_container.requires((arena,)),
-        forall|arena: &A, handle: C| #[trigger] capture_container.ensures((arena,), handle) ==>
-            (handle.container_id(), handle.region_id()) == arena.target()
-                && handle.journal_image() == arena.image(),
         btree_map_inv(present),
         retained.target() == old(arena).target(), retained.image() == old(arena).stable(),
         old(arena).image().len() <= u64::MAX, old(arena).target() != stable.media.target(),
@@ -1184,7 +1175,7 @@ fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I,A,Sum,Read,C,C
     if body.as_slice() != prepared.journal().as_slice() { return None; }
     let (missing, reused) = validate_scanned_mount_objects(objects.as_slice(), records, present, retained, arena_sum, scheme, limit, decode, identify)?;
     let (index, flush) = append_fresh_arena(arena, missing.as_slice(), arena_sum).ok()?;
-    let container = finish_mount_replay_arena(arena, flush, capture_container)?;
+    let container = finish_mount_replay_arena(arena, flush)?;
     assert(body@ =~= prepared.binding().3@);
     let record = crate::hosted_acknowledged_root::parse_written(
         body.as_slice(),name,scheme,Some(prior),replacement,
@@ -1222,7 +1213,7 @@ fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I,A,Sum,Read,C,C
     }
 }
 
-enum RecoveryError<E,A> { Arena(ArenaError<A>), Compression(usize,E), References(usize), Closure(crate::frontier::JournalFlush<()>,crate::closure_walk::Failure<ObjectId,ObjectId>) }
+enum RecoveryError<E,A,C> { Arena(ArenaError<A>), Compression(usize,E), References(usize), Closure(crate::frontier::JournalFlush<C>,crate::closure_walk::Failure<ObjectId,ObjectId>) }
 
 spec fn codec_failure<E,D:Fn(&[u8],usize)->Result<Vec<u8>,E>>(block:Seq<u8>,size:usize,decode:D,error:E) -> bool {
     exists|b:&[u8]| b@==block && #[trigger] decode.ensures((b,size),Err(error))
@@ -1251,7 +1242,7 @@ fn recover_closure<M:crate::positional_read::Media,E,D,H,A:crate::arena_frame::R
     p:&Publication<M>,Ghost(graph):Ghost<&crate::hosted_kv_root_publication::Graph<Vec<u8>>>,
     version:crate::ObjectFormatVersion,scheme:root_wire::Scheme,limit:u64,compression:Ghost<spec_fn(Seq<u8>)->Seq<u8>>,
     decode:D,hash:H,arena:&mut A,checksum:F)
-    -> (out:Result<(BTreeMap<ObjectId,ObjectRecord>,ArenaReceipt),RecoveryError<E,A::Error>>)
+    -> (out:Result<(BTreeMap<ObjectId,ObjectRecord>,ArenaReceipt<A::Container>),RecoveryError<E,A::Error,A::Container>>)
     where D:Fn(&[u8],usize)->Result<Vec<u8>,E>,H:Fn(&ObjectRecord)->[u8;32]+Copy,
     requires old(arena).image().len()<=u64::MAX,old(arena).target()!=p.wal_target@,
         ordered(p.rows@,p.rows@.len()),

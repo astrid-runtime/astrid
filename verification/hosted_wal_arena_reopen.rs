@@ -83,16 +83,16 @@ fn read_fresh<M:crate::positional_read::Media,H,I>(
 
 /// Authentic locations released by replay, together with the backing's flush
 /// decision. Target and image witnesses disappear from executable code.
-pub(super) struct ArenaReceipt {
+pub(super) struct ArenaReceipt<C> {
     pub(super) index:BTreeMap<ObjectId,crate::ArenaLocation>,
-    pub(super) flush:crate::frontier::JournalFlush<()>,
+    pub(super) flush:crate::frontier::JournalFlush<C>,
     pub(super) target:Ghost<(int,Seq<u8>)>,
     pub(super) image:Ghost<Seq<u8>>,
     pub(super) start:Ghost<u64>,
     pub(super) order:Ghost<Seq<ObjectId>>,
 }
 
-impl ArenaReceipt {
+impl<C> ArenaReceipt<C> {
     pub(super) open spec fn covers<H:Fn([u8;8],u64,&[u8])->[u8;32]>(&self,records:Map<ObjectId,ObjectRecord>,
         scheme:root_wire::Scheme,limit:u64,hash:H) -> bool {
         &&& super::recovered_arena::layout(self.index@,self.order@,self.start@,self.image@.len())
@@ -118,7 +118,7 @@ spec fn io_at<R:crate::frame_repair::FrameReader>(image:Seq<u8>,target:(int,Seq<
         #[trigger] r.failed(loc.offset as int+52,loc.payload_len,e))
 }
 
-spec fn rebuild_failure<R:crate::frame_repair::FrameReader>(receipt:&ArenaReceipt,records:Map<ObjectId,ObjectRecord>,e:RebuildError<R::Error>) -> bool {
+spec fn rebuild_failure<R:crate::frame_repair::FrameReader,C>(receipt:&ArenaReceipt<C>,records:Map<ObjectId,ObjectRecord>,e:RebuildError<R::Error>) -> bool {
     match e {
             RebuildError::Frame(at,crate::frame_repair::FrameError::Io(e))=>exists|k:ObjectId|
                 #[trigger] receipt.index@.contains_key(k) && receipt.index@[k].offset==at &&
@@ -134,8 +134,8 @@ spec fn rebuild_failure<R:crate::frame_repair::FrameReader>(receipt:&ArenaReceip
 /// A nonzero start scans the newly synchronized suffix only.
 #[verifier::spinoff_prover]
 #[verifier::loop_isolation(false)]
-fn rebuild<R:crate::frame_repair::FrameReader,H,I>(reader:&mut R,start:u64,end:u64,
-    scheme:root_wire::Scheme,limit:u64,hash:H,identify:I,Ghost(receipt):Ghost<ArenaReceipt>,
+fn rebuild<CapturedContainer,R:crate::frame_repair::FrameReader,H,I>(reader:&mut R,start:u64,end:u64,
+    scheme:root_wire::Scheme,limit:u64,hash:H,identify:I,Ghost(receipt):Ghost<ArenaReceipt<CapturedContainer>>,
     Ghost(records):Ghost<Map<ObjectId,ObjectRecord>>)
     -> (out:Result<BTreeMap<ObjectId,crate::ArenaLocation>,RebuildError<R::Error>>)
     where H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,I:Fn(&ObjectRecord)->[u8;32]+Copy,
@@ -153,7 +153,7 @@ fn rebuild<R:crate::frame_repair::FrameReader,H,I>(reader:&mut R,start:u64,end:u
     ensures final(reader).image()==receipt.image@,final(reader).target()==receipt.target@,
         match out {
             Ok(index)=>btree_map_inv(&index) && index@==receipt.index@ && final(reader).position()==end,
-            Err(e)=>rebuild_failure::<R>(&receipt,records,e),
+            Err(e)=>rebuild_failure::<R,_>(&receipt,records,e),
         },
 {
     hide(crate::hosted_record_roundtrip::same_fields);
@@ -242,11 +242,11 @@ fn rebuild<R:crate::frame_repair::FrameReader,H,I>(reader:&mut R,start:u64,end:u
 /// Scan a complete canonical arena from byte zero before loading the repaired
 /// root journal. Neither the index nor the set of restored objects is an input.
 #[verifier::spinoff_prover]
-fn reopen_retained<S:crate::frame_repair::FrameReader,R:crate::frame_repair::FrameReader,
+fn reopen_retained<CapturedContainer,S:crate::frame_repair::FrameReader,R:crate::frame_repair::FrameReader,
     M:crate::frame_repair::Medium,A:crate::positional_read::Media,P:Ord,D,C,H,I,F>(
     scan:&mut S,reader:&mut R,media:&mut M,arena:&A,arena_end:u64,end:u64,
     protected:u64,batch:u64,limit:u64,scheme:root_wire::Scheme,decode:D,recode:C,hash:H,identify:I,project:F,
-    Ghost(receipt):Ghost<ArenaReceipt>,Ghost(records):Ghost<Map<ObjectId,ObjectRecord>>)
+    Ghost(receipt):Ghost<ArenaReceipt<CapturedContainer>>,Ghost(records):Ghost<Map<ObjectId,ObjectRecord>>)
     -> (out:Result<Option<crate::hosted_recovered_roots::Loaded<P>>,RebuildError<S::Error>>)
     where D:Fn(&[u8])->Option<P>+Copy,C:Fn(&P)->Vec<u8>+Copy,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
         I:Fn(&ObjectRecord)->[u8;32]+Copy,F:FnOnce(&BTreeMap<P,(RootState,u64)>)->BTreeMap<P,RootState>,
@@ -270,7 +270,7 @@ fn reopen_retained<S:crate::frame_repair::FrameReader,R:crate::frame_repair::Fra
         forall|h:&BTreeMap<P,(RootState,u64)>,t:BTreeMap<P,RootState>| #[trigger] project.ensures((h,),t) ==> btree_map_inv(&t),
     ensures final(scan).target()==arena.target() && final(scan).image()==arena.image(),
         match out {
-            Err(e)=>rebuild_failure::<S>(&receipt,records,e) && *final(media)==*old(media) && *final(reader)==*old(reader),
+            Err(e)=>rebuild_failure::<S,_>(&receipt,records,e) && *final(media)==*old(media) && *final(reader)==*old(reader),
             Ok(v)=>final(scan).position()==arena_end && (v matches Some(loaded) ==>
                 final(media).target()==old(reader).target() && protected<=loaded.end<=end &&
                 final(media).durable()==old(reader).image().take(loaded.end as int) &&
@@ -375,7 +375,7 @@ spec fn refused_history<P:Ord>(history:Map<P,(RootState,u64)>,table:&BTreeMap<Ob
 /// A region receipt cannot take this path before container persistence.
 #[verifier::spinoff_prover]
 fn reopen_native<A:crate::arena_frame::ReplayArena,M:crate::positional_read::Media,R:crate::frame_repair::FrameReader,P:Ord,H,I,O,J:crate::frontier::JournalContainer,Q:crate::frame_repair::FrameReader,OJ,D,C>(
-    Ghost(receipt):Ghost<ArenaReceipt>,flush:crate::frontier::JournalFlush<()>,arena:&A,open:O,target:Ghost<spec_fn(M)->(int,Seq<u8>)>,
+    Ghost(receipt):Ghost<ArenaReceipt<A::Container>>,flush:crate::frontier::JournalFlush<A::Container>,arena:&A,open:O,target:Ghost<spec_fn(M)->(int,Seq<u8>)>,
     journal_file:&J,open_journal:OJ,decode:D,recode:C,Ghost(rows):Ghost<Seq<journal::Row<P>>>,scheme:root_wire::Scheme,limit:u64,hash:H,identify:I,
     Ghost(records):Ghost<Map<ObjectId,ObjectRecord>>) -> (out:ColdRead<M,R::Error,Q::Error>)
     where H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,I:Fn(&ObjectRecord)->[u8;32]+Copy,O:FnOnce(&A)->(R,M,u64,u64),
@@ -410,7 +410,7 @@ fn reopen_native<A:crate::arena_frame::ReplayArena,M:crate::positional_read::Med
         match out {
             ColdRead::AwaitingContainer=>true,
             ColdRead::Journal(at,e)=>journal::failed::<Q,P>(rows,journal_file.durable_image(),(journal_file.container_id(),journal_file.region_id()),at,e),
-            ColdRead::Scan(e)=>rebuild_failure::<R>(&receipt,records,e),
+            ColdRead::Scan(e)=>rebuild_failure::<R,_>(&receipt,records,e),
             ColdRead::Read(m,k,e)=> (target@)(m)==receipt.target@ && m.image()==receipt.image@ &&
                 receipt.index@.contains_key(k) && read_failure(&m,receipt.index@[k],records[k],e),
             ColdRead::Refused(m,e,table)=> (target@)(m)==receipt.target@ && m.image()==receipt.image@ && restored(&table@,records) &&
@@ -420,7 +420,7 @@ fn reopen_native<A:crate::arena_frame::ReplayArena,M:crate::positional_read::Med
         },
 {
     hide(crate::journal_closure::admitted);
-    if let crate::frontier::JournalFlush::AwaitingContainer(())=flush {return ColdRead::AwaitingContainer;}
+    if let crate::frontier::JournalFlush::AwaitingContainer(_)=flush {return ColdRead::AwaitingContainer;}
     let (mut reader,media,start,end)=open(arena);
     let index=match rebuild(&mut reader,start,end,scheme,limit,hash,identify,Ghost(receipt),Ghost(records)) {
         Ok(index)=>index,Err(e)=>return ColdRead::Scan(e),

@@ -1,4 +1,6 @@
 //! Encode physical arena frame headers and assign contiguous append locations.
+#[cfg(verus_keep_ghost)]
+use super::frontier::JournalContainer;
 use super::{frontier::JournalFlush, root_wire};
 use vstd::prelude::*;
 
@@ -310,20 +312,29 @@ pub(super) fn append_one<S:BatchFile,H:FnOnce([u8;8],u64,&[u8])->[u8;32]>(file:&
 /// Native files synchronize independently. A region of a shared volume
 /// reaches stable media when its container is synchronized.
 pub(super) trait ReplayArena:BatchFile {
+    type Container: super::frontier::JournalContainer;
     spec fn stable(&self) -> Seq<u8>;
     spec fn sync_failed(target:(int,Seq<u8>),e:Self::Error) -> bool;
 
-    fn sync_replayed(&mut self) -> (out:Result<JournalFlush<()>,Self::Error>)
+    fn sync_replayed(&mut self) -> (out:Result<JournalFlush<Self::Container>,Self::Error>)
         ensures final(self).target()==old(self).target(),final(self).image()==old(self).image(),
             out matches Err(e) ==> Self::sync_failed(old(self).target(),e),
-            out matches Ok(JournalFlush::StableFile) ==> final(self).stable()==old(self).image();
+            out matches Ok(JournalFlush::StableFile) ==> final(self).stable()==old(self).image(),
+            out matches Ok(JournalFlush::AwaitingContainer(handle)) ==>
+                (handle.container_id(),handle.region_id())==old(self).target()
+                && handle.journal_image()==old(self).image();
 }
 
 /// Release the locations for indexing only after synchronizing the arena.
 pub(super) fn release_replayed<S:ReplayArena>(file:&mut S,locations:Vec<ArenaLocation>)
-    -> (out:Result<(Vec<ArenaLocation>,JournalFlush<()>),S::Error>)
+    -> (out:Result<(Vec<ArenaLocation>,JournalFlush<S::Container>),S::Error>)
     ensures final(file).target()==old(file).target(),final(file).image()==old(file).image(),
-        out matches Ok((v,flush)) ==> v@==locations@ && (flush is StableFile ==> final(file).stable()==old(file).image()),
+        out matches Ok((v,flush)) ==> v@==locations@ && match flush {
+            JournalFlush::StableFile => final(file).stable()==old(file).image(),
+            JournalFlush::AwaitingContainer(handle) =>
+                (handle.container_id(),handle.region_id())==old(file).target()
+                && handle.journal_image()==old(file).image(),
+        },
         out matches Err(e) ==> S::sync_failed(old(file).target(),e),
 {
     let flush=file.sync_replayed()?;

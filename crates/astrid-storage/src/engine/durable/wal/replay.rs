@@ -31,8 +31,10 @@ use crate::engine::durable::{
 };
 
 impl arena_frame::ReplayArena for File {
-    fn sync_replayed(&mut self) -> std::io::Result<JournalFlush<()>> {
-        self.flush_with(std::fs::File::sync_data, |_| ())
+    type Container = crate::volume::VolumeFile;
+
+    fn sync_replayed(&mut self) -> std::io::Result<JournalFlush<Self::Container>> {
+        self.flush_region()
     }
 }
 
@@ -332,8 +334,9 @@ where
     // Even an idempotent object fold may publish a missing direct
     // representation for an already-indexed frame. Make the entire arena
     // source durable before any representation StateCas/flush is published.
-    let (locations, _) = arena_frame::release_replayed(arena, locations)
+    let (locations, flush) = arena_frame::release_replayed(arena, locations)
         .map_err(|source| io_error("flush WAL-replayed object arena", source))?;
+    super::super::frontier::finish_journal(flush, || Ok(()))?;
     for ((id, _payload), location) in new_objects.into_iter().zip(locations) {
         index.insert(id, location);
     }

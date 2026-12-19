@@ -727,7 +727,7 @@ fn round_trip<S:frame::ReplayArena,R:scan::FrameReader,P:Ord,H,D,C,O>(file:&mut 
         Ok(img)=>img,Err(e)=>return RoundTrip::Write(e),
     };
     match file.sync_replayed() {
-        Err(e)=>return RoundTrip::Sync(e),Ok(crate::frontier::JournalFlush::AwaitingContainer(()))=>return RoundTrip::AwaitingContainer,
+        Err(e)=>return RoundTrip::Sync(e),Ok(crate::frontier::JournalFlush::AwaitingContainer(_))=>return RoundTrip::AwaitingContainer,
         Ok(crate::frontier::JournalFlush::StableFile)=>{},
     }
     let (mut reader,end)=open(file);

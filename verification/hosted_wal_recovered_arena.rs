@@ -1,5 +1,6 @@
 //! Install authenticated fresh WAL payloads as one framed object-arena batch.
 use super::*;
+use crate::frontier::JournalContainer;
 
 verus! {
 pub(super) enum ArenaError<E> { Append(crate::arena_frame::BatchError<E>), Sync(E) }
@@ -72,14 +73,19 @@ pub(super) open spec fn keys(rows:Seq<(ObjectId,Vec<u8>)>) -> Seq<ObjectId> {row
 #[verifier::loop_isolation(false)]
 pub(super) fn append_fresh_arena<A:crate::arena_frame::ReplayArena,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy>(
     arena:&mut A,rows:&[(ObjectId,Vec<u8>)],hash:H)
-    -> (out:Result<(BTreeMap<ObjectId,crate::ArenaLocation>,crate::frontier::JournalFlush<()>),ArenaError<A::Error>>)
+    -> (out:Result<(BTreeMap<ObjectId,crate::ArenaLocation>,crate::frontier::JournalFlush<A::Container>),ArenaError<A::Error>>)
     requires old(arena).image().len()<=u64::MAX,obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
         forall|i:int,j:int| 0<=i<j<rows.len() ==> (#[trigger] rows@[i].0)!=(#[trigger] rows@[j].0),
         forall|n:u64,b:&[u8]| #[trigger] hash.requires((crate::arena_frame::ARENA_MAGIC,n,b)),
     ensures final(arena).target()==old(arena).target(),
         out matches Err(ArenaError::Sync(e)) ==> A::sync_failed(old(arena).target(),e),
         out matches Ok((index,flush)) ==> {
-            &&& flush is StableFile ==> final(arena).stable()==final(arena).image()
+            &&& match flush {
+                crate::frontier::JournalFlush::StableFile => final(arena).stable()==final(arena).image(),
+                crate::frontier::JournalFlush::AwaitingContainer(handle) =>
+                    (handle.container_id(),handle.region_id())==final(arena).target()
+                    && handle.journal_image()==final(arena).image(),
+            }
             &&& layout(index@,keys(rows@),old(arena).image().len() as u64,final(arena).image().len())
             &&& btree_map_inv(&index)
             &&& final(arena).image().take(old(arena).image().len() as int)==old(arena).image()
