@@ -742,7 +742,7 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     };
     let Some(body) = complete_mount_reply_read(body, encoded.len(), read_chunks)
     else { return Ok(None); };
-    let Some((parsed, Some(reply_topic), Some(payload))) = project_mount_reply_frame(
+    let Some((parsed, reply_topic, payload)) = project_mount_reply_frame(
         body, decode,
         |frame: &'a ParsedMountReply<'a>| -> (topic: Option<&'a str>)
             ensures topic == Some(frame.0),
@@ -751,6 +751,9 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
             ensures payload == Some(&frame.1),
         { Some(&frame.1) },
     ) else { return Ok(None); };
+    let Some(payload) = crate::native_admin_reply::matching_payload(response_topic, reply_topic, payload)
+    else { return Ok(None); };
+    let Some(reply_topic) = reply_topic else { return Ok(None); };
     // The typed kernel retirement response is the bare payload. Its
     // flattened fields have no compatibility type tag.
     let wrapped = crate::native_admin_reply::compatibility_value(
@@ -771,9 +774,8 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     ).ok().unwrap();
     let reply_id = decoded.0;
     let received = &decoded.1;
-    let selected = crate::native_admin_reply::select_reply(
-        response_topic, reply_topic, request_id, reply_id, received,
-    );
+    assert(reply_topic@ == response_topic@);
+    let selected = crate::native_admin_reply::select_body(request_id, reply_id, received);
     let Some(selected) = selected else { return Ok(None); };
     assert(reply_id matches Some(id) && id@ == request_id@);
     assert(decode.ensures((body,), Ok(parsed)));

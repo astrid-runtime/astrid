@@ -191,13 +191,14 @@ impl AdminClient {
                 |frame| frame.get("topic").and_then(Value::as_str),
                 |frame| frame.get("payload"),
             );
-            let topic = topic.unwrap_or_default();
-            if !crate::admin_reply::matches_topic(want_response.as_str(), topic) {
-                tracing::debug!(topic = %topic, "ignoring non-matching message");
-                continue;
-            }
-            let Some(payload) = payload else {
-                tracing::warn!(topic = %topic, "matched response missing payload");
+            let Some(payload) =
+                crate::admin_reply::matching_payload(want_response.as_str(), topic, payload)
+            else {
+                if topic == Some(want_response.as_str()) {
+                    tracing::warn!(topic = %want_response, "matched response missing payload");
+                } else {
+                    tracing::debug!(topic = ?topic, "ignoring non-matching message");
+                }
                 continue;
             };
             // Decode the bare native payload or its compatibility value.
@@ -221,13 +222,9 @@ impl AdminClient {
                         request_id: echoed,
                         body,
                     } = resp;
-                    if let Some(body) = crate::admin_reply::select_reply(
-                        want_response.as_str(),
-                        topic,
-                        &request_id,
-                        echoed.as_deref(),
-                        body,
-                    ) {
+                    if let Some(body) =
+                        crate::admin_reply::select_body(&request_id, echoed.as_deref(), body)
+                    {
                         return Ok(body);
                     }
                     tracing::debug!(

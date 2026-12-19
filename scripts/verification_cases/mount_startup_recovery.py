@@ -27,6 +27,15 @@ def defects():
     )
     yield from mount_revoke_reply.defects()
     yield (
+        "native admin projects a payload before matching its topic",
+        Path("crates/astrid-uplink/src/admin_reply.rs"),
+        lambda text: replace_once(
+            text,
+            "    if matches_topic(expected, topic) { payload } else { None }",
+            "    if !matches_topic(expected, topic) { payload } else { None }",
+        ),
+    )
+    yield (
         "native admin compatibility reads the inner value without a type tag",
         Path("crates/astrid-uplink/src/admin_reply.rs"),
         lambda text: replace_once(
@@ -477,8 +486,8 @@ def defects():
         Path("verification/hosted_mount_reply_delivery.rs"),
         lambda text: replace_once(
             text,
-            "    let Some((parsed, Some(reply_topic), Some(payload))) = project_mount_reply_frame(\n        body, decode,",
-            "    let Some((parsed, Some(reply_topic), Some(payload))) = project_mount_reply_frame(\n        bytes, decode,",
+            "    let Some((parsed, reply_topic, payload)) = project_mount_reply_frame(\n        body, decode,",
+            "    let Some((parsed, reply_topic, payload)) = project_mount_reply_frame(\n        bytes, decode,",
         ),
     )
     yield (
@@ -486,8 +495,8 @@ def defects():
         Path("verification/hosted_mount_reply_delivery.rs"),
         lambda text: replace_once(
             text,
-            "        response_topic, reply_topic, request_id, reply_id, received,",
-            "        response_topic, response_topic, request_id, reply_id, received,",
+            "crate::native_admin_reply::matching_payload(response_topic, reply_topic, payload)",
+            "crate::native_admin_reply::matching_payload(response_topic, Some(response_topic), payload)",
         ),
     )
     yield (
@@ -495,8 +504,8 @@ def defects():
         Path("verification/hosted_mount_reply_delivery.rs"),
         lambda text: replace_once(
             text,
-            "        response_topic, reply_topic, request_id, reply_id, received,",
-            "        response_topic, reply_topic, request_id, Some(request_id), received,",
+            "crate::native_admin_reply::select_body(request_id, reply_id, received)",
+            "crate::native_admin_reply::select_body(request_id, Some(request_id), received)",
         ),
     )
     yield (

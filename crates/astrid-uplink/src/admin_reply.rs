@@ -19,6 +19,20 @@ pub(super) fn matches_request(expected: &str, actual: Option<&str>) -> (matches:
     }
 }
 
+/// Admit a present payload only on the expected response topic.
+pub(super) fn matching_payload<Payload>(
+    expected: &str, actual: Option<&str>, payload: Option<Payload>,
+) -> (admitted: Option<Payload>)
+    ensures admitted == if actual matches Some(topic) && topic@ == expected@ {
+        payload
+    } else {
+        None
+    },
+{
+    let topic = actual?;
+    if matches_topic(expected, topic) { payload } else { None }
+}
+
 /// Return the decoded body unchanged, only for its own request ID.
 pub(super) fn select_body<Body>(expected: &str, actual: Option<&str>, body: Body)
     -> (selected: Option<Body>)
@@ -30,17 +44,6 @@ pub(super) fn select_body<Body>(expected: &str, actual: Option<&str>, body: Body
         },
 {
     if matches_request(expected, actual) { Some(body) } else { None }
-}
-
-/// Apply both native admin reply selectors to the same decoded frame.
-pub(super) fn select_reply<Body>(
-    expected_topic: &str, actual_topic: &str, expected_id: &str, actual_id: Option<&str>, body: Body,
-) -> (selected: Option<Body>)
-    ensures selected == if expected_topic@ == actual_topic@
-        && (actual_id matches Some(id) && id@ == expected_id@) { Some(body) } else { None },
-{
-    if !matches_topic(expected_topic, actual_topic) { return None; }
-    select_body(expected_id, actual_id, body)
 }
 
 /// Parse the exact bytes released by native frame admission.
