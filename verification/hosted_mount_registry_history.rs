@@ -312,6 +312,51 @@ proof fn mount_registry_key_history_refines_map<L>(
     }
 }
 
+// Writers are serialized. At a guarded lookup, only the initial run of
+// writes whose commit points precede the read can have taken effect.
+closed spec fn mount_registry_commit_prefix(commits: Seq<int>, read_point: int) -> int
+    decreases commits.len(),
+{
+    if commits.len() == 0 {
+        0
+    } else if commits.last() < read_point {
+        commits.len() as int
+    } else {
+        mount_registry_commit_prefix(commits.drop_last(), read_point)
+    }
+}
+
+proof fn mount_registry_commit_prefix_cuts_at_read(commits: Seq<int>, read_point: int)
+    requires forall|i: int, j: int| 0 <= i < j < commits.len()
+        ==> #[trigger] commits[i] < #[trigger] commits[j],
+    ensures
+        0 <= mount_registry_commit_prefix(commits, read_point) <= commits.len(),
+        forall|i: int| 0 <= i < commits.len() ==> (
+            (i < mount_registry_commit_prefix(commits, read_point))
+            == (#[trigger] commits[i] < read_point)
+        ),
+    decreases commits.len(),
+{
+    reveal(mount_registry_commit_prefix);
+    if commits.len() > 0 {
+        let last = commits.len() - 1;
+        assert(commits[last] == commits.last());
+        if commits.last() >= read_point {
+            let earlier = commits.drop_last();
+            assert forall|i: int, j: int| 0 <= i < j < earlier.len()
+                implies #[trigger] earlier[i] < #[trigger] earlier[j] by {
+                assert(earlier[i] == commits[i] && earlier[j] == commits[j]);
+            };
+            mount_registry_commit_prefix_cuts_at_read(earlier, read_point);
+            assert forall|i: int| 0 <= i < last implies
+                (i < mount_registry_commit_prefix(earlier, read_point))
+                == (#[trigger] commits[i] < read_point) by {
+                assert(earlier[i] == commits[i]);
+            };
+        }
+    }
+}
+
 // A serialized mix of later publications and conditional retirements
 // preserves absence of the old ID if no publication reuses it.
 proof fn mount_registry_history_preserves_retired_absence<L>(
@@ -509,6 +554,7 @@ fn live_retirement_refuses_later_registry_lookup<L, Table, Guard, Row, Remove, G
     retired: u128, allocation: L, table: &Table, guard: &Guard, remove: Remove,
     Ghost(before): Ghost<Map<u128, L>>, Ghost(expected_after): Ghost<Map<u128, L>>,
     Ghost(changes): Ghost<Seq<MountRegistryChange<L>>>, Ghost(value): Ghost<spec_fn(Row) -> L>,
+    Ghost(commits): Ghost<Seq<int>>, Ghost(read_point): Ghost<spec_fn(Row) -> int>,
     get: Get, copy_lease: CopyLease, authorize: Authorize,
 ) -> (result: Result<Option<L>, String>)
     where Remove: FnOnce(&Table, &Guard, &u128, &L) -> Option<L>,
@@ -527,12 +573,16 @@ fn live_retirement_refuses_later_registry_lookup<L, Table, Guard, Row, Remove, G
             MountRegistryChange::Publish(key, _) => key != retired,
             MountRegistryChange::RemoveObserved(..) => true,
         },
+        commits.len() == changes.len(),
+        forall|i: int, j: int| 0 <= i < j < commits.len()
+            ==> #[trigger] commits[i] < #[trigger] commits[j],
         get.requires((table, &retired)),
         forall|row: &Row| #[trigger] get.ensures((table, &retired), Some(*row))
-            ==> exists|prefix: int| 0 <= prefix <= changes.len()
-                && #[trigger] mount_registry_key_after(
-                    expected_after.get(retired), changes.take(prefix), retired,
-                ) == Some(value(*row)),
+            ==> mount_registry_key_after(
+                expected_after.get(retired),
+                changes.take(mount_registry_commit_prefix(commits, read_point(*row))),
+                retired,
+            ) == Some(value(*row)),
     ensures result == Ok(None), get.ensures((table, &retired), None),
         remove.ensures((table, guard, &retired, &allocation), Some(allocation)),
 {
@@ -545,10 +595,9 @@ fn live_retirement_refuses_later_registry_lookup<L, Table, Guard, Row, Remove, G
         mount_registry_suffix_after_selected_removal(before, after, retired, allocation, changes);
         assert forall|row: &Row| #[trigger] get.ensures((table, &retired), Some(*row))
             implies false by {
-            let prefix = choose|prefix: int| 0 <= prefix <= changes.len()
-                && #[trigger] mount_registry_key_after(
-                    after.get(retired), changes.take(prefix), retired,
-                ) == Some(value(*row));
+            let point = read_point(*row);
+            mount_registry_commit_prefix_cuts_at_read(commits, point);
+            let prefix = mount_registry_commit_prefix(commits, point);
             mount_registry_key_history_refines_map(after, changes.take(prefix), retired);
             assert(!mount_registry_after(after, changes.take(prefix)).contains_key(retired));
         };
