@@ -403,6 +403,34 @@ fn install_after_native_watermark_commit<R, Commit, Requester, Insert, Start>(
     Ok(Some(()))
 }
 
+// The retirement pass closes the preparation under the pending lock.
+// Resuming with the old listener then returns it for rollback.
+fn retired_mount_preparation_refuses_publication<Insert, Start>(
+    requester: [u8; 32], alias: &str, reserved: u128, listener: u64,
+    insert: Insert, start: Start,
+) -> (result: Result<(), u64>)
+    where Insert: FnOnce(u128, u128), Start: FnOnce((u128, u64)),
+    requires
+        insert.requires((reserved, reserved)),
+        insert.ensures((reserved, reserved), ()) ==> start.requires(((reserved, listener),)),
+    ensures result == Err(listener),
+{
+    use crate::mount_reservation::{RequesterKey, RequesterRetirement, Reservation};
+    let mut pending = Reservation::Preparing(requester);
+    let affected = RequesterKey::Registered(requester).retires(
+        alias, Some(requester), RequesterRetirement::Captured,
+    );
+    pending.retire(affected);
+    assert(pending is Closed);
+    let result = install_under_reserved_mount_id(
+        Some(&mut pending), reserved, reserved, true, listener,
+        |_: &[u8; 32]| -> (matches: bool) ensures matches { true },
+        insert, start,
+    );
+    assert(pending is Closed);
+    result
+}
+
 // A reservation refusal returns the exact listener even when retirement
 // races with publication. The checked publisher can therefore use that
 // same listener as its rollback subject.
