@@ -572,14 +572,15 @@ fn cleanup_runs_on_the_retired_lease_paths<'a, Unlink, Prepare, Manifest, Direct
 
 // A success for a selected row requires filesystem completion for that row
 // before the guarded registry removal can issue the receipt.
-fn selected_retirement_receipt_carries_filesystem_effects<Lookup, Unlink, Prepare, Manifest, Directory, Remove>(
+fn selected_retirement_receipt_carries_filesystem_effects<Lookup, Unlink, Prepare, Manifest, Directory, Remove, IsAbsent>(
     id: u128, lease: &(u64, u64, u64), guard_matches: bool, replaced: String, foreign: String,
-    lookup: Lookup, unlink: Unlink, prepare: Prepare, manifest: Manifest, directory: Directory, remove: Remove,
+    lookup: Lookup, unlink: Unlink, prepare: Prepare, manifest: Manifest, directory: Directory, remove: Remove, is_absent: IsAbsent,
 ) -> (receipt: Result<u128, String>)
     where Lookup: FnOnce(&u128) -> Option<(u64, u64, u64)>,
         Unlink: FnOnce(&u64) -> Result<(), String>, Prepare: FnOnce(&u64) -> Result<(), String>,
         Manifest: FnOnce(&u64) -> Result<(), String>, Directory: FnOnce(&u64) -> Result<(), String>,
-        Remove: FnOnce(&(), &bool, &u128, &(u64, u64, u64)) -> Result<(), String>,
+        Remove: FnOnce(&(), &bool, &u128, &(u64, u64, u64)) -> bool,
+        IsAbsent: FnOnce(&(), &bool, &u128) -> bool,
     requires
         guard_matches ==> lookup.requires((&id,)),
         guard_matches ==> unlink.requires((&lease.2,)),
@@ -590,6 +591,8 @@ fn selected_retirement_receipt_carries_filesystem_effects<Lookup, Unlink, Prepar
             && manifest.ensures((&lease.1,), Ok(())) ==> directory.requires((&lease.1,)),
         guard_matches && directory.ensures((&lease.1,), Ok(()))
             ==> remove.requires((&(), &guard_matches, &id, lease)),
+        guard_matches && remove.ensures((&(), &guard_matches, &id, lease), true)
+            ==> is_absent.requires((&(), &guard_matches, &id)),
     ensures
         !guard_matches ==> receipt == Err(foreign),
         guard_matches ==> exists|row: Option<(u64, u64, u64)>|
@@ -600,7 +603,8 @@ fn selected_retirement_receipt_carries_filesystem_effects<Lookup, Unlink, Prepar
                     receipt.is_ok() ==> receipt == Ok(id)
                         && unlink.ensures((&lease.2,), Ok(())) && prepare.ensures((&lease.1,), Ok(()))
                         && manifest.ensures((&lease.1,), Ok(())) && directory.ensures((&lease.1,), Ok(()))
-                        && remove.ensures((&(), &guard_matches, &id, lease), Ok(()))
+                        && remove.ensures((&(), &guard_matches, &id, lease), true)
+                        && is_absent.ensures((&(), &guard_matches, &id), true)
                 },
             },
 {
@@ -640,8 +644,18 @@ fn selected_retirement_receipt_carries_filesystem_effects<Lookup, Unlink, Prepar
     {
         cleanup_runs_on_the_retired_lease_paths(selected, unlink, prepare, manifest, directory)
     };
+    let confirm = |table: &(), held: &bool, key: &u128, selected: &(u64, u64, u64)| -> (out: Result<(), String>)
+        requires *held == guard_matches, *held, *key == id, selected == lease,
+            directory.ensures((&selected.1,), Ok(())),
+        ensures out.is_ok() ==> remove.ensures((table, held, key, selected), true)
+            && is_absent.ensures((table, held, key), true),
+    {
+        crate::mount_retirement::confirm_locked_registry_retirement(
+            table, held, key, selected, remove, is_absent, String::new, String::new,
+        )
+    };
     crate::mount_retirement::cleanup_under_owning_registry_guard(
-        guard_matches, &(), &guard_matches, id, lease, observe, replaced, clean, remove,
+        guard_matches, &(), &guard_matches, id, lease, observe, replaced, clean, confirm,
         |_: &u128| -> (error: String) ensures error == foreign { foreign },
     )
 }

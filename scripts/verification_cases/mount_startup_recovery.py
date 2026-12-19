@@ -25,6 +25,15 @@ def defects():
         ),
     )
     yield (
+        "selected mount retirement confirms removal without reading back absence",
+        Path("verification/hosted_mount_retirement_receipts.rs"),
+        lambda text: replace_once(
+            text,
+            "            table, held, key, selected, remove, is_absent, String::new, String::new,",
+            "            table, held, key, selected, remove, |_, _, _| true, String::new, String::new,",
+        ),
+    )
+    yield (
         "mount retirement classifies the selected row without reading the registry",
         Path("verification/hosted_mount_retirement_receipts.rs"),
         lambda text: replace_once(
