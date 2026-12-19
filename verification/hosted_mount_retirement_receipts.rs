@@ -18,21 +18,12 @@ fn failed_endpoint_cannot_acknowledge_mount_retirement<Prepare, Manifest, Root, 
             requires *selected == root,
             ensures outcome == Err(error),
         {
-            let removed = crate::mount_retirement::remove_after(
-                Ok(()),
-                &endpoint,
+            crate::mount_retirement::cleanup_mount_resources(
+                selected, &endpoint,
                 |actual: &u64| -> (res: Result<(), String>)
                     requires *actual == endpoint, ensures res == Err(error),
                 { Err(error) },
-            );
-            let removed = crate::mount_retirement::absent_is_removed(
-                removed,
-                |observed: &String| -> (missing: bool)
-                    requires *observed == error, ensures !missing,
-                { false },
-            );
-            crate::mount_retirement::finish_resource_cleanup(
-                removed, selected, prepare, manifest, directory,
+                prepare, manifest, directory,
             )
         },
         remove,

@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "mount resource cleanup skips removing the selected endpoint",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda text: replace_once(
+            text,
+            "    let unlinked = unlink(endpoint);",
+            "    let unlinked = Ok(());",
+        ),
+    )
+    yield (
         "guarded mount retirement acknowledges without observing or removing",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
         lambda text: replace_once(

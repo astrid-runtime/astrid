@@ -719,6 +719,7 @@ pub(crate) fn absent_is_removed<E, Absent: FnOnce(&E) -> bool>(
 }
 
 /// Proceed with the next removal only when the preceding adapter succeeded.
+#[cfg(verus_keep_ghost)]
 pub(crate) fn remove_after<P: ?Sized, E, Remove: FnOnce(&P) -> Result<(), E>>(
     previous: Result<(), E>, path: &P, remove: Remove,
 ) -> (result: Result<(), E>)
@@ -735,6 +736,7 @@ pub(crate) fn remove_after<P: ?Sized, E, Remove: FnOnce(&P) -> Result<(), E>>(
 }
 
 /// Continue resource cleanup after the endpoint result, keeping the original root.
+#[cfg(verus_keep_ghost)]
 pub(crate) fn finish_resource_cleanup<P: ?Sized, E, Prepare, Manifest, Root>(
     endpoint: Result<(), E>, root: &P, prepare: Prepare, manifest: Manifest, directory: Root,
 ) -> (result: Result<(), E>)
@@ -763,6 +765,51 @@ pub(crate) fn finish_resource_cleanup<P: ?Sized, E, Prepare, Manifest, Root>(
     let prepared = remove_after(endpoint, root, prepare);
     let removed = remove_after(prepared, root, manifest);
     remove_after(removed, root, directory)
+}
+
+/// Retire the exact callback endpoint before touching the selected root.
+pub(crate) fn cleanup_mount_resources<P: ?Sized, E, Endpoint, Prepare, Manifest, Root>(
+    root: &P, endpoint: &P, unlink: Endpoint, prepare: Prepare, manifest: Manifest, directory: Root,
+) -> (result: Result<(), E>)
+    where Endpoint: FnOnce(&P) -> Result<(), E>, Prepare: FnOnce(&P) -> Result<(), E>,
+        Manifest: FnOnce(&P) -> Result<(), E>, Root: FnOnce(&P) -> Result<(), E>,
+    requires
+        unlink.requires((endpoint,)),
+        unlink.ensures((endpoint,), Ok(())) ==> prepare.requires((root,)),
+        unlink.ensures((endpoint,), Ok(())) && prepare.ensures((root,), Ok(()))
+            ==> manifest.requires((root,)),
+        unlink.ensures((endpoint,), Ok(())) && prepare.ensures((root,), Ok(()))
+            && manifest.ensures((root,), Ok(())) ==> directory.requires((root,)),
+    ensures
+        result.is_ok() ==> unlink.ensures((endpoint,), Ok(())),
+        result.is_ok() ==> prepare.ensures((root,), Ok(())),
+        result.is_ok() ==> manifest.ensures((root,), Ok(())),
+        result.is_ok() ==> directory.ensures((root,), result),
+        result matches Err(error) ==> unlink.ensures((endpoint,), Err(error))
+            || (unlink.ensures((endpoint,), Ok(())) && (
+                prepare.ensures((root,), Err(error))
+                || (prepare.ensures((root,), Ok(())) && (
+                    manifest.ensures((root,), Err(error))
+                    || (manifest.ensures((root,), Ok(())) && directory.ensures((root,), Err(error)))
+                ))
+            )),
+{
+    let unlinked = unlink(endpoint);
+    assert(unlink.ensures((endpoint,), unlinked));
+    unlinked?;
+    assert(unlink.ensures((endpoint,), Ok(())));
+    assert(prepare.requires((root,)));
+    let prepared = prepare(root);
+    assert(prepare.ensures((root,), prepared));
+    prepared?;
+    assert(prepare.ensures((root,), Ok(())));
+    let removed = manifest(root);
+    assert(manifest.ensures((root,), removed));
+    removed?;
+    assert(manifest.ensures((root,), Ok(())));
+    let result = directory(root);
+    assert(directory.ensures((root,), result));
+    result
 }
 
 /// Transfer the accepted stream only with the issuing kernel and a permit.
