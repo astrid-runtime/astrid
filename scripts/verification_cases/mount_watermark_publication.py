@@ -366,6 +366,21 @@ def defects():
             ),
         ),
         (
+            "mount registry history admits a publication at the recovered watermark",
+            Path("verification/hosted_mount_admission.rs"),
+            lambda text: replace_once(
+                text,
+                """                ((key & 0x3fff_ffff_ffff_ffff) | (((key >> 64) & 3) << 62)) > recovered as u128,
+            MountRegistryChange::RemoveObserved(..) => true,
+        },
+    ensures !mount_registry_after(initial, changes).contains_key(retired),""",
+                """                ((key & 0x3fff_ffff_ffff_ffff) | (((key >> 64) & 3) << 62)) >= recovered as u128,
+            MountRegistryChange::RemoveObserved(..) => true,
+        },
+    ensures !mount_registry_after(initial, changes).contains_key(retired),""",
+            ),
+        ),
+        (
             "mount retirement reads a different key after removal",
             Path("verification/hosted_mount_retirement_receipts.rs"),
             lambda text: replace_once(
