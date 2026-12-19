@@ -349,6 +349,32 @@ fn poll_mount_sync_flush<Flush>(
     crate::device_session_phase::poll_live(retired, callback)
 }
 
+/// A completed credential frame can flush only under the same recipient
+/// and live device checks that guard its write polls.
+fn poll_native_mount_issuance_flush<Flush>(
+    publication: Result<u64, String>, captured_owner: Option<u128>, socket_owner: u128,
+    offered: &crate::native_recipient::Address<'_>, socket: &crate::native_recipient::Address<'_>,
+    socket_uid: Option<&[u8; 32]>, current_uid: Option<&[u8; 32]>,
+    reply_uid: Option<&[u8; 32]>, require_uid: bool, scope_live: bool, device_live: bool,
+    frame: &crate::native_frame_segments::FrameSegments<'_>, flush: Flush,
+) -> (result: Option<Result<Option<()>, u8>>)
+    where Flush: FnOnce() -> Result<Option<()>, u8>,
+    requires frame.remaining().len() == 0 && scope_live && device_live ==> flush.requires(()),
+    ensures
+        result matches Some(status) ==> publication.is_ok() && captured_owner == Some(socket_owner)
+            && frame.remaining().len() == 0 && scope_live && device_live
+            && crate::native_recipient::present_equal(offered.principal, socket.principal)
+            && flush.ensures((), status),
+        publication.is_err() || captured_owner != Some(socket_owner) || !scope_live || !device_live
+            || frame.remaining().len() != 0 ==> result.is_none(),
+{
+    native_mount_issuance_reply(
+        publication, captured_owner, socket_owner, offered, socket,
+        socket_uid, current_uid, reply_uid, require_uid, scope_live, device_live,
+    )?;
+    poll_mount_sync_flush(frame, scope_live, !device_live, flush)
+}
+
 /// Replay completed socket writes using the same transitions as the async writer.
 fn mount_sync_frame_write_history<'a>(
     prefix: &'a [u8; 4], body: &'a [u8], counts: &[usize],
