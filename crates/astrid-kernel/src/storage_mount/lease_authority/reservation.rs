@@ -114,6 +114,17 @@ pub(crate) fn install_before_start<L, Insert, Start>(
     start(lease);
 }
 
+/// Publish the selected lease at its exact reservation key.
+pub(crate) fn publish_live_row<Table, I, L, Insert>(
+    table: &Table, id: &I, lease: &L, insert: Insert,
+)
+    where Insert: FnOnce(&Table, &I, &L),
+    requires insert.requires((table, id, lease)),
+    ensures insert.ensures((table, id, lease), ()),
+{
+    insert(table, id, lease);
+}
+
 /// Claim the locked pending entry for the exact candidate, then give its
 /// allocation and listener to installation and startup in that order.
 pub(crate) fn publish_scoped<R, L, Requester, Insert, Start>(

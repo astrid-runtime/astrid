@@ -393,6 +393,28 @@ proof fn mount_registry_suffix_after_selected_removal<L>(
     };
 }
 
+// A publication observed on the live table contributes one exact history step.
+fn record_mount_publication<Table, L, Insert>(
+    table: &Table, key: &u128, lease: &L, insert: Insert,
+    Ghost(before): Ghost<Map<u128, L>>,
+) -> (after: Ghost<Map<u128, L>>)
+    where Insert: FnOnce(&Table, &u128, &L),
+    requires insert.requires((table, key, lease)),
+    ensures
+        insert.ensures((table, key, lease), ()),
+        after@ == mount_registry_after(before, seq![MountRegistryChange::Publish(*key, *lease)]),
+        after@ == before.insert(*key, *lease),
+{
+    crate::mount_reservation::publish_live_row(table, key, lease, insert);
+    proof {
+        reveal_with_fuel(mount_registry_after, 2);
+        let publication = seq![MountRegistryChange::Publish(*key, *lease)];
+        assert(publication.drop_last() =~= Seq::<MountRegistryChange<L>>::empty());
+        assert(publication.last() == MountRegistryChange::Publish(*key, *lease));
+    }
+    Ghost(before.insert(*key, *lease))
+}
+
 // Project a native conditional removal into the corresponding history step.
 fn record_selected_mount_removal<Table, G, L, Remove>(
     table: &Table, guard: &G, key: &u128, selected: &L, remove: Remove,

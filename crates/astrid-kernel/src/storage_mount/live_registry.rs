@@ -76,6 +76,13 @@ pub(super) struct LiveMountWriter<'a> {
 
 impl LiveMountWriter<'_> {
     pub(super) fn publish(&self, id: StorageMountId, lease: &Lease) {
-        self.table.entries.insert(id, Arc::clone(lease));
+        super::lease_authority::reservation::publish_live_row(
+            self.table,
+            &id,
+            lease,
+            |table, id, lease| {
+                table.entries.insert(*id, Arc::clone(lease));
+            },
+        );
     }
 }
