@@ -3,7 +3,7 @@ use crate::runtime_work_state::State;
 use vstd::prelude::*;
 
 #[path = "hosted_mount_registry_history.rs"]
-mod hosted_mount_registry_history;
+pub(crate) mod hosted_mount_registry_history;
 
 verus! {
 

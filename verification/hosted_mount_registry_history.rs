@@ -214,12 +214,12 @@ proof fn distinct_mount_publications_preserve_absence<L>(
     }
 }
 
-enum MountRegistryChange<L> {
+pub(crate) enum MountRegistryChange<L> {
     Publish(u128, L),
     RemoveObserved(u128, L),
 }
 
-spec fn mount_registry_after<L>(initial: Map<u128, L>, changes: Seq<MountRegistryChange<L>>) -> Map<u128, L>
+pub(crate) closed spec fn mount_registry_after<L>(initial: Map<u128, L>, changes: Seq<MountRegistryChange<L>>) -> Map<u128, L>
     decreases changes.len(),
 {
     if changes.len() == 0 {
@@ -443,13 +443,13 @@ fn management_lookup_refuses_inconsistent_registry_row<Authorize>(
 
 // A lookup after later registry changes must sample the shard of the
 // resulting live table, carrying the exact full-width retired key.
-fn retired_lookup_after_mount_registry_history<L, Table, Lookup, Authorize>(
+pub(crate) fn retired_lookup_after_mount_registry_history<L, Table, E, Lookup, Authorize>(
     retired: u128, retired_namespace: u64, retired_sequence: u64, recovered: u64, table: &Table,
     Ghost(initial): Ghost<Map<u128, L>>, Ghost(changes): Ghost<Seq<MountRegistryChange<L>>>,
     Ghost(observed_after): Ghost<int>, Ghost(shard): Ghost<Map<u128, L>>,
     lookup: Lookup, authorize: Authorize,
-) -> (result: Result<Option<L>, String>)
-    where Lookup: FnOnce(&Table, &u128) -> Option<L>, Authorize: FnOnce(L) -> Result<L, String>,
+) -> (result: Result<Option<L>, E>)
+    where Lookup: FnOnce(&Table, &u128) -> Option<L>, Authorize: FnOnce(L) -> Result<L, E>,
     requires
         !initial.contains_key(retired),
         (retired >> 76) & 0xf == 8 ==> retired_sequence <= recovered,

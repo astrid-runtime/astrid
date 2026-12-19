@@ -64,10 +64,20 @@ def defects():
         Path("verification/hosted_recovery_barrier.rs"),
         lambda text: replace_once(
             text,
-            "    let entry=crate::storage_lease_requester::resolve_from_live_table(\n"
-            "        &selected_live,old_id,lookup,authorize,\n"
+            "    let entry=crate::hosted_mount_admission::hosted_mount_registry_history::retired_lookup_after_mount_registry_history(\n"
+            "        old_id,retired_namespace,retired_sequence,recovered_floor,&selected_live,\n"
+            "        Ghost(Map::empty()),Ghost(changes),Ghost(observed_after),Ghost(shard),lookup,authorize,\n"
             "    )?;",
             "    let entry=None;",
+        ),
+    )
+    yield (
+        "retired mount lookup substitutes a zero allocator floor for the recovered floor",
+        Path("verification/hosted_recovery_barrier.rs"),
+        lambda text: replace_once(
+            text,
+            "        old_id,retired_namespace,retired_sequence,recovered_floor,&selected_live,",
+            "        old_id,retired_namespace,retired_sequence,0,&selected_live,",
         ),
     )
     return [
