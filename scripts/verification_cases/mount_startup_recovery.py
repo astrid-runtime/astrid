@@ -7,10 +7,17 @@ from .common import replace_once
 
 def defects():
     yield (
+        "post-restart lookup ignores registry changes after the first publication",
+        Path("verification/hosted_wal_mount_startup.rs"),
+        lambda text: replace_once(
+            text, "        let table=advance(&first)?;", "        let table=first;",
+        ),
+    )
+    yield (
         "post-restart mount publication substitutes the retired ID",
         Path("verification/hosted_wal_mount_startup.rs"),
         lambda text: replace_once(
-            text, "        let table=publish(id,lease)?;", "        let table=publish(retired,lease)?;",
+            text, "        let first=publish(id,lease)?;", "        let first=publish(retired,lease)?;",
         ),
     )
     yield (
