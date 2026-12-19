@@ -452,6 +452,42 @@ fn retired_mount_preparation_refuses_publication<Insert, Start, Close, Cleanup>(
     crate::mount_reservation::publish_prepared(Ok((listener, manifest)), install, rejected, rollback)
 }
 
+// Use the same cleanup driver as native rollback. Even if endpoint
+// removal reports an error, the admitted root still receives both steps.
+fn retired_mount_rollback_attempts_exact_native_paths<Remove, Manifest, Directory>(
+    requester: [u8; 32], alias: &str, id: u128, socket: u64, root: u64, endpoint: u64,
+    rejected: u64, endpoint_error: u64, remove: Remove, manifest: Manifest, directory: Directory,
+) -> (result: Result<u64, u64>)
+    where Remove: FnOnce(u64) -> Result<(), u64>, Manifest: FnOnce(u64) -> Result<(), u64>,
+        Directory: FnOnce(u64) -> Result<(), u64>,
+    requires
+        remove.requires((endpoint,)), manifest.requires((root,)), directory.requires((root,)),
+        forall|observed: Result<(), u64>| #[trigger] remove.ensures((endpoint,), observed)
+            ==> observed == Err(endpoint_error),
+    ensures
+        result == Err(rejected), remove.ensures((endpoint,), Err(endpoint_error)),
+        exists|file: Result<(), u64>, dir: Result<(), u64>|
+            manifest.ensures((root,), file) && directory.ensures((root,), dir),
+{
+    retired_mount_preparation_refuses_publication(
+        requester, alias, id, socket, 0, rejected, root, endpoint,
+        |_: u128, _: u128| {}, |_: (u128, u64)| {},
+        |selected: u64| -> (closed: u64) ensures closed == selected { selected },
+        |paths: (u64, u64), closed: u64|
+            requires paths == (root, endpoint), closed == socket,
+            ensures remove.ensures((endpoint,), Err(endpoint_error)),
+                exists|file: Result<(), u64>, dir: Result<(), u64>|
+                    manifest.ensures((root,), file) && directory.ensures((root,), dir),
+        {
+            crate::mount_retirement::rollback_mount_paths(
+                paths.0, paths.1, remove,
+                |_: u64| -> (ready: bool) ensures ready { true },
+                manifest, directory,
+            );
+        },
+    )
+}
+
 // A reservation refusal returns the exact listener even when retirement
 // races with publication. The checked publisher can therefore use that
 // same listener as its rollback subject.
