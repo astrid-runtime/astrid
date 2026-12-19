@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "mount restart accepts a reply without checking that the pending table was fresh",
+            Path("verification/hosted_broker_reply.rs"),
+            lambda text: replace_once(
+                text,
+                "        pending, live, &observed, pending_empty, live_empty,",
+                "        pending, live, &observed, |_table: &&Table| true, live_empty,",
+            ),
+        ),
+        (
             "mount restart lookup substitutes a different ID for the delivered retirement",
             Path("verification/hosted_broker_reply.rs"),
             lambda text: replace_once(
