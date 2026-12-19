@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "guarded mount retirement acknowledges without observing or removing",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda text: replace_once(
+            text,
+            "    observe_locked_cleanup_and_acknowledge(table, guard, id, lease, observe, replaced, cleanup, remove)",
+            "    Ok(id)",
+        ),
+    )
+    yield (
         "mount retirement proceeds under a foreign reservation guard",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
         lambda text: replace_once(

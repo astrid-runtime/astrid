@@ -299,8 +299,13 @@ fn retire_only_under_the_registry_guard<Table, Guard, Observe, Cleanup, Remove>(
         registry == locked_registry ==> cleanup.requires((table, guard, lease)),
         registry == locked_registry && cleanup.ensures((table, guard, lease), Ok(()))
             ==> remove.requires((table, guard, &id, lease)),
+        forall|observation: crate::mount_retirement::RegistryObservation|
+            #[trigger] observe.ensures((table, guard, &id, lease), observation)
+                ==> observation is Selected,
     ensures registry != locked_registry ==> out == Err(foreign),
-        out.is_ok() ==> registry == locked_registry && out == Ok(id),
+        out.is_ok() ==> registry == locked_registry && out == Ok(id)
+            && cleanup.ensures((table, guard, lease), Ok(()))
+            && remove.ensures((table, guard, &id, lease), Ok(())),
 {
     let matches = crate::mount_reservation::admits_registry_guard(registry == locked_registry);
     crate::mount_retirement::cleanup_under_owning_registry_guard(

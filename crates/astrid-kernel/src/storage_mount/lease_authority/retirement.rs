@@ -649,6 +649,19 @@ pub(crate) fn cleanup_under_owning_registry_guard<Table, G, I, L, Observe, Clean
     ensures
         !guard_matches ==> (out matches Err(error) && foreign.ensures((&id,), error)),
         out.is_ok() ==> guard_matches && out == Ok(id),
+        guard_matches ==> exists|observation: RegistryObservation|
+            #[trigger] observe.ensures((table, guard, &id, lease), observation)
+            && match observation {
+                RegistryObservation::Absent => out == Ok(id),
+                RegistryObservation::Replacement => out == Err(replaced),
+                RegistryObservation::Selected => match out {
+                    Ok(confirmed) => confirmed == id && cleanup.ensures((table, guard, lease), Ok(()))
+                        && remove.ensures((table, guard, &id, lease), Ok(())),
+                    Err(error) => cleanup.ensures((table, guard, lease), Err(error))
+                        || (cleanup.ensures((table, guard, lease), Ok(()))
+                            && remove.ensures((table, guard, &id, lease), Err(error))),
+                },
+            },
 {
     if !guard_matches {
         return Err(foreign(&id));
