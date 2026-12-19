@@ -685,21 +685,19 @@ fn read_checkpoint(
     offset: u64,
     durable_len: u64,
 ) -> io::Result<Option<(RecordHeader, Vec<u8>)>> {
-    let Some(header) = read_header(file, offset, durable_len)? else {
-        return Ok(None);
-    };
-    if !is_commit_boundary(
-        header.operation,
-        header.name.journal_bytes(),
-        header.logical_offset,
-    ) {
-        return Ok(None);
-    }
-    let payload = read_record_payload(file, &header)?.unwrap_or_default();
-    if payload.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some((header, payload)))
+    footer::read_commit_snapshot(
+        offset,
+        durable_len,
+        |offset, limit| read_header(file, offset, limit),
+        |header| {
+            is_commit_boundary(
+                header.operation,
+                header.name.journal_bytes(),
+                header.logical_offset,
+            )
+        },
+        |header| read_record_payload(file, header),
+    )
 }
 
 fn tail_write_span_error(error: &footer::TailWriteSpanError) -> io::Error {

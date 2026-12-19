@@ -7,6 +7,17 @@ from .common import replace_once
 
 def consumer_defects():
     footer = Path("crates/astrid-storage/src/volume/hosted/footer.rs")
+    replay = Path("crates/astrid-storage/src/volume/hosted/footer/replay.rs")
+    yield (
+        "volume checkpoint loader admits an empty commit as a snapshot",
+        replay,
+        lambda s: replace_once(s, "    if bytes.is_empty() { return Ok(None); }\n", ""),
+    )
+    yield (
+        "volume checkpoint loader reads beyond the selected durable limit",
+        replay,
+        lambda s: replace_once(s, "read(offset,limit)?", "read(offset,u64::MAX)?"),
+    )
     yield (
         "cold volume repair truncates to a different length",
         footer,
