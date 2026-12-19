@@ -668,6 +668,47 @@ pub(crate) fn reserve_from_native_watermark_rows<E, Commit>(
     }
 }
 
+/// The selected recovery path supplies the floor consumed by the next CAS.
+pub(crate) struct RecoveredMountFloor {
+    pub(crate) namespace: u64,
+    pub(crate) sequence: u64,
+}
+
+impl RecoveredMountFloor {
+    /// A concurrent allocator can advance after recovery. The CAS uses its
+    /// observed value and requires it to belong to the same namespace and
+    /// remain at or above the recovered sequence.
+    pub(crate) fn reserve<E, Commit>(
+        self, observed: (u64,u64), rejected: E, exhausted: E, commit: Commit,
+    ) -> (out: Result<Option<u128>, E>)
+        where Commit: FnOnce(Vec<u8>, Vec<u8>) -> Result<bool, E>,
+        requires
+            forall|expected: Vec<u8>, replacement: Vec<u8>|
+                crate::mount_watermark_codec::decoded_mount_watermark(expected@)==Some(observed)
+                && crate::mount_watermark_codec::decoded_mount_watermark(replacement@)
+                    ==Some((observed.0,(observed.1+1) as u64))
+                ==> #[trigger] commit.requires((expected,replacement)),
+        ensures
+            (observed.0!=self.namespace || observed.1<self.sequence || observed.0>=(1u64<<58))
+                ==> out==Err(rejected),
+            out matches Ok(Some(id)) ==> {
+                &&& (id & 0x3fff_ffff_ffff_ffff) | (((id >> 64) & 3) << 62) > self.sequence as u128
+                &&& (((id >> 80) << 10) | ((id >> 66) & 0x3ff)) == self.namespace as u128
+                &&& ((id >> 76) & 0xf) == 8
+                &&& exists|expected: Vec<u8>, replacement: Vec<u8>|
+                    #[trigger] commit.ensures((expected,replacement),Ok(true))
+                    && crate::mount_watermark_codec::decoded_mount_watermark(expected@)==Some(observed)
+                    && crate::mount_watermark_codec::decoded_mount_watermark(replacement@)
+                        ==Some((observed.0,(observed.1+1) as u64))
+            },
+    {
+        if observed.0 != self.namespace || observed.1 < self.sequence || observed.0 >= (1u64 << 58) {
+            return Err(rejected);
+        }
+        reserve_from_native_watermark_rows(observed.0,observed.1,exhausted,commit)
+    }
+}
+
 /// A successful advancing CAS must publish exactly one replacement at the
 /// System watermark address, using the root sampled for its comparison.
 pub(super) fn acknowledge_native_watermark_cas<E: Copy, Publish>(
