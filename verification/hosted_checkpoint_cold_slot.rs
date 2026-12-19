@@ -654,6 +654,18 @@ proof fn bind_retained_load<P: Ord, E, K, Load, F>(
     assert(load.ensures((system, id), Ok(record)));
 }
 
+pub(super) open spec fn retained_watermark_row<P: Ord>(
+    recovered: &Loaded<P>, image: Seq<u8>, index: Map<ObjectId, ArenaLocation>,
+    scheme: Scheme, version: ObjectFormatVersion, leaf: ObjectId, bytes: Seq<u8>,
+) -> bool {
+    exists|record: ObjectRecord, rows: Seq<Row>|
+        retained_page(recovered, image, index, scheme, leaf, record)
+        && #[trigger] checkpoint_leaf_record::encoded(record, version, rows)
+        && exists|i: int| 0 <= i < rows.len()
+            && rows[i].key@ == mount_watermark_address()
+            && (rows[i].value matches ValueSlot::Inline(stored) && stored@ == bytes)
+}
+
 /// For a certified route, derive the terminal leaf from the native read
 /// trace and recover the watermark bytes from that leaf.
 #[verifier::spinoff_prover]
@@ -692,6 +704,7 @@ fn read_routed_mount_bytes<P: Ord, E, K, Load, F>(
         && owner == namespace && sequence >= minimum
         && (exists|i: int| 0 <= i < source.len() && #[trigger] watermark_value(source[i], owner, sequence)
             && (source[i].value matches ValueSlot::Inline(stored) && stored@ == bytes@))
+        && retained_watermark_row(recovered, *image, *index, scheme, version, levels[0][route.first()].object, bytes@)
         && (exists|record: ObjectRecord|
             #[trigger] load.ensures((system, levels[0][route.first()].object), Ok(record))
             && checkpoint_leaf_record::encoded(record, version, source)),
@@ -762,6 +775,19 @@ fn read_routed_mount_bytes<P: Ord, E, K, Load, F>(
         }
         assert(handle.node is Leaf && handle.node->Leaf_0.entries == rows);
         selected_watermark(&record, version, source, handle, slot, validate, namespace, minimum);
+        let bytes = slot.unwrap()->Inline_0;
+        let sequence = mount_watermark_codec::decoded_mount_watermark(bytes@).unwrap().1;
+        let i = choose|i: int| 0 <= i < source.len()
+            && #[trigger] watermark_value(source[i], namespace, sequence)
+            && (source[i].value matches ValueSlot::Inline(stored) && stored@ == bytes@);
+        reveal(watermark_value);
+        assert(source[i].key@ == mount_watermark_address());
+        assert(retained_watermark_row(recovered, *image, *index, scheme, version, leaf, bytes@)) by {
+            assert(retained_page(recovered, *image, *index, scheme, leaf, record));
+            assert(exists|j: int| 0 <= j < source.len()
+                && source[j].key@ == mount_watermark_address()
+                && (source[j].value matches ValueSlot::Inline(stored) && stored@ == bytes@));
+        }
     }
     let Some(ValueSlot::Inline(bytes)) = slot else { return Err(()); };
     Ok(bytes)

@@ -476,6 +476,9 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, Checkpoint>
     namespace: u64, sequence: u64, delivered: bool,
     point: &WatermarkPoint, checkpoint: Checkpoint,
     Ghost(projected): Ghost<Result<Option<Seq<u8>>, u8>>,
+    Ghost(retained): Ghost<&crate::hosted_recovered_roots::Loaded<u64>>,
+    Ghost(media): Ghost<Seq<u8>>, Ghost(locations): Ghost<Map<crate::ObjectId, crate::ArenaLocation>>,
+    scheme: crate::root_wire::Scheme, leaf: crate::ObjectId,
     predecessor: &crate::delta_writer::DeltaPredecessor, totals: crate::checkpoint_totals::NodeTotals,
     version: crate::ObjectFormatVersion, Ghost(rows): Ghost<Seq<crate::delta_mutation::Mutation>>,
 ) -> (out: Result<Option<u64>, u8>)
@@ -485,6 +488,11 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, Checkpoint>
         old(writer)@.get(system) == Some(previous),
         match point.overlay.value_at(crate::hosted_mount_generation::mount_watermark_address()) {
             None => {
+                &&& retained.history@.get(system) matches Some(entry) && entry.0 == previous
+                &&& projected matches Ok(Some(bytes)) ==>
+                    crate::hosted_checkpoint_cold_slot::retained_watermark_row(
+                        retained, media, locations, scheme, version, leaf, bytes,
+                    )
                 &&& forall|key: &[u8], certificate: Option<Option<crate::ObjectId>>|
                     key@ == crate::hosted_mount_generation::mount_watermark_address()
                     && (certificate.is_none() || certificate == Some(point.tree))
@@ -518,6 +526,13 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, Checkpoint>
                 == Some((namespace, (sequence + 1) as u64)),
     ensures
         btree_map_inv(final(writer)),
+        out.is_ok() && out != Ok(None)
+            && point.overlay.value_at(crate::hosted_mount_generation::mount_watermark_address()).is_none()
+            ==> (projected matches Ok(Some(bytes))
+                && (retained.history@.get(system) matches Some(entry) && entry.0 == previous)
+                && crate::hosted_checkpoint_cold_slot::retained_watermark_row(
+                    retained, media, locations, scheme, version, leaf, bytes,
+                )),
         final(writer)@ == if decode_watermark_observation(projected) == Ok(Some((namespace, sequence))) {
             old(writer)@.insert(system, publication.journal.replacement)
         } else { old(writer)@ },
