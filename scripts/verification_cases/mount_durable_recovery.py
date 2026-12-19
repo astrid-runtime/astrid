@@ -10,6 +10,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "mount boot history permits an older later sequence",
+            Path("verification/hosted_mount_id_history.rs"),
+            lambda text: replace_once(
+                text,
+                "    ensures receipts[first][i].0 < receipts[later][j].0,",
+                "    ensures receipts[later][j].0 <= receipts[first][i].0,",
+            ),
+        ),
+        (
             "retired mount ingress ignores boot policy configuration failure",
             Path("verification/hosted_mount_boot_recovery.rs"),
             lambda text: replace_once(

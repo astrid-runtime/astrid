@@ -169,6 +169,51 @@ spec fn delivered_after(
         (#[trigger] issued[i]).0 < (#[trigger] issued[j]).0
 }
 
+/// Consecutive recoveries compose when each boot recovers at least the
+/// last committed sequence of its predecessor.
+proof fn mount_receipts_remain_distinct_across_recovery(
+    receipts: Seq<Seq<(u64, u128)>>, frontiers: Seq<u64>, highs: Seq<u64>,
+    namespace: u64, first: int, later: int, i: int, j: int,
+)
+    requires
+        receipts.len() == frontiers.len() == highs.len(),
+        0 <= first < later < receipts.len(),
+        0 <= i < receipts[first].len(),
+        0 <= j < receipts[later].len(),
+        forall|boot: int| 0 <= boot < receipts.len()
+            ==> delivered_after(#[trigger] receipts[boot], namespace, frontiers[boot], highs[boot]),
+        forall|boot: int| 0 <= boot < frontiers.len() ==> #[trigger] frontiers[boot] <= highs[boot],
+        forall|boot: int| 0 <= boot + 1 < frontiers.len() && 0 <= boot
+            ==> #[trigger] highs[boot] <= frontiers[boot + 1],
+    ensures receipts[first][i].0 < receipts[later][j].0,
+        receipts[first][i].1 != receipts[later][j].1,
+{
+    assert(highs[first] <= frontiers[later]) by {
+        retained_frontier_after_boots(frontiers, highs, first, later);
+    }
+    assert(delivered_after(receipts[first], namespace, frontiers[first], highs[first]));
+    assert(delivered_after(receipts[later], namespace, frontiers[later], highs[later]));
+}
+
+proof fn retained_frontier_after_boots(frontiers: Seq<u64>, highs: Seq<u64>, first: int, later: int)
+    requires
+        frontiers.len() == highs.len(),
+        0 <= first < later < frontiers.len(),
+        forall|boot: int| 0 <= boot < frontiers.len() ==> #[trigger] frontiers[boot] <= highs[boot],
+        forall|boot: int| 0 <= boot + 1 < frontiers.len() && 0 <= boot
+            ==> #[trigger] highs[boot] <= frontiers[boot + 1],
+    ensures highs[first] <= frontiers[later],
+    decreases later - first,
+{
+    if later > first + 1 {
+        retained_frontier_after_boots(frontiers, highs, first, later - 1);
+        assert(frontiers[later - 1] <= highs[later - 1]);
+        assert(highs[later - 1] <= frontiers[later]);
+    } else {
+        assert(highs[first] <= frontiers[first + 1]);
+    }
+}
+
 /// Interleave checked attempts on one recovered store. An attempt can see
 /// a stale row while another commits. Losing a successful result consumes
 /// the sequence without producing an ID for publication.
