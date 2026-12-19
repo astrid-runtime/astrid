@@ -25,12 +25,21 @@ def defects():
         ),
     )
     yield (
+        "mount retirement probes the resource directory in place of the selected callback endpoint",
+        Path("verification/hosted_mount_retirement_receipts.rs"),
+        lambda text: replace_once(
+            text,
+            "                ensures path == actual.2,\n            { actual.2 };",
+            "                ensures path == actual.2,\n            { actual.1 };",
+        ),
+    )
+    yield (
         "mount retirement treats a failed selected endpoint probe as successful",
         Path("verification/hosted_mount_retirement_receipts.rs"),
         lambda text: replace_once(
             text,
-            "EndpointAbsent::observe(probed, outcome)?.into_lease()",
-            "EndpointAbsent::observe(probed, Ok::<(), String>(()))?.into_lease()",
+            "EndpointAbsent::observe(selected, outcome)?.into_lease()",
+            "EndpointAbsent::observe(selected, Ok::<(), String>(()))?.into_lease()",
         ),
     )
     yield (
