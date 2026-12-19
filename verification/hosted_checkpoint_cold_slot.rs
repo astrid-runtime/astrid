@@ -817,7 +817,7 @@ fn deny_retired_sync_from_checkpoint<'a, P: Ord, Sink: crate::group_frontier::Re
     Ghost(watermark_row): Ghost<int>, Ghost(leaf_index): Ghost<int>,
     namespace: u64, retired_id: u128, retired_sequence: u64,
     measure: Measure, start: Start, values: (Lookup, Value), map_error: MapError,
-    inspected: Result<(), u8>, claimed: bool, listener: Option<u64>,
+    inspected: Result<(), u8>, configured: Result<(), u8>, claimed: bool, listener: Option<u64>,
     admissions: &[(u64, u128, u64, bool)], recovery_failed: u8, missing: u8, no_listener: u8,
 ) -> (out: (Result<u64, u8>, Ghost<Option<(ObjectId, ObjectId)>>))
     where Load: Fn(&P, ObjectId) -> Result<ObjectRecord, E> + Copy,
@@ -878,7 +878,9 @@ fn deny_retired_sync_from_checkpoint<'a, P: Ord, Sink: crate::group_frontier::Re
                 | (((admissions@[i].1 >> 64) & 3) << 62)) == admissions@[i].0 as u128,
     ensures out.0 == Err(recovery_failed) || out.0 == match inspected {
         Err(error) => Err(error),
-        Ok(()) => if claimed && listener.is_some() { Err(missing) } else { Err(no_listener) },
+        Ok(()) => if claimed && listener.is_some() {
+            match configured { Ok(()) => Err(missing), Err(error) => Err(error) }
+        } else { Err(no_listener) },
     },
     out.0 != Err(recovery_failed) ==> out.1@.is_some(),
     out.1@ matches Some((commit, head)) ==>
@@ -950,7 +952,7 @@ fn deny_retired_sync_from_checkpoint<'a, P: Ord, Sink: crate::group_frontier::Re
         recovered, sink, image, index, scheme, *system, head, journal, folded, prior_resizes,
     );
     let result = crate::hosted_mount_boot_recovery::fresh_mount_ingress_denies_retired_sync(
-        Ok(sequence), inspected, claimed, listener, retired_id, retired_sequence,
+        Ok(sequence), inspected, configured, claimed, listener, retired_id, retired_sequence,
         admissions, missing, no_listener,
     );
     (result, Ghost(Some((commit, head))))

@@ -710,7 +710,7 @@ fn spawn_mount_ingress_with_boot_authority<K, Bus, Task, Select, Start>(
 // The first sync dispatched for the retired ID must resolve against
 // the live table installed on the claimed kernel.
 fn first_retired_mount_sync_at_native_ingress<K, Uid: Copy, Device: Copy, Bus, Table, Lease, Permit, BusOf, TableOf, Lookup, Authorize, Live, Acquire>(
-    boot: Result<K, u8>, claimed: bool, listener: Option<u64>, no_listener: u8,
+    boot: Result<K, u8>, claimed: bool, listener: Option<u64>, no_listener: u8, configured: Result<(), u8>,
     retired_id: u128, captured: Option<Option<Uid>>, grants: &crate::mount_management_authority::MountGrants,
     device: Device, actual_topic: &str, expected_topic: &str, subscribed: bool,
     published: u64, next: u64, capacity: u64, cursor: u64,
@@ -739,13 +739,17 @@ fn first_retired_mount_sync_at_native_ingress<K, Uid: Copy, Device: Copy, Bus, T
     ensures
         boot matches Err(error) ==> out == Err(error),
         boot.is_ok() && (!claimed || listener.is_none()) ==> out == Err(no_listener),
-        boot.is_ok() && claimed && listener.is_some() ==>
+        boot.is_ok() && claimed && listener.is_some() ==> match configured {
+            Err(error) => out == Err(error),
+            Ok(()) => true,
+        },
+        boot.is_ok() && claimed && listener.is_some() && configured.is_ok() ==>
             out == Err(if !(published < next && published == if cursor >= next as int - capacity { cursor as int } else { next as int - capacity })
                 || !subscribed || actual_topic@ != expected_topic@ { mismatched }
                 else if captured.is_some() { missing } else { unauthorized }),
 {
     let (outcome, _) = spawn_mount_ingress_with_boot_authority(
-        boot, claimed, listener, no_listener, Ok(()), bus_of,
+        boot, claimed, listener, no_listener, configured, bus_of,
         |kernel: K, endpoint: u64, bus: Bus| -> (result: Result<Lease, u8>)
             requires boot == Ok(kernel), claimed, listener == Some(endpoint),
                 bus_of.ensures((&kernel,), bus),
@@ -828,7 +832,7 @@ fn first_retired_mount_sync_at_native_ingress<K, Uid: Copy, Device: Copy, Bus, T
 /// Intervening mount publications preserve that result when their reserved
 /// sequences are beyond the recovered watermark.
 pub(crate) fn fresh_mount_ingress_denies_retired_sync(
-    recovered: Result<u64, u8>, inspected: Result<(), u8>, claimed: bool,
+    recovered: Result<u64, u8>, inspected: Result<(), u8>, configured: Result<(), u8>, claimed: bool,
     listener: Option<u64>, retired_id: u128, retired_sequence: u64,
     admissions: &[(u64, u128, u64, bool)], missing: u8, no_listener: u8,
 ) -> (out: Result<u64, u8>)
@@ -844,7 +848,9 @@ pub(crate) fn fresh_mount_ingress_denies_retired_sync(
         Err(error) => Err(error),
         Ok(_) => match inspected {
             Err(error) => Err(error),
-            Ok(()) => if claimed && listener.is_some() { Err(missing) } else { Err(no_listener) },
+            Ok(()) => if claimed && listener.is_some() {
+            match configured { Ok(()) => Err(missing), Err(error) => Err(error) }
+        } else { Err(no_listener) },
         },
     },
 {
@@ -881,7 +887,7 @@ pub(crate) fn fresh_mount_ingress_denies_retired_sync(
         full: false, read: false, write: false,
     };
     first_retired_mount_sync_at_native_ingress(
-        boot, claimed, Some(bound_listener), no_listener, retired_id, Some(Some(())), &grants,
+        boot, claimed, Some(bound_listener), no_listener, configured, retired_id, Some(Some(())), &grants,
         (), "astrid.v1.admin.storage.mount.sync", "astrid.v1.admin.storage.mount.sync",
         true, 0, 1, 1, 0, Ghost(Seq::empty()), u64::MAX, 1, missing, missing, missing, missing,
         |kernel: &(u64, HashMap<u128, u64>)| -> (bus: u64) ensures bus == kernel.0 { kernel.0 },

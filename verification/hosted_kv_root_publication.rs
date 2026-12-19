@@ -593,7 +593,7 @@ pub(crate) fn deny_retired_sync_after_acknowledged_restart<P,D,C,H,Load,W>(
     Ghost(journal):Ghost<Seq<u8>>,Ghost(journal_body):Ghost<Seq<u8>>,limit:u64,
     Ghost(decode):Ghost<D>,Ghost(recode):Ghost<C>,Ghost(hash):Ghost<H>,
     Ghost(rows):Ghost<Seq<crate::delta_mutation::Mutation>>,Ghost(expected):Ghost<Seq<u8>>,
-    inspected:Result<(),u8>,claimed:bool,listener:Option<u64>,
+    inspected:Result<(),u8>,configured:Result<(),u8>,claimed:bool,listener:Option<u64>,
     retired_id:u128,retired_sequence:u64,admissions:&[(u64,u128,u64,bool)],
     recovery_failed:u8,missing:u8,no_listener:u8,
 ) -> (out:Result<u64,u8>)
@@ -635,7 +635,9 @@ pub(crate) fn deny_retired_sync_after_acknowledged_restart<P,D,C,H,Load,W>(
                 | (((admissions@[i].1 >> 64) & 3) << 62)) == admissions@[i].0 as u128,
     ensures out == Err(recovery_failed) || out == match inspected {
         Err(error) => Err(error),
-        Ok(()) => if claimed && listener.is_some() { Err(missing) } else { Err(no_listener) },
+        Ok(()) => if claimed && listener.is_some() {
+            match configured { Ok(()) => Err(missing), Err(error) => Err(error) }
+        } else { Err(no_listener) },
     },
 {
     let watermark=read_acknowledged_system_watermark::<P,D,C,H,Load,W>(
@@ -648,7 +650,7 @@ pub(crate) fn deny_retired_sync_after_acknowledged_restart<P,D,C,H,Load,W>(
         Err(()) => return Err(recovery_failed),
     };
     crate::hosted_mount_boot_recovery::fresh_mount_ingress_denies_retired_sync(
-        Ok(sequence),inspected,claimed,listener,retired_id,retired_sequence,admissions,missing,no_listener,
+        Ok(sequence),inspected,configured,claimed,listener,retired_id,retired_sequence,admissions,missing,no_listener,
     )
 }
 

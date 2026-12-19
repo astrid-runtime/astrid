@@ -14,10 +14,14 @@ def defects():
             Path("verification/hosted_mount_boot_recovery.rs"),
             lambda text: replace_once(
                 text,
-                "        boot.is_ok() && claimed && listener.is_some() ==> match configured {\n"
-                "            Err(error) => out == Err(error),",
-                "        boot.is_ok() && claimed && listener.is_some() ==> match configured {\n"
-                "            Err(_) => out.is_ok(),",
+                "            Err(error) => out == Err(error),\n"
+                "            Ok(()) => true,\n"
+                "        },\n"
+                "        boot.is_ok() && claimed && listener.is_some() && configured.is_ok() ==> out.is_ok(),",
+                "            Err(_) => out.is_ok(),\n"
+                "            Ok(()) => true,\n"
+                "        },\n"
+                "        boot.is_ok() && claimed && listener.is_some() && configured.is_ok() ==> out.is_ok(),",
             ),
         ),
         (
@@ -392,8 +396,8 @@ def defects():
             Path("verification/hosted_checkpoint_cold_slot.rs"),
             lambda text: replace_once(
                 text,
-                "        Ok(sequence), inspected, claimed, listener, retired_id, retired_sequence,",
-                "        Ok(0), inspected, claimed, listener, retired_id, retired_sequence,",
+                "        Ok(sequence), inspected, configured, claimed, listener, retired_id, retired_sequence,",
+                "        Ok(0), inspected, configured, claimed, listener, retired_id, retired_sequence,",
             ),
         ),
         (
@@ -401,8 +405,8 @@ def defects():
             Path("verification/hosted_kv_root_publication.rs"),
             lambda text: replace_once(
                 text,
-                "        Ok(sequence),inspected,claimed,listener,retired_id,retired_sequence,admissions,missing,no_listener,",
-                "        Ok(0),inspected,claimed,listener,retired_id,retired_sequence,admissions,missing,no_listener,",
+                "        Ok(sequence),inspected,configured,claimed,listener,retired_id,retired_sequence,admissions,missing,no_listener,",
+                "        Ok(0),inspected,configured,claimed,listener,retired_id,retired_sequence,admissions,missing,no_listener,",
             ),
         ),
         (
