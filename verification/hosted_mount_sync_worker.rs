@@ -86,13 +86,13 @@ fn reject_mount_sync_after_lock<Notify: FnOnce()>(
 // that waiter and resuming it after sealing release only its admission.
 fn revoke_mount_sync_before_handoff(
     id: u64, allocation: u64, cancel: bool, peer: bool, connection: bool,
-    current: Option<u64>, cleanup: Result<(), String>, removed: bool,
+    current: Option<u64>, cleanup: Result<(), String>, removed: bool, absent: bool,
 )
     -> (observed: (bool, Result<u64, String>))
     ensures observed.0 == (!peer && !connection),
         observed.1.is_ok() == match current {
             None => true,
-            Some(other) => other == allocation && cleanup.is_ok() && removed,
+            Some(other) => other == allocation && cleanup.is_ok() && removed && absent,
         },
         observed.1.is_ok() ==> observed.1 == Ok(id),
 {
@@ -122,7 +122,7 @@ fn revoke_mount_sync_before_handoff(
     let receipt = crate::hosted_runtime_work::native_mount_revocation_receipt(
         &callbacks, &connections, true, true, true, id, allocation, allocation,
         &Err::<(), ()>(()), Some(allocation),
-        String::new(), String::new(), Ok(()), true, String::new(),
+        String::new(), String::new(), Ok(()), true, true, String::new(),
     );
     assert(receipt.is_ok() == (!peer && !connection));
     if peer {
@@ -136,7 +136,7 @@ fn revoke_mount_sync_before_handoff(
     let receipt = crate::hosted_runtime_work::native_mount_revocation_receipt(
         &callbacks, &connections, true, true, true, id, allocation, allocation,
         &Err::<(), ()>(()), current,
-        String::new(), String::new(), cleanup, removed, String::new(),
+        String::new(), String::new(), cleanup, removed, absent, String::new(),
     );
     (drained && !connection, receipt)
 }
@@ -308,7 +308,7 @@ fn mount_sync_drain_witnesses(id: u64, allocation: u64)
     let pending_receipt = crate::hosted_runtime_work::native_mount_revocation_receipt(
         &accepted, &connections, true, true, true,
         id, allocation, allocation, &Err::<(), ()>(()), Some(allocation),
-        String::new(), String::new(), Ok(()), true, String::new(),
+        String::new(), String::new(), Ok(()), true, true, String::new(),
     );
     assert(pending_receipt.is_err());
     let peer_released = accepted.release_and_notify(|| ());
@@ -316,7 +316,7 @@ fn mount_sync_drain_witnesses(id: u64, allocation: u64)
     let completed_receipt = crate::hosted_runtime_work::native_mount_revocation_receipt(
         &accepted, &connections, true, true, true,
         id, allocation, allocation, &Err::<(), ()>(()), Some(allocation),
-        String::new(), String::new(), Ok(()), true, String::new(),
+        String::new(), String::new(), Ok(()), true, true, String::new(),
     );
     assert(completed_receipt == Ok(id));
 
@@ -330,7 +330,7 @@ fn mount_sync_drain_witnesses(id: u64, allocation: u64)
     let retired_after_failure = crate::hosted_runtime_work::native_mount_revocation_receipt(
         &failed, &connections, true, true, true,
         id, allocation, allocation, &Err::<(), ()>(()), Some(allocation),
-        String::new(), String::new(), Ok(()), true, String::new(),
+        String::new(), String::new(), Ok(()), true, true, String::new(),
     );
     assert(retired_after_failure == Ok(id));
     (success, refused)
@@ -399,7 +399,7 @@ fn cancelled_sync_with_live_peer(
     let pending = crate::hosted_runtime_work::native_mount_revocation_receipt(
         &state, &connections, true, true, true,
         id, allocation, allocation, &Err::<(), ()>(()), Some(allocation),
-        String::new(), String::new(), Ok(()), true, String::new(),
+        String::new(), String::new(), Ok(()), true, true, String::new(),
     );
     assert(pending.is_err());
     let released = state.release_and_notify(|| ());
@@ -407,7 +407,7 @@ fn cancelled_sync_with_live_peer(
     let retired = crate::hosted_runtime_work::native_mount_revocation_receipt(
         &state, &connections, true, true, true,
         id, allocation, allocation, &Err::<(), ()>(()), Some(allocation),
-        String::new(), String::new(), Ok(()), true, String::new(),
+        String::new(), String::new(), Ok(()), true, true, String::new(),
     );
     assert(retired == Ok(id));
     let retired_id = retired.unwrap();

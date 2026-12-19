@@ -8,14 +8,23 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "pre-handoff revocation ignores the remaining registry entry",
+            Path("verification/hosted_mount_sync_worker.rs"),
+            lambda text: replace_once(
+                text,
+                "        String::new(), String::new(), cleanup, removed, absent, String::new(),",
+                "        String::new(), String::new(), cleanup, removed, true, String::new(),",
+            ),
+        ),
+        (
             "pre-handoff revocation acknowledges a different lease allocation",
             Path("verification/hosted_mount_sync_worker.rs"),
             lambda text: replace_once(
                 text,
                 "        &Err::<(), ()>(()), current,\n"
-                "        String::new(), String::new(), cleanup, removed, String::new(),",
+                "        String::new(), String::new(), cleanup, removed, absent, String::new(),",
                 "        &Err::<(), ()>(()), Some(allocation),\n"
-                "        String::new(), String::new(), cleanup, removed, String::new(),",
+                "        String::new(), String::new(), cleanup, removed, absent, String::new(),",
             ),
         ),
         (
@@ -277,8 +286,8 @@ def defects():
             Path("verification/hosted_sync_drain_trace.rs"),
             lambda text: replace_once(
                 text,
-                "        id, lease, listener, exit, current, drain_error, replaced, cleanup, removed, removal_error,",
-                "        id, listener, listener, exit, current, drain_error, replaced, cleanup, removed, removal_error,",
+                "        id, lease, listener, exit, current, drain_error, replaced, cleanup, removed, true, removal_error,",
+                "        id, listener, listener, exit, current, drain_error, replaced, cleanup, removed, true, removal_error,",
             ),
         ),
         (

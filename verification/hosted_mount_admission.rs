@@ -671,7 +671,7 @@ pub(super) fn windows_mount_revocation_receipt<V>(
     let endpoint_lease = endpoint?;
     crate::hosted_runtime_work::native_mount_revocation_receipt(
         callbacks, connections, callback_matches, connection_matches, endpoint_lease == lease, id, lease, listener,
-        exit, current, drain_error, replaced, cleanup, removed, removal_error,
+        exit, current, drain_error, replaced, cleanup, removed, true, removal_error,
     )
 }
 
@@ -725,7 +725,7 @@ fn revoked_mount_is_missing_after_unix_restart<V, P, Table, L, PendingEmpty, Liv
 {
     let receipt = crate::hosted_runtime_work::native_mount_revocation_receipt(
         callbacks, connections, callback_matches, connection_matches, true,
-        id, lease, listener, exit, current, drain_error, replaced, cleanup, removed, removal_error,
+        id, lease, listener, exit, current, drain_error, replaced, cleanup, removed, true, removal_error,
     )?;
     assert(receipt == id);
     let selected = crate::lease_model::fresh_boot_mount_lookup(

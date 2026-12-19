@@ -470,7 +470,7 @@ pub(super) fn native_mount_revocation_receipt<I, V>(
     callbacks: &State, connections: &State, callback_matches: bool, connection_matches: bool,
     endpoint_matches: bool,
     id: I, lease: u64, listener: u64, exit: &Result<V, ()>, current: Option<u64>,
-    drain_error: String, replaced: String, cleanup: Result<(), String>, removed: bool, removal_error: String,
+    drain_error: String, replaced: String, cleanup: Result<(), String>, removed: bool, absent: bool, removal_error: String,
 ) -> (receipt: Result<I, String>)
     ensures receipt == if callbacks.parts() != (true, 0usize) || connections.parts() != (true, 0usize)
         || !callback_matches || !connection_matches || !endpoint_matches || exit.is_ok() || listener != lease { Err(drain_error) } else {
@@ -479,13 +479,13 @@ pub(super) fn native_mount_revocation_receipt<I, V>(
             Some(other) if other != lease => Err(replaced),
             Some(_) => match cleanup {
                 Err(error) => Err(error),
-                Ok(()) => if removed { Ok(id) } else { Err(removal_error) },
+                Ok(()) => if removed && absent { Ok(id) } else { Err(removal_error) },
             },
         }
     },
 {
     use crate::mount_retirement::{
-        ListenerExited, RegistryObservation, observe_cleanup_and_acknowledge, confirm_registry_removal,
+        ListenerExited, RegistryObservation, observe_cleanup_and_acknowledge, confirm_registry_removal, confirm_registry_absence,
         retire_after_drain, select_listener_exit,
     };
     let (listener, observed) = select_listener_exit(&listener,
@@ -518,7 +518,7 @@ pub(super) fn native_mount_revocation_receipt<I, V>(
                     Some(other) if other != lease => Err(replaced),
                     Some(_) => match cleanup {
                         Err(error) => Err(error),
-                        Ok(()) => if removed { Ok(id) } else { Err(removal_error) },
+                        Ok(()) => if removed && absent { Ok(id) } else { Err(removal_error) },
                     },
                 },
         {
@@ -538,12 +538,19 @@ pub(super) fn native_mount_revocation_receipt<I, V>(
             { cleanup };
             let remove = |receipt_id: &I, selected: &u64| -> (out: Result<(), String>)
                 requires (*receipt_id, *selected) == (id, lease),
-                ensures match out { Ok(()) => removed, Err(error) => !removed && error == expected_error }
+                ensures match out { Ok(()) => removed && absent, Err(error) => !(removed && absent) && error == expected_error }
             {
                 confirm_registry_removal(receipt_id, selected,
                     |key: &I, allocation: &u64| -> (observed: bool)
                         requires (*key, *allocation) == (id, lease), ensures observed == removed
                     { removed },
+                    || -> (error: String)
+                        ensures error == expected_error,
+                    { removal_error.clone() })?;
+                confirm_registry_absence(receipt_id,
+                    |key: &I| -> (observed: bool)
+                        requires *key == id, ensures observed == absent
+                    { absent },
                     || -> (error: String) ensures error == expected_error { removal_error })
             };
             observe_cleanup_and_acknowledge(confirmed, &retired, observe, replaced, clean, remove)

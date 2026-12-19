@@ -99,7 +99,7 @@ fn revoke_after_sync_drain_trace<V>(
     let Some((true, _, _, _)) = counted else { return Err(drain_error); };
     crate::hosted_runtime_work::native_mount_revocation_receipt(
         callbacks, connections, callback_matches, connection_matches, endpoint_matches,
-        id, lease, listener, exit, current, drain_error, replaced, cleanup, removed, removal_error,
+        id, lease, listener, exit, current, drain_error, replaced, cleanup, removed, true, removal_error,
     )
 }
 
