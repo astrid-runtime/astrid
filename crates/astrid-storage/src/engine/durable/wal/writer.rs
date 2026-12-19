@@ -71,11 +71,11 @@ impl<S: WalSink> super::super::frontier::WalOutput for S {
 impl super::super::frontier::BufferedWal for BufWriter<super::super::File> {
     fn drain(&mut self) -> io::Result<super::super::frontier::WalDrain> {
         use super::super::frontier::WalDrain;
-        self.flush()?;
-        Ok(match self.get_ref() {
+        let medium = match self.get_ref() {
             super::super::File::Native(_) => WalDrain::File,
             super::super::File::Volume(_) => WalDrain::Container,
-        })
+        };
+        super::super::frontier::confirm_wal_drain(medium, || self.flush())
     }
 
     fn sync_file(&mut self) -> io::Result<()> {

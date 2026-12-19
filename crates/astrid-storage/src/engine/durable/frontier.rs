@@ -285,6 +285,20 @@ pub(super) fn finish_root_batch<C:JournalContainer,F:FnOnce()->Result<(),C::Erro
 /// `BufWriter::flush` writes pending bytes and flushes the underlying handle.
 pub(super) enum WalDrain { File, Container }
 
+/// Confirm the selected medium only after flushing the buffered writer.
+/// A native flush drains the buffer; a hosted flush also commits its container.
+pub(super) fn confirm_wal_drain<E,F:FnOnce()->Result<(),E>>(medium:WalDrain,flush:F)
+    -> (out:Result<WalDrain,E>)
+    requires flush.requires(()),
+    ensures match out {
+        Ok(confirmed)=>confirmed==medium && flush.ensures((),Ok(())),
+        Err(error)=>flush.ensures((),Err(error)),
+    },
+{
+    flush()?;
+    Ok(medium)
+}
+
 pub(super) trait WalOutput {
     type Error;
     /// Logical WAL contents after writing the tail still held by the buffer.

@@ -846,6 +846,12 @@ def consumer_defects():
             lambda s, a=clause, b=weaker: replace_once(s, a, b), consumer,
         )
     yield (
+        "buffered WAL reports a confirmed medium without flushing",
+        frontier,
+        lambda s: replace_once(s, "    flush()?;\n    Ok(medium)", "    Ok(medium)"),
+        frontier,
+    )
+    yield (
         "WAL resume repositions at a different offset",
         frontier,
         lambda s: replace_once(s, "match seek(trimmed,offset) {", "match seek(trimmed,0) {"),
