@@ -984,6 +984,45 @@ proof fn mount_registry_history_preserves_durable_retirement<L>(
     mount_registry_history_preserves_retired_absence(initial, changes, retired);
 }
 
+// A lookup after later registry changes must sample the shard of the
+// resulting live table, carrying the exact full-width retired key.
+fn retired_lookup_after_mount_registry_history<L, Table, Lookup, Authorize>(
+    retired: u128, retired_sequence: u64, recovered: u64, table: &Table,
+    Ghost(initial): Ghost<Map<u128, L>>, Ghost(changes): Ghost<Seq<MountRegistryChange<L>>>,
+    Ghost(shard): Ghost<Map<u128, L>>, lookup: Lookup, authorize: Authorize,
+) -> (result: Result<Option<L>, String>)
+    where Lookup: FnOnce(&Table, &u128) -> Option<L>, Authorize: FnOnce(L) -> Result<L, String>,
+    requires
+        !initial.contains_key(retired),
+        retired_sequence <= recovered,
+        ((retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62))
+            == retired_sequence as u128,
+        forall|i: int| 0 <= i < changes.len() ==> match #[trigger] changes[i] {
+            MountRegistryChange::Publish(key, _) =>
+                ((key & 0x3fff_ffff_ffff_ffff) | (((key >> 64) & 3) << 62)) > recovered as u128,
+            MountRegistryChange::RemoveObserved(..) => true,
+        },
+        shard.contains_key(retired) == mount_registry_after(initial, changes).contains_key(retired),
+        shard.contains_key(retired) ==> shard[retired] == mount_registry_after(initial, changes)[retired],
+        lookup.requires((table, &retired)),
+        forall|observed: Option<L>| #[trigger] lookup.ensures((table, &retired), observed)
+            ==> observed == shard.get(retired),
+    ensures result == Ok(None), lookup.ensures((table, &retired), None),
+{
+    proof {
+        mount_registry_history_preserves_durable_retirement(
+            initial, changes, retired, retired_sequence, recovered,
+        );
+        assert forall|entry: L| #[trigger] lookup.ensures((table, &retired), Some(entry))
+            implies false by {
+            mount_shard_lookup_refines_registry(
+                mount_registry_after(initial, changes), shard, retired, Some(entry),
+            );
+        };
+    }
+    crate::storage_lease_requester::resolve_from_live_table(table, &retired, lookup, authorize)
+}
+
 // Connect publication to the subsequent old-ID lookup. The registry
 // adapter must project only keys present in the modeled registry.
 fn mount_publications_preserve_old_management_refusal<L, Insert, Start, Lookup, Authorize>(
