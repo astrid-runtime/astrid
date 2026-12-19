@@ -316,8 +316,8 @@ def defects():
             Path("verification/hosted_wal_prepared_batch.rs"),
             lambda text: replace_once(
                 text,
-                "        delivered, predecessor, totals, version, Ghost(rows),",
-                "        true, predecessor, totals, version, Ghost(rows),",
+                "    if delivered {\n        let completed = receipt.complete(ack);",
+                "    if true {\n        let completed = receipt.complete(ack);",
             ),
         ),
         (

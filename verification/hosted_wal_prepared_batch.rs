@@ -386,10 +386,21 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media>(
         final(writer)@ == old(writer)@.insert(system, publication.journal.replacement),
         out == if delivered { Ok(Some((sequence + 1) as u64)) } else { Ok(None) },
 {
+    use crate::group_receipt::{Action, Slot};
+
     let ack = acknowledge_published_root(publication, prepared, owner_name, writer, 0);
+    let mut receipt = Slot::Waiting;
+    if delivered {
+        let completed = receipt.complete(ack);
+        assert(completed);
+    }
+    let Some(Action::Complete(received)) = receipt.poll() else { return Ok(None); };
+    assert(receipt is Consumed);
+    let repeated = receipt.poll();
+    assert(repeated.is_none());
     crate::hosted_kv_root_publication::finish_watermark_from_durable_ack(
-        graph, &system, previous, namespace, sequence, ack, publication.group.descriptor,
-        delivered, predecessor, totals, version, Ghost(rows),
+        graph, &system, previous, namespace, sequence, received, publication.group.descriptor,
+        true, predecessor, totals, version, Ghost(rows),
     )
 }
 
