@@ -7,11 +7,20 @@ from .common import replace_once
 
 def defects():
     yield (
+        "mount dispatch grants full authority without an approved policy view",
+        Path("crates/astrid-kernel/src/kernel_router/admin/storage_mount_handlers/authority.rs"),
+        lambda text: replace_once(
+            text,
+            "return MountGrants {full:false,read:false,write:false};",
+            "return MountGrants {full:true,read:false,write:false};",
+        ),
+    )
+    yield (
         "restarted mount grant collection ignores the pinned policy snapshot",
         Path("verification/hosted_wal_mount_startup.rs"),
         lambda text: replace_once(
             text,
-            "        { snapshot.allows(name.as_bytes()) };",
+            "        { approved.allows(name.as_bytes()) };",
             "        { false };",
         ),
     )

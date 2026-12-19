@@ -8,7 +8,6 @@ use astrid_events::kernel_api::{AdminRequestKind, AdminResponseBody};
 use crate::kernel_router::AuthorizedRequest;
 
 mod authority;
-use authority::MountGrants;
 
 pub(super) async fn dispatch(
     kernel: &Arc<crate::Kernel>,
@@ -17,8 +16,7 @@ pub(super) async fn dispatch(
     request: AdminRequestKind,
 ) -> AdminResponseBody {
     let check = authorization.map(AuthorizedRequest::capability_check);
-    let grants =
-        MountGrants::from_capabilities(|name| check.as_ref().is_some_and(|check| check.has(name)));
+    let grants = authority::grants_for(check.as_ref(), |approved, name| approved.has(name));
     match request {
         AdminRequestKind::StorageMountIssue {
             view,

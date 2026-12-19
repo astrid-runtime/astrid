@@ -580,19 +580,19 @@ impl ReplayedMountStartup {
             return Err(());
         }
         let snapshot=policy(caller,requested,transport_uid)?;
-        let effective=|name:&str| -> (allowed:bool)
-            ensures allowed==snapshot.permits(name.spec_bytes()),
-        { snapshot.allows(name.as_bytes()) };
-        let grants=crate::mount_management_authority::MountGrants::from_capabilities(effective);
-        assert(effective.ensures(("storage:mount",),grants.full));
+        let effective=|approved:&RestartMountPolicy<'a>,name:&str| -> (allowed:bool)
+            ensures allowed==approved.permits(name.spec_bytes()),
+        { approved.allows(name.as_bytes()) };
+        let grants=crate::mount_management_authority::grants_for(Some(&snapshot),effective);
+        assert(effective.ensures((&snapshot,"storage:mount",),grants.full));
         let ghost (read_cap,system_read)=choose|read:bool,system:bool|
-            effective.ensures(("storage:mount:read",),read)
-                && effective.ensures(("storage:mount:system:read",),system) && grants.read==(read || system);
+            effective.ensures((&snapshot,"storage:mount:read",),read)
+                && effective.ensures((&snapshot,"storage:mount:system:read",),system) && grants.read==(read || system);
         assert(grants.read==(snapshot.permits("storage:mount:read".spec_bytes())
             || snapshot.permits("storage:mount:system:read".spec_bytes())));
         let ghost (write_cap,system_write)=choose|write:bool,system:bool|
-            effective.ensures(("storage:mount:write",),write)
-                && effective.ensures(("storage:mount:system:write",),system) && grants.write==(write || system);
+            effective.ensures((&snapshot,"storage:mount:write",),write)
+                && effective.ensures((&snapshot,"storage:mount:system:write",),system) && grants.write==(write || system);
         assert(grants.write==(snapshot.permits("storage:mount:write".spec_bytes())
             || snapshot.permits("storage:mount:system:write".spec_bytes())));
         crate::management_caller_uid::finish_management(caller,transport_uid,retiring,after_policy)

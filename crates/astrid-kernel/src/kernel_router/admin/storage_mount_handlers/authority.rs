@@ -44,6 +44,44 @@ impl MountGrants {
     }
 }
 
+/// Derive grants from the exact authorization carried into mount dispatch.
+pub(super) fn grants_for<A,Has>(approved:Option<&A>,has:Has) -> (out:MountGrants)
+    where Has:Fn(&A,&str)->bool+Copy,
+    requires forall|a:&A,name:&str| approved==Some(a) ==> #[trigger] has.requires((a,name)),
+    ensures match approved {
+        None => !out.full && !out.read && !out.write,
+        Some(a) => {
+            &&& has.ensures((a,"storage:mount"),out.full)
+            &&& exists|read:bool,system:bool|
+                #![trigger has.ensures((a,"storage:mount:read"),read),has.ensures((a,"storage:mount:system:read"),system)]
+                has.ensures((a,"storage:mount:read"),read) && has.ensures((a,"storage:mount:system:read"),system)
+                && out.read==(read || system)
+            &&& exists|write:bool,system:bool|
+                #![trigger has.ensures((a,"storage:mount:write"),write),has.ensures((a,"storage:mount:system:write"),system)]
+                has.ensures((a,"storage:mount:write"),write) && has.ensures((a,"storage:mount:system:write"),system)
+                && out.write==(write || system)
+        },
+    },
+{
+    let Some(a)=approved else { return MountGrants {full:false,read:false,write:false}; };
+    let effective=|name:&str| -> (allowed:bool)
+        requires has.requires((a,name)),
+        ensures has.ensures((a,name),allowed),
+    { has(a,name) };
+    assert forall|name:&str| #[trigger] effective.requires((name,)) by {
+        assert(has.requires((a,name)));
+    };
+    let out=MountGrants::from_capabilities(effective);
+    assert(effective.ensures(("storage:mount",),out.full));
+    let ghost (read,system_read)=choose|read:bool,system:bool| effective.ensures(("storage:mount:read",),read)
+        && effective.ensures(("storage:mount:system:read",),system) && out.read==(read || system);
+    let ghost (write,system_write)=choose|write:bool,system:bool| effective.ensures(("storage:mount:write",),write)
+        && effective.ensures(("storage:mount:system:write",),system) && out.write==(write || system);
+    assert(has.ensures((a,"storage:mount:read"),read) && has.ensures((a,"storage:mount:system:read"),system_read));
+    assert(has.ensures((a,"storage:mount:write"),write) && has.ensures((a,"storage:mount:system:write"),system_write));
+    out
+}
+
 /// Bind the captured requester, requested mount and write authority for sync and revoke.
 #[expect(clippy::option_option, reason = "distinguish non-mount admission from a mount without a UID")]
 pub(super) fn mutation_inputs<U, K>(
