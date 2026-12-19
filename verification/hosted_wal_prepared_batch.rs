@@ -390,6 +390,18 @@ impl<T> MountReceiptDelivery<T> {
     }
 }
 
+struct MountNotifications<T> {
+    notifications: Vec<(u64, T)>,
+}
+
+impl<T> crate::group_receipt::Delivery<u64, T> for MountNotifications<T> {
+    closed spec fn sent(&self) -> Seq<(u64, T)> { self.notifications@ }
+
+    fn send(&mut self, receipt: u64, result: T) {
+        self.notifications.push((receipt, result));
+    }
+}
+
 /// Route a successful acknowledgement amid rejected peers through the
 /// modeled notification sink. The caller slot cannot consume a peer result.
 fn deliver_mount_ack_with_peers<T>(
@@ -399,17 +411,29 @@ fn deliver_mount_ack_with_peers<T>(
     ensures out == if delivered { Some(ack) } else { None },
 {
     use crate::group_receipt::{Action, Slot};
+    use vstd::std_specs::iter::IteratorSpec;
 
     let mut channel = MountReceiptDelivery {
         target, slot: Slot::Waiting,
     };
-    // Observe the native ordering one notification at a time. The source
-    // contract still has to bind each native receipt address to its submitter.
-    channel.notify(before, Err::<T, u8>(1));
+    let mut batch = vec![(before, Err::<T, u8>(1))];
     if delivered {
-        channel.notify(target, Ok(ack));
+        batch.push((target, Ok(ack)));
     }
-    channel.notify(after, Err(2));
+    batch.push((after, Err(2)));
+    let ghost submitted = batch@;
+    let mut sink = MountNotifications { notifications: Vec::new() };
+    crate::group_receipt::deliver(&mut sink, batch);
+    assert(sink.notifications@ =~= submitted);
+    let mut notices = sink.notifications.into_iter();
+    let (recipient, result) = notices.next().unwrap();
+    channel.notify(recipient, result);
+    if delivered {
+        let (recipient, result) = notices.next().unwrap();
+        channel.notify(recipient, result);
+    }
+    let (recipient, result) = notices.next().unwrap();
+    channel.notify(recipient, result);
     let Some(Action::Complete(Ok(received))) = channel.slot.poll() else { return None; };
     assert(channel.slot is Consumed);
     let repeated = channel.slot.poll();

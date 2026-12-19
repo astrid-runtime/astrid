@@ -330,12 +330,21 @@ def defects():
             ),
         ),
         (
+            "WAL mount batch discards the submitted notifications",
+            Path("verification/hosted_wal_prepared_batch.rs"),
+            lambda text: replace_once(
+                text,
+                "    crate::group_receipt::deliver(&mut sink, batch);",
+                "    crate::group_receipt::deliver(&mut sink, Vec::new());",
+            ),
+        ),
+        (
             "WAL mount watermark reports success after receipt delivery is lost",
             Path("verification/hosted_wal_prepared_batch.rs"),
             lambda text: replace_once(
                 text,
-                "    if delivered {\n        channel.notify(target, Ok(ack));",
-                "    if true {\n        channel.notify(target, Ok(ack));",
+                "    if delivered {\n        batch.push((target, Ok(ack)));",
+                "    if true {\n        batch.push((target, Ok(ack)));",
             ),
         ),
         (
