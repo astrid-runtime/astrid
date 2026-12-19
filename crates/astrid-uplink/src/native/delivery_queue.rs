@@ -75,6 +75,13 @@ pub(super) enum Receipt<T> {
     Event(T),
 }
 
+pub(super) enum Selection<T> {
+    Closed,
+    Empty,
+    Rejected,
+    Event(T),
+}
+
 spec fn weight<T>(entries: Seq<(T, usize)>) -> nat
     decreases entries.len(),
 {
@@ -155,6 +162,36 @@ impl<T> DeliveryQueue<T> {
         self.bytes = self.bytes.saturating_sub(bytes);
         Receipt::Event(event)
     }
+
+    /// Remove one entry and recheck its provenance before releasing it.
+    pub(super) fn receive_selected<Allows>(&mut self, allows: Allows) -> (result: Selection<T>)
+        where Allows: FnOnce(&T) -> bool,
+        requires old(self).contents().len() > 0 ==> allows.requires((&old(self).contents()[0].0,)),
+        ensures
+            old(self).terminal() == final(self).terminal(),
+            old(self).consistent() ==> final(self).consistent(),
+            match result {
+                Selection::Closed => old(self).terminal()
+                    && final(self).contents() == old(self).contents(),
+                Selection::Empty => !old(self).terminal() && old(self).contents().len() == 0
+                    && final(self).contents() == old(self).contents(),
+                Selection::Rejected => !old(self).terminal() && old(self).contents().len() > 0
+                    && allows.ensures((&old(self).contents()[0].0,), false)
+                    && final(self).contents() == old(self).contents().drop_first(),
+                Selection::Event(event) => !old(self).terminal() && old(self).contents().len() > 0
+                    && event == old(self).contents()[0].0 && allows.ensures((&event,), true)
+                    && final(self).contents() == old(self).contents().drop_first(),
+            },
+    {
+        match self.receive() {
+            Receipt::Closed => Selection::Closed,
+            Receipt::Empty => Selection::Empty,
+            Receipt::Event(event) => {
+                if allows(&event) { Selection::Event(event) } else { Selection::Rejected }
+            },
+        }
+    }
+
 }
 
 }

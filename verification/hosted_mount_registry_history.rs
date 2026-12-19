@@ -564,7 +564,7 @@ spec fn mount_reply_frame_body(bytes: &[u8], limit: usize, body: &[u8]) -> bool 
     &&& body@ == bytes@.subrange(4, 4 + crate::native_frame_segments::declared(bytes@))
 }
 
-fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, Cleanup, Remove, Missing, ReadAfter, Get, CopyLease, Authorize, Encode, Flush, Decode>(
+fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, Cleanup, Remove, Missing, ReadAfter, Get, CopyLease, Authorize, Encode, Allows, Flush, Decode>(
     retired: u128, allocation: u64, table: &Table, guard: &Guard, replaced: String,
     lookup: Lookup, cleanup: Cleanup, remove: Remove, missing: Missing, read_after: ReadAfter,
     Ghost(before): Ghost<Map<u128, u64>>, Ghost(expected_after): Ghost<Map<u128, u64>>,
@@ -584,7 +584,7 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     socket_uid: Option<&[u8; 32]>, current_uid: Option<&[u8; 32]>,
     captured_uid: Option<&[u8; 32]>, require_uid: bool,
     scope_live: bool, device_live: bool, flush: Flush,
-    response_topic: &str, request_id: &str, encode: Encode, decode: Decode,
+    response_topic: &str, request_id: &str, encode: Encode, allows: Allows, decode: Decode,
 ) -> (result: Result<Option<(Result<(), String>, Result<(), String>, Result<(), String>)>, String>)
     where Lookup: FnOnce(&Table, &Guard, &u128) -> Option<u64>,
         Cleanup: FnOnce(&Table, &Guard, &u64) -> Result<(), String>,
@@ -593,11 +593,13 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
         Get: FnOnce(&Table, &u128) -> Option<Row>, CopyLease: FnOnce(&Row) -> u64,
         Authorize: FnOnce(u64) -> Result<u64, String>,
         Encode: FnOnce(&RetiredMountReplies) -> Option<EncodedMountReply>,
+        Allows: FnOnce(&(Vec<u8>, Option<u64>)) -> bool,
         Flush: FnOnce() -> Result<Option<()>, u8>,
         Decode: FnOnce(&'a [u8]) -> Option<(&'a str, Option<&'a str>, RetiredMountReplies)>,
     requires
         queue.consistent(),
         ahead == queue.contents().len(),
+        forall|event: &(Vec<u8>, Option<u64>)| #[trigger] allows.requires((event,)),
         registered_writer.owner == socket_owner,
         socket.principal matches Some(principal) && principal@ == registered_writer.principal.spec_bytes(),
         socket.registration == registered_writer.registration,
@@ -672,6 +674,7 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
                 #![trigger decode.ensures((body,), Some((topic, Some(id), replies))), encode.ensures((&replies,), Some(encoded))]
                 decode.ensures((body,), Some((topic, Some(id), replies)))
                 && encode.ensures((&replies,), Some(encoded)) && body@ == encoded.1@
+                && allows.ensures((&(encoded.1, presented_publisher),), true)
                 && queue.retained() + crate::native_delivery_queue::estimated_charge(
                     Some(encoded.0.len()), response_topic.spec_bytes().len() as usize,
                     match offered.principal { Some(principal) => principal.len(), None => 0 },
@@ -797,7 +800,7 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
         received += 1;
     }
     assert(queue.contents() =~= seq![(published, charged)]);
-    let crate::native_delivery_queue::Receipt::Event((encoded, published_stamp)) = queue.receive()
+    let crate::native_delivery_queue::Selection::Event((encoded, published_stamp)) = queue.receive_selected(allows)
     else {
         return Ok(None);
     };
@@ -849,6 +852,7 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
             #![trigger decode.ensures((frame,), Some((topic, Some(id), *selected))), encode.ensures((selected,), Some(emitted))]
             decode.ensures((frame,), Some((topic, Some(id), *selected)))
             && encode.ensures((selected,), Some(emitted)) && frame@ == emitted.1@
+            && allows.ensures((&(emitted.1, presented_publisher),), true)
             && retained + crate::native_delivery_queue::estimated_charge(
                 Some(emitted.0.len()), response_topic.spec_bytes().len() as usize, principal_bytes,
             ) <= queue_budget

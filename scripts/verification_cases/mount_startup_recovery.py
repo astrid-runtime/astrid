@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "native queue releases a frame after its provenance check rejects it",
+        Path("crates/astrid-uplink/src/native/delivery_queue.rs"),
+        lambda text: replace_once(
+            text,
+            "if allows(&event) { Selection::Event(event) } else { Selection::Rejected }",
+            "if allows(&event) { Selection::Event(event) } else { Selection::Event(event) }",
+        ),
+    )
+    yield (
         "retired mount reply bypasses the socket writer binding",
         Path("verification/hosted_mount_registry_history.rs"),
         lambda text: replace_once(

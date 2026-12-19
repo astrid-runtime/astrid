@@ -4,7 +4,7 @@ use astrid_core::PrincipalUid;
 use astrid_events::ipc::DeviceStamp;
 use std::collections::HashMap;
 
-use super::delivery_queue::{DeliveryQueue, Receipt, frame_charge};
+use super::delivery_queue::{DeliveryQueue, Selection, frame_charge};
 use super::reply_claim::Phase;
 use std::sync::{Arc, Mutex, RwLock, Weak};
 
@@ -843,15 +843,14 @@ impl EgressQueue {
                     .state
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                match state.events.receive() {
-                    Receipt::Event(event) => {
-                        if queued_response_producer_allows(&event.event) {
-                            return Ok(AdmittedFrame(event));
-                        }
-                        continue;
-                    },
-                    Receipt::Closed => return Err(RecvError::Lagged),
-                    Receipt::Empty => {},
+                match state
+                    .events
+                    .receive_selected(|frame| queued_response_producer_allows(&frame.event))
+                {
+                    Selection::Event(event) => return Ok(AdmittedFrame(event)),
+                    Selection::Rejected => continue,
+                    Selection::Closed => return Err(RecvError::Lagged),
+                    Selection::Empty => {},
                 }
             }
             ready.await;
@@ -864,14 +863,14 @@ impl EgressQueue {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         loop {
-            match state.events.receive() {
-                Receipt::Event(event) => {
-                    if queued_response_producer_allows(&event.event) {
-                        return Ok(AdmittedFrame(event));
-                    }
-                },
-                Receipt::Closed => return Err(TryRecvError::Lagged),
-                Receipt::Empty => return Err(TryRecvError::Empty),
+            match state
+                .events
+                .receive_selected(|frame| queued_response_producer_allows(&frame.event))
+            {
+                Selection::Event(event) => return Ok(AdmittedFrame(event)),
+                Selection::Rejected => {},
+                Selection::Closed => return Err(TryRecvError::Lagged),
+                Selection::Empty => return Err(TryRecvError::Empty),
             }
         }
     }
