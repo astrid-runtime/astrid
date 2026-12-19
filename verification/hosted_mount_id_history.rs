@@ -332,21 +332,38 @@ fn replay_post_restart_reservations(
     Some((first, later))
 }
 
-/// Feed the bytes selected by the cold System watermark component into
-/// repeated-boot replay without substituting a separately supplied sequence.
-fn replay_reservations_from_retained_watermark<P: Ord, Load>(
+/// Replay from the System watermark selected by the exact acknowledged
+/// journal frame and the retained arena.
+#[verifier::spinoff_prover]
+fn replay_reservations_from_retained_watermark<P: Ord, D, C, H, Load, W>(
     namespace: u64, initial: u64, first_attempts: &[ReservationAttempt],
     recovered: &crate::hosted_recovered_roots::Loaded<P>,
     graph: &crate::hosted_kv_root_publication::Graph<P>, system: &P, load: Load,
     scheme: crate::root_wire::Scheme,
+    ack: crate::commit_outcome::Acknowledged<crate::group_receipt::Publication<crate::ArenaLocation, W>>,
+    frame: crate::ArenaLocation, limit: u64,
+    Ghost(journal): Ghost<Seq<u8>>, Ghost(journal_body): Ghost<Seq<u8>>,
+    Ghost(decode): Ghost<D>, Ghost(recode): Ghost<C>, Ghost(hash): Ghost<H>,
     Ghost(image): Ghost<Seq<u8>>, Ghost(index): Ghost<Map<ObjectId, crate::ArenaLocation>>,
     predecessor: &crate::delta_writer::DeltaPredecessor,
     totals: crate::checkpoint_totals::NodeTotals, version: crate::ObjectFormatVersion,
     Ghost(rows): Ghost<Seq<crate::delta_mutation::Mutation>>, Ghost(expected): Ghost<Seq<u8>>,
     later_attempts: &[ReservationAttempt],
 ) -> (out: Result<Option<(Vec<(u64, u128)>, Vec<(u64, u128)>)>, ()>)
-    where Load: Fn(&P, ObjectId) -> Result<std::sync::Arc<crate::ObjectRecord>, ()> + Copy,
+    where D: Fn(&[u8]) -> Option<P>, C: Fn(&P) -> Vec<u8>,
+        H: Fn([u8; 8], u64, &[u8]) -> [u8; 32],
+        Load: Fn(&P, ObjectId) -> Result<std::sync::Arc<crate::ObjectRecord>, ()> + Copy,
     requires
+        recovered.journal@ matches Some((_, bytes)) && bytes == journal,
+        crate::hosted_journal_scan::recovered(
+            recovered.history@, journal, recovered.end, limit, scheme, decode, recode, hash),
+        ack.binding().1 == Some(crate::group_receipt::Publication::Journal(frame)),
+        recovered.history@[*system] == (ack.binding().0.binding().0, frame.offset),
+        frame.payload_len == journal_body.len(),
+        frame.offset as int + 52 + frame.payload_len <= journal.len(),
+        journal.subrange(frame.offset as int, frame.offset as int + 52 + frame.payload_len)
+            == crate::arena_frame::header_bytes(crate::arena_frame::ROOT_MAGIC,
+                crate::arena_frame::FRAME_VERSION, frame.payload_len, frame.checksum) + journal_body,
         crate::hosted_recovered_roots::retained(recovered, image, index, scheme),
         vstd::laws_cmp::obeys_cmp::<P>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<P>(),
         recovered.history@.contains_key(*system),
@@ -367,6 +384,10 @@ fn replay_reservations_from_retained_watermark<P: Ord, Load>(
         rows[0].value matches Some(crate::checkpoint_value::ValueSlot::Inline(value))
             && value@ == expected && expected.len() == 16,
     ensures
+        out.is_ok() ==> crate::frame_scan::authentic(
+            journal, frame.offset, journal_body, crate::arena_frame::ROOT_MAGIC,
+            crate::arena_frame::FRAME_VERSION, limit, hash)
+            && frame.offset as int + 52 + frame.payload_len <= recovered.end,
         out.is_ok() ==> out.ok().unwrap().is_some() == match decoded_mount_watermark(expected) {
             Some((owner, recovered)) => owner == namespace
                 && reservation_frontier(first_attempts@, first_attempts@.len(), namespace, initial) <= recovered,
@@ -377,6 +398,12 @@ fn replay_reservations_from_retained_watermark<P: Ord, Load>(
             ==> (#[trigger] first@[i]).0 < (#[trigger] later@[j]).0
                 && first@[i].1 != later@[j].1,
 {
+    proof {
+        crate::hosted_recovered_roots::acknowledged_owner_frame(
+            recovered.history@, journal, recovered.end, limit, scheme,
+            decode, recode, hash, *system, ack, frame, journal_body,
+        );
+    }
     let bytes = crate::hosted_kv_root_publication::read_watermark_row_from_retained_arena(
         recovered, graph, system, load, predecessor, totals, version, scheme,
         Ghost(image), Ghost(index), Ghost(rows), Ghost(expected),

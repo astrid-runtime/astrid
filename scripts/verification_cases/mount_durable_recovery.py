@@ -10,6 +10,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "reservation replay drops the acknowledged System frame relation",
+            Path("verification/hosted_mount_id_history.rs"),
+            lambda text: replace_once(
+                text,
+                "        recovered.history@[*system] == (ack.binding().0.binding().0, frame.offset),\n",
+                "",
+            ),
+        ),
+        (
             "cold watermark reservation replay discards the recovered row",
             Path("verification/hosted_mount_id_history.rs"),
             lambda text: replace_once(
