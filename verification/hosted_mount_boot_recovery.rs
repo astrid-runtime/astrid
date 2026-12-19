@@ -844,21 +844,25 @@ proof fn matching_slot_position_is_same_publication(
 
 /// A locked observation of a retained slot can refine Tokio's direct
 /// receive branch. Its distance from the cursor follows from the common
-/// tail and the ring bound.
-proof fn retained_slot_matches_receiver(
+/// tail and the ring bound. The event held in the slot comes from the
+/// publication at the receiver cursor.
+proof fn retained_slot_matches_receiver<Event>(
     slot_position: u64, cursor_position: u64,
     slot: int, cursor: int, tail: int, capacity: u64,
+    publications: Map<int, Event>, received: Event,
 )
     requires
         0 <= slot < tail,
         tail - capacity <= slot,
         0 <= cursor <= tail,
         tail - cursor <= u64::MAX,
+        publications.contains_key(slot), received == publications[slot],
         slot_position == slot % (u64::MAX as int + 1),
         cursor_position == cursor % (u64::MAX as int + 1),
     ensures
         slot_position == cursor_position ==> slot == cursor
-            && 0 < tail - cursor <= capacity,
+            && 0 < tail - cursor <= capacity
+            && publications.contains_key(cursor) && received == publications[cursor],
 {
     if slot_position == cursor_position {
         matching_slot_position_is_same_publication(slot, cursor);
