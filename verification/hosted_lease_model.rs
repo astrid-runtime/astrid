@@ -801,6 +801,35 @@ fn bind_after_exclusive_mount_reservation<Listener, Error, Bind>(
     bind(claimed)
 }
 
+// The native reservation checks and the listener bind must use the
+// same selected resource. Neither callback errors nor an occupied
+// resource can produce a bound listener.
+fn reserve_native_mount_then_bind<E, Listener, Ensure, Create, Bind>(
+    parent: u64, resource: u64, ensure_parent: Ensure, create: Create, bind: Bind,
+) -> (listener: Result<Listener, E>)
+    where Ensure: FnOnce(&u64) -> Result<(), E>,
+        Create: FnOnce(&u64) -> Result<(), E>,
+        Bind: FnOnce(u64) -> Result<Listener, E>,
+    requires
+        ensure_parent.requires((&parent,)),
+        ensure_parent.ensures((&parent,), Ok(())) ==> create.requires((&resource,)),
+        ensure_parent.ensures((&parent,), Ok(()))
+            && create.ensures((&resource,), Ok(())) ==> bind.requires((resource,)),
+    ensures
+        listener.is_ok() ==> ensure_parent.ensures((&parent,), Ok(()))
+            && create.ensures((&resource,), Ok(()))
+            && bind.ensures((resource,), listener),
+        listener matches Err(error) ==>
+            ensure_parent.ensures((&parent,), Err(error))
+            || (ensure_parent.ensures((&parent,), Ok(()))
+                && (create.ensures((&resource,), Err(error))
+                    || (create.ensures((&resource,), Ok(()))
+                        && bind.ensures((resource,), Err(error))))),
+{
+    crate::mount_reservation::reserve_resource(&parent, &resource, ensure_parent, create)?;
+    bind(resource)
+}
+
 // A reservation refusal returns the exact listener even when retirement
 // races with publication. The checked publisher can therefore use that
 // same listener as its rollback subject.
