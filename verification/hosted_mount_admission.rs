@@ -468,9 +468,9 @@ fn windows_endpoint_witness<E>(
 }
 
 // An individual probe cannot authorize removal on presence or error.
-fn windows_pipe_probe_hands_off_absence(
-    observation: Result<bool,u8>, lease:u64,
-) -> (outcome: Result<Option<u64>,u8>)
+fn windows_pipe_probe_hands_off_absence<L>(
+    observation: Result<bool, u8>, lease: L,
+) -> (outcome: Result<Option<L>, u8>)
     ensures outcome == match observation {
         Ok(false) => Ok(Some(lease)), Ok(true) => Ok(None), Err(error) => Err(error),
     },
@@ -485,9 +485,9 @@ fn windows_pipe_probe_hands_off_absence(
 
 // The blocking probe contributes absence only when it completed and the
 // native observation reported absence. Worker and native errors are distinct.
-fn windows_blocking_probe_hands_off_absence<JoinError>(
-    joined: Result<Result<bool, u8>, JoinError>, lease: u64, join_error: u8,
-) -> (witness: Result<Option<u64>, u8>)
+fn windows_blocking_probe_hands_off_absence<JoinError, L>(
+    joined: Result<Result<bool, u8>, JoinError>, lease: L, join_error: u8,
+) -> (witness: Result<Option<L>, u8>)
     ensures witness == match joined {
         Ok(Ok(false)) => Ok(Some(lease)),
         Ok(Ok(true)) => Ok(None),
@@ -530,9 +530,9 @@ fn windows_endpoint_wait_witness<E, Elapsed>(
 
 // A finite prefix of the bounded wait either reaches the first terminal
 // observation or has seen only presence. In the latter case it has no receipt.
-fn windows_endpoint_probe_prefix(
-    samples: &[Result<Result<bool, u8>, u8>], lease: u64, join_error: u8,
-) -> (out: Option<(usize, Result<u64, u8>)>)
+fn windows_endpoint_probe_prefix<L: Copy>(
+    samples: &[Result<Result<bool, u8>, u8>], lease: L, join_error: u8,
+) -> (out: Option<(usize, Result<L, u8>)>)
     ensures
         match out {
             None => forall|i: int| 0 <= i < samples.len() ==> #[trigger] samples@[i] == Ok(Ok(true)),
@@ -562,6 +562,68 @@ fn windows_endpoint_probe_prefix(
         }
     }
     None
+}
+
+// Convert the first terminal blocking-probe observation to the exact nested
+// wait result. A prefix containing only presence can end only by timeout.
+pub(super) fn windows_endpoint_wait_from_prefix(
+    samples: &[Result<Result<bool, u8>, u8>], join_error: u8,
+) -> (wait: Result<Result<(), u8>, ()>)
+    ensures
+        (forall|i: int| 0 <= i < samples.len() ==> #[trigger] samples@[i] == Ok(Ok(true))) ==> wait == Err(()),
+        wait == Ok(Ok(())) ==> exists|i: int|
+            0 <= i < samples.len() && #[trigger] samples@[i] == Ok(Ok(false))
+            && (forall|prior: int| 0 <= prior < i ==> #[trigger] samples@[prior] == Ok(Ok(true))),
+        forall|i: int| 0 <= i < samples.len()
+            && (forall|prior: int| 0 <= prior < i ==> #[trigger] samples@[prior] == Ok(Ok(true)))
+            ==> match #[trigger] samples@[i] {
+                Ok(Ok(false)) => wait == Ok(Ok(())),
+                Ok(Err(error)) => wait == Ok(Err(error)),
+                Err(_) => wait == Ok(Err(join_error)),
+                Ok(Ok(true)) => true,
+            },
+{
+    let terminal = windows_endpoint_probe_prefix(samples, (), join_error);
+    let wait = match terminal {
+        Some((_, Ok(()))) => Ok(Ok(())),
+        Some((_, Err(error))) => Ok(Err(error)),
+        None => Err(()),
+    };
+    proof {
+        if let Some((j, result)) = terminal {
+            assert(samples@[j as int] != Ok(Ok(true)));
+            if wait == Ok(Ok(())) {
+                assert(result.is_ok());
+                assert(samples@[j as int] == Ok(Ok(false)));
+                assert(exists|i: int| 0 <= i < samples.len() && #[trigger] samples@[i] == Ok(Ok(false))
+                    && (forall|prior: int| 0 <= prior < i ==> #[trigger] samples@[prior] == Ok(Ok(true)))) by {
+                    assert(samples@[j as int] == Ok(Ok(false)));
+                }
+            }
+        }
+        assert forall|i: int| 0 <= i < samples.len()
+            && (forall|prior: int| 0 <= prior < i ==> #[trigger] samples@[prior] == Ok(Ok(true)))
+            implies match #[trigger] samples@[i] {
+                Ok(Ok(false)) => wait == Ok(Ok(())),
+                Ok(Err(error)) => wait == Ok(Err(error)),
+                Err(_) => wait == Ok(Err(join_error)),
+                Ok(Ok(true)) => true,
+            } by {
+            if samples@[i] != Ok(Ok(true)) {
+                match terminal {
+                    None => { assert(samples@[i] == Ok(Ok(true))); },
+                    Some((j, _)) => {
+                        if i < j {
+                            assert(samples@[i] == Ok(Ok(true)));
+                        } else if j < i {
+                            assert(samples@[j as int] == Ok(Ok(true)));
+                        }
+                    },
+                }
+            }
+        }
+    }
+    wait
 }
 
 // Interpret a captured wait trace through the same timeout and witness

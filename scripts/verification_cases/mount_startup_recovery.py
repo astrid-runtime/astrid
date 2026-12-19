@@ -25,6 +25,19 @@ def defects():
         ),
     )
     yield (
+        "Windows mount wait acknowledges absence after an all-present probe prefix",
+        Path("verification/hosted_mount_admission.rs"),
+        lambda text: replace_once(
+            text,
+            "        Some((_, Ok(()))) => Ok(Ok(())),\n"
+            "        Some((_, Err(error))) => Ok(Err(error)),\n"
+            "        None => Err(()),",
+            "        Some((_, Ok(()))) => Ok(Ok(())),\n"
+            "        Some((_, Err(error))) => Ok(Err(error)),\n"
+            "        None => Ok(Ok(())),",
+        ),
+    )
+    yield (
         "mount retirement overwrites the selected endpoint timeout error",
         Path("verification/hosted_mount_retirement_receipts.rs"),
         lambda text: replace_once(
