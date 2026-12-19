@@ -302,11 +302,10 @@ fn retire_only_under_the_registry_guard<Table, Guard, Observe, Cleanup, Remove>(
     ensures registry != locked_registry ==> out == Err(foreign),
         out.is_ok() ==> registry == locked_registry && out == Ok(id),
 {
-    if !crate::mount_reservation::admits_registry_guard(registry == locked_registry) {
-        return Err(foreign);
-    }
-    crate::mount_retirement::observe_locked_cleanup_and_acknowledge(
-        table, guard, id, lease, observe, replaced, cleanup, remove,
+    let matches = crate::mount_reservation::admits_registry_guard(registry == locked_registry);
+    crate::mount_retirement::cleanup_under_owning_registry_guard(
+        matches, table, guard, id, lease, observe, replaced, cleanup, remove,
+        |_: &u128| -> (error: String) ensures error == foreign { foreign },
     )
 }
 

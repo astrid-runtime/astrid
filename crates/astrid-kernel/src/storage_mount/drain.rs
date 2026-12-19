@@ -154,14 +154,12 @@ fn remove_drained_lease(
     let issues = kernel.map(|kernel| kernel.pending_mount_issues.lock());
     let table = kernel.map(|kernel| &kernel.storage_mounts);
     let registry_guard = table.zip(issues.as_ref());
-    if let Some((table, guard)) = registry_guard
-        && !table.owns_guard(guard)
-    {
-        return Err(format!(
-            "storage mount {id} retirement has a foreign reservation guard"
-        ));
-    }
-    lease_authority::retirement::observe_locked_cleanup_and_acknowledge(
+    let guard_matches = match registry_guard {
+        Some((table, guard)) => table.owns_guard(guard),
+        None => kernel.is_none(),
+    };
+    lease_authority::retirement::cleanup_under_owning_registry_guard(
+        guard_matches,
         &table,
         &registry_guard,
         id,
@@ -201,6 +199,7 @@ fn remove_drained_lease(
                 || format!("storage mount {id} remained registered after removal"),
             )
         },
+        |id| format!("storage mount {id} retirement has a foreign reservation guard"),
     )
     .map(|mount_id| MountRevocation { mount_id })
 }

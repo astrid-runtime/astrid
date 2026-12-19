@@ -8,10 +8,10 @@ from .common import replace_once
 def defects():
     yield (
         "mount retirement proceeds under a foreign reservation guard",
-        Path("verification/hosted_mount_retirement_receipts.rs"),
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
         lambda text: replace_once(
             text,
-            "    if !crate::mount_reservation::admits_registry_guard(registry == locked_registry) {",
+            "    if !guard_matches {",
             "    if false {",
         ),
     )

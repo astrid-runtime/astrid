@@ -630,6 +630,32 @@ pub(crate) fn observe_locked_cleanup_and_acknowledge<Table, G, I, L, Observe, Cl
     )
 }
 
+/// Reject a mismatched registry guard before any retirement callback runs.
+#[expect(clippy::too_many_arguments, reason = "keep each guarded retirement operation explicit")]
+pub(crate) fn cleanup_under_owning_registry_guard<Table, G, I, L, Observe, Cleanup, Remove, Foreign>(
+    guard_matches: bool, table: &Table, guard: &G, id: I, lease: &L,
+    observe: Observe, replaced: String, cleanup: Cleanup, remove: Remove, foreign: Foreign,
+) -> (out: Result<I, String>)
+    where Observe: FnOnce(&Table, &G, &I, &L) -> RegistryObservation,
+        Cleanup: FnOnce(&Table, &G, &L) -> Result<(), String>,
+        Remove: FnOnce(&Table, &G, &I, &L) -> Result<(), String>,
+        Foreign: FnOnce(&I) -> String,
+    requires
+        !guard_matches ==> foreign.requires((&id,)),
+        guard_matches ==> observe.requires((table, guard, &id, lease))
+            && cleanup.requires((table, guard, lease)),
+        guard_matches && cleanup.ensures((table, guard, lease), Ok(()))
+            ==> remove.requires((table, guard, &id, lease)),
+    ensures
+        !guard_matches ==> (out matches Err(error) && foreign.ensures((&id,), error)),
+        out.is_ok() ==> guard_matches && out == Ok(id),
+{
+    if !guard_matches {
+        return Err(foreign(&id));
+    }
+    observe_locked_cleanup_and_acknowledge(table, guard, id, lease, observe, replaced, cleanup, remove)
+}
+
 /// Pass both cleanup paths from the retired lease to the same removal.
 pub(crate) fn remove_selected_paths<'a, L, P, R, Paths, Remove>(
     lease: &'a L, paths: Paths, remove: Remove,
