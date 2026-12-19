@@ -151,11 +151,19 @@ fn remove_drained_lease(
     state: &Arc<StorageMountLeaseState>,
 ) -> Result<MountRevocation, String> {
     // Keep path cleanup ordered against reserving the same mount ID again.
-    let table = kernel.map(|kernel| &kernel.storage_mounts);
     let issues = kernel.map(|kernel| kernel.pending_mount_issues.lock());
+    let table = kernel.map(|kernel| &kernel.storage_mounts);
+    let registry_guard = table.zip(issues.as_ref());
+    if let Some((table, guard)) = registry_guard
+        && !table.owns_guard(guard)
+    {
+        return Err(format!(
+            "storage mount {id} retirement has a foreign reservation guard"
+        ));
+    }
     lease_authority::retirement::observe_locked_cleanup_and_acknowledge(
         &table,
-        &issues,
+        &registry_guard,
         id,
         state,
         |table, _, key, selected| match table {
@@ -178,8 +186,8 @@ fn remove_drained_lease(
             )
             .map_err(|error| format!("clean up storage mount {id}: {error}"))
         },
-        |table, issues, id, retired| {
-            let Some((table, guard)) = table.zip(issues.as_ref()) else {
+        |_, registry_guard, id, retired| {
+            let Some((table, guard)) = *registry_guard else {
                 return Ok(());
             };
             lease_authority::retirement::confirm_locked_registry_retirement(

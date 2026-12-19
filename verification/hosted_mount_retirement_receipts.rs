@@ -285,6 +285,31 @@ pub(crate) fn observed_native_retirement_leaves_key_absent<Table, Guard, Lookup,
     Ok((retired, None))
 }
 
+// A foreign reservation guard cannot observe or clean the selected paths.
+fn retire_only_under_the_registry_guard<Table, Guard, Observe, Cleanup, Remove>(
+    table: &Table, guard: &Guard, registry: u64, locked_registry: u64,
+    id: u128, lease: &u64, observe: Observe, cleanup: Cleanup, remove: Remove,
+    foreign: String, replaced: String,
+) -> (out: Result<u128, String>)
+    where Observe: FnOnce(&Table, &Guard, &u128, &u64) -> crate::mount_retirement::RegistryObservation,
+        Cleanup: FnOnce(&Table, &Guard, &u64) -> Result<(), String>,
+        Remove: FnOnce(&Table, &Guard, &u128, &u64) -> Result<(), String>,
+    requires
+        registry == locked_registry ==> observe.requires((table, guard, &id, lease)),
+        registry == locked_registry ==> cleanup.requires((table, guard, lease)),
+        registry == locked_registry && cleanup.ensures((table, guard, lease), Ok(()))
+            ==> remove.requires((table, guard, &id, lease)),
+    ensures registry != locked_registry ==> out == Err(foreign),
+        out.is_ok() ==> registry == locked_registry && out == Ok(id),
+{
+    if !crate::mount_reservation::admits_registry_guard(registry == locked_registry) {
+        return Err(foreign);
+    }
+    crate::mount_retirement::observe_locked_cleanup_and_acknowledge(
+        table, guard, id, lease, observe, replaced, cleanup, remove,
+    )
+}
+
 // Model DashMap's conditional removal while its shard is held.
 // The write-side predicate selects an allocation, not just a key.
 proof fn conditional_mount_removal_preserves_unselected_entries<L>(

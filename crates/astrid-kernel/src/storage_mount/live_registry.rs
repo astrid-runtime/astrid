@@ -41,13 +41,17 @@ impl LiveMounts {
         self.entries.iter()
     }
 
+    pub(super) fn owns_guard(&self, guard: &ReservationGuard<'_>) -> bool {
+        super::lease_authority::reservation::admits_registry_guard(
+            guard.belongs_to(&self.reservations),
+        )
+    }
+
     pub(super) fn bind_writer<'a>(
         &'a self,
         reservations: &'a mut ReservationGuard<'_>,
     ) -> Option<(&'a mut Reservations, LiveMountWriter<'a>)> {
-        if !super::lease_authority::reservation::admits_registry_guard(
-            reservations.belongs_to(&self.reservations),
-        ) {
+        if !self.owns_guard(reservations) {
             return None;
         }
         Some((reservations, LiveMountWriter { table: self }))
@@ -59,9 +63,7 @@ impl LiveMounts {
         id: &StorageMountId,
         selected: &Lease,
     ) -> bool {
-        if !super::lease_authority::reservation::admits_registry_guard(
-            reservations.belongs_to(&self.reservations),
-        ) {
+        if !self.owns_guard(reservations) {
             return false;
         }
         super::lease_authority::retirement::remove_from_live_table(
