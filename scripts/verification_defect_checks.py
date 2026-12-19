@@ -83,6 +83,8 @@ def verify(verus: str, tree: Path) -> tuple[int, str]:
             "--edition=2024",
             "--crate-type=lib",
             "--no-cheating",
+            "--triggers-mode",
+            "silent",
             ENTRY.as_posix(),
         ],
         cwd=tree,

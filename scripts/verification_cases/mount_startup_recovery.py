@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "retired mount reply skips a queued predecessor",
+        Path("verification/hosted_mount_registry_history.rs"),
+        lambda text: replace_once(
+            text,
+            "    while received < ahead",
+            "    while received < ahead.saturating_sub(1)",
+        ),
+    )
+    yield (
         "retired mount reply bypasses the native queue byte budget",
         Path("verification/hosted_mount_registry_history.rs"),
         lambda text: replace_once(
@@ -450,7 +459,7 @@ def defects():
     yield (
         "volume recovery seek reports success without installing the position",
         Path("crates/astrid-storage/src/volume/read_cursor.rs"),
-        lambda text: replace_once(text, "    *cursor=at;", "    let _=cursor;"),
+        lambda text: replace_once(text, "    *cursor = at;", "    let _ = cursor;"),
     )
     yield (
         "live recovery accepts a seek that reports the wrong position",

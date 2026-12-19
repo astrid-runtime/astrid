@@ -12,10 +12,8 @@ pub(super) fn seek<E,Invalid:FnOnce()->E>(cursor:&mut u64,base:u64,delta:i64,inv
             && !(0<=base as int+delta<=u64::MAX),
         out.is_ok() == (0<=base as int+delta<=u64::MAX),
 {
-    let next=base as i128+delta as i128;
-    if next<0 || next>u64::MAX as i128 { return Err(invalid()); }
-    let at=next as u64;
-    *cursor=at;
+    let Some(at) = base.checked_add_signed(delta) else { return Err(invalid()); };
+    *cursor = at;
     Ok(at)
 }
 
