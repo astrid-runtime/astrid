@@ -12,8 +12,8 @@ def defects():
             Path("verification/hosted_broker_reply.rs"),
             lambda text: replace_once(
                 text,
-                "        live, retired, acknowledged, watermark.sequence, admissions,",
-                "        live, retired, acknowledged, watermark.sequence.saturating_sub(1), admissions,",
+                "        live, retired, namespace, acknowledged, watermark.namespace, watermark.sequence,",
+                "        live, retired, namespace, acknowledged, watermark.namespace, watermark.sequence.saturating_sub(1),",
             ),
         ),
         (
