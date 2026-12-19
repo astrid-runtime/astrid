@@ -304,6 +304,36 @@ fn offer_native_mount_frame<'a, Encode>(
     Some(bytes)
 }
 
+/// Offer bytes only from the exact success payload of the requested retirement.
+fn offer_native_mount_revocation_frame<'a, Encode>(
+    requested: u64, reply: Option<Result<u64, String>>,
+    scope_live: bool, device_live: bool,
+    prefix: &'a [u8; 4], body: &'a [u8], header_written: usize, body_written: usize,
+    encode: Encode,
+) -> (offer: Option<&'a [u8]>)
+    where Encode: FnOnce(u64) -> &'a [u8],
+    requires
+        header_written <= 4, body_written <= body.len(), body_written != 0 ==> header_written == 4,
+        scope_live && device_live && (reply matches Some(Ok(id)) && id == requested)
+            ==> encode.requires((requested,))
+                && forall|bytes: &'a [u8]| #[trigger] encode.ensures((requested,), bytes)
+                    ==> bytes@ == body@,
+    ensures
+        offer.is_some() == ((reply matches Some(Ok(id)) && id == requested)
+            && scope_live && device_live && (header_written < 4 || body_written < body.len())),
+        offer matches Some(bytes) ==> bytes@ == (if header_written == 4 {
+            body@.skip(body_written as int)
+        } else {
+            prefix@.skip(header_written as int)
+        }) && exists|encoded: &'a [u8]| encode.ensures((requested,), encoded) && encoded@ == body@,
+{
+    let Some(Ok(id)) = reply else { return None; };
+    if id != requested { return None; }
+    offer_native_mount_frame(
+        Some(id), scope_live, device_live, prefix, body, header_written, body_written, encode,
+    )
+}
+
 /// An authorized issuance reply offers the exact frame suffix at the
 /// cursor of the active header or body segment.
 fn offer_native_mount_issuance_frame<'a, Encode>(

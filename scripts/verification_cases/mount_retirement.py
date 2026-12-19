@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "native revocation frame ignores the requested receipt identity",
+            Path("verification/hosted_broker_reply.rs"),
+            lambda text: replace_once(
+                text,
+                "    if id != requested { return None; }",
+                "    if id == requested { return None; }",
+            ),
+        ),
+        (
             "native revocation reply substitutes the original issuer for the caller",
             Path("verification/hosted_broker_reply.rs"),
             lambda text: replace_once(
