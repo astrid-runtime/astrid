@@ -116,19 +116,24 @@ where
         header: &TreeHeader<P>,
         key: &[u8],
     ) -> StorageResult<Option<Vec<u8>>> {
-        super::related_selection::read_projected(&header.overlay, key, |key| {
-            super::related_selection::read_checkpoint(
-                self,
-                header.tree,
-                header.boundary,
-                key,
-                |certificate| certificate.root(),
-                |context, _tree, key, certificate| {
-                    context.read_certified_tree_value(header, key, certificate)
-                },
-                TreeContext::get,
-            )
-        })
+        super::related_selection::read_captured_projection(
+            header,
+            key,
+            |header| &header.overlay,
+            |header, key| {
+                super::related_selection::read_checkpoint(
+                    self,
+                    header.tree,
+                    header.boundary,
+                    key,
+                    |certificate| certificate.root(),
+                    |context, _tree, key, certificate| {
+                        context.read_certified_tree_value(header, key, certificate)
+                    },
+                    TreeContext::get,
+                )
+            },
+        )
     }
 
     /// Live principal bound to this context.

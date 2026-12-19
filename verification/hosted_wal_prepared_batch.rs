@@ -449,6 +449,14 @@ spec fn decode_watermark_observation(row: Result<Option<Vec<u8>>, u8>) -> Result
     }
 }
 
+fn watermark_header_overlay<'a>(
+    header: &(u64, RootState, &'a crate::overlay::OverlayMap),
+) -> (rows: &'a crate::overlay::OverlayMap)
+    ensures rows == header.2,
+{
+    header.2
+}
+
 /// Release the advancing watermark only through the root and descriptor
 /// returned by the checked WAL publication.
 fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, Checkpoint>(
@@ -509,15 +517,26 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, Checkpoint>
     let address = crate::encoding::composite(b"system:control:mount-watermark", b"sequence-v1");
     assert(address@ == crate::hosted_mount_generation::mount_watermark_address());
     let key = address.as_slice();
-    let observed = crate::related_selection::read_projected(
-        overlay, key,
-        |key: &[u8]| -> (out: Result<Option<Vec<u8>>, u8>)
-            requires key@ == crate::hosted_mount_generation::mount_watermark_address(),
-                checkpoint.requires((&system, previous, key)),
-            ensures checkpoint.ensures((&system, previous, key), out),
-        { checkpoint(&system, previous, key) },
+    let header = (system, previous, overlay);
+    let select_overlay = watermark_header_overlay;
+    let read_checkpoint = |header: &(u64, RootState, &crate::overlay::OverlayMap), key: &[u8]|
+        -> (out: Result<Option<Vec<u8>>, u8>)
+        requires header.0 == system, header.1 == previous,
+            checkpoint.requires((&header.0, header.1, key)),
+        ensures checkpoint.ensures((&header.0, header.1, key), out),
+    { checkpoint(&header.0, header.1, key) };
+    let observed = crate::related_selection::read_captured_projection(
+        &header, key, select_overlay, read_checkpoint,
     );
     proof {
+        let actual = choose|rows: &crate::overlay::OverlayMap|
+            #[trigger] select_overlay.ensures((&header,), rows)
+            && match rows.value_at(key@) {
+                None => read_checkpoint.ensures((&header, key), observed),
+                Some(None) => observed == Ok(None),
+                Some(Some(value)) => observed matches Ok(Some(bytes)) && bytes@ == value@,
+            };
+        assert(actual == overlay);
         match overlay.value_at(address@) {
             None => {
                 assert(key@ == crate::hosted_mount_generation::mount_watermark_address());

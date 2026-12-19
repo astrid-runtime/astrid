@@ -76,6 +76,40 @@ pub(super) fn read_projected<Read, E>(
     )
 }
 
+/// Read the overlay and checkpoint through the same captured header.
+pub(super) fn read_captured_projection<'a, Header, Overlay, Checkpoint, E>(
+    header: &'a Header, key: &[u8], overlay: Overlay, checkpoint: Checkpoint,
+) -> (out: Result<Option<Vec<u8>>, E>)
+    where Overlay: FnOnce(&'a Header) -> &'a OverlayMap,
+        Checkpoint: FnOnce(&'a Header, &[u8]) -> Result<Option<Vec<u8>>, E>,
+    requires overlay.requires((header,)),
+        forall|rows: &'a OverlayMap| #[trigger] overlay.ensures((header,), rows)
+            && rows.value_at(key@).is_none() ==> checkpoint.requires((header, key)),
+    ensures exists|rows: &'a OverlayMap| #[trigger] overlay.ensures((header,), rows)
+        && match rows.value_at(key@) {
+            None => checkpoint.ensures((header, key), out),
+            Some(None) => out == Ok(None),
+            Some(Some(value)) => out matches Ok(Some(bytes)) && bytes@ == value@,
+        },
+{
+    let rows = overlay(header);
+    let out = read_projected(rows, key,
+        |key_at: &[u8]| -> (out: Result<Option<Vec<u8>>, E>)
+            requires checkpoint.requires((header, key_at)),
+            ensures checkpoint.ensures((header, key_at), out),
+        { checkpoint(header, key_at) },
+    );
+    assert(exists|actual: &'a OverlayMap| #[trigger] overlay.ensures((header,), actual)
+        && match actual.value_at(key@) {
+            None => checkpoint.ensures((header, key), out),
+            Some(None) => out == Ok(None),
+            Some(Some(value)) => out matches Ok(Some(bytes)) && bytes@ == value@,
+        }) by {
+        assert(overlay.ensures((header,), rows));
+    }
+    out
+}
+
 /// Select only a certificate for the exact captured checkpoint tree.
 pub(super) fn checkpoint_certificate<C, Root: FnOnce(&C) -> Option<super::ObjectId>>(
     tree: Option<super::ObjectId>, boundary: Option<C>, root: Root,
