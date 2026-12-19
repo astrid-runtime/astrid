@@ -813,6 +813,14 @@ async fn check_mount_restart_with_retained_projection<Check: FnOnce()>(
     )
     .await;
     assert_ne!(fresh.mount_id, old.mount_id);
+    assert!(
+        !kernel.storage_mounts.contains_key(&old.mount_id),
+        "replacement publication must leave the retired registry key absent"
+    );
+    {
+        let published = kernel.storage_mounts.get(&fresh.mount_id).unwrap();
+        assert_eq!(published.issued.scope.id, fresh.mount_id);
+    }
     let fresh_watermark = store.mount_watermark().await.unwrap().unwrap();
     let fresh_bits = fresh.mount_id.as_uuid().as_u128();
     let fresh_sequence = (fresh_bits & 0x3fff_ffff_ffff_ffff) | (((fresh_bits >> 64) & 3) << 62);
