@@ -477,7 +477,7 @@ async fn check_mount_restart(observation: Arc<BootObservation>) -> Result<()> {
         !home.ready_path().exists(),
         "Ready preceded the boot barrier"
     );
-    let mut client = AdminClient::connect(owner)
+    let mut client = AdminClient::connect(owner.clone())
         .await?
         .with_timeout(Duration::from_secs(5));
     let reply = client
@@ -489,9 +489,42 @@ async fn check_mount_restart(observation: Arc<BootObservation>) -> Result<()> {
         "revoked sync returned an unexpected response: {reply:?}"
     );
     ensure!(!home.ready_path().exists(), "sync completed after Ready");
-    drop(client);
     observation.resume();
     tokio::time::timeout(Duration::from_secs(10), observation.ready.notified()).await?;
+    let replacement = client
+        .request(AdminRequestKind::StorageMountIssue {
+            view: StorageProviderViewV1::Principal(owner),
+            access: StorageProviderAccessV1::ReadWrite,
+            provider: "test-provider".to_owned(),
+            mountpoint: std::env::current_dir()?.join("mount"),
+        })
+        .await?;
+    let AdminResponseBody::StorageMountLease(replacement) = replacement else {
+        anyhow::bail!("replacement mount issue refused: {replacement:?}");
+    };
+    let replacement_id = replacement.mount_id;
+    ensure!(
+        replacement_id != mount_id,
+        "restart reissued the retired mount ID"
+    );
+    let reply = client
+        .request(AdminRequestKind::StorageMountSync {
+            mount_id: replacement_id,
+        })
+        .await?;
+    ensure!(
+        matches!(reply, AdminResponseBody::Success(ref value) if value["mount_id"] == serde_json::json!(replacement_id)),
+        "replacement mount sync refused: {reply:?}"
+    );
+    let retired_reply = client
+        .request(AdminRequestKind::StorageMountSync { mount_id })
+        .await?;
+    ensure!(
+        matches!(retired_reply, AdminResponseBody::Error(ref error)
+        if error == &format!("storage mount lease {mount_id} was not found")),
+        "replacement mount revived a retired ID: {retired_reply:?}"
+    );
+    drop(client);
     shutdown_observed_daemon(restarted).await
 }
 
