@@ -82,6 +82,49 @@ fn reject_mount_sync_after_lock<Notify: FnOnce()>(
     (error, state.observe_drain().is_some())
 }
 
+// Revocation observes a counted sync before lock handoff. Both cancelling
+// that waiter and resuming it after sealing release only its admission.
+fn revoke_mount_sync_before_handoff(id: u64, allocation: u64, cancel: bool, peer: bool)
+    -> (observed: (bool, Result<u64, String>))
+    ensures observed.0 == !peer, observed.1 == Ok(id),
+{
+    let mut callbacks = State::new();
+    let mut connections = State::new();
+    connections.close();
+    let peers = if peer { 1usize } else { 0usize };
+    if peer {
+        let admitted = callbacks.admit();
+        assert(admitted);
+    }
+    let drained = if cancel {
+        cancel_mount_sync_while_waiting_for_lock(&mut callbacks, peers, || ())
+    } else {
+        let admitted = callbacks.admit();
+        assert(admitted);
+        callbacks.close();
+        let (error, drained) =
+            reject_mount_sync_after_lock(&mut callbacks, peers, false, true, || ());
+        assert(error == 1);
+        drained
+    };
+    let receipt = crate::hosted_runtime_work::native_mount_revocation_receipt(
+        &callbacks, &connections, true, true, true, id, allocation, allocation,
+        &Err::<(), ()>(()), Some(allocation),
+        String::new(), String::new(), Ok(()), true, String::new(),
+    );
+    assert(receipt.is_ok() == !peer);
+    if peer {
+        let released = callbacks.release_and_notify(|| ());
+        assert(released.is_some());
+    }
+    let receipt = crate::hosted_runtime_work::native_mount_revocation_receipt(
+        &callbacks, &connections, true, true, true, id, allocation, allocation,
+        &Err::<(), ()>(()), Some(allocation),
+        String::new(), String::new(), Ok(()), true, String::new(),
+    );
+    (drained, receipt)
+}
+
 // The checked post-lock constructor and worker boundary preserve exactly
 // the resources chosen for the platform scheduler.
 fn run_prepared_mount_sync<P, C, R, Run>(payload: P, callback: C, run: Run)

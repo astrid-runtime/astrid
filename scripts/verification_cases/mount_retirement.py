@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "pre-handoff revocation acknowledges while an unrelated callback remains",
+            Path("verification/hosted_mount_sync_worker.rs"),
+            lambda text: replace_once(
+                text,
+                "    assert(receipt.is_ok() == !peer);",
+                "    assert(receipt.is_ok());",
+            ),
+        ),
+        (
             "native durable FSKit filename omits the final Base32 digit",
             Path("crates/astrid-core/src/fskit_name.rs"),
             lambda text: replace_once(text, "    while index < 26", "    while index < 25"),
