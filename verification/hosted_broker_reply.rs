@@ -441,7 +441,7 @@ fn flush_encoded_mount_issuance<'a, Encode, Flush>(
     offered: &crate::native_recipient::Address<'_>, socket: &crate::native_recipient::Address<'_>,
     socket_uid: Option<&[u8; 32]>, current_uid: Option<&[u8; 32]>,
     reply_uid: Option<&[u8; 32]>, require_uid: bool, scope_live: bool, device_live: bool,
-    prefix: &'a [u8; 4], counts: &[usize], encode: Encode, flush: Flush,
+    counts: &[usize], encode: Encode, flush: Flush,
 ) -> (result: Option<Result<Option<()>, u8>>)
     where Encode: FnOnce(u64) -> &'a [u8], Flush: FnOnce() -> Result<Option<()>, u8>,
     requires publication matches Ok(credential) ==> encode.requires((credential,)),
@@ -449,8 +449,9 @@ fn flush_encoded_mount_issuance<'a, Encode, Flush>(
     ensures
         result matches Some(status) ==> flush.ensures((), status)
             && captured_owner == Some(socket_owner) && scope_live && device_live
-            && exists|credential: u64, body: &'a [u8], accepted: int|
+            && exists|credential: u64, body: &'a [u8], prefix: [u8; 4], accepted: int|
                 publication == Ok(credential) && encode.ensures((credential,), body)
+                && crate::native_frame_segments::declared(prefix@) == body.len()
                 && 0 <= accepted <= counts.len()
                 && (prefix@ + body@).skip(mount_sync_written(counts@.take(accepted))).len() == 0,
         publication.is_err() || captured_owner != Some(socket_owner) || !scope_live || !device_live
@@ -462,7 +463,8 @@ fn flush_encoded_mount_issuance<'a, Encode, Flush>(
     )?;
     let body = encode(credential);
     assert(encode.ensures((credential,), body));
-    let (frame, accepted) = mount_sync_frame_write_history(prefix, body, counts);
+    let prefix = crate::native_frame_segments::body_prefix(body)?;
+    let (frame, accepted) = mount_sync_frame_write_history(&prefix, body, counts);
     let result = poll_mount_sync_flush(&frame, scope_live, !device_live, flush);
     proof {
         if result.is_some() {
