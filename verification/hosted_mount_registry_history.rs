@@ -559,7 +559,7 @@ spec fn mount_reply_frame_body(bytes: &[u8], limit: usize, body: &[u8]) -> bool 
     &&& body@ == bytes@.subrange(4, 4 + crate::native_frame_segments::declared(bytes@))
 }
 
-fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, Cleanup, Remove, Missing, ReadAfter, Get, CopyLease, Authorize, Encode, Decode>(
+fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, Cleanup, Remove, Missing, ReadAfter, Get, CopyLease, Authorize, Encode, Flush, Decode>(
     retired: u128, allocation: u64, table: &Table, guard: &Guard, replaced: String,
     lookup: Lookup, cleanup: Cleanup, remove: Remove, missing: Missing, read_after: ReadAfter,
     Ghost(before): Ghost<Map<u128, u64>>, Ghost(expected_after): Ghost<Map<u128, u64>>,
@@ -567,7 +567,8 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     Ghost(commits): Ghost<Seq<int>>, Ghost(read_point): Ghost<spec_fn(Row) -> int>,
     get: Get, copy_lease: CopyLease, authorize: Authorize,
     missing_mount: String, missing_sync: String, missing_revoke: String, stale: String,
-    bytes: &'a [u8], counts: &[usize], limit: usize, response_topic: &str, request_id: &str, encode: Encode, decode: Decode,
+    bytes: &'a [u8], counts: &[usize], limit: usize,
+    scope_live: bool, device_live: bool, flush: Flush, response_topic: &str, request_id: &str, encode: Encode, decode: Decode,
 ) -> (result: Result<Option<(Result<(), String>, Result<(), String>, Result<(), String>)>, String>)
     where Lookup: FnOnce(&Table, &Guard, &u128) -> Option<u64>,
         Cleanup: FnOnce(&Table, &Guard, &u64) -> Result<(), String>,
@@ -576,8 +577,10 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
         Get: FnOnce(&Table, &u128) -> Option<Row>, CopyLease: FnOnce(&Row) -> u64,
         Authorize: FnOnce(u64) -> Result<u64, String>,
         Encode: FnOnce(&RetiredMountReplies) -> Option<Vec<u8>>,
+        Flush: FnOnce() -> Result<Option<()>, u8>,
         Decode: FnOnce(&'a [u8]) -> Option<(&'a str, Option<&'a str>, RetiredMountReplies)>,
     requires
+        scope_live && device_live ==> flush.requires(()),
         forall|body: &'a [u8]| mount_reply_frame_body(bytes, limit, body)
             ==> #[trigger] decode.requires((body,)),
         encode.requires((&(Err(missing_mount), Err(missing_sync), Err(missing_revoke)),)),
@@ -615,7 +618,9 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
                 retired,
             ) == Some(value(*row)),
     ensures result.is_ok() ==> {
-        &&& result matches Ok(Some(replies)) ==> replies == (Err(missing_mount), Err(missing_sync), Err(missing_revoke))
+        &&& result matches Ok(Some(replies)) ==> scope_live && device_live
+            && flush.ensures((), Ok(Some(())))
+            && replies == (Err(missing_mount), Err(missing_sync), Err(missing_revoke))
             && (exists|used: int| 0 <= used <= counts.len()
                 && crate::hosted_broker_reply::mount_sync_written(counts@.take(used)) == bytes.len())
             && exists|body: &'a [u8], topic: &'a str, id: &'a str, encoded: Vec<u8>|
@@ -682,6 +687,15 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     if frame.next_write().is_some() {
         return Ok(None);
     }
+    let flushed = crate::hosted_broker_reply::poll_mount_sync_flush(&frame, scope_live, !device_live, flush);
+    let Some(status) = flushed else {
+        return Ok(None);
+    };
+    assert(scope_live && device_live && flush.ensures((), status));
+    if status != Ok(Some(())) {
+        return Ok(None);
+    };
+    assert(flush.ensures((), Ok(Some(()))));
     let crate::native_frame_segments::Incoming::Complete { body, consumed } =
         crate::native_frame_segments::incoming(bytes, limit) else { return Ok(None); };
     if consumed != bytes.len() {

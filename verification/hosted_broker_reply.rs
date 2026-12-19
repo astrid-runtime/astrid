@@ -412,7 +412,7 @@ fn poll_mount_sync_segment<'a, Poll>(
 }
 
 /// The final flush poll is available only after all frame bytes were accepted.
-fn poll_mount_sync_flush<Flush>(
+pub(crate) fn poll_mount_sync_flush<Flush>(
     frame: &crate::native_frame_segments::FrameSegments<'_>,
     scope_live: bool, retired: bool, flush: Flush,
 ) -> (result: Option<Result<Option<()>, u8>>)

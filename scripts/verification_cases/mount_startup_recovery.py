@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "retired mount reply skips the native flush completion",
+        Path("verification/hosted_mount_registry_history.rs"),
+        lambda text: replace_once(
+            text,
+            "    let flushed = crate::hosted_broker_reply::poll_mount_sync_flush(&frame, scope_live, !device_live, flush);",
+            "    let flushed = Some(Ok::<Option<()>, u8>(Some(())));",
+        ),
+    )
+    yield (
         "retired mount reply consumes an incomplete writer history",
         Path("verification/hosted_mount_registry_history.rs"),
         lambda text: replace_once(
