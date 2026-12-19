@@ -441,11 +441,19 @@ fn deliver_mount_ack_with_peers<T>(
     Some(received)
 }
 
-spec fn decode_watermark_observation(row: Result<Option<Vec<u8>>, u8>) -> Result<Option<(u64, u64)>, u8> {
+spec fn watermark_observation_bytes(row: Result<Option<Vec<u8>>, u8>) -> Result<Option<Seq<u8>>, u8> {
     match row {
         Err(error) => Err(error),
         Ok(None) => Ok(None),
-        Ok(Some(bytes)) => Ok(crate::mount_watermark_codec::decoded_mount_watermark(bytes@)),
+        Ok(Some(bytes)) => Ok(Some(bytes@)),
+    }
+}
+
+spec fn decode_watermark_observation(row: Result<Option<Seq<u8>>, u8>) -> Result<Option<(u64, u64)>, u8> {
+    match row {
+        Err(error) => Err(error),
+        Ok(None) => Ok(None),
+        Ok(Some(bytes)) => Ok(crate::mount_watermark_codec::decoded_mount_watermark(bytes)),
     }
 }
 
@@ -467,7 +475,7 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, Checkpoint>
     graph: &crate::hosted_kv_root_publication::Graph<u64>, system: u64, previous: RootState,
     namespace: u64, sequence: u64, delivered: bool,
     point: &WatermarkPoint, checkpoint: Checkpoint,
-    Ghost(projected): Ghost<Result<Option<(u64, u64)>, u8>>,
+    Ghost(projected): Ghost<Result<Option<Seq<u8>>, u8>>,
     predecessor: &crate::delta_writer::DeltaPredecessor, totals: crate::checkpoint_totals::NodeTotals,
     version: crate::ObjectFormatVersion, Ghost(rows): Ghost<Seq<crate::delta_mutation::Mutation>>,
 ) -> (out: Result<Option<u64>, u8>)
@@ -485,10 +493,10 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, Checkpoint>
                     key@ == crate::hosted_mount_generation::mount_watermark_address()
                     && (certificate.is_none() || certificate == Some(point.tree))
                     && #[trigger] checkpoint.ensures((&system, previous, point.tree, key, certificate), result)
-                    ==> decode_watermark_observation(result) == projected
+                    ==> watermark_observation_bytes(result) == projected
             },
             Some(None) => projected == Ok(None),
-            Some(Some(value)) => projected == Ok(crate::mount_watermark_codec::decoded_mount_watermark(value@)),
+            Some(Some(value)) => projected == Ok(Some(value@)),
         },
         btree_map_inv(old(writer)), obeys_cmp::<u64>(), obeys_cmp_concrete_eq::<u64>(),
         vstd::pervasive::obeys_clone_eq::<u64>(),
@@ -510,10 +518,10 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, Checkpoint>
                 == Some((namespace, (sequence + 1) as u64)),
     ensures
         btree_map_inv(final(writer)),
-        final(writer)@ == if projected == Ok(Some((namespace, sequence))) {
+        final(writer)@ == if decode_watermark_observation(projected) == Ok(Some((namespace, sequence))) {
             old(writer)@.insert(system, publication.journal.replacement)
         } else { old(writer)@ },
-        out == match projected {
+        out == match decode_watermark_observation(projected) {
             Err(error) => Err(error),
             Ok(current) => if delivered && current == Some((namespace, sequence)) {
                 Ok(Some((sequence + 1) as u64))
@@ -530,7 +538,7 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, Checkpoint>
         requires header.0 == system, header.1 == previous, header.2 == point,
             key@ == crate::hosted_mount_generation::mount_watermark_address(),
             point.overlay.value_at(key@).is_none(),
-        ensures decode_watermark_observation(out) == projected,
+        ensures watermark_observation_bytes(out) == projected,
     {
         let read = crate::related_selection::read_checkpoint(
             (), header.2.tree, header.2.boundary, key,
@@ -567,15 +575,15 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, Checkpoint>
             None => {
                 assert(key@ == crate::hosted_mount_generation::mount_watermark_address());
                 assert(read_checkpoint.ensures((&header, key), observed));
-                assert(decode_watermark_observation(observed) == projected);
+                assert(watermark_observation_bytes(observed) == projected);
             },
             Some(None) => {
                 assert(observed == Ok(None));
-                assert(decode_watermark_observation(observed) == projected);
+                assert(watermark_observation_bytes(observed) == projected);
             },
             Some(Some(value)) => {
                 assert(observed matches Ok(Some(bytes)) && bytes@ == value@);
-                assert(decode_watermark_observation(observed) == projected);
+                assert(watermark_observation_bytes(observed) == projected);
             },
         }
     }
