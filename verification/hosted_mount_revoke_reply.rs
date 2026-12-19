@@ -63,27 +63,30 @@ fn correlate_explicit_mount_retirement_reply<Body, Envelope, Render, Refuse, Wra
     envelope
 }
 
-// A publish attempt uses the exact serialized envelope for this revoke.
-fn publish_explicit_mount_retirement_reply<Body, Envelope, Payload, Error, Render, Refuse, Wrap, Encode, Publish>(
+// The bus offer carries the event constructed from this revoke's serialized envelope.
+fn publish_explicit_mount_retirement_reply<Body, Envelope, Payload, Event, Error, Render, Refuse, Wrap, Encode, Make, Offer>(
     requested: u128, retired: Result<u128, String>, wrong_receipt: String,
     request_id: Option<u64>, render: Render, refuse: Refuse, wrap: Wrap,
-    encode: Encode, publish: Publish,
+    encode: Encode, make: Make, offer: Offer,
 ) -> (sent: bool)
     where Render: FnOnce(u128) -> Body, Refuse: FnOnce(String) -> Body,
         Wrap: FnOnce(Option<u64>, Body) -> Envelope,
-        Encode: FnOnce(Envelope) -> Result<Payload, Error>, Publish: FnOnce(Payload),
+        Encode: FnOnce(Envelope) -> Result<Payload, Error>,
+        Make: FnOnce(Payload) -> Event, Offer: FnOnce(Event),
     requires
         retired == Ok(requested) ==> render.requires((requested,)),
         retired matches Ok(id) && id != requested ==> refuse.requires((wrong_receipt,)),
         retired matches Err(error) ==> refuse.requires((error,)),
         forall|body: Body| wrap.requires((request_id, body)),
         forall|value: Envelope| encode.requires((value,)),
-        forall|payload: Payload| publish.requires((payload,)),
+        forall|payload: Payload| make.requires((payload,)),
+        forall|event: Event| offer.requires((event,)),
     ensures
-        sent ==> exists|body: Body, envelope: Envelope, payload: Payload|
+        sent ==> exists|body: Body, envelope: Envelope, payload: Payload, event: Event|
             #[trigger] wrap.ensures((request_id, body), envelope)
             && #[trigger] encode.ensures((envelope,), Ok(payload))
-            && #[trigger] publish.ensures((payload,), ())
+            && #[trigger] make.ensures((payload,), event)
+            && #[trigger] offer.ensures((event,), ())
             && match retired {
                 Ok(id) if id == requested => render.ensures((requested,), body),
                 Ok(_) => refuse.ensures((wrong_receipt,), body),
@@ -96,6 +99,13 @@ fn publish_explicit_mount_retirement_reply<Body, Envelope, Payload, Error, Rende
     let envelope = correlate_explicit_mount_retirement_reply(
         requested, retired, wrong_receipt, request_id, render, refuse, wrap,
     );
+    let publish = |payload: Payload|
+        requires make.requires((payload,)), forall|event: Event| offer.requires((event,)),
+        ensures exists|event: Event| #[trigger] make.ensures((payload,), event)
+            && #[trigger] offer.ensures((event,), ()),
+    {
+        crate::hosted_broker_reply::reply_recipient::publish_reply_event(payload, make, offer);
+    };
     let sent = crate::kernel_reply_serialization::publish_serialized_reply(envelope, encode, publish);
     proof {
         let body = choose|body: Body| #[trigger] wrap.ensures((request_id, body), envelope)
@@ -107,17 +117,22 @@ fn publish_explicit_mount_retirement_reply<Body, Envelope, Payload, Error, Rende
         if sent {
             let payload = choose|payload: Payload| #[trigger] encode.ensures((envelope,), Ok(payload))
                 && #[trigger] publish.ensures((payload,), ());
-            assert(exists|rendered: Body, framed: Envelope, value: Payload|
+            assert(publish.ensures((payload,), ()));
+            let event = choose|event: Event| #[trigger] make.ensures((payload,), event)
+                && #[trigger] offer.ensures((event,), ());
+            assert(exists|rendered: Body, framed: Envelope, value: Payload, offered: Event|
                 #[trigger] wrap.ensures((request_id, rendered), framed)
                 && #[trigger] encode.ensures((framed,), Ok(value))
-                && #[trigger] publish.ensures((value,), ())
+                && #[trigger] make.ensures((value,), offered)
+                && #[trigger] offer.ensures((offered,), ())
                 && match retired {
                     Ok(id) if id == requested => render.ensures((requested,), rendered),
                     Ok(_) => refuse.ensures((wrong_receipt,), rendered),
                     Err(error) => refuse.ensures((error,), rendered),
                 }) by {
                 assert(wrap.ensures((request_id, body), envelope));
-                assert(encode.ensures((envelope,), Ok(payload)) && publish.ensures((payload,), ()));
+                assert(encode.ensures((envelope,), Ok(payload)));
+                assert(make.ensures((payload,), event) && offer.ensures((event,), ()));
             }
         } else {
             let error = choose|error: Error| #[trigger] encode.ensures((envelope,), Err(error));

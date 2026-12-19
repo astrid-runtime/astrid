@@ -7,6 +7,11 @@ from .common import replace_once
 
 def defects():
     yield (
+        "kernel reply constructs an event but skips the bus offer",
+        Path("crates/astrid-kernel/src/kernel_router/response/recipient.rs"),
+        lambda text: replace_once(text, "    offer(event);", "    let _ = event;"),
+    )
+    yield (
         "explicit revoke reports publication without serializing its correlated envelope",
         Path("verification/hosted_mount_revoke_reply.rs"),
         lambda text: replace_once(

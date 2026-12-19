@@ -21,4 +21,28 @@ pub(crate) fn stamp_reply_recipient<O, U>(
     *uid = recipient.1;
 }
 
+/// Construct the event with the exact serialized body before offering it to the bus.
+#[cfg_attr(
+    not(verus_keep_ghost),
+    expect(clippy::semicolon_if_nothing_returned, reason = "the final block is a Verus proof")
+)]
+pub(crate) fn publish_reply_event<Payload, Event, Make, Offer>(
+    payload: Payload, make: Make, offer: Offer,
+)
+    where Make: FnOnce(Payload) -> Event, Offer: FnOnce(Event),
+    requires make.requires((payload,)),
+        forall|event: Event| #[trigger] make.ensures((payload,), event) ==> offer.requires((event,)),
+    ensures exists|event: Event| #[trigger] make.ensures((payload,), event)
+        && #[trigger] offer.ensures((event,), ()),
+{
+    let event = make(payload);
+    offer(event);
+    proof {
+        assert(exists|built: Event| #[trigger] make.ensures((payload,), built)
+            && #[trigger] offer.ensures((built,), ())) by {
+            assert(make.ensures((payload,), event) && offer.ensures((event,), ()));
+        }
+    }
+}
+
 }

@@ -99,17 +99,22 @@ fn publish_response_value_for(
     recipient: ResponseRecipient,
     val: serde_json::Value,
 ) {
-    let _ = kernel.reply_publisher.publish(
-        &kernel.event_bus,
-        response_event(
-            kernel,
-            response_topic,
-            principal,
-            device,
-            recipient.request_owner,
-            recipient.principal_uid,
-            val,
-        ),
+    recipient::publish_reply_event(
+        val,
+        |payload| {
+            response_event(
+                kernel,
+                response_topic,
+                principal,
+                device,
+                recipient.request_owner,
+                recipient.principal_uid,
+                payload,
+            )
+        },
+        |event| {
+            let _ = kernel.reply_publisher.publish(&kernel.event_bus, event);
+        },
     );
 }
 
