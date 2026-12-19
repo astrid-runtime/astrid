@@ -1,7 +1,7 @@
 //! Order lease publication against disable and deletion without holding a lock
 //! while a provider callback path is being prepared.
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use astrid_core::storage_provider::StorageMountId;
 use astrid_core::{PrincipalId, PrincipalUid};
@@ -50,7 +50,7 @@ pub(super) type Reservations = HashMap<StorageMountId, Reservation<Requester>>;
 
 #[derive(Default)]
 pub(crate) struct PendingMountIssues(
-    Mutex<Reservations>,
+    Arc<Mutex<Reservations>>,
     #[cfg(test)] Mutex<Option<PublicationPause>>,
     #[cfg(test)] Mutex<Option<DisableLookupPause>>,
 );
@@ -105,11 +105,50 @@ impl PendingMountIssues {
     }
 }
 
+pub(super) struct ReservationGuard<'a> {
+    source: &'a Arc<Mutex<Reservations>>,
+    held: MutexGuard<'a, Reservations>,
+}
+
+impl ReservationGuard<'_> {
+    pub(super) fn belongs_to(&self, source: &Arc<Mutex<Reservations>>) -> bool {
+        Arc::ptr_eq(self.source, source)
+    }
+}
+
+impl std::ops::Deref for ReservationGuard<'_> {
+    type Target = Reservations;
+
+    fn deref(&self) -> &Self::Target {
+        &self.held
+    }
+}
+
+impl std::ops::DerefMut for ReservationGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.held
+    }
+}
+
 impl PendingMountIssues {
-    pub(super) fn lock(&self) -> std::sync::MutexGuard<'_, Reservations> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    pub(super) fn with_reservations(reservations: Arc<Mutex<Reservations>>) -> Self {
+        Self(
+            reservations,
+            #[cfg(test)]
+            Mutex::default(),
+            #[cfg(test)]
+            Mutex::default(),
+        )
+    }
+
+    pub(super) fn lock(&self) -> ReservationGuard<'_> {
+        ReservationGuard {
+            source: &self.0,
+            held: self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        }
     }
 }
 
@@ -188,7 +227,9 @@ impl<'a> Issue<'a> {
         let same_mount = self.id == scope.id;
         let same_registry = std::ptr::eq(self.issues, &raw const kernel.pending_mount_issues);
         let mut pending = self.issues.lock();
-        let (reservations, live) = kernel.storage_mounts.bind_writer(&mut pending);
+        let Some((reservations, live)) = kernel.storage_mounts.bind_writer(&mut pending) else {
+            return Err(listener);
+        };
         super::lease_authority::reservation::publish_scoped(
             reservations.get_mut(&self.id),
             same_mount,

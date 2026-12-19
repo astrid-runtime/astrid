@@ -611,6 +611,17 @@ fn record_mount_publication<Table, L, Insert>(
     Ghost(before.insert(*key, *lease))
 }
 
+// Bind removal to both the owning reservation lock and the selected row.
+fn registry_remove_under_owning_guard(
+    registry: u64, held_registry: u64,
+    key: &u128, observed_key: &u128, selected: &u64, observed: &u64,
+) -> (removed: bool)
+    ensures removed == (registry == held_registry && *key == *observed_key && *selected == *observed),
+{
+    crate::mount_reservation::admits_registry_guard(registry == held_registry)
+        && registry_removal_checks_the_exact_key_and_allocation(key, observed_key, selected, observed)
+}
+
 // The production remove_if predicate admits precisely a same-key hit on the
 // allocation selected during guarded retirement.
 fn registry_removal_checks_the_exact_key_and_allocation(

@@ -3,6 +3,14 @@ use vstd::prelude::*;
 
 verus! {
 
+/// A reservation guard can authorize writes only for its own registry.
+pub(crate) fn admits_registry_guard(same_registry: bool) -> (admitted: bool)
+    ensures admitted == same_registry,
+{
+    same_registry
+}
+
+
 pub(crate) enum Reservation<R> { Preparing(R), Closed }
 
 /// Reserve an ID only if neither registry has it. Query the live registry

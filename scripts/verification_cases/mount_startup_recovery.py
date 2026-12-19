@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "mount registry accepts a foreign reservation guard",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/reservation.rs"),
+        lambda text: replace_once(
+            text,
+            "    same_registry\n}",
+            "    true\n}",
+        ),
+    )
+    yield (
         "mount registry removal ignores its selected allocation",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
         lambda text: replace_once(

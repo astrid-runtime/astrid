@@ -103,9 +103,10 @@ const MAX_CALLBACK_FRAME_BYTES: usize = 8 * 1024 * 1024;
 /// Mount authority begins empty on every kernel boot. Files left by a
 /// previous process are provider metadata and cannot populate these tables.
 pub(crate) fn new_mount_authority() -> io::Result<(PendingMountIssues, LiveMounts)> {
+    let reservations = Arc::new(std::sync::Mutex::default());
     lease_authority::initialize_fresh_tables(
-        PendingMountIssues::default,
-        LiveMounts::default,
+        || PendingMountIssues::with_reservations(Arc::clone(&reservations)),
+        || LiveMounts::new(Arc::clone(&reservations)),
         |pending: &PendingMountIssues| pending.lock().is_empty(),
         |live: &LiveMounts| live.is_empty(),
     )

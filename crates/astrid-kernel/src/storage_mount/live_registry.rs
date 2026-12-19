@@ -1,20 +1,30 @@
 //! Keep production live-table mutations behind the mount reservation lock.
 
-use std::sync::{Arc, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 use astrid_core::storage_provider::StorageMountId;
 use dashmap::{DashMap, mapref::one::Ref};
 
-use super::{StorageMountLeaseState, requester_lifecycle::Reservations};
+use super::{
+    StorageMountLeaseState,
+    requester_lifecycle::{ReservationGuard, Reservations},
+};
 
 type Lease = Arc<StorageMountLeaseState>;
 
-#[derive(Default)]
 pub(crate) struct LiveMounts {
+    reservations: Arc<Mutex<Reservations>>,
     entries: DashMap<StorageMountId, Lease>,
 }
 
 impl LiveMounts {
+    pub(super) fn new(reservations: Arc<Mutex<Reservations>>) -> Self {
+        Self {
+            reservations,
+            entries: DashMap::new(),
+        }
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -33,17 +43,27 @@ impl LiveMounts {
 
     pub(super) fn bind_writer<'a>(
         &'a self,
-        reservations: &'a mut MutexGuard<'_, Reservations>,
-    ) -> (&'a mut Reservations, LiveMountWriter<'a>) {
-        (reservations, LiveMountWriter { table: self })
+        reservations: &'a mut ReservationGuard<'_>,
+    ) -> Option<(&'a mut Reservations, LiveMountWriter<'a>)> {
+        if !super::lease_authority::reservation::admits_registry_guard(
+            reservations.belongs_to(&self.reservations),
+        ) {
+            return None;
+        }
+        Some((reservations, LiveMountWriter { table: self }))
     }
 
     pub(super) fn remove_selected(
         &self,
-        reservations: &MutexGuard<'_, Reservations>,
+        reservations: &ReservationGuard<'_>,
         id: &StorageMountId,
         selected: &Lease,
     ) -> bool {
+        if !super::lease_authority::reservation::admits_registry_guard(
+            reservations.belongs_to(&self.reservations),
+        ) {
+            return false;
+        }
         super::lease_authority::retirement::remove_from_live_table(
             self,
             reservations,
@@ -150,6 +170,13 @@ mod tests {
         .unwrap();
 
         let neighbor_state = Arc::clone(table.get(&neighbor.mount_id).unwrap().value());
+        let foreign = super::super::requester_lifecycle::PendingMountIssues::default();
+        {
+            let mut guard = foreign.lock();
+            assert!(table.bind_writer(&mut guard).is_none());
+            assert!(!table.remove_selected(&guard, &id, &observed));
+            assert!(Arc::ptr_eq(table.get(&id).unwrap().value(), &observed));
+        }
         {
             let reservations = kernel.pending_mount_issues.lock();
             assert!(!table.remove_selected(&reservations, &id, &neighbor_state));
