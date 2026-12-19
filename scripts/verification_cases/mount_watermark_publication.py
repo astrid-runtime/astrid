@@ -592,8 +592,8 @@ def defects():
             Path("verification/hosted_mount_retirement_receipts.rs"),
             lambda text: replace_once(
                 text,
-                "            let observed = read_after(&retired);",
-                "            let observed = read_after(&(retired ^ 1));",
+                "            let observed = read_after(locked, actual);",
+                "            let observed = read_after(locked, &(*actual ^ 1));",
             ),
         ),
         (

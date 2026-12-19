@@ -227,7 +227,7 @@ fn retire_observed_native_mount<Guard, Lookup, Cleanup, Remove>(
 }
 
 // Connect the successful receipt to an exact lookup after removal.
-// The lookup adapter observes the same table after the removal result.
+// Removal and readback complete under the same guard before receipt issuance.
 fn observed_native_retirement_leaves_key_absent<Guard, Lookup, Cleanup, Remove, Missing, ReadAfter>(
     guard: &Guard, id: u128, allocation: u64, replaced: String,
     Ghost(before): Ghost<Map<u128, u64>>, Ghost(after): Ghost<Map<u128, u64>>,
@@ -236,7 +236,7 @@ fn observed_native_retirement_leaves_key_absent<Guard, Lookup, Cleanup, Remove, 
     where Lookup: FnOnce(&Guard, &u128) -> Option<u64>,
         Cleanup: FnOnce(&Guard, &u64) -> Result<(), String>,
         Remove: FnOnce(&Guard, &u128, &u64) -> bool, Missing: FnOnce() -> String,
-        ReadAfter: FnOnce(&u128) -> Option<u64>,
+        ReadAfter: FnOnce(&Guard, &u128) -> Option<u64>,
     requires
         lookup.requires((guard, &id,)),
         forall|observed: Option<u64>| #[trigger] lookup.ensures((guard, &id,), observed)
@@ -247,43 +247,39 @@ fn observed_native_retirement_leaves_key_absent<Guard, Lookup, Cleanup, Remove, 
         forall|removed: bool| #[trigger] remove.ensures((guard, &id, &allocation), removed)
             ==> removed == (before.get(id) == Some(allocation))
                 && after == (if removed { before.remove(id) } else { before }),
-        after.get(id).is_none() ==> read_after.requires((&id,)),
-        forall|observed: Option<u64>| #[trigger] read_after.ensures((&id,), observed)
+        after.get(id).is_none() ==> read_after.requires((guard, &id)),
+        forall|observed: Option<u64>| #[trigger] read_after.ensures((guard, &id), observed)
             ==> observed == after.get(id),
     ensures
         result.is_ok() ==> result == Ok((id, None))
             && cleanup.ensures((guard, &allocation,), Ok(()))
             && after.get(id).is_none()
-            && read_after.ensures((&id,), None),
+            && read_after.ensures((guard, &id), None),
 {
     let remove_exact = |held: &Guard, key: &u128, selected: &u64| -> (removed: Result<(), String>)
         requires *held == *guard, *key == id, *selected == allocation,
             remove.requires((held, key, selected)),
-        ensures removed.is_ok() ==> after.get(id).is_none(),
+        ensures removed.is_ok() ==> after.get(id).is_none()
+            && read_after.ensures((held, key), None),
     {
-        confirm_native_mount_registry_delta(
-            *key, selected, Ghost(before), Ghost(after),
-            |actual: &u128, lease: &u64| -> (removed: bool)
-                requires *actual == id, *lease == allocation,
-                ensures remove.ensures((held, actual, lease), removed),
-            { remove(held, actual, lease) },
+        crate::mount_retirement::confirm_locked_registry_retirement(
+            held, key, selected, remove,
+            |locked: &Guard, actual: &u128| -> (absent: bool)
+                requires *locked == *guard, *actual == id,
+                    remove.ensures((locked, actual, selected), true),
+                ensures absent, read_after.ensures((locked, actual), None),
+            {
+                assert(after == before.remove(id));
+                let observed = read_after(locked, actual);
+                assert(observed.is_none());
+                observed.is_none()
+            },
             missing,
+            || -> (error: String) requires false { String::new() },
         )
     };
     let retired = retire_observed_native_mount(
         guard, id, allocation, replaced, lookup, cleanup, remove_exact,
-    )?;
-    crate::mount_retirement::confirm_registry_absence(
-        &retired,
-        |id: &u128| -> (absent: bool)
-            requires *id == retired,
-            ensures absent, read_after.ensures((id,), None),
-        {
-            let observed = read_after(&retired);
-            assert(read_after.ensures((&retired,), observed));
-            observed.is_none()
-        },
-        || -> (error: String) requires false { String::new() },
     )?;
     Ok((retired, None))
 }

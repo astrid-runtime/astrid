@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "mount retirement receipt omits guarded absence readback",
+        Path("verification/hosted_mount_retirement_receipts.rs"),
+        lambda text: replace_once(
+            text,
+            "                let observed = read_after(locked, actual);",
+            "                let observed: Option<u64> = None;",
+        ),
+    )
+    yield (
         "mount retirement assumes the held guard observed the selected slot",
         Path("verification/hosted_mount_retirement_receipts.rs"),
         lambda text: replace_once(
