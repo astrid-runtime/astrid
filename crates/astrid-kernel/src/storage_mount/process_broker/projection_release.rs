@@ -17,21 +17,19 @@ pub(super) fn decrement_refs(previous: u64) -> (next: Option<u64>)
     previous.checked_sub(1)
 }
 
-pub(super) fn begin_close(previous_refs: u64, matches_cache: bool) -> (admitted: bool)
-    ensures admitted == (previous_refs == 1 && matches_cache),
-{
-    previous_refs == 1 && matches_cache
-}
-
 /// Fence the original row before the native caller releases its cache guard.
-pub(super) fn fence_last_reference<P: ?Sized, Fence: FnOnce(&P)>(
-    selected: &P, previous_refs: u64, matches_cache: bool, fence: Fence,
+pub(super) fn fence_last_reference<Cache, Key, P: ?Sized, Matches, Fence>(
+    cache: &Cache, key: &Key, selected: &P, previous_refs: u64, matches: Matches, fence: Fence,
 ) -> (admitted: bool)
-    requires previous_refs == 1 && matches_cache ==> fence.requires((selected,)),
-    ensures admitted == (previous_refs == 1 && matches_cache),
+    where Matches: FnOnce(&Cache, &Key, &P) -> bool, Fence: FnOnce(&P),
+    requires previous_refs == 1 ==> matches.requires((cache, key, selected)),
+        previous_refs == 1 && matches.ensures((cache, key, selected), true)
+            ==> fence.requires((selected,)),
+    ensures previous_refs != 1 ==> !admitted,
+        previous_refs == 1 ==> matches.ensures((cache, key, selected), admitted),
         admitted ==> fence.ensures((selected,), ()),
 {
-    if !begin_close(previous_refs, matches_cache) {
+    if previous_refs != 1 || !matches(cache, key, selected) {
         return false;
     }
     fence(selected);

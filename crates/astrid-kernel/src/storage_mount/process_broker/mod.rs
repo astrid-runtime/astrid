@@ -920,13 +920,16 @@ pub(crate) fn projection_mount(
                         return false;
                     },
                 };
-                let matches_cache = projections
-                    .get(&key)
-                    .is_some_and(|current| Arc::ptr_eq(current, &cleanup_projection));
                 if !projection_release::fence_last_reference(
+                    &*projections,
+                    &key,
                     &cleanup_projection,
                     previous_refs,
-                    matches_cache,
+                    |cache, key, selected| {
+                        cache
+                            .get(key)
+                            .is_some_and(|current| Arc::ptr_eq(current, selected))
+                    },
                     |selected| selected.closing.store(true, Ordering::Release),
                 ) {
                     return true;

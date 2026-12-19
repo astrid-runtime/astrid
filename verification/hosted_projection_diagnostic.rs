@@ -17,7 +17,7 @@ fn projection_release_consumes_a_positive_reference(previous: u64, matches_cache
         previous > 0 ==> outcome == Some(((previous - 1) as u64, previous == 1 && matches_cache)),
 {
     let next = crate::process_projection_release::decrement_refs(previous)?;
-    Some((next, crate::process_projection_release::begin_close(previous, matches_cache)))
+    Some((next, previous == 1 && matches_cache))
 }
 
 
@@ -109,8 +109,8 @@ fn cached_handle_release_respects_both_registry_observations(
     ensures decision.0 == (previous_refs == 1 && before == Some(selected)),
         decision.1 == (decision.0 && cleanup_ok && after == Some(selected)),
 {
-    use crate::process_projection_release::{begin_close, remove_closed_projection};
-    let close = begin_close(previous_refs, before == Some(selected));
+    use crate::process_projection_release::remove_closed_projection;
+    let close = previous_refs == 1 && before == Some(selected);
     if !close { return (false, false); }
     (true, remove_closed_projection(cleanup_ok, after == Some(selected)))
 }
@@ -146,7 +146,12 @@ fn last_projection_release_fences_its_original_row<Fence: FnOnce(&u64)>(
         admitted ==> fence.ensures((&selected,), ()),
 {
     crate::process_projection_release::fence_last_reference(
-        &selected, previous_refs, current == Some(selected), fence,
+        &current, &selected, &selected, previous_refs,
+        |cache: &Option<u64>, key: &u64, row: &u64| -> (same: bool)
+            requires *cache == current, *key == selected, *row == selected,
+            ensures same == (current == Some(selected)),
+        { *cache == Some(*row) },
+        fence,
     )
 }
 

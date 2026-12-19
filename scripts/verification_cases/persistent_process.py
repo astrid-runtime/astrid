@@ -313,6 +313,15 @@ def defects():
     )
     projection_release = Path("crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs")
     yield (
+        "Last projection release may fence a different cached generation",
+        projection_release,
+        lambda text: replace_once(
+            text,
+            "    if previous_refs != 1 || !matches(cache, key, selected) {",
+            "    if previous_refs != 1 {",
+        ),
+    )
+    yield (
         "Cleanup handoff loses the guarantee that its drop slot is empty",
         Path("crates/astrid-capsule/src/context/process_storage_mount/cleanup_guard.rs"),
         lambda text: replace_once(text, "    ensures final(slot).is_none(),", "    ensures true,"),
@@ -694,8 +703,8 @@ def defects():
         Path("crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs"),
         lambda source: replace_once(
             source,
-            "    ensures admitted == (previous_refs == 1 && matches_cache),\n{",
-            "    ensures admitted ==> previous_refs == 1,\n{",
+            "        previous_refs == 1 ==> matches.ensures((cache, key, selected), admitted),",
+            "        true,",
         ),
         Path("verification/hosted_projection_diagnostic.rs"),
     )
