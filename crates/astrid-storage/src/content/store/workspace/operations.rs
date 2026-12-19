@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 
 use astrid_core::PrincipalUid;
 
-use crate::content::{ContentEntry, ContentName, PrincipalContentError};
+use crate::content::{
+    ContentEntry, ContentName, PrincipalContentError, PrincipalContentReadHandle,
+};
 use crate::content_dag::{
     build_content, open_content, read_opened_content, read_opened_content_range,
 };
@@ -385,6 +387,32 @@ where
         Ok(matches.pop())
     }
 
+    /// Capture and retain the immutable file selected by this branch.
+    pub fn open_read(
+        &self,
+        owner: &P,
+        id: WorkspaceUid,
+        name: &ContentName,
+    ) -> Result<Option<PrincipalContentReadHandle<P, E>>, WorkspaceBranchError> {
+        let header = self.content.header(owner)?;
+        let branch = self.branch(owner, &header, id)?;
+        let Some(value) = lookup(branch.working, name, &mut |object| {
+            self.content.load_required_for(owner, object)
+        })?
+        else {
+            return Ok(None);
+        };
+        let root = header
+            .root
+            .ok_or(PrincipalContentError::BatchPreconditionFailed)?;
+        Ok(Some(self.content.open_read_entry(
+            owner,
+            root,
+            value.file,
+            value.logical_bytes,
+        )?))
+    }
+
     /// Read one complete immutable branch file.
     pub fn read(
         &self,
@@ -547,6 +575,33 @@ where
         name: &ContentName,
         source: R,
     ) -> Result<(), WorkspaceBranchError> {
+        self.write_streaming_inner(owner, id, name, source, None)
+    }
+
+    /// Publish a streamed replacement only over the expected immutable file.
+    /// The branch catalog is checked again on every root-conflict retry.
+    ///
+    /// # Errors
+    /// Returns source, quota, publication or file precondition errors.
+    pub fn replace_streaming<R: std::io::Read>(
+        &self,
+        owner: &P,
+        id: WorkspaceUid,
+        name: &ContentName,
+        expected_file: ObjectId,
+        source: R,
+    ) -> Result<(), WorkspaceBranchError> {
+        self.write_streaming_inner(owner, id, name, source, Some(expected_file))
+    }
+
+    fn write_streaming_inner<R: std::io::Read>(
+        &self,
+        owner: &P,
+        id: WorkspaceUid,
+        name: &ContentName,
+        source: R,
+        expected_file: Option<ObjectId>,
+    ) -> Result<(), WorkspaceBranchError> {
         // Defer admission until the existing branch transaction checks quota.
         let profile = crate::content_dag::ChunkingProfile::ASTRID_V1;
         let (verified, staged) =
@@ -558,6 +613,15 @@ where
             };
         let descriptor = verified.descriptor();
         self.mutate_catalog(owner, id, None, |root, records| {
+            if let Some(expected) = expected_file {
+                let observed = lookup(root, name, &mut |object| {
+                    self.content.load_required_for(owner, object)
+                })?
+                .map(|value| value.file);
+                if observed != Some(expected) {
+                    return Err(PrincipalContentError::BatchPreconditionFailed);
+                }
+            }
             let mutation = super::insert(
                 root,
                 name,

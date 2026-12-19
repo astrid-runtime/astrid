@@ -1,15 +1,38 @@
 #[cfg(test)]
 use super::StateOwner;
 use super::{
-    AstridFilesystem, FilesystemEntry, FilesystemEntryKind, FilesystemError, FilesystemPath,
-    OwnerSubtreeFilesystem, STORAGE_FILESYSTEM_MAX_IO_BYTES, StorageFilesystemEntryKindV1,
-    StorageFilesystemOperationV1, StorageFilesystemSuccessV1, entry,
+    AstridFilesystem, FilesystemEntry, FilesystemError, FilesystemPath, OwnerSubtreeFilesystem,
+    STORAGE_FILESYSTEM_MAX_IO_BYTES, StorageFilesystemEntryKindV1, StorageFilesystemOperationV1,
+    StorageFilesystemSuccessV1, entry,
 };
+use astrid_storage::content::{ContentDescriptor, PrincipalContentReadHandle};
+use astrid_storage::engine::PrincipalProjectionEngine;
+use astrid_storage::storage_model::ObjectId;
 use std::io::Read;
+
+pub(super) trait MountedFile {
+    fn descriptor(&self) -> ContentDescriptor;
+    fn read_range(&self, offset: u64, length: u64) -> Result<Vec<u8>, FilesystemError>;
+}
+
+impl<P: Clone + Ord, E: PrincipalProjectionEngine<P>> MountedFile
+    for PrincipalContentReadHandle<P, E>
+{
+    fn descriptor(&self) -> ContentDescriptor {
+        PrincipalContentReadHandle::descriptor(self)
+    }
+    fn read_range(&self, offset: u64, length: u64) -> Result<Vec<u8>, FilesystemError> {
+        Ok(PrincipalContentReadHandle::read_range(
+            self, offset, length,
+        )?)
+    }
+}
 
 mod range;
 
 pub(super) trait CallbackFilesystem {
+    type File: MountedFile;
+    fn open_read(&self, path: &FilesystemPath) -> Result<Self::File, FilesystemError>;
     fn stat(&self, path: &FilesystemPath) -> Result<FilesystemEntry, FilesystemError>;
     fn read_dir(&self, path: &FilesystemPath) -> Result<Vec<FilesystemEntry>, FilesystemError>;
     fn read(
@@ -22,14 +45,15 @@ pub(super) trait CallbackFilesystem {
     fn try_append(
         &self,
         _path: &FilesystemPath,
-        _expected_length: u64,
+        _expected: ContentDescriptor,
         _bytes: &[u8],
     ) -> Result<bool, FilesystemError> {
         Ok(false)
     }
-    fn write_streaming(
+    fn replace_streaming(
         &self,
         path: &FilesystemPath,
+        expected: ObjectId,
         source: impl Read,
     ) -> Result<(), FilesystemError>;
     fn create_dir(&self, path: &FilesystemPath) -> Result<(), FilesystemError>;
@@ -48,6 +72,12 @@ where
     P: Clone + Ord + Send + Sync,
     E: astrid_storage::engine::PrincipalProjectionEngine<P>,
 {
+    type File = PrincipalContentReadHandle<P, E>;
+
+    fn open_read(&self, path: &FilesystemPath) -> Result<Self::File, FilesystemError> {
+        AstridFilesystem::open_read(self, path)
+    }
+
     fn stat(&self, path: &FilesystemPath) -> Result<FilesystemEntry, FilesystemError> {
         AstridFilesystem::stat(self, path)
     }
@@ -72,18 +102,19 @@ where
     fn try_append(
         &self,
         path: &FilesystemPath,
-        expected_length: u64,
+        expected: ContentDescriptor,
         bytes: &[u8],
     ) -> Result<bool, FilesystemError> {
-        AstridFilesystem::try_append(self, path, expected_length, bytes)
+        AstridFilesystem::try_append_expected(self, path, expected, bytes)
     }
 
-    fn write_streaming(
+    fn replace_streaming(
         &self,
         path: &FilesystemPath,
+        expected: ObjectId,
         source: impl Read,
     ) -> Result<(), FilesystemError> {
-        AstridFilesystem::write_streaming(self, path, source)
+        AstridFilesystem::replace_streaming(self, path, expected, source)
     }
 
     fn create_dir(&self, path: &FilesystemPath) -> Result<(), FilesystemError> {
@@ -117,6 +148,12 @@ where
     P: Clone + Ord + Send + Sync,
     E: astrid_storage::engine::PrincipalProjectionEngine<P>,
 {
+    type File = PrincipalContentReadHandle<P, E>;
+
+    fn open_read(&self, path: &FilesystemPath) -> Result<Self::File, FilesystemError> {
+        self.open_read(path).map_err(map_workspace_error)
+    }
+
     fn stat(&self, path: &FilesystemPath) -> Result<FilesystemEntry, FilesystemError> {
         self.stat(path).map_err(map_workspace_error)
     }
@@ -138,12 +175,13 @@ where
         self.write(path, bytes).map_err(map_workspace_error)
     }
 
-    fn write_streaming(
+    fn replace_streaming(
         &self,
         path: &FilesystemPath,
+        expected: ObjectId,
         source: impl Read,
     ) -> Result<(), FilesystemError> {
-        self.write_streaming(path, source)
+        self.replace_streaming(path, expected, source)
             .map_err(map_workspace_error)
     }
 
@@ -179,6 +217,12 @@ where
     P: Clone + Ord + Send + Sync,
     E: astrid_storage::engine::PrincipalProjectionEngine<P>,
 {
+    type File = PrincipalContentReadHandle<P, E>;
+
+    fn open_read(&self, path: &FilesystemPath) -> Result<Self::File, FilesystemError> {
+        OwnerSubtreeFilesystem::open_read(self, path)
+    }
+
     fn stat(&self, path: &FilesystemPath) -> Result<FilesystemEntry, FilesystemError> {
         OwnerSubtreeFilesystem::stat(self, path)
     }
@@ -203,18 +247,19 @@ where
     fn try_append(
         &self,
         path: &FilesystemPath,
-        expected_length: u64,
+        expected: ContentDescriptor,
         bytes: &[u8],
     ) -> Result<bool, FilesystemError> {
-        OwnerSubtreeFilesystem::try_append(self, path, expected_length, bytes)
+        OwnerSubtreeFilesystem::try_append_expected(self, path, expected, bytes)
     }
 
-    fn write_streaming(
+    fn replace_streaming(
         &self,
         path: &FilesystemPath,
+        expected: ObjectId,
         source: impl Read,
     ) -> Result<(), FilesystemError> {
-        OwnerSubtreeFilesystem::write_streaming(self, path, source)
+        OwnerSubtreeFilesystem::replace_streaming(self, path, expected, source)
     }
 
     fn create_dir(&self, path: &FilesystemPath) -> Result<(), FilesystemError> {
@@ -263,14 +308,19 @@ impl<F> PrefixedFilesystem<F> {
 }
 
 impl<F: CallbackFilesystem> CallbackFilesystem for PrefixedFilesystem<F> {
+    type File = F::File;
+
+    fn open_read(&self, path: &FilesystemPath) -> Result<Self::File, FilesystemError> {
+        self.inner.open_read(&self.path(path)?)
+    }
+
     fn try_append(
         &self,
         path: &FilesystemPath,
-        expected_length: u64,
+        expected: ContentDescriptor,
         bytes: &[u8],
     ) -> Result<bool, FilesystemError> {
-        self.inner
-            .try_append(&self.path(path)?, expected_length, bytes)
+        self.inner.try_append(&self.path(path)?, expected, bytes)
     }
     fn stat(&self, path: &FilesystemPath) -> Result<FilesystemEntry, FilesystemError> {
         self.inner.stat(&self.path(path)?)
@@ -293,12 +343,14 @@ impl<F: CallbackFilesystem> CallbackFilesystem for PrefixedFilesystem<F> {
         self.inner.write(&self.path(path)?, bytes)
     }
 
-    fn write_streaming(
+    fn replace_streaming(
         &self,
         path: &FilesystemPath,
+        expected: ObjectId,
         source: impl Read,
     ) -> Result<(), FilesystemError> {
-        self.inner.write_streaming(&self.path(path)?, source)
+        self.inner
+            .replace_streaming(&self.path(path)?, expected, source)
     }
 
     fn create_dir(&self, path: &FilesystemPath) -> Result<(), FilesystemError> {
@@ -368,11 +420,12 @@ pub(super) fn execute_blocking(
                 return Err(FilesystemError::InvalidPath(path));
             }
             let path = FilesystemPath::new(path)?;
-            let current_length = require_file(filesystem, &path)?;
+            let original = filesystem.open_read(&path)?;
+            let current_length = original.descriptor().logical_bytes();
             if current_length == length {
                 return Ok(StorageFilesystemSuccessV1::Written(length));
             }
-            range::replace(filesystem, &path, current_length, length, length, &[])?;
+            range::replace(filesystem, &path, &original, length, length, &[])?;
             Ok(StorageFilesystemSuccessV1::Written(length))
         },
         StorageFilesystemOperationV1::Create { path, kind } => {
@@ -418,7 +471,9 @@ fn write_range(
         return Err(FilesystemError::InvalidPath(path));
     }
     let path = FilesystemPath::new(path)?;
-    let current_length = require_file(filesystem, &path)?;
+    let original = filesystem.open_read(&path)?;
+    let descriptor = original.descriptor();
+    let current_length = descriptor.logical_bytes();
     if data.is_empty() {
         return Ok(StorageFilesystemSuccessV1::Written(current_length));
     }
@@ -428,13 +483,13 @@ fn write_range(
     if current_length.max(end_offset) > i64::MAX as u64 {
         return Err(FilesystemError::InvalidPath(path.as_str().to_owned()));
     }
-    if offset == current_length && filesystem.try_append(&path, current_length, data)? {
+    if offset == current_length && filesystem.try_append(&path, descriptor, data)? {
         return Ok(StorageFilesystemSuccessV1::Written(end_offset));
     }
     range::replace(
         filesystem,
         &path,
-        current_length,
+        &original,
         current_length.max(end_offset),
         offset,
         data,
@@ -442,17 +497,6 @@ fn write_range(
     Ok(StorageFilesystemSuccessV1::Written(
         current_length.max(end_offset),
     ))
-}
-
-fn require_file(
-    filesystem: &impl CallbackFilesystem,
-    path: &FilesystemPath,
-) -> Result<u64, FilesystemError> {
-    let stat = filesystem.stat(path)?;
-    if stat.kind() != FilesystemEntryKind::File {
-        return Err(FilesystemError::IsDirectory(path.clone()));
-    }
-    Ok(stat.logical_bytes())
 }
 
 fn map_workspace_error(error: astrid_storage::WorkspaceBranchError) -> FilesystemError {

@@ -134,6 +134,39 @@ where
             .ok_or_else(|| FilesystemError::NotFound(path.clone()).into())
     }
 
+    /// Open the immutable file currently selected by the branch path.
+    pub fn open_read(
+        &self,
+        path: &FilesystemPath,
+    ) -> Result<crate::content::PrincipalContentReadHandle<P, E>, WorkspaceBranchError> {
+        if self.stat(path)?.kind() != FilesystemEntryKind::File {
+            return Err(FilesystemError::IsDirectory(path.clone()).into());
+        }
+        self.branches
+            .open_read(&self.owner, self.branch, &path.file_name()?)?
+            .ok_or_else(|| FilesystemError::NotFound(path.clone()).into())
+    }
+
+    /// Publish a stream only if the branch path still selects the expected file object.
+    pub fn replace_streaming(
+        &self,
+        path: &FilesystemPath,
+        expected: crate::storage_model::ObjectId,
+        source: impl std::io::Read,
+    ) -> Result<(), WorkspaceBranchError> {
+        self.require_parent(path)?;
+        if self.directory_exists(path)? {
+            return Err(FilesystemError::IsDirectory(path.clone()).into());
+        }
+        self.branches.replace_streaming(
+            &self.owner,
+            self.branch,
+            &path.file_name()?,
+            expected,
+            source,
+        )
+    }
+
     /// Publish complete file bytes.
     pub fn write(&self, path: &FilesystemPath, bytes: &[u8]) -> Result<(), WorkspaceBranchError> {
         self.require_parent(path)?;

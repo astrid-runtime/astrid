@@ -51,6 +51,13 @@ where
         verified: VerifiedContent,
         staged_objects_inserted: u64,
     ) -> Result<ContentWriteOutcome, PrincipalContentError> {
-        self.publish(principal, name, verified, None, staged_objects_inserted)
+        self.publish(
+            principal,
+            name,
+            verified,
+            None,
+            staged_objects_inserted,
+            None,
+        )
     }
 }

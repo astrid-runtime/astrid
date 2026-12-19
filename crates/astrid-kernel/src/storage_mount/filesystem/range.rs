@@ -1,19 +1,22 @@
 //! Stream replacement bytes without treating the RPC payload ceiling as a file limit.
 use super::{
-    CallbackFilesystem, FilesystemError, FilesystemPath, Read, STORAGE_FILESYSTEM_MAX_IO_BYTES,
+    CallbackFilesystem, FilesystemError, FilesystemPath, MountedFile, Read,
+    STORAGE_FILESYSTEM_MAX_IO_BYTES,
 };
 
 #[cfg(test)]
 use super::{AstridFilesystem, StateOwner, StorageFilesystemOperationV1, execute_blocking};
 
-pub(super) fn replace(
-    filesystem: &impl CallbackFilesystem,
+pub(super) fn replace<F: CallbackFilesystem>(
+    filesystem: &F,
     path: &FilesystemPath,
-    old_length: u64,
+    original: &F::File,
     new_length: u64,
     offset: u64,
     data: &[u8],
 ) -> Result<(), FilesystemError> {
+    let descriptor = original.descriptor();
+    let old_length = descriptor.logical_bytes();
     // Gaps are currently materialized, not sparse. Bound generated zeros by the
     // per-callback byte budget: a tiny resize must not hold the shared mutation
     // lock while generating unbounded bytes. This is not a total file-size cap.
@@ -21,13 +24,12 @@ pub(super) fn replace(
     if zero_fill > STORAGE_FILESYSTEM_MAX_IO_BYTES {
         return Err(FilesystemError::InvalidPath(path.as_str().to_owned()));
     }
-    // Publication happens only after the reader finishes, so reads still see the
-    // original file. The mount callback serializes its mutations.
-    filesystem.write_streaming(
+    // Hold the immutable source through conditional publication.
+    filesystem.replace_streaming(
         path,
+        descriptor.file(),
         Replacement {
-            filesystem,
-            path,
+            original,
             old_length,
             new_length,
             offset,
@@ -38,8 +40,7 @@ pub(super) fn replace(
 }
 
 struct Replacement<'a, F> {
-    filesystem: &'a F,
-    path: &'a FilesystemPath,
+    original: &'a F,
     old_length: u64,
     new_length: u64,
     offset: u64,
@@ -47,7 +48,7 @@ struct Replacement<'a, F> {
     position: u64,
 }
 
-impl<F: CallbackFilesystem> Read for Replacement<'_, F> {
+impl<F: MountedFile> Read for Replacement<'_, F> {
     fn read(&mut self, output: &mut [u8]) -> std::io::Result<usize> {
         let remaining = self.new_length.saturating_sub(self.position);
         let count = usize::try_from(remaining.min(STORAGE_FILESYSTEM_MAX_IO_BYTES))
@@ -78,8 +79,8 @@ impl<F: CallbackFilesystem> Read for Replacement<'_, F> {
                         .unwrap_or(usize::MAX),
                 );
                 let bytes = self
-                    .filesystem
-                    .read(self.path, self.position, count as u64)
+                    .original
+                    .read_range(self.position, count as u64)
                     .map_err(|error| std::io::Error::other(error.to_string()))?;
                 if bytes.len() != count {
                     return Err(std::io::Error::new(

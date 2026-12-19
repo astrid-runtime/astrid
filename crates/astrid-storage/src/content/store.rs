@@ -224,7 +224,14 @@ where
             profile,
             bytes,
         )?;
-        self.publish(principal, name, built.verified_content(), Some(&built), 0)
+        self.publish(
+            principal,
+            name,
+            built.verified_content(),
+            Some(&built),
+            0,
+            None,
+        )
     }
 
     /// Stream bytes under `name` using Astrid's pinned chunking profile.
@@ -269,7 +276,7 @@ where
             self.publish_deferred(principal, name, verified, &records)
         } else {
             let (verified, objects_inserted) = self.stage_streaming(source, profile)?;
-            self.publish(principal, name, verified, None, objects_inserted)
+            self.publish(principal, name, verified, None, objects_inserted, None)
         }
     }
 
@@ -325,12 +332,18 @@ where
         verified: VerifiedContent,
         built: Option<&BuiltContent>,
         staged_objects_inserted: u64,
+        expected_file: Option<ObjectId>,
     ) -> Result<ContentWriteOutcome, PrincipalContentError> {
         let descriptor = verified.descriptor();
         loop {
             let epoch = self.validated_kv.memo_epoch();
             let mut header = self.header_at_epoch(principal, epoch)?.as_ref().clone();
             let previous = self.catalog_lookup(principal, header.catalog, name)?;
+            if let Some(expected) = expected_file
+                && previous.is_none_or(|entry| entry.file != expected)
+            {
+                return Err(PrincipalContentError::BatchPreconditionFailed);
+            }
             if previous.is_some_and(|entry| entry.file == descriptor.file()) {
                 let root = header.root.ok_or_else(|| {
                     invalid(
@@ -772,61 +785,6 @@ where
             .map(|handle| handle.map(|handle| handle.descriptor()))
     }
 
-    /// Open one named value for repeated verified reads.
-    ///
-    /// The principal root, catalog entry, and canonical file descriptor are
-    /// resolved once. The resulting handle continues to address that immutable
-    /// generation when the same catalog name is later replaced or deleted. A
-    /// compaction caller that does not retain a `ReadHandle` root may collect
-    /// the old closure; subsequent reads then fail with
-    /// [`ContentError::MissingObject`] rather than returning newer bytes.
-    ///
-    /// # Errors
-    ///
-    /// Returns a content, principal-graph, or projection error when metadata
-    /// is missing or invalid.
-    pub fn open_read(
-        &self,
-        principal: &P,
-        name: &ContentName,
-    ) -> Result<Option<PrincipalContentReadHandle<P, E>>, PrincipalContentError> {
-        let header = self.header(principal)?;
-        let Some(entry) = self.catalog_lookup(principal, header.catalog, name)? else {
-            return Ok(None);
-        };
-        let root = header
-            .root
-            .ok_or_else(|| invalid(entry.file, "catalog entry exists without a principal root"))?;
-        let verified = self
-            .engine
-            .load_projection_cache(principal, entry.file, VERIFIED_CONTENT_CACHE_KEY)
-            .and_then(|entry| entry.downcast::<CachedVerifiedContent>())
-            .map(|verified| verified.0);
-        let opened = match verified {
-            Some(verified) => verified.opened_content(),
-            None => open_content(
-                &EngineSource::<P, E>::new(self.engine.as_ref(), principal),
-                entry.file,
-            )
-            .map_err(map_read_error)?,
-        };
-        let descriptor = opened.descriptor();
-        if descriptor.logical_bytes() != entry.logical_bytes {
-            return Err(invalid(
-                entry.file,
-                "catalog and file logical lengths disagree",
-            ));
-        }
-        let lease = self.read_leases.register(principal.clone(), entry.file);
-        Ok(Some(PrincipalContentReadHandle {
-            engine: Arc::clone(&self.engine),
-            opened,
-            principal: principal.clone(),
-            principal_root: root,
-            _lease: lease,
-        }))
-    }
-
     /// Return immutable file roots held by currently open read handles.
     ///
     /// The returned roots are a point-in-time snapshot for a compaction
@@ -977,6 +935,7 @@ mod native;
 mod pending_catalog;
 mod projection;
 mod read_handle;
+mod replacement;
 mod workspace;
 
 use read_handle::ContentReadLeaseRegistry;
