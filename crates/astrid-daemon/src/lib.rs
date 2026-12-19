@@ -478,10 +478,13 @@ async fn run_with_args(
     let native_ingress = native_ingress::claim_for_ingress(&kernel, |kernel| {
         claim_daemon_listener(kernel, args.ephemeral)
     })?;
-    let private_inputs = native_input::configure(&kernel, &unified_cfg)?;
-    kernel
-        .bind_boot_local_egress(unified_cfg.security.capsule_local_egress)
-        .map_err(|error| anyhow::anyhow!("Failed to bind boot policy: {error}"))?;
+    let native_ingress = native_ingress.configure(|kernel| {
+        let private_inputs = native_input::configure(kernel, &unified_cfg)?;
+        kernel
+            .bind_boot_local_egress(unified_cfg.security.capsule_local_egress.clone())
+            .map_err(|error| anyhow::anyhow!("Failed to bind boot policy: {error}"))?;
+        Ok::<_, anyhow::Error>(private_inputs)
+    })?;
     kernel
         .set_system_capsules(
             unified_cfg
@@ -496,7 +499,7 @@ async fn run_with_args(
     // make a clean runtime unbootable by being absent or broken.
     let (native_uplink_task, _) = native_ingress.start_on_bus(
         |kernel| std::sync::Arc::clone(&kernel.event_bus),
-        |kernel, listener, event_bus| {
+        |kernel, listener, event_bus, private_inputs| {
             start_native_uplink(
                 kernel,
                 listener,

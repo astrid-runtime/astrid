@@ -690,7 +690,13 @@ fn spawn_mount_ingress_with_boot_authority<K, Bus, Task, Select, Start>(
 {
     let ingress = claim_listener_after_mount_boot(boot, claimed, listener, missing)?;
     let ghost selected = ingress.pair();
-    let (task, Ghost(bus)) = ingress.start_on_bus(select, start);
+    let ingress = ingress.configure(|_: &K| -> (out: Result<(), u8>) ensures out == Ok(()) { Ok(()) })?;
+    let (task, Ghost(bus)) = ingress.start_on_bus(select,
+        |kernel: K, listener: u64, bus: Bus, _: ()| -> (task: Task)
+            requires start.requires((kernel, listener, bus)),
+            ensures start.ensures((kernel, listener, bus), task),
+        { start(kernel, listener, bus) },
+    );
     Ok((task, Ghost((selected.0, selected.1, bus))))
 }
 

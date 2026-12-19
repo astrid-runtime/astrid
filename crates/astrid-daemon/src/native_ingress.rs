@@ -14,19 +14,45 @@ impl<K, L> ClaimedIngress<K, L> {
         (self.kernel, self.listener)
     }
 
+    /// Require boot policy to succeed before this listener can start ingress.
+    pub(crate) fn configure<P, E, Configure>(self, configure: Configure)
+        -> (out: Result<ConfiguredIngress<K, L, P>, E>)
+        where Configure: FnOnce(&K) -> Result<P, E>,
+        requires configure.requires((&self.pair().0,)),
+        ensures match out {
+            Ok(ingress) => ingress.parts().0 == self.pair()
+                && configure.ensures((&self.pair().0,), Ok(ingress.parts().1)),
+            Err(error) => configure.ensures((&self.pair().0,), Err(error)),
+        },
+    {
+        let policy = configure(&self.kernel)?;
+        Ok(ConfiguredIngress { claimed: self, policy })
+    }
+}
+
+pub(crate) struct ConfiguredIngress<K, L, P> {
+    claimed: ClaimedIngress<K, L>,
+    policy: P,
+}
+
+impl<K, L, P> ConfiguredIngress<K, L, P> {
+    pub(crate) closed spec fn parts(self) -> ((K, L), P) {
+        (self.claimed.pair(), self.policy)
+    }
+
     /// Select the bus from the same kernel that owns the claimed listener.
     pub(crate) fn start_on_bus<B, T, Select, Start>(self, select: Select, start: Start) -> (out: (T, Ghost<B>))
-        where Select: FnOnce(&K) -> B, Start: FnOnce(K, L, B) -> T,
+        where Select: FnOnce(&K) -> B, Start: FnOnce(K, L, B, P) -> T,
         requires
-            select.requires((&self.pair().0,)),
-            forall|bus: B| #[trigger] select.ensures((&self.pair().0,), bus)
-                ==> start.requires((self.pair().0, self.pair().1, bus)),
-        ensures select.ensures((&self.pair().0,), out.1@)
-            && start.ensures((self.pair().0, self.pair().1, out.1@), out.0),
+            select.requires((&self.parts().0.0,)),
+            forall|bus: B| #[trigger] select.ensures((&self.parts().0.0,), bus)
+                ==> start.requires((self.parts().0.0, self.parts().0.1, bus, self.parts().1)),
+        ensures select.ensures((&self.parts().0.0,), out.1@)
+            && start.ensures((self.parts().0.0, self.parts().0.1, out.1@, self.parts().1), out.0),
     {
-        let bus = select(&self.kernel);
+        let bus = select(&self.claimed.kernel);
         let ghost selected = bus;
-        (start(self.kernel, self.listener, bus), Ghost(selected))
+        (start(self.claimed.kernel, self.claimed.listener, bus, self.policy), Ghost(selected))
     }
 }
 
