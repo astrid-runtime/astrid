@@ -152,20 +152,25 @@ impl ReplayedMountStartup {
     }
 
     /// Observe the arena-derived startup witness using the roots obtained
-    /// by scanning the selected, stable journal.
-    fn observe_from_journal<R,H,M,E:Copy,D,C,Hash,Pin,Decode,HeaderRoot,Read,Acquire>(
-        self, journal:&mut R,end:u64,limit:u64,scheme:root_wire::Scheme,
+    /// by opening and scanning the same selected volume journal.
+    fn observe_from_volume<V,R,H,M,E:Copy,D,C,Hash,Open,Pin,Decode,HeaderRoot,Read,Acquire>(
+        self, volume:&V,open:Open,limit:u64,scheme:root_wire::Scheme,
         decode_owner:D,recode:C,hash:Hash,system:u64,
         candidate:BTreeMap<u64,RootState>,acquire:Acquire,pin:Pin,
-        decode:Decode,header_root:HeaderRoot,read:Read,corrupt:E,Ghost(stable):Ghost<Seq<u8>>,
-    ) -> (out:Result<(crate::hosted_mount_generation::RecoveredMountFloor,Ghost<Map<u64,(RootState,u64)>>),E>)
+        decode:Decode,header_root:HeaderRoot,read:Read,corrupt:E,
+        Ghost(container):Ghost<int>,Ghost(region):Ghost<Seq<u8>>,Ghost(stable):Ghost<Seq<u8>>,
+    ) -> (out:Result<(crate::hosted_mount_generation::RecoveredMountFloor,Ghost<(R,u64,BTreeMap<u64,(RootState,u64)>)>),E>)
         where R:crate::frame_repair::FrameReader,D:Fn(&[u8])->Option<u64>+Copy,
             C:Fn(&u64)->Vec<u8>+Copy,Hash:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
+            Open:FnOnce(&V)->Result<(R,u64),E>,
             Pin:FnOnce(&u64)->M,Decode:FnOnce(u64,RootState,M)->Result<H,E>,
             Acquire:FnOnce(&BTreeMap<u64,RootState>)->Result<(),E>,
             HeaderRoot:FnOnce(&H)->Option<RootState>,Read:FnOnce(&H,&[u8])->Result<Option<Vec<u8>>,E>,
         requires
-            self.valid(), old(journal).position()==0, old(journal).image()==stable, end==stable.len(),
+            self.valid(), open.requires((volume,)),
+            forall|reader:R,end:u64| #[trigger] open.ensures((volume,),Ok((reader,end))) ==>
+                reader.target()==(container,region) && reader.position()==0
+                    && reader.image()==stable && end==stable.len(),
             obeys_cmp::<u64>(),obeys_cmp_concrete_eq::<u64>(),btree_map_inv(&candidate),
             forall|b:&[u8]| #[trigger] decode_owner.requires((b,)),
             forall|p:&u64| #[trigger] recode.requires((p,)),
@@ -178,7 +183,10 @@ impl ReplayedMountStartup {
             forall|header:&H,key:&[u8]| key@==crate::hosted_mount_generation::mount_watermark_address()
                 ==> #[trigger] read.requires((header,key)),
         ensures
-            out matches Ok((floor,scanned)) ==> {
+            out matches Ok((floor,witness)) ==> {
+                let (reader,end,scanned)=witness@;
+                &&& open.ensures((volume,),Ok((reader,end)))
+                &&& reader.target()==(container,region) && reader.image()==stable && end==stable.len()
                 &&& floor.namespace==self.floor.namespace && floor.sequence==self.floor.sequence
                 &&& exists|map:&BTreeMap<u64,RootState>|
                     #[trigger] acquire.ensures((map,),Ok(()))
@@ -199,11 +207,13 @@ impl ReplayedMountStartup {
         {
             self.observe_installed(system,&history,candidate,acquire,pin,decode,header_root,read,corrupt)
         };
-        let (floor,Ghost(scanned))=observe_reopened_journal(
-            journal,end,limit,scheme,decode_owner,recode,hash,system,expected,corrupt,observe,Ghost(stable),
+        let (floor,witness)=observe_journal_on_volume(
+            volume,open,limit,scheme,decode_owner,recode,hash,system,expected,corrupt,observe,
+            Ghost(container),Ghost(region),Ghost(stable),
         )?;
+        let ghost scanned=witness@.2;
         assert(observe.ensures((scanned,),Ok(floor)));
-        Ok((floor,Ghost(scanned@)))
+        Ok((floor,witness))
     }
 
 }

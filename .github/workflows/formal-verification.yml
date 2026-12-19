@@ -36,7 +36,7 @@ jobs:
         ]
     runs-on: ubuntu-latest
     # The previous matrix timed out after roughly 52 mutations per job.
-    # With about 4,100 cases, 120 shards carry at most 35 mutations each.
+    # With about 4,300 cases, 120 shards currently carry at most 36 mutations each.
     timeout-minutes: 240
     steps:
       - name: Harden Runner

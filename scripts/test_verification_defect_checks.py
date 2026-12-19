@@ -207,6 +207,13 @@ class Defects(unittest.TestCase):
             with self.subTest(defect=name):
                 defect((checks.ROOT / relative).read_text())
 
+    def test_durable_mount_recovery_registers_retained_wal_case(self) -> None:
+        names = {case[0] for case in checks.defects()}
+        self.assertIn(
+            "retired WAL watermark read substitutes a constant for the retained KV value",
+            names,
+        )
+
     def test_shards_execute_every_registered_case_once(self) -> None:
         names = [case[0] for case in [*checks.defects(), *checks.consumer_defects()]]
         with (

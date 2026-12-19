@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from . import mount_reservation_boot, mount_watermark_publication
+from . import mount_reservation_boot, mount_startup_recovery, mount_watermark_publication
 
 from .common import replace_once
 
@@ -23,127 +23,8 @@ def defects():
         Path("crates/astrid-storage/src/engine/durable/wal/interior.rs"),
         lambda text: replace_once(text, "    Ok((reader,append,last_sequence))", "    Ok((reader,append,None))"),
     )
-    yield (
-        "mount boot accepts a foreign canonical root journal",
-        Path("verification/hosted_mount_boot_recovery.rs"),
-        lambda text: replace_once(text, "canonical.0, canonical.1, canonical.2, 254u8,", "canonical.0, true, canonical.2, 254u8,"),
-    )
-    yield (
-        "retired mount startup treats an empty arena as the stable image",
-        Path("verification/hosted_recovery_barrier.rs"),
-        lambda text: replace_once(
-            text,
-            "                s.arena_target(),s.canonical_stable()[Target::Arena]),",
-            "                s.arena_target(),Seq::<u8>::empty()),",
-        ),
-    )
-    yield (
-        "retired mount startup bypasses the fresh mount tables",
-        Path("verification/hosted_recovery_barrier.rs"),
-        lambda text: replace_once(
-            text,
-            "    let (pending,live)=crate::storage_lease_requester::initialize_fresh_tables(\n"
-            "        new_pending,new_live,pending_empty,live_empty,\n"
-            "    ).ok_or(tables_error)?;",
-            "    let (pending,live)=(new_pending(),new_live());",
-        ),
-    )
-    yield (
-        "retired mount startup loses the exact native ingress launch parameters",
-        Path("crates/astrid-daemon/src/native_ingress.rs"),
-        lambda text: replace_once(
-            text,
-            "        ensures select.ensures((&self.parts().0.0,), out.1@)\n"
-            "            && start.ensures((self.parts().0.0, self.parts().0.1, out.1@, self.parts().1), out.0),",
-            "        ensures true,",
-        ),
-        Path("verification/hosted_recovery_barrier.rs"),
-    )
-    yield (
-        "retired mount startup claims an absent lease without consulting the installed table",
-        Path("verification/hosted_recovery_barrier.rs"),
-        lambda text: replace_once(
-            text,
-            "    let entry=crate::hosted_mount_admission::hosted_mount_registry_history::retired_lookup_after_mount_registry_history(\n"
-            "        old_id,retired_namespace,retired_sequence,recovered_floor,&selected_live,\n"
-            "        Ghost(Map::empty()),Ghost(changes),Ghost(observed_after),Ghost(shard),lookup,authorize,\n"
-            "    )?;",
-            "    let entry=None;",
-        ),
-    )
-    yield (
-        "retired mount lookup substitutes a zero allocator floor for the recovered floor",
-        Path("verification/hosted_recovery_barrier.rs"),
-        lambda text: replace_once(
-            text,
-            "        old_id,retired_namespace,retired_sequence,recovered_floor,&selected_live,",
-            "        old_id,retired_namespace,retired_sequence,0,&selected_live,",
-        ),
-    )
-    yield (
-        "retired mount startup loses the captured allocator floor",
-        Path("verification/hosted_recovery_barrier.rs"),
-        lambda text: replace_once(
-            text,
-            "                ==> startup_floor(observed)==recovered_floor,",
-            "                ==> true,",
-        ),
-    )
-    yield (
-        "startup watermark point read accepts a value without its System root",
-        Path("crates/astrid-storage/src/principal_state/mount_watermark/codec.rs"),
-        lambda text: replace_once(
-            text,
-            "    if root.is_none() && row.is_some() {",
-            "    if false {",
-        ),
-    )
-    yield (
-        "startup watermark capture ignores the installed System root table",
-        Path("verification/hosted_wal_mount_startup.rs"),
-        lambda text: replace_once(
-            text,
-            "            { crate::root_transition::published(installed,key) },",
-            "            { None },",
-        ),
-    )
-    yield (
-        "startup watermark uses unchecked root projection after journal replay",
-        Path("verification/hosted_wal_mount_startup.rs"),
-        lambda text: replace_once(
-            text,
-            "        let roots=crate::journal_closure::project(history,candidate).ok_or(corrupt)?;",
-            "        let roots=candidate;",
-        ),
-    )
-    yield (
-        "startup journal observation accepts a different System root",
-        Path("verification/hosted_wal_mount_startup.rs"),
-        lambda text: replace_once(
-            text,
-            "    if !entry.0.same(expected) { return Err(corrupt); }",
-            "    if false { return Err(corrupt); }",
-        ),
-    )
-    yield (
-        "startup watermark loses the scanned journal history",
-        Path("verification/hosted_wal_mount_startup.rs"),
-        lambda text: replace_once(
-            text,
-            "            && crate::hosted_journal_scan::recovered((scanned@)@,stable,end,limit,scheme,decode,recode,hash),",
-            "            && true,",
-        ),
-    )
-    yield (
-        "startup journal scan ignores its opened region length",
-        Path("verification/hosted_wal_mount_startup.rs"),
-        lambda text: replace_once(
-            text,
-            "        &mut reader,end,limit,scheme,decode,recode,hash,system,expected,corrupt,observe,Ghost(stable),",
-            "        &mut reader,0,limit,scheme,decode,recode,hash,system,expected,corrupt,observe,Ghost(stable),",
-        ),
-    )
-    return [
+    yield from mount_startup_recovery.defects()
+    yield from [
         *mount_reservation_boot.defects(),
         (
             "cold watermark decoding reads the first delta row instead of its packed interval",
