@@ -348,6 +348,15 @@ def defects():
             ),
         ),
         (
+            "mount allocator treats an unconfirmed CAS as reserved",
+            Path("verification/hosted_kv_root_publication.rs"),
+            lambda text: replace_once(
+                text,
+                "        namespace, next, result.is_some(),",
+                "        namespace, next, true,",
+            ),
+        ),
+        (
             "watermark CAS validates the expected root in place of the delivered root",
             Path("verification/hosted_kv_root_publication.rs"),
             lambda text: replace_once(

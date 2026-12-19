@@ -696,12 +696,21 @@ pub(super) fn finish_watermark_from_durable_ack<P, Publication>(
         predecessor, totals, version, Ghost(rows),
     );
     let next = sequence + 1;
-    crate::mutation_ack::finish(next, accepted, true,
+    let result = crate::mutation_ack::finish(next, accepted, true,
         |receipt: Option<u64>| -> (published: Result<bool, u8>)
             requires receipt == accepted,
             ensures published == Ok(delivered),
         { Ok(receipt == Some(next)) },
-    )
+    )?;
+    // Use the same CAS-acceptance rule as RuntimePrincipalStore.
+    let reserved = crate::mount_watermark_codec::accept_mount_watermark(
+        namespace, next, result.is_some(),
+    );
+    assert(result.is_some() == delivered);
+    match reserved {
+        Some((_, sequence)) => Ok(Some(sequence)),
+        None => Ok(None),
+    }
 }
 
 /// Carry the acknowledged System watermark into the first post-restart mount lookup.
