@@ -794,6 +794,24 @@ proof fn publish_replacement_preserves_retired_mount<L, R>(
     publish_preparing_mount_key(replacement, lease, preparing, live);
 }
 
+// A shard lookup may return only the mapping at the exact requested
+// key. The shard projection supplies the native table observation.
+proof fn mount_shard_lookup_refines_registry<L>(
+    live: Map<u128, L>, shard: Map<u128, L>, key: u128, observed: Option<L>,
+)
+    requires
+        shard.contains_key(key) == live.contains_key(key),
+        shard.contains_key(key) ==> shard[key] == live[key],
+        observed == shard.get(key),
+    ensures observed == live.get(key),
+{
+    if shard.contains_key(key) {
+        assert(observed == Some(live[key]));
+    } else {
+        assert(observed.is_none());
+    }
+}
+
 // Read the retired full-width key from the registry after moving the
 // replacement out of the preparing set and into the live map.
 fn retired_lookup_after_replacement_publication<L, R, Table, Lookup, Authorize>(
