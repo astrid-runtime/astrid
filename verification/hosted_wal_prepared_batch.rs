@@ -855,19 +855,96 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, S: crate::g
     )
 }
 
+spec fn table_wal_object<D: Fn(&[u8], usize) -> Option<Vec<u8>>>(
+    captured: Captured, records: Map<ObjectId, ObjectRecord>, scheme: root_wire::Scheme,
+    limit: u64, decode: D,
+) -> bool {
+    exists|id: ObjectId| {
+        let body = crate::recovered_record::encoding(scheme, id, records[id]);
+        &&& #[trigger] records.contains_key(id)
+        &&& body.len() <= limit
+        &&& (captured.flags == 0 && body == captured.body@
+            || captured.flags == 1 && captured.body.len() >= 8
+                && captured.body@.take(8) == vstd::bytes::spec_u64_to_le_bytes(body.len() as u64)
+                && exists|block: &[u8], expanded: Vec<u8>|
+                    block@ == captured.body@.skip(8) && expanded@ == body
+                    && #[trigger] decode.ensures((block, body.len() as usize), Some(expanded)))
+    }
+}
+
+#[verifier::spinoff_prover]
+fn validate_scanned_mount_objects<D, I>(
+    captures: &[Captured], records: &BTreeMap<ObjectId, ObjectRecord>,
+    scheme: root_wire::Scheme, limit: u64, decode: D, identify: I,
+) -> (out: Option<()>)
+    where D: Fn(&[u8], usize) -> Option<Vec<u8>>, I: Fn(&ObjectRecord) -> ObjectId + Copy,
+    requires
+        crate::closure_load::Preload(records).valid(),
+        forall|bytes: &[u8], size: usize| #[trigger] decode.requires((bytes, size)),
+        forall|record: &ObjectRecord| #[trigger] identify.requires((record,)),
+    ensures out.is_some() ==> forall|i: int| 0 <= i < captures.len()
+        ==> #[trigger] table_wal_object(captures@[i], records@, scheme, limit, decode),
+{
+    let mut i = 0;
+    while i < captures.len()
+        invariant
+            i <= captures.len(), crate::closure_load::Preload(records).valid(),
+            forall|bytes: &[u8], size: usize| #[trigger] decode.requires((bytes, size)),
+            forall|record: &ObjectRecord| #[trigger] identify.requires((record,)),
+            forall|j: int| 0 <= j < i
+                ==> #[trigger] table_wal_object(captures@[j], records@, scheme, limit, decode),
+        decreases captures.len() - i,
+    {
+        let frame = &captures[i];
+        let expanded;
+        let bytes = match frame.flags {
+            0 => frame.body.as_slice(),
+            1 => {
+                let (size, block) = storage::split(&frame.body)?;
+                if size > limit { return None; }
+                let size = usize::try_from(size).ok()?;
+                expanded = decode(block, size)?;
+                if expanded.len() != size { return None; }
+                proof {
+                    vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
+                    assert(frame.body@.take(8) == vstd::bytes::spec_u64_to_le_bytes(size as u64));
+                    assert(exists|b: &[u8], v: Vec<u8>|
+                        b@ == frame.body@.skip(8) && v@ == expanded@
+                        && #[trigger] decode.ensures((b, expanded.len()), Some(v)));
+                }
+                expanded.as_slice()
+            },
+            _ => return None,
+        };
+        if bytes.len() as u64 > limit { return None; }
+        let (id, _) = crate::recovered_record::recover(bytes, scheme, identify).ok()?;
+        let existing = records.get(&id)?;
+        let canonical = crate::verified_record::encode(scheme, id, existing).ok()?;
+        if canonical.as_slice() != bytes { return None; }
+        assert(canonical@ =~= bytes@);
+        assert(table_wal_object(captures@[i as int], records@, scheme, limit, decode));
+        i += 1;
+    }
+    Some(())
+}
+
 /// Apply the single authenticated journal row if it is the exact prepared
 /// mount transition. A conflicting recovered root leaves history untouched.
 #[verifier::spinoff_prover]
-fn fold_synced_mount_root<M:crate::positional_read::Media,H,F>(
+fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I>(
     stable: &SyncedWal<M>, prepared: &crate::root_transition::PreparedRoot<u64,RootState>,
     history: &mut BTreeMap<u64,(RootState,u64)>, records: &BTreeMap<ObjectId,ObjectRecord>,
     system: u64, name: &[u8],
     prior: RootState, replacement: RootState, scheme: root_wire::Scheme,
+    limit: u64, decode: D, identify: I,
     chunk_size: usize, hash: H, checksum: Ghost<spec_fn(Seq<u8>)->[u8;32]>,
     finish: F, digest: Ghost<spec_fn(Seq<u8>)->[u8;32]>,
-) -> (out: Option<bool>)
+) -> (out: Option<(bool, Ghost<Seq<Captured>>)>)
     where H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy, F:FnOnce(&[u8])->[u8;32],
+        D: Fn(&[u8], usize) -> Option<Vec<u8>>, I: Fn(&ObjectRecord) -> ObjectId + Copy,
     requires
+        forall|bytes: &[u8], size: usize| #[trigger] decode.requires((bytes, size)),
+        forall|record: &ObjectRecord| #[trigger] identify.requires((record,)),
         btree_map_inv(old(history)), obeys_cmp::<u64>(), obeys_cmp_concrete_eq::<u64>(),
         crate::closure_load::Preload(records).valid(), name.len()<u64::MAX,
         prepared.binding().0==system, prepared.binding().1==Some(prior), prepared.binding().2==replacement,
@@ -879,17 +956,20 @@ fn fold_synced_mount_root<M:crate::positional_read::Media,H,F>(
         forall|p:&[u8],v:[u8;32]| #[trigger] finish.ensures((p,),v) ==> v==(digest@)(p@),
     ensures
         btree_map_inv(final(history)),
-        final(history)@ == if out==Some(true) {
+        final(history)@ == if (out matches Some((true, _))) {
             old(history)@.insert(system,(replacement,stable.descriptor.offset))
         } else { old(history)@ },
-        out==Some(true) ==> (old(history)@.get(system) matches Some(entry) && entry.0==prior),
-        out==Some(false) ==> (old(history)@.get(system) matches Some(entry) && entry.0==replacement),
+        (out matches Some((true, _))) ==> (old(history)@.get(system) matches Some(entry) && entry.0==prior),
+        (out matches Some((false, _))) ==> (old(history)@.get(system) matches Some(entry) && entry.0==replacement),
+        out matches Some((_, objects)) ==> forall|i: int| 0 <= i < objects@.len()
+            ==> #[trigger] table_wal_object(objects@[i], records@, scheme, limit, decode),
         out.is_some() ==> exists|nodes:Set<ObjectId>|
             #[trigger] crate::closure_walk::closed(
                 replacement.commit, Set::empty(), crate::closure_load::Preload(records).edges(), nodes,
             ) && crate::closure_load::Preload(records).commit(replacement.commit),
 {
-    let (_, body, _) = scan_synced_wal(stable,chunk_size,hash,checksum,finish,digest)?;
+    let (_, body, objects) = scan_synced_wal(stable,chunk_size,hash,checksum,finish,digest)?;
+    validate_scanned_mount_objects(objects.as_slice(), records, scheme, limit, decode, identify)?;
     if body.as_slice() != prepared.journal().as_slice() { return None; }
     assert(body@ =~= prepared.binding().3@);
     let record = crate::hosted_acknowledged_root::parse_written(
@@ -924,8 +1004,8 @@ fn fold_synced_mount_root<M:crate::positional_read::Media,H,F>(
         }
     }
     match validated.fold(history,scheme)? {
-        crate::wal_root_history::Decision::Applied(_) => Some(true),
-        crate::wal_root_history::Decision::AlreadyPublished => Some(false),
+        crate::wal_root_history::Decision::Applied(_) => Some((true, Ghost(objects@))),
+        crate::wal_root_history::Decision::AlreadyPublished => Some((false, Ghost(objects@))),
         crate::wal_root_history::Decision::Conflict(_) => None,
     }
 }
