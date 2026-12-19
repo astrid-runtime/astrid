@@ -147,4 +147,52 @@ fn publish_explicit_mount_retirement_reply<Body, Envelope, Payload, Event, Error
     sent
 }
 
+// Refine the IPC reply broadcast after the audit and private-transport
+// classifiers. The final sender supplies the enqueue observation.
+struct MountReplyEvent<Body, Recipient> {
+    body: Body,
+    recipient: Recipient,
+    stamp: Option<u64>,
+    sequence: u64,
+}
+
+fn broadcast_explicit_mount_reply<Body, Recipient, Bus, Guard, Receipt, Send>(
+    bus: &Bus, offered: MountReplyEvent<Body, Recipient>, configured: Option<u64>,
+    publisher: u64, public_transport: bool, guard: Option<Guard>,
+    allocated_sequence: u64, send: Send,
+) -> (result: (Option<Receipt>, Ghost<Option<MountReplyEvent<Body, Recipient>>>))
+    where Send: FnOnce(&Bus, MountReplyEvent<Body, Recipient>) -> Receipt,
+    requires forall|event: MountReplyEvent<Body, Recipient>| send.requires((bus, event)),
+    ensures
+        (configured != Some(publisher) || !public_transport || guard.is_none()) ==> result.0.is_none(),
+        configured == Some(publisher) && public_transport && guard.is_some() ==> result.0.is_some(),
+        match (result.0, result.1@) {
+            (Some(receipt), Some(event)) => send.ensures((bus, event), receipt)
+                && event.body == offered.body && event.recipient == offered.recipient
+                && event.stamp == configured && event.sequence == allocated_sequence,
+            (None, None) => true,
+            _ => false,
+        },
+{
+    let (stamp, admitted) = crate::kernel_reply_stamp::prepare_ipc(
+        configured.as_ref(), Some(&publisher),
+        |expected: &u64, actual: &u64| -> (same: bool)
+            ensures same == (*expected == *actual),
+        { *expected == *actual },
+    );
+    if !admitted || !public_transport {
+        return (None, Ghost(None));
+    }
+    assert(configured == Some(publisher));
+    let mut prepared = offered;
+    prepared.stamp = stamp.copied();
+    let Some((mut event, held)) = crate::bus_publication::admit(prepared, guard)
+    else { return (None, Ghost(None)); };
+    assert(guard.is_some());
+    crate::bus_publication::stamp_sequence(&mut event.sequence, allocated_sequence);
+    let ghost queued = event;
+    let receipt = crate::bus_publication::broadcast(bus, event, held, send);
+    (Some(receipt), Ghost(Some(queued)))
+}
+
 }

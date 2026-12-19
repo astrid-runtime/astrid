@@ -7,6 +7,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "mount reply enqueues with the offered sequence instead of the bus allocation",
+        Path("verification/hosted_mount_revoke_reply.rs"),
+        lambda text: replace_once(
+            text,
+            "    crate::bus_publication::stamp_sequence(&mut event.sequence, allocated_sequence);",
+            "",
+        ),
+    )
+    yield (
         "the bus admits an IPC reply with a mismatched publisher",
         Path("crates/astrid-events/src/bus/kernel_reply/selection.rs"),
         lambda text: replace_once(
