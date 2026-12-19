@@ -821,28 +821,7 @@ async fn check_mount_restart_with_retained_projection<Check: FnOnce()>(
         },
     )
     .await;
-    assert_ne!(fresh.mount_id, old.mount_id);
-    assert!(
-        !kernel.storage_mounts.contains_key(&old.mount_id),
-        "replacement publication must leave the retired registry key absent"
-    );
-    {
-        let published = kernel.storage_mounts.get(&fresh.mount_id).unwrap();
-        assert_eq!(published.issued.scope.id, fresh.mount_id);
-    }
-    let fresh_watermark = store.mount_watermark().await.unwrap().unwrap();
-    let fresh_bits = fresh.mount_id.as_uuid().as_u128();
-    let fresh_sequence = (fresh_bits & 0x3fff_ffff_ffff_ffff) | (((fresh_bits >> 64) & 3) << 62);
-    assert_eq!(fresh_watermark.namespace(), recovered_watermark.namespace());
-    assert!(fresh_watermark.sequence() > recovered_watermark.sequence());
-    assert_eq!(fresh_sequence, u128::from(fresh_watermark.sequence()));
-    assert_ne!(fresh.callback_path, old.callback_path);
-    assert!(
-        astrid_core::local_transport::connect(&old.callback_path)
-            .await
-            .is_err(),
-        "publishing a replacement must not reactivate the old callback address"
-    );
+    assert_replacement_mount_registration(&kernel, &old, &fresh, recovered_watermark).await;
     if let Some(router) = router {
         assert_stale_mount_management(&kernel, old.mount_id).await;
         assert_live_mount_management(&kernel, fresh.mount_id).await;
@@ -877,6 +856,37 @@ async fn check_mount_restart_with_retained_projection<Check: FnOnce()>(
     if let Some(check) = check_retained_projection {
         check();
     }
+}
+
+async fn assert_replacement_mount_registration(
+    kernel: &Kernel,
+    old: &StorageMountLeaseV1,
+    fresh: &StorageMountLeaseV1,
+    recovered_watermark: astrid_storage::principal_state::MountWatermark,
+) {
+    assert_ne!(fresh.mount_id, old.mount_id);
+    assert!(
+        !kernel.storage_mounts.contains_key(&old.mount_id),
+        "replacement publication must leave the retired registry key absent"
+    );
+    {
+        let published = kernel.storage_mounts.get(&fresh.mount_id).unwrap();
+        assert_eq!(published.issued.scope.id, fresh.mount_id);
+    }
+    let store = kernel.principal_store.as_ref().unwrap();
+    let fresh_watermark = store.mount_watermark().await.unwrap().unwrap();
+    let fresh_bits = fresh.mount_id.as_uuid().as_u128();
+    let fresh_sequence = (fresh_bits & 0x3fff_ffff_ffff_ffff) | (((fresh_bits >> 64) & 3) << 62);
+    assert_eq!(fresh_watermark.namespace(), recovered_watermark.namespace());
+    assert!(fresh_watermark.sequence() > recovered_watermark.sequence());
+    assert_eq!(fresh_sequence, u128::from(fresh_watermark.sequence()));
+    assert_ne!(fresh.callback_path, old.callback_path);
+    assert!(
+        astrid_core::local_transport::connect(&old.callback_path)
+            .await
+            .is_err(),
+        "publishing a replacement must not reactivate the old callback address"
+    );
 }
 
 fn assert_recovered_mount_state(
