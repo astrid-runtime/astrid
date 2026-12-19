@@ -107,10 +107,11 @@ def fixture(binary, mountpoint, phase, *, prefix=None):
             "ASTRID_PUBLISHED_WAL_EXACT=true"
         ) != 1:
             raise RuntimeError("published WAL byte equality is missing from the native fixture")
-        if phase == "wal-retirement-confirmed" and result.stdout.splitlines().count(
-            "ASTRID_RETIRED_CANONICAL_EXACT=true"
-        ) != 1:
-            raise RuntimeError("retired canonical state byte equality is missing from the native fixture")
+        retired = phase.startswith("wal-retirement-confirmed") or (
+            phase == "wal-after-publish" and wal[0] == "false"
+        )
+        if result.stdout.splitlines().count("ASTRID_RETIRED_CANONICAL_EXACT=true") != int(retired):
+            raise RuntimeError("unexpected retired canonical byte observation from the native fixture")
         return roots[0], wal[0] == "true"
     if observe:
         observations = re.findall(
@@ -327,9 +328,12 @@ def qualify(binary, replay_log, trace, scratch, scenario, prefix):
                     if scenario == "containment":
                         first = containment_fixture(binary, mountpoint, expectation)
                     else:
-                        reference = retired_state_path(trace) if expectation == "wal-retirement-confirmed" else prefix
+                        retirement = expectation in ("wal-after-publish", "wal-retirement-confirmed")
+                        reference = retired_state_path(trace) if retirement else prefix
                         first = fixture(binary, mountpoint, expectation, prefix=reference)
-                if expectation in ("wal-publication-confirmed", "wal-retirement-confirmed"):
+                if expectation in ("wal-after-publish", "wal-retirement-confirmed"):
+                    reopened = "wal-retirement-confirmed-settled"
+                elif expectation == "wal-publication-confirmed":
                     reopened = "wal-after-publish-settled"
                 elif expectation.startswith(("wal-", "explicit-flush-")):
                     reopened = f"{expectation}-settled"
@@ -343,7 +347,7 @@ def qualify(binary, replay_log, trace, scratch, scenario, prefix):
                     if scenario == "containment":
                         second = containment_fixture(binary, mountpoint, expectation)
                     else:
-                        second = fixture(binary, mountpoint, reopened, prefix=prefix)
+                        second = fixture(binary, mountpoint, reopened, prefix=reference)
                 if expectation.startswith("wal-"):
                     first_root, first_wal = first
                     second_root, second_wal = second
@@ -390,7 +394,7 @@ def check_replay_log(log_path, cases, scenario):
     if scenario == "retained-wal" and wal_observations_by_cut(log_path) != [
         (case.get("roots", []), case.get("wal_present_before_recovery", []),
          case["expectation"] == "wal-publication-confirmed",
-         case["expectation"] == "wal-retirement-confirmed")
+         retirement_observations(case))
         for case in cases
     ]:
         raise RuntimeError("recovered WAL observations differ from the retained replay log")
@@ -402,21 +406,27 @@ def check_replay_log(log_path, cases, scenario):
             raise RuntimeError("containment observations differ from the retained replay log")
 
 
+def retirement_observations(case):
+    if case["expectation"] not in ("wal-after-publish", "wal-retirement-confirmed"):
+        return []
+    wal = case.get("wal_present_before_recovery", [])
+    return [index for index, present in enumerate(wal) if present is False]
+
+
 def wal_observations_by_cut(log_path):
     cases = []
     for line in log_path.read_text().splitlines():
         if re.fullmatch(r"Replay through entry [0-9]+: .+, expect (?:before|wal-[\w-]+)", line):
-            cases.append(([], [], False, False))
+            cases.append(([], [], False, []))
         if line == "ASTRID_PUBLISHED_WAL_EXACT=true":
             if not cases or cases[-1][2]:
                 raise RuntimeError("misplaced published WAL byte observation")
             roots, wal, _, retired = cases[-1]
             cases[-1] = (roots, wal, True, retired)
         if line == "ASTRID_RETIRED_CANONICAL_EXACT=true":
-            if not cases or cases[-1][3]:
+            if not cases or len(cases[-1][1]) in cases[-1][3]:
                 raise RuntimeError("misplaced retired canonical state byte observation")
-            roots, wal, published, _ = cases[-1]
-            cases[-1] = (roots, wal, published, True)
+            cases[-1][3].append(len(cases[-1][1]))
         root = re.fullmatch(r"ASTRID_WAL_RECOVERED_ROOT=(predecessor|successor)", line)
         wal = re.fullmatch(r"ASTRID_WAL_PRESENT_BEFORE_RECOVERY=(true|false)", line)
         if (root or wal) and not cases:

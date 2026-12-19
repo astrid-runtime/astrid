@@ -182,13 +182,14 @@ class ReplayLogTests(unittest.TestCase):
                 "wal_present_before_recovery": [False, False],
             }
             before = "Replay through entry 19: wal-retirement-confirmed, expect wal-retirement-confirmed\n"
-            observations = (
-                "ASTRID_WAL_RECOVERED_ROOT=successor\nASTRID_WAL_PRESENT_BEFORE_RECOVERY=false\n"
-            ) * 2 + f"ASTRID_REPLAY_COMPLETED={json.dumps(case)}\n"
-            log.write_text(before + observations)
-            with self.assertRaisesRegex(RuntimeError, "recovered WAL observations differ"):
-                check_replay_log(log, [case], "retained-wal")
-            log.write_text(before + "ASTRID_RETIRED_CANONICAL_EXACT=true\n" + observations)
+            readback = "ASTRID_WAL_RECOVERED_ROOT=successor\nASTRID_WAL_PRESENT_BEFORE_RECOVERY=false\n"
+            completed = f"ASTRID_REPLAY_COMPLETED={json.dumps(case)}\n"
+            marker = "ASTRID_RETIRED_CANONICAL_EXACT=true\n"
+            for first, second in (("", ""), (marker, ""), ("", marker)):
+                log.write_text(before + first + readback + second + readback + completed)
+                with self.assertRaisesRegex(RuntimeError, "recovered WAL observations differ"):
+                    check_replay_log(log, [case], "retained-wal")
+            log.write_text(before + (marker + readback) * 2 + completed)
             check_replay_log(log, [case], "retained-wal")
 
     def test_torn_tail_plan_covers_every_entry_through_trim_publication(self):

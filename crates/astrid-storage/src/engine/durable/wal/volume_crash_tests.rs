@@ -661,11 +661,10 @@ fn open_block_replay_volume(
         },
         "wal-retirement-confirmed" => {
             assert_block_replay_wal_retired(volume.as_ref(), phase);
-            assert_block_reference(
-                &retired_block_state(volume.as_ref()),
-                "retired canonical state",
-            );
-            println!("ASTRID_RETIRED_CANONICAL_EXACT=true");
+            assert_retired_block_state(volume.as_ref());
+        },
+        "wal-after-publish" if !retained_wal && !settled => {
+            assert_retired_block_state(volume.as_ref());
         },
         _ => {},
     }
@@ -689,6 +688,12 @@ fn retired_block_state(volume: &dyn AstridVolume) -> Vec<u8> {
     state.extend_from_slice(&roots);
     state.extend_from_slice(&arena);
     state
+}
+
+#[cfg(unix)]
+fn assert_retired_block_state(volume: &dyn AstridVolume) {
+    assert_block_reference(&retired_block_state(volume), "retired canonical state");
+    println!("ASTRID_RETIRED_CANONICAL_EXACT=true");
 }
 
 #[cfg(unix)]
@@ -801,7 +806,10 @@ fn journal_replay_reopen_phase(requested_phase: &str) -> (&str, bool) {
         .map_or(
             (requested_phase, requested_phase == "reopen-settled"),
             |phase| {
-                assert!(matches!(phase, "wal-during-publish" | "wal-after-publish"));
+                assert!(matches!(
+                    phase,
+                    "wal-during-publish" | "wal-after-publish" | "wal-retirement-confirmed"
+                ));
                 (phase, true)
             },
         )
