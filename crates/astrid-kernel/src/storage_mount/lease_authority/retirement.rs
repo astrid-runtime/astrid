@@ -400,6 +400,43 @@ pub(crate) fn confirm_registry_absence<I, E, IsAbsent, Present>(
     if is_absent(id) { Ok(()) } else { Err(present()) }
 }
 
+/// Confirm removal and absence while retaining the same publication guard.
+pub(crate) fn confirm_locked_registry_retirement<G, I, L, E, Remove, IsAbsent, Missing, Present>(
+    guard: &G, id: &I, lease: &L, remove: Remove, is_absent: IsAbsent, missing: Missing, present: Present,
+) -> (result: Result<(), E>)
+    where Remove: FnOnce(&G, &I, &L) -> bool, IsAbsent: FnOnce(&G, &I) -> bool,
+        Missing: FnOnce() -> E, Present: FnOnce() -> E,
+    requires
+        remove.requires((guard, id, lease)),
+        remove.ensures((guard, id, lease), false) ==> missing.requires(()),
+        remove.ensures((guard, id, lease), true) ==> is_absent.requires((guard, id)),
+        remove.ensures((guard, id, lease), true) && is_absent.ensures((guard, id), false)
+            ==> present.requires(()),
+    ensures
+        result.is_ok() ==> remove.ensures((guard, id, lease), true)
+            && is_absent.ensures((guard, id), true),
+        result matches Err(error) ==> (remove.ensures((guard, id, lease), false)
+            && missing.ensures((), error)) || (remove.ensures((guard, id, lease), true)
+            && is_absent.ensures((guard, id), false) && present.ensures((), error)),
+{
+    confirm_registry_removal(
+        id, lease,
+        |key: &I, selected: &L| -> (observed: bool)
+            requires key == id, selected == lease,
+            ensures remove.ensures((guard, key, selected), observed),
+        { remove(guard, key, selected) },
+        missing,
+    )?;
+    confirm_registry_absence(
+        id,
+        |key: &I| -> (observed: bool)
+            requires key == id,
+            ensures is_absent.ensures((guard, key), observed),
+        { is_absent(guard, key) },
+        present,
+    )
+}
+
 /// Clean the selected lease before releasing its registry slot. A failed
 /// cleanup preserves the slot so another retirement attempt can retry it.
 pub(crate) fn cleanup_before_removal<I, L, Cleanup, Remove>(

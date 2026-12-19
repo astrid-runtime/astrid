@@ -485,7 +485,7 @@ pub(super) fn native_mount_revocation_receipt<I, V>(
     },
 {
     use crate::mount_retirement::{
-        ListenerExited, RegistryObservation, observe_cleanup_and_acknowledge, confirm_registry_removal, confirm_registry_absence,
+        ListenerExited, RegistryObservation, observe_cleanup_and_acknowledge, confirm_locked_registry_retirement,
         retire_after_drain, select_listener_exit,
     };
     let (listener, observed) = select_listener_exit(&listener,
@@ -540,18 +540,19 @@ pub(super) fn native_mount_revocation_receipt<I, V>(
                 requires (*receipt_id, *selected) == (id, lease),
                 ensures match out { Ok(()) => removed && absent, Err(error) => !(removed && absent) && error == expected_error }
             {
-                confirm_registry_removal(receipt_id, selected,
-                    |key: &I, allocation: &u64| -> (observed: bool)
-                        requires (*key, *allocation) == (id, lease), ensures observed == removed
+                confirm_locked_registry_retirement(
+                    &lease, receipt_id, selected,
+                    |guard: &u64, key: &I, allocation: &u64| -> (observed: bool)
+                        requires *guard == lease, (*key, *allocation) == (id, lease),
+                        ensures observed == removed,
                     { removed },
-                    || -> (error: String)
-                        ensures error == expected_error,
-                    { removal_error.clone() })?;
-                confirm_registry_absence(receipt_id,
-                    |key: &I| -> (observed: bool)
-                        requires *key == id, ensures observed == absent
+                    |guard: &u64, key: &I| -> (observed: bool)
+                        requires *guard == lease, *key == id,
+                        ensures observed == absent,
                     { absent },
-                    || -> (error: String) ensures error == expected_error { removal_error })
+                    || -> (error: String) ensures error == expected_error { removal_error.clone() },
+                    || -> (error: String) ensures error == expected_error { removal_error.clone() },
+                )
             };
             observe_cleanup_and_acknowledge(confirmed, &retired, observe, replaced, clean, remove)
         },

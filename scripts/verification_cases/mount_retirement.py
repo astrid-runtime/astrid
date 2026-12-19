@@ -8,6 +8,22 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "locked mount retirement omits the registry absence check",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+            lambda text: replace_once(
+                text,
+                "    confirm_registry_absence(\n"
+                "        id,\n"
+                "        |key: &I| -> (observed: bool)\n"
+                "            requires key == id,\n"
+                "            ensures is_absent.ensures((guard, key), observed),\n"
+                "        { is_absent(guard, key) },\n"
+                "        present,\n"
+                "    )",
+                "    Ok(())",
+            ),
+        ),
+        (
             "pre-handoff revocation ignores the remaining registry entry",
             Path("verification/hosted_mount_sync_worker.rs"),
             lambda text: replace_once(

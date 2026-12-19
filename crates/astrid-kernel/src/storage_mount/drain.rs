@@ -151,7 +151,7 @@ fn remove_drained_lease(
     state: &Arc<StorageMountLeaseState>,
 ) -> Result<MountRevocation, String> {
     // Keep path cleanup ordered against reserving the same mount ID again.
-    let _issues = kernel.map(|kernel| kernel.pending_mount_issues.lock());
+    let issues = kernel.map(|kernel| kernel.pending_mount_issues.lock());
     lease_authority::retirement::observe_cleanup_and_acknowledge(
         id,
         state,
@@ -176,23 +176,21 @@ fn remove_drained_lease(
             .map_err(|error| format!("clean up storage mount {id}: {error}"))
         },
         |id, retired| {
-            let Some(kernel) = kernel else {
+            let Some((kernel, guard)) = kernel.zip(issues.as_ref()) else {
                 return Ok(());
             };
-            lease_authority::retirement::confirm_registry_removal(
+            lease_authority::retirement::confirm_locked_registry_retirement(
+                guard,
                 id,
                 retired,
-                |key, selected| {
+                |_, key, selected| {
                     kernel
                         .storage_mounts
                         .remove_if(key, |_, current| Arc::ptr_eq(current, selected))
                         .is_some()
                 },
+                |_, key| !kernel.storage_mounts.contains_key(key),
                 || format!("storage mount {id} removal was not confirmed"),
-            )?;
-            lease_authority::retirement::confirm_registry_absence(
-                id,
-                |key| !kernel.storage_mounts.contains_key(key),
                 || format!("storage mount {id} remained registered after removal"),
             )
         },
