@@ -16,6 +16,7 @@ pub use namespace::MountNamespaceRegistry;
 
 const SCOPE: &str = "mount-watermark";
 const KEY: &str = "sequence-v1";
+const CONTROL_NAMESPACE: &str = "system:control:mount-watermark";
 const NAMESPACE_LIMIT: u64 = 1 << 58;
 
 /// An exact observation of one store namespace and its issued sequence watermark.
@@ -83,6 +84,23 @@ impl RuntimePrincipalStore {
     pub async fn mount_watermark(&self) -> StorageResult<Option<MountWatermark>> {
         let row = self.system_control_kv(SCOPE)?.get(KEY).await?;
         MountWatermark::decode_row(row)
+    }
+
+    /// Read the startup watermark and retain the System root that supplied it.
+    ///
+    /// # Errors
+    /// Returns a store or record validation error.
+    pub async fn startup_mount_watermark(
+        &self,
+    ) -> StorageResult<(
+        Option<crate::storage_model::RootState>,
+        Option<MountWatermark>,
+    )> {
+        let (root, row) = self
+            .runtime_kv
+            .read_owner_point(super::StateOwner::System, CONTROL_NAMESPACE, KEY)
+            .await?;
+        Ok((root, MountWatermark::decode_row(row)?))
     }
 
     /// Publish the initial namespace if the store has no mount watermark.

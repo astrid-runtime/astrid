@@ -17,15 +17,23 @@ use crate::Kernel;
 // Store enrollment is unusual. Steady-state issuance uses only the storage CAS.
 static ENROLLMENT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+pub(crate) struct StartupMountWatermark {
+    pub(crate) root: Option<astrid_storage::storage_model::RootState>,
+    pub(crate) watermark: MountWatermark,
+}
+
 pub(crate) async fn capture_startup_watermark(
     store: Option<&RuntimePrincipalStore>,
-) -> io::Result<Option<MountWatermark>> {
+) -> io::Result<Option<StartupMountWatermark>> {
     let Some(store) = store else {
         return Ok(None);
     };
     store
-        .mount_watermark()
+        .startup_mount_watermark()
         .await
+        .map(|(root, watermark)| {
+            watermark.map(|watermark| StartupMountWatermark { root, watermark })
+        })
         .map_err(|error| io::Error::other(format!("read recovered mount watermark: {error}")))
 }
 
@@ -42,9 +50,12 @@ pub(super) async fn reserve(kernel: &Kernel) -> Result<StorageMountId, String> {
     let allocator = NativeMountAllocator::open(store, &registry, &kernel.astrid_home)
         .await
         .map_err(|error| error.to_string())?;
-    if let Some(floor) = kernel.mount_startup_watermark {
+    if let Some(startup) = &kernel.mount_startup_watermark {
+        if startup.root.is_none() {
+            return Err("recovered mount watermark has no System root".to_owned());
+        }
         return allocator
-            .reserve_from_floor(floor)
+            .reserve_from_floor(startup.watermark)
             .await
             .map_err(|error| error.to_string());
     }

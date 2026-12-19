@@ -343,7 +343,7 @@ pub struct Kernel {
     pub(crate) principal_store: Option<astrid_storage::RuntimePrincipalStore>,
     /// Mount watermark sampled from the recovered native store before admission.
     #[cfg(any(unix, windows))]
-    mount_startup_watermark: Option<astrid_storage::principal_state::MountWatermark>,
+    mount_startup_watermark: Option<storage_mount::StartupMountWatermark>,
     /// Kernel-wide canonical workspace branch service shared by all capsule
     /// engines. Branch bindings are keyed by immutable principal UID.
     #[cfg(not(target_family = "wasm"))]

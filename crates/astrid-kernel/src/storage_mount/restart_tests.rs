@@ -807,7 +807,17 @@ async fn check_mount_restart_with_retained_projection<Check: FnOnce()>(
     );
     let store = kernel.principal_store.as_ref().unwrap();
     let recovered_watermark = store.mount_watermark().await.unwrap().unwrap();
-    assert_eq!(kernel.mount_startup_watermark, Some(recovered_watermark));
+    let startup = kernel.mount_startup_watermark.as_ref().unwrap();
+    let (recovered_root, _) = store.startup_mount_watermark().await.unwrap();
+    let startup_root = startup
+        .root
+        .expect("startup watermark retains its System root");
+    let live_root = recovered_root.expect("reopened store retains a System root");
+    assert!(startup_root.generation.get() <= live_root.generation.get());
+    if startup_root.generation == live_root.generation {
+        assert_eq!(startup_root, live_root);
+    }
+    assert_eq!(startup.watermark, recovered_watermark);
     let retired_bits = old.mount_id.as_uuid().as_u128();
     let retired_sequence =
         (retired_bits & 0x3fff_ffff_ffff_ffff) | (((retired_bits >> 64) & 3) << 62);

@@ -732,6 +732,39 @@ pub(crate) fn bind_startup_mount_floor<E:Copy>(
     Ok(expected)
 }
 
+/// Relate the production-shaped System point read to the replayed floor.
+pub(crate) fn read_startup_mount_floor<H,E:Copy,Capture,Root,Read>(
+    system: u64, installed: crate::RootState, expected: RecoveredMountFloor,
+    capture: Capture, root: Root, read: Read, corrupt: E, Ghost(row): Ghost<Seq<u8>>,
+) -> (out: Result<RecoveredMountFloor,E>)
+    where Capture:FnOnce(u64)->Result<H,E>,
+        Root:FnOnce(&H)->Option<crate::RootState>,
+        Read:FnOnce(&H,&[u8])->Result<Option<Vec<u8>>,E>,
+    requires
+        crate::mount_watermark_codec::decoded_mount_watermark(row)==Some((expected.namespace,expected.sequence)),
+        capture.requires((system,)),
+        forall|header:&H| #[trigger] capture.ensures((system,),Ok(*header))
+            ==> root.requires((header,)),
+        forall|header:&H,key:&[u8]| key@==mount_watermark_address()
+            ==> #[trigger] read.requires((header,key)),
+    ensures out matches Ok(floor) ==>
+        floor.namespace==expected.namespace && floor.sequence==expected.sequence
+        && exists|header:&H,key:&[u8],bytes:Vec<u8>|
+            #[trigger] capture.ensures((system,),Ok(*header))
+            && root.ensures((header,),Some(installed)) && key@==mount_watermark_address()
+            && #[trigger] read.ensures((header,key),Ok(Some(bytes))) && bytes@==row,
+{
+    let key=crate::encoding::composite(b"system:control:mount-watermark",b"sequence-v1");
+    assert(key@==mount_watermark_address());
+    let address=key.as_slice();
+    assert(address@==mount_watermark_address());
+    assert forall|header:&H| #[trigger] capture.ensures((system,),Ok(*header))
+        implies root.requires((header,)) && read.requires((header,address)) by {};
+    let (selected,value)=crate::hot_lookup::read_captured_point(system,address,capture,root,read)?;
+    if !crate::hot_lookup::same_root(selected,Some(installed)) {return Err(corrupt);}
+    bind_startup_mount_floor(expected,Ok(value),corrupt,Ghost(row))
+}
+
 /// A successful advancing CAS must publish exactly one replacement at the
 /// System watermark address, using the root sampled for its comparison.
 pub(super) fn acknowledge_native_watermark_cas<E: Copy, Publish>(

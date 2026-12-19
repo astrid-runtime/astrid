@@ -69,7 +69,7 @@ mod lease_token;
 #[cfg(any(unix, windows))]
 mod mount_ids;
 #[cfg(any(unix, windows))]
-pub(crate) use mount_ids::capture_startup_watermark;
+pub(crate) use mount_ids::{StartupMountWatermark, capture_startup_watermark};
 #[cfg(not(any(unix, windows)))]
 mod mount_ids {
     pub(super) async fn reserve(

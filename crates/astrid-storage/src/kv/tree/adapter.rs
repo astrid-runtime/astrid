@@ -343,6 +343,34 @@ where
     P: Clone + Ord + Send + Sync + 'static,
     E: KvProjectionEngine<P> + 'static,
 {
+    /// Read an explicitly selected owner and retain the root observed by the
+    /// same point read. Startup uses this before the hot cache is authoritative.
+    pub(crate) async fn read_owner_point(
+        &self,
+        owner: P,
+        namespace: &str,
+        key: &str,
+    ) -> StorageResult<(Option<super::RootState>, Option<Vec<u8>>)> {
+        validate_namespace(namespace)?;
+        validate_key(key)?;
+        let composite = composite_key(namespace, key);
+        let blocking = self.blocking_store();
+        run_blocking(move || {
+            super::hot_lookup::read_captured_point(
+                owner,
+                composite.as_slice(),
+                |owner| blocking.header(owner),
+                |header| header.root,
+                |header, key| {
+                    blocking.read_at_header(header, |context, header| {
+                        context.projected_get(header, key)
+                    })
+                },
+            )
+        })
+        .await
+    }
+
     async fn set_on_worker<Permit: Send + 'static>(
         &self,
         namespace: &str,
