@@ -545,6 +545,14 @@ fn cleanup_runs_on_the_retired_lease_paths<'a, Unlink, Prepare, Manifest, Direct
         && prepare.ensures((&lease.1,), Ok(()))
         && manifest.ensures((&lease.1,), Ok(()))
         && directory.ensures((&lease.1,), result),
+        result matches Err(error) ==> unlink.ensures((&lease.2,), Err(error))
+            || (unlink.ensures((&lease.2,), Ok(())) && (
+                prepare.ensures((&lease.1,), Err(error))
+                || (prepare.ensures((&lease.1,), Ok(())) && (
+                    manifest.ensures((&lease.1,), Err(error))
+                    || (manifest.ensures((&lease.1,), Ok(())) && directory.ensures((&lease.1,), Err(error)))
+                ))
+            )),
 {
     let remove = |root: &u64, endpoint: &u64| -> (removed: Result<(), String>)
         requires root == &lease.1, endpoint == &lease.2,
@@ -552,7 +560,15 @@ fn cleanup_runs_on_the_retired_lease_paths<'a, Unlink, Prepare, Manifest, Direct
             && prepare.ensures((root,), Ok(()))
             && manifest.ensures((root,), Ok(()))
             && directory.ensures((root,), removed),
-    {
+            removed matches Err(error) ==> unlink.ensures((endpoint,), Err(error))
+                || (unlink.ensures((endpoint,), Ok(())) && (
+                    prepare.ensures((root,), Err(error))
+                    || (prepare.ensures((root,), Ok(())) && (
+                        manifest.ensures((root,), Err(error))
+                        || (manifest.ensures((root,), Ok(())) && directory.ensures((root,), Err(error)))
+                    ))
+                )),
+        {
         crate::mount_retirement::cleanup_mount_resources(
             root, endpoint, unlink, prepare, manifest, directory,
         )
@@ -575,6 +591,7 @@ fn cleanup_runs_on_the_retired_lease_paths<'a, Unlink, Prepare, Manifest, Direct
 fn selected_retirement_receipt_carries_filesystem_effects<Lookup, Unlink, Prepare, Manifest, Directory, Remove, IsAbsent>(
     id: u128, lease: &(u64, u64, u64), guard_matches: bool, replaced: String, foreign: String,
     lookup: Lookup, unlink: Unlink, prepare: Prepare, manifest: Manifest, directory: Directory, remove: Remove, is_absent: IsAbsent,
+    missing: String, present: String,
 ) -> (receipt: Result<u128, String>)
     where Lookup: FnOnce(&u128) -> Option<(u64, u64, u64)>,
         Unlink: FnOnce(&u64) -> Result<(), String>, Prepare: FnOnce(&u64) -> Result<(), String>,
@@ -600,11 +617,26 @@ fn selected_retirement_receipt_carries_filesystem_effects<Lookup, Unlink, Prepar
             && match row {
                 None => receipt == Ok(id),
                 Some(stored) => if stored != *lease { receipt == Err(replaced) } else {
-                    receipt.is_ok() ==> receipt == Ok(id)
-                        && unlink.ensures((&lease.2,), Ok(())) && prepare.ensures((&lease.1,), Ok(()))
-                        && manifest.ensures((&lease.1,), Ok(())) && directory.ensures((&lease.1,), Ok(()))
-                        && remove.ensures((&(), &guard_matches, &id, lease), true)
-                        && is_absent.ensures((&(), &guard_matches, &id), true)
+                    match receipt {
+                        Ok(confirmed) => confirmed == id
+                            && unlink.ensures((&lease.2,), Ok(())) && prepare.ensures((&lease.1,), Ok(()))
+                            && manifest.ensures((&lease.1,), Ok(())) && directory.ensures((&lease.1,), Ok(()))
+                            && remove.ensures((&(), &guard_matches, &id, lease), true)
+                            && is_absent.ensures((&(), &guard_matches, &id), true),
+                        Err(error) => (unlink.ensures((&lease.2,), Err(error))
+                            || (unlink.ensures((&lease.2,), Ok(())) && (
+                                prepare.ensures((&lease.1,), Err(error))
+                                || (prepare.ensures((&lease.1,), Ok(())) && (
+                                    manifest.ensures((&lease.1,), Err(error))
+                                    || (manifest.ensures((&lease.1,), Ok(())) && directory.ensures((&lease.1,), Err(error)))
+                                ))
+                            )))
+                                            || (directory.ensures((&lease.1,), Ok(())) && (
+                                remove.ensures((&(), &guard_matches, &id, lease), false) && error == missing
+                                || remove.ensures((&(), &guard_matches, &id, lease), true)
+                                    && is_absent.ensures((&(), &guard_matches, &id), false) && error == present
+                            )),
+                    }
                 },
             },
 {
@@ -641,7 +673,15 @@ fn selected_retirement_receipt_carries_filesystem_effects<Lookup, Unlink, Prepar
         ensures out.is_ok() ==> unlink.ensures((&selected.2,), Ok(()))
             && prepare.ensures((&selected.1,), Ok(())) && manifest.ensures((&selected.1,), Ok(()))
             && directory.ensures((&selected.1,), out),
-    {
+            out matches Err(error) ==> unlink.ensures((&selected.2,), Err(error))
+                || (unlink.ensures((&selected.2,), Ok(())) && (
+                    prepare.ensures((&selected.1,), Err(error))
+                    || (prepare.ensures((&selected.1,), Ok(())) && (
+                        manifest.ensures((&selected.1,), Err(error))
+                        || (manifest.ensures((&selected.1,), Ok(())) && directory.ensures((&selected.1,), Err(error)))
+                    ))
+                )),
+        {
         cleanup_runs_on_the_retired_lease_paths(selected, unlink, prepare, manifest, directory)
     };
     let confirm = |table: &(), held: &bool, key: &u128, selected: &(u64, u64, u64)| -> (out: Result<(), String>)
@@ -649,9 +689,16 @@ fn selected_retirement_receipt_carries_filesystem_effects<Lookup, Unlink, Prepar
             directory.ensures((&selected.1,), Ok(())),
         ensures out.is_ok() ==> remove.ensures((table, held, key, selected), true)
             && is_absent.ensures((table, held, key), true),
+            out matches Err(error) ==> (
+                remove.ensures((table, held, key, selected), false) && error == missing
+                || remove.ensures((table, held, key, selected), true)
+                    && is_absent.ensures((table, held, key), false) && error == present
+            ),
     {
         crate::mount_retirement::confirm_locked_registry_retirement(
-            table, held, key, selected, remove, is_absent, String::new, String::new,
+            table, held, key, selected, remove, is_absent,
+            || -> (error: String) ensures error == missing { missing },
+            || -> (error: String) ensures error == present { present },
         )
     };
     crate::mount_retirement::cleanup_under_owning_registry_guard(

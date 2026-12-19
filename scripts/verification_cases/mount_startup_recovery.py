@@ -25,12 +25,23 @@ def defects():
         ),
     )
     yield (
+        "selected mount retirement reports an unconfirmed removal for a key still present",
+        Path("verification/hosted_mount_retirement_receipts.rs"),
+        lambda text: replace_once(
+            text,
+            "            || -> (error: String) ensures error == missing { missing },\n"
+            "            || -> (error: String) ensures error == present { present },",
+            "            || -> (error: String) ensures error == present { present },\n"
+            "            || -> (error: String) ensures error == missing { missing },",
+        ),
+    )
+    yield (
         "selected mount retirement confirms removal without reading back absence",
         Path("verification/hosted_mount_retirement_receipts.rs"),
         lambda text: replace_once(
             text,
-            "            table, held, key, selected, remove, is_absent, String::new, String::new,",
-            "            table, held, key, selected, remove, |_, _, _| true, String::new, String::new,",
+            "            table, held, key, selected, remove, is_absent,",
+            "            table, held, key, selected, remove, |_, _, _| true,",
         ),
     )
     yield (
