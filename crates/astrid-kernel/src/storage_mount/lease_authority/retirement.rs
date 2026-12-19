@@ -441,6 +441,7 @@ pub(crate) fn remove_from_live_table<Table, G, I, L, Remove>(
 }
 
 /// Confirm removal and absence while retaining the same publication guard.
+#[expect(clippy::too_many_arguments, reason = "name each verified observation and error while retaining the same registry guard")]
 pub(crate) fn confirm_locked_registry_retirement<Table, G, I, L, E, Remove, IsAbsent, Missing, Present>(
     table: &Table, guard: &G, id: &I, lease: &L, remove: Remove, is_absent: IsAbsent, missing: Missing, present: Present,
 ) -> (result: Result<(), E>)
@@ -568,6 +569,7 @@ pub(crate) fn observe_cleanup_and_acknowledge<I,L,Observe,Cleanup,Remove>(
 
 /// Keep the publication guard through initial registry observation, path
 /// cleanup and the final removal observation.
+#[expect(clippy::too_many_arguments, reason = "name the guarded observation, cleanup and removal contracts separately")]
 pub(crate) fn observe_locked_cleanup_and_acknowledge<Table, G, I, L, Observe, Cleanup, Remove>(
     table: &Table, guard: &G, id: I, lease: &L, observe: Observe, replaced: String, cleanup: Cleanup, remove: Remove,
 ) -> (receipt: Result<I, String>)

@@ -83,6 +83,7 @@ pub(super) fn grants_for<A,Has>(approved:Option<&A>,has:Has) -> (out:MountGrants
 }
 
 /// Project both dispatch inputs from a single approved request.
+#[expect(clippy::option_option, reason = "distinguish non-mount admission from a mount without a UID")]
 pub(super) fn dispatch_authority<A,U,Project>(
     approved:Option<&A>,project:Project,
 ) -> (out:(MountGrants,Option<Option<U>>))

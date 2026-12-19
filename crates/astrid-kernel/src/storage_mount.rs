@@ -745,7 +745,7 @@ fn select_lease(
             lease_authority::observe_row(
                 table,
                 id,
-                |table, id| table.get(id),
+                LiveMounts::get,
                 |entry| Arc::clone(entry.value()),
                 vstd::prelude::Ghost::assume_new(),
             )

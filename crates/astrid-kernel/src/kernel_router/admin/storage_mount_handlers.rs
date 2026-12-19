@@ -17,7 +17,7 @@ pub(super) async fn dispatch(
 ) -> AdminResponseBody {
     let (grants, captured) = authority::dispatch_authority(authorization, |approved| {
         let check = approved.capability_check();
-        let grants = authority::grants_for(Some(&check), |check, name| check.has(name));
+        let grants = authority::grants_for(Some(&check), astrid_capabilities::CapabilityCheck::has);
         (grants, approved.mount_requester.map(|uid| uid.0))
     });
     match request {

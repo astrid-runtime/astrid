@@ -119,7 +119,7 @@ mod tests {
         let observed = crate::storage_mount::lease_authority::observe_row(
             table,
             &id,
-            |table, id| table.get(id),
+            LiveMounts::get,
             |entry| {
                 assert!(matches!(table.entries.try_get_mut(&id), TryResult::Locked));
                 Arc::clone(entry.value())
