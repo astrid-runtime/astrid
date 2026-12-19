@@ -357,6 +357,15 @@ def defects():
             ),
         ),
         (
+            "synced WAL root replay validates a different closure",
+            Path("verification/hosted_wal_prepared_batch.rs"),
+            lambda text: replace_once(
+                text,
+                "crate::closure_walk::closed(\n                replacement.commit, Set::empty(), crate::closure_load::Preload(records).edges(), nodes,",
+                "crate::closure_walk::closed(\n                prior.commit, Set::empty(), crate::closure_load::Preload(records).edges(), nodes,",
+            ),
+        ),
+        (
             "synced WAL root replay folds a different owner",
             Path("verification/hosted_wal_prepared_batch.rs"),
             lambda text: replace_once(

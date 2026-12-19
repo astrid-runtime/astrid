@@ -1,6 +1,7 @@
 //! Bind ordered engine-prepared object declarations to their selected WAL storage encoding.
 use super::*;
 use crate::wal_object_storage as storage;
+use crate::closure_walk::Source;
 #[path = "hosted_wal_recovered_arena.rs"]
 mod recovered_arena;
 #[path = "hosted_wal_arena_reopen.rs"]
@@ -859,7 +860,8 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, S: crate::g
 #[verifier::spinoff_prover]
 fn fold_synced_mount_root<M:crate::positional_read::Media,H,F>(
     stable: &SyncedWal<M>, prepared: &crate::root_transition::PreparedRoot<u64,RootState>,
-    history: &mut BTreeMap<u64,(RootState,u64)>, system: u64, name: &[u8],
+    history: &mut BTreeMap<u64,(RootState,u64)>, records: &BTreeMap<ObjectId,ObjectRecord>,
+    system: u64, name: &[u8],
     prior: RootState, replacement: RootState, scheme: root_wire::Scheme,
     chunk_size: usize, hash: H, checksum: Ghost<spec_fn(Seq<u8>)->[u8;32]>,
     finish: F, digest: Ghost<spec_fn(Seq<u8>)->[u8;32]>,
@@ -867,7 +869,7 @@ fn fold_synced_mount_root<M:crate::positional_read::Media,H,F>(
     where H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy, F:FnOnce(&[u8])->[u8;32],
     requires
         btree_map_inv(old(history)), obeys_cmp::<u64>(), obeys_cmp_concrete_eq::<u64>(),
-        name.len()<u64::MAX,
+        crate::closure_load::Preload(records).valid(), name.len()<u64::MAX,
         prepared.binding().0==system, prepared.binding().1==Some(prior), prepared.binding().2==replacement,
         prepared.binding().3@==crate::journal_transition::wire(name@,scheme,Some(prior),replacement),
         forall|m:[u8;8],n:u64,p:&[u8]| #[trigger] hash.requires((m,n,p)),
@@ -882,6 +884,10 @@ fn fold_synced_mount_root<M:crate::positional_read::Media,H,F>(
         } else { old(history)@ },
         out==Some(true) ==> (old(history)@.get(system) matches Some(entry) && entry.0==prior),
         out==Some(false) ==> (old(history)@.get(system) matches Some(entry) && entry.0==replacement),
+        out.is_some() ==> exists|nodes:Set<ObjectId>|
+            #[trigger] crate::closure_walk::closed(
+                replacement.commit, Set::empty(), crate::closure_load::Preload(records).edges(), nodes,
+            ) && crate::closure_load::Preload(records).commit(replacement.commit),
 {
     let (_, body) = scan_synced_wal(stable,chunk_size,hash,checksum,finish,digest)?;
     if body.as_slice() != prepared.journal().as_slice() { return None; }
@@ -903,7 +909,21 @@ fn fold_synced_mount_root<M:crate::positional_read::Media,H,F>(
             canonical
         },
     )?;
-    match bound.fold(history,scheme)? {
+    let mut source = crate::closure_load::Preload(records);
+    let known = std::collections::BTreeSet::new();
+    let Ok((seen, Some(validated))) = bound.validate_replay(&mut source,&known,false)
+        else { return None; };
+    proof {
+        assert(known@ == Set::<ObjectId>::empty());
+        assert(exists|nodes:Set<ObjectId>| #[trigger] crate::closure_walk::closed(
+            replacement.commit, Set::empty(), crate::closure_load::Preload(records).edges(), nodes,
+        ) && crate::closure_load::Preload(records).commit(replacement.commit)) by {
+            assert(crate::closure_walk::closed(
+                replacement.commit, Set::empty(), crate::closure_load::Preload(records).edges(), seen@,
+            ));
+        }
+    }
+    match validated.fold(history,scheme)? {
         crate::wal_root_history::Decision::Applied(_) => Some(true),
         crate::wal_root_history::Decision::AlreadyPublished => Some(false),
         crate::wal_root_history::Decision::Conflict(_) => None,
