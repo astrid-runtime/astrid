@@ -209,7 +209,8 @@ fn offer_native_mount_frame<'a, Encode>(
             None => true,
         },
     ensures
-        offer.is_some() == (receipt.is_some() && scope_live && device_live),
+        offer.is_some() == (receipt.is_some() && scope_live && device_live
+            && (header_written < 4 || body_written < body.len())),
         offer.is_some() ==> exists|id: u64, bytes: &'a [u8]|
             receipt == Some(id) && encode.ensures((id,), bytes) && bytes@ == body@,
         offer matches Some(bytes) ==> bytes@ == if header_written == 4 {
@@ -238,7 +239,7 @@ fn offer_native_mount_frame<'a, Encode>(
         }
         assert(frame.remaining() =~= body@.skip(body_written as int));
     }
-    let bytes = frame.next();
+    let bytes = frame.next_write()?;
     assert(bytes@ =~= if header_written == 4 {
         body@.skip(body_written as int)
     } else {
@@ -273,6 +274,7 @@ fn offer_native_mount_issuance_frame<'a, Encode>(
             && exists|credential: u64, encoded: &'a [u8]| publication == Ok(credential)
                 && encode.ensures((credential,), encoded) && encoded@ == body@,
         publication.is_err() || captured_owner != Some(socket_owner) || !scope_live || !device_live
+            || (header_written == 4 && body_written == body.len())
             ==> offer.is_none(),
 {
     let credential = native_mount_issuance_reply(
