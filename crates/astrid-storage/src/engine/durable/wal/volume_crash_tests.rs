@@ -587,10 +587,20 @@ fn open_block_replay_volume(
             Err(error) => panic!("read WAL before engine recovery: {error}"),
         };
     match phase {
-        "wal-publication-confirmed" => assert_block_region_reference(volume.as_ref(), WAL_FILE),
+        "wal-publication-confirmed" => {
+            assert_block_reference(
+                block_region_bytes(volume.as_ref(), WAL_FILE),
+                "published WAL",
+            );
+            println!("ASTRID_PUBLISHED_WAL_EXACT=true");
+        },
         "wal-retirement-confirmed" => {
             assert_block_replay_wal_retired(volume.as_ref(), phase);
-            assert_block_region_reference(volume.as_ref(), super::super::ROOT_FILE);
+            assert_block_reference(
+                retired_block_state(volume.as_ref()),
+                "retired canonical state",
+            );
+            println!("ASTRID_RETIRED_CANONICAL_EXACT=true");
         },
         _ => {},
     }
@@ -608,26 +618,34 @@ fn block_region_bytes(volume: &dyn AstridVolume, name: &str) -> Vec<u8> {
 }
 
 #[cfg(unix)]
-fn capture_block_region(path: &std::path::Path, name: &str) -> ! {
+fn retired_block_state(volume: &dyn AstridVolume) -> Vec<u8> {
+    let roots = block_region_bytes(volume, super::super::ROOT_FILE);
+    let arena = block_region_bytes(volume, super::super::ARENA_FILE);
+    let mut state = u64::try_from(roots.len()).unwrap().to_le_bytes().to_vec();
+    state.extend_from_slice(&roots);
+    state.extend_from_slice(&arena);
+    state
+}
+
+#[cfg(unix)]
+fn capture_block_reference(
+    path: &std::path::Path,
+    read: impl FnOnce(&dyn AstridVolume) -> Vec<u8>,
+) -> ! {
     let volume = HostedFileVolume::open_existing_canonical(path).unwrap();
     let reference = std::env::var_os("ASTRID_TEST_BLOCK_REPLAY_PREFIX").unwrap();
-    std::fs::write(reference, block_region_bytes(volume.as_ref(), name)).unwrap();
+    std::fs::write(reference, read(volume.as_ref())).unwrap();
     // Keep the reference read from introducing any additional volume publication.
     std::process::exit(0);
 }
 
 #[cfg(unix)]
-fn assert_block_region_reference(volume: &dyn AstridVolume, name: &str) {
+fn assert_block_reference(observed: Vec<u8>, label: &str) {
     let reference = std::env::var_os("ASTRID_TEST_BLOCK_REPLAY_PREFIX").unwrap();
     assert!(
-        block_region_bytes(volume, name) == std::fs::read(reference).unwrap(),
-        "recovered {name} differs from the acknowledged bytes"
+        observed == std::fs::read(reference).unwrap(),
+        "{label} differs from the acknowledged bytes"
     );
-    if name == WAL_FILE {
-        println!("ASTRID_PUBLISHED_WAL_EXACT=true");
-    } else {
-        println!("ASTRID_RETIRED_ROOT_JOURNAL_EXACT=true");
-    }
 }
 
 #[cfg(unix)]
@@ -801,10 +819,10 @@ fn assert_block_replay_wal_retired(volume: &dyn AstridVolume, phase: &str) {
 #[cfg(unix)]
 fn prepare_block_replay_phase(path: &std::path::Path, phase: &str) -> bool {
     if phase == "wal-capture-published" {
-        capture_block_region(path, WAL_FILE);
+        capture_block_reference(path, |volume| block_region_bytes(volume, WAL_FILE));
     }
-    if phase == "wal-capture-retired-roots" {
-        capture_block_region(path, super::super::ROOT_FILE);
+    if phase == "wal-capture-retired-state" {
+        capture_block_reference(path, retired_block_state);
     }
     if let Some(mode) = phase.strip_prefix("wal-cut-") {
         assert!(path.is_file(), "the acknowledged volume name must survive");
