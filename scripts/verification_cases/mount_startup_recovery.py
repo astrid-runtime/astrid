@@ -25,6 +25,15 @@ def defects():
         ),
     )
     yield (
+        "explicit revoke reports publication without serializing its correlated envelope",
+        Path("verification/hosted_mount_retirement_receipts.rs"),
+        lambda text: replace_once(
+            text,
+            "    let sent = crate::kernel_reply_serialization::publish_serialized_reply(envelope, encode, publish);",
+            "    let sent = true;",
+        ),
+    )
+    yield (
         "kernel reply reports publication after serialization failed",
         Path("crates/astrid-kernel/src/kernel_router/response/serialization.rs"),
         lambda text: replace_once(text, "            false", "            true"),
