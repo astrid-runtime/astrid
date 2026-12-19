@@ -261,38 +261,6 @@ proof fn mount_registry_history_preserves_retired_absence<L>(
     }
 }
 
-// A reservation above the recovered watermark cannot encode the
-// retired sequence, even when other retirements interleave.
-proof fn mount_registry_history_preserves_durable_retirement<L>(
-    initial: Map<u128, L>, changes: Seq<MountRegistryChange<L>>,
-    retired: u128, retired_sequence: u64, recovered: u64,
-)
-    requires
-        !initial.contains_key(retired),
-        retired_sequence <= recovered,
-        ((retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62))
-            == retired_sequence as u128,
-        forall|i: int| 0 <= i < changes.len() ==> match #[trigger] changes[i] {
-            MountRegistryChange::Publish(key, _) =>
-                ((key & 0x3fff_ffff_ffff_ffff) | (((key >> 64) & 3) << 62)) > recovered as u128,
-            MountRegistryChange::RemoveObserved(..) => true,
-        },
-    ensures !mount_registry_after(initial, changes).contains_key(retired),
-{
-    assert forall|i: int| 0 <= i < changes.len() implies match #[trigger] changes[i] {
-        MountRegistryChange::Publish(key, _) => key != retired,
-        MountRegistryChange::RemoveObserved(..) => true,
-    } by {
-        if let MountRegistryChange::Publish(key, _) = changes[i] {
-            if key == retired {
-                assert(((key & 0x3fff_ffff_ffff_ffff) | (((key >> 64) & 3) << 62))
-                    == retired_sequence as u128);
-            }
-        }
-    };
-    mount_registry_history_preserves_retired_absence(initial, changes, retired);
-}
-
 // Re-enrollment into a different mount namespace excludes the old key
 // even if that namespace starts at a lower durable sequence.
 proof fn mount_registry_history_preserves_retirement_across_namespaces<L>(
@@ -334,16 +302,19 @@ proof fn mount_registry_history_preserves_retirement_across_namespaces<L>(
 // including before any later registry operation.
 proof fn mount_registry_prefixes_preserve_durable_retirement<L>(
     initial: Map<u128, L>, changes: Seq<MountRegistryChange<L>>,
-    retired: u128, retired_sequence: u64, recovered: u64,
+    retired: u128, retired_namespace: u64, retired_sequence: u64, recovered: u64,
 )
     requires
         !initial.contains_key(retired),
-        retired_sequence <= recovered,
+        (retired >> 76) & 0xf == 8 ==> retired_sequence <= recovered,
+        (((retired >> 80) << 10) | ((retired >> 66) & 0x3ff)) == retired_namespace as u128,
         ((retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62))
             == retired_sequence as u128,
         forall|i: int| 0 <= i < changes.len() ==> match #[trigger] changes[i] {
             MountRegistryChange::Publish(key, _) =>
-                ((key & 0x3fff_ffff_ffff_ffff) | (((key >> 64) & 3) << 62)) > recovered as u128,
+                (key >> 76) & 0xf == 8
+                    && ((((key >> 80) << 10) | ((key >> 66) & 0x3ff)) != retired_namespace as u128
+                        || ((key & 0x3fff_ffff_ffff_ffff) | (((key >> 64) & 3) << 62)) > recovered as u128),
             MountRegistryChange::RemoveObserved(..) => true,
         },
     ensures forall|count: int| 0 <= count <= changes.len()
@@ -354,12 +325,16 @@ proof fn mount_registry_prefixes_preserve_durable_retirement<L>(
         let prefix = changes.take(count);
         assert forall|i: int| 0 <= i < prefix.len() implies match #[trigger] prefix[i] {
             MountRegistryChange::Publish(key, _) =>
-                ((key & 0x3fff_ffff_ffff_ffff) | (((key >> 64) & 3) << 62)) > recovered as u128,
+                (key >> 76) & 0xf == 8
+                    && ((((key >> 80) << 10) | ((key >> 66) & 0x3ff)) != retired_namespace as u128
+                        || ((key & 0x3fff_ffff_ffff_ffff) | (((key >> 64) & 3) << 62)) > recovered as u128),
             MountRegistryChange::RemoveObserved(..) => true,
         } by {
             assert(prefix[i] == changes[i]);
         };
-        mount_registry_history_preserves_durable_retirement(initial, prefix, retired, retired_sequence, recovered);
+        mount_registry_history_preserves_retirement_across_namespaces(
+            initial, prefix, retired, retired_namespace, retired_sequence, recovered,
+        );
     };
 }
 
@@ -469,7 +444,7 @@ fn management_lookup_refuses_inconsistent_registry_row<Authorize>(
 // A lookup after later registry changes must sample the shard of the
 // resulting live table, carrying the exact full-width retired key.
 fn retired_lookup_after_mount_registry_history<L, Table, Lookup, Authorize>(
-    retired: u128, retired_sequence: u64, recovered: u64, table: &Table,
+    retired: u128, retired_namespace: u64, retired_sequence: u64, recovered: u64, table: &Table,
     Ghost(initial): Ghost<Map<u128, L>>, Ghost(changes): Ghost<Seq<MountRegistryChange<L>>>,
     Ghost(observed_after): Ghost<int>, Ghost(shard): Ghost<Map<u128, L>>,
     lookup: Lookup, authorize: Authorize,
@@ -477,12 +452,15 @@ fn retired_lookup_after_mount_registry_history<L, Table, Lookup, Authorize>(
     where Lookup: FnOnce(&Table, &u128) -> Option<L>, Authorize: FnOnce(L) -> Result<L, String>,
     requires
         !initial.contains_key(retired),
-        retired_sequence <= recovered,
+        (retired >> 76) & 0xf == 8 ==> retired_sequence <= recovered,
+        (((retired >> 80) << 10) | ((retired >> 66) & 0x3ff)) == retired_namespace as u128,
         ((retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62))
             == retired_sequence as u128,
         forall|i: int| 0 <= i < changes.len() ==> match #[trigger] changes[i] {
             MountRegistryChange::Publish(key, _) =>
-                ((key & 0x3fff_ffff_ffff_ffff) | (((key >> 64) & 3) << 62)) > recovered as u128,
+                (key >> 76) & 0xf == 8
+                    && ((((key >> 80) << 10) | ((key >> 66) & 0x3ff)) != retired_namespace as u128
+                        || ((key & 0x3fff_ffff_ffff_ffff) | (((key >> 64) & 3) << 62)) > recovered as u128),
             MountRegistryChange::RemoveObserved(..) => true,
         },
         0 <= observed_after <= changes.len(),
@@ -495,7 +473,7 @@ fn retired_lookup_after_mount_registry_history<L, Table, Lookup, Authorize>(
 {
     proof {
         mount_registry_prefixes_preserve_durable_retirement(
-            initial, changes, retired, retired_sequence, recovered,
+            initial, changes, retired, retired_namespace, retired_sequence, recovered,
         );
         assert forall|entry: L| #[trigger] lookup.ensures((table, &retired), Some(entry))
             implies false by {

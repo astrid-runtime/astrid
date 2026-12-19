@@ -370,11 +370,11 @@ def defects():
             Path("verification/hosted_mount_registry_history.rs"),
             lambda text: replace_once(
                 text,
-                """                ((key & 0x3fff_ffff_ffff_ffff) | (((key >> 64) & 3) << 62)) > recovered as u128,
+                """                    || ((key & 0x3fff_ffff_ffff_ffff) | (((key >> 64) & 3) << 62)) > recovered as u128),
             MountRegistryChange::RemoveObserved(..) => true,
         },
     ensures !mount_registry_after(initial, changes).contains_key(retired),""",
-                """                ((key & 0x3fff_ffff_ffff_ffff) | (((key >> 64) & 3) << 62)) >= recovered as u128,
+                """                    || ((key & 0x3fff_ffff_ffff_ffff) | (((key >> 64) & 3) << 62)) >= recovered as u128),
             MountRegistryChange::RemoveObserved(..) => true,
         },
     ensures !mount_registry_after(initial, changes).contains_key(retired),""",
