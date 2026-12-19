@@ -244,6 +244,38 @@ fn offer_native_mount_sync_frame<'a, Encode>(
     Some(bytes)
 }
 
+/// For a newly staged credential reply, encode the exact publication
+/// result and expose its header only to the authorized native poll.
+fn offer_native_mount_issuance_frame<'a, Encode>(
+    publication: Result<u64, String>, captured_owner: Option<u128>, socket_owner: u128,
+    offered: &crate::native_recipient::Address<'_>, socket: &crate::native_recipient::Address<'_>,
+    socket_uid: Option<&[u8; 32]>, current_uid: Option<&[u8; 32]>,
+    reply_uid: Option<&[u8; 32]>, require_uid: bool, scope_live: bool, device_live: bool,
+    prefix: &'a [u8; 4], body: &'a [u8], encode: Encode,
+) -> (offer: Option<&'a [u8]>)
+    where Encode: FnOnce(u64) -> &'a [u8],
+    requires
+        publication matches Ok(credential) ==> encode.requires((credential,))
+            && forall|bytes: &'a [u8]| #[trigger] encode.ensures((credential,), bytes) ==> bytes@ == body@,
+    ensures
+        offer matches Some(bytes) ==> bytes@ == prefix@ && captured_owner == Some(socket_owner)
+            && scope_live && device_live
+            && exists|credential: u64, encoded: &'a [u8]| publication == Ok(credential)
+                && encode.ensures((credential,), encoded) && encoded@ == body@,
+        publication.is_err() || captured_owner != Some(socket_owner) || !scope_live || !device_live
+            ==> offer.is_none(),
+{
+    let credential = native_mount_issuance_reply(
+        publication, captured_owner, socket_owner, offered, socket, socket_uid,
+        current_uid, reply_uid, require_uid, scope_live, device_live,
+    )?;
+    let encoded = encode(credential);
+    assert(encode.ensures((credential,), encoded));
+    assert(encoded@ == body@);
+    let frame = crate::native_frame_segments::FrameSegments::new(prefix, encoded);
+    Some(frame.next())
+}
+
 /// Compose one scoped backend poll with the active frame cursor.
 fn poll_mount_sync_segment<'a, Poll>(
     frame: &mut crate::native_frame_segments::FrameSegments<'a>,
