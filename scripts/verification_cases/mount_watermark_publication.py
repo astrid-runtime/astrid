@@ -442,8 +442,8 @@ def defects():
             Path("verification/hosted_kv_root_publication.rs"),
             lambda text: replace_once(
                 text,
-                "        namespace, next, result.is_some(),",
-                "        namespace, next, true,",
+                "    let reserved = planned.finish(result.is_some());",
+                "    let reserved = planned.finish(true);",
             ),
         ),
         (

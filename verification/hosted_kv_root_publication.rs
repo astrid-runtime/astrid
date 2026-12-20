@@ -681,8 +681,9 @@ pub(super) fn finish_watermark_from_durable_ack<P, Publication>(
     use crate::kv_commit_receipt::{CommitResult, submit};
     use crate::kv_replacement::Replacement;
 
-    let (next, expected_row, replacement_row) =
-        crate::mount_watermark_codec::mount_watermark_update(namespace, sequence).unwrap();
+    let (planned, expected_row, replacement_row) =
+        crate::mount_watermark_codec::MountWatermarkCommit::prepare(namespace, sequence).unwrap();
+    let next = planned.sequence();
     let (control, key) = crate::mount_watermark_codec::mount_watermark_location();
     let address = crate::encoding::composite(control, key);
     proof {
@@ -736,10 +737,7 @@ pub(super) fn finish_watermark_from_durable_ack<P, Publication>(
             ensures published == Ok(delivered),
         { Ok(accepted == Some(next)) },
     )?;
-    // Use the same CAS-acceptance rule as RuntimePrincipalStore.
-    let reserved = crate::mount_watermark_codec::accept_mount_watermark(
-        namespace, next, result.is_some(),
-    );
+    let reserved = planned.finish(result.is_some());
     assert(result.is_some() == delivered);
     match reserved {
         Some((_, sequence)) => Ok(Some(sequence)),

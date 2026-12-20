@@ -199,6 +199,13 @@ impl MountWatermarkCommit {
         (self.namespace, self.sequence)
     }
 
+    #[cfg(verus_keep_ghost)]
+    pub(crate) fn sequence(&self) -> (sequence: u64)
+        ensures sequence == self.successor().1,
+    {
+        self.sequence
+    }
+
     pub(crate) fn prepare(namespace: u64, sequence: u64)
         -> (out: Option<(Self, Vec<u8>, Vec<u8>)>)
         requires namespace < (1u64 << 58),
