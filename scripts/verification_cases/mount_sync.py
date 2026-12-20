@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "mount socket disposition treats a refused kernel scope as released",
+        Path("verification/hosted_mount_reply_delivery.rs"),
+        lambda source: replace_once(
+            source,
+            "    if matches!(scope, Ok(true)) {",
+            "    if matches!(scope, Ok(_)) {",
+        ),
+        Path("verification/hosted_mount_reply_delivery.rs"),
+    )
+    yield (
         "profile snapshot contention becomes a terminal refusal",
         Path("crates/astrid-kernel/src/runtime_policy/profile_handoff.rs"),
         lambda source: replace_once(
