@@ -418,7 +418,8 @@ fn mount_sync_after_direct_barriers(
 /// A mount using a prepared volume boundary can acknowledge only once
 /// namespace publication and both barriers have reached that same backing.
 fn mount_sync_after_prepared_volume_footer(
-    id: u64, lease: u64, volume: u64, checkpoint: Result<(), u8>,
+    id: u64, lease: u64, volume: u64, boundary: crate::hosted_volume_footer::Boundary,
+    checkpoint: Result<(), u8>,
     namespace: Result<(), u8>, records: Result<(), u8>, write_footer: Result<(), u8>,
     flush_footer: Result<(), u8>,
 ) -> (receipt: Result<u64, u8>)
@@ -429,26 +430,27 @@ fn mount_sync_after_prepared_volume_footer(
         requires selected == volume,
         ensures result.is_ok() ==> records.is_ok() && write_footer.is_ok() && flush_footer.is_ok(),
     {
+        let backing = (selected, boundary);
         let mut confirmed = crate::hosted_volume_footer::FlushState::Required;
-        let record_barrier = |same: &u64| -> (out: Result<(), u8>)
-            requires *same == volume, ensures out == records,
+        let record_barrier = |same: &(u64, crate::hosted_volume_footer::Boundary)| -> (out: Result<(), u8>)
+            requires *same == backing, ensures out == records,
         { records };
-        let footer_write = |same: &u64| -> (out: Result<(), u8>)
-            requires *same == volume, ensures out == write_footer,
+        let footer_write = |same: &(u64, crate::hosted_volume_footer::Boundary)| -> (out: Result<(), u8>)
+            requires *same == backing, ensures out == write_footer,
         { write_footer };
-        let footer_barrier = |same: &u64| -> (out: Result<(), u8>)
-            requires *same == volume, ensures out == flush_footer,
+        let footer_barrier = |same: &(u64, crate::hosted_volume_footer::Boundary)| -> (out: Result<(), u8>)
+            requires *same == backing, ensures out == flush_footer,
         { flush_footer };
         let result = crate::hosted_volume_footer::confirm_prepared(
-            &mut confirmed, &selected, record_barrier, footer_write, footer_barrier,
+            &mut confirmed, &backing, record_barrier, footer_write, footer_barrier,
         );
         proof {
             if let Ok(value) = result {
                 assert(value == ());
                 assert(result == Ok(()));
-                assert(record_barrier.ensures((&selected,), Ok(())));
-                assert(footer_write.ensures((&selected,), Ok(())));
-                assert(footer_barrier.ensures((&selected,), Ok(())));
+                assert(record_barrier.ensures((&backing,), Ok(())));
+                assert(footer_write.ensures((&backing,), Ok(())));
+                assert(footer_barrier.ensures((&backing,), Ok(())));
             }
         }
         result

@@ -383,36 +383,39 @@ impl HostedFileVolume {
             state.boundary_pending = true;
         }
         if state.footer_pending || state.boundary_pending {
+            let backing = (
+                &state.file,
+                footer::Boundary {
+                    checkpoint: state.last_commit_offset,
+                    end: state.durable_len,
+                    sequence: state.sequence,
+                },
+            );
             let flush = std::cell::RefCell::new(&mut flush);
             footer::confirm_prepared(
                 &mut state.flush_state,
-                &state.file,
-                |file| flush.borrow_mut()(file),
-                |file| {
+                &backing,
+                |(file, _)| flush.borrow_mut()(file),
+                |(file, boundary)| {
                     #[cfg(test)]
                     BEFORE_FOOTER_TEST_HOOK.with(|hook| {
                         if let Some(hook) = hook.get() {
-                            hook(file, state.durable_len);
+                            hook(file, boundary.end);
                         }
                     });
                     // Until a complete footer write, the physical tail may extend past it.
                     state.physical_tail = PhysicalTail::MayExceed;
-                    recover::write_footer(
-                        file,
-                        state.last_commit_offset,
-                        state.durable_len,
-                        state.sequence,
-                    )?;
+                    recover::write_footer(file, boundary)?;
                     #[cfg(test)]
                     AFTER_FOOTER_TEST_HOOK.with(|hook| {
                         if let Some(hook) = hook.get() {
-                            hook(file, state.durable_len);
+                            hook(file, boundary.end);
                         }
                     });
                     state.physical_tail = PhysicalTail::Footer;
                     Ok(())
                 },
-                |file| flush.borrow_mut()(file),
+                |(file, _)| flush.borrow_mut()(file),
             )?;
         } else {
             state.flush_state.confirm(&state.file, flush)?;

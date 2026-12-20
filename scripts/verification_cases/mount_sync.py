@@ -11,8 +11,8 @@ def consumer_defects():
         Path("verification/hosted_mount_admission.rs"),
         lambda source: replace_once(
             source,
-            "requires *same == volume, ensures out == flush_footer,\n        { flush_footer };",
-            "requires *same == volume, ensures out == Ok(()),\n        { Ok(()) };",
+            "requires *same == backing, ensures out == flush_footer,\n        { flush_footer };",
+            "requires *same == backing, ensures out == Ok(()),\n        { Ok(()) };",
         ),
         Path("verification/hosted_mount_admission.rs"),
     )

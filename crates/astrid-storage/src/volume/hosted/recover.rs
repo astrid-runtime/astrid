@@ -76,20 +76,10 @@ pub(super) fn recover_container(file: &mut File) -> io::Result<Recovery> {
     recover_from_headers(file)
 }
 
-pub(super) fn write_footer(
-    mut file: &File,
-    last_commit_offset: u64,
-    durable_len: u64,
-    sequence: u64,
-) -> io::Result<()> {
-    footer::write_frontier(
-        &mut file,
-        last_commit_offset,
-        durable_len,
-        sequence,
-        footer_checksum,
-        || invalid_transition("volume footer has no commit"),
-    )
+pub(super) fn write_footer(mut file: &File, boundary: &footer::Boundary) -> io::Result<()> {
+    footer::write_frontier(&mut file, boundary, footer_checksum, || {
+        invalid_transition("volume footer has no commit")
+    })
 }
 
 impl footer::Output for &File {

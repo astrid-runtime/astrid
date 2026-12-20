@@ -117,6 +117,31 @@ pub(crate) proof fn append_footer_cut_keeps_checkpoint_in_records<R,E,H>(
     );
 }
 
+/// The native footer writer leaves exactly the selected frontier at EOF.
+/// The caller supplies the media-retention fact for a successful footer flush.
+pub(crate) proof fn flushed_frontier_at_reopen<S,H,N>(
+    original: &mut S, boundary: &Boundary, hash: H, no_commit: N, reopened: Seq<u8>,
+)
+    where S: crate::hosted_volume_footer::Output, H: FnOnce(&[u8;32])->[u8;32],
+        N: FnOnce()->S::Error,
+    requires
+        crate::hosted_volume_footer::write_frontier.ensures((original,boundary,hash,no_commit),Ok(())),
+        reopened == final(original).image(),
+    ensures
+        boundary.checkpoint != 0,
+        reopened.take(boundary.end as int) == old(original).image().take(boundary.end as int),
+        reopened.len() == boundary.end as int + WIDTH,
+        exists|prefix:[u8;32],digest:[u8;32]| #[trigger] hash.ensures((&prefix,),digest)
+            && prefix@ == MAGIC@ + boundary.fields()
+            && storage_fields::at(reopened,boundary.end as int,prefix@+digest@),
+{
+    broadcast use vstd::seq::group_seq_lemmas;
+    let (prefix,digest) = choose|prefix:[u8;32],digest:[u8;32]| #[trigger] hash.ensures((&prefix,),digest)
+        && prefix@ == MAGIC@ + boundary.fields()
+        && reopened == old(original).image().take(boundary.end as int)+prefix@+digest@;
+    assert(reopened.subrange(boundary.end as int,reopened.len() as int) =~= prefix@+digest@);
+}
+
 /// A synchronized footer selects the committed checkpoint from the exact
 /// retained EOF. An I/O failure still prevents recovery from that footer.
 pub(crate) fn synced_append_footer<M:Media,H>(

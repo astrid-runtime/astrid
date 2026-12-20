@@ -500,9 +500,11 @@ fn seal_legacy_astmap1_commit(state: &mut ContainerState) {
     state.physical_tail = PhysicalTail::MayExceed;
     recover::write_footer(
         &state.file,
-        state.last_commit_offset,
-        state.durable_len,
-        state.sequence,
+        &footer::Boundary {
+            checkpoint: state.last_commit_offset,
+            end: state.durable_len,
+            sequence: state.sequence,
+        },
     )
     .expect("write legacy fixture footer");
     state.physical_tail = PhysicalTail::Footer;
