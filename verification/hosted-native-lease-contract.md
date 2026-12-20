@@ -602,6 +602,8 @@ holds the selected permit. If the deadline expires before this sample,
 or a replacement cutoff cannot be established, the sample leaves the
 deadline closed and the callback selects the fixed stale notice. A
 read-only reply requires both fresh admission and successful renewal.
+A Unix callback regression injects expiry after the fresh permit is
+acquired and observes the fixed stale notice on the original socket.
 The production selection returns both failure fields and preserves the
 fixed stale message supplied by the caller. A checked constructor
 copies both fixed fields into the failure outcome. The composition

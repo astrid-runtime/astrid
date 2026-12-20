@@ -232,7 +232,16 @@ pub(super) async fn dispatch_request(
                 &state.as_ref(),
                 STALE_LEASE,
                 |lease| (*lease).admit_effect(),
-                |lease, _permit| lease.expiry.renew(),
+                |lease, _permit| {
+                    #[cfg(all(test, unix))]
+                    if lease
+                        .expire_before_read_only_renewal
+                        .swap(false, Ordering::Relaxed)
+                    {
+                        lease.expire_for_test();
+                    }
+                    lease.expiry.renew()
+                },
             );
             StorageFilesystemOutcomeV1::fixed_mount_refusal(code, message)
         },

@@ -192,3 +192,38 @@ async fn revocation_closes_a_backpressured_callback_with_only_admitted_bytes() {
         "only the admitted frame prefix arrived"
     );
 }
+
+#[tokio::test]
+async fn expiry_between_read_only_admission_and_renewal_returns_stale_notice() {
+    let temporary = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let kernel = crate::test_kernel_with_home(home).await;
+    let caller = PrincipalId::default();
+    let lease = issue_read_only(&kernel, &caller, &temporary.path().join("mount")).await;
+    let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
+    state
+        .expire_before_read_only_renewal
+        .store(true, Ordering::Relaxed);
+
+    // The injected expiry runs in the renewal callback, which can only
+    // be entered after the dispatcher obtains the fresh permit.
+    let refusal = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        callback(&lease, &lease.lease_token, create("not-created")),
+    )
+    .await
+    .expect("the callback returned the fixed stale notice");
+    assert!(
+        !state
+            .expire_before_read_only_renewal
+            .load(Ordering::Relaxed)
+    );
+    assert_eq!(
+        refusal,
+        StorageFilesystemOutcomeV1::fixed_mount_refusal("stale-lease", STALE_LEASE)
+    );
+
+    revoke_lease(&kernel, &caller, false, lease.mount_id)
+        .await
+        .unwrap();
+}
