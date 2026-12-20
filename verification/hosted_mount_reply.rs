@@ -115,7 +115,7 @@ fn first_mount_reply_write_rejects_overrun<'a>(
 
 // An accepted count consumes the leading bytes of the slice offered to the
 // transport. Resume from the checked suffix on each subsequent write.
-fn mount_reply_write_trace(prefix: &[u8; 4], body: &[u8], counts: &[usize])
+pub(super) fn mount_reply_write_trace(prefix: &[u8; 4], body: &[u8], counts: &[usize])
     -> (result: Option<(bool, Ghost<Seq<u8>>)>)
     ensures result matches Some((complete, sent)) ==>
         sent@ == (prefix@ + body@).take(sent@.len() as int)

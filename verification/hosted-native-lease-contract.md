@@ -610,8 +610,9 @@ live-deadline requirement on the resulting envelope. For a short body
 write, the checked cursor moves past the accepted bytes. The next
 modeled poll offers only that suffix to the issuing lease and
 withdraws the poll after sealing, or after expiry for a result that
-requires a live deadline. The native writer checks these fences before
-each transport poll.
+requires a live deadline. The modeled flush carries a full-frame
+witness and checks authority for the selected lease again. The native
+writer checks these fences before each transport poll.
 The proof assumes native hash and token generation behavior and correctness
 of the constant-time comparison.
 After acknowledgement, the old gate remains sealed and empty for any

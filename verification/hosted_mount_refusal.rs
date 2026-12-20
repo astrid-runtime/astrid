@@ -221,4 +221,44 @@ fn poll_refusal_after_body_progress<R, Poll, Deny>(
 }
 
 
+// Completion of the exact frame is necessary but the flush itself
+// still requires authority. A denied flush cannot produce a receipt.
+fn flush_encoded_mount_refusal<R, Flush>(
+    gate:&State, deadline:&mut crate::storage_callback::IdleDeadline<u64>,
+    frame:&crate::storage_callback::EncodedReply<u64>, counts:&[usize],
+    within_idle:bool, now:Option<u64>, flush:Flush,
+) -> (out:Option<(R,Ghost<Seq<u8>>)>)
+    where Flush:FnOnce(u64)->R,
+    requires flush.requires((frame.lease,)),
+    ensures
+        final(deadline).epoch_secs == old(deadline).epoch_secs,
+        gate.parts().0 ==> out.is_none(),
+        out matches Some((result,flushed)) ==> flushed@ == frame.prefix@ + frame.body@
+            && !gate.parts().0
+            && (!frame.requires_live || old(deadline).monotonic.is_some()
+                && (crate::storage_callback::ClockObservation {
+                    within_idle, now, expires:old(deadline).epoch_secs,
+                }).valid())
+            && flush.ensures((frame.lease,),result),
+{
+    use crate::storage_callback::finish_reply_poll;
+    let Some((complete,sent)) = crate::hosted_mount_reply::mount_reply_write_trace(
+        &frame.prefix,frame.body.as_slice(),counts,
+    ) else { return None; };
+    if !complete { return None; }
+    assert(sent@ == frame.prefix@ + frame.body@);
+    let open = gate.while_open(|| ()).is_some();
+    let observed = if !open { None } else if frame.requires_live {
+        Some(deadline.observe_then_poll(within_idle,now,
+            || -> (result:R) ensures flush.ensures((frame.lease,),result)
+            { flush(frame.lease) },
+        ))
+    } else {
+        Some(Some(flush(frame.lease)))
+    };
+    let result = finish_reply_poll(observed)?;
+    Some((result,sent))
+}
+
+
 }
