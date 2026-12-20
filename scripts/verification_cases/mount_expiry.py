@@ -6,6 +6,16 @@ from .common import LEASE_CALLBACK, LEASE_DEADLINE_SAMPLE, replace_once
 
 def consumer_defects():
     yield (
+        "mount refusal repeats the prefix bytes accepted on the prior poll",
+        Path("verification/hosted_mount_refusal.rs"),
+        lambda source: replace_once(
+            source,
+            "    poll_encoded_refusal_slice(gate,deadline,frame,&remaining,within_idle,now,poll,deny)",
+            "    let original = ReplyCursor::new(&frame.prefix,frame.body.as_slice());\n"
+            "    poll_encoded_refusal_slice(gate,deadline,frame,&original,within_idle,now,poll,deny)",
+        ),
+    )
+    yield (
         "encoded stale mount refusal polls after the callback gate closes",
         Path("verification/hosted_mount_refusal.rs"),
         lambda source: replace_once(
