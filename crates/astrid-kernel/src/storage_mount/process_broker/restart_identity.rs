@@ -662,42 +662,40 @@ pub(super) fn select_reclaim_root<P>(
     }
 }
 
-/// Validate just the unambiguous root selected from the parent namespace.
+/// Reopen the sole root selected from the parent and match its launch to the intent.
 #[cfg(any(unix, test, verus_keep_ghost))]
-pub(super) fn validate_selected_reclaim_root<P, R, Read: FnOnce(P) -> R>(
-    source: P, moved: P, source_exists: bool, moved_exists: bool, read: Read,
-) -> (result: Option<(R, bool)>)
+pub(super) fn reopen_reclaim_root<P, E, Read, Ambiguous, Conflict>(
+    source: P, moved: P, source_exists: bool, moved_exists: bool,
+    intended: &[u8], read: Read, ambiguous: Ambiguous, conflict: Conflict,
+) -> (result: Result<bool, E>)
+    where Read: FnOnce(P) -> Result<Vec<u8>, E>,
+        Ambiguous: FnOnce() -> E, Conflict: FnOnce() -> E,
     requires
         source_exists && !moved_exists ==> read.requires((source,)),
         !source_exists && moved_exists ==> read.requires((moved,)),
-    ensures match result {
-        Some((value, relocated)) => if relocated {
-            !source_exists && moved_exists && read.ensures((moved,), value)
-        } else {
-            source_exists && !moved_exists && read.ensures((source,), value)
-        },
-        None => source_exists == moved_exists,
-    },
-{
-    let (root, relocated) = select_reclaim_root(source, moved, source_exists, moved_exists)?;
-    Some((read(root), relocated))
-}
-
-/// Classify the selected root only after its record matches the intent.
-#[cfg(any(unix, test, verus_keep_ghost))]
-pub(super) fn classify_reopened_reclaim_root<E, Conflict: FnOnce() -> E>(
-    observed: &[u8], intended: &[u8], relocated: bool, conflict: Conflict,
-) -> (result: Result<bool, E>)
-    requires observed@ != intended@ ==> conflict.requires(()),
+        source_exists == moved_exists ==> ambiguous.requires(()),
+        conflict.requires(()),
     ensures
-        (observed@ == intended@ ==> result == Ok(relocated)),
-        (observed@ != intended@ ==> (result matches Err(error) && conflict.ensures((), error))),
+        source_exists == moved_exists ==> (result matches Err(error)
+            && ambiguous.ensures((), error)),
+        result matches Ok(relocated) ==> (if relocated {
+            !source_exists && moved_exists
+            && (exists|bytes: Vec<u8>| read.ensures((moved,), Ok(bytes)) && bytes@ == intended@)
+        } else {
+            source_exists && !moved_exists
+            && (exists|bytes: Vec<u8>| read.ensures((source,), Ok(bytes)) && bytes@ == intended@)
+        }),
 {
-    if record_bytes_equal(observed, intended) {
-        Ok(relocated)
-    } else {
-        Err(conflict())
+    let Some((root, relocated)) = select_reclaim_root(source, moved, source_exists, moved_exists)
+    else {
+        return Err(ambiguous());
+    };
+    let observed = read(root)?;
+    if !record_bytes_equal(&observed, intended) {
+        return Err(conflict());
     }
+    assert(read.ensures((root,), Ok(observed)));
+    Ok(relocated)
 }
 
 /// A prepared reclaim has no move to commit. A validated moved root needs the fence.

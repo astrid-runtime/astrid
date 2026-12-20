@@ -827,26 +827,6 @@ fn resumed_reclaim_move_preserves_the_first_error<E: Copy>(
     )
 }
 
-fn replay_validates_only_the_selected_reclaim_root<P, R, Read: FnOnce(P) -> R>(
-    source: P, moved: P, source_exists: bool, moved_exists: bool, read: Read,
-) -> (result: Option<(R, bool)>)
-    requires
-        source_exists && !moved_exists ==> read.requires((source,)),
-        !source_exists && moved_exists ==> read.requires((moved,)),
-    ensures match result {
-        Some((value, relocated)) => if relocated {
-            !source_exists && moved_exists && read.ensures((moved,), value)
-        } else {
-            source_exists && !moved_exists && read.ensures((source,), value)
-        },
-        None => source_exists == moved_exists,
-    },
-{
-    crate::process_restart_identity::validate_selected_reclaim_root(
-        source, moved, source_exists, moved_exists, read,
-    )
-}
-
 fn checkpoint_names_require_original_absence<P, E: Copy, Retired>(
     parent: &P, original_absence: Result<bool, E>, retired: Retired, occupied: E,
 ) -> (result: Result<bool, E>)
@@ -951,14 +931,22 @@ fn drained_checkpoint_requires_the_selected_launch_and_shared_receipt(
         SharedReceiptPresence { recorded: shared, expected: expects_shared }, intent_matches)
 }
 
-fn reopened_reclaim_root_requires_the_exact_intent_bytes<E: Copy>(
-    observed: &[u8], intended: &[u8], relocated: bool, conflict: E,
-) -> (result: Result<bool, E>)
-    ensures result == if observed@ == intended@ { Ok(relocated) } else { Err(conflict) },
+fn reopened_reclaim_root_requires_the_exact_intent_bytes(
+    source_exists: bool, moved_exists: bool, launch: Vec<u8>, intent: &[u8],
+) -> (result: Result<bool, u8>)
+    ensures
+        result matches Ok(relocated) ==> (source_exists != moved_exists)
+            && relocated == moved_exists && launch@ == intent@,
+        source_exists == moved_exists ==> result == Err(1),
 {
-    crate::process_restart_identity::classify_reopened_reclaim_root(
-        observed, intended, relocated,
-        || -> (error: E) ensures error == conflict { conflict },
+    let ghost expected = launch@;
+    crate::process_restart_identity::reopen_reclaim_root(
+        0u8, 1u8, source_exists, moved_exists, intent,
+        move |_: u8| -> (bytes: Result<Vec<u8>, u8>)
+            ensures bytes matches Ok(data) && data@ == expected
+        { Ok(launch) },
+        || -> (error: u8) ensures error == 1 { 1 },
+        || -> (error: u8) ensures error == 2 { 2 },
     )
 }
 

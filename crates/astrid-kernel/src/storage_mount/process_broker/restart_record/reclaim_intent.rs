@@ -251,20 +251,17 @@ pub(super) fn observe(directory: &Path, projection: uuid::Uuid) -> io::Result<Re
     };
     let source_exists = exists(&source)?;
     let destination_exists = exists(&destination)?;
-    let (observed, moved) = super::super::restart_identity::validate_selected_reclaim_root(
+    let moved = super::super::restart_identity::reopen_reclaim_root(
         source,
         destination,
         source_exists,
         destination_exists,
-        |retained| super::read_launch_at(&retained, projection),
-    )
-    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "ambiguous reclaim root"))?;
-    let observed = observed?;
-    let observed_bytes = serde_json::to_vec(&observed).map_err(io::Error::other)?;
-    let moved = super::super::restart_identity::classify_reopened_reclaim_root(
-        &observed_bytes,
         &contents,
-        moved,
+        |retained| {
+            let record = super::read_launch_at(&retained, projection)?;
+            serde_json::to_vec(&record).map_err(io::Error::other)
+        },
+        || io::Error::new(io::ErrorKind::InvalidData, "ambiguous reclaim root"),
         || {
             io::Error::new(
                 io::ErrorKind::InvalidData,

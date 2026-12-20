@@ -523,6 +523,15 @@ def defects():
         projection_release,
     )
     yield (
+        "restart replay skips matching the selected launch bytes to the intent",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+        lambda source: replace_once(
+            source, "    if !record_bytes_equal(&observed, intended) {",
+            "    if false {",
+        ),
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+    )
+    yield (
         "restart inventory loses the exact native observation",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
         lambda source: replace_once(
@@ -843,8 +852,14 @@ def defects():
         "reopened restart root loses its intent byte mismatch refusal",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
         lambda source: replace_once(source,
-            "(observed@ != intended@ ==> (result matches Err(error) && conflict.ensures((), error))),",
-            "true,"),
+            """            && (exists|bytes: Vec<u8>| read.ensures((moved,), Ok(bytes)) && bytes@ == intended@)
+        } else {
+            source_exists && !moved_exists
+            && (exists|bytes: Vec<u8>| read.ensures((source,), Ok(bytes)) && bytes@ == intended@)""",
+            """            && (exists|bytes: Vec<u8>| read.ensures((moved,), Ok(bytes)))
+        } else {
+            source_exists && !moved_exists
+            && (exists|bytes: Vec<u8>| read.ensures((source,), Ok(bytes)))"""),
         Path("verification/hosted_projection_diagnostic.rs"),
     )
     yield (
