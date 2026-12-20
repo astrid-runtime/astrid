@@ -585,4 +585,35 @@ fn render_sync_reply_for_the_requested_mount(
     )
 }
 
+// Compose the checked result with the retained management correlation and
+// recipient. The wrapper and offer stand for the native envelope adapters.
+fn correlate_and_offer_sync_receipt<Envelope, Offer, Wrap>(
+    requested: u128, joined: Result<Result<u128, u8>, u8>,
+    request_id: Option<u64>, owner: Option<u64>, uid: Option<u128>,
+    wrap: Wrap, offer: Offer,
+) -> (result: bool)
+    where Wrap: FnOnce(Option<u64>, Result<u128, u8>) -> Envelope,
+        Offer: FnOnce((Option<u64>, Option<u128>), Envelope) -> bool,
+    requires
+        forall|body: Result<u128,u8>| wrap.requires((request_id, body)),
+        forall|body: Result<u128,u8>, envelope: Envelope|
+            #[trigger] wrap.ensures((request_id, body), envelope)
+            ==> offer.requires(((owner, uid), envelope)),
+    ensures
+        exists|envelope: Envelope| #[trigger] offer.ensures(((owner, uid), envelope), result)
+            && wrap.ensures((request_id, match joined {
+                Ok(Ok(id)) => if id == requested { Ok(id) } else { Err(1) },
+                Ok(Err(error)) => Err(error),
+                Err(_) => Err(2),
+            }), envelope),
+{
+    let recipient = crate::hosted_broker_reply::reply_recipient::capture_reply_recipient(owner, uid);
+    let body = render_sync_reply_for_the_requested_mount(requested, joined);
+    let envelope = wrap(request_id, body);
+    let ghost retained = envelope;
+    let result = offer(recipient, envelope);
+    assert(offer.ensures(((owner, uid), retained), result));
+    result
+}
+
 }

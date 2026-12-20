@@ -8,6 +8,15 @@ from .common import LEASE_CALLBACK, replace_once
 def consumer_defects():
     yield from mount_write_catalog.consumer_defects()
     yield (
+        "mount sync reply loses its original request correlation",
+        Path("verification/hosted_mount_sync_worker.rs"),
+        lambda source: replace_once(
+            source, "    let envelope = wrap(request_id, body);",
+            "    let envelope = wrap(None, body);",
+        ),
+        Path("verification/hosted_mount_sync_worker.rs"),
+    )
+    yield (
         "mount sync accepts a worker receipt for another mount",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
         lambda source: replace_once(
