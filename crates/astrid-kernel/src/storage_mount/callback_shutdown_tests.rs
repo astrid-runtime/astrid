@@ -260,7 +260,18 @@ async fn expiry_between_read_only_admission_and_renewal_returns_stale_notice() {
     .expect("a later callback on the same stream still sees the expired lease");
     assert_eq!(later, fixed_stale);
 
-    revoke_lease(&kernel, &caller, false, lease.mount_id)
+    let receipt = tokio::time::timeout(
+        timeout,
+        revoke_lease(&kernel, &caller, false, lease.mount_id),
+    )
+    .await
+    .expect("revocation drained the expired callback actor")
+    .unwrap();
+    assert_eq!(receipt.mount_id(), lease.mount_id);
+    let mut trailing = [0_u8; 1];
+    let read = tokio::time::timeout(timeout, stream.read(&mut trailing))
         .await
+        .expect("the same callback socket closed when revocation acknowledged")
         .unwrap();
+    assert_eq!(read, 0, "no stale reply bytes remain after revocation");
 }

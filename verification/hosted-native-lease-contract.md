@@ -606,7 +606,8 @@ A Unix callback regression observes a live V1 read-only refusal,
 then injects expiry after the fresh permit is acquired and observes
 the fixed stale V2 notice. A later V1 request on the same socket still
 receives the stale notice. Every reply retains its request ID and
-wire version.
+wire version. After revocation acknowledges the same mount ID, the
+peer observes EOF without trailing reply bytes.
 The production selection returns both failure fields and preserves the
 fixed stale message supplied by the caller. A checked constructor
 copies both fixed fields into the failure outcome. The composition
