@@ -695,9 +695,9 @@ pub(super) fn cancelled_mount_waiter_keeps_queued_admission<P, W>(
 // After cancellation the scheduled value still owns both the original
 // resources and callback permit. The normal return releases that same permit.
 fn cancelled_mount_waiter_completes_owned_worker<P, C, W, T, R, Run, Release>(
-    state: &mut State, peers: usize, payload: P, callback: C,
+    state: &mut State, connections: &State, peers: usize, payload: P, callback: C,
     work: crate::worker::Queued<P, C>, waiter: W, run: Run, release: Release,
-) -> (out: R)
+) -> (out: (Option<()>, R))
     where Run: FnOnce(P, &C) -> T, Release: FnOnce(C, T) -> R,
     requires
         !old(state).parts().0, old(state).parts().1 as int == peers as int + 1,
@@ -705,11 +705,15 @@ fn cancelled_mount_waiter_completes_owned_worker<P, C, W, T, R, Run, Release>(
         forall|value: T| #[trigger] run.ensures((payload, &callback), value)
             ==> release.requires((callback, value)),
     ensures final(state).parts() == (true, old(state).parts().1)
+        && out.0.is_none()
         && exists|value: T| #[trigger] run.ensures((payload, &callback), value)
-            && release.ensures((callback, value), out),
+            && release.ensures((callback, value), out.1),
 {
     let queued = cancelled_mount_waiter_keeps_queued_admission(state, peers, work, waiter);
-    queued.run_then_release(run, release)
+    let early = acknowledge_mount_drains(state, connections, ());
+    assert(early.is_none());
+    let result = queued.run_then_release(run, release);
+    (early, result)
 }
 
 // The scheduler can discard the queued callback, or start it after sealing.

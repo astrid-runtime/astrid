@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "mount revocation acknowledges a cancelled waiter before its worker returns",
+        Path("verification/hosted_runtime_work.rs"),
+        lambda source: replace_once(
+            source,
+            "    let early = acknowledge_mount_drains(state, connections, ());",
+            "    let early = Some(());",
+        ),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
         "mount worker release contract loses the completed effect witness",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
         lambda source: replace_once(
