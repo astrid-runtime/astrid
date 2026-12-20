@@ -90,7 +90,12 @@ impl LeaseExpiry {
     }
 
     pub(super) fn renew(&self) {
-        renew(&mut self.lock(), Clock::now);
+        self.renew_with(Clock::now);
+    }
+
+    /// The clock is read only while the deadline lock is held.
+    fn renew_with(&self, sample: impl FnOnce() -> Clock) {
+        renew(&mut self.lock(), sample);
     }
 
     #[cfg(test)]
@@ -194,5 +199,23 @@ mod tests {
         };
         assert!(!observe(&mut deadline, after_wall));
         assert!(!observe(&mut deadline, active));
+    }
+
+    #[test]
+    fn renewal_samples_the_clock_under_the_deadline_lock() {
+        let expiry = LeaseExpiry::new().unwrap();
+        let start = clock();
+        expiry.renew_with(|| {
+            assert!(matches!(
+                expiry.0.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            ));
+            start
+        });
+        assert!(expiry.0.try_lock().is_ok());
+        assert_eq!(
+            expiry.epoch_secs(),
+            start.epoch_secs().unwrap() + IDLE_TIMEOUT.as_secs()
+        );
     }
 }
