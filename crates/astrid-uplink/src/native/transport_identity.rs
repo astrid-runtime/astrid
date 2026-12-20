@@ -76,6 +76,27 @@ pub(super) fn matches_session(
         && captured == session_registration
 }
 
+/// Match the session metadata and retain the very same object for polling.
+pub(super) fn bind_socket_session<'a, Session, Inspect>(
+    principal: &str, fingerprint: Option<&str>, registration: Option<u128>,
+    session: &'a Session, inspect: Inspect,
+) -> (out: Option<&'a Session>)
+    where Inspect: FnOnce(&'a Session) -> (&'a str, &'a str, Option<u128>),
+    requires inspect.requires((session,)),
+    ensures out matches Some(selected) ==> selected == session
+        && exists|name: &'a str, key: &'a str, generation: Option<u128>|
+            #[trigger] inspect.ensures((session,), (name, key, generation))
+            && name@ == principal@ && (fingerprint matches Some(expected) && expected@ == key@)
+            && generation == registration,
+{
+    let (name, key, generation) = inspect(session);
+    if matches_session(principal, fingerprint, registration, name, key, generation) {
+        Some(session)
+    } else {
+        None
+    }
+}
+
 /// Delay only an untouched poll on its first profile contention.
 pub(super) fn retry_profile_contention(contended: bool, untouched: bool, retrying: bool) -> (retry: bool)
     ensures retry == (contended && untouched && !retrying),

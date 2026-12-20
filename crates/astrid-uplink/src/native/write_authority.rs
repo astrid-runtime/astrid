@@ -210,16 +210,17 @@ impl<'a, W> ScopedWriter<'a, W> {
         device_session: Option<&'a DeviceSession>,
     ) -> Self {
         let authority = match (authority, uid, device_session) {
-            (Some(authority), Some(uid), Some(device_session))
-                if matches_session(principal, stamp, device_session) =>
-            {
-                WriteAuthority::Bound {
-                    principal,
-                    uid,
-                    scope: &authority.write,
-                    audit_scope: authority.audit_write.as_ref(),
-                    stamp,
-                    device_session,
+            (Some(authority), Some(uid), Some(device_session)) => {
+                match bound_session(principal, stamp, device_session) {
+                    Some(device_session) => WriteAuthority::Bound {
+                        principal,
+                        uid,
+                        scope: &authority.write,
+                        audit_scope: authority.audit_write.as_ref(),
+                        stamp,
+                        device_session,
+                    },
+                    None => WriteAuthority::Refused,
                 }
             },
             (None, None, session) => WriteAuthority::Standalone(session),
@@ -490,15 +491,25 @@ pub(super) fn matches_session(
     stamp: DeviceStamp<'_>,
     session: &DeviceSession,
 ) -> bool {
-    let (session_principal, session_key) = session.subject();
-    transport_identity::matches_session(
+    bound_session(principal, stamp, session).is_some()
+}
+
+fn bound_session<'a>(
+    principal: &PrincipalId,
+    stamp: DeviceStamp<'_>,
+    session: &'a DeviceSession,
+) -> Option<&'a DeviceSession> {
+    transport_identity::bind_socket_session(
         principal.as_str(),
         stamp.fingerprint,
         stamp.registration.map(|id| id.as_u128()),
-        session_principal.as_str(),
-        session_key.as_str(),
-        session
-            .registration()
-            .map(|id| uuid::Uuid::from(id).as_u128()),
+        session,
+        |session| {
+            let (principal, key) = session.subject();
+            let registration = session
+                .registration()
+                .map(|id| uuid::Uuid::from(id).as_u128());
+            (principal.as_str(), key.as_str(), registration)
+        },
     )
 }
