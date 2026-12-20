@@ -755,4 +755,82 @@ fn retained_launch_observation_requires_same_directory<P, Identity, Read, Confir
     Ok(Some(held))
 }
 
+
+/// Follow the confirmed retained directory through startup's process and
+/// mount observations to the reclaim-intent and replay boundaries.
+fn reclaim_only_confirmed_retained_launch<P, Identity, Read, Confirm, Persist, Replay>(
+    root: &P, root_absent: bool, leaf_absent: bool, selected: u128, read: Read, confirm: Confirm,
+    daemon: crate::process_restart_identity::ProcessObservation,
+    workspace: Option<crate::process_restart_identity::ProcessObservation>,
+    owner: Option<crate::process_restart_identity::ProcessObservation>,
+    shared: Option<crate::process_restart_identity::ProcessObservation>,
+    has_shared: bool, subtree_mounted: Option<bool>, workspace_absent: bool,
+    owner_absent: bool, shared_absent: Option<bool>, empty: bool, inventory: bool,
+    boundary_clear: bool, persist: Persist, replay: Replay,
+) -> (result: Result<Option<()>, u8>)
+    where Read: FnOnce(&P) -> Result<(Identity, bool, u8, u128, u32, bool), u8>,
+        Confirm: FnOnce(&Identity) -> Result<bool, u8>,
+        Persist: FnOnce(Identity) -> Result<u128, u8>, Replay: FnOnce(u128),
+    requires
+        root_absent && leaf_absent ==> read.requires((root,)),
+        forall|held: Identity, recorded: bool, version: u8, projection: u128,
+            pid: u32, valid_start: bool|
+            root_absent && leaf_absent
+            && #[trigger] read.ensures((root,), Ok((held, recorded, version, projection, pid, valid_start)))
+            && recorded && version == crate::process_restart_identity::RECORD_VERSION
+            && projection == selected && pid > 1 && valid_start ==> confirm.requires((&held,)),
+        forall|held: Identity| #[trigger] confirm.ensures((&held,), Ok(true))
+            ==> persist.requires((held,)),
+        forall|held: Identity, recorded: u128|
+            #[trigger] persist.ensures((held,), Ok(recorded)) ==> recorded == selected,
+        replay.requires((selected,)),
+    ensures
+        result == Ok(Some(())) ==> root_absent && leaf_absent
+            && crate::process_restart_identity::clear_mount_snapshot(
+                subtree_mounted, workspace_absent, owner_absent, shared_absent,
+            )
+            && daemon.gone()
+            && crate::process_restart_identity::observed_gone(workspace)
+            && crate::process_restart_identity::observed_gone(owner)
+            && (!has_shared || crate::process_restart_identity::observed_gone(shared))
+            && empty && inventory && boundary_clear
+            && replay.ensures((selected,), ())
+            && (exists|held: Identity| #[trigger] persist.ensures((held,), Ok(selected))
+                && confirm.ensures((&held,), Ok(true))),
+{
+    use crate::process_restart_identity::{
+        all_recorded_processes_gone, clear_mount_snapshot, prepare_reclaim_intent,
+        replay_persisted_reclaim,
+    };
+    let Some(held) = retained_launch_observation_requires_same_directory(
+        root, root_absent, leaf_absent, selected, read, confirm,
+    )? else { return Ok(None); };
+    let unmounted = crate::process_restart_identity::with_unmounted_projection(
+        subtree_mounted, workspace_absent, owner_absent, shared_absent, (), |_: ()| {},
+    );
+    if unmounted.is_none() { return Ok(None); }
+    assert(clear_mount_snapshot(subtree_mounted, workspace_absent, owner_absent, shared_absent));
+    let gone = all_recorded_processes_gone(&daemon, workspace, owner, shared, has_shared);
+    let Some(persisted) = prepare_reclaim_intent(
+        held, gone, empty, inventory,
+        |_: &Identity| -> (clear: bool) ensures clear == boundary_clear { boundary_clear },
+        persist,
+    ) else { return Ok(None); };
+    assert(persist.ensures((held,), persisted));
+    match persisted {
+        Err(error) => Err(error),
+        Ok(recorded) => {
+            assert(persisted == Ok(recorded));
+            assert(persist.ensures((held,), Ok(recorded)));
+            assert(recorded == selected);
+            assert(exists|identity: Identity| #[trigger] persist.ensures((identity,), Ok(selected))
+                && confirm.ensures((&identity,), Ok(true))) by {
+                assert(confirm.ensures((&held,), Ok(true)));
+            };
+            replay_persisted_reclaim(recorded, Ok::<(), u8>(()), replay)?;
+            Ok(Some(()))
+        },
+    }
+}
+
 }

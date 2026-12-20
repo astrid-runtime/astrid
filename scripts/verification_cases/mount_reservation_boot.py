@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "retained projection replay bypasses the observed mount boundary",
+            Path("verification/hosted_mount_id_history.rs"),
+            lambda text: replace_once(
+                text,
+                "    if unmounted.is_none() { return Ok(None); }",
+                "    let _ = unmounted;",
+            ),
+        ),
+        (
             "retained projection accepts stale directory identity without confirmation",
             Path("verification/hosted_mount_id_history.rs"),
             lambda text: replace_once(
