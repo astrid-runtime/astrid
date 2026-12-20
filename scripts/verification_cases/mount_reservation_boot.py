@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "retained projection accepts stale directory identity without confirmation",
+            Path("verification/hosted_mount_id_history.rs"),
+            lambda text: replace_once(
+                text,
+                "    if !crate::process_restart_identity::confirm_directory(matches, &held, confirm)? {",
+                "    if !matches {",
+            ),
+        ),
+        (
             "cold FSKit replacement reports the retired endpoint as its own",
             Path("verification/hosted_mount_id_history.rs"),
             lambda text: replace_once(

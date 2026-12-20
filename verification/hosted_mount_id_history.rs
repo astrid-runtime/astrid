@@ -715,4 +715,44 @@ fn cold_fskit_replacement_preserves_endpoint_and_callback_separation(
     (old_name, new_name, old, own)
 }
 
+
+/// Bind retained metadata to the observed directory before using the record.
+/// A mounted root or leaf stops the read. A changed directory stops admission.
+fn retained_launch_observation_requires_same_directory<P, Identity, Read, Confirm>(
+    root: &P, root_absent: bool, leaf_absent: bool,
+    selected: u128, read: Read, confirm: Confirm,
+) -> (result: Result<Option<Identity>, u8>)
+    where Read: FnOnce(&P) -> Result<(Identity, bool, u8, u128, u32, bool), u8>,
+        Confirm: FnOnce(&Identity) -> Result<bool, u8>,
+    requires
+        root_absent && leaf_absent ==> read.requires((root,)),
+        forall|held: Identity, recorded: bool, version: u8, projection: u128,
+            pid: u32, valid_start: bool|
+            root_absent && leaf_absent
+            && #[trigger] read.ensures((root,), Ok((held, recorded, version, projection, pid, valid_start)))
+            && recorded && version == crate::process_restart_identity::RECORD_VERSION
+            && projection == selected && pid > 1 && valid_start ==> confirm.requires((&held,)),
+    ensures
+        !(root_absent && leaf_absent) ==> result == Ok(None),
+        result matches Ok(Some(held)) ==> root_absent && leaf_absent
+            && confirm.ensures((&held,), Ok(true))
+            && exists|pid: u32| pid > 1 && #[trigger] read.ensures((
+                root,
+            ), Ok((held, true, crate::process_restart_identity::RECORD_VERSION, selected, pid, true))),
+{
+    let Some(read_result) = crate::process_restart_identity::read_unmounted_record(
+        root_absent, leaf_absent, root, read,
+    ) else { return Ok(None); };
+    let (held, recorded, version, projection, pid, valid_start) = read_result?;
+    let matches = crate::process_restart_identity::matches(
+        version, projection, selected, pid, valid_start, recorded,
+    );
+    if !crate::process_restart_identity::confirm_directory(matches, &held, confirm)? {
+        return Ok(None);
+    }
+    assert(matches);
+    assert(read.ensures((root,), Ok((held, true, version, projection, pid, true))));
+    Ok(Some(held))
+}
+
 }
