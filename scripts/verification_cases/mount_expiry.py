@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, LEASE_DEADLINE_SAMPLE, replace_once
 
 def consumer_defects():
     yield (
+        "encoded stale mount refusal polls after the callback gate closes",
+        Path("verification/hosted_mount_refusal.rs"),
+        lambda source: replace_once(
+            source,
+            "    let observed = if !open { None } else if frame.requires_live {",
+            "    let observed = if !open && frame.requires_live { None } else if frame.requires_live {",
+        ),
+    )
+    yield (
         "read-only callback reply frames bytes for a replacement lease",
         Path("verification/hosted_mount_refusal.rs"),
         lambda source: replace_once(
