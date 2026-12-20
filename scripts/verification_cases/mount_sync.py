@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "device drain certifies a channel with one remaining receiver",
+        Path("crates/astrid-core/src/profile/device_sessions/phase.rs"),
+        lambda source: replace_once(
+            source,
+            "    count == 0\n}\n\nimpl<'a, S> DrainBatch",
+            "    count <= 1\n}\n\nimpl<'a, S> DrainBatch",
+        ),
+        Path("crates/astrid-core/src/profile/device_sessions/phase.rs"),
+    )
+    yield (
         "device removal acknowledges a mismatched generation",
         Path("verification/hosted_request_identity.rs"),
         lambda source: replace_once(

@@ -324,7 +324,7 @@ impl DeviceSessions {
             signal.closed().await;
         }
         batch
-            .certify(watch::Sender::is_closed)
+            .certify(|signal| phase::receivers_drained(signal.receiver_count()))
             .ok_or(DeviceSessionError::Unavailable)
     }
 

@@ -521,6 +521,14 @@ impl<'a> DeviceRetirement<'a> {
     }
 }
 
+/// The last receiver, including a receiver retained for queued work, must
+/// be gone before a retirement batch can certify this channel.
+pub(super) fn receivers_drained(count: usize) -> (drained: bool)
+    ensures drained == (count == 0),
+{
+    count == 0
+}
+
 impl<'a, S> DrainBatch<'a, S> {
     pub(super) closed spec fn identity(&self) -> (&'a str, &'a str) { (self.owner, self.key) }
 

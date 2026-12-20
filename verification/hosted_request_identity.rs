@@ -151,6 +151,51 @@ fn certify_registry<'a,F>(entries:&mut [crate::device_session_phase::Entry<u64>]
     receipt
 }
 
+/// The channel adapter reports the number of live receivers. The same
+/// zero-count check used by the runtime feeds the exact drain certificate.
+fn certify_registry_receiver_counts<'a, Count>(
+    entries: &mut [crate::device_session_phase::Entry<u64>],
+    owner: &'a str, key: &'a str, generation: Option<u128>, count: Count,
+    receivers: Ghost<Map<u64, usize>>,
+) -> (out: Option<crate::device_session_phase::DeviceRetirement<'a>>)
+    where Count: Fn(&u64) -> usize + Copy,
+    requires
+        forall|i: int| 0 <= i < old(entries).len() ==> old(entries)@[i].phase.consistent(),
+        forall|channel: &u64| #[trigger] count.requires((channel,)),
+        forall|channel: &u64, n: usize| #[trigger] count.ensures((channel,), n)
+            ==> receivers@.contains_key(*channel) && receivers@[*channel] == n,
+    ensures
+        out matches Some(receipt) ==> receipt.identity() == (owner, key)
+            && receipt.scope() == crate::device_session_phase::RetirementScope::Registration(generation)
+            && (forall|i: int| 0 <= i < old(entries).len()
+                && #[trigger] crate::device_session_phase::target(old(entries)@[i], owner, key,
+                    crate::device_session_phase::RetirementScope::Registration(generation))
+                ==> receivers@.contains_key(old(entries)@[i].signal) && receivers@[old(entries)@[i].signal] == 0),
+{
+    let ghost original = entries@;
+    let batch = crate::hosted_device_profile::retire_exact_session_channel(entries, owner, key, generation);
+    let ghost channels = batch.handles();
+    let closed = |signal: &u64| -> (drained: bool)
+        requires count.requires((signal,)),
+        ensures receivers@.contains_key(*signal), drained == (receivers@[*signal] == 0),
+    { crate::device_session_phase::receivers_drained(count(signal)) };
+    let receipt = batch.certify(closed);
+    proof {
+        if let Some(certified) = &receipt {
+            assert(certified.scope() == crate::device_session_phase::RetirementScope::Registration(generation));
+            assert forall|i: int| 0 <= i < original.len()
+                && #[trigger] crate::device_session_phase::target(original[i], owner, key,
+                    crate::device_session_phase::RetirementScope::Registration(generation))
+                implies receivers@.contains_key(original[i].signal) && receivers@[original[i].signal] == 0 by {
+                assert(channels.contains(original[i].signal));
+                let j = choose|j: int| 0 <= j < channels.len() && channels[j] == original[i].signal;
+                assert(closed.ensures((&channels[j],), true));
+            }
+        }
+    }
+    receipt
+}
+
 enum PublicationResult { WriteFailed, Pending, SyncFailed, Acknowledged(String,Option<u128>) }
 
 /// Exercise the exact filename, updated profile, removed fingerprint, retired
