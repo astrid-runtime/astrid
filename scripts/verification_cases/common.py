@@ -85,6 +85,7 @@ INPUTS = [
     Path("crates/astrid-kernel/src/session_close.rs"),
     Path("verification/hosted_process_modules.rs"),
     Path("verification/hosted_profile_modules.rs"),
+    Path("crates/astrid-capsule/src/profile_cache/snapshot_guard.rs"),
     Path("verification/hosted_runtime_work_diagnostic.rs"),
     Path("verification/hosted_restart_snapshot.rs"),
     Path("crates/astrid-audit/src/log/batch_commit.rs"),

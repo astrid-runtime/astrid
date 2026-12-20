@@ -14,6 +14,23 @@ pub enum GatewayResponseAuthorization {
     Refused,
 }
 
+/// A cache writer may cause a retry. Invalid snapshots refuse the effect.
+pub(super) fn snapshot_authorization<T>(
+    result: Result<T, super::SnapshotGuardError>,
+) -> (out: Result<T, GatewayResponseAuthorization>)
+    ensures match result {
+        Ok(guard) => out == Ok(guard),
+        Err(super::SnapshotGuardError::Contended) => out == Err(GatewayResponseAuthorization::ProfileContended),
+        _ => out == Err(GatewayResponseAuthorization::Refused),
+    },
+{
+    match result {
+        Ok(guard) => Ok(guard),
+        Err(super::SnapshotGuardError::Contended) => Err(GatewayResponseAuthorization::ProfileContended),
+        Err(_) => Err(GatewayResponseAuthorization::Refused),
+    }
+}
+
 /// Record release only along the callback path that actually invokes the effect.
 pub(super) fn invoke_response_callback<Input, T, Effect>(
     released: &mut bool, input: Input, effect: Effect,

@@ -20,3 +20,8 @@ mod management_attenuation;
 
 #[path = "../crates/astrid-kernel/src/runtime_policy/profile_handoff.rs"]
 mod native_profile_handoff;
+
+#[path = "../crates/astrid-capsule/src/profile_cache/snapshot_guard.rs"]
+mod cached_snapshot_guard;
+
+use cached_snapshot_guard::SnapshotGuardError;

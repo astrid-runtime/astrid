@@ -62,6 +62,31 @@ pub(crate) fn finish_mount_socket_observation<T, Poll>(
     state.finish(contended, retrying).1
 }
 
+// A changed or missing snapshot cannot yield an authorized callback or retry.
+fn mount_profile_snapshot_decision<Guard, Check>(
+    held: Result<Guard, crate::SnapshotGuardError>, check: Check,
+) -> (out: Result<Guard, GatewayResponseAuthorization>)
+    where Check: FnOnce(&Guard) -> Option<bool>,
+    requires held matches Ok(guard) ==> check.requires((&guard,)),
+    ensures
+        held == Err(crate::SnapshotGuardError::Contended)
+            ==> out == Err(GatewayResponseAuthorization::ProfileContended),
+        held is Ok ==> out != Err(GatewayResponseAuthorization::ProfileContended),
+        out matches Ok(retained) ==> held == Ok(retained) && check.ensures((&retained,), Some(true)),
+{
+    let selected = crate::cached_snapshot_guard::retain_snapshot(held, check);
+    if let Ok(guard) = &selected {
+        assert(held == Ok(*guard));
+        assert(check.ensures((guard,), Some(true)));
+    }
+    let out = crate::native_profile_handoff::snapshot_authorization(selected);
+    if let Ok(guard) = &out {
+        assert(selected == Ok(*guard));
+        assert(held == Ok(*guard) && check.ensures((guard,), Some(true)));
+    }
+    out
+}
+
 // The host callback receives the same principal, owner and registration
 // captured by the native connection, along with the selected backend effect.
 fn poll_captured_mount_binding<'a, Principal, Uid, Stamp, Poll, Scope, T>(

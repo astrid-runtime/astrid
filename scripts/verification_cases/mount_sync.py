@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "native profile check retains a changed snapshot",
+        Path("crates/astrid-capsule/src/profile_cache/snapshot_guard.rs"),
+        lambda source: replace_once(
+            source,
+            "        Some(false) => Err(SnapshotGuardError::Changed),",
+            "        Some(false) => Ok(guard),",
+        ),
+        Path("crates/astrid-capsule/src/profile_cache/snapshot_guard.rs"),
+    )
+    yield (
         "kernel callback invocation fails to mark the release",
         Path("crates/astrid-kernel/src/runtime_policy/profile_handoff.rs"),
         lambda source: replace_once(

@@ -35,18 +35,8 @@ use astrid_core::profile::{
 };
 use astrid_events::ipc::DeviceStamp;
 
-/// Why a response could not retain the profile snapshot used for authorization.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SnapshotGuardError {
-    /// A cache writer currently holds the lock.
-    Contended,
-    /// A cache writer panicked while holding the lock.
-    Poisoned,
-    /// The admitted profile is no longer cached.
-    Missing,
-    /// The cache now holds a different profile snapshot.
-    Changed,
-}
+mod snapshot_guard;
+pub use snapshot_guard::SnapshotGuardError;
 
 fn current_consent_device(profile: &PrincipalProfile, stamp: DeviceStamp<'_>) -> bool {
     match stamp.fingerprint {
@@ -394,18 +384,16 @@ impl PrincipalProfileCache {
     ) -> Result<impl Sized + use<'_>, SnapshotGuardError> {
         use std::sync::TryLockError;
 
-        let state = self.state.try_read().map_err(|error| match error {
+        let held = self.state.try_read().map_err(|error| match error {
             TryLockError::WouldBlock => SnapshotGuardError::Contended,
             TryLockError::Poisoned(_) => SnapshotGuardError::Poisoned,
-        })?;
-        let current = state
-            .profiles
-            .get(principal)
-            .ok_or(SnapshotGuardError::Missing)?;
-        if !Arc::ptr_eq(current, expected) {
-            return Err(SnapshotGuardError::Changed);
-        }
-        Ok(state)
+        });
+        snapshot_guard::retain_snapshot(held, |state| {
+            state
+                .profiles
+                .get(principal)
+                .map(|current| Arc::ptr_eq(current, expected))
+        })
     }
 
     /// Hold the same immutable profile that authorized a synchronous effect.

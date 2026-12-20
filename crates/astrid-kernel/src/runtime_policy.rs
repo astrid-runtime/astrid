@@ -6,6 +6,8 @@ use astrid_core::{
 };
 use astrid_events::ipc::DeviceStamp;
 
+use astrid_capsule::profile_cache::SnapshotGuardError;
+
 mod profile_handoff;
 
 pub use profile_handoff::GatewayResponseAuthorization;
@@ -224,20 +226,14 @@ impl Kernel {
             tracing::warn!("response authority refused: principal binding guard unavailable");
             return Err(GatewayResponseAuthorization::Refused);
         };
-        let snapshot = self
-            .profile_cache
-            .check_hold_snapshot(principal, &profile)
-            .map_err(|reason| {
-                tracing::warn!(
-                    ?reason,
-                    "response authority refused: exact profile snapshot unavailable"
-                );
-                if reason == astrid_capsule::profile_cache::SnapshotGuardError::Contended {
-                    GatewayResponseAuthorization::ProfileContended
-                } else {
-                    GatewayResponseAuthorization::Refused
-                }
-            });
+        let snapshot = self.profile_cache.check_hold_snapshot(principal, &profile);
+        if let Err(reason) = &snapshot {
+            tracing::warn!(
+                ?reason,
+                "response authority refused: exact profile snapshot unavailable"
+            );
+        }
+        let snapshot = profile_handoff::snapshot_authorization(snapshot);
         profile_handoff::with_profile_guards(
             (retirement, binding),
             snapshot,
