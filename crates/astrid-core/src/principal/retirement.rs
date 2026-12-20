@@ -30,6 +30,19 @@ pub fn fenced<K: Eq + Hash, S: BuildHasher>(set: &HashSet<K,S>, principal: &K) -
     set.contains(principal)
 }
 
+/// Retain the original fence view only if the selected principal is live.
+pub fn retain_unfenced<K: ?Sized, Guard, Contains>(
+    held: Guard, principal: &K, contains: Contains,
+) -> (out: Option<Guard>)
+    where Contains: FnOnce(&Guard, &K) -> bool,
+    requires contains.requires((&held, principal)),
+    ensures
+        out matches Some(guard) ==> guard == held && contains.ensures((&held, principal), false),
+        out.is_none() ==> contains.ensures((&held, principal), true),
+{
+    if contains(&held, principal) { None } else { Some(held) }
+}
+
 /// Remove the entire grant bucket of a fenced principal.
 pub fn purge_grants<K: Eq + Hash,V,S: BuildHasher>(grants: &mut HashMap<K,V,S>, principal: &K)
     requires builds_valid_hashers::<S>(), hash_map_inv(old(grants)), obeys_key_model::<K>(), obeys_concrete_eq::<K>(),

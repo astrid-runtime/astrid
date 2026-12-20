@@ -514,12 +514,11 @@ impl CapabilityStore {
         &self,
         principal: &PrincipalId,
     ) -> Option<impl Sized + use<'_>> {
-        let retirement = self.retiring_principals.try_read().ok()?;
-        if retirement::fenced(&retirement, principal) {
-            None
-        } else {
-            Some(retirement)
-        }
+        retirement::retain_unfenced(
+            self.retiring_principals.try_read().ok()?,
+            principal,
+            |view, principal| retirement::fenced(view, principal),
+        )
     }
 
     /// Release an in-process retirement fence after durable reclamation.

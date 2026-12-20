@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "native principal guard retains a fenced retirement view",
+        Path("crates/astrid-core/src/principal/retirement.rs"),
+        lambda source: replace_once(
+            source,
+            "    if contains(&held, principal) { None } else { Some(held) }",
+            "    if contains(&held, principal) { Some(held) } else { Some(held) }",
+        ),
+        Path("crates/astrid-core/src/principal/retirement.rs"),
+    )
+    yield (
         "mount poll ignores refusal under held authority guards",
         Path("verification/hosted_mount_socket_poll.rs"),
         lambda source: replace_once(
