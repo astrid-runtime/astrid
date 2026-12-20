@@ -194,6 +194,27 @@ fn mount_socket_scope_released(scope_live: bool, registration_retired: bool) -> 
 
 // The guard-owning adapter must read the retirement map for the same
 // authenticated owner, fingerprint and registration used for this poll.
+pub(crate) fn poll_under_mount_fence<'a, Guard, Lookup, Effect, T>(
+    guard: &'a Guard, owner: &'a [u8; 32], fingerprint: &'a str, registration: Option<u128>,
+    Ghost(retired): Ghost<Set<([u8; 32], Seq<char>, Option<u128>)>>, lookup: Lookup, effect: Effect,
+) -> (released: Option<T>)
+    where Lookup: FnOnce(&'a Guard, &'a [u8; 32], &'a str, Option<u128>) -> bool,
+        Effect: FnOnce(&'a Guard) -> T,
+    requires
+        lookup.requires((guard, owner, fingerprint, registration)),
+        forall|found: bool| #[trigger] lookup.ensures((guard, owner, fingerprint, registration), found)
+            ==> found == retired.contains((*owner, fingerprint@, registration)),
+        !retired.contains((*owner, fingerprint@, registration)) ==> effect.requires((guard,)),
+    ensures
+        released.is_some() == !retired.contains((*owner, fingerprint@, registration)),
+        released matches Some(value) ==> effect.ensures((guard,), value),
+{
+    let fenced = crate::native_device_fence_address::registration_retired(
+        guard, owner, Some(fingerprint), registration, lookup,
+    );
+    crate::native_device_fence_address::release_under_view(guard, false, fenced, effect)
+}
+
 pub(crate) fn mount_socket_scope_from_guarded_row<'a, Guard, Lookup>(
     guard: &'a Guard, owner: &'a [u8; 32], fingerprint: &'a str, registration: Option<u128>,
     Ghost(retired): Ghost<Set<([u8; 32], Seq<char>, Option<u128>)>>, lookup: Lookup,
@@ -205,10 +226,7 @@ pub(crate) fn mount_socket_scope_from_guarded_row<'a, Guard, Lookup>(
             ==> found == retired.contains((*owner, fingerprint@, registration)),
     ensures released == !retired.contains((*owner, fingerprint@, registration)),
 {
-    let fenced = crate::native_device_fence_address::registration_retired(
-        guard, owner, Some(fingerprint), registration, lookup,
-    );
-    mount_socket_scope_released(true, fenced)
+    poll_under_mount_fence(guard, owner, fingerprint, registration, Ghost(retired), lookup, |_| ()).is_some()
 }
 
 // The kernel obtains this snapshot under the selected principal's binding.

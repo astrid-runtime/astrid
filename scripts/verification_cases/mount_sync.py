@@ -27,14 +27,14 @@ def consumer_defects():
         Path("crates/astrid-core/src/principal/retirement.rs"),
     )
     yield (
-        "mount poll ignores refusal under held authority guards",
-        Path("verification/hosted_mount_socket_poll.rs"),
+        "native mount fence invokes a retired registration callback",
+        Path("crates/astrid-kernel/src/native_device_fences/address.rs"),
         lambda source: replace_once(
             source,
-            "            finish_mount_socket_observation(Ok(allowed), retired, retrying, poll)",
-            "            finish_mount_socket_observation(Ok(true), retired, retrying, poll)",
+            "        caller_retired, responder_retired,",
+            "        caller_retired, false,",
         ),
-        Path("verification/hosted_mount_socket_poll.rs"),
+        Path("crates/astrid-kernel/src/native_device_fences/address.rs"),
     )
     yield (
         "mount profile handoff accepts a missing principal binding",

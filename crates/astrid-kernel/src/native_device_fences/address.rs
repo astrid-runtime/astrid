@@ -86,4 +86,25 @@ pub(super) fn release_pair<T, F: FnOnce() -> T>(caller_retired: bool, responder_
 {
     release(caller_retired || responder_retired, operation)
 }
+/// Keep the checked fence view borrowed through the entire release callback.
+pub(super) fn release_under_view<'a, View, T, Effect>(
+    view: &'a View, caller_retired: bool, responder_retired: bool, operation: Effect,
+) -> (out: Option<T>)
+    where Effect: FnOnce(&'a View) -> T,
+    requires !caller_retired && !responder_retired ==> operation.requires((view,)),
+    ensures
+        caller_retired || responder_retired ==> out.is_none(),
+        !caller_retired && !responder_retired ==> (
+            out matches Some(value) && operation.ensures((view,), value)
+        ),
+{
+    release_pair(
+        caller_retired, responder_retired,
+        || -> (value: T)
+            requires operation.requires((view,)),
+            ensures operation.ensures((view,), value),
+        { operation(view) },
+    )
+}
+
 }

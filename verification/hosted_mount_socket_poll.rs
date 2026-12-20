@@ -186,10 +186,18 @@ fn poll_under_mount_binding_and_profile<'a, Retirement, Binding, Snapshot, Fence
             ) else {
                 return finish_mount_socket_observation(Ok(false), retired, retrying, poll);
             };
-            let allowed = crate::hosted_mount_admission::hosted_mount_registry_history::reply_delivery::mount_socket_scope_from_guarded_row(
+            let scoped = crate::hosted_mount_admission::hosted_mount_registry_history::reply_delivery::poll_under_mount_fence(
                 fence, selected_uid, fingerprint, generation, Ghost(fenced), lookup,
+                |_: &'a FenceView| -> (outcome: crate::native_transport_identity::ScopedPoll<T>)
+                    requires !retired ==> poll.requires(()),
+                    ensures outcome matches crate::native_transport_identity::ScopedPoll::Effect(value)
+                        ==> !retired && poll.ensures((), value),
+                { finish_mount_socket_observation(Ok(true), retired, retrying, poll) },
             );
-            finish_mount_socket_observation(Ok(allowed), retired, retrying, poll)
+            match scoped {
+                Some(outcome) => outcome,
+                None => crate::native_transport_identity::ScopedPoll::Refused,
+            }
         },
     );
     let Ok(decision) = out else {

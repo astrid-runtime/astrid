@@ -100,7 +100,11 @@ impl NativeDeviceFences {
             Some(responder_key),
             responder.registration,
         );
-        if address::release_pair(caller_retired, responder_retired, operation).is_none() {
+        if address::release_under_view(&registrations, caller_retired, responder_retired, |_| {
+            operation();
+        })
+        .is_none()
+        {
             tracing::warn!(
                 caller_retired,
                 responder_retired,
