@@ -721,4 +721,26 @@ fn offer_sync_reply_event<Payload, Event, Error, Encode, Make, Bus>(
     sent
 }
 
+fn offer_sync_event_to_its_kernel_bus<Payload, Recipient, Bus, Guard, Receipt, Send>(
+    bus: &Bus, offered: crate::hosted_mount_revoke_reply::MountReplyEvent<Payload, Recipient>,
+    configured: Option<u64>, publisher: u64, public_transport: bool, guard: Option<Guard>,
+    sequence: u64, send: Send,
+) -> (receipt: Option<Receipt>)
+    where Send: FnOnce(&Bus, crate::hosted_mount_revoke_reply::MountReplyEvent<Payload,Recipient>) -> Receipt,
+    requires forall|event: crate::hosted_mount_revoke_reply::MountReplyEvent<Payload,Recipient>|
+        send.requires((bus, event)),
+    ensures
+        (configured != Some(publisher) || !public_transport || guard.is_none()) ==> receipt.is_none(),
+        configured == Some(publisher) && public_transport && guard.is_some() ==> receipt.is_some(),
+        receipt matches Some(observed) ==> exists|event: crate::hosted_mount_revoke_reply::MountReplyEvent<Payload,Recipient>|
+            #[trigger] send.ensures((bus, event), observed)
+            && event.body == offered.body && event.recipient == offered.recipient
+            && event.stamp == configured && event.sequence == sequence,
+{
+    let (receipt, Ghost(_event)) = crate::hosted_mount_revoke_reply::broadcast_explicit_mount_reply(
+        bus, offered, configured, publisher, public_transport, guard, sequence, send,
+    );
+    receipt
+}
+
 }

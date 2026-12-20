@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "sync bus handoff loses the exact queued recipient",
+        Path("verification/hosted_mount_revoke_reply.rs"),
+        lambda source: replace_once(
+            source,
+            "                && event.body == offered.body && event.recipient == offered.recipient",
+            "                && event.body == offered.body",
+        ),
+        Path("verification/hosted_mount_sync_worker.rs"),
+    )
+    yield (
         "mount sync event loses the captured recipient owner",
         Path("verification/hosted_mount_sync_worker.rs"),
         lambda source: replace_once(

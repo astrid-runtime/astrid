@@ -178,11 +178,11 @@ fn publish_explicit_mount_retirement_reply<Body, Envelope, Payload, Recipient, E
 
 // Refine the IPC reply broadcast after the audit and private-transport
 // classifiers. The final sender supplies the enqueue observation.
-struct MountReplyEvent<Body, Recipient> {
-    body: Body,
-    recipient: Recipient,
-    stamp: Option<u64>,
-    sequence: u64,
+pub(crate) struct MountReplyEvent<Body, Recipient> {
+    pub(crate) body: Body,
+    pub(crate) recipient: Recipient,
+    pub(crate) stamp: Option<u64>,
+    pub(crate) sequence: u64,
 }
 
 spec fn mount_reply_broadcast_evidence<Payload, Recipient, Bus, Receipt, Send>(
@@ -197,7 +197,7 @@ spec fn mount_reply_broadcast_evidence<Payload, Recipient, Bus, Receipt, Send>(
         && queued.stamp == configured && queued.sequence == allocated_sequence
 }
 
-fn broadcast_explicit_mount_reply<Body, Recipient, Bus, Guard, Receipt, Send>(
+pub(crate) fn broadcast_explicit_mount_reply<Body, Recipient, Bus, Guard, Receipt, Send>(
     bus: &Bus, offered: MountReplyEvent<Body, Recipient>, configured: Option<u64>,
     publisher: u64, public_transport: bool, guard: Option<Guard>,
     allocated_sequence: u64, send: Send,
