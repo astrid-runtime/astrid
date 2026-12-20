@@ -479,7 +479,7 @@ fn windows_blocking_probe_hands_off_absence<JoinError, L>(
         Err(_) => Err(join_error),
     },
 {
-    let observed = crate::mount_retirement::endpoint_probe_result(
+    let observed = crate::mount_retirement::joined_worker_result(
         joined,
         |_: JoinError| -> (error: u8) ensures error == join_error { join_error },
     );

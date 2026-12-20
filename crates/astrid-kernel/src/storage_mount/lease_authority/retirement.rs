@@ -162,11 +162,10 @@ pub(crate) fn select_endpoint_probe<L, P, Work, Endpoint, Probe>(
     selected
 }
 
-/// Classify completion of the blocking endpoint probe before reading its observation.
-#[cfg(any(windows, verus_keep_ghost))]
-pub(crate) fn endpoint_probe_result<E, JoinError>(
-    joined: Result<Result<bool, E>, JoinError>, join_failed: impl FnOnce(JoinError) -> E,
-) -> (result: Result<bool, E>)
+/// Preserve the worker's exact outcome or translate the scheduler failure.
+pub(crate) fn joined_worker_result<R, E, JoinError>(
+    joined: Result<Result<R, E>, JoinError>, join_failed: impl FnOnce(JoinError) -> E,
+) -> (result: Result<R, E>)
     requires joined matches Err(error) ==> join_failed.requires((error,)),
     ensures match joined {
         Ok(observed) => result == observed,

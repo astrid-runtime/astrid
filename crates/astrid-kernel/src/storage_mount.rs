@@ -531,9 +531,10 @@ pub(crate) async fn sync_admitted_lease(
         "native principal store is unavailable",
     )
     .map_err(str::to_owned)?;
-    start_mount_worker(work, run_admin_sync)
-        .await
-        .map_err(|error| format!("mount sync worker failed: {error}"))?
+    lease_authority::retirement::joined_worker_result(
+        start_mount_worker(work, run_admin_sync).await,
+        |error| format!("mount sync worker failed: {error}"),
+    )
 }
 
 fn run_admin_sync(

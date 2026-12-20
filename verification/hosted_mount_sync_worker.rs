@@ -548,4 +548,17 @@ fn publish_after_projected_watermark_recovery<Checkpoint, Commit>(
 }
 
 
+fn mount_sync_join_preserves_the_worker_receipt<I, E, J, Failure>(
+    joined: Result<Result<I, E>, J>, failure: Failure,
+) -> (receipt: Result<I, E>)
+    where Failure: FnOnce(J) -> E,
+    requires joined matches Err(error) ==> failure.requires((error,)),
+    ensures match joined {
+        Ok(worker) => receipt == worker,
+        Err(error) => receipt matches Err(ref refusal) && failure.ensures((error,), *refusal),
+    },
+{
+    crate::mount_retirement::joined_worker_result(joined, failure)
+}
+
 }
