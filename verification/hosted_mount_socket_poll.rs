@@ -105,17 +105,37 @@ fn mount_profile_snapshot_decision<Guard, Check>(
     where Check: FnOnce(&Guard) -> Option<bool>,
     requires held matches Ok(guard) ==> check.requires((&guard,)),
     ensures
-        held == Err(crate::SnapshotGuardError::Contended)
-            ==> out == Err(GatewayResponseAuthorization::ProfileContended),
+        (held == Err(crate::SnapshotGuardError::Contended))
+            == (out == Err(GatewayResponseAuthorization::ProfileContended)),
         held is Ok ==> out != Err(GatewayResponseAuthorization::ProfileContended),
         out matches Ok(retained) ==> held == Ok(retained) && check.ensures((&retained,), Some(true)),
 {
+    let ghost initial = held;
     let selected = crate::cached_snapshot_guard::retain_snapshot(held, check);
     if let Ok(guard) = &selected {
         assert(held == Ok(*guard));
         assert(check.ensures((guard,), Some(true)));
     }
     let out = crate::native_profile_handoff::snapshot_authorization(selected);
+    proof {
+        match &initial {
+            Err(reason) => {
+                assert(selected == Err(*reason));
+                match *reason {
+                    crate::SnapshotGuardError::Contended => {
+                        assert(out == Err(GatewayResponseAuthorization::ProfileContended));
+                    },
+                    _ => {
+                        assert(out == Err(GatewayResponseAuthorization::Refused));
+                    },
+                }
+            },
+            Ok(guard) => {
+                assert(held == Ok(*guard));
+                assert(selected != Err(crate::SnapshotGuardError::Contended));
+            },
+        }
+    }
     if let Ok(guard) = &out {
         assert(selected == Ok(*guard));
         assert(held == Ok(*guard) && check.ensures((guard,), Some(true)));
@@ -155,7 +175,9 @@ fn poll_under_mount_binding_and_profile<'a, Retirement, Binding, Snapshot, Fence
         forall|signal: Signal| #[trigger] read_signal.ensures((session,), signal)
             ==> session_retired.requires((&signal,)),
         poll.requires(()),
-    ensures result matches crate::native_transport_identity::ScopedPoll::Effect(out) ==>
+    ensures
+        result is RetryProfile ==> snapshot == Err(crate::SnapshotGuardError::Contended) && !retrying,
+        result matches crate::native_transport_identity::ScopedPoll::Effect(out) ==>
         (exists|signal: Signal| #[trigger] read_signal.ensures((session,), signal)
             && session_retired.ensures((&signal,), false)) && poll.ensures((), out)
         && contains.ensures((&retirement, alias), false)
@@ -201,7 +223,8 @@ fn poll_under_mount_binding_and_profile<'a, Retirement, Binding, Snapshot, Fence
             -> (decision: crate::native_transport_identity::ScopedPoll<T>)
             requires selected_uid == uid, selected_rows == rows,
                 guards.0 == retirement, guards.1 == binding, snapshot == Ok(*loaded),
-            ensures decision matches crate::native_transport_identity::ScopedPoll::Effect(out)
+            ensures !(decision is RetryProfile),
+                decision matches crate::native_transport_identity::ScopedPoll::Effect(out)
                 ==> (exists|signal: Signal| #[trigger] read_signal.ensures((session,), signal)
                         && session_retired.ensures((&signal,), false)) && poll.ensures((), out)
                     && enabled && keypair
@@ -217,7 +240,8 @@ fn poll_under_mount_binding_and_profile<'a, Retirement, Binding, Snapshot, Fence
                 fence, selected_uid, fingerprint, generation, Ghost(fenced), lookup,
                 |_: &'a FenceView| -> (outcome: crate::native_transport_identity::ScopedPoll<T>)
                     requires selected == session, read_signal.requires((session,)), poll.requires(()),
-                    ensures outcome matches crate::native_transport_identity::ScopedPoll::Effect(value)
+                    ensures !(outcome is RetryProfile),
+                        outcome matches crate::native_transport_identity::ScopedPoll::Effect(value)
                         ==> (exists|signal: Signal| #[trigger] read_signal.ensures((session,), signal)
                                 && session_retired.ensures((&signal,), false)) && poll.ensures((), value),
                 {
@@ -297,6 +321,41 @@ pub(crate) fn publish_mount_poll_observation<T>(
         || -> (out: (Result<Option<T>, u8>, bool)) ensures out == (Ok(None), true) { (Ok(None), true) },
         || -> (out: (Result<Option<T>, u8>, bool)) ensures out == (Err(refusal), false) { (Err(refusal), false) },
     )
+}
+
+/// A single poll observation can supply a backend result for the frame
+/// replay, a profile retry, or a terminal refusal. Preserve the distinction
+/// between a backend failure and a refusal even if their errors coincide.
+pub(crate) fn mount_reply_backend_result<T>(
+    decision: crate::native_transport_identity::ScopedPoll<(Result<Option<T>, u8>, bool)>,
+) -> (backend: Option<Result<Option<T>, u8>>)
+    requires decision matches crate::native_transport_identity::ScopedPoll::Effect((_, delay))
+        ==> !delay,
+    ensures match decision {
+        crate::native_transport_identity::ScopedPoll::Effect((result, _)) => backend == Some(result),
+        _ => backend.is_none(),
+    },
+{
+    let authorized = matches!(&decision, crate::native_transport_identity::ScopedPoll::Effect(_));
+    let (status, armed) = publish_mount_poll_observation(decision, 0);
+    if authorized && !armed { Some(status) } else { None }
+}
+
+/// Project an outcome into a transcript sample only when the checked
+/// callback ran. A write sample needs the bytes offered on that poll.
+pub(crate) fn mount_write_backend_sample<'a, Poll>(
+    offered: &'a [u8], decision: crate::native_transport_identity::ScopedPoll<(Result<Option<usize>, u8>, bool)>,
+    Ghost(poll): Ghost<Poll>,
+) -> (result: Option<Result<Option<usize>, u8>>)
+    where Poll: FnOnce(&'a [u8]) -> Result<Option<usize>, u8>,
+    requires decision matches crate::native_transport_identity::ScopedPoll::Effect((backend, delay))
+        ==> !delay && poll.ensures((offered,), backend),
+    ensures
+        result.is_some() == (decision is Effect),
+        result matches Some(backend) ==> poll.ensures((offered,), backend)
+            && decision == crate::native_transport_identity::ScopedPoll::Effect((backend, false)),
+{
+    mount_reply_backend_result(decision)
 }
 
 /// True exactly when this observation publishes Pending and schedules a

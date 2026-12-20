@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "mount accepts a retry or refusal as a backend result",
+        Path("verification/hosted_mount_socket_poll.rs"),
+        lambda source: replace_once(
+            source,
+            "    if authorized && !armed { Some(status) } else { None }",
+            "    if !armed { Some(status) } else { None }",
+        ),
+        Path("verification/hosted_mount_socket_poll.rs"),
+    )
+    yield (
         "mount reply ignores the contention delay state",
         Path("verification/hosted_mount_socket_poll.rs"),
         lambda source: replace_once(

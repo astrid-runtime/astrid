@@ -9,7 +9,7 @@ pub(crate) mod reply_recipient;
 #[path = "hosted_mount_socket_poll.rs"]
 mod mount_socket_poll;
 pub(crate) use mount_socket_poll::publish_mount_contention;
-use mount_socket_poll::{finish_mount_socket_observation, publish_mount_poll_observation};
+use mount_socket_poll::{finish_mount_socket_observation, mount_reply_backend_result, mount_write_backend_sample};
 
 verus! {
 
@@ -409,12 +409,15 @@ pub(crate) fn poll_mount_sync_segment<'a, Poll>(
                 && old(frame).remaining() == bytes@.take(count as int) + final(frame).remaining(),
 {
     let bytes = frame.next_write()?;
-    let result = poll_native_retirement_socket(scope_live, retired,
-        || -> (out: Result<Option<usize>, u8>)
+    let poll_witness = Ghost(poll);
+    let decision = finish_mount_socket_observation(
+        Ok(scope_live), retired, false,
+        || -> (observed: (Result<Option<usize>, u8>, bool))
             requires poll.requires((bytes,)),
-            ensures poll.ensures((bytes,), out),
-        { poll(bytes) },
-    )?;
+            ensures poll.ensures((bytes,), observed.0), !observed.1,
+        { (poll(bytes), false) },
+    );
+    let result = mount_write_backend_sample::<Poll>(bytes, decision, poll_witness)?;
     match result {
         Ok(Some(count)) => {
             assert(poll.ensures((bytes,), Ok(Some(count))));
@@ -559,9 +562,7 @@ fn poll_native_retirement_socket<T, Poll>(scope_live: bool, retired: bool, poll:
             ensures poll.ensures((), observed.0), !observed.1,
         { (poll(), false) },
     );
-    let authorized = matches!(&decision, crate::native_transport_identity::ScopedPoll::Effect(_));
-    let (status, armed) = publish_mount_poll_observation(decision, 0);
-    if authorized && !armed { Some(status) } else { None }
+    mount_reply_backend_result(decision)
 }
 
 /// Flush only after all bytes of the correlated retirement frame were accepted.
