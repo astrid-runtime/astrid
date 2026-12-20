@@ -121,14 +121,14 @@ impl NativeMountAllocator {
         mut observed: MountWatermark,
     ) -> StorageResult<StorageMountId> {
         loop {
-            if !super::codec::mount_watermark_covers(
+            let Some((namespace, sequence)) = super::codec::advance_mount_floor(
                 (floor.namespace(), floor.sequence()),
                 (observed.namespace(), observed.sequence()),
-            ) {
+            ) else {
                 return Err(StorageError::Internal(
                     "mount watermark changed namespace or moved backwards".to_owned(),
                 ));
-            }
+            };
             let registry = self.registry_root.clone();
             let registry_identity = self.registry_identity;
             let home = self.home.clone();
@@ -148,7 +148,10 @@ impl NativeMountAllocator {
             if let Some(next) = self.store.advance_mount_watermark(observed).await? {
                 return Ok(encode_mount_id(next));
             }
-            floor = observed;
+            floor = MountWatermark {
+                namespace,
+                sequence,
+            };
             observed = self.read_watermark().await?;
         }
     }

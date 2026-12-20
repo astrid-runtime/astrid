@@ -712,6 +712,45 @@ impl RecoveredMountFloor {
     }
 }
 
+/// After any number of CAS conflicts, the first committing contender
+/// still issues above the selected boot floor and the last observed row.
+fn reserve_mount_above_boot_floor_after_retries(
+    boot: (u64, u64), attempts: &[((u64, u64), bool)],
+) -> (issued: Option<(u128, usize)>)
+    ensures issued matches Some((id, index)) ==> {
+        &&& index < attempts.len()
+        &&& attempts@[index as int].1
+        &&& attempts@[index as int].0.0 == boot.0
+        &&& attempts@[index as int].0.1 >= boot.1
+        &&& index > 0 ==> attempts@[index as int].0.1 >= attempts@[index as int - 1].0.1
+        &&& ((id & 0x3fff_ffff_ffff_ffff) | (((id >> 64) & 3) << 62))
+            == attempts@[index as int].0.1 as int + 1
+        &&& (((id >> 80) << 10) | ((id >> 66) & 0x3ff)) == boot.0
+        &&& forall|i: int| 0 <= i < index ==> !attempts@[i].1
+    },
+{
+    use crate::mount_watermark_codec::{advance_mount_floor, mount_namespaced_uuid, next_mount_watermark};
+    let mut floor = boot;
+    let mut index = 0usize;
+    while index < attempts.len()
+        invariant
+            index <= attempts.len(), floor.0 == boot.0, floor.1 >= boot.1,
+            index > 0 ==> floor == attempts@[index as int - 1].0,
+            forall|i: int| 0 <= i < index ==> !attempts@[i].1,
+        decreases attempts.len() - index,
+    {
+        let (observed, committed) = attempts[index];
+        let next_floor = advance_mount_floor(floor, observed)?;
+        if committed {
+            let (namespace, next) = next_mount_watermark(observed.0, observed.1)?;
+            return Some((mount_namespaced_uuid(next, namespace), index));
+        }
+        floor = next_floor;
+        index += 1;
+    }
+    None
+}
+
 /// Check the startup observation against the exact row supplied by the
 /// selected replay root. An absent or different row cannot supply that floor.
 pub(crate) fn bind_startup_mount_floor<E:Copy>(

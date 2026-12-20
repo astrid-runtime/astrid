@@ -11,6 +11,20 @@ pub(crate) fn mount_watermark_covers(floor: (u64,u64), observed: (u64,u64)) -> (
     observed.0 == floor.0 && observed.1 >= floor.1 && observed.0 < (1u64 << 58)
 }
 
+/// Carry the exact observation into a retry without losing the boot floor.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn advance_mount_floor(
+    floor: (u64, u64), observed: (u64, u64),
+) -> (next: Option<(u64, u64)>)
+    ensures next == if observed.0 == floor.0 && observed.1 >= floor.1 && observed.0 < (1u64 << 58) {
+        Some(observed)
+    } else {
+        None
+    },
+{
+    if mount_watermark_covers(floor, observed) { Some(observed) } else { None }
+}
+
 // UUID version 8 distinguishes this sequence from previously issued v4 IDs.
 // Put the two highest sequence bits above the RFC variant field.
 #[cfg(any(unix, windows, verus_keep_ghost))]

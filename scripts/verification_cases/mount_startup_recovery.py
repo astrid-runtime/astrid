@@ -8,6 +8,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "mount allocator loses the last observed floor on CAS retry",
+        Path("verification/hosted_mount_generation.rs"),
+        lambda text: replace_once(
+            text,
+            "        floor = next_floor;\n        index += 1;",
+            "        floor = boot;\n        index += 1;",
+        ),
+    )
+    yield (
         "mount resource cleanup skips removing the selected endpoint",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
         lambda text: replace_once(
