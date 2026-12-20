@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, LEASE_DEADLINE_SAMPLE, replace_once
 
 def consumer_defects():
     yield (
+        "mount refusal transport error replaces the admitted frame prefix",
+        Path("verification/hosted_mount_refusal.rs"),
+        lambda source: replace_once(
+            source,
+            "        Err(error) => (Err(Err(error)),bytes,consumed),",
+            "        Err(error) => (Err(Err(error)),Ghost(Seq::new(bytes@.len(), |_:int| 255u8)),consumed),",
+        ),
+    )
+    yield (
         "mount refusal transport error discards admitted write evidence",
         Path("verification/hosted_mount_refusal.rs"),
         lambda source: replace_once(
