@@ -6,6 +6,17 @@ from .common import LEASE_CALLBACK, LEASE_DEADLINE_SAMPLE, replace_once
 
 def consumer_defects():
     yield (
+        "mount refusal flush treats the current deadline sample as always live",
+        Path("verification/hosted_mount_refusal.rs"),
+        lambda source: replace_once(
+            source,
+            "            { (within_idle,now) },\n"
+            "            || -> (result:R) ensures flush.ensures((frame.lease,),result)",
+            "            { (true,now) },\n"
+            "            || -> (result:R) ensures flush.ensures((frame.lease,),result)",
+        ),
+    )
+    yield (
         "mount refusal flush accepts an incomplete frame",
         Path("verification/hosted_mount_refusal.rs"),
         lambda source: replace_once(
