@@ -316,11 +316,25 @@ fn expired_lease_refuses_every_dispatched_request<Match: FnOnce() -> bool>(
         final(deadline).monotonic.is_none(),
         final(deadline).epoch_secs == old(deadline).epoch_secs,
 {
-    // The sample precedes the gate here; a sealed gate reports dead.
-    let live = deadline.observe(within_idle, now);
-    assert(!live);
-    let probed = gate.while_open(|| -> (out: bool) ensures out == live { live });
-    let is_live = probed == Some(true);
+    let cutoff = deadline.monotonic;
+    let expires = deadline.epoch_secs;
+    let probed = gate.while_open(
+        || -> (out: (bool, storage_callback::IdleDeadline<u64>))
+            requires cutoff.is_none(),
+            ensures !out.0, out.1.monotonic.is_none(), out.1.epoch_secs == expires,
+        {
+            let mut sampled = storage_callback::IdleDeadline { monotonic: cutoff, epoch_secs: expires };
+            let live = sampled.observe(within_idle, now);
+            (live, sampled)
+        },
+    );
+    let is_live = match probed {
+        Some((live, sampled)) => {
+            *deadline = sampled;
+            live
+        },
+        None => false,
+    };
     assert(!is_live);
     let authenticated = crate::storage_callback::authenticates_live_lease(
         is_live, credential_matches,
