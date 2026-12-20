@@ -177,4 +177,48 @@ fn poll_refusal_after_prefix_progress<R, Poll, Deny>(
 }
 
 
+// The body cursor retains only unaccepted bytes. Expiry and sealing
+// still govern the next poll after a previously authorized short write.
+fn poll_refusal_after_body_progress<R, Poll, Deny>(
+    gate:&State, deadline:&mut crate::storage_callback::IdleDeadline<u64>,
+    frame:&crate::storage_callback::EncodedReply<u64>, accepted:usize,
+    within_idle:bool, now:Option<u64>, poll:Poll, deny:Deny,
+) -> (out:R)
+    where Poll:FnOnce(u64,&[u8])->R, Deny:FnOnce()->R,
+    requires 0 < accepted < frame.body@.len(),
+        deny.requires(()),
+        forall|offered:&[u8]| offered@ == frame.body@.skip(accepted as int)
+            ==> #[trigger] poll.requires((frame.lease,offered)),
+    ensures
+        final(deadline).epoch_secs == old(deadline).epoch_secs,
+        gate.parts().0 ==> deny.ensures((),out),
+        !gate.parts().0 ==> {
+            let live = old(deadline).monotonic.is_some()
+                && (crate::storage_callback::ClockObservation {
+                    within_idle, now, expires:old(deadline).epoch_secs,
+                }).valid();
+            if !frame.requires_live || live {
+                exists|offered:&[u8]| #[trigger] poll.ensures((frame.lease,offered),out)
+                    && offered@ == frame.body@.skip(accepted as int)
+            } else {
+                deny.ensures((),out)
+            }
+        },
+{
+    use crate::storage_callback::ReplyCursor;
+    let cursor = ReplyCursor::new(&frame.prefix,frame.body.as_slice());
+    let Ok(body) = cursor.accept_write(4) else { assert(false); unreached() };
+    assert(body.remaining() =~= frame.body@);
+    let Ok(suffix) = body.accept_write(accepted) else { assert(false); unreached() };
+    let ghost all_bytes = frame.prefix@ + frame.body@;
+    assert(suffix.remaining() =~= all_bytes.skip(4 + accepted as int));
+    assert(suffix.remaining().len() == all_bytes.len() - (4 + accepted as int));
+    assert(suffix.offered_len() == suffix.remaining().len());
+    assert(suffix.remaining() == frame.body@.skip(accepted as int));
+    assert(suffix.remaining().take(suffix.offered_len() as int)
+        =~= frame.body@.skip(accepted as int));
+    poll_encoded_refusal_slice(gate,deadline,frame,&suffix,within_idle,now,poll,deny)
+}
+
+
 }
