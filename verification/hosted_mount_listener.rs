@@ -60,6 +60,30 @@ fn listener_transport_is_closed_once(
     (first, second)
 }
 
+// The native wrapper can retire only the lease it held alongside the
+// transport and sender. A later destructor cannot publish a second exit.
+fn closed_listener_retires_its_bound_lease(
+    transport: &mut Option<(u64, u64)>, lease: &u64,
+) -> (retired: Option<u64>)
+    ensures
+        retired == if old(transport).is_some() { Some(*lease) } else { None },
+        final(transport).is_none(),
+{
+    use crate::mount_retirement::close_bound_listener;
+    let ghost original = *transport;
+    let first = close_bound_listener(
+        transport, lease,
+        |socket: u64| -> (closed: u64) ensures closed == socket { socket },
+        |sender: u64, closed: u64|
+            requires original matches Some((socket, exit))
+                && sender == exit && closed == socket
+        {},
+    );
+    let second = close_bound_listener(transport, lease, |_socket: u64| (), |_sender: u64, ()| ());
+    assert(second.is_none());
+    match first { Some(selected) => Some(*selected), None => None }
+}
+
 fn renewal_overflow_closes_the_existing_deadline() -> (state: storage_callback::IdleDeadline<u64>)
     ensures state.monotonic.is_none(), state.epoch_secs == u64::MAX,
 {

@@ -445,8 +445,7 @@ fn publish_mount(
             issue.install(kernel, state, listener, |published, listener| {
                 astrid_runtime::spawn(serve_listener(
                     Arc::downgrade(kernel),
-                    published,
-                    MountedListener::new(listener, listener_exit),
+                    MountedListener::new(published, listener, listener_exit),
                     shutdown_rx,
                 ));
             })

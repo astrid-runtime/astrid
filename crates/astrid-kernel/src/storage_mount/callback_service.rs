@@ -39,17 +39,24 @@ use super::lease_authority::{
 };
 use super::lease_token::token_matches;
 
-/// Drop the native listener before closing its completion channel.
+/// Keep the listener and its completion sender with their issuing lease.
+/// Close the native listener before dropping the sender.
 #[cfg(any(unix, windows))]
 pub(super) struct MountedListener {
     transport: Option<(LocalListener, watch::Sender<()>)>,
+    state: Arc<StorageMountLeaseState>,
 }
 
 #[cfg(any(unix, windows))]
 impl MountedListener {
-    pub(super) fn new(socket: LocalListener, exit: watch::Sender<()>) -> Self {
+    pub(super) fn new(
+        state: Arc<StorageMountLeaseState>,
+        socket: LocalListener,
+        exit: watch::Sender<()>,
+    ) -> Self {
         Self {
             transport: Some((socket, exit)),
+            state,
         }
     }
 
@@ -58,30 +65,32 @@ impl MountedListener {
         socket
     }
 
-    fn close<T>(&mut self, subject: T) -> Option<T> {
-        lease_authority::retirement::close_listener_once(&mut self.transport, drop, |exit, ()| {
-            drop(exit);
-            subject
-        })
+    fn close(&mut self) -> Option<&Arc<StorageMountLeaseState>> {
+        lease_authority::retirement::close_bound_listener(
+            &mut self.transport,
+            &self.state,
+            drop,
+            |exit, ()| drop(exit),
+        )
     }
 }
 
 #[cfg(any(unix, windows))]
 impl Drop for MountedListener {
     fn drop(&mut self) {
-        let _ = self.close(());
+        let _ = self.close();
     }
 }
 
 #[cfg(any(unix, windows))]
 pub(super) async fn serve_listener(
     kernel: std::sync::Weak<Kernel>,
-    state: Arc<StorageMountLeaseState>,
     mut listener: MountedListener,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
     use lease_authority::retirement::{ListenerPoll, accept_outcome, expiry_ends_listener};
 
+    let state = Arc::clone(&listener.state);
     let expiry_period = std::time::Duration::from_mins(1);
     let first_expiry_check = tokio::time::Instant::now()
         .checked_add(expiry_period)
@@ -149,7 +158,7 @@ pub(super) async fn serve_listener(
         }
     }
     let retired = listener
-        .close(&state)
+        .close()
         .expect("running mount listener owns its transport");
     if let Err(error) = retire_lease(kernel.upgrade().as_deref(), retired).await {
         tracing::warn!(mount_id = %state.issued.scope.id, %error, "Mount listener could not finish cleanup");

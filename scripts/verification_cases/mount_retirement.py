@@ -456,6 +456,15 @@ def defects():
             ),
         ),
         (
+            "listener retirement ignores the consumed transport",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+            lambda text: replace_once(
+                text,
+                "    close_listener_once(transport, close, signal)?;\n    Some(lease)",
+                "    let _ = close_listener_once(transport, close, signal);\n    Some(lease)",
+            ),
+        ),
+        (
             "preserved mount drain accepts a foreign connection gate",
             Path("verification/hosted_sync_drain_trace.rs"),
             lambda text: replace_once(

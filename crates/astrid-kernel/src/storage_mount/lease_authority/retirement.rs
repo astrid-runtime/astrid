@@ -935,4 +935,28 @@ pub(crate) fn close_listener_once<L, E, Receipt, R, Close, Signal>(
 }
 
 
+/// Return the issuing lease only when its transport has been closed and
+/// the corresponding completion sender has been released.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn close_bound_listener<'a, L, E, Lease, Receipt, Close, Signal>(
+    transport: &mut Option<(L, E)>, lease: &'a Lease, close: Close, signal: Signal,
+) -> (retired: Option<&'a Lease>)
+    where Close: FnOnce(L) -> Receipt, Signal: FnOnce(E, Receipt),
+    requires (*old(transport)) matches Some((socket, exit)) ==>
+        close.requires((socket,))
+        && forall|receipt: Receipt| close.ensures((socket,), receipt)
+            ==> signal.requires((exit, receipt)),
+    ensures
+        final(transport).is_none(),
+        match *old(transport) {
+            None => retired.is_none(),
+            Some((socket, exit)) => retired == Some(lease)
+                && exists|receipt: Receipt| close.ensures((socket,), receipt)
+                    && signal.ensures((exit, receipt), ()),
+        },
+{
+    close_listener_once(transport, close, signal)?;
+    Some(lease)
+}
+
 }
