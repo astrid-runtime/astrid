@@ -94,4 +94,51 @@ fn closed_lease_withholds_every_result_bearing_poll(
     refused
 }
 
+// A live lease with an open gate routes exactly one result-bearing poll and
+// leaves its deadline open. The terminal denial is not produced.
+fn live_lease_routes_one_result_bearing_poll(
+    gate: &State,
+    deadline: &mut IdleDeadline<u64>,
+    cutoff: u64,
+    expires: u64,
+    now: u64,
+    value: u64,
+    denial: u64,
+) -> (result: u64)
+    requires
+        !gate.parts().0,
+        old(deadline).monotonic == Some(cutoff),
+        old(deadline).epoch_secs == expires,
+        now <= expires,
+    ensures
+        result == value,
+        final(deadline).monotonic == Some(cutoff),
+        final(deadline).epoch_secs == expires,
+{
+    use crate::storage_callback::{finish_reply_poll, transport_poll_result};
+    let probed = gate.while_open(
+        || -> (out: (Option<u64>, IdleDeadline<u64>))
+            ensures
+                out.0 == Some(value),
+                out.1.monotonic == Some(cutoff),
+                out.1.epoch_secs == expires,
+        {
+            let mut sampled = IdleDeadline { monotonic: Some(cutoff), epoch_secs: expires };
+            let live = sampled.observe(true, Some(now));
+            assert(live);
+            let routed = route_live_reply_poll(live, || -> (out: u64) ensures out == value {
+                value
+            });
+            (routed, sampled)
+        },
+    );
+    let Some((routed, sampled)) = probed else {
+        assert(false);
+        return denial;
+    };
+    *deadline = sampled;
+    let held = finish_reply_poll(Some(routed));
+    transport_poll_result(held, || -> (out: u64) ensures out == denial { denial })
+}
+
 }
