@@ -130,12 +130,15 @@ fn renewal_keeps_exact_checked_cutoffs(end: u64, elapsed: u64)
     ensures state.monotonic == Some(end), state.epoch_secs as int == elapsed as int + 1,
 {
     let mut state = storage_callback::IdleDeadline { monotonic: Some(0u64), epoch_secs: elapsed };
-    state.renew(true, Some(elapsed),
-        || -> (next: Option<(u64, u64)>)
-            ensures next matches Some((m, e)) && m == end && e as int == elapsed as int + 1
+    state.sample_then_renew(
+        |held: Option<u64>| -> (reading: (bool, Option<u64>, Option<(u64, u64)>))
+            requires held == Some(0u64),
+            ensures reading.0, reading.1 == Some(elapsed),
+                reading.2 matches Some((m, e)) && m == end && e as int == elapsed as int + 1
         {
-            storage_callback::idle_cutoffs(Some(elapsed), 1,
-                || -> (cutoff: Option<u64>) ensures cutoff == Some(end) { Some(end) })
+            let next = storage_callback::idle_cutoffs(Some(elapsed), 1,
+                || -> (cutoff: Option<u64>) ensures cutoff == Some(end) { Some(end) });
+            (held.is_some(), Some(elapsed), next)
         },
     );
     state
