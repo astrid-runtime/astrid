@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "cold mount callback substitutes the replacement credential digest",
+            Path("verification/hosted_mount_id_history.rs"),
+            lambda text: replace_once(
+                text,
+                "        &previous_digest, previous_digest,",
+                "        &installed_digest, installed_digest,",
+            ),
+        ),
+        (
             "reservation replay drops the acknowledged System frame relation",
             Path("verification/hosted_mount_id_history.rs"),
             lambda text: replace_once(

@@ -563,4 +563,50 @@ fn publish_after_recovering_mount_sequence(
     publish_mount_without_reviving_retired_id(live, retired, issued, allocation, pending)
 }
 
+
+/// A cold registry cannot revive the retired ID, and an old credential
+/// submitted to a selected replacement has no accepted operation.
+/// The digest projections describe the concrete listener and request.
+fn cold_mount_history_refuses_previous_callback(
+    retired: u128, retired_sequence: u64, recovered: u64,
+    admissions: &[(u64, u128, u64, bool)], replacement: u128,
+    installed_digest: [u8; 32], previous_digest: [u8; 32],
+    operation: crate::storage_filesystem::StorageFilesystemOperationV1,
+) -> (result: Option<crate::storage_callback::Admission<u64, crate::storage_filesystem::StorageFilesystemOperationV1>>)
+    requires
+        retired_sequence <= recovered,
+        (retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62)
+            == retired_sequence as u128,
+        forall|i: int| 0 <= i < admissions.len() ==>
+            recovered < admissions@[i].0
+            && ((admissions@[i].1 & 0x3fff_ffff_ffff_ffff)
+                | (((admissions@[i].1 >> 64) & 3) << 62)) == admissions@[i].0 as u128,
+        installed_digest@ != previous_digest@,
+    ensures
+        replacement == retired ==> result.is_none(),
+        result matches Some(admission) ==> admission is Unauthorized,
+{
+    let mut live = HashMap::<u128, u64>::new();
+    publish_mount_history_without_reviving_retired_id(
+        &mut live, retired, retired_sequence, recovered, admissions,
+    );
+    let allocation = *live.get(&replacement)?;
+    let (_, admission) = crate::lease_model::previous_credential_cannot_enter_fresh_listener(
+        (), allocation, operation, true, true, &installed_digest,
+        &previous_digest, previous_digest,
+        |supplied: &[u8; 32]| -> (digest: [u8; 32])
+            requires *supplied == previous_digest,
+            ensures digest == previous_digest,
+        { *supplied },
+        |expected: &[u8; 32], actual: &[u8; 32]| -> (equal: bool)
+            ensures equal == (expected@ == actual@),
+        {
+            if expected.as_slice() != actual.as_slice() { return false; }
+            assert(expected@ =~= actual@);
+            true
+        },
+    );
+    Some(admission)
+}
+
 }
