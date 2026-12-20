@@ -25,7 +25,11 @@ mod process_cleanup;
 #[cfg(any(unix, windows))]
 mod process_stop;
 #[cfg(any(unix, windows))]
+mod projection_close;
+#[cfg(any(unix, windows))]
 mod projection_release;
+#[cfg(any(unix, windows))]
+use projection_close::finish_projection_close;
 #[cfg(any(unix, windows))]
 mod ready_identity;
 #[cfg(any(unix, windows))]
@@ -935,14 +939,7 @@ pub(crate) fn projection_mount(
                     },
                 }
             };
-            let cleanup_ok = (closing.selected().cleanup)().await;
-            let Some(selected) = closing.finish(cleanup_ok, |selected| {
-                selected.cleanup_failed.store(true, Ordering::Release);
-            }) else {
-                return false;
-            };
-            evict_cleaned_projection(&mut *projections.lock().await, &key, selected, true, false);
-            true
+            finish_projection_close(closing, &projections, key).await
         })
     };
     let mut mount = astrid_capsule::context::ProcessStorageMount::new_tracked(
