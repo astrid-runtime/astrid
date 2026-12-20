@@ -492,12 +492,12 @@ def defects():
             ),
         ),
         (
-            "mount credential flush skips the remaining frame bytes",
+            "mount credential flush ignores device retirement",
             Path("verification/hosted_broker_reply.rs"),
             lambda text: replace_once(
                 text,
-                "if !frame.ready_to_flush() || !scope_live {",
-                "if !scope_live {",
+                "{ poll_native_retirement_socket(scope_live, retired, flush) }",
+                "{ poll_native_retirement_socket(scope_live, false, flush) }",
             ),
         ),
         (

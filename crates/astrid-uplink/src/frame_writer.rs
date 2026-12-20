@@ -22,12 +22,10 @@ pub(super) async fn write_frame(
             },
         }
     }
-    if !frame.ready_to_flush() {
-        return Err(std::io::Error::other(
-            "cannot flush an incomplete IPC frame",
-        ));
-    }
-    writer.flush().await
+    frame
+        .flush_when_complete(|| writer.flush())
+        .ok_or_else(|| std::io::Error::other("cannot flush an incomplete IPC frame"))?
+        .await
 }
 
 #[cfg(test)]

@@ -446,10 +446,15 @@ pub(crate) fn poll_mount_sync_flush<Flush>(
         result.is_some() == (frame.remaining().len() == 0 && scope_live && !retired),
         result matches Some(status) ==> flush.ensures((), status),
 {
-    if !frame.ready_to_flush() || !scope_live {
+    if !scope_live {
         return None;
     }
-    poll_native_retirement_socket(scope_live, retired, flush)
+    frame.flush_when_complete(
+        || -> (out: Option<Result<Option<()>, u8>>)
+            requires !retired ==> flush.requires(()),
+            ensures out.is_some() == !retired, out matches Some(status) ==> flush.ensures((), status),
+        { poll_native_retirement_socket(scope_live, retired, flush) },
+    )?
 }
 
 /// A completed credential frame can flush only under the same recipient

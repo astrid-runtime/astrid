@@ -641,11 +641,11 @@ def defects():
         ),
         (
             "native mount sync flush ignores unwritten frame bytes",
-            Path("verification/hosted_broker_reply.rs"),
+            Path("crates/astrid-uplink/src/frame_segments.rs"),
             lambda text: replace_once(
                 text,
-                "    if !frame.ready_to_flush() || !scope_live {",
-                "    if !scope_live {",
+                "    if self.next_write().is_none() { Some(flush()) } else { None }",
+                "    Some(flush())",
             ),
         ),
         (
