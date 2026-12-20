@@ -116,7 +116,7 @@ fn renewal_overflow_closes_the_existing_deadline() -> (state: storage_callback::
     ensures state.monotonic.is_none(), state.epoch_secs == u64::MAX,
 {
     let mut state = storage_callback::IdleDeadline { monotonic: Some(1u64), epoch_secs: u64::MAX };
-    state.sample_then_renew(
+    let renewed = state.sample_then_renew(
         |held: Option<u64>| -> (reading: (bool, Option<u64>, Option<(u64, u64)>))
             requires held == Some(1u64),
             ensures reading.0, reading.1 == Some(u64::MAX), reading.2.is_none()
@@ -125,6 +125,7 @@ fn renewal_overflow_closes_the_existing_deadline() -> (state: storage_callback::
             (held.is_some(), Some(u64::MAX), next)
         },
     );
+    assert(!renewed);
     state
 }
 
@@ -134,7 +135,7 @@ fn renewal_keeps_exact_checked_cutoffs(end: u64, elapsed: u64)
     ensures state.monotonic == Some(end), state.epoch_secs as int == elapsed as int + 1,
 {
     let mut state = storage_callback::IdleDeadline { monotonic: Some(0u64), epoch_secs: elapsed };
-    state.sample_then_renew(
+    let renewed = state.sample_then_renew(
         |held: Option<u64>| -> (reading: (bool, Option<u64>, Option<(u64, u64)>))
             requires held == Some(0u64),
             ensures reading.0, reading.1 == Some(elapsed),
@@ -145,6 +146,7 @@ fn renewal_keeps_exact_checked_cutoffs(end: u64, elapsed: u64)
             (held.is_some(), Some(elapsed), next)
         },
     );
+    assert(renewed);
     state
 }
 

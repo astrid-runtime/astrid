@@ -36,10 +36,11 @@ impl<T> IdleDeadline<T> {
     }
 
     /// Sample and update under one exclusive borrow of the deadline.
-    pub(crate) fn sample_then_renew<Sample>(&mut self, sample: Sample)
+    pub(crate) fn sample_then_renew<Sample>(&mut self, sample: Sample) -> (renewed: bool)
         where T: Copy, Sample: FnOnce(Option<T>) -> (bool, Option<u64>, Option<(T, u64)>),
         requires sample.requires((old(self).monotonic,)),
         ensures
+            renewed == final(self).monotonic.is_some(),
             exists|reading: (bool, Option<u64>, Option<(T, u64)>)|
                 #[trigger] sample.ensures((old(self).monotonic,), reading)
                 && final(self).monotonic == if old(self).monotonic.is_some()
@@ -55,6 +56,7 @@ impl<T> IdleDeadline<T> {
         self.renew(within_idle, now, || -> (next: Option<(T, u64)>)
             ensures next == replacement
         { replacement });
+        self.monotonic.is_some()
     }
 }
 

@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, LEASE_DEADLINE_SAMPLE, replace_once
 
 def consumer_defects():
     yield (
+        "sampled mount renewal reports success after its deadline closed",
+        LEASE_DEADLINE_SAMPLE,
+        lambda source: replace_once(
+            source,
+            "        { replacement });\n        self.monotonic.is_some()",
+            "        { replacement });\n        true",
+        ),
+    )
+    yield (
         "read-only refusal ignores a failed renewal under an admitted permit",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/requester.rs"),
         lambda source: replace_once(

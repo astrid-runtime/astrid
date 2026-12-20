@@ -53,8 +53,7 @@ fn renew(deadline: &mut Deadline, sample: impl FnOnce() -> Clock) -> bool {
     deadline.sample_then_renew(|cutoff| {
         let now = sample();
         (within_idle(cutoff, now), now.epoch_secs(), cutoffs(now))
-    });
-    deadline.monotonic.is_some()
+    })
 }
 
 pub(super) struct LeaseExpiry(Mutex<Deadline>);
