@@ -59,8 +59,10 @@ fn read_retired_system_watermark<P:Ord,S:crate::group_frontier::ResizeWal,Load>(
             sink.canonical_stable()[crate::recovery_barrier::Target::Roots],sink.resizes().len());
         assert(commit==graph.selected.binding().2.commit);
     }
-    read_watermark_from_retained_arena(recovered,graph,system,load,predecessor,totals,version,
-        scheme,Ghost(image),Ghost(index),Ghost(rows),Ghost(expected))
+    let (_, watermark) = read_watermark_from_retained_arena(
+        recovered,graph,system,load,predecessor,totals,version,
+        scheme,Ghost(image),Ghost(index),Ghost(rows),Ghost(expected))?;
+    Ok(watermark)
 }
 
 /// A watermark can occupy any row in a measured delta. The selected

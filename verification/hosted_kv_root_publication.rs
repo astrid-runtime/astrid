@@ -507,7 +507,7 @@ fn read_watermark_from_retained_arena<P: Ord, Load>(
     Ghost(image): Ghost<Seq<u8>>, Ghost(index): Ghost<Map<ObjectId, crate::ArenaLocation>>,
     Ghost(rows): Ghost<Seq<crate::delta_mutation::Mutation>>,
     Ghost(expected): Ghost<Seq<u8>>,
-) -> (out: Result<(u64, u64), ()>)
+) -> (out: Result<(RootState, (u64, u64)), ()>)
     where Load: Fn(&P, ObjectId) -> Result<std::sync::Arc<ObjectRecord>, ()> + Copy,
     requires
         crate::hosted_recovered_roots::retained(recovered, image, index, scheme),
@@ -529,7 +529,8 @@ fn read_watermark_from_retained_arena<P: Ord, Load>(
         rows[0].value matches Some(crate::checkpoint_value::ValueSlot::Inline(value))
             && value@ == expected && expected.len() == 16,
     ensures
-        out.is_ok() ==> crate::mount_watermark_codec::decoded_mount_watermark(expected) == out.ok(),
+        out matches Ok((root, value)) ==> root == recovered.history@[*system].0
+            && crate::mount_watermark_codec::decoded_mount_watermark(expected) == Some(value),
         out.is_ok() ==> exists|record: std::sync::Arc<ObjectRecord>|
             #[trigger] load.ensures((system, graph.component), Ok(record))
             && crate::hosted_journal_history::media_record(
@@ -539,7 +540,16 @@ fn read_watermark_from_retained_arena<P: Ord, Load>(
         recovered, graph, system, load, predecessor, totals, version, scheme,
         Ghost(image), Ghost(index), Ghost(rows), Ghost(expected),
     )?;
-    crate::mount_watermark_codec::read_mount_watermark_bytes(bytes.as_slice()).ok_or(())
+    let root = graph.selected.replacement();
+    let (selected, value) = crate::mount_watermark_codec::decode_rooted_observation(
+        Ok((Some(root), Some(bytes))), (),
+        |row: Option<Vec<u8>>| -> (decoded: Result<Option<(u64, u64)>, ()>)
+            requires row matches Some(raw) && raw@ == expected,
+            ensures decoded.is_ok() ==> decoded.ok().unwrap()
+                == crate::mount_watermark_codec::decoded_mount_watermark(expected),
+        { crate::mount_watermark_codec::decode_mount_watermark_observation(Ok(row), ()) },
+    )?;
+    Ok((selected.ok_or(())?, value.ok_or(())?))
 }
 
 /// Read the mount watermark only from the System root selected by the
@@ -555,7 +565,7 @@ pub(crate) fn read_acknowledged_system_watermark<P,D,C,H,Load,W>(
     Ghost(journal):Ghost<Seq<u8>>,Ghost(journal_body):Ghost<Seq<u8>>,limit:u64,
     Ghost(decode):Ghost<D>,Ghost(recode):Ghost<C>,Ghost(hash):Ghost<H>,
     Ghost(rows):Ghost<Seq<crate::delta_mutation::Mutation>>,Ghost(expected):Ghost<Seq<u8>>,
-) -> (out:Result<(u64,u64),()>)
+) -> (out:Result<(RootState,(u64,u64)),()>)
     where P:Ord,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,
         H:Fn([u8;8],u64,&[u8])->[u8;32],
         Load:Fn(&P,ObjectId)->Result<std::sync::Arc<ObjectRecord>,()>+Copy,
@@ -584,8 +594,9 @@ pub(crate) fn read_acknowledged_system_watermark<P,D,C,H,Load,W>(
         rows.len()==1,rows[0].key@==crate::hosted_mount_generation::mount_watermark_address(),
         rows[0].value matches Some(crate::checkpoint_value::ValueSlot::Inline(value))
             && value@==expected && expected.len()==16,
-    ensures out.is_ok() ==> {
-        &&& crate::mount_watermark_codec::decoded_mount_watermark(expected)==out.ok()
+    ensures out matches Ok((root, value)) ==> {
+        &&& root==ack.binding().0.binding().0
+        &&& crate::mount_watermark_codec::decoded_mount_watermark(expected)==Some(value)
         &&& crate::frame_scan::authentic(journal,frame.offset,journal_body,crate::arena_frame::ROOT_MAGIC,
             crate::arena_frame::FRAME_VERSION,limit,hash)
         &&& frame.offset as int+52+frame.payload_len<=recovered.end
@@ -810,7 +821,7 @@ pub(crate) fn deny_retired_sync_after_acknowledged_restart<P,D,C,H,Load,W>(
         Ghost(decode),Ghost(recode),Ghost(hash),Ghost(rows),Ghost(expected),
     );
     let sequence=match watermark {
-        Ok((_,sequence)) => sequence,
+        Ok((_acknowledged_root, (_,sequence))) => sequence,
         Err(()) => return Err(recovery_failed),
     };
     crate::hosted_mount_boot_recovery::fresh_mount_ingress_denies_retired_sync(

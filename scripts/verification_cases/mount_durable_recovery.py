@@ -36,9 +36,8 @@ def defects():
             Path("verification/hosted_retired_watermark.rs"),
             lambda text: replace_once(
                 text,
-                "    read_watermark_from_retained_arena(recovered,graph,system,load,predecessor,totals,version,\n"
-                "        scheme,Ghost(image),Ghost(index),Ghost(rows),Ghost(expected))",
-                "    Ok((namespace,minimum))",
+                "    Ok(watermark)\n}",
+                "    Ok((namespace,minimum))\n}",
             ),
         ),
         (
@@ -700,13 +699,9 @@ def defects():
             Path("verification/hosted_kv_root_publication.rs"),
             lambda text: replace_once(
                 text,
-                "        Ghost(image), Ghost(index), Ghost(rows), Ghost(expected),\n"
-                "    )?;\n"
-                "    crate::mount_watermark_codec::read_mount_watermark_bytes(bytes.as_slice()).ok_or(())",
-                "        Ghost(image), Ghost(index), Ghost(rows), Ghost(expected),\n"
-                "    )?;\n"
-                "    let (namespace, sequence) = crate::mount_watermark_codec::read_mount_watermark_bytes(bytes.as_slice()).ok_or(())?;\n"
-                "    Ok((namespace, sequence.wrapping_add(1)))",
+                "    Ok((selected.ok_or(())?, value.ok_or(())?))",
+                "    let (namespace, sequence) = value.ok_or(())?;\n"
+                "    Ok((selected.ok_or(())?, (namespace, sequence.wrapping_add(1))))",
             ),
         ),
         (
