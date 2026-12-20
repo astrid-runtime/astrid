@@ -197,6 +197,17 @@ pub(super) fn request_bound_socket_poll<'a, Principal, Uid, Stamp, Poll, Scope, 
     scope(principal, uid, stamp, poll)
 }
 
+/// Invoke one backend write with the same slice offered to the scoped writer.
+pub(super) fn write_offered_socket_slice<'a, T, Write>(
+    offered: &'a [u8], write: Write,
+) -> (out: T)
+    where Write: FnOnce(&'a [u8]) -> T,
+    requires write.requires((offered,)),
+    ensures write.ensures((offered,), out),
+{
+    write(offered)
+}
+
 /// The live writer retains one pending callback and the result of its first visit.
 pub(super) struct BoundSocketPoll<F, T> {
     operation: Option<F>,

@@ -398,7 +398,9 @@ pub(crate) fn poll_mount_sync_segment<'a, Poll>(
             && bytes.len() == old(frame).offered()
             && bytes@ == old(frame).remaining().take(bytes.len() as int),
         forall|error: u8| status == Some(Err(error)) ==> exists|bytes: &'a [u8]|
-            #[trigger] poll.ensures((bytes,), Err(error)),
+            #[trigger] poll.ensures((bytes,), Err(error))
+            && bytes.len() == old(frame).offered()
+            && bytes@ == old(frame).remaining().take(bytes.len() as int),
         final(frame).remaining() == old(frame).remaining()
             || (status matches Some(Ok(Some(crate::native_frame_segments::WriteProgress::Advanced)))),
         status matches Some(Ok(Some(crate::native_frame_segments::WriteProgress::Advanced))) ==>
@@ -415,7 +417,7 @@ pub(crate) fn poll_mount_sync_segment<'a, Poll>(
         || -> (observed: (Result<Option<usize>, u8>, bool))
             requires poll.requires((bytes,)),
             ensures poll.ensures((bytes,), observed.0), !observed.1,
-        { (poll(bytes), false) },
+        { (crate::native_transport_identity::write_offered_socket_slice(bytes, poll), false) },
     );
     let result = mount_write_backend_sample::<Poll>(bytes, decision, poll_witness)?;
     match result {

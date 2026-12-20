@@ -363,8 +363,11 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for ScopedWriter<'_, W> {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        self.get_mut()
-            .poll_authorized(cx, |writer, cx| Pin::new(writer).poll_write(cx, buf))
+        self.get_mut().poll_authorized(cx, |writer, cx| {
+            transport_identity::write_offered_socket_slice(buf, |offered| {
+                Pin::new(writer).poll_write(cx, offered)
+            })
+        })
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {

@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "native socket write drops the offered frame bytes",
+        Path("crates/astrid-uplink/src/native/transport_identity.rs"),
+        lambda source: replace_once(
+            source,
+            "{\n    write(offered)\n}",
+            "{\n    write(&[])\n}",
+        ),
+        Path("crates/astrid-uplink/src/native/transport_identity.rs"),
+    )
+    yield (
         "mount accepts a retry or refusal as a backend result",
         Path("verification/hosted_mount_socket_poll.rs"),
         lambda source: replace_once(
