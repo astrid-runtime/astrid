@@ -186,6 +186,21 @@ pub(crate) fn publish_scoped<R, L, Requester, Insert, Start>(
     out
 }
 
+/// A prepared listener may be installed only with both lifecycle channels
+/// belonging to the lease selected for publication.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn install_bound_listener<L, Install>(
+    listener: L, exit_matches: bool, shutdown_matches: bool, install: Install,
+) -> (out: Result<(), L>)
+    where Install: FnOnce(L) -> Result<(), L>,
+    requires exit_matches && shutdown_matches ==> install.requires((listener,)),
+    ensures
+        !exit_matches || !shutdown_matches ==> out == Err(listener),
+        exit_matches && shutdown_matches ==> install.ensures((listener,), out),
+{
+    if exit_matches && shutdown_matches { install(listener) } else { Err(listener) }
+}
+
 /// Install only a prepared listener and release its receipt only on success.
 pub(crate) fn publish_prepared<L, P, E, Install, Rollback>(
     prepared: Result<(L, P), E>, install: Install, rejected: E, rollback: Rollback,

@@ -442,13 +442,22 @@ fn publish_mount(
     lease_authority::reservation::publish_prepared(
         prepared,
         |listener| {
-            issue.install(kernel, state, listener, |published, listener| {
-                astrid_runtime::spawn(serve_listener(
-                    Arc::downgrade(kernel),
-                    MountedListener::new(published, listener, listener_exit),
-                    shutdown_rx,
-                ));
-            })
+            let exit_matches = state.listener_exit.same_channel(&listener_exit.subscribe());
+            let shutdown_matches = shutdown_rx.same_channel(&state.shutdown_tx.subscribe());
+            lease_authority::reservation::install_bound_listener(
+                listener,
+                exit_matches,
+                shutdown_matches,
+                |listener| {
+                    issue.install(kernel, state, listener, |published, listener| {
+                        astrid_runtime::spawn(serve_listener(
+                            Arc::downgrade(kernel),
+                            MountedListener::new(published, listener, listener_exit),
+                            shutdown_rx,
+                        ));
+                    })
+                },
+            )
         },
         "storage mount requester retired during issuance".to_owned(),
         |listener| rollback_private_listener(listener, resource_path, callback_path),

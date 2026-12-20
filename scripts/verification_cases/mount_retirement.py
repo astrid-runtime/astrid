@@ -456,6 +456,15 @@ def defects():
             ),
         ),
         (
+            "mount publication accepts a foreign listener exit channel",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/reservation.rs"),
+            lambda text: replace_once(
+                text,
+                "    if exit_matches && shutdown_matches { install(listener) } else { Err(listener) }",
+                "    if shutdown_matches { install(listener) } else { Err(listener) }",
+            ),
+        ),
+        (
             "listener retirement ignores the consumed transport",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
             lambda text: replace_once(

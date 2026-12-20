@@ -3,6 +3,40 @@ use vstd::prelude::*;
 
 verus! {
 
+// The issuer either installs the prepared listener for the paired channels
+// or rolls back that same handle and withholds its private manifest receipt.
+fn publish_mount_with_bound_lifecycle<Manifest, Error, Install, Rollback>(
+    listener: u64, receipt: Manifest, rejected: Error, exit_matches: bool,
+    shutdown_matches: bool, install: Install, rollback: Rollback,
+) -> (published: Result<Manifest, Error>)
+    where Install: FnOnce(u64) -> Result<(), u64>, Rollback: FnOnce(u64),
+    requires
+        exit_matches && shutdown_matches ==> install.requires((listener,)),
+        forall|refused: u64| install.ensures((listener,), Err(refused)) ==> refused == listener,
+        rollback.requires((listener,)),
+    ensures
+        !exit_matches || !shutdown_matches ==>
+            published == Err(rejected) && rollback.ensures((listener,), ()),
+        published.is_ok() ==>
+            exit_matches && shutdown_matches && install.ensures((listener,), Ok(()))
+                && published == Ok(receipt),
+{
+    use crate::mount_reservation::{install_bound_listener, publish_prepared};
+    publish_prepared(
+        Ok((listener, receipt)),
+        |prepared: u64| -> (out: Result<(), u64>)
+            requires prepared == listener,
+            ensures
+                !exit_matches || !shutdown_matches ==> out == Err(listener),
+                exit_matches && shutdown_matches ==> install.ensures((listener,), out),
+                out matches Err(refused) ==> refused == listener,
+        {
+            install_bound_listener(prepared, exit_matches, shutdown_matches, install)
+        },
+        rejected, rollback,
+    )
+}
+
 // Preparing a manifest calls the writer with the selected state and its
 // token, and keeps the exact bound listener beside the returned receipt.
 fn prepare_mount_manifest<L, State, Token, Receipt, E, Write, Rollback>(
