@@ -14,6 +14,25 @@ pub enum GatewayResponseAuthorization {
     Refused,
 }
 
+/// A successful acquisition releases nothing unless its callback was invoked.
+pub(super) fn response_authorization(
+    acquired: Result<(), GatewayResponseAuthorization>, released: bool,
+) -> (decision: GatewayResponseAuthorization)
+    ensures
+        released ==> decision is Released,
+        !released && acquired is Ok ==> decision is Refused,
+        forall|reason: GatewayResponseAuthorization| !released && acquired == Err(reason) ==> decision == reason,
+{
+    if released {
+        GatewayResponseAuthorization::Released
+    } else {
+        match acquired {
+            Ok(()) => GatewayResponseAuthorization::Refused,
+            Err(reason) => reason,
+        }
+    }
+}
+
 #[expect(clippy::needless_pass_by_value, reason = "The helper owns the authority guards until the effect returns")]
 pub(super) fn with_profile_guards<'a, Uid, Profile: ?Sized, Guards, Snapshot, Effect, Output>(
     guards: Guards,

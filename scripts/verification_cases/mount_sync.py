@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "successful profile acquisition is mistaken for socket callback release",
+        Path("crates/astrid-kernel/src/runtime_policy/profile_handoff.rs"),
+        lambda source: replace_once(
+            source,
+            "            Ok(()) => GatewayResponseAuthorization::Refused,",
+            "            Ok(()) => GatewayResponseAuthorization::Released,",
+        ),
+        Path("crates/astrid-kernel/src/runtime_policy/profile_handoff.rs"),
+    )
+    yield (
         "daemon treats profile contention as a completed native scope",
         Path("crates/astrid-daemon/src/native_scope_outcome.rs"),
         lambda source: replace_once(

@@ -200,13 +200,7 @@ impl Kernel {
                     release();
                 }
             });
-        if released {
-            GatewayResponseAuthorization::Released
-        } else {
-            acquisition
-                .err()
-                .unwrap_or(GatewayResponseAuthorization::Refused)
-        }
+        profile_handoff::response_authorization(acquisition, released)
     }
 
     fn with_live_response_profile(

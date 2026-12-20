@@ -24,11 +24,13 @@ pub(crate) fn finish_mount_socket_observation<T, Poll>(
         out is Refused ==> !(scope == Err(crate::native_profile_handoff::GatewayResponseAuthorization::ProfileContended)
             && !retrying) && !(scope == Ok(true) && !device_retired),
 {
-    let decision = match scope {
-        Ok(true) => GatewayResponseAuthorization::Released,
-        Ok(false) => GatewayResponseAuthorization::Refused,
-        Err(reason) => reason,
+    let acquisition = match scope {
+        Ok(_) => Ok(()),
+        Err(reason) => Err(reason),
     };
+    let decision = crate::native_profile_handoff::response_authorization(
+        acquisition, matches!(scope, Ok(true)),
+    );
     let contended = matches!(
         native_scope_outcome::native_write_scope(decision),
         WriteScopeOutcome::ProfileContended,
