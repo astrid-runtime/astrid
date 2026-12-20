@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "mount reply ignores the contention delay state",
+        Path("verification/hosted_mount_socket_poll.rs"),
+        lambda source: replace_once(
+            source,
+            "    status == Ok(None) && delay",
+            "    status == Ok(None) || !delay",
+        ),
+        Path("verification/hosted_mount_socket_poll.rs"),
+    )
+    yield (
         "bound mount writer treats the backend poll as profile contention",
         Path("crates/astrid-uplink/src/native/transport_identity.rs"),
         lambda source: replace_once(

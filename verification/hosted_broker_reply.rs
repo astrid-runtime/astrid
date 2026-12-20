@@ -8,7 +8,8 @@ pub(crate) mod reply_recipient;
 
 #[path = "hosted_mount_socket_poll.rs"]
 mod mount_socket_poll;
-pub(crate) use mount_socket_poll::finish_mount_socket_observation;
+pub(crate) use mount_socket_poll::publish_mount_contention;
+use mount_socket_poll::{finish_mount_socket_observation, publish_mount_poll_observation};
 
 verus! {
 
@@ -544,17 +545,23 @@ pub(crate) closed spec fn mount_sync_written(counts: Seq<usize>) -> int
 }
 
 fn poll_native_retirement_socket<T, Poll>(scope_live: bool, retired: bool, poll: Poll)
-    -> (outcome: Option<T>)
-    where Poll: FnOnce() -> T,
+    -> (outcome: Option<Result<Option<T>, u8>>)
+    where Poll: FnOnce() -> Result<Option<T>, u8>,
     requires scope_live && !retired ==> poll.requires(()),
     ensures
         !scope_live || retired ==> outcome.is_none(),
         scope_live && !retired ==> (outcome matches Some(value) && poll.ensures((), value)),
 {
-    match finish_mount_socket_observation(Ok(scope_live), retired, false, poll) {
-        crate::native_transport_identity::ScopedPoll::Effect(result) => Some(result),
-        _ => None,
-    }
+    let decision = finish_mount_socket_observation(
+        Ok(scope_live), retired, false,
+        || -> (observed: (Result<Option<T>, u8>, bool))
+            requires scope_live && !retired, poll.requires(()),
+            ensures poll.ensures((), observed.0), !observed.1,
+        { (poll(), false) },
+    );
+    let authorized = matches!(&decision, crate::native_transport_identity::ScopedPoll::Effect(_));
+    let (status, armed) = publish_mount_poll_observation(decision, 0);
+    if authorized && !armed { Some(status) } else { None }
 }
 
 /// Flush only after all bytes of the correlated retirement frame were accepted.

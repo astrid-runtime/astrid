@@ -333,13 +333,7 @@ pub(crate) fn write_scoped_mount_reply<'a>(
             return Some((frame, used));
         }
         let MountWritePoll::Scoped { scope_live, registration_retired, device_live, result: observed } = polls[used] else {
-            if !matches!(
-                crate::hosted_broker_reply::finish_mount_socket_observation(
-                    Err(crate::native_profile_handoff::GatewayResponseAuthorization::ProfileContended),
-                    false, retrying, || (),
-                ),
-                crate::native_transport_identity::ScopedPoll::RetryProfile,
-            ) {
+            if !crate::hosted_broker_reply::publish_mount_contention(retrying) {
                 return None;
             }
             proof {
@@ -446,13 +440,7 @@ pub(crate) fn flush_scoped_mount_reply(
         assert(sample == polls@[index as int]);
         match sample {
             MountFlushPoll::ProfileContended => {
-                if !matches!(
-                    crate::hosted_broker_reply::finish_mount_socket_observation(
-                        Err(crate::native_profile_handoff::GatewayResponseAuthorization::ProfileContended),
-                        false, retrying, || (),
-                    ),
-                    crate::native_transport_identity::ScopedPoll::RetryProfile,
-                ) {
+                if !crate::hosted_broker_reply::publish_mount_contention(retrying) {
                     return None;
                 }
                 retrying = true;

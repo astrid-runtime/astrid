@@ -280,7 +280,7 @@ fn poll_captured_mount_binding<'a, Principal, Uid, Stamp, Poll, Scope, T>(
 
 /// A profile retry and a backend Pending both suspend the writer, but only
 /// the profile retry arms the contention delay before the next scope check.
-fn publish_mount_poll_observation<T>(
+pub(crate) fn publish_mount_poll_observation<T>(
     decision: crate::native_transport_identity::ScopedPoll<(Result<Option<T>, u8>, bool)>,
     refusal: u8,
 ) -> (out: (Result<Option<T>, u8>, bool))
@@ -297,6 +297,21 @@ fn publish_mount_poll_observation<T>(
         || -> (out: (Result<Option<T>, u8>, bool)) ensures out == (Ok(None), true) { (Ok(None), true) },
         || -> (out: (Result<Option<T>, u8>, bool)) ensures out == (Err(refusal), false) { (Err(refusal), false) },
     )
+}
+
+/// True exactly when this observation publishes Pending and schedules a
+/// fresh scope check after the contention delay.
+pub(crate) fn publish_mount_contention(retrying: bool) -> (armed: bool)
+    ensures armed == !retrying,
+{
+    let disposition = finish_mount_socket_observation(
+        Err(GatewayResponseAuthorization::ProfileContended), false, retrying,
+        || -> (out: (Result<Option<()>, u8>, bool))
+            ensures out == (Ok(None), false),
+        { (Ok(None), false) },
+    );
+    let (status, delay) = publish_mount_poll_observation(disposition, 0);
+    status == Ok(None) && delay
 }
 
 // The pending backend result and the next poll's authority are separate.
