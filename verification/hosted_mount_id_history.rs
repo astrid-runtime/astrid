@@ -954,4 +954,21 @@ fn restart_records_retire_on_the_selected_parent<P, N, E, Fence, Observe, Remove
     )
 }
 
+// The native Drop adapter uses this selection for the flag write. Completion
+// disarms it only after the checked cache eviction returns.
+fn interruption_keeps_the_selected_retry_target<P>(
+    selected: &P, eviction_finished: bool,
+) -> (target: Option<&P>)
+    ensures target == if eviction_finished { None } else { Some(selected) },
+{
+    let mut retry = crate::process_projection_release::ProjectionRetry::arm(selected);
+    if eviction_finished {
+        retry.disarm();
+    }
+    let target = retry.take();
+    let repeated = retry.take();
+    assert(repeated.is_none());
+    target
+}
+
 }

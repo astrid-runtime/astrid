@@ -313,6 +313,14 @@ def defects():
     )
     projection_release = Path("crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs")
     yield (
+        "projection interruption loses its selected retry destination",
+        projection_release,
+        lambda source: replace_once(
+            source, "        self.selected.take()", "        None",
+        ),
+        projection_release,
+    )
+    yield (
         "Failed projection teardown may hand its row to eviction",
         projection_release,
         lambda text: replace_once(

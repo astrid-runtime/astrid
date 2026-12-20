@@ -663,6 +663,14 @@ the selected projection's references and constructing its handle.
 Native mutex, pointer identity and atomic reference behavior supply the
 adapter correspondence. A provider may exit after a successful observation.
 
+The final-close worker arms its retry destination from the selected row
+before awaiting provider teardown. It carries that selection through the
+cache lock and checked eviction. The verified guard selects that same
+destination once when dropped while armed and selects no destination
+after disarm. Rust future destruction and the release store implementing
+the retry flag remain native. A process crash can bypass destruction, so
+cold restart still needs the durable reclaim path.
+
 The checked provider-stop decision requires an observed reap of the owned
 child before reporting shutdown, even when STOP was acknowledged. A reap
 without an acknowledgement requires the native adapter to confirm the control

@@ -67,6 +67,35 @@ impl<'a, P: ?Sized> ClosingProjection<'a, P> {
 
 }
 
+/// Carry the exact retry destination across the native teardown awaits.
+pub(super) struct ProjectionRetry<'a, P> {
+    selected: Option<&'a P>,
+}
+
+impl<'a, P> ProjectionRetry<'a, P> {
+    pub(super) closed spec fn target(&self) -> Option<&'a P> { self.selected }
+
+    pub(super) fn arm(selected: &'a P) -> (retry: Self)
+        ensures retry.target() == Some(selected),
+    {
+        Self { selected: Some(selected) }
+    }
+
+    /// Run after eviction has checked that its cache row still matches.
+    pub(super) fn disarm(&mut self)
+        ensures final(self).target().is_none(),
+    {
+        self.selected = None;
+    }
+
+    /// Consume an interrupted worker's retry destination at most once.
+    pub(super) fn take(&mut self) -> (selected: Option<&'a P>)
+        ensures selected == old(self).target(), final(self).target().is_none(),
+    {
+        self.selected.take()
+    }
+}
+
 /// Consume one reference on the same row examined by the final-close gate.
 pub(super) fn release_reference<'a, Cache, Key, P: ?Sized, Decrement, Matches, Fence>(
     cache: &Cache, key: &Key, selected: &'a P, decrement: Decrement, matches: Matches, fence: Fence,
