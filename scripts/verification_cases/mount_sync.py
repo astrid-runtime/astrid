@@ -7,6 +7,15 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "mount sync event loses the captured recipient owner",
+        Path("verification/hosted_mount_sync_worker.rs"),
+        lambda source: replace_once(
+            source, "            { make(recipient, value) },",
+            "            { make((None, recipient.1), value) },",
+        ),
+        Path("verification/hosted_mount_sync_worker.rs"),
+    )
+    yield (
         "sync serialization loses provenance of the offered payload",
         Path("crates/astrid-kernel/src/kernel_router/response/serialization.rs"),
         lambda source: replace_once(

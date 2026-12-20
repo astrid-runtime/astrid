@@ -663,4 +663,62 @@ fn serialize_mount_sync_reply<Payload, Error, Encode, Offer>(
     )
 }
 
+fn offer_sync_reply_event<Payload, Event, Error, Encode, Make, Bus>(
+    requested: u128, joined: Result<Result<u128, u8>, u8>,
+    request_id: Option<u64>, owner: Option<u64>, uid: Option<u128>,
+    encode: Encode, make: Make, bus: Bus,
+) -> (sent: bool)
+    where Encode: FnOnce((Option<u64>, Result<u128, u8>)) -> Result<Payload, Error>,
+        Make: FnOnce((Option<u64>, Option<u128>), Payload) -> Event,
+        Bus: FnOnce(Event),
+    requires
+        forall|body: Result<u128,u8>| encode.requires(((request_id, body),)),
+        forall|body: Result<u128,u8>, payload: Payload|
+            #[trigger] encode.ensures(((request_id, body),), Ok(payload))
+            ==> make.requires(((owner, uid), payload)),
+        forall|event: Event| bus.requires((event,)),
+    ensures
+        sent ==> exists|event: Event, payload: Payload, body: Result<u128,u8>|
+            #[trigger] bus.ensures((event,), ())
+            && #[trigger] make.ensures(((owner, uid), payload), event)
+            && #[trigger] encode.ensures(((request_id, body),), Ok(payload))
+            && body == match joined {
+                Ok(Ok(id)) => if id == requested { Ok(id) } else { Err(1) },
+                Ok(Err(error)) => Err(error),
+                Err(_) => Err(2),
+            },
+{
+    let offer = |recipient: (Option<u64>, Option<u128>), payload: Payload|
+        requires make.requires((recipient, payload)),
+        ensures exists|event: Event| #[trigger] make.ensures((recipient, payload), event)
+            && #[trigger] bus.ensures((event,), ()),
+    {
+        crate::hosted_broker_reply::reply_recipient::publish_reply_event(
+            payload,
+            |value: Payload| -> (event: Event)
+                requires make.requires((recipient, value)),
+                ensures make.ensures((recipient, value), event)
+            { make(recipient, value) },
+            bus,
+        );
+    };
+    let sent = serialize_mount_sync_reply(requested, joined, request_id, owner, uid, encode, offer);
+    proof {
+        if sent {
+            let (payload, body) = choose|payload: Payload, body: Result<u128,u8>|
+                #[trigger] offer.ensures(((owner, uid), payload), ())
+                && #[trigger] encode.ensures(((request_id, body),), Ok(payload))
+                && body == match joined {
+                    Ok(Ok(id)) => if id == requested { Ok(id) } else { Err(1) },
+                    Ok(Err(error)) => Err(error),
+                    Err(_) => Err(2),
+                };
+            let event = choose|event: Event| #[trigger] make.ensures(((owner, uid), payload), event)
+                && #[trigger] bus.ensures((event,), ());
+            assert(bus.ensures((event,), ()));
+        }
+    }
+    sent
+}
+
 }
