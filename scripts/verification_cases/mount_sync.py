@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "guarded mount refusal advances the frame cursor",
+        Path("verification/hosted_mount_socket_poll.rs"),
+        lambda source: replace_once(
+            source,
+            "super::update_mount_write_cursor(frame, offered, *backend),\n        _ => None,",
+            "super::update_mount_write_cursor(frame, offered, *backend),\n        _ => super::update_mount_write_cursor(frame, offered, Ok(Some(1))),",
+        ),
+        Path("verification/hosted_mount_socket_poll.rs"),
+    )
+    yield (
         "guarded mount write substitutes a different offered slice",
         Path("verification/hosted_mount_socket_poll.rs"),
         lambda source: replace_once(

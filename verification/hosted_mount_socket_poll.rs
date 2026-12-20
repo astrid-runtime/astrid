@@ -145,7 +145,7 @@ fn mount_profile_snapshot_decision<Guard, Check>(
 
 // A release is possible only while the matching directory view and exact
 // profile view are both retained by the kernel handoff.
-fn write_under_mount_binding_and_profile<'a, Retirement, Binding, Snapshot, FenceView, Session, Signal, Inspect, ReadSignal, Retired, Contains, Observe, Check, Lookup, Poll, T>(
+fn write_under_mount_binding_and_profile<'a, Retirement, Binding, Snapshot, FenceView, Session, Signal, Inspect, ReadSignal, Retired, Contains, Observe, Check, Lookup, Poll>(
     retirement: Retirement, contains: Contains, binding: Binding, principal: &'a str, alias: &'a [u8], uid: &'a [u8; 32], observe: Observe,
     snapshot: Result<Snapshot, crate::SnapshotGuardError>, check: Check,
     rows: &'a [crate::hosted_device_profile::Registration], enabled: bool, keypair: bool,
@@ -153,7 +153,9 @@ fn write_under_mount_binding_and_profile<'a, Retirement, Binding, Snapshot, Fenc
     session: &'a Session, inspect: Inspect, read_signal: ReadSignal, session_retired: Retired,
     fence: &'a FenceView, Ghost(fenced): Ghost<Set<([u8; 32], Seq<char>, Option<u128>)>>,
     lookup: Lookup, retrying: bool, offered: &'a [u8], poll: Poll,
-) -> (result: crate::native_transport_identity::ScopedPoll<T>)
+    frame: &mut crate::native_frame_segments::FrameSegments<'a>,
+) -> (result: (crate::native_transport_identity::ScopedPoll<Result<Option<usize>, u8>>,
+    Option<Result<Option<crate::native_frame_segments::WriteProgress>, u8>>))
     where
         Inspect: FnOnce(&'a Session) -> (&'a str, &'a str, Option<u128>),
         ReadSignal: FnOnce(&'a Session) -> Signal,
@@ -162,9 +164,11 @@ fn write_under_mount_binding_and_profile<'a, Retirement, Binding, Snapshot, Fenc
         Observe: FnOnce(&Binding) -> (Option<&'a [u8; 32]>, Option<&'a [u8]>),
         Check: FnOnce(&Snapshot) -> Option<bool>,
         Lookup: FnOnce(&'a FenceView, &'a [u8; 32], &'a str, Option<u128>) -> bool,
-        Poll: FnOnce(&'a [u8]) -> T,
+        Poll: FnOnce(&'a [u8]) -> Result<Option<usize>, u8>,
     requires
         alias@ == principal.spec_bytes(),
+        offered.len() == old(frame).offered(),
+        offered@ == old(frame).remaining().take(offered.len() as int),
         contains.requires((&retirement, alias)),
         observe.requires((&binding,)),
         snapshot matches Ok(view) ==> check.requires((&view,)),
@@ -176,8 +180,15 @@ fn write_under_mount_binding_and_profile<'a, Retirement, Binding, Snapshot, Fenc
             ==> session_retired.requires((&signal,)),
         poll.requires((offered,)),
     ensures
-        result is RetryProfile ==> snapshot == Err(crate::SnapshotGuardError::Contended) && !retrying,
-        result matches crate::native_transport_identity::ScopedPoll::Effect(out) ==>
+        result.1.is_some() == (result.0 is Effect),
+        !(result.1 matches Some(Ok(Some(crate::native_frame_segments::WriteProgress::Advanced))))
+            ==> final(frame).remaining() == old(frame).remaining(),
+        result.1 matches Some(Ok(Some(crate::native_frame_segments::WriteProgress::Advanced))) ==>
+            exists|count: usize| result.0 == crate::native_transport_identity::ScopedPoll::Effect(Ok(Some(count)))
+                && 0 < count <= offered.len()
+                && old(frame).remaining() == offered@.take(count as int) + final(frame).remaining(),
+        result.0 is RetryProfile ==> snapshot == Err(crate::SnapshotGuardError::Contended) && !retrying,
+        result.0 matches crate::native_transport_identity::ScopedPoll::Effect(out) ==>
         (exists|signal: Signal| #[trigger] read_signal.ensures((session,), signal)
             && session_retired.ensures((&signal,), false)) && poll.ensures((offered,), out)
         && contains.ensures((&retirement, alias), false)
@@ -196,25 +207,25 @@ fn write_under_mount_binding_and_profile<'a, Retirement, Binding, Snapshot, Fenc
     let Some(selected) = crate::native_transport_identity::bind_socket_session(
         principal, Some(fingerprint), generation, session, inspect,
     ) else {
-        return crate::native_transport_identity::ScopedPoll::Refused;
+        return (crate::native_transport_identity::ScopedPoll::Refused, None);
     };
     let Some(unfenced) = crate::principal_fences::retain_unfenced(retirement, alias, contains) else {
-        return crate::native_transport_identity::ScopedPoll::Refused;
+        return (crate::native_transport_identity::ScopedPoll::Refused, None);
     };
     let Some(retained) = retain_mount_principal_binding(binding, alias, uid, observe) else {
-        return crate::native_transport_identity::ScopedPoll::Refused;
+        return (crate::native_transport_identity::ScopedPoll::Refused, None);
     };
     let profile_view = mount_profile_snapshot_decision(snapshot, check);
     let Ok(held_profile) = profile_view else {
-        let Err(reason) = profile_view else { return crate::native_transport_identity::ScopedPoll::Refused; };
+        let Err(reason) = profile_view else { return (crate::native_transport_identity::ScopedPoll::Refused, None); };
         let denied = finish_mount_socket_observation(
             Err(reason), false, retrying,
-            || -> (out: T)
+            || -> (out: Result<Option<usize>, u8>)
                 requires poll.requires((offered,)),
                 ensures poll.ensures((offered,), out),
             { crate::native_transport_identity::write_offered_socket_slice(offered, poll) },
         );
-        return denied;
+        return (denied, None);
     };
     let out = crate::native_profile_handoff::with_profile_guards(
         (unfenced, retained),
@@ -223,7 +234,7 @@ fn write_under_mount_binding_and_profile<'a, Retirement, Binding, Snapshot, Fenc
         rows,
         |guards: &(Retirement, Binding), loaded: &Snapshot, selected_uid: &'a [u8; 32],
             selected_rows: &'a [crate::hosted_device_profile::Registration]|
-            -> (decision: crate::native_transport_identity::ScopedPoll<T>)
+            -> (decision: crate::native_transport_identity::ScopedPoll<Result<Option<usize>, u8>>)
             requires selected_uid == uid, selected_rows == rows,
                 guards.0 == retirement, guards.1 == binding, snapshot == Ok(*loaded),
             ensures !(decision is RetryProfile),
@@ -241,7 +252,7 @@ fn write_under_mount_binding_and_profile<'a, Retirement, Binding, Snapshot, Fenc
             };
             let scoped = crate::hosted_mount_admission::hosted_mount_registry_history::reply_delivery::poll_under_mount_fence(
                 fence, selected_uid, fingerprint, generation, Ghost(fenced), lookup,
-                |_: &'a FenceView| -> (outcome: crate::native_transport_identity::ScopedPoll<T>)
+                |_: &'a FenceView| -> (outcome: crate::native_transport_identity::ScopedPoll<Result<Option<usize>, u8>>)
                     requires selected == session, read_signal.requires((session,)), poll.requires((offered,)),
                     ensures !(outcome is RetryProfile),
                         outcome matches crate::native_transport_identity::ScopedPoll::Effect(value)
@@ -250,7 +261,7 @@ fn write_under_mount_binding_and_profile<'a, Retirement, Binding, Snapshot, Fenc
                 {
                     let mut state = crate::native_transport_identity::BoundSocketPoll::new(poll);
                     state.visit(
-                        |effect: Poll| -> (out: Option<T>)
+                        |effect: Poll| -> (out: Option<Result<Option<usize>, u8>>)
                             requires effect == poll, poll.requires((offered,)), read_signal.requires((selected,)),
                             ensures out matches Some(value) ==> poll.ensures((offered,), value)
                                 && (exists|signal: Signal| #[trigger] read_signal.ensures((session,), signal)
@@ -259,7 +270,7 @@ fn write_under_mount_binding_and_profile<'a, Retirement, Binding, Snapshot, Fenc
                             let signal = read_signal(selected);
                             let out = crate::device_session_phase::poll_live_under_guard(
                                 signal, session_retired,
-                                || -> (backend: T)
+                                || -> (backend: Result<Option<usize>, u8>)
                                     requires effect.requires((offered,)),
                                     ensures effect.ensures((offered,), backend),
                                 { crate::native_transport_identity::write_offered_socket_slice(offered, effect) },
@@ -281,9 +292,14 @@ fn write_under_mount_binding_and_profile<'a, Retirement, Binding, Snapshot, Fenc
         },
     );
     let Ok(decision) = out else {
-        return crate::native_transport_identity::ScopedPoll::Refused;
+        return (crate::native_transport_identity::ScopedPoll::Refused, None);
     };
-    decision
+    let status = match &decision {
+        crate::native_transport_identity::ScopedPoll::Effect(backend) =>
+            super::update_mount_write_cursor(frame, offered, *backend),
+        _ => None,
+    };
+    (decision, status)
 }
 
 // The host callback receives the same principal, owner and registration
