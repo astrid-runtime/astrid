@@ -28,30 +28,38 @@ pub(crate) fn finish_mount_socket_observation<T, Poll>(
         Ok(_) => Ok(()),
         Err(reason) => Err(reason),
     };
-    let decision = crate::native_profile_handoff::response_authorization(
-        acquisition, matches!(scope, Ok(true)),
-    );
-    let contended = matches!(
-        native_scope_outcome::native_write_scope(decision),
-        WriteScopeOutcome::ProfileContended,
-    );
+    let mut released = false;
     let mut state = crate::native_transport_identity::BoundSocketPoll::new(poll);
     if matches!(scope, Ok(true)) {
-        state.visit(
-            |claimed: Poll| -> (result: Option<T>)
-                requires claimed == poll, !device_retired ==> claimed.requires(()),
-                ensures device_retired ==> result.is_none(),
-                    !device_retired ==> (result matches Some(value) && poll.ensures((), value)),
-            { crate::device_session_phase::poll_live(device_retired, claimed) },
+        crate::native_profile_handoff::invoke_response_callback(
+            &mut released,
+            &mut state,
+            |state: &mut crate::native_transport_identity::BoundSocketPoll<Poll, T>|
+                requires old(state).unclaimed() == Some(poll), !device_retired ==> poll.requires(()),
+                ensures final(state).unclaimed().is_none(),
+                    device_retired ==> final(state).observation().is_none(),
+                    !device_retired ==> (final(state).observation() matches Some(value) && poll.ensures((), value)),
+            {
+                state.visit(
+                    |claimed: Poll| -> (result: Option<T>)
+                        requires claimed == poll, !device_retired ==> claimed.requires(()),
+                        ensures device_retired ==> result.is_none(),
+                            !device_retired ==> (result matches Some(value) && poll.ensures((), value)),
+                    { crate::device_session_phase::poll_live(device_retired, claimed) },
+                );
+            },
         );
         assert(device_retired == state.observation().is_none());
         let ghost first = state.observation();
         state.visit(|_unused: Poll| -> (result: Option<T>) { None });
         assert(state.observation() == first);
-        state.finish(contended, retrying).1
-    } else {
-        state.finish(contended, retrying).1
     }
+    let decision = crate::native_profile_handoff::response_authorization(acquisition, released);
+    let contended = matches!(
+        native_scope_outcome::native_write_scope(decision),
+        WriteScopeOutcome::ProfileContended,
+    );
+    state.finish(contended, retrying).1
 }
 
 // The host callback receives the same principal, owner and registration
