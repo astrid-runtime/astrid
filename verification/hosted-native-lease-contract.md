@@ -645,6 +645,11 @@ and wall-clock observations. A closed callback gate leaves the deadline
 unchanged. An invalid sample at an open gate expires the lease before
 the transport callback can run. The native work guard spans the expiry
 check and synchronous poll, and the expiry guard spans that poll.
+Before writing, the connection actor compares its issuing allocation
+with the lease carried by the bound reply through a checked selector.
+A mismatch closes the actor before serialization or transport output.
+A match retains the original reply. Native allocation identity supplies
+the comparison, and the actor owns the accepted stream.
 The proof relies on the native mutex and clock adapters. A successful
 Unix write poll accounts for the bytes the socket accepted. Those bytes
 can still be read from the peer's receive queue after revocation. The

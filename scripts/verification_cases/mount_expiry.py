@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, LEASE_DEADLINE_SAMPLE, replace_once
 
 def consumer_defects():
     yield (
+        "native mount connection accepts a reply issued to another lease",
+        LEASE_CALLBACK,
+        lambda source: replace_once(
+            source,
+            "    if matches(connection, &bound.lease) { Some(bound) } else { None }",
+            "    let _ = matches(connection, &bound.lease);\n    Some(bound)",
+        ),
+    )
+    yield (
         "mount refusal transport error replaces the admitted frame prefix",
         Path("verification/hosted_mount_refusal.rs"),
         lambda source: replace_once(

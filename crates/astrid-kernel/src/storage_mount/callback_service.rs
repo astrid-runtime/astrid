@@ -191,6 +191,11 @@ async fn handle_connection(
                     return;
                 };
                 let response = dispatch_request(state, request).await;
+                let Some(response) = lease_authority::callback::select_connection_reply(
+                    &state.as_ref(), response, |connection, issued| std::ptr::eq(*connection, *issued),
+                ) else {
+                    return;
+                };
                 if write_response(&mut connection.stream, response).await.is_err() {
                     return;
                 }

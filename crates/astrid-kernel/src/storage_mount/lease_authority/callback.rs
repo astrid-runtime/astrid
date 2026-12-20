@@ -332,6 +332,20 @@ pub(crate) fn reply_remainder(bytes: &[u8], written: usize) -> (out: Option<&[u8
     if written == 0 || written > bytes.len() { None } else { Some(bytes.split_at(written).1) }
 }
 
+/// Only the connection's issuing lease can supply its reply.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn select_connection_reply<L, R, Matches>(
+    connection: &L, bound: BoundReply<L, R>, matches: Matches,
+) -> (reply: Option<BoundReply<L, R>>)
+    where Matches: FnOnce(&L, &L) -> bool,
+    requires matches.requires((connection, &bound.binding().0)),
+    ensures
+        matches.ensures((connection, &bound.binding().0), reply.is_some()),
+        reply matches Some(selected) ==> selected.binding() == bound.binding(),
+{
+    if matches(connection, &bound.lease) { Some(bound) } else { None }
+}
+
 /// Keep the frame prefix ahead of the body across short writes.
 pub(crate) struct ReplyCursor<'a> {
     prefix: &'a [u8],

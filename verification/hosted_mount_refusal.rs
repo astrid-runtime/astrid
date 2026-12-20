@@ -405,4 +405,21 @@ fn encode_and_flush_live_mount_refusal<V1,V2>(
 }
 
 
+// The stream owner supplies the allocation identity comparison used by
+// the native actor. A matching decision preserves the entire bound reply.
+fn mount_connection_reply_uses_exact_lease<R>(
+    connection:u64, issuing:u64, reply:R,
+) -> (out:Option<crate::storage_callback::BoundReply<u64,R>>)
+    ensures
+        out.is_some() == (connection == issuing),
+        out matches Some(bound) ==> bound.binding() == (connection,reply),
+{
+    use crate::storage_callback::{BoundReply,select_connection_reply};
+    select_connection_reply(&connection,BoundReply::new(issuing,reply),
+        |held:&u64, issued:&u64| -> (same:bool)
+            ensures same == (*held == *issued)
+        { *held == *issued })
+}
+
+
 }
