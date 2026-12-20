@@ -5,60 +5,10 @@ use vstd::prelude::*;
 #[path = "hosted_mount_registry_history.rs"]
 pub(crate) mod hosted_mount_registry_history;
 
+#[path = "hosted_mount_refusal.rs"]
+mod hosted_mount_refusal;
+
 verus! {
-
-// The refusal branch receives the same permit the gate minted for this lease.
-fn read_only_reply_tracks_fresh_lease_admission<'a>(
-    gate: &mut State, lease: u64, live: bool, renewed: bool, stale: &'a str,
-) -> (reply: (&'static str, &'a str))
-    ensures
-        (reply.0@ == "read-only"@) == (!old(gate).parts().0 && old(gate).parts().1 < usize::MAX && live && renewed),
-        reply.0@ == "read-only"@ || reply.0@ == "stale-lease"@,
-        reply.0@ == "stale-lease"@ ==> reply.1@ == stale@,
-        reply.0@ == "read-only"@ ==> reply.1@ == "storage mount lease is read-only"@,
-        final(gate).parts().0 == old(gate).parts().0,
-        final(gate).parts().1 as int == old(gate).parts().1 as int
-            + if !old(gate).parts().0 && old(gate).parts().1 < usize::MAX && live { 1int } else { 0int },
-{
-    let minted = mount_gate_mints_only_the_selected_permit(gate,live,lease);
-    crate::storage_lease_requester::renew_read_only_reply(
-        &lease,
-        stale,
-        |_selected: &u64| -> (permit: Option<u64>)
-            ensures permit == minted
-        { minted },
-        |selected: &u64, permit: &u64| -> (result: bool)
-            requires *selected == *permit
-            ensures result == renewed
-        { renewed },
-    )
-}
-
-// Both wire versions preserve the selected refusal and require a live
-// deadline exactly when the fresh admission and renewal succeeded.
-fn read_only_refusal_retains_wire_policy(
-    gate: &mut State, lease: u64, live: bool, renewed: bool, stale: &str,
-    request: String, version: crate::mount_wire_reply::StorageFilesystemReplyVersion,
-) -> (out: (crate::mount_wire_reply::StorageFilesystemReply, bool))
-    ensures
-        out.1 == (!old(gate).parts().0 && old(gate).parts().1 < usize::MAX && live && renewed),
-        out.1 == out.0.needs_live_lease(stale),
-        match version {
-            crate::mount_wire_reply::StorageFilesystemReplyVersion::V1 =>
-                out.0 matches crate::mount_wire_reply::StorageFilesystemReply::V1(frame)
-                    && frame.request_id == request && frame.outcome is Failure,
-            crate::mount_wire_reply::StorageFilesystemReplyVersion::V2 =>
-                out.0 matches crate::mount_wire_reply::StorageFilesystemReply::V2(frame)
-                    && frame.request_id == request && frame.outcome is Failure,
-        },
-{
-    use crate::mount_wire_reply::{StorageFilesystemOutcomeV1, StorageFilesystemReply};
-    let (code,message) = read_only_reply_tracks_fresh_lease_admission(gate,lease,live,renewed,stale);
-    let outcome = StorageFilesystemOutcomeV1::fixed_mount_refusal(code,message);
-    let reply = StorageFilesystemReply::for_request(version,request,outcome,|_| String::new());
-    let requires_live = reply.requires_live_lease(stale);
-    (reply,requires_live)
-}
 
 fn mount_gate_mints_only_the_selected_permit<T>(
     state: &mut State, live: bool, selected: T,
