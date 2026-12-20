@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "kernel callback invocation fails to mark the release",
+        Path("crates/astrid-kernel/src/runtime_policy/profile_handoff.rs"),
+        lambda source: replace_once(
+            source,
+            "    *released = true;\n    effect(input)",
+            "    *released = false;\n    effect(input)",
+        ),
+        Path("crates/astrid-kernel/src/runtime_policy/profile_handoff.rs"),
+    )
+    yield (
         "successful profile acquisition is mistaken for socket callback release",
         Path("crates/astrid-kernel/src/runtime_policy/profile_handoff.rs"),
         lambda source: replace_once(

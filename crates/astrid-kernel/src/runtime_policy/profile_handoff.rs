@@ -14,6 +14,18 @@ pub enum GatewayResponseAuthorization {
     Refused,
 }
 
+/// Record release only along the callback path that actually invokes the effect.
+pub(super) fn invoke_response_callback<Input, T, Effect>(
+    released: &mut bool, input: Input, effect: Effect,
+) -> (out: T)
+    where Effect: FnOnce(Input) -> T,
+    requires effect.requires((input,)),
+    ensures *final(released), effect.ensures((input,), out),
+{
+    *released = true;
+    effect(input)
+}
+
 /// A successful acquisition releases nothing unless its callback was invoked.
 pub(super) fn response_authorization(
     acquired: Result<(), GatewayResponseAuthorization>, released: bool,

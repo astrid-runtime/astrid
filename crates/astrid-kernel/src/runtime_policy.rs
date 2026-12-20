@@ -190,8 +190,7 @@ impl Kernel {
                     }
                 }
                 let mut release = || {
-                    released = true;
-                    operation();
+                    profile_handoff::invoke_response_callback(&mut released, (), |()| operation());
                 };
                 if device.fingerprint.is_some() {
                     self.native_device_fences
