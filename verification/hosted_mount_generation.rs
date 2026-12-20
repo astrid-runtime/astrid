@@ -660,12 +660,12 @@ pub(crate) fn reserve_from_native_watermark_rows<E, Commit>(
                     == Some((namespace, (sequence + 1) as u64))
         },
 {
-    let (next, expected, replacement) = crate::mount_watermark_codec::mount_watermark_update(namespace, sequence)
-        .ok_or(exhausted)?;
+    let (planned, expected, replacement) =
+        crate::mount_watermark_codec::MountWatermarkCommit::prepare(namespace, sequence).ok_or(exhausted)?;
     let ghost rows = (expected, replacement);
     let committed = commit(expected, replacement)?;
     assert(commit.ensures(rows, Ok(committed)));
-    match crate::mount_watermark_codec::accept_mount_watermark(namespace, next, committed) {
+    match planned.finish(committed) {
         Some((selected_namespace, accepted)) => Ok(Some(mount_namespaced_uuid(accepted, selected_namespace))),
         None => Ok(None),
     }

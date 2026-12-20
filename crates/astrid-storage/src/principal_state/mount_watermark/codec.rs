@@ -177,6 +177,37 @@ pub(crate) fn mount_watermark_update(namespace: u64, sequence: u64)
         encode_mount_watermark_bytes(same_namespace, next)))
 }
 
+/// Retain the planned successor separately from the two rows moved into CAS.
+pub(crate) struct MountWatermarkCommit {
+    namespace: u64,
+    sequence: u64,
+}
+
+impl MountWatermarkCommit {
+    pub(crate) closed spec fn successor(self) -> (u64, u64) {
+        (self.namespace, self.sequence)
+    }
+
+    pub(crate) fn prepare(namespace: u64, sequence: u64)
+        -> (out: Option<(Self, Vec<u8>, Vec<u8>)>)
+        requires namespace < (1u64 << 58),
+        ensures out.is_none() == (sequence == u64::MAX),
+            out matches Some((commit, expected, replacement)) ==>
+                commit.successor() == (namespace, (sequence + 1) as u64)
+                && decoded_mount_watermark(expected@) == Some((namespace, sequence))
+                && decoded_mount_watermark(replacement@) == Some(commit.successor()),
+    {
+        let (sequence, expected, replacement) = mount_watermark_update(namespace, sequence)?;
+        Some((Self { namespace, sequence }, expected, replacement))
+    }
+
+    pub(crate) fn finish(self, committed: bool) -> (out: Option<(u64, u64)>)
+        ensures out == if committed { Some(self.successor()) } else { None },
+    {
+        accept_mount_watermark(self.namespace, self.sequence, committed)
+    }
+}
+
 /// A comparison miss has no successor to publish and requires a new read.
 pub(crate) fn accept_mount_watermark_update(next: u64, committed: bool)
     -> (out: Option<u64>)
