@@ -201,15 +201,41 @@ async fn expiry_between_read_only_admission_and_renewal_returns_stale_notice() {
     let caller = PrincipalId::default();
     let lease = issue_read_only(&kernel, &caller, &temporary.path().join("mount")).await;
     let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
+    let mut stream = local_transport::connect(&lease.callback_path)
+        .await
+        .unwrap();
+    let timeout = std::time::Duration::from_secs(5);
+    let read_only = tokio::time::timeout(
+        timeout,
+        request_v1_named(
+            &mut stream,
+            &lease.lease_token,
+            "live-refusal",
+            create("not-created"),
+        ),
+    )
+    .await
+    .expect("the live callback returned its read-only refusal");
+    assert_eq!(
+        read_only,
+        StorageFilesystemOutcomeV1::fixed_mount_refusal(
+            "read-only",
+            "storage mount lease is read-only",
+        )
+    );
+
     state
         .expire_before_read_only_renewal
         .store(true, Ordering::Relaxed);
-
-    // The injected expiry runs in the renewal callback, which can only
-    // be entered after the dispatcher obtains the fresh permit.
-    let refusal = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        callback(&lease, &lease.lease_token, create("not-created")),
+    // Inject expiry inside the renewal callback, after fresh admission.
+    let stale = tokio::time::timeout(
+        timeout,
+        request_v2(
+            &mut stream,
+            &lease.lease_token,
+            "expired-refusal",
+            create("not-created"),
+        ),
     )
     .await
     .expect("the callback returned the fixed stale notice");
@@ -218,10 +244,21 @@ async fn expiry_between_read_only_admission_and_renewal_returns_stale_notice() {
             .expire_before_read_only_renewal
             .load(Ordering::Relaxed)
     );
-    assert_eq!(
-        refusal,
-        StorageFilesystemOutcomeV1::fixed_mount_refusal("stale-lease", STALE_LEASE)
-    );
+    let fixed_stale = StorageFilesystemOutcomeV1::fixed_mount_refusal("stale-lease", STALE_LEASE);
+    assert_eq!(stale, fixed_stale);
+
+    let later = tokio::time::timeout(
+        timeout,
+        request_v1_named(
+            &mut stream,
+            &lease.lease_token,
+            "still-expired",
+            create("not-created"),
+        ),
+    )
+    .await
+    .expect("a later callback on the same stream still sees the expired lease");
+    assert_eq!(later, fixed_stale);
 
     revoke_lease(&kernel, &caller, false, lease.mount_id)
         .await
