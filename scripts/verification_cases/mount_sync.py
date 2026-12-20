@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "native mount callback reports success after a worker join failure",
+        Path("verification/hosted_mount_sync_worker.rs"),
+        lambda source: replace_once(
+            source,
+            "        |failure: u8| -> (reply: Result<u64, u8>) ensures reply == Err(failure) { Err(failure) },",
+            "        |failure: u8| -> (reply: Result<u64, u8>) ensures reply == Ok(failure as u64) { Ok(failure as u64) },",
+        ),
+        Path("verification/hosted_mount_sync_worker.rs"),
+    )
+    yield (
         "scheduler discard loses custody of the queued mount payload",
         Path("verification/hosted_runtime_work.rs"),
         lambda source: replace_once(

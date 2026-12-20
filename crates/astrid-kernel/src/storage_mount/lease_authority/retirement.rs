@@ -162,6 +162,26 @@ pub(crate) fn select_endpoint_probe<L, P, Work, Endpoint, Probe>(
     selected
 }
 
+/// A scheduler failure can only take the refusal path. In particular, a
+/// panicked or discarded worker cannot manufacture a backend completion.
+pub(crate) fn resolve_join<R, J, T, Complete, Failure>(
+    joined: Result<R, J>, complete: Complete, failure: Failure,
+) -> (out: T)
+    where Complete: FnOnce(R) -> T, Failure: FnOnce(J) -> T,
+    requires
+        joined matches Ok(value) ==> complete.requires((value,)),
+        joined matches Err(error) ==> failure.requires((error,)),
+    ensures match joined {
+        Ok(value) => complete.ensures((value,), out),
+        Err(error) => failure.ensures((error,), out),
+    },
+{
+    match joined {
+        Ok(value) => complete(value),
+        Err(error) => failure(error),
+    }
+}
+
 /// Preserve the worker's exact outcome or translate the scheduler failure.
 pub(crate) fn joined_worker_result<R, E, JoinError>(
     joined: Result<Result<R, E>, JoinError>, join_failed: impl FnOnce(JoinError) -> E,
@@ -172,14 +192,15 @@ pub(crate) fn joined_worker_result<R, E, JoinError>(
         Err(error) => result matches Err(ref refusal) && join_failed.ensures((error,), *refusal),
     },
 {
-    match joined {
-        Ok(observed) => observed,
-        Err(error) => {
-            let refusal = join_failed(error);
-            assert(join_failed.ensures((error,), refusal));
-            Err(refusal)
-        },
-    }
+    resolve_join(joined,
+        |observed: Result<R, E>| -> (out: Result<R, E>)
+            ensures out == observed,
+        { observed },
+        |error: JoinError| -> (out: Result<R, E>)
+            requires join_failed.requires((error,)),
+            ensures out matches Err(ref refusal) && join_failed.ensures((error,), *refusal),
+        { Err(join_failed(error)) },
+    )
 }
 
 /// A Windows probe finishes the wait only when it reports absence.

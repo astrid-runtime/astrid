@@ -549,17 +549,16 @@ fn publish_after_projected_watermark_recovery<Checkpoint, Commit>(
 }
 
 
-fn mount_sync_join_preserves_the_worker_receipt<I, E, J, Failure>(
-    joined: Result<Result<I, E>, J>, failure: Failure,
-) -> (receipt: Result<I, E>)
-    where Failure: FnOnce(J) -> E,
-    requires joined matches Err(error) ==> failure.requires((error,)),
-    ensures match joined {
-        Ok(worker) => receipt == worker,
-        Err(error) => receipt matches Err(ref refusal) && failure.ensures((error,), *refusal),
-    },
+// The callback adapter may report a native join failure even if a
+// partial filesystem change occurred. It cannot create a success payload.
+fn failed_mount_callback_join(error: u8) -> (reply: Result<u64, u8>)
+    ensures reply == Err(error),
 {
-    crate::mount_retirement::joined_worker_result(joined, failure)
+    crate::mount_retirement::resolve_join(
+        Err(error),
+        |value: u64| -> (reply: Result<u64, u8>) ensures reply == Ok(value) { Ok(value) },
+        |failure: u8| -> (reply: Result<u64, u8>) ensures reply == Err(failure) { Err(failure) },
+    )
 }
 
 fn render_sync_reply_for_the_requested_mount(

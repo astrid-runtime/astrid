@@ -289,7 +289,7 @@ async fn execute_operation(admission: CallbackAdmission<'_>) -> StorageFilesyste
     let backing = Arc::clone(backing);
     let in_flight = is_mutation.then(|| InFlightMutation::begin(&state));
     let payload = (state, backing, guard, in_flight, target, operation);
-    spawn_mount_worker(
+    let joined = spawn_mount_worker(
         payload,
         callback,
         move |(state, backing, guard, in_flight, target, operation), callback| {
@@ -349,8 +349,10 @@ async fn execute_operation(admission: CallbackAdmission<'_>) -> StorageFilesyste
                 .unwrap_or_else(|| failure("stale-lease", STALE_LEASE))
         },
     )
-    .await
-    .unwrap_or_else(|error| failure("internal", &format!("filesystem worker failed: {error}")))
+    .await;
+    lease_authority::retirement::resolve_join(joined, std::convert::identity, |error| {
+        failure("internal", &format!("filesystem worker failed: {error}"))
+    })
 }
 
 fn execute_prepared_filesystem(

@@ -459,11 +459,11 @@ def defects():
         ),
         (
             "Windows endpoint retirement treats a failed worker as absence",
-            Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+            Path("verification/hosted_mount_admission.rs"),
             lambda text: replace_once(
                 text,
-                "assert(join_failed.ensures((error,), refusal));\n            Err(refusal)",
-                "assert(join_failed.ensures((error,), refusal));\n            Ok(false)",
+                "    crate::mount_retirement::settle_endpoint_probe(observed, lease)",
+                "    crate::mount_retirement::settle_endpoint_probe(observed.or(Ok(false)), lease)",
             ),
         ),
         (
