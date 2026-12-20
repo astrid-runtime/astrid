@@ -250,6 +250,10 @@ pub(crate) closed spec fn reply_progress(writes: Seq<MountReplyWake<usize>>, con
     }
 }
 
+pub(crate) proof fn empty_reply_progress(writes: Seq<MountReplyWake<usize>>)
+    ensures reply_progress(writes, 0) == 0,
+{}
+
 // Each wake is gated before it can advance the cursor. The flush uses the
 // same gate and deadline even if earlier wakes had already sent every byte.
 pub(crate) fn flush_mount_reply_wakes(
