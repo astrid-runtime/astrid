@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, LEASE_DEADLINE_SAMPLE, replace_once
 
 def consumer_defects():
     yield (
+        "read-only refusal ignores a failed renewal under an admitted permit",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/requester.rs"),
+        lambda source: replace_once(
+            source,
+            "        Some(permit) => renew(lease, &permit),",
+            "        Some(permit) => { let _ = renew(lease, &permit); true },",
+        ),
+    )
+    yield (
         "callback admission rewrites a read-only refusal as unauthorized",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/callback.rs"),
         lambda source: replace_once(

@@ -596,8 +596,13 @@ classifies an expired lease as stale, a live lease with a failed
 credential observation as unauthorized, and a live authenticated
 write-class operation through a read-only lease as read-only. The
 admission retains the request ID. Native decoding, the credential
-comparison adapter and the subsequent read-only renewal and reply
-delivery retain their own obligations.
+comparison adapter and reply delivery retain their own obligations.
+The read-only path samples renewal under the deadline mutex while it
+holds the selected permit. If the deadline expires before this sample,
+or a replacement cutoff cannot be established, the sample leaves the
+deadline closed and the callback selects the fixed stale notice. A
+read-only reply requires both fresh admission and successful renewal.
+The writer still checks authority before each transport poll.
 The proof assumes native hash and token generation behavior and correctness
 of the constant-time comparison.
 After acknowledgement, the old gate remains sealed and empty for any

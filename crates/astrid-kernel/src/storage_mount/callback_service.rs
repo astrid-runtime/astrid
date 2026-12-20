@@ -229,7 +229,7 @@ pub(super) async fn dispatch_request(
             let (code, message) = lease_authority::renew_read_only_reply(
                 &state.as_ref(),
                 |lease| (*lease).admit_effect(),
-                |lease, _permit| lease.renew(),
+                |lease, _permit| lease.expiry.renew(),
             );
             failure(code, message.unwrap_or(STALE_LEASE))
         },

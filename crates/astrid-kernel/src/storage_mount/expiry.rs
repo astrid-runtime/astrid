@@ -49,11 +49,12 @@ fn observe(deadline: &mut Deadline, now: Clock) -> bool {
     deadline.observe(within_idle(deadline.monotonic, now), now.epoch_secs())
 }
 
-fn renew(deadline: &mut Deadline, sample: impl FnOnce() -> Clock) {
+fn renew(deadline: &mut Deadline, sample: impl FnOnce() -> Clock) -> bool {
     deadline.sample_then_renew(|cutoff| {
         let now = sample();
         (within_idle(cutoff, now), now.epoch_secs(), cutoffs(now))
     });
+    deadline.monotonic.is_some()
 }
 
 pub(super) struct LeaseExpiry(Mutex<Deadline>);
@@ -89,13 +90,13 @@ impl LeaseExpiry {
         )
     }
 
-    pub(super) fn renew(&self) {
-        self.renew_with(Clock::now);
+    pub(super) fn renew(&self) -> bool {
+        self.renew_with(Clock::now)
     }
 
     /// The clock is read only while the deadline lock is held.
-    fn renew_with(&self, sample: impl FnOnce() -> Clock) {
-        renew(&mut self.lock(), sample);
+    fn renew_with(&self, sample: impl FnOnce() -> Clock) -> bool {
+        renew(&mut self.lock(), sample)
     }
 
     #[cfg(test)]
@@ -156,7 +157,7 @@ mod tests {
             wall: start.wall - Duration::from_secs(10),
         };
         assert!(!observe(&mut deadline, late));
-        renew(&mut deadline, || late);
+        assert!(!renew(&mut deadline, || late));
         assert!(!observe(&mut deadline, late));
     }
 
@@ -169,7 +170,7 @@ mod tests {
         };
         assert!(deadline(missing).is_none());
         let mut deadline = deadline(start).unwrap();
-        renew(&mut deadline, || missing);
+        assert!(!renew(&mut deadline, || missing));
         assert!(!observe(&mut deadline, start));
     }
 
@@ -181,7 +182,7 @@ mod tests {
             monotonic: start.monotonic + IDLE_TIMEOUT,
             wall: start.wall + IDLE_TIMEOUT,
         };
-        renew(&mut deadline, || active);
+        assert!(renew(&mut deadline, || active));
         assert_eq!(
             deadline.epoch_secs,
             active.epoch_secs().unwrap() + IDLE_TIMEOUT.as_secs()
@@ -205,13 +206,13 @@ mod tests {
     fn renewal_samples_the_clock_under_the_deadline_lock() {
         let expiry = LeaseExpiry::new().unwrap();
         let start = clock();
-        expiry.renew_with(|| {
+        assert!(expiry.renew_with(|| {
             assert!(matches!(
                 expiry.0.try_lock(),
                 Err(std::sync::TryLockError::WouldBlock)
             ));
             start
-        });
+        }));
         assert!(expiry.0.try_lock().is_ok());
         assert_eq!(
             expiry.epoch_secs(),
