@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "guarded mount write substitutes a different offered slice",
+        Path("verification/hosted_mount_socket_poll.rs"),
+        lambda source: replace_once(
+            source,
+            "write_offered_socket_slice(offered, effect)",
+            "write_offered_socket_slice(&[], effect)",
+        ),
+        Path("verification/hosted_mount_socket_poll.rs"),
+    )
+    yield (
         "profile retry consumes a timer before it is ready",
         Path("crates/astrid-uplink/src/native/transport_identity.rs"),
         lambda source: replace_once(
@@ -61,8 +71,8 @@ def consumer_defects():
         Path("verification/hosted_mount_socket_poll.rs"),
         lambda source: replace_once(
             source,
-            "                                signal, session_retired, effect,",
-            "                                signal, |_: &Signal| false, effect,",
+            "                                signal, session_retired,",
+            "                                signal, |_: &Signal| false,",
         ),
         Path("verification/hosted_mount_socket_poll.rs"),
     )

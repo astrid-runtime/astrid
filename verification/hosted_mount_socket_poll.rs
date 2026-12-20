@@ -145,14 +145,14 @@ fn mount_profile_snapshot_decision<Guard, Check>(
 
 // A release is possible only while the matching directory view and exact
 // profile view are both retained by the kernel handoff.
-fn poll_under_mount_binding_and_profile<'a, Retirement, Binding, Snapshot, FenceView, Session, Signal, Inspect, ReadSignal, Retired, Contains, Observe, Check, Lookup, Poll, T>(
+fn write_under_mount_binding_and_profile<'a, Retirement, Binding, Snapshot, FenceView, Session, Signal, Inspect, ReadSignal, Retired, Contains, Observe, Check, Lookup, Poll, T>(
     retirement: Retirement, contains: Contains, binding: Binding, principal: &'a str, alias: &'a [u8], uid: &'a [u8; 32], observe: Observe,
     snapshot: Result<Snapshot, crate::SnapshotGuardError>, check: Check,
     rows: &'a [crate::hosted_device_profile::Registration], enabled: bool, keypair: bool,
     fingerprint: &'a str, generation: Option<u128>,
     session: &'a Session, inspect: Inspect, read_signal: ReadSignal, session_retired: Retired,
     fence: &'a FenceView, Ghost(fenced): Ghost<Set<([u8; 32], Seq<char>, Option<u128>)>>,
-    lookup: Lookup, retrying: bool, poll: Poll,
+    lookup: Lookup, retrying: bool, offered: &'a [u8], poll: Poll,
 ) -> (result: crate::native_transport_identity::ScopedPoll<T>)
     where
         Inspect: FnOnce(&'a Session) -> (&'a str, &'a str, Option<u128>),
@@ -162,7 +162,7 @@ fn poll_under_mount_binding_and_profile<'a, Retirement, Binding, Snapshot, Fence
         Observe: FnOnce(&Binding) -> (Option<&'a [u8; 32]>, Option<&'a [u8]>),
         Check: FnOnce(&Snapshot) -> Option<bool>,
         Lookup: FnOnce(&'a FenceView, &'a [u8; 32], &'a str, Option<u128>) -> bool,
-        Poll: FnOnce() -> T,
+        Poll: FnOnce(&'a [u8]) -> T,
     requires
         alias@ == principal.spec_bytes(),
         contains.requires((&retirement, alias)),
@@ -174,12 +174,12 @@ fn poll_under_mount_binding_and_profile<'a, Retirement, Binding, Snapshot, Fence
         inspect.requires((session,)), read_signal.requires((session,)),
         forall|signal: Signal| #[trigger] read_signal.ensures((session,), signal)
             ==> session_retired.requires((&signal,)),
-        poll.requires(()),
+        poll.requires((offered,)),
     ensures
         result is RetryProfile ==> snapshot == Err(crate::SnapshotGuardError::Contended) && !retrying,
         result matches crate::native_transport_identity::ScopedPoll::Effect(out) ==>
         (exists|signal: Signal| #[trigger] read_signal.ensures((session,), signal)
-            && session_retired.ensures((&signal,), false)) && poll.ensures((), out)
+            && session_retired.ensures((&signal,), false)) && poll.ensures((offered,), out)
         && contains.ensures((&retirement, alias), false)
         && (exists|name: &'a str, key: &'a str, epoch: Option<u128>|
             #[trigger] inspect.ensures((session,), (name, key, epoch))
@@ -199,19 +199,22 @@ fn poll_under_mount_binding_and_profile<'a, Retirement, Binding, Snapshot, Fence
         return crate::native_transport_identity::ScopedPoll::Refused;
     };
     let Some(unfenced) = crate::principal_fences::retain_unfenced(retirement, alias, contains) else {
-        return finish_mount_socket_observation(
-            Err(GatewayResponseAuthorization::Refused), false, retrying, poll,
-        );
+        return crate::native_transport_identity::ScopedPoll::Refused;
     };
     let Some(retained) = retain_mount_principal_binding(binding, alias, uid, observe) else {
-        return finish_mount_socket_observation(
-            Err(GatewayResponseAuthorization::Refused), false, retrying, poll,
-        );
+        return crate::native_transport_identity::ScopedPoll::Refused;
     };
     let profile_view = mount_profile_snapshot_decision(snapshot, check);
     let Ok(held_profile) = profile_view else {
         let Err(reason) = profile_view else { return crate::native_transport_identity::ScopedPoll::Refused; };
-        return finish_mount_socket_observation(Err(reason), false, retrying, poll);
+        let denied = finish_mount_socket_observation(
+            Err(reason), false, retrying,
+            || -> (out: T)
+                requires poll.requires((offered,)),
+                ensures poll.ensures((offered,), out),
+            { crate::native_transport_identity::write_offered_socket_slice(offered, poll) },
+        );
+        return denied;
     };
     let out = crate::native_profile_handoff::with_profile_guards(
         (unfenced, retained),
@@ -226,7 +229,7 @@ fn poll_under_mount_binding_and_profile<'a, Retirement, Binding, Snapshot, Fence
             ensures !(decision is RetryProfile),
                 decision matches crate::native_transport_identity::ScopedPoll::Effect(out)
                 ==> (exists|signal: Signal| #[trigger] read_signal.ensures((session,), signal)
-                        && session_retired.ensures((&signal,), false)) && poll.ensures((), out)
+                        && session_retired.ensures((&signal,), false)) && poll.ensures((offered,), out)
                     && enabled && keypair
                     && (exists|i: int| crate::hosted_device_profile::eligible(rows@, fingerprint, generation, i))
                     && !fenced.contains((*uid, fingerprint@, generation)),
@@ -234,28 +237,32 @@ fn poll_under_mount_binding_and_profile<'a, Retirement, Binding, Snapshot, Fence
             let Some(_) = crate::hosted_device_profile::resolve(
                 enabled, keypair, selected_rows, fingerprint, generation,
             ) else {
-                return finish_mount_socket_observation(Ok(false), false, retrying, poll);
+                return crate::native_transport_identity::ScopedPoll::Refused;
             };
             let scoped = crate::hosted_mount_admission::hosted_mount_registry_history::reply_delivery::poll_under_mount_fence(
                 fence, selected_uid, fingerprint, generation, Ghost(fenced), lookup,
                 |_: &'a FenceView| -> (outcome: crate::native_transport_identity::ScopedPoll<T>)
-                    requires selected == session, read_signal.requires((session,)), poll.requires(()),
+                    requires selected == session, read_signal.requires((session,)), poll.requires((offered,)),
                     ensures !(outcome is RetryProfile),
                         outcome matches crate::native_transport_identity::ScopedPoll::Effect(value)
                         ==> (exists|signal: Signal| #[trigger] read_signal.ensures((session,), signal)
-                                && session_retired.ensures((&signal,), false)) && poll.ensures((), value),
+                                && session_retired.ensures((&signal,), false)) && poll.ensures((offered,), value),
                 {
                     let mut state = crate::native_transport_identity::BoundSocketPoll::new(poll);
                     state.visit(
                         |effect: Poll| -> (out: Option<T>)
-                            requires effect == poll, poll.requires(()), read_signal.requires((selected,)),
-                            ensures out matches Some(value) ==> poll.ensures((), value)
+                            requires effect == poll, poll.requires((offered,)), read_signal.requires((selected,)),
+                            ensures out matches Some(value) ==> poll.ensures((offered,), value)
                                 && (exists|signal: Signal| #[trigger] read_signal.ensures((session,), signal)
                                     && session_retired.ensures((&signal,), false)),
                         {
                             let signal = read_signal(selected);
                             let out = crate::device_session_phase::poll_live_under_guard(
-                                signal, session_retired, effect,
+                                signal, session_retired,
+                                || -> (backend: T)
+                                    requires effect.requires((offered,)),
+                                    ensures effect.ensures((offered,), backend),
+                                { crate::native_transport_identity::write_offered_socket_slice(offered, effect) },
                             );
                             if out.is_some() {
                                 assert(read_signal.ensures((session,), signal)
