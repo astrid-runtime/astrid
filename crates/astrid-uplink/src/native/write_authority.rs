@@ -30,14 +30,7 @@ pub type DeviceWriteScope =
 pub type AuditWriteScope =
     Arc<dyn Fn(&PrincipalId, PrincipalUid, DeviceStamp<'_>, &str, &mut dyn FnMut()) + Send + Sync>;
 
-/// Whether a hosted write scope could be sampled for this poll.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum WriteScopeOutcome {
-    /// The scope check finished. The callback may have been denied.
-    Checked,
-    /// The exact profile view was temporarily contended and the callback was not run.
-    ProfileContended,
-}
+pub use transport_identity::WriteScopeOutcome;
 
 /// A device scope that distinguishes temporary profile contention.
 pub type CheckedDeviceWriteScope = Arc<

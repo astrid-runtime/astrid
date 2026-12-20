@@ -123,6 +123,7 @@ INPUTS = [
     Path("crates/astrid-events/src/ipc_ticket.rs"),
     Path("verification/hosted_broker_reply.rs"),
     Path("verification/hosted_mount_socket_poll.rs"),
+    Path("crates/astrid-daemon/src/native_scope_outcome.rs"),
     Path("crates/astrid-kernel/src/kernel_router/response/recipient.rs"),
     Path("crates/astrid-kernel/src/kernel_router/response/serialization.rs"),
     Path("verification/hosted_self_retirement.rs"),

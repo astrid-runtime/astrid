@@ -1,6 +1,11 @@
 //! Mount socket outcomes at the kernel scope and device session boundary.
 use vstd::prelude::*;
 
+use crate::native_profile_handoff::GatewayResponseAuthorization;
+use crate::native_transport_identity::WriteScopeOutcome;
+#[path = "../crates/astrid-daemon/src/native_scope_outcome.rs"]
+mod native_scope_outcome;
+
 verus! {
 
 // Classify one observed kernel-scope invocation and the device guard's
@@ -19,7 +24,15 @@ pub(crate) fn finish_mount_socket_observation<T, Poll>(
         out is Refused ==> !(scope == Err(crate::native_profile_handoff::GatewayResponseAuthorization::ProfileContended)
             && !retrying) && !(scope == Ok(true) && !device_retired),
 {
-    let contended = matches!(scope, Err(crate::native_profile_handoff::GatewayResponseAuthorization::ProfileContended));
+    let decision = match scope {
+        Ok(true) => GatewayResponseAuthorization::Released,
+        Ok(false) => GatewayResponseAuthorization::Refused,
+        Err(reason) => reason,
+    };
+    let contended = matches!(
+        native_scope_outcome::native_write_scope(decision),
+        WriteScopeOutcome::ProfileContended,
+    );
     let mut state = crate::native_transport_identity::BoundSocketPoll::new(poll);
     if matches!(scope, Ok(true)) {
         state.visit(

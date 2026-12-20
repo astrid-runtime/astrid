@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "daemon treats profile contention as a completed native scope",
+        Path("crates/astrid-daemon/src/native_scope_outcome.rs"),
+        lambda source: replace_once(
+            source,
+            "GatewayResponseAuthorization::ProfileContended => WriteScopeOutcome::ProfileContended,",
+            "GatewayResponseAuthorization::ProfileContended => WriteScopeOutcome::Checked,",
+        ),
+        Path("crates/astrid-daemon/src/native_scope_outcome.rs"),
+    )
+    yield (
         "mount scope decision invents an authorization",
         Path("verification/hosted_mount_socket_poll.rs"),
         lambda source: replace_once(

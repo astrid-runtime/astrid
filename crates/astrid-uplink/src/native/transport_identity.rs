@@ -83,6 +83,15 @@ pub(super) fn retry_profile_contention(contended: bool, untouched: bool, retryin
     contended && untouched && !retrying
 }
 
+/// Whether a hosted write scope could be sampled for this poll.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WriteScopeOutcome {
+    /// The scope check finished. The callback may have been denied.
+    Checked,
+    /// The exact profile view was temporarily contended and the callback was not run.
+    ProfileContended,
+}
+
 pub(super) enum ScopedPoll<T> {
     Effect(T),
     RetryProfile,

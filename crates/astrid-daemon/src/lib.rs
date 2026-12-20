@@ -23,6 +23,12 @@ mod native_ingress;
 pub mod native_input;
 #[cfg(any(target_os = "linux", all(test, unix)))]
 mod native_launch_gate;
+#[cfg(unix)]
+use astrid_kernel::GatewayResponseAuthorization;
+#[cfg(unix)]
+use astrid_uplink::native::WriteScopeOutcome;
+#[cfg(unix)]
+mod native_scope_outcome;
 
 #[cfg(unix)]
 #[derive(Clone, Copy)]
@@ -306,13 +312,9 @@ fn start_native_uplink(
     let authority = astrid_uplink::native::PrincipalAuthority::with_checked_device_scope(
         std::sync::Arc::new(move |principal| lookup_directory.bound_uid(principal, None).ok()),
         std::sync::Arc::new(move |principal, uid, stamp, operation| {
-            use astrid_uplink::native::WriteScopeOutcome;
-            match write_kernel.check_native_socket_authority(principal, uid, stamp, operation) {
-                astrid_kernel::GatewayResponseAuthorization::ProfileContended => {
-                    WriteScopeOutcome::ProfileContended
-                },
-                _ => WriteScopeOutcome::Checked,
-            }
+            native_scope_outcome::native_write_scope(
+                write_kernel.check_native_socket_authority(principal, uid, stamp, operation),
+            )
         }),
     )
     .with_audit_scope(std::sync::Arc::new(
