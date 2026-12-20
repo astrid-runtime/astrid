@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "mount cursor renames a zero-byte backend result as an oversized write",
+        Path("verification/hosted_mount_write_cursor.rs"),
+        lambda source: replace_once(
+            source,
+            "            Some(Ok(Some(progress)))",
+            "            Some(Ok(Some(if count == 0 { crate::native_frame_segments::WriteProgress::BeyondOffer } else { progress })))",
+        ),
+        Path("verification/hosted_mount_write_cursor.rs"),
+    )
+    yield (
         "guarded mount poll treats a completed frame as profile contention",
         Path("verification/hosted_mount_socket_poll.rs"),
         lambda source: replace_once(

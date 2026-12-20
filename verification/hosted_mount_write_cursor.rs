@@ -72,6 +72,14 @@ pub(crate) fn update_mount_write_cursor<'a>(
         status.is_some(),
         status == Some(Ok(None)) ==> result == Ok(None),
         forall|error: u8| status == Some(Err(error)) ==> result == Err(error),
+        result == Ok(None) ==> status == Some(Ok(None)),
+        forall|error: u8| result == Err(error) ==> status == Some(Err(error)),
+        forall|count: usize| result == Ok(Some(count)) ==> match status {
+            Some(Ok(Some(crate::native_frame_segments::WriteProgress::Advanced))) => 0 < count <= bytes.len(),
+            Some(Ok(Some(crate::native_frame_segments::WriteProgress::WriteZero))) => count == 0,
+            Some(Ok(Some(crate::native_frame_segments::WriteProgress::BeyondOffer))) => count > bytes.len(),
+            _ => false,
+        },
         final(frame).remaining() == old(frame).remaining()
             || (status matches Some(Ok(Some(crate::native_frame_segments::WriteProgress::Advanced)))),
         !(status matches Some(Ok(Some(crate::native_frame_segments::WriteProgress::Advanced))))

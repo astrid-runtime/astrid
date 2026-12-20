@@ -183,12 +183,28 @@ fn write_under_mount_binding_and_profile<'a, Retirement, Binding, Snapshot, Fenc
     ensures
         old(frame).remaining().len() == 0 ==> result.0 is Refused,
         result.1.is_some() == (result.0 is Effect),
+        result.0 == crate::native_transport_identity::ScopedPoll::Effect(Ok(None))
+            ==> result.1 == Some(Ok(None)),
+        forall|error: u8| result.0 == crate::native_transport_identity::ScopedPoll::Effect(Err(error))
+            ==> result.1 == Some(Err(error)),
+        forall|count: usize| result.0 == crate::native_transport_identity::ScopedPoll::Effect(Ok(Some(count)))
+            ==> match result.1 {
+                Some(Ok(Some(crate::native_frame_segments::WriteProgress::Advanced))) => 0 < count <= old(frame).offered(),
+                Some(Ok(Some(crate::native_frame_segments::WriteProgress::WriteZero))) => count == 0,
+                Some(Ok(Some(crate::native_frame_segments::WriteProgress::BeyondOffer))) => count > old(frame).offered(),
+                _ => false,
+            },
+        !(result.1 matches Some(Ok(Some(crate::native_frame_segments::WriteProgress::Advanced))))
+            ==> final(frame).prefix_remaining() == old(frame).prefix_remaining(),
         !(result.1 matches Some(Ok(Some(crate::native_frame_segments::WriteProgress::Advanced))))
             ==> final(frame).remaining() == old(frame).remaining(),
         result.1 matches Some(Ok(Some(crate::native_frame_segments::WriteProgress::Advanced))) ==>
             exists|count: usize| result.0 == crate::native_transport_identity::ScopedPoll::Effect(Ok(Some(count)))
                 && 0 < count <= old(frame).offered()
-                && final(frame).remaining() == old(frame).remaining().skip(count as int),
+                && final(frame).remaining() == old(frame).remaining().skip(count as int)
+                && final(frame).prefix_remaining() == if count <= old(frame).prefix_remaining() {
+                    old(frame).prefix_remaining() - count
+                } else { old(frame).prefix_remaining() as int },
         result.0 is RetryProfile ==> snapshot == Err(crate::SnapshotGuardError::Contended) && !retrying,
         result.0 matches crate::native_transport_identity::ScopedPoll::Effect(out) ==>
         (exists|signal: Signal| #[trigger] read_signal.ensures((session,), signal)
