@@ -11,8 +11,8 @@ pub(super) async fn write_frame(
         prepare_wire_body(body).ok_or_else(|| std::io::Error::other("frame exceeds 4 GiB"))?;
     let mut frame = FrameSegments::new(&prefix, body);
     while let Some(bytes) = frame.next_write() {
-        let count = writer.write(bytes).await?;
-        match frame.complete_write(bytes, count) {
+        let result = writer.write(bytes).await;
+        match frame.complete_write_result(bytes, result)? {
             WriteProgress::Advanced => {},
             WriteProgress::WriteZero => return Err(std::io::ErrorKind::WriteZero.into()),
             WriteProgress::BeyondOffer => {

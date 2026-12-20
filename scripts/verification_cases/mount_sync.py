@@ -7,12 +7,28 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "native frame write advances despite a backend error",
+        Path("crates/astrid-uplink/src/frame_segments.rs"),
+        lambda source: replace_once(
+            source,
+            "        Ok(self.complete_write(offered, outcome?))",
+            """        match outcome {
+            Ok(count) => Ok(self.complete_write(offered, count)),
+            Err(error) => {
+                self.complete_write(offered, 1);
+                Err(error)
+            },
+        }""",
+        ),
+        Path("crates/astrid-uplink/src/frame_segments.rs"),
+    )
+    yield (
         "mount write turns a backend failure into a pending poll",
         Path("verification/hosted_broker_reply.rs"),
         lambda source: replace_once(
             source,
-            "            assert(poll.ensures((bytes,), Err(error)));\n            Some(Err(error))",
-            "            assert(poll.ensures((bytes,), Err(error)));\n            Some(Ok(None))",
+            "            let Err(failure) = completed else { return None; };\n            Some(Err(failure))",
+            "            let Err(failure) = completed else { return None; };\n            Some(Ok(None))",
         ),
         Path("verification/hosted_broker_reply.rs"),
     )

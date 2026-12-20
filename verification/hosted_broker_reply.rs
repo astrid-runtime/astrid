@@ -417,7 +417,9 @@ pub(crate) fn poll_mount_sync_segment<'a, Poll>(
     match result {
         Ok(Some(count)) => {
             assert(poll.ensures((bytes,), Ok(Some(count))));
-            Some(Ok(Some(frame.complete_write(bytes, count))))
+            let completed = frame.complete_write_result::<u8>(bytes, Ok(count));
+            let Ok(progress) = completed else { return None; };
+            Some(Ok(Some(progress)))
         },
         Ok(None) => {
             assert(poll.ensures((bytes,), Ok(None)));
@@ -425,7 +427,10 @@ pub(crate) fn poll_mount_sync_segment<'a, Poll>(
         },
         Err(error) => {
             assert(poll.ensures((bytes,), Err(error)));
-            Some(Err(error))
+            let completed = frame.complete_write_result(bytes, Err(error));
+            assert(completed == Err(error));
+            let Err(failure) = completed else { return None; };
+            Some(Err(failure))
         },
     }
 }

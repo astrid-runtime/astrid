@@ -288,6 +288,29 @@ impl<'a> FrameSegments<'a> {
         progress
     }
 
+    /// Only a successful backend write can advance the offered frame.
+    pub(super) fn complete_write_result<E>(
+        &mut self, offered: &'a [u8], outcome: Result<usize, E>,
+    ) -> (progress: Result<WriteProgress, E>)
+        requires
+            offered.len() == old(self).offered(),
+            offered@ == old(self).remaining().take(offered.len() as int),
+        ensures
+            forall|error: E| outcome == Err(error) ==> progress == Err(error)
+                && final(self).remaining() == old(self).remaining(),
+            outcome matches Ok(count) ==> progress.is_ok()
+                && (progress == Ok(WriteProgress::Advanced)) == (0 < count <= offered.len())
+                && (progress == Ok(WriteProgress::WriteZero)) == (count == 0)
+                && (progress == Ok(WriteProgress::BeyondOffer)) == (count > offered.len())
+                && final(self).remaining() == if 0 < count <= offered.len() {
+                    old(self).remaining().skip(count as int)
+                } else { old(self).remaining() }
+                && (progress == Ok(WriteProgress::Advanced) ==> old(self).remaining()
+                    == offered@.take(count as int) + final(self).remaining()),
+    {
+        Ok(self.complete_write(offered, outcome?))
+    }
+
     /// Advance only by a positive count reported for the slice actually offered.
     pub(super) fn accept(&mut self, count: usize) -> (ok: bool)
         ensures
