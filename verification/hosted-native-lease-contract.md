@@ -648,11 +648,12 @@ check and synchronous poll, and the expiry guard spans that poll.
 Before writing, the connection actor compares its issuing allocation
 with the lease carried by the bound reply through a checked selector.
 A mismatch closes the actor before serialization or transport output.
-A match retains the original reply. A native test uses two distinct
+A match returns the accepted stream borrow paired with the original
+reply. The writer consumes that pair. A native test uses two distinct
 lease allocations for the same owner and backing. It checks refusal
-on the other allocation and byte-identical serialization on the
-issuing allocation. Native allocation identity supplies the comparison,
-and the actor owns the accepted stream.
+on the other allocation and preserves the selected stream, lease and
+serialized reply on the issuing allocation. Native allocation identity
+supplies the comparison, and the actor owns the accepted stream.
 The proof relies on the native mutex and clock adapters. A successful
 Unix write poll accounts for the bytes the socket accepted. Those bytes
 can still be read from the peer's receive queue after revocation. The

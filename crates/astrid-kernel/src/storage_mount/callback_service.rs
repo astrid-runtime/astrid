@@ -191,10 +191,14 @@ async fn handle_connection(
                     return;
                 };
                 let response = dispatch_request(state, request).await;
-                let Some(response) = select_reply_for_connection(state, response) else {
+                let Some((stream, response)) = select_reply_for_connection(
+                    state,
+                    &mut connection.stream,
+                    response,
+                ) else {
                     return;
                 };
-                if write_response(&mut connection.stream, response).await.is_err() {
+                if write_response(stream, response).await.is_err() {
                     return;
                 }
             }
@@ -209,13 +213,20 @@ async fn handle_connection(
 }
 
 #[cfg(any(unix, windows))]
-pub(super) fn select_reply_for_connection<'a>(
+pub(super) fn select_reply_for_connection<'a, S>(
     connection: &'a StorageMountLeaseState,
+    stream: S,
     reply: lease_authority::callback::BoundReply<&'a StorageMountLeaseState, CallbackResponse>,
-) -> Option<lease_authority::callback::BoundReply<&'a StorageMountLeaseState, CallbackResponse>> {
-    lease_authority::callback::select_connection_reply(&connection, reply, |connection, issued| {
-        std::ptr::eq(*connection, *issued)
-    })
+) -> Option<(
+    S,
+    lease_authority::callback::BoundReply<&'a StorageMountLeaseState, CallbackResponse>,
+)> {
+    lease_authority::callback::select_connection_reply(
+        &connection,
+        stream,
+        reply,
+        |connection, issued| std::ptr::eq(*connection, *issued),
+    )
 }
 
 pub(super) async fn dispatch_request(

@@ -302,17 +302,20 @@ async fn connection_reply_selection_keeps_only_its_own_lease_allocation() {
     assert!(
         select_reply_for_connection(
             &second_state,
+            "second-stream",
             BoundReply::new(first_state.as_ref(), response()),
         )
         .is_none()
     );
-    let (selected, selected_response) = select_reply_for_connection(
+    let (stream, selected) = select_reply_for_connection(
         &first_state,
+        "first-stream",
         BoundReply::new(first_state.as_ref(), response()),
     )
-    .expect("the issuing connection selects its own reply")
-    .into_parts();
-    assert!(std::ptr::eq(selected, first_state.as_ref()));
+    .expect("the issuing connection selects its own reply");
+    assert_eq!(stream, "first-stream");
+    let (selected_lease, selected_response) = selected.into_parts();
+    assert!(std::ptr::eq(selected_lease, first_state.as_ref()));
     let serialize = |reply: CallbackResponse| {
         reply
             .serialize_with(
