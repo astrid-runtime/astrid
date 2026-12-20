@@ -150,6 +150,52 @@ async fn cancelled_final_projection_teardown_leaves_the_selected_row_retryable()
 }
 
 #[tokio::test]
+async fn cancelled_eviction_wait_marks_only_the_original_projection() {
+    let cleanup_calls = Arc::new(AtomicU64::new(0));
+    let calls = Arc::clone(&cleanup_calls);
+    let original = projection_with_cleanup(
+        Arc::new(move || {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Box::pin(async { true })
+        }),
+        false,
+    );
+    let replacement = projection_with_cleanup(Arc::new(|| Box::pin(async { true })), false);
+    let cache = Arc::new(tokio::sync::Mutex::new(ProjectionMap::new()));
+    let key = test_key(0xC6);
+    original.refs.store(1, Ordering::Release);
+    let mut guard = cache.lock().await;
+    guard.insert(key, Arc::clone(&original));
+    let closing = projection_release::release_reference(
+        &*guard,
+        &key,
+        &original,
+        |selected| {
+            selected.refs.fetch_update(
+                Ordering::AcqRel,
+                Ordering::Acquire,
+                projection_release::decrement_refs,
+            )
+        },
+        |cache, key, selected| cache.get(key).is_some_and(|row| Arc::ptr_eq(row, selected)),
+        |selected| selected.closing.store(true, Ordering::Release),
+    )
+    .unwrap()
+    .unwrap();
+    let mut worker = Box::pin(finish_projection_close(closing, &cache, key));
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(worker.as_mut().poll(&mut context).is_pending());
+    assert_eq!(cleanup_calls.load(Ordering::Relaxed), 1);
+    assert!(!original.cleanup_failed.load(Ordering::Acquire));
+
+    guard.insert(key, Arc::clone(&replacement));
+    drop(worker);
+    assert!(original.cleanup_failed.load(Ordering::Acquire));
+    assert!(!replacement.cleanup_failed.load(Ordering::Acquire));
+    assert!(Arc::ptr_eq(guard.get(&key).unwrap(), &replacement));
+}
+
+#[tokio::test]
 async fn failed_provider_observation_refuses_reuse_without_tearing_down_active_projection() {
     let checks = Arc::new(AtomicU64::new(0));
     let observer_calls = Arc::clone(&checks);
