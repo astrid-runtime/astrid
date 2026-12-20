@@ -313,6 +313,15 @@ def defects():
     )
     projection_release = Path("crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs")
     yield (
+        "reclaim root removal ignores failure to drain the selected target",
+        projection_release,
+        lambda source: replace_once(
+            source, "    drained?;\n    assert(observation.is_ok());\n    remove(target)",
+            "    let _ = drained;\n    remove(target)",
+        ),
+        projection_release,
+    )
+    yield (
         "reclaim retirement skips the final directory inventory check",
         projection_release,
         lambda source: replace_once(

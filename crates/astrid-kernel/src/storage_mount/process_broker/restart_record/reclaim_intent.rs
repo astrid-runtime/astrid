@@ -448,21 +448,28 @@ fn resume_unix_receipts(
     let retired_present = inspect_unix_reclaim_names(directory, parent_id, &original, &retired)?;
     match classify_reclaim_root(retired_present, intent.is_some()) {
         ReclaimRootAction::RemoveRecordedRoot => {
-            remove_unix_receipt_files(
-                &directory.join(&retired),
-                &record,
-                &receipts,
-                &verify_mount_boundary,
-            )?;
-            mutate_recorded_child(
-                directory,
-                parent_id,
-                retired.as_str(),
-                record.root_identity,
-                &verify_mount_boundary,
-                |(directory, parent, leaf, identity)| {
-                    platform_fs::remove_recorded_empty_private_child(
-                        directory, parent, leaf, identity,
+            super::super::projection_release::remove_drained_reclaim_root(
+                &(directory, parent_id, retired.as_str(), record.root_identity),
+                |&(directory, _, leaf, identity)| {
+                    remove_unix_receipt_files(
+                        &directory.join(leaf),
+                        identity,
+                        &receipts,
+                        &verify_mount_boundary,
+                    )
+                },
+                |&(directory, parent, leaf, identity)| {
+                    mutate_recorded_child(
+                        directory,
+                        parent,
+                        leaf,
+                        identity,
+                        &verify_mount_boundary,
+                        |(directory, parent, leaf, identity)| {
+                            platform_fs::remove_recorded_empty_private_child(
+                                directory, parent, leaf, identity,
+                            )
+                        },
                     )
                 },
             )?;
@@ -561,7 +568,7 @@ fn read_unix_checkpoint_intent(
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn remove_unix_receipt_files(
     retired: &Path,
-    record: &LaunchRecord,
+    root_identity: platform_fs::DirectoryIdentity,
     receipts: &DrainedReceipts,
     verify_mount_boundary: impl Fn() -> io::Result<()>,
 ) -> io::Result<()> {
@@ -584,7 +591,7 @@ fn remove_unix_receipt_files(
         |(leaf, bytes)| {
             super::super::restart_identity::mutate_recorded_child(
                 retired,
-                record.root_identity,
+                root_identity,
                 leaf,
                 bytes,
                 &verify_mount_boundary,
@@ -595,7 +602,7 @@ fn remove_unix_receipt_files(
         },
         || {
             super::super::restart_identity::mutate_after_mount_check(
-                (retired, record.root_identity),
+                (retired, root_identity),
                 &verify_mount_boundary,
                 |(directory, identity)| {
                     if platform_fs::observe_private_directory_inventory(directory, identity, &[])? {

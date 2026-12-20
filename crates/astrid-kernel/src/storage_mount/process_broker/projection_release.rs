@@ -273,4 +273,25 @@ pub(super) fn remove_reclaim_receipts<N, B, E, Remove, Finish>(
     finish()
 }
 
+/// Remove only the root whose exact target was drained successfully.
+#[cfg(any(target_os = "linux", target_os = "macos", verus_keep_ghost))]
+pub(super) fn remove_drained_reclaim_root<T, E, Drain, Remove>(
+    target: &T, drain: Drain, remove: Remove,
+) -> (result: Result<(), E>)
+    where Drain: FnOnce(&T) -> Result<(), E>, Remove: FnOnce(&T) -> Result<(), E>,
+    requires drain.requires((target,)),
+        drain.ensures((target,), Ok(())) ==> remove.requires((target,)),
+    ensures
+        result.is_ok() ==> drain.ensures((target,), Ok(())) && remove.ensures((target,), result),
+        result matches Err(error) ==> drain.ensures((target,), Err(error))
+            || (drain.ensures((target,), Ok(())) && remove.ensures((target,), Err(error))),
+{
+    let drained = drain(target);
+    assert(drain.ensures((target,), drained));
+    let ghost observation = drained;
+    drained?;
+    assert(observation.is_ok());
+    remove(target)
+}
+
 }
