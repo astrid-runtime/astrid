@@ -159,7 +159,7 @@ where
     P: Send + 'static,
     R: Send + 'static,
 {
-    tokio::task::spawn_blocking(move || work.run(run))
+    work.submit(|selected| tokio::task::spawn_blocking(move || selected.run(run)))
 }
 
 impl MountWorkerDestination<'_> {

@@ -8,6 +8,15 @@ from .common import LEASE_CALLBACK, replace_once
 def consumer_defects():
     yield from mount_write_catalog.consumer_defects()
     yield (
+        "admitted sync loses the exact submitted worker binding",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
+        lambda source: replace_once(
+            source, "        ensures spawn.ensures((self,), handle),",
+            "        ensures true,",
+        ),
+        Path("verification/hosted_mount_sync_worker.rs"),
+    )
+    yield (
         "mounted reply polls through a fresh gate after its own gate sealed",
         Path("verification/hosted_mount_reply.rs"),
         lambda source: replace_once(

@@ -150,7 +150,14 @@ fn run_prepared_mount_sync<P, C, R, Run>(payload: P, callback: C, run: Run)
     ensures out matches Some(result) && run.ensures((payload, &callback), result),
 {
     let work = crate::worker::Queued::prepare_sync((payload, callback), true, true, (), ()).ok()?;
-    Some(work.run(run))
+    let ghost admitted = work;
+    let scheduled = work.submit(
+        |selected: crate::worker::Queued<P, C>| -> (scheduled: crate::worker::Queued<P, C>)
+            ensures scheduled == selected
+        { selected },
+    );
+    assert(scheduled == admitted);
+    Some(scheduled.run(run))
 }
 
 // A cancelled administrative sync can still start its queued worker.

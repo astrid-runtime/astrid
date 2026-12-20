@@ -59,7 +59,19 @@ impl<P, C> Queued<P, C> {
     {
         let work = Self::new(payload, callback);
         let ghost queued = work;
-        let handle = handoff(work, spawn);
+        let handle = work.submit(spawn);
+        assert(spawn.ensures((queued,), handle));
+        handle
+    }
+
+    /// Submit an already-admitted worker without rebuilding its owned payload.
+    pub(crate) fn submit<H, Spawn>(self, spawn: Spawn) -> (handle: H)
+        where Spawn: FnOnce(Self) -> H,
+        requires spawn.requires((self,)),
+        ensures spawn.ensures((self,), handle),
+    {
+        let ghost queued = self;
+        let handle = handoff(self, spawn);
         assert(spawn.ensures((queued,), handle));
         handle
     }
