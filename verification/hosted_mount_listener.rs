@@ -116,11 +116,15 @@ fn renewal_overflow_closes_the_existing_deadline() -> (state: storage_callback::
     ensures state.monotonic.is_none(), state.epoch_secs == u64::MAX,
 {
     let mut state = storage_callback::IdleDeadline { monotonic: Some(1u64), epoch_secs: u64::MAX };
-    state.renew(true, Some(u64::MAX), || -> (next: Option<(u64, u64)>)
-        ensures next.is_none()
-    {
-        storage_callback::idle_cutoffs(Some(u64::MAX), 1, || Some(2u64))
-    });
+    state.sample_then_renew(
+        |held: Option<u64>| -> (reading: (bool, Option<u64>, Option<(u64, u64)>))
+            requires held == Some(1u64),
+            ensures reading.0, reading.1 == Some(u64::MAX), reading.2.is_none()
+        {
+            let next = storage_callback::idle_cutoffs(Some(u64::MAX), 1, || Some(2u64));
+            (held.is_some(), Some(u64::MAX), next)
+        },
+    );
     state
 }
 
@@ -158,7 +162,11 @@ fn observed_expiry_survives_later_clock_renewals(
         decreases samples.len() - i,
     {
         let (within_idle, wall, replacement) = samples[i];
-        state.renew(within_idle, wall, || replacement);
+        state.sample_then_renew(
+            |_: Option<u64>| -> (reading: (bool, Option<u64>, Option<(u64, u64)>))
+                ensures reading == (within_idle, wall, replacement)
+            { (within_idle, wall, replacement) },
+        );
         let live = state.observe(within_idle, wall);
         assert(!live);
         i += 1;
