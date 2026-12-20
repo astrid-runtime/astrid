@@ -94,4 +94,50 @@ fn encode_read_only_callback_refusal<V1,V2>(
     encode_reply_frame(BoundReply::new(lease,reply),stale,v1,v2,limit)
 }
 
+// The first transport poll receives the prefix of the selected frame on
+// its issuing lease. The stale notice bypasses only the deadline check.
+fn poll_encoded_refusal_prefix<R, Poll, Deny>(
+    gate:&State, deadline:&mut crate::storage_callback::IdleDeadline<u64>,
+    frame:&crate::storage_callback::EncodedReply<u64>,
+    within_idle:bool, now:Option<u64>, poll:Poll, deny:Deny,
+) -> (out:R)
+    where Poll:FnOnce(u64,&[u8])->R, Deny:FnOnce()->R,
+    requires
+        forall|offered:&[u8]| offered@ == frame.prefix@ ==> #[trigger] poll.requires((frame.lease,offered)),
+        deny.requires(()),
+    ensures
+        final(deadline).epoch_secs == old(deadline).epoch_secs,
+        (gate.parts().0 || !frame.requires_live) ==>
+            final(deadline).monotonic == old(deadline).monotonic,
+        gate.parts().0 ==> deny.ensures((),out),
+        !gate.parts().0 && !frame.requires_live ==>
+            (exists|offered:&[u8]| offered@ == frame.prefix@ && #[trigger] poll.ensures((frame.lease,offered),out)),
+        !gate.parts().0 && frame.requires_live ==> {
+            let live = old(deadline).monotonic.is_some()
+                && (crate::storage_callback::ClockObservation {
+                    within_idle, now, expires:old(deadline).epoch_secs,
+                }).valid();
+            &&& final(deadline).monotonic == if live { old(deadline).monotonic } else { None }
+            &&& if live { (exists|offered:&[u8]| offered@ == frame.prefix@ && #[trigger] poll.ensures((frame.lease,offered),out)) }
+                else { deny.ensures((),out) }
+        },
+{
+    use crate::storage_callback::{finish_reply_poll,transport_poll_result};
+    let cursor = crate::storage_callback::ReplyCursor::new(&frame.prefix,frame.body.as_slice());
+    let offered = cursor.next().unwrap();
+    assert(offered@ == frame.prefix@);
+    // The native actor holds the work mutex across the guarded callback.
+    let open = gate.while_open(|| ()).is_some();
+    let observed = if !open { None } else if frame.requires_live {
+        Some(deadline.observe_then_poll(within_idle,now,
+            || -> (value:R)
+                ensures poll.ensures((frame.lease,offered),value)
+            { poll(frame.lease,offered) },
+        ))
+    } else {
+        Some(Some(poll(frame.lease,offered)))
+    };
+    transport_poll_result(finish_reply_poll(observed),deny)
+}
+
 }
