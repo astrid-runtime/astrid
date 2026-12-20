@@ -891,4 +891,67 @@ fn retained_mount_recheck_uses_the_captured_descriptor<P: ?Sized, D, E, Open, Re
     Ok(Some((descriptor, confirmed)))
 }
 
+// The native callbacks use one captured parent, two absence names and
+// independently selected intent and checkpoint file names and payloads.
+fn restart_records_retire_on_the_selected_parent<P, N, E, Fence, Observe, Remove, IntentFence, FinalFence>(
+    parent: &P, original: N, moved: N, intent: &(N, &[u8]), checkpoint: &(N, &[u8]),
+    fence: Fence, observe: Observe, remove: Remove, intent_fence: IntentFence, final_fence: FinalFence, occupied: E,
+) -> (result: Result<(), E>)
+    where Fence: FnOnce(&P) -> Result<(), E>,
+        Observe: FnOnce(&P, &[N; 2]) -> Result<bool, E>,
+        Remove: Fn(&P, &(N, &[u8])) -> Result<(), E>,
+        IntentFence: FnOnce(&P) -> Result<(), E>, FinalFence: FnOnce(&P) -> Result<(), E>,
+    requires
+        fence.requires((parent,)),
+        observe.requires((parent, &[original, moved])),
+        remove.requires((parent, intent)),
+        remove.requires((parent, checkpoint)),
+        intent_fence.requires((parent,)), final_fence.requires((parent,)),
+    ensures match result {
+        Ok(()) => fence.ensures((parent,), Ok(()))
+            && observe.ensures((parent, &[original, moved]), Ok(true))
+            && (exists|out: Result<(), E>| out.is_ok() && remove.ensures((parent, intent), out))
+            && (exists|out: Result<(), E>| out.is_ok() && remove.ensures((parent, checkpoint), out))
+            && (exists|out: Result<(), E>| out.is_ok() && intent_fence.ensures((parent,), out))
+            && (exists|r: Result<(), E>| r.is_ok() && final_fence.ensures((parent,), r)),
+        Err(_) => true,
+    },
+{
+    use crate::process_restart_identity::{retire_after_root_absence, retire_reclaim_records};
+    retire_after_root_absence(
+        &(parent, [original, moved]),
+        |selected: &(&P, [N; 2])| -> (out: Result<(), E>)
+            requires selected.0 == parent
+            ensures fence.ensures((parent,), out)
+        { fence(selected.0) },
+        |selected: &(&P, [N; 2])| -> (out: Result<bool, E>)
+            requires selected.0 == parent && selected.1 == [original, moved]
+            ensures observe.ensures((parent, &selected.1), out)
+        { observe(selected.0, &selected.1) },
+        |selected: &(&P, [N; 2])| -> (out: Result<(), E>)
+            requires selected.0 == parent
+            ensures match out {
+                Ok(()) => (exists|r: Result<(), E>| r.is_ok() && remove.ensures((parent, intent), r))
+                    && (exists|r: Result<(), E>| r.is_ok() && remove.ensures((parent, checkpoint), r))
+                    && (exists|r: Result<(), E>| r.is_ok() && intent_fence.ensures((parent,), r))
+                    && (exists|r: Result<(), E>| r.is_ok() && final_fence.ensures((parent,), r)),
+                Err(_) => true,
+            }
+        {
+            let retired = retire_reclaim_records(selected.0, intent, checkpoint, remove, intent_fence, final_fence);
+            match retired {
+                Ok(()) => {
+                    assert(exists|out: Result<(), E>| out.is_ok() && remove.ensures((parent, intent), out));
+                    assert(exists|out: Result<(), E>| out.is_ok() && remove.ensures((parent, checkpoint), out));
+                    assert(exists|out: Result<(), E>| out.is_ok() && intent_fence.ensures((parent,), out));
+                    assert(final_fence.ensures((parent,), retired));
+                    Ok(())
+                },
+                Err(error) => Err(error),
+            }
+        },
+        occupied,
+    )
+}
+
 }

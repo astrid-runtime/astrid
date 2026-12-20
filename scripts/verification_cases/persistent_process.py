@@ -593,6 +593,15 @@ def defects():
         Path("verification/hosted_projection_diagnostic.rs"),
     )
     yield (
+        "restart retirement loses the selected checkpoint removal",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+        lambda source: replace_once(
+            source, "&& (exists|out: Result<(), E>| out.is_ok() && remove.ensures((parent, checkpoint), out))",
+            "&& true",
+        ),
+        Path("verification/hosted_mount_id_history.rs"),
+    )
+    yield (
         "restart checkpoint error loses the successful intent fence requirement",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
         lambda source: replace_once(source,
