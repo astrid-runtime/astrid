@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "guarded mount poll treats a completed frame as profile contention",
+        Path("verification/hosted_mount_socket_poll.rs"),
+        lambda source: replace_once(
+            source,
+            "    let Some(offered) = frame.next_write() else {\n        return (crate::native_transport_identity::ScopedPoll::Refused, None);",
+            "    let Some(offered) = frame.next_write() else {\n        return (crate::native_transport_identity::ScopedPoll::RetryProfile, None);",
+        ),
+        Path("verification/hosted_mount_socket_poll.rs"),
+    )
+    yield (
         "partial mount write skips the rest of the offered segment",
         Path("crates/astrid-uplink/src/frame_segments.rs"),
         lambda source: replace_once(

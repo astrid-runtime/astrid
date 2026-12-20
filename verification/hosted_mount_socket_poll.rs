@@ -152,7 +152,7 @@ fn write_under_mount_binding_and_profile<'a, Retirement, Binding, Snapshot, Fenc
     fingerprint: &'a str, generation: Option<u128>,
     session: &'a Session, inspect: Inspect, read_signal: ReadSignal, session_retired: Retired,
     fence: &'a FenceView, Ghost(fenced): Ghost<Set<([u8; 32], Seq<char>, Option<u128>)>>,
-    lookup: Lookup, retrying: bool, offered: &'a [u8], poll: Poll,
+    lookup: Lookup, retrying: bool, poll: Poll,
     frame: &mut crate::native_frame_segments::FrameSegments<'a>,
 ) -> (result: (crate::native_transport_identity::ScopedPoll<Result<Option<usize>, u8>>,
     Option<Result<Option<crate::native_frame_segments::WriteProgress>, u8>>))
@@ -167,8 +167,6 @@ fn write_under_mount_binding_and_profile<'a, Retirement, Binding, Snapshot, Fenc
         Poll: FnOnce(&'a [u8]) -> Result<Option<usize>, u8>,
     requires
         alias@ == principal.spec_bytes(),
-        offered.len() == old(frame).offered(),
-        offered@ == old(frame).remaining().take(offered.len() as int),
         contains.requires((&retirement, alias)),
         observe.requires((&binding,)),
         snapshot matches Ok(view) ==> check.requires((&view,)),
@@ -178,19 +176,26 @@ fn write_under_mount_binding_and_profile<'a, Retirement, Binding, Snapshot, Fenc
         inspect.requires((session,)), read_signal.requires((session,)),
         forall|signal: Signal| #[trigger] read_signal.ensures((session,), signal)
             ==> session_retired.requires((&signal,)),
-        poll.requires((offered,)),
+        forall|offered: &'a [u8]| 0 < offered.len()
+            && offered.len() == old(frame).offered()
+            && offered@ == old(frame).remaining().take(offered.len() as int)
+            ==> #[trigger] poll.requires((offered,)),
     ensures
+        old(frame).remaining().len() == 0 ==> result.0 is Refused,
         result.1.is_some() == (result.0 is Effect),
         !(result.1 matches Some(Ok(Some(crate::native_frame_segments::WriteProgress::Advanced))))
             ==> final(frame).remaining() == old(frame).remaining(),
         result.1 matches Some(Ok(Some(crate::native_frame_segments::WriteProgress::Advanced))) ==>
             exists|count: usize| result.0 == crate::native_transport_identity::ScopedPoll::Effect(Ok(Some(count)))
-                && 0 < count <= offered.len()
-                && old(frame).remaining() == offered@.take(count as int) + final(frame).remaining(),
+                && 0 < count <= old(frame).offered()
+                && final(frame).remaining() == old(frame).remaining().skip(count as int),
         result.0 is RetryProfile ==> snapshot == Err(crate::SnapshotGuardError::Contended) && !retrying,
         result.0 matches crate::native_transport_identity::ScopedPoll::Effect(out) ==>
         (exists|signal: Signal| #[trigger] read_signal.ensures((session,), signal)
-            && session_retired.ensures((&signal,), false)) && poll.ensures((offered,), out)
+            && session_retired.ensures((&signal,), false))
+        && (exists|offered: &'a [u8]| #[trigger] poll.ensures((offered,), out)
+            && 0 < offered.len() && offered.len() == old(frame).offered()
+            && offered@ == old(frame).remaining().take(offered.len() as int))
         && contains.ensures((&retirement, alias), false)
         && (exists|name: &'a str, key: &'a str, epoch: Option<u128>|
             #[trigger] inspect.ensures((session,), (name, key, epoch))
@@ -204,6 +209,10 @@ fn write_under_mount_binding_and_profile<'a, Retirement, Binding, Snapshot, Fenc
         && (exists|i: int| crate::hosted_device_profile::eligible(rows@, fingerprint, generation, i))
         && !fenced.contains((*uid, fingerprint@, generation)),
 {
+    let Some(offered) = frame.next_write() else {
+        return (crate::native_transport_identity::ScopedPoll::Refused, None);
+    };
+    let ghost remaining = frame.remaining();
     let Some(selected) = crate::native_transport_identity::bind_socket_session(
         principal, Some(fingerprint), generation, session, inspect,
     ) else {
@@ -299,6 +308,16 @@ fn write_under_mount_binding_and_profile<'a, Retirement, Binding, Snapshot, Fenc
             super::update_mount_write_cursor(frame, offered, *backend),
         _ => None,
     };
+    proof {
+        if status matches Some(Ok(Some(crate::native_frame_segments::WriteProgress::Advanced))) {
+            if let crate::native_transport_identity::ScopedPoll::Effect(Ok(Some(count))) = &decision {
+                assert(offered@.take(*count as int) + frame.remaining() == remaining);
+                assert(frame.remaining() =~= remaining.skip(*count as int));
+            } else {
+                assert(false);
+            }
+        }
+    }
     (decision, status)
 }
 
