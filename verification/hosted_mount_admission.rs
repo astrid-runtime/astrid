@@ -8,12 +8,14 @@ pub(crate) mod hosted_mount_registry_history;
 verus! {
 
 // The refusal branch receives the same permit the gate minted for this lease.
-fn read_only_reply_tracks_fresh_lease_admission(
-    gate: &mut State, lease: u64, live: bool, renewed: bool,
-) -> (reply: (&'static str, Option<&'static str>))
+fn read_only_reply_tracks_fresh_lease_admission<'a>(
+    gate: &mut State, lease: u64, live: bool, renewed: bool, stale: &'a str,
+) -> (reply: (&'static str, &'a str))
     ensures
-        reply.1.is_some() == (!old(gate).parts().0 && old(gate).parts().1 < usize::MAX && live && renewed),
-        reply.0@ == if reply.1.is_some() { "read-only"@ } else { "stale-lease"@ },
+        (reply.0@ == "read-only"@) == (!old(gate).parts().0 && old(gate).parts().1 < usize::MAX && live && renewed),
+        reply.0@ == "read-only"@ || reply.0@ == "stale-lease"@,
+        reply.0@ == "stale-lease"@ ==> reply.1@ == stale@,
+        reply.0@ == "read-only"@ ==> reply.1@ == "storage mount lease is read-only"@,
         final(gate).parts().0 == old(gate).parts().0,
         final(gate).parts().1 as int == old(gate).parts().1 as int
             + if !old(gate).parts().0 && old(gate).parts().1 < usize::MAX && live { 1int } else { 0int },
@@ -21,6 +23,7 @@ fn read_only_reply_tracks_fresh_lease_admission(
     let minted = mount_gate_mints_only_the_selected_permit(gate,live,lease);
     crate::storage_lease_requester::renew_read_only_reply(
         &lease,
+        stale,
         |_selected: &u64| -> (permit: Option<u64>)
             ensures permit == minted
         { minted },

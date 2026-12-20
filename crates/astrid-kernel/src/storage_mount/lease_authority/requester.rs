@@ -20,28 +20,29 @@ pub(crate) fn renew_admitted<L, P, Admit, Renew>(
 }
 
 /// Choose the read-only refusal only if the held permit allowed renewal.
-pub(crate) fn renew_read_only_reply<L, P, Admit, Renew>(
-    lease: &L, admit: Admit, renew: Renew,
-) -> (reply: (&'static str, Option<&'static str>))
+pub(crate) fn renew_read_only_reply<'a, L, P, Admit, Renew>(
+    lease: &L, stale: &'a str, admit: Admit, renew: Renew,
+) -> (reply: (&'static str, &'a str))
     where Admit: FnOnce(&L) -> Option<P>, Renew: FnOnce(&L, &P) -> bool,
     requires admit.requires((lease,)),
         forall|permit: P| #[trigger] admit.ensures((lease,), Some(permit))
             ==> renew.requires((lease, &permit)),
     ensures
-        reply.0@ == if reply.1.is_some() { "read-only"@ } else { "stale-lease"@ },
-        reply.1 matches Some(message) ==> message@ == "storage mount lease is read-only"@
+        reply.0@ == "read-only"@ || reply.0@ == "stale-lease"@,
+        reply.0@ == "read-only"@ ==> reply.1@ == "storage mount lease is read-only"@
             && exists|permit:P| #[trigger] admit.ensures((lease,), Some(permit))
                 && renew.ensures((lease, &permit), true),
-        reply.1.is_none() ==> admit.ensures((lease,), None)
-            || exists|permit:P| #[trigger] admit.ensures((lease,), Some(permit))
-                && renew.ensures((lease, &permit), false),
+        reply.0@ == "stale-lease"@ ==> reply.1@ == stale@
+            && (admit.ensures((lease,), None)
+                || exists|permit:P| #[trigger] admit.ensures((lease,), Some(permit))
+                    && renew.ensures((lease, &permit), false)),
 {
     let renewed = match admit(lease) {
         Some(permit) => renew(lease, &permit),
         None => false,
     };
-    if renewed { ("read-only", Some("storage mount lease is read-only")) }
-    else { ("stale-lease", None) }
+    if renewed { ("read-only", "storage mount lease is read-only") }
+    else { ("stale-lease", stale) }
 }
 
 /// Render status only with a permit belonging to the selected lease.

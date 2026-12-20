@@ -228,10 +228,11 @@ pub(super) async fn dispatch_request(
         Admission::ReadOnly => {
             let (code, message) = lease_authority::renew_read_only_reply(
                 &state.as_ref(),
+                STALE_LEASE,
                 |lease| (*lease).admit_effect(),
                 |lease, _permit| lease.expiry.renew(),
             );
-            failure(code, message.unwrap_or(STALE_LEASE))
+            failure(code, message)
         },
         Admission::Accepted(operation) => execute_operation(operation).await,
     };
