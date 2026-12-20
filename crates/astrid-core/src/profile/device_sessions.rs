@@ -518,8 +518,12 @@ impl DeviceSession {
     /// Poll one synchronous effect while holding this session's retirement signal.
     /// The effect must not call back into session management or suspend.
     pub fn with_live_poll<T>(&self, effect: impl FnOnce() -> T) -> Option<T> {
-        let signal = self.signal.retirement.borrow();
-        phase::poll_live_under_guard(signal, |signal| **signal, effect)
+        phase::poll_live_session(
+            self,
+            |session| session.signal.retirement.borrow(),
+            |signal| **signal,
+            effect,
+        )
     }
 
     /// Run one operation under this session. Retirement cancels the operation,

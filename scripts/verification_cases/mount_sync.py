@@ -131,8 +131,8 @@ def consumer_defects():
         Path("verification/hosted_mount_socket_poll.rs"),
         lambda source: replace_once(
             source,
-            "                                signal, session_retired,",
-            "                                signal, |_: &Signal| false,",
+            "                                selected, read_signal, session_retired,",
+            "                                selected, read_signal, |_: &Signal| false,",
         ),
         Path("verification/hosted_mount_socket_poll.rs"),
     )

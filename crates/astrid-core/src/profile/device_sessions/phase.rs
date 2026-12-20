@@ -33,6 +33,31 @@ pub(super) fn poll_live_under_guard<Guard, Observe, Effect, T>(
     poll_live(retired, effect)
 }
 
+/// Borrow and sample the retirement view from the exact session supplying
+/// authority for this poll, and retain the view through the callback.
+pub(super) fn poll_live_session<'a, Session, Guard, Borrow, Observe, Effect, T>(
+    session: &'a Session, borrow: Borrow, observe: Observe, effect: Effect,
+) -> (result: Option<T>)
+    where
+        Borrow: FnOnce(&'a Session) -> Guard,
+        Observe: FnOnce(&Guard) -> bool,
+        Effect: FnOnce() -> T,
+    requires
+        borrow.requires((session,)),
+        forall|guard: Guard| #[trigger] borrow.ensures((session,), guard)
+            ==> observe.requires((&guard,)),
+        forall|guard: Guard| #[trigger] borrow.ensures((session,), guard)
+            && observe.ensures((&guard,), false) ==> effect.requires(()),
+    ensures
+        result matches Some(value) ==> effect.ensures((), value)
+            && exists|guard: Guard| #[trigger] borrow.ensures((session,), guard) && observe.ensures((&guard,), false),
+        result.is_none() ==> exists|guard: Guard|
+            #[trigger] borrow.ensures((session,), guard) && observe.ensures((&guard,), true),
+{
+    let guard = borrow(session);
+    poll_live_under_guard(guard, observe, effect)
+}
+
 /// Select one asynchronous poll. A ready retirement observation takes
 /// precedence over the work future, which is polled only when retirement waits.
 pub(super) fn poll_retirement_first<C, T>(

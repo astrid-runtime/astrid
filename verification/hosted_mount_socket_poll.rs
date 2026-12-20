@@ -292,19 +292,13 @@ fn write_under_mount_binding_and_profile<'a, Retirement, Binding, Snapshot, Fenc
                                 && (exists|signal: Signal| #[trigger] read_signal.ensures((session,), signal)
                                     && session_retired.ensures((&signal,), false)),
                         {
-                            let signal = read_signal(selected);
-                            let out = crate::device_session_phase::poll_live_under_guard(
-                                signal, session_retired,
+                            crate::device_session_phase::poll_live_session(
+                                selected, read_signal, session_retired,
                                 || -> (backend: Result<Option<usize>, u8>)
                                     requires effect.requires((offered,)),
                                     ensures effect.ensures((offered,), backend),
                                 { crate::native_transport_identity::write_offered_socket_slice(offered, effect) },
-                            );
-                            if out.is_some() {
-                                assert(read_signal.ensures((session,), signal)
-                                    && session_retired.ensures((&signal,), false));
-                            }
-                            out
+                            )
                         },
                     );
                     state.finish(false, retrying).1
