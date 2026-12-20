@@ -6,6 +6,16 @@ from .common import LEASE_CALLBACK, LEASE_DEADLINE_SAMPLE, replace_once
 
 def consumer_defects():
     yield (
+        "callback admission rewrites a read-only refusal as unauthorized",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/callback.rs"),
+        lambda source: replace_once(
+            source,
+            "    (id, admit(lease, live, authenticated, writable, operation))",
+            "    let decision = admit(lease, live, authenticated, writable, operation);\n"
+            "    (id, match decision { Admission::ReadOnly => Admission::Unauthorized, other => other })",
+        ),
+    )
+    yield (
         "mount reply cancellation loses the already admitted byte count",
         Path("verification/hosted_mount_reply.rs"),
         lambda source: replace_once(
