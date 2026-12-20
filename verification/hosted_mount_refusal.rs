@@ -334,4 +334,51 @@ fn flush_live_refusal_after_gated_writes(
 }
 
 
+// End-to-end ordinary read-only refusal from the selected wire encoder
+// through every modeled transport observation on the same gate.
+fn encode_and_flush_live_mount_refusal<V1,V2>(
+    gate:&mut State, deadline:crate::storage_callback::IdleDeadline<u64>,
+    lease:u64, live:bool, renewed:bool, stale:&str, request:String,
+    version:crate::mount_wire_reply::StorageFilesystemReplyVersion,
+    limit:usize, v1:V1, v2:V2,
+    writes:&[crate::hosted_mount_reply::MountReplyWake<usize>],
+    flushes:&[crate::hosted_mount_reply::MountReplyWake<()>],
+) -> (out:Result<(Option<u64>,Ghost<Seq<u8>>),Result<crate::storage_callback::EncodeReplyError<u8>,u8>>)
+    where V1:FnOnce(crate::mount_wire_reply::StorageFilesystemResponseV1)->Result<Vec<u8>,u8>,
+        V2:FnOnce(crate::mount_wire_reply::StorageFilesystemResponseV2)->Result<Vec<u8>,u8>,
+    requires
+        forall|frame:crate::mount_wire_reply::StorageFilesystemResponseV1| #[trigger] v1.requires((frame,)),
+        forall|frame:crate::mount_wire_reply::StorageFilesystemResponseV2| #[trigger] v2.requires((frame,)),
+    ensures out matches Ok((Some(receipt),bytes)) ==> {
+        &&& receipt == lease && live && renewed && !old(gate).parts().0 && !final(gate).parts().0
+        &&& flushes@.len() > 0
+        &&& forall|i:int| 0 <= i < writes@.len() ==> (#[trigger] writes@[i]).permits()
+        &&& forall|i:int| 0 <= i < flushes@.len() ==> (#[trigger] flushes@[i]).permits()
+        &&& match version {
+            crate::mount_wire_reply::StorageFilesystemReplyVersion::V1 =>
+                exists|frame:crate::mount_wire_reply::StorageFilesystemResponseV1,body:Vec<u8>|
+                    #[trigger] v1.ensures((frame,),Ok(body)) && frame.request_id == request
+                    && frame.outcome is Failure && body@.len() <= limit && body@.len() <= u32::MAX
+                    && bytes@ == crate::storage_callback::frame_prefix(body@.len() as u32) + body@,
+            crate::mount_wire_reply::StorageFilesystemReplyVersion::V2 =>
+                exists|frame:crate::mount_wire_reply::StorageFilesystemResponseV2,body:Vec<u8>|
+                    #[trigger] v2.ensures((frame,),Ok(body)) && frame.request_id == request
+                    && frame.outcome is Failure && body@.len() <= limit && body@.len() <= u32::MAX
+                    && bytes@ == crate::storage_callback::frame_prefix(body@.len() as u32) + body@,
+        }
+    },
+{
+    let frame = match encode_read_only_callback_refusal(gate,lease,live,renewed,stale,request,version,limit,v1,v2) {
+        Ok(frame) => frame,
+        Err(error) => return Err(Ok(error)),
+    };
+    if !frame.requires_live { return Ok((None,Ghost(Seq::empty()))); }
+    let (outcome,bytes,_) = flush_live_refusal_after_gated_writes(gate,deadline,&frame,writes,flushes);
+    match outcome {
+        Ok(receipt) => Ok((receipt,bytes)),
+        Err(error) => Err(Err(error)),
+    }
+}
+
+
 }

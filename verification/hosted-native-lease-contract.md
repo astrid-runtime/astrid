@@ -618,7 +618,11 @@ writer checks these fences before each transport poll. Ordinary
 refusal traces use the live-deadline write and flush model. Only an
 admitted completed flush returns the issuing lease. Pending polls add
 no bytes, and a denied or interrupted flush returns no acknowledgement.
-Matching the modeled observations to native scheduling remains open.
+The ordinary read-only composition connects the selected V1 or V2
+serializer, correlated request ID, original lease and the exact
+length-prefixed output to that receipt. Serializer and transport errors
+remain distinct. Matching the modeled observations to native scheduling
+remains open.
 The proof assumes native hash and token generation behavior and correctness
 of the constant-time comparison.
 After acknowledgement, the old gate remains sealed and empty for any
