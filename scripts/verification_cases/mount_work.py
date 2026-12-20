@@ -8,6 +8,15 @@ from .common import LEASE_CALLBACK, replace_once
 def consumer_defects():
     yield from mount_write_catalog.consumer_defects()
     yield (
+        "sync serialization loses provenance of the offered payload",
+        Path("crates/astrid-kernel/src/kernel_router/response/serialization.rs"),
+        lambda source: replace_once(
+            source, "        sent ==> exists|payload: Payload| #[trigger] encode.ensures((envelope,), Ok(payload))\n            && #[trigger] publish.ensures((payload,), ()),",
+            "        sent ==> true,",
+        ),
+        Path("verification/hosted_mount_sync_worker.rs"),
+    )
+    yield (
         "mount sync reply loses its original request correlation",
         Path("verification/hosted_mount_sync_worker.rs"),
         lambda source: replace_once(

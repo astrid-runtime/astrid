@@ -616,4 +616,51 @@ fn correlate_and_offer_sync_receipt<Envelope, Offer, Wrap>(
     result
 }
 
+fn serialize_mount_sync_reply<Payload, Error, Encode, Offer>(
+    requested: u128, joined: Result<Result<u128, u8>, u8>,
+    request_id: Option<u64>, owner: Option<u64>, uid: Option<u128>,
+    encode: Encode, offer: Offer,
+) -> (sent: bool)
+    where Encode: FnOnce((Option<u64>, Result<u128, u8>)) -> Result<Payload, Error>,
+        Offer: FnOnce((Option<u64>, Option<u128>), Payload),
+    requires
+        forall|body: Result<u128,u8>| encode.requires(((request_id, body),)),
+        forall|body: Result<u128,u8>, payload: Payload|
+            #[trigger] encode.ensures(((request_id, body),), Ok(payload))
+            ==> offer.requires(((owner, uid), payload)),
+    ensures
+        sent ==> exists|payload: Payload, body: Result<u128,u8>|
+            #[trigger] offer.ensures(((owner, uid), payload), ())
+            && #[trigger] encode.ensures(((request_id, body),), Ok(payload))
+            && body == match joined {
+                Ok(Ok(id)) => if id == requested { Ok(id) } else { Err(1) },
+                Ok(Err(error)) => Err(error),
+                Err(_) => Err(2),
+            },
+{
+    correlate_and_offer_sync_receipt(
+        requested, joined, request_id, owner, uid,
+        |id: Option<u64>, body: Result<u128,u8>| -> (envelope: (Option<u64>, Result<u128,u8>))
+            ensures envelope == (id, body)
+        { (id, body) },
+        |recipient: (Option<u64>, Option<u128>), envelope: (Option<u64>, Result<u128,u8>)|
+            -> (sent: bool)
+            requires recipient == (owner, uid), envelope.0 == request_id,
+            ensures sent ==> exists|payload: Payload|
+                #[trigger] offer.ensures((recipient, payload), ())
+                && encode.ensures((envelope,), Ok(payload)),
+        {
+            assert(encode.requires(((request_id, envelope.1),)));
+            assert(encode.requires((envelope,)));
+            crate::kernel_reply_serialization::publish_serialized_reply(
+                envelope, encode,
+                |payload: Payload|
+                    requires offer.requires((recipient, payload)),
+                    ensures offer.ensures((recipient, payload), ())
+                { offer(recipient, payload); },
+            )
+        },
+    )
+}
+
 }
