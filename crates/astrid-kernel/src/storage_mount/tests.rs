@@ -42,6 +42,9 @@ mod shutdown_tests;
 mod branch_target_tests;
 #[path = "callback_revocation_tests.rs"]
 mod callback_revocation_tests;
+#[cfg(unix)]
+#[path = "callback_shutdown_tests.rs"]
+mod callback_shutdown_tests;
 #[path = "runtime_tree_tests.rs"]
 mod runtime_tree_tests;
 

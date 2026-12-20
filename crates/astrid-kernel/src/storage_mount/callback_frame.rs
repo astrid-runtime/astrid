@@ -174,7 +174,14 @@ pub(super) async fn write_response<W: AsyncWrite + Unpin>(
         },
     })?;
     let mut cursor = ReplyCursor::new(&prefix, &bytes);
+    #[cfg(all(test, unix))]
+    let mut body_started = false;
     while let Some(remaining) = cursor.next() {
+        #[cfg(all(test, unix))]
+        if !body_started && std::ptr::eq(remaining, bytes.as_slice()) {
+            body_started = true;
+            super::pause_worker_for_test(&lease.reply_body_test_gate).await;
+        }
         let written = poll_reply(lease, requires_live, stream.write(remaining)).await?;
         cursor = cursor.accept_write(written).map_err(|error| match error {
             ReplyWriteError::Zero => io::ErrorKind::WriteZero.into(),
