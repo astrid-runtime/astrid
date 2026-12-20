@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, LEASE_DEADLINE_SAMPLE, replace_once
 
 def consumer_defects():
     yield (
+        "read-only callback reply frames bytes for a replacement lease",
+        Path("verification/hosted_mount_refusal.rs"),
+        lambda source: replace_once(
+            source,
+            "    encode_reply_frame(BoundReply::new(lease,reply),stale,v1,v2,limit)",
+            "    encode_reply_frame(BoundReply::new(0u64,reply),stale,v1,v2,limit)",
+        ),
+    )
+    yield (
         "fixed mount refusal swaps code and message on the wire",
         Path("crates/astrid-core/src/storage_filesystem/reply.rs"),
         lambda source: replace_once(
