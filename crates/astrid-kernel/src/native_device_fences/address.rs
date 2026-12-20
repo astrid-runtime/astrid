@@ -49,6 +49,27 @@ pub(super) fn scan<T, V, F>(visitor: V, open: F) -> (out: T)
     open(NAMESPACE, visitor)
 }
 
+/// Check retirement at the exact owner, fingerprint and optional generation.
+pub(super) fn registration_retired<'a, View, Owner, Generation, Lookup>(
+    view: &'a View,
+    owner: &'a Owner,
+    fingerprint: Option<&'a str>,
+    generation: Option<Generation>,
+    lookup: Lookup,
+) -> (retired: bool)
+    where Lookup: FnOnce(&'a View, &'a Owner, &'a str, Option<Generation>) -> bool,
+    requires fingerprint matches Some(key) ==> lookup.requires((view, owner, key, generation)),
+    ensures match fingerprint {
+        Some(key) => lookup.ensures((view, owner, key, generation), retired),
+        None => !retired,
+    },
+{
+    match fingerprint {
+        Some(key) => lookup(view, owner, key, generation),
+        None => false,
+    }
+}
+
 pub(super) fn release<T, F: FnOnce() -> T>(retired: bool, operation: F) -> (out: Option<T>)
     requires !retired ==> operation.requires(()),
     ensures

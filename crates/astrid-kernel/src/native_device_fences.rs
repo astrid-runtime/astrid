@@ -56,10 +56,12 @@ impl NativeDeviceFences {
     ) -> Option<impl Sized + use<'_>> {
         let fingerprint = stamp.fingerprint?;
         let registrations = self.0.try_read().ok()?;
-        let retired = registrations
-            .get(&owner)
-            .and_then(|keys| keys.get(fingerprint))
-            .is_some_and(|generations| generations.contains(&stamp.registration));
+        let retired = registration_retired(
+            &registrations,
+            &owner,
+            Some(fingerprint),
+            stamp.registration,
+        );
         address::release_pair(false, retired, || registrations)
     }
 
@@ -86,14 +88,18 @@ impl NativeDeviceFences {
         let Some(responder_key) = responder.fingerprint else {
             return;
         };
-        let keys = registrations.get(&owner);
-        let caller_retired = caller.fingerprint.is_some_and(|fingerprint| {
-            keys.and_then(|keys| keys.get(fingerprint))
-                .is_some_and(|generations| generations.contains(&caller.registration))
-        });
-        let responder_retired = keys
-            .and_then(|keys| keys.get(responder_key))
-            .is_some_and(|generations| generations.contains(&responder.registration));
+        let caller_retired = registration_retired(
+            &registrations,
+            &owner,
+            caller.fingerprint,
+            caller.registration,
+        );
+        let responder_retired = registration_retired(
+            &registrations,
+            &owner,
+            Some(responder_key),
+            responder.registration,
+        );
         if address::release_pair(caller_retired, responder_retired, operation).is_none() {
             tracing::warn!(
                 caller_retired,
@@ -117,6 +123,25 @@ impl PublishedFence {
         })
         .await
     }
+}
+
+fn registration_retired(
+    registrations: &Registrations,
+    owner: &PrincipalUid,
+    fingerprint: Option<&str>,
+    generation: Option<Uuid>,
+) -> bool {
+    address::registration_retired(
+        registrations,
+        owner,
+        fingerprint,
+        generation,
+        |view, owner, key, generation| {
+            view.get(owner)
+                .and_then(|keys| keys.get(key))
+                .is_some_and(|generations| generations.contains(&generation))
+        },
+    )
 }
 
 fn insert(

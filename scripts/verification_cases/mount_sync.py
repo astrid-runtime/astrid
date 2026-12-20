@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "native registration lookup drops the selected key",
+        Path("crates/astrid-kernel/src/native_device_fences/address.rs"),
+        lambda source: replace_once(
+            source,
+            "        Some(key) => lookup(view, owner, key, generation),",
+            "        Some(_) => false,",
+        ),
+        Path("crates/astrid-kernel/src/native_device_fences/address.rs"),
+    )
+    yield (
         "mount socket release ignores the observed registration fence",
         Path("verification/hosted_mount_reply_delivery.rs"),
         lambda source: replace_once(

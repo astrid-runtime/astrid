@@ -192,6 +192,25 @@ fn mount_socket_scope_released(scope_live: bool, registration_retired: bool) -> 
     scope_live && crate::native_device_fence_address::release_pair(false, registration_retired, || ()).is_some()
 }
 
+// The guard-owning adapter must read the retirement map for the same
+// authenticated owner, fingerprint and registration used for this poll.
+fn mount_socket_scope_from_guarded_row<'a, Guard, Lookup>(
+    guard: &'a Guard, owner: &'a [u8; 32], fingerprint: &'a str, registration: Option<u128>,
+    Ghost(retired): Ghost<Set<([u8; 32], Seq<char>, Option<u128>)>>, lookup: Lookup,
+) -> (released: bool)
+    where Lookup: FnOnce(&'a Guard, &'a [u8; 32], &'a str, Option<u128>) -> bool,
+    requires
+        lookup.requires((guard, owner, fingerprint, registration)),
+        forall|found: bool| #[trigger] lookup.ensures((guard, owner, fingerprint, registration), found)
+            ==> found == retired.contains((*owner, fingerprint@, registration)),
+    ensures released == !retired.contains((*owner, fingerprint@, registration)),
+{
+    let fenced = crate::native_device_fence_address::registration_retired(
+        guard, owner, Some(fingerprint), registration, lookup,
+    );
+    mount_socket_scope_released(true, fenced)
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum MountWritePoll {
     ProfileContended,
