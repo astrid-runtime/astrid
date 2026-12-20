@@ -135,7 +135,10 @@ fn poll_encoded_refusal_slice<R, Poll, Deny>(
     // The native actor holds the work mutex across the guarded callback.
     let open = gate.while_open(|| ()).is_some();
     let observed = if !open { None } else if frame.requires_live {
-        Some(deadline.observe_then_poll(within_idle,now,
+        Some(deadline.sample_then_poll(
+            |_:Option<u64>| -> (sample:(bool,Option<u64>))
+                ensures sample == (within_idle,now)
+            { (within_idle,now) },
             || -> (value:R)
                 ensures poll.ensures((frame.lease,offered),value)
             { poll(frame.lease,offered) },
@@ -249,7 +252,10 @@ fn flush_encoded_mount_refusal<R, Flush>(
     assert(sent@ == frame.prefix@ + frame.body@);
     let open = gate.while_open(|| ()).is_some();
     let observed = if !open { None } else if frame.requires_live {
-        Some(deadline.observe_then_poll(within_idle,now,
+        Some(deadline.sample_then_poll(
+            |_:Option<u64>| -> (sample:(bool,Option<u64>))
+                ensures sample == (within_idle,now)
+            { (within_idle,now) },
             || -> (result:R) ensures flush.ensures((frame.lease,),result)
             { flush(frame.lease) },
         ))
