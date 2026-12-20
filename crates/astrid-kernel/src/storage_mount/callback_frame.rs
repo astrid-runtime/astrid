@@ -182,7 +182,24 @@ pub(super) async fn write_response<W: AsyncWrite + Unpin>(
             body_started = true;
             super::pause_worker_for_test(&lease.reply_body_test_gate).await;
         }
-        let written = poll_reply(lease, requires_live, stream.write(remaining)).await?;
+        let write = stream.write(remaining);
+        #[cfg(all(test, unix))]
+        let write = async {
+            let mut write = std::pin::pin!(write);
+            poll_fn(|cx| {
+                let result = write.as_mut().poll(cx);
+                if result.is_pending()
+                    && body_started
+                    && remaining.len() < bytes.len()
+                    && let Some(pending) = lease.reply_write_pending.lock().unwrap().take()
+                {
+                    let _ = pending.send(remaining.len());
+                }
+                result
+            })
+            .await
+        };
+        let written = poll_reply(lease, requires_live, write).await?;
         cursor = cursor.accept_write(written).map_err(|error| match error {
             ReplyWriteError::Zero => io::ErrorKind::WriteZero.into(),
             ReplyWriteError::Overrun => io::Error::new(

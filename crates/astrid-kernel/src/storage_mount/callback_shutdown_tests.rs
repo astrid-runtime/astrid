@@ -83,3 +83,112 @@ async fn revocation_discards_a_parked_callback_reply_before_acknowledging() {
         .unwrap();
     assert_eq!(read, 0, "the cancelled reply body never reached the peer");
 }
+
+#[tokio::test]
+async fn revocation_closes_a_backpressured_callback_with_only_admitted_bytes() {
+    let temporary = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let kernel = crate::test_kernel_with_home(home).await;
+    let caller = PrincipalId::default();
+    let lease = issue_lease(
+        &kernel,
+        caller.clone(),
+        true,
+        StorageProviderViewV1::Admin,
+        StorageFilesystemTargetV1::OwnerRoot,
+        StorageProviderAccessV1::ReadWrite,
+        "test-provider".to_owned(),
+        temporary.path().join("mount"),
+    )
+    .await
+    .unwrap();
+    let path = "backpressure.bin";
+    assert_eq!(
+        callback(&lease, &lease.lease_token, create(path)).await,
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done)
+    );
+    let bytes = vec![0x5a; usize::try_from(STORAGE_FILESYSTEM_MAX_IO_BYTES).unwrap()];
+    assert_eq!(
+        callback(
+            &lease,
+            &lease.lease_token,
+            StorageFilesystemOperationV1::Write {
+                path: path.to_owned(),
+                offset: 0,
+                data: bytes.clone(),
+            },
+        )
+        .await,
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Written(
+            STORAGE_FILESYSTEM_MAX_IO_BYTES
+        ))
+    );
+
+    let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
+    let (report_pending, pending) = tokio::sync::oneshot::channel();
+    *state.reply_write_pending.lock().unwrap() = Some(report_pending);
+    let mut stream = local_transport::connect(&lease.callback_path)
+        .await
+        .unwrap();
+    let request = StorageFilesystemRequestV2 {
+        protocol_version: STORAGE_FILESYSTEM_PROTOCOL_V2,
+        request_id: "backpressured-reply".to_owned(),
+        lease_token: lease.lease_token,
+        operation: StorageFilesystemOperationV2::Read {
+            path: path.to_owned(),
+            offset: 0,
+            length: STORAGE_FILESYSTEM_MAX_IO_BYTES,
+        },
+    };
+    let request_bytes = serde_json::to_vec(&request).unwrap();
+    stream
+        .write_all(&u32::try_from(request_bytes.len()).unwrap().to_be_bytes())
+        .await
+        .unwrap();
+    stream.write_all(&request_bytes).await.unwrap();
+
+    // Keep the receiver undrained until the writer has returned Pending and
+    // revocation has acknowledged closure of the server side.
+    let timeout = std::time::Duration::from_secs(10);
+    let pending_bytes = tokio::time::timeout(timeout, pending)
+        .await
+        .expect("the socket writer returned Pending after sending body bytes")
+        .unwrap();
+    let receipt = tokio::time::timeout(
+        timeout,
+        revoke_lease(&kernel, &caller, true, lease.mount_id),
+    )
+    .await
+    .expect("revocation must close the backpressured writer")
+    .unwrap();
+    assert_eq!(receipt.mount_id(), lease.mount_id);
+
+    let response = build_response(
+        StorageFilesystemReplyVersion::V2,
+        request.request_id,
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Data(bytes)),
+    );
+    let body = response
+        .serialize_with(
+            |reply| serde_json::to_vec(&reply),
+            |reply| serde_json::to_vec(&reply),
+        )
+        .unwrap();
+    let mut frame = u32::try_from(body.len()).unwrap().to_be_bytes().to_vec();
+    frame.extend_from_slice(&body);
+    let mut received = Vec::new();
+    tokio::time::timeout(timeout, stream.read_to_end(&mut received))
+        .await
+        .expect("the peer observed EOF")
+        .unwrap();
+    assert!(received.len() > 4, "the admitted reply included body bytes");
+    assert_eq!(received.len(), frame.len() - pending_bytes);
+    assert!(
+        received.len() < frame.len(),
+        "the pending reply did not finish"
+    );
+    assert!(
+        frame.starts_with(&received),
+        "only the admitted frame prefix arrived"
+    );
+}

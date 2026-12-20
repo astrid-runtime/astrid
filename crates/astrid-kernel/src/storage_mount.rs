@@ -207,6 +207,8 @@ pub(crate) struct StorageMountLeaseState {
     connection_exit_test_gate: std::sync::Mutex<Option<Arc<WorkerTestGate>>>,
     #[cfg(all(test, unix))]
     reply_body_test_gate: std::sync::Mutex<Option<Arc<WorkerTestGate>>>,
+    #[cfg(all(test, unix))]
+    reply_write_pending: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<usize>>>,
     #[cfg(test)]
     mutation_test_gate: std::sync::Mutex<Option<Arc<WorkerTestGate>>>,
     #[cfg(test)]
@@ -419,6 +421,8 @@ async fn issue_bound_lease(
         connection_exit_test_gate: std::sync::Mutex::new(None),
         #[cfg(all(test, unix))]
         reply_body_test_gate: std::sync::Mutex::new(None),
+        #[cfg(all(test, unix))]
+        reply_write_pending: std::sync::Mutex::new(None),
         #[cfg(test)]
         mutation_test_gate: std::sync::Mutex::new(None),
         #[cfg(test)]

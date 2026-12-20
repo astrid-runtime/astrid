@@ -607,8 +607,22 @@ and wall-clock observations. A closed callback gate leaves the deadline
 unchanged. An invalid sample at an open gate expires the lease before
 the transport callback can run. The native work guard spans the expiry
 check and synchronous poll, and the expiry guard spans that poll.
-The proof relies on the native mutex and clock adapters, and OS delivery
-remains open.
+The proof relies on the native mutex and clock adapters. A successful
+Unix write poll accounts for the bytes the socket accepted. Those bytes
+can still be read from the peer's receive queue after revocation. The
+backpressure regression leaves the peer undrained, observes a pending
+body write after an admitted short write, revokes, and checks that the
+peer reads exactly the admitted prefix followed by EOF. This exercises
+one native scheduling boundary. The refinement over all transport
+schedules remains open.
+
+The pinned Windows named-pipe stack can report a write as accepted when
+Mio queues an overlapped operation. Tokio's pipe flush does not wait for
+its completion, and releasing the pipe wrapper can leave the submitted
+write in flight. Application-level poll admission therefore establishes
+the point of submission. Any future Windows delivery claim must also
+account for completion of the submitted bytes and handle lifetime.
+The public daemon currently refuses startup on Windows.
 Prior filesystem effects and their recovery follow the storage durability
 contract. The remaining refinement connects these runtime observations,
 including worker permit lifetimes, to the verified lease trace.
