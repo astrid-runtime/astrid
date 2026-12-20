@@ -16,6 +16,23 @@ pub(super) fn poll_live<T, F: FnOnce() -> T>(retired: bool, effect: F) -> (resul
 }
 
 
+/// Retain the same read guard that supplied the retirement observation
+/// until the synchronous effect has returned.
+#[expect(clippy::needless_pass_by_value, reason = "The synchronous poll owns the retirement read guard until return")]
+pub(super) fn poll_live_under_guard<Guard, Observe, Effect, T>(
+    guard: Guard, observe: Observe, effect: Effect,
+) -> (result: Option<T>)
+    where Observe: FnOnce(&Guard) -> bool, Effect: FnOnce() -> T,
+    requires observe.requires((&guard,)),
+        observe.ensures((&guard,), false) ==> effect.requires(()),
+    ensures
+        result matches Some(value) ==> observe.ensures((&guard,), false) && effect.ensures((), value),
+        result.is_none() ==> observe.ensures((&guard,), true),
+{
+    let retired = observe(&guard);
+    poll_live(retired, effect)
+}
+
 /// Select one asynchronous poll. A ready retirement observation takes
 /// precedence over the work future, which is polled only when retirement waits.
 pub(super) fn poll_retirement_first<C, T>(

@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "device session guard ignores the retirement it observes",
+        Path("crates/astrid-core/src/profile/device_sessions/phase.rs"),
+        lambda source: replace_once(
+            source,
+            "    let retired = observe(&guard);\n    poll_live(retired, effect)",
+            "    let retired = observe(&guard);\n    poll_live(false, effect)",
+        ),
+        Path("crates/astrid-core/src/profile/device_sessions/phase.rs"),
+    )
+    yield (
         "mount poll accepts a replaced profile registration",
         Path("verification/hosted_mount_socket_poll.rs"),
         lambda source: replace_once(

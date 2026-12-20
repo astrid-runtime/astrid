@@ -45,7 +45,15 @@ pub(crate) fn finish_mount_socket_observation<T, Poll>(
                         requires claimed == poll, !device_retired ==> claimed.requires(()),
                         ensures device_retired ==> result.is_none(),
                             !device_retired ==> (result matches Some(value) && poll.ensures((), value)),
-                    { crate::device_session_phase::poll_live(device_retired, claimed) },
+                    {
+                        crate::device_session_phase::poll_live_under_guard(
+                            device_retired,
+                            |signal: &bool| -> (retired: bool)
+                                ensures retired == *signal,
+                            { *signal },
+                            claimed,
+                        )
+                    },
                 );
             },
         );
