@@ -255,42 +255,69 @@ fn hosted_socket_requires_a_captured_uid_for_signed_output() {
 }
 
 #[test]
-fn partial_frame_cannot_resume_after_the_exact_device_session_retires() {
+fn pending_frame_cannot_resume_after_the_exact_device_session_retires() {
+    assert_pending_frame_stops_at_device_retirement(false);
+    assert_pending_frame_stops_at_device_retirement(true);
+}
+
+fn assert_pending_frame_stops_at_device_retirement(suspend_flush: bool) {
     let uid = PrincipalUid::from_bytes([1; 32]);
-    let identity = identity(uid);
+    let mut identity = identity(uid);
+    let device = astrid_core::profile::DeviceKey::new(
+        "a".repeat(64),
+        astrid_core::profile::DeviceScope::Full,
+        None,
+        0,
+    );
+    identity.device_key_id = Some(device.key_id.clone());
+    identity.registration = device.registration_id;
+    let target = astrid_core::profile::AuthConfig {
+        public_keys: vec![device],
+        ..Default::default()
+    }
+    .revocation_target(DeviceKeyId::new(identity.device_key_id.clone().unwrap()).unwrap())
+    .unwrap();
     let principals_live = Arc::new(Mutex::new(true));
     let authority = authority(&principals_live, uid);
     let sessions = DeviceSessions::default();
     let session = session_for(&sessions, &identity);
-    let key = DeviceKeyId::new(identity.device_key_id.clone().expect("signed identity"))
-        .expect("valid device key");
+    let mut replacement = identity.clone();
+    replacement.registration = Some("00000000-0000-0000-0000-000000000002".parse().unwrap());
+    let replacement_session = session_for(&sessions, &replacement);
     let backend_polls = Arc::new(AtomicUsize::new(0));
+    let flushes = Arc::new(AtomicUsize::new(0));
     let socket = RecordingSocket {
         live: Arc::clone(&principals_live),
         writes: Arc::clone(&backend_polls),
-        flushes: Arc::new(AtomicUsize::new(0)),
+        flushes: Arc::clone(&flushes),
         shutdowns: Arc::new(AtomicUsize::new(0)),
-        suspend_body: true,
-        suspend_flush: false,
+        suspend_body: !suspend_flush,
+        suspend_flush,
     };
-    let mut retire = pin!(sessions.retire(&identity.principal, &key));
+    let mut retire = pin!(sessions.retire_registration(&identity.principal, &target));
     let mut cx = Context::from_waker(Waker::noop());
     {
         let mut writer = ScopedWriter::new(socket, &identity, Some(&authority), Some(&session));
         let mut frame = pin!(crate::native::framing::write_frame(&mut writer, b"reply"));
         assert!(frame.as_mut().poll(&mut cx).is_pending());
         assert_eq!(backend_polls.load(Ordering::Relaxed), 2);
+        assert_eq!(flushes.load(Ordering::Relaxed), usize::from(suspend_flush));
         assert!(retire.as_mut().poll(&mut cx).is_pending());
         assert!(session.is_retired());
+        assert!(!replacement_session.is_retired());
         assert!(*principals_live.try_lock().expect("no guard across Pending"));
         let Poll::Ready(Err(error)) = frame.as_mut().poll(&mut cx) else {
-            panic!("the retired device must not continue writing");
+            panic!("the retired device must neither write nor flush");
         };
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(backend_polls.load(Ordering::Relaxed), 2);
+        assert_eq!(flushes.load(Ordering::Relaxed), usize::from(suspend_flush));
     }
     drop(session);
-    assert!(matches!(retire.as_mut().poll(&mut cx), Poll::Ready(Ok(()))));
+    let Poll::Ready(Ok(receipt)) = retire.as_mut().poll(&mut cx) else {
+        panic!("closing the retired session must complete its drain");
+    };
+    assert!(receipt.certifies_registration(&target));
 }
 
 #[tokio::test(start_paused = true)]

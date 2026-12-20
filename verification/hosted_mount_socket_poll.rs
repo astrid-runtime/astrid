@@ -46,4 +46,24 @@ pub(crate) fn finish_mount_socket_observation<T, Poll>(
     }
 }
 
+// The pending backend result and the next poll's authority are separate.
+// No authorization observed before Pending is carried into the second poll.
+fn pending_mount_flush_rechecks_session<Again>(
+    retry_scope: Result<bool, crate::native_profile_handoff::GatewayResponseAuthorization>,
+    retired_on_retry: bool, next_flush: Again,
+) -> (out: crate::native_transport_identity::ScopedPoll<Option<()>>)
+    where Again: FnOnce() -> Option<()>,
+    requires retry_scope == Ok(true) && !retired_on_retry ==> next_flush.requires(()),
+    ensures
+        out matches crate::native_transport_identity::ScopedPoll::Effect(status) ==>
+            retry_scope == Ok(true) && !retired_on_retry && next_flush.ensures((), status),
+        retired_on_retry && retry_scope == Ok(true) ==> out is Refused,
+{
+    let first = finish_mount_socket_observation(
+        Ok(true), false, false, || -> (status: Option<()>) ensures status == None { None },
+    );
+    assert(first matches crate::native_transport_identity::ScopedPoll::Effect(None));
+    finish_mount_socket_observation(retry_scope, retired_on_retry, false, next_flush)
+}
+
 }

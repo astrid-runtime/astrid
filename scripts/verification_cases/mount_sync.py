@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "pending mount flush reuses stale session liveness",
+        Path("verification/hosted_mount_socket_poll.rs"),
+        lambda source: replace_once(
+            source,
+            "    finish_mount_socket_observation(retry_scope, retired_on_retry, false, next_flush)",
+            "    finish_mount_socket_observation(retry_scope, false, false, next_flush)",
+        ),
+        Path("verification/hosted_mount_socket_poll.rs"),
+    )
+    yield (
         "mount socket disposition treats a refused kernel scope as released",
         Path("verification/hosted_mount_socket_poll.rs"),
         lambda source: replace_once(
