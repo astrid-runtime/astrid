@@ -46,11 +46,14 @@ def defects():
         ),
         (
             "restart swaps workspace and owner receipt bytes before deletion",
-            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs"),
             lambda text: replace_once(
-                text,
-                "[(workspace.0, Some(workspace.1)), (owner.0, Some(owner.1)),\n        shared, (launch.0, Some(launch.1))]",
-                "[(workspace.0, Some(owner.1)), (owner.0, Some(workspace.1)),\n        shared, (launch.0, Some(launch.1))]",
+                replace_once(
+                    text, "    let workspace_result = remove(workspace);",
+                    "    let workspace_result = remove((workspace.0, owner.1));",
+                ),
+                "    let owner_result = remove(owner);",
+                "    let owner_result = remove((owner.0, workspace.1));",
             ),
         ),
         (

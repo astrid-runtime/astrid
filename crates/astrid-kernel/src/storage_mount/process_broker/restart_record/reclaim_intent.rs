@@ -567,7 +567,7 @@ fn remove_unix_receipt_files(
 ) -> io::Result<()> {
     use super::ProviderRole;
 
-    for (leaf, bytes) in super::super::restart_identity::reclaim_receipt_targets(
+    super::super::projection_release::remove_reclaim_receipts(
         (
             ProviderRole::Workspace.receipt_name(),
             receipts.workspace.as_slice(),
@@ -576,13 +576,12 @@ fn remove_unix_receipt_files(
             ProviderRole::Owner.receipt_name(),
             receipts.owner.as_slice(),
         ),
-        (
-            ProviderRole::Shared.receipt_name(),
-            receipts.shared.as_deref(),
-        ),
+        receipts
+            .shared
+            .as_deref()
+            .map(|bytes| (ProviderRole::Shared.receipt_name(), bytes)),
         (super::RECORD_NAME, receipts.launch.as_slice()),
-    ) {
-        if let Some(bytes) = bytes {
+        |(leaf, bytes)| {
             super::super::restart_identity::mutate_recorded_child(
                 retired,
                 record.root_identity,
@@ -592,9 +591,9 @@ fn remove_unix_receipt_files(
                 |(directory, parent, name, expected)| {
                     platform_fs::remove_matching_private_file(directory, parent, name, expected)
                 },
-            )?;
-        }
-    }
+            )
+        },
+    )?;
     verify_mount_boundary()?;
     if !platform_fs::observe_private_directory_inventory(retired, record.root_identity, &[])? {
         return Err(io::Error::new(

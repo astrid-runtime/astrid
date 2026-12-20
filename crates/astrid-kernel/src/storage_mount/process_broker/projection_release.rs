@@ -230,4 +230,43 @@ pub(super) fn remove_closed_projection(cleanup_ok: bool, matches_cache: bool) ->
     cleanup_ok && matches_cache
 }
 
+/// Remove each selected name with its exact saved bytes, in receipt order.
+#[cfg(any(target_os = "linux", target_os = "macos", verus_keep_ghost))]
+pub(super) fn remove_reclaim_receipts<N, B, E, Remove>(
+    workspace: (N, B), owner: (N, B), shared: Option<(N, B)>, launch: (N, B),
+    remove: Remove,
+) -> (result: Result<(), E>)
+    where Remove: Fn((N, B)) -> Result<(), E>,
+    requires remove.requires((workspace,)), remove.requires((owner,)),
+        shared matches Some(receipt) ==> remove.requires((receipt,)),
+        remove.requires((launch,)),
+    ensures result.is_ok() ==>
+        (exists|out: Result<(), E>| out.is_ok() && remove.ensures((workspace,), out))
+        && (exists|out: Result<(), E>| out.is_ok() && remove.ensures((owner,), out))
+        && remove.ensures((launch,), result)
+        && (shared matches Some(receipt) ==>
+            (exists|out: Result<(), E>| out.is_ok() && remove.ensures((receipt,), out))),
+{
+    let workspace_result = remove(workspace);
+    assert(remove.ensures((workspace,), workspace_result));
+    let ghost workspace_outcome = workspace_result;
+    workspace_result?;
+    assert(workspace_outcome.is_ok());
+    let owner_result = remove(owner);
+    assert(remove.ensures((owner,), owner_result));
+    let ghost owner_outcome = owner_result;
+    owner_result?;
+    assert(owner_outcome.is_ok());
+    if let Some(receipt) = shared {
+        let shared_result = remove(receipt);
+        assert(remove.ensures((receipt,), shared_result));
+        let ghost shared_outcome = shared_result;
+    shared_result?;
+    assert(shared_outcome.is_ok());
+    }
+    let result = remove(launch);
+    assert(remove.ensures((launch,), result));
+    result
+}
+
 }

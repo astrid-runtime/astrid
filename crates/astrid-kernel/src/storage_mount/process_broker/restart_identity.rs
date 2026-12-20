@@ -752,21 +752,6 @@ pub(super) fn reclaim_child_targets<N, I>(
     [(workspace.0, Some(workspace.1)), (owner.0, Some(owner.1)), shared]
 }
 
-/// Preserve each receipt's name and bytes, including the optional shared role.
-#[cfg(any(target_os = "linux", target_os = "macos", verus_keep_ghost))]
-pub(super) fn reclaim_receipt_targets<N, B>(
-    workspace: (N, B), owner: (N, B), shared: (N, Option<B>), launch: (N, B),
-) -> (targets: [(N, Option<B>); 4])
-    ensures
-        targets@[0] == (workspace.0, Some(workspace.1)),
-        targets@[1] == (owner.0, Some(owner.1)),
-        targets@[2] == shared,
-        targets@[3] == (launch.0, Some(launch.1)),
-{
-    [(workspace.0, Some(workspace.1)), (owner.0, Some(owner.1)),
-        shared, (launch.0, Some(launch.1))]
-}
-
 /// Persist completion only when the moved root contains the exact retained records.
 #[cfg(any(all(windows, test), verus_keep_ghost))]
 pub(super) fn may_record_mountpoints_removed(exact_inventory: bool) -> (permitted: bool)

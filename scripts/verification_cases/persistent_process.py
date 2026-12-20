@@ -313,6 +313,12 @@ def defects():
     )
     projection_release = Path("crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs")
     yield (
+        "reclaim retirement skips removing the saved launch receipt",
+        projection_release,
+        lambda source: replace_once(source, "    let result = remove(launch);", "    let result = Ok(());"),
+        projection_release,
+    )
+    yield (
         "projection interruption loses its selected retry destination",
         projection_release,
         lambda source: replace_once(
