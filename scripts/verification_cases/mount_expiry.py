@@ -65,6 +65,16 @@ def consumer_defects():
         Path("verification/hosted_mount_listener.rs"),
     )
     yield (
+        "withheld mount reply may surface an ungated transport result",
+        LEASE_CALLBACK,
+        lambda source: replace_once(
+            source,
+            "    ensures result == match observed {\n        Some(value) => value,\n        None => None,\n    },",
+            "    ensures true,",
+        ),
+        Path("verification/hosted_mount_reply_expiry.rs"),
+    )
+    yield (
         "mounted reply accepts a flush using a different deadline observation",
         Path("verification/hosted_mount_reply.rs"),
         lambda source: replace_once(

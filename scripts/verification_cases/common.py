@@ -456,6 +456,7 @@ INPUTS = [
     Path("verification/hosted_mount_sync_worker.rs"),
     Path("verification/hosted_sync_drain_trace.rs"),
     Path("verification/hosted_mount_reply_progress.rs"),
+    Path("verification/hosted_mount_reply_expiry.rs"),
     Path("verification/hosted_mount_retirement_receipts.rs"),
     Path("verification/hosted_mount_revoke_reply.rs"),
     Path("verification/hosted_mount_admission.rs"),

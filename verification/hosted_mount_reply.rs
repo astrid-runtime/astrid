@@ -1,5 +1,8 @@
 //! Native mount callback reply binding, framing, and expiry.
 
+#[path = "hosted_mount_reply_expiry.rs"]
+mod hosted_mount_reply_expiry;
+
 use crate::storage_callback;
 use vstd::prelude::*;
 

@@ -1,0 +1,97 @@
+//! Result-bearing mount replies after the lease deadline has closed.
+use crate::runtime_work_state::State;
+use crate::storage_callback::{self, IdleDeadline};
+use vstd::prelude::*;
+
+verus! {
+
+// Route one result-bearing transport poll through the live-lease check.
+fn route_live_reply_poll<Poll: FnOnce() -> u64>(live: bool, poll: Poll) -> (routed: Option<u64>)
+    requires live ==> poll.requires(()),
+    ensures
+        routed.is_some() == live,
+        routed matches Some(value) ==> poll.ensures((), value),
+{
+    storage_callback::poll_reply(
+        true,
+        poll,
+        |selected: Poll| -> (out: Option<u64>)
+            requires live ==> selected.requires(()),
+            ensures
+                out.is_some() == live,
+                out matches Some(value) ==> selected.ensures((), value),
+        { if live { Some(selected()) } else { None } },
+    )
+}
+
+// The native reply poll samples the deadline inside the open-gate call and
+// routes a result-bearing transport poll through the live-lease check. The
+// deadline travels by value because this Verus release rejects closures that
+// capture a mutable reference. A sealed gate returns without sampling.
+//
+// Once the deadline has closed, every later clock sample withholds the
+// transport poll, which becomes the adapter's terminal denial. The poll
+// carries a false precondition, so verifying this theorem shows that no
+// later sample can reach it.
+fn closed_lease_withholds_every_result_bearing_poll(
+    gate: &State,
+    deadline: &mut IdleDeadline<u64>,
+    denial: u64,
+    samples: &[(bool, Option<u64>)],
+) -> (refused: usize)
+    requires old(deadline).monotonic.is_none(),
+    ensures
+        refused == samples.len(),
+        final(deadline).monotonic.is_none(),
+        final(deadline).epoch_secs == old(deadline).epoch_secs,
+{
+    use crate::storage_callback::{finish_reply_poll, transport_poll_result};
+    let ghost initial_epoch = deadline.epoch_secs;
+    let mut refused = 0;
+    let mut i = 0;
+    while i < samples.len()
+        invariant
+            i <= samples.len(),
+            refused == i,
+            deadline.monotonic.is_none(),
+            deadline.epoch_secs == initial_epoch,
+        decreases samples.len() - i,
+    {
+        let (within_idle, now) = samples[i];
+        let cutoff = deadline.monotonic;
+        let expires = deadline.epoch_secs;
+        let probed = gate.while_open(
+            || -> (out: (Option<u64>, IdleDeadline<u64>))
+                requires cutoff.is_none(),
+                ensures out.0.is_none(), out.1.monotonic.is_none(), out.1.epoch_secs == expires,
+            {
+                let mut sampled = IdleDeadline { monotonic: cutoff, epoch_secs: expires };
+                let live = sampled.observe(within_idle, now);
+                assert(!live);
+                let routed = route_live_reply_poll(
+                    live,
+                    || -> (out: u64) requires false { denial },
+                );
+                (routed, sampled)
+            },
+        );
+        let observed = match probed {
+            Some((routed, sampled)) => {
+                *deadline = sampled;
+                Some(routed)
+            },
+            None => None,
+        };
+        let held = finish_reply_poll(observed);
+        assert(held.is_none());
+        let result = transport_poll_result(held, || -> (out: u64) ensures out == denial {
+            denial
+        });
+        assert(result == denial);
+        refused += 1;
+        i += 1;
+    }
+    refused
+}
+
+}
