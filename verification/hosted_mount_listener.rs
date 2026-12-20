@@ -174,6 +174,153 @@ fn observed_expiry_survives_later_clock_renewals(
     state
 }
 
+// The native lease samples its idle deadline while holding the callback
+// gate's critical section, and counts a permit only when that sample is
+// live. This model orders the sample before the gate. The lock production
+// holds removes the interleavings admitted here, and each of them only
+// removes permits, so a refusal proved here holds for the locked section.
+fn callback_admission_samples_the_idle_deadline(
+    gate: &mut crate::runtime_work_state::State,
+    deadline: &mut storage_callback::IdleDeadline<u64>,
+    lease: u64,
+    within_idle: bool,
+    now: Option<u64>,
+) -> (observed: (bool, Option<u64>))
+    ensures
+        observed.0 == (old(deadline).monotonic.is_some()
+            && (storage_callback::ClockObservation {
+                within_idle, now, expires: old(deadline).epoch_secs,
+            }).valid()),
+        old(deadline).monotonic.is_none() ==> !observed.0 && observed.1.is_none(),
+        observed.1.is_some() ==> !old(gate).parts().0
+            && old(gate).parts().1 < usize::MAX
+            && observed.0,
+        observed.1 matches Some(value) ==> value == lease,
+        final(gate).parts().0 == old(gate).parts().0,
+        final(gate).parts().1 as int == old(gate).parts().1 as int
+            + if observed.1.is_some() { 1int } else { 0int },
+        final(deadline).epoch_secs == old(deadline).epoch_secs,
+        final(deadline).monotonic == if observed.0 { old(deadline).monotonic } else { None },
+        !old(gate).parts().0 && old(gate).parts().1 < usize::MAX
+            ==> observed.0 == observed.1.is_some(),
+{
+    let live = deadline.observe(within_idle, now);
+    let permit = gate.admit_permit(
+        || -> (sampled: bool) ensures sampled == live { live },
+        || -> (minted: u64) ensures minted == lease { lease },
+    );
+    (live, permit)
+}
+
+// Once the idle deadline has closed, no later clock sample can obtain a
+// callback or effect permit from this lease. The gate counts nothing new.
+fn expired_lease_refuses_every_later_admission(
+    gate: &mut crate::runtime_work_state::State,
+    deadline: &mut storage_callback::IdleDeadline<u64>,
+    lease: u64,
+    samples: &[(bool, Option<u64>)],
+) -> (admitted: usize)
+    requires old(deadline).monotonic.is_none(),
+    ensures
+        admitted == 0,
+        final(deadline).monotonic.is_none(),
+        final(deadline).epoch_secs == old(deadline).epoch_secs,
+        final(gate).parts() == old(gate).parts(),
+{
+    let ghost initial_gate = gate.parts();
+    let ghost initial_epoch = deadline.epoch_secs;
+    let mut admitted = 0;
+    let mut i = 0;
+    while i < samples.len()
+        invariant
+            i <= samples.len(),
+            admitted == 0,
+            deadline.monotonic.is_none(),
+            deadline.epoch_secs == initial_epoch,
+            gate.parts() == initial_gate,
+        decreases samples.len() - i,
+    {
+        let (within_idle, now) = samples[i];
+        let (live, permit) = callback_admission_samples_the_idle_deadline(
+            gate, deadline, lease, within_idle, now,
+        );
+        assert(!live);
+        assert(permit.is_none());
+        i += 1;
+    }
+    admitted
+}
+
+// The listener's expiry tick probes the same deadline through its gate.
+// After the deadline closes, every later probe ends the listener, so the
+// accept loop exits and releases its pending transport before sealing.
+fn expired_lease_ends_the_listener_on_every_later_probe(
+    gate: &crate::runtime_work_state::State,
+    deadline: &mut storage_callback::IdleDeadline<u64>,
+    lease: u64,
+    samples: &[(bool, Option<u64>)],
+) -> (exits: usize)
+    requires old(deadline).monotonic.is_none(),
+    ensures
+        exits == samples.len(),
+        final(deadline).monotonic.is_none(),
+        final(deadline).epoch_secs == old(deadline).epoch_secs,
+{
+    let ghost initial_epoch = deadline.epoch_secs;
+    let mut exits = 0;
+    let mut i = 0;
+    while i < samples.len()
+        invariant
+            i <= samples.len(),
+            exits == i,
+            deadline.monotonic.is_none(),
+            deadline.epoch_secs == initial_epoch,
+        decreases samples.len() - i,
+    {
+        let (within_idle, now) = samples[i];
+        // The sample precedes the gate here; a sealed gate reports dead.
+        let live = deadline.observe(within_idle, now);
+        let probed = gate.while_open(|| -> (out: bool) ensures out == live { live });
+        let is_live = probed == Some(true);
+        assert(!is_live);
+        if crate::mount_retirement::expiry_ends_listener(
+            &lease,
+            |selected: &u64| -> (out: bool) ensures out == is_live { is_live },
+        ) {
+            exits += 1;
+        }
+        i += 1;
+    }
+    exits
+}
+
+// A live lease with an open gate receives exactly one permit for its
+// identity, and the successful sample leaves its deadline open.
+fn live_lease_admits_exactly_one_callback_permit(
+    gate: &mut crate::runtime_work_state::State,
+    deadline: &mut storage_callback::IdleDeadline<u64>,
+    lease: u64,
+    cutoff: u64,
+    expires: u64,
+    now: u64,
+) -> (permit: Option<u64>)
+    requires
+        old(gate).parts() == (false, 0usize),
+        old(deadline).monotonic == Some(cutoff),
+        old(deadline).epoch_secs == expires,
+        now <= expires,
+    ensures
+        permit == Some(lease),
+        final(gate).parts() == (false, 1usize),
+        final(deadline).monotonic == Some(cutoff),
+        final(deadline).epoch_secs == expires,
+{
+    let (live, permit) = callback_admission_samples_the_idle_deadline(
+        gate, deadline, lease, true, Some(now),
+    );
+    permit
+}
+
 fn expired_listener_releases_its_pending_accept_before_sealing(
     lease: u64, pending: u64, live: bool,
 ) -> (outcome: Option<u64>)

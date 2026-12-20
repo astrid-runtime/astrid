@@ -36,6 +36,16 @@ def consumer_defects():
         ),
     )
     yield (
+        "expired mount lease may reopen a closed idle deadline",
+        LEASE_CALLBACK,
+        lambda source: replace_once(
+            source,
+            "            final(self).monotonic == if live { old(self).monotonic } else { None },",
+            "",
+        ),
+        Path("verification/hosted_mount_listener.rs"),
+    )
+    yield (
         "mounted reply accepts a flush using a different deadline observation",
         Path("verification/hosted_mount_reply.rs"),
         lambda source: replace_once(
