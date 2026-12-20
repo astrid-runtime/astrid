@@ -208,7 +208,7 @@ fn poll_mount_reply_wake<T:Copy>(
         && held.epoch_secs == deadline.epoch_secs && ready == wake.ready,
 {
     if wake.cancelled || wake.sealed || wake.cutoff != deadline.epoch_secs { return None; }
-    gate.while_open(|| -> (out:Option<(Option<Result<T,u8>>,storage_callback::IdleDeadline<u64>)>)
+    let observed = gate.while_open(|| -> (out:Option<(Option<Result<T,u8>>,storage_callback::IdleDeadline<u64>)>)
         ensures out matches Some((ready,held)) ==> wake.permits()
             && deadline.monotonic.is_some() && held.monotonic == deadline.monotonic
             && held.epoch_secs == deadline.epoch_secs && ready == wake.ready,
@@ -221,7 +221,14 @@ fn poll_mount_reply_wake<T:Copy>(
             || -> (observed:Option<Result<T,u8>>) ensures observed == wake.ready { wake.ready },
         )?;
         Some((observed,held))
-    })?
+    });
+    let admitted = storage_callback::finish_reply_poll(observed);
+    storage_callback::transport_poll_result(
+        match admitted { Some(value) => Some(Some(value)), None => None },
+        || -> (denied:Option<(Option<Result<T,u8>>,storage_callback::IdleDeadline<u64>)>)
+            ensures denied.is_none()
+        { None },
+    )
 }
 
 // Count only return values from consumed write observations. A Pending poll
