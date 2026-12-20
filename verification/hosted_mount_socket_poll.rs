@@ -1,5 +1,6 @@
 //! Mount socket outcomes at the kernel scope and device session boundary.
 use vstd::prelude::*;
+use vstd::string::StringSliceAdditionalSpecFns;
 
 use crate::native_profile_handoff::GatewayResponseAuthorization;
 use crate::native_transport_identity::WriteScopeOutcome;
@@ -125,10 +126,11 @@ fn mount_profile_snapshot_decision<Guard, Check>(
 // A release is possible only while the matching directory view and exact
 // profile view are both retained by the kernel handoff.
 fn poll_under_mount_binding_and_profile<'a, Retirement, Binding, Snapshot, FenceView, Contains, Observe, Check, Lookup, Poll, T>(
-    retirement: Retirement, contains: Contains, binding: Binding, alias: &'a [u8], uid: &'a [u8; 32], observe: Observe,
+    retirement: Retirement, contains: Contains, binding: Binding, principal: &'a str, alias: &'a [u8], uid: &'a [u8; 32], observe: Observe,
     snapshot: Result<Snapshot, crate::SnapshotGuardError>, check: Check,
     rows: &'a [crate::hosted_device_profile::Registration], enabled: bool, keypair: bool,
     fingerprint: &'a str, generation: Option<u128>,
+    session_principal: &'a str, session_fingerprint: &'a str, session_generation: Option<u128>,
     fence: &'a FenceView, Ghost(fenced): Ghost<Set<([u8; 32], Seq<char>, Option<u128>)>>,
     lookup: Lookup, retired: bool, retrying: bool, poll: Poll,
 ) -> (result: crate::native_transport_identity::ScopedPoll<T>)
@@ -139,6 +141,7 @@ fn poll_under_mount_binding_and_profile<'a, Retirement, Binding, Snapshot, Fence
         Lookup: FnOnce(&'a FenceView, &'a [u8; 32], &'a str, Option<u128>) -> bool,
         Poll: FnOnce() -> T,
     requires
+        alias@ == principal.spec_bytes(),
         contains.requires((&retirement, alias)),
         observe.requires((&binding,)),
         snapshot matches Ok(view) ==> check.requires((&view,)),
@@ -149,15 +152,22 @@ fn poll_under_mount_binding_and_profile<'a, Retirement, Binding, Snapshot, Fence
     ensures result matches crate::native_transport_identity::ScopedPoll::Effect(out) ==>
         !retired && poll.ensures((), out)
         && contains.ensures((&retirement, alias), false)
+        && principal@ == session_principal@ && fingerprint@ == session_fingerprint@
+        && generation == session_generation
         && (exists|forward: Option<&'a [u8; 32]>, reverse: Option<&'a [u8]>|
             #[trigger] observe.ensures((&binding,), (forward, reverse))
             && (forward matches Some(owner) && owner@ == uid@)
-            && (reverse matches Some(name) && name@ == alias@))
+            && (reverse matches Some(name) && name@ == principal.spec_bytes()))
         && (exists|view: Snapshot| snapshot == Ok(view) && #[trigger] check.ensures((&view,), Some(true)))
         && enabled && keypair
         && (exists|i: int| crate::hosted_device_profile::eligible(rows@, fingerprint, generation, i))
         && !fenced.contains((*uid, fingerprint@, generation)),
 {
+    if !crate::native_transport_identity::matches_session(
+        principal, Some(fingerprint), generation, session_principal, session_fingerprint, session_generation,
+    ) {
+        return crate::native_transport_identity::ScopedPoll::Refused;
+    }
     let Some(unfenced) = crate::principal_fences::retain_unfenced(retirement, alias, contains) else {
         return finish_mount_socket_observation(
             Err(GatewayResponseAuthorization::Refused), retired, retrying, poll,

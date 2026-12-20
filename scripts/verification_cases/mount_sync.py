@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "mount socket uses a session from another registration generation",
+        Path("verification/hosted_mount_socket_poll.rs"),
+        lambda source: replace_once(
+            source,
+            "principal, Some(fingerprint), generation, session_principal, session_fingerprint, session_generation,",
+            "principal, Some(fingerprint), generation, session_principal, session_fingerprint, generation,",
+        ),
+        Path("verification/hosted_mount_socket_poll.rs"),
+    )
+    yield (
         "device session guard ignores the retirement it observes",
         Path("crates/astrid-core/src/profile/device_sessions/phase.rs"),
         lambda source: replace_once(
