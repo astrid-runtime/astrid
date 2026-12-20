@@ -294,6 +294,43 @@ fn expired_lease_ends_the_listener_on_every_later_probe(
     exits
 }
 
+// A connection accepted before expiry loses its authority at the next
+// request. Dispatch probes liveness before admission, so once the deadline
+// has closed every request is stale, whatever its operation, and the
+// credential matcher is never consulted.
+fn expired_lease_refuses_every_dispatched_request<Match: FnOnce() -> bool>(
+    gate: &crate::runtime_work_state::State,
+    deadline: &mut storage_callback::IdleDeadline<u64>,
+    request: (u64, u64, bool, crate::storage_filesystem::StorageFilesystemOperationV1),
+    credential_matches: Match,
+    within_idle: bool,
+    now: Option<u64>,
+) -> (admission: crate::storage_callback::Admission<
+    u64,
+    crate::storage_filesystem::StorageFilesystemOperationV1,
+>)
+    requires old(deadline).monotonic.is_none(),
+    ensures
+        admission is Stale,
+        !(admission is Accepted),
+        final(deadline).monotonic.is_none(),
+        final(deadline).epoch_secs == old(deadline).epoch_secs,
+{
+    // The sample precedes the gate here; a sealed gate reports dead.
+    let live = deadline.observe(within_idle, now);
+    assert(!live);
+    let probed = gate.while_open(|| -> (out: bool) ensures out == live { live });
+    let is_live = probed == Some(true);
+    assert(!is_live);
+    let authenticated = crate::storage_callback::authenticates_live_lease(
+        is_live, credential_matches,
+    );
+    assert(!authenticated);
+    crate::storage_callback::admit_request(
+        request.0, request.1, is_live, authenticated, request.2, request.3,
+    ).1
+}
+
 // A live lease with an open gate receives exactly one permit for its
 // identity, and the successful sample leaves its deadline open.
 fn live_lease_admits_exactly_one_callback_permit(

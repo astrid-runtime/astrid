@@ -46,6 +46,16 @@ def consumer_defects():
         Path("verification/hosted_mount_listener.rs"),
     )
     yield (
+        "mount liveness probe may report a sample the gate never took",
+        Path("crates/astrid-kernel/src/runtime_work/state.rs"),
+        lambda source: replace_once(
+            source,
+            "            !self.parts().0 ==> (result matches Some(value) && poll.ensures((), value)),",
+            "            !self.parts().0 ==> result.is_some(),",
+        ),
+        Path("verification/hosted_mount_listener.rs"),
+    )
+    yield (
         "mounted reply accepts a flush using a different deadline observation",
         Path("verification/hosted_mount_reply.rs"),
         lambda source: replace_once(
