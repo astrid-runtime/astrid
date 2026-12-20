@@ -535,7 +535,11 @@ fn poll_native_retirement_socket<T, Poll>(scope_live: bool, retired: bool, poll:
 {
     let mut pending = Some(poll);
     let mut outcome = None;
-    if !scope_live { return None; }
+    if !scope_live {
+        let observed = crate::native_transport_identity::finish_scoped_poll(false, true, false, outcome);
+        assert(observed is Refused);
+        return None;
+    }
     crate::native_transport_identity::poll_once_under_device_guard(
         &mut pending, &mut outcome,
         |effect: Poll| -> (out: Option<T>)
@@ -551,7 +555,10 @@ fn poll_native_retirement_socket<T, Poll>(scope_live: bool, retired: bool, poll:
         |_unused: Poll| -> (out: Option<T>) { None },
     );
     assert(outcome == first);
-    outcome
+    match crate::native_transport_identity::finish_scoped_poll(false, pending.is_some(), false, outcome) {
+        crate::native_transport_identity::ScopedPoll::Effect(result) => Some(result),
+        _ => None,
+    }
 }
 
 /// Flush only after all bytes of the correlated retirement frame were accepted.

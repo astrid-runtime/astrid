@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "native frame poll retries after its permitted wait",
+        Path("crates/astrid-uplink/src/native/transport_identity.rs"),
+        lambda source: replace_once(
+            source,
+            "    if retry_profile_contention(contended, untouched, retrying) {",
+            "    if retry_profile_contention(contended, untouched, false) {",
+        ),
+        Path("crates/astrid-uplink/src/native/transport_identity.rs"),
+    )
+    yield (
         "sync frame completion loses the checked reply length",
         Path("verification/hosted_mount_sync_worker.rs"),
         lambda source: replace_once(

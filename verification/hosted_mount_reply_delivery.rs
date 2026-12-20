@@ -248,7 +248,10 @@ pub(crate) fn write_scoped_mount_reply<'a>(
             return Some((frame, used));
         }
         let MountWritePoll::Scoped { scope_live, device_live, accepted } = polls[used] else {
-            if !crate::native_transport_identity::retry_profile_contention(true, true, retrying) {
+            if !matches!(
+                crate::native_transport_identity::finish_scoped_poll::<()>(true, true, retrying, None),
+                crate::native_transport_identity::ScopedPoll::RetryProfile,
+            ) {
                 return None;
             }
             proof {
@@ -349,7 +352,10 @@ pub(crate) fn flush_scoped_mount_reply(
         assert(sample == polls@[index as int]);
         match sample {
             MountFlushPoll::ProfileContended => {
-                if !crate::native_transport_identity::retry_profile_contention(true, true, retrying) {
+                if !matches!(
+                    crate::native_transport_identity::finish_scoped_poll::<()>(true, true, retrying, None),
+                    crate::native_transport_identity::ScopedPoll::RetryProfile,
+                ) {
                     return None;
                 }
                 retrying = true;

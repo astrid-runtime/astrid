@@ -317,38 +317,40 @@ impl<'a, W> ScopedWriter<'a, W> {
                         },
                     );
                 };
-                if let Some(capability) = capability {
+                let contended = if let Some(capability) = capability {
                     let Some(audit_scope) = audit_scope else {
                         trace_refusal("missing audit scope");
                         return refused();
                     };
                     audit_scope(principal, *uid, *stamp, capability, &mut poll);
+                    false
                 } else {
-                    let check = scope(principal, *uid, *stamp, &mut poll);
-                    if transport_identity::retry_profile_contention(
-                        check == WriteScopeOutcome::ProfileContended,
-                        operation.is_some(),
-                        retrying,
-                    ) {
-                        // Retry only the untouched socket poll. No authority guard
-                        // or handler execution crosses this asynchronous wait.
-                        // Match the hosted HTTP handoff's one scheduler delay.
+                    scope(principal, *uid, *stamp, &mut poll) == WriteScopeOutcome::ProfileContended
+                };
+                let untouched = operation.is_some();
+                match transport_identity::finish_scoped_poll(
+                    contended, untouched, retrying, outcome,
+                ) {
+                    transport_identity::ScopedPoll::Effect(result) => result,
+                    transport_identity::ScopedPoll::RetryProfile => {
+                        // Retry only the untouched poll. Scope and device guards
+                        // have already been dropped before this scheduler delay.
                         let mut delay = Box::pin(tokio::time::sleep(Duration::from_millis(1)));
                         if delay.as_mut().poll(cx).is_ready() {
                             cx.waker().wake_by_ref();
                         }
                         self.contention_retry = Some(delay);
-                        return Poll::Pending;
-                    }
+                        Poll::Pending
+                    },
+                    transport_identity::ScopedPoll::Refused => {
+                        trace_refusal(if untouched {
+                            "kernel scope"
+                        } else {
+                            "bound device session"
+                        });
+                        refused()
+                    },
                 }
-                if outcome.is_none() {
-                    trace_refusal(if operation.is_some() {
-                        "kernel scope"
-                    } else {
-                        "bound device session"
-                    });
-                }
-                outcome.unwrap_or_else(refused)
             },
         }
     }

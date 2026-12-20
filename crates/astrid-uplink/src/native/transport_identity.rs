@@ -83,6 +83,33 @@ pub(super) fn retry_profile_contention(contended: bool, untouched: bool, retryin
     contended && untouched && !retrying
 }
 
+pub(super) enum ScopedPoll<T> {
+    Effect(T),
+    RetryProfile,
+    Refused,
+}
+
+/// Keep the backend result separate from a scheduler retry or an authority refusal.
+pub(super) fn finish_scoped_poll<T>(
+    contended: bool, untouched: bool, retrying: bool, outcome: Option<T>,
+) -> (pending: ScopedPoll<T>)
+    requires untouched ==> outcome.is_none(),
+    ensures match pending {
+        ScopedPoll::Effect(result) => outcome == Some(result) && !untouched,
+        ScopedPoll::RetryProfile => contended && untouched && !retrying,
+        ScopedPoll::Refused => outcome.is_none() && !(contended && untouched && !retrying),
+    },
+{
+    if retry_profile_contention(contended, untouched, retrying) {
+        ScopedPoll::RetryProfile
+    } else {
+        match outcome {
+            Some(result) => ScopedPoll::Effect(result),
+            None => ScopedPoll::Refused,
+        }
+    }
+}
+
 /// Consume the pending effect so a scope cannot poll it twice.
 pub(super) fn take_poll<F>(operation: &mut Option<F>) -> (claimed: Option<F>)
     ensures claimed == *old(operation), final(operation).is_none(),
