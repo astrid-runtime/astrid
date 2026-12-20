@@ -614,8 +614,11 @@ requires a live deadline. The modeled flush carries a full-frame
 witness and checks authority for the selected lease again. The stale
 notice composition rejects a count from any write observation with
 a closed gate, including when the full frame would fit. The native
-writer checks these fences before each transport poll. Matching the
-modeled observations to native scheduling remains open.
+writer checks these fences before each transport poll. Ordinary
+refusal traces use the live-deadline write and flush model. Only an
+admitted completed flush returns the issuing lease. Pending polls add
+no bytes, and a denied or interrupted flush returns no acknowledgement.
+Matching the modeled observations to native scheduling remains open.
 The proof assumes native hash and token generation behavior and correctness
 of the constant-time comparison.
 After acknowledgement, the old gate remains sealed and empty for any

@@ -164,7 +164,7 @@ struct MountReplyRenewal {
     next: Option<(u64,u64)>,
 }
 
-struct MountReplyWake<T> {
+pub(crate) struct MountReplyWake<T> {
     renewals: Vec<MountReplyRenewal>,
     cutoff: u64,
     cancelled: bool,
@@ -175,7 +175,11 @@ struct MountReplyWake<T> {
 }
 
 impl<T> MountReplyWake<T> {
-    spec fn permits(&self) -> bool {
+    pub(crate) closed spec fn completion(&self) -> Option<Result<T,u8>> {
+        self.ready
+    }
+
+    pub(crate) closed spec fn permits(&self) -> bool {
         !self.cancelled && !self.sealed && (storage_callback::ClockObservation {
             within_idle: self.within_idle, now: self.now, expires:self.cutoff,
         }).valid()
@@ -233,7 +237,7 @@ fn poll_mount_reply_wake<T:Copy>(
 
 // Count only return values from consumed write observations. A Pending poll
 // contributes no bytes. A terminal observation is excluded by the caller.
-spec fn reply_progress(writes: Seq<MountReplyWake<usize>>, consumed: nat) -> nat
+pub(crate) closed spec fn reply_progress(writes: Seq<MountReplyWake<usize>>, consumed: nat) -> nat
     recommends consumed <= writes.len(),
     decreases consumed,
 {
@@ -248,7 +252,7 @@ spec fn reply_progress(writes: Seq<MountReplyWake<usize>>, consumed: nat) -> nat
 
 // Each wake is gated before it can advance the cursor. The flush uses the
 // same gate and deadline even if earlier wakes had already sent every byte.
-fn flush_mount_reply_wakes(
+pub(crate) fn flush_mount_reply_wakes(
     gate: &mut crate::runtime_work_state::State,
     initial_deadline: storage_callback::IdleDeadline<u64>,
     prefix: &[u8; 4], body: &[u8], writes: &[MountReplyWake<usize>], flushes: &[MountReplyWake<()>],
@@ -267,16 +271,16 @@ fn flush_mount_reply_wakes(
             &&& flushes@.len() > 0
             &&& forall|i: int| 0 <= i < flushes@.len() ==>
                 (#[trigger] flushes@[i]).permits()
-                && flushes@[i].ready == if i + 1 == flushes@.len() { Some(Ok(())) } else { None }
+                && flushes@[i].completion() == if i + 1 == flushes@.len() { Some(Ok(())) } else { None }
             &&& forall|i: int| 0 <= i < writes@.len()
                 ==> (#[trigger] writes@[i]).permits()
-                    && !(writes@[i].ready matches Some(Err(_)))
+                    && !(writes@[i].completion() matches Some(Err(_)))
         },
         result.0 matches Err(error) ==>
             (exists|i:int| 0 <= i < writes@.len()
-                && (#[trigger] writes@[i]).permits() && writes@[i].ready == Some(Err(error)))
+                && (#[trigger] writes@[i]).permits() && writes@[i].completion() == Some(Err(error)))
             || (exists|i:int| 0 <= i < flushes@.len()
-                && (#[trigger] flushes@[i]).permits() && flushes@[i].ready == Some(Err(error))),
+                && (#[trigger] flushes@[i]).permits() && flushes@[i].completion() == Some(Err(error))),
 {
     let mut cursor = storage_callback::ReplyCursor::new(prefix,body);
     let mut deadline = initial_deadline;

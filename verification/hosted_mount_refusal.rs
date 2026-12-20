@@ -298,4 +298,40 @@ fn flush_stale_refusal_after_gated_writes<R, Flush>(
 }
 
 
+// For an encoded refusal that requires liveness, replay all write and
+// flush observations through the same gate, deadline and frame cursor.
+fn flush_live_refusal_after_gated_writes(
+    gate:&mut State, deadline:crate::storage_callback::IdleDeadline<u64>,
+    frame:&crate::storage_callback::EncodedReply<u64>,
+    writes:&[crate::hosted_mount_reply::MountReplyWake<usize>],
+    flushes:&[crate::hosted_mount_reply::MountReplyWake<()>],
+) -> (out:(Result<Option<u64>,u8>,Ghost<Seq<u8>>,Ghost<nat>))
+    requires frame.requires_live,
+    ensures
+        out.1@ == (frame.prefix@ + frame.body@).take(out.1@.len() as int),
+        out.2@ <= writes@.len(),
+        out.1@.len() == crate::hosted_mount_reply::reply_progress(writes@,out.2@),
+        forall|i:int| 0 <= i < out.2@ ==> (#[trigger] writes@[i]).permits(),
+        out.0 matches Ok(Some(lease)) ==> {
+            &&& lease == frame.lease
+            &&& out.2@ == writes@.len()
+            &&& out.1@ == frame.prefix@ + frame.body@
+            &&& !old(gate).parts().0 && !final(gate).parts().0
+            &&& deadline.monotonic.is_some()
+            &&& flushes@.len() > 0
+            &&& forall|i:int| 0 <= i < flushes@.len() ==> (#[trigger] flushes@[i]).permits()
+        },
+{
+    let (flushed,bytes,consumed) = crate::hosted_mount_reply::flush_mount_reply_wakes(
+        gate,deadline,&frame.prefix,frame.body.as_slice(),writes,flushes,
+    );
+    let outcome = match flushed {
+        Ok(true) => Ok(Some(frame.lease)),
+        Ok(false) => Ok(None),
+        Err(error) => Err(error),
+    };
+    (outcome,bytes,consumed)
+}
+
+
 }
