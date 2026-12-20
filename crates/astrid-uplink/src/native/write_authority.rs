@@ -317,10 +317,24 @@ impl<'a, W> ScopedWriter<'a, W> {
                         trace_refusal("missing audit scope");
                         return refused();
                     };
-                    audit_scope(principal, *uid, *stamp, capability, &mut poll);
+                    transport_identity::request_bound_socket_poll(
+                        principal,
+                        *uid,
+                        *stamp,
+                        &mut poll,
+                        |principal, uid, stamp, poll| {
+                            audit_scope(principal, uid, stamp, capability, poll);
+                        },
+                    );
                     false
                 } else {
-                    scope(principal, *uid, *stamp, &mut poll) == WriteScopeOutcome::ProfileContended
+                    transport_identity::request_bound_socket_poll(
+                        principal,
+                        *uid,
+                        *stamp,
+                        &mut poll,
+                        |principal, uid, stamp, poll| scope(principal, uid, stamp, poll),
+                    ) == WriteScopeOutcome::ProfileContended
                 };
                 let (untouched, disposition) = socket_poll.finish(contended, retrying);
                 match disposition {

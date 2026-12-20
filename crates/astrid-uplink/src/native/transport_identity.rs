@@ -135,6 +135,17 @@ pub(super) fn poll_once_under_device_guard<F, T, Guard>(
     }
 }
 
+/// Submit one connection's captured binding and poll to its host scope.
+pub(super) fn request_bound_socket_poll<'a, Principal, Uid, Stamp, Poll, Scope, Output>(
+    principal: &'a Principal, uid: Uid, stamp: Stamp, poll: Poll, scope: Scope,
+) -> (out: Output)
+    where Scope: FnOnce(&'a Principal, Uid, Stamp, Poll) -> Output,
+    requires scope.requires((principal, uid, stamp, poll)),
+    ensures scope.ensures((principal, uid, stamp, poll), out),
+{
+    scope(principal, uid, stamp, poll)
+}
+
 /// The live writer retains one pending callback and the result of its first visit.
 pub(super) struct BoundSocketPoll<F, T> {
     operation: Option<F>,

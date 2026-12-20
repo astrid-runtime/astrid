@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "mount scope decision invents an authorization",
+        Path("verification/hosted_mount_socket_poll.rs"),
+        lambda source: replace_once(
+            source,
+            "    finish_mount_socket_observation(released, retired, retrying, effect)",
+            "    finish_mount_socket_observation(Ok(true), retired, retrying, effect)",
+        ),
+        Path("verification/hosted_mount_socket_poll.rs"),
+    )
+    yield (
         "bound native writer retries an already visited poll",
         Path("crates/astrid-uplink/src/native/transport_identity.rs"),
         lambda source: replace_once(

@@ -39,6 +39,29 @@ pub(crate) fn finish_mount_socket_observation<T, Poll>(
     }
 }
 
+// The host callback receives the same principal, owner and registration
+// captured by the native connection, along with the selected backend effect.
+fn poll_captured_mount_binding<'a, Principal, Uid, Stamp, Poll, Scope, T>(
+    principal: &'a Principal, uid: Uid, stamp: Stamp, poll: Poll, scope: Scope,
+    retired: bool, retrying: bool,
+) -> (result: crate::native_transport_identity::ScopedPoll<T>)
+    where Poll: FnOnce() -> T,
+        Scope: FnOnce(&'a Principal, Uid, Stamp, Poll) -> (Result<bool, crate::native_profile_handoff::GatewayResponseAuthorization>, Poll),
+    requires
+        scope.requires((principal, uid, stamp, poll)),
+        forall|released: Result<bool, crate::native_profile_handoff::GatewayResponseAuthorization>, effect: Poll|
+            #[trigger] scope.ensures((principal, uid, stamp, poll), (released, effect)) ==> effect == poll,
+        poll.requires(()),
+    ensures result matches crate::native_transport_identity::ScopedPoll::Effect(out) ==>
+        !retired && poll.ensures((), out)
+            && scope.ensures((principal, uid, stamp, poll), (Ok(true), poll)),
+{
+    let (released, effect) = crate::native_transport_identity::request_bound_socket_poll(
+        principal, uid, stamp, poll, scope,
+    );
+    finish_mount_socket_observation(released, retired, retrying, effect)
+}
+
 // The pending backend result and the next poll's authority are separate.
 // No authorization observed before Pending is carried into the second poll.
 fn pending_mount_flush_rechecks_session<Again>(
