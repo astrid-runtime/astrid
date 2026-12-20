@@ -43,6 +43,18 @@ def consumer_defects():
         Path("verification/hosted_mount_listener.rs"),
     )
     yield (
+        "sampled mount renewal installs a cutoff without a live observation",
+        LEASE_DEADLINE_SAMPLE,
+        lambda source: replace_once(
+            source,
+            "                && final(self).monotonic == if old(self).monotonic.is_some()\n"
+            "                    && (ClockObservation { within_idle: reading.0, now: reading.1,\n"
+            "                        expires: old(self).epoch_secs }).valid() {",
+            "                && final(self).monotonic == if true {",
+        ),
+        Path("verification/hosted_mount_listener.rs"),
+    )
+    yield (
         "mount liveness probe may report a sample the gate never took",
         Path("crates/astrid-kernel/src/runtime_work/state.rs"),
         lambda source: replace_once(
