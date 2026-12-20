@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from . import egress_consumers, sandbox_native, stream_dispatch
-from . import audit_recovery, device_authority, file_descriptor, file_open, http, identity_snapshot, mcp, mount_consumers, mount_work, persistent_process, retirement, runtime_residency, storage, storage_journal_checkpoint, storage_recovery, tcp, token_consumers, workspace_commit
+from . import audit_recovery, device_authority, file_descriptor, file_open, http, identity_snapshot, mcp, mount_consumers, mount_expiry, mount_work, persistent_process, retirement, runtime_residency, storage, storage_journal_checkpoint, storage_recovery, tcp, token_consumers, workspace_commit
 from .common import (
     AUTHORITY,
     MODEL,
@@ -974,4 +974,5 @@ def consumer_defects():
             Path("verification/hosted_wal_model.rs"),
         )
     yield from mount_work.consumer_defects()
+    yield from mount_expiry.consumer_defects()
     yield from device_authority.document_io_defects()

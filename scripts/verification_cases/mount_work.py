@@ -3,85 +3,11 @@
 from pathlib import Path
 
 from . import mount_sync, mount_write_catalog
-from .common import LEASE_CALLBACK, LEASE_DEADLINE_SAMPLE, replace_once
+from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield from mount_write_catalog.consumer_defects()
     yield from mount_sync.consumer_defects()
-    yield (
-        "mount callback renewal may discard the admitted permit",
-        Path("crates/astrid-kernel/src/storage_mount/lease_authority/requester.rs"),
-        lambda text: replace_once(
-            text,
-            "    renew(lease, &permit);\n    Some(permit)",
-            "    renew(lease, &permit);\n    None",
-        ),
-    )
-    yield (
-        "mounted reply polls through a fresh gate after its own gate sealed",
-        Path("verification/hosted_mount_reply.rs"),
-        lambda source: replace_once(
-            source,
-            "    gate.while_open(|| -> (out:Option<(Option<Result<T,u8>>,",
-            "    crate::runtime_work_state::State::new().while_open(|| -> (out:Option<(Option<Result<T,u8>>,",
-        ),
-    )
-    yield (
-        "mount reply clock samples a cutoff unrelated to the held lease",
-        LEASE_DEADLINE_SAMPLE,
-        lambda source: replace_once(
-            source,
-            "let (within_idle, now) = sample(self.monotonic);",
-            "let (within_idle, now) = sample(None);",
-        ),
-    )
-    yield (
-        "expired mount lease may reopen a closed idle deadline",
-        LEASE_CALLBACK,
-        lambda source: replace_once(
-            source,
-            "            final(self).monotonic == if live { old(self).monotonic } else { None },",
-            "",
-        ),
-        Path("verification/hosted_mount_listener.rs"),
-    )
-    yield (
-        "mount liveness probe may report a sample the gate never took",
-        Path("crates/astrid-kernel/src/runtime_work/state.rs"),
-        lambda source: replace_once(
-            source,
-            "            !self.parts().0 ==> (result matches Some(value) && poll.ensures((), value)),",
-            "            !self.parts().0 ==> result.is_some(),",
-        ),
-        Path("verification/hosted_mount_listener.rs"),
-    )
-    yield (
-        "mounted reply accepts a flush using a different deadline observation",
-        Path("verification/hosted_mount_reply.rs"),
-        lambda source: replace_once(
-            source,
-            " || wake.cutoff != deadline.epoch_secs",
-            "",
-        ),
-    )
-    yield (
-        "mounted reply treats a pending flush as successful",
-        Path("verification/hosted_mount_reply.rs"),
-        lambda source: replace_once(
-            source,
-            "        if let Some(completed) = ready {",
-            "        if let Some(completed) = Some(ready.unwrap_or(Ok(()))) {",
-        ),
-    )
-    yield (
-        "resumed mount reply flush ignores the sampled idle cutoff",
-        Path("verification/hosted_mount_reply.rs"),
-        lambda source: replace_once(
-            source,
-            "            { (wake.within_idle,wake.now) },",
-            "            { (true,wake.now) },",
-        ),
-    )
     yield (
         "mount predecessor catalog folds a detached state reference list",
         Path("verification/hosted_header_components.rs"),
@@ -461,29 +387,6 @@ def consumer_defects():
             "drained.select_matching(true, writer, stop)"),
     )
     yield (
-        "partial mount body may bypass a fresh expired observation",
-        Path("verification/hosted_mount_reply.rs"),
-        lambda source: replace_once(source,
-            "    let later = deadline.observe_then_poll(false,expired_now,|| 2u64);",
-            "    let later = deadline.observe_then_poll(true,body_now,|| 2u64);"),
-    )
-    yield (
-        "partial mount reply may advance by a different byte count",
-        Path("verification/hosted_mount_reply.rs"),
-        lambda source: replace_once(source,
-            "ReplyCursor::new(prefix,body).accept_write(accepted)",
-            "ReplyCursor::new(prefix,body).accept_write(1)"),
-    )
-    yield (
-        "mount stale frame may flush a nonconstant notice after expiry",
-        Path("verification/hosted_mount_reply.rs"),
-        lambda source: replace_once(source,
-            "        storage_callback::poll_reply(requires_live,\n"
-            "            || -> (marker: u64) ensures marker == 1 { 1 },",
-            "        storage_callback::poll_reply(false,\n"
-            "            || -> (marker: u64) ensures marker == 1 { 1 },"),
-    )
-    yield (
         "mount credential refusal transport may replace its terminal denial",
         LEASE_CALLBACK,
         lambda source: replace_once(source,
@@ -783,37 +686,6 @@ def consumer_defects():
             "        ensures true,",
         ),
         Path("verification/hosted_lease_model.rs"),
-    )
-    yield (
-        "mount refusal flush ignores expiry",
-        Path("verification/hosted_mount_reply.rs"),
-        lambda source: replace_once(
-            source,
-            "        deadline.observe_then_poll(false, now, flush)",
-            "        deadline.observe_then_poll(true, now, flush)",
-        ),
-        Path("verification/hosted_mount_reply.rs"),
-    )
-    yield (
-        "mount reply flush skips frame completion",
-        Path("verification/hosted_mount_reply.rs"),
-        lambda source: replace_once(
-            source,
-            "    if !complete { return None; }\n    let result = gate.while_open(flush)?;",
-            "    let result = gate.while_open(flush)?;",
-        ),
-        Path("verification/hosted_mount_reply.rs"),
-    )
-    yield (
-        "mount reply can accept a count beyond the offered prefix",
-        Path("crates/astrid-kernel/src/storage_mount/lease_authority/callback.rs"),
-        lambda source: replace_once(
-            source,
-            "            (result matches Err(ReplyWriteError::Overrun)) == (written as int > self.offered_len()),\n"
-            "            result matches Ok(cursor) ==> 0 < written as int <= self.offered_len()",
-            "            result matches Ok(cursor) ==> 0 < written as int",
-        ),
-        Path("verification/hosted_mount_reply.rs"),
     )
     yield (
         "projection snapshot accepts an unresolved shared role",
