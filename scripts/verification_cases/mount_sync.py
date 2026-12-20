@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "mount worker release contract loses the completed effect witness",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
+        lambda source: replace_once(
+            source,
+            "&& release.ensures((self.binding().1, value), out),",
+            "&& !release.ensures((self.binding().1, value), out),",
+        ),
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
+    )
+    yield (
         "device drain certifies a channel with one remaining receiver",
         Path("crates/astrid-core/src/profile/device_sessions/phase.rs"),
         lambda source: replace_once(

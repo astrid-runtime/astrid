@@ -96,7 +96,24 @@ impl<P, C> Queued<P, C> {
         requires run.requires((self.binding().0, &self.binding().1)),
         ensures run.ensures((self.binding().0, &self.binding().1), result),
     {
-        run(self.payload, &self.callback)
+        self.run_then_release(run, |_: C, value: R| -> (out: R)
+            ensures out == value,
+        { value })
+    }
+
+    /// On normal completion transfer the permit only after the effect returns.
+    /// On unwind the local permit is still owned by this call.
+    pub(crate) fn run_then_release<R, T, Run, Release>(self, run: Run, release: Release) -> (out: T)
+        where Run: FnOnce(P, &C) -> R, Release: FnOnce(C, R) -> T,
+        requires
+            run.requires((self.binding().0, &self.binding().1)),
+            forall|value: R| #[trigger] run.ensures((self.binding().0, &self.binding().1), value)
+                ==> release.requires((self.binding().1, value)),
+        ensures exists|value: R| #[trigger] run.ensures((self.binding().0, &self.binding().1), value)
+            && release.ensures((self.binding().1, value), out),
+    {
+        let result = run(self.payload, &self.callback);
+        release(self.callback, result)
     }
 }
 
