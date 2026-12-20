@@ -678,6 +678,43 @@ async fn reopening_with_a_mounted_projection_denies_old_callback_authority() {
     .await;
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires a private mount namespace with CAP_SYS_ADMIN"]
+async fn reopening_with_a_mounted_launch_record_denies_old_callback_authority() {
+    use astrid_core::platform_fs::mount_test_fixtures::{BindMount, require_private_namespace};
+
+    require_private_namespace();
+    check_mount_restart_with_retained_projection(
+        false,
+        "",
+        BeforeExit::Acknowledged,
+        |projection| {
+            let record = projection
+                .canonicalize()
+                .unwrap()
+                .join("launch-custody.json");
+            let marker = b"preserve the mounted launch record";
+            astrid_core::platform_fs::atomic_write_private_file(&record, marker).unwrap();
+            let attached_id = |path: &Path| {
+                astrid_core::platform_fs::linux_mount_id(&std::fs::File::open(path).unwrap())
+                    .unwrap()
+            };
+            let original = attached_id(&record);
+            let mount = BindMount::attach(&record).unwrap();
+            let retained = attached_id(&record);
+            assert_ne!(retained, original);
+            assert_ne!(retained, attached_id(record.parent().unwrap()));
+            move || {
+                assert_eq!(attached_id(&record), retained);
+                assert_eq!(std::fs::read(&record).unwrap(), marker);
+                drop(mount);
+            }
+        },
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn delayed_retirement_preserves_a_replaced_registry_entry() {
     let root = tempfile::tempdir().unwrap();

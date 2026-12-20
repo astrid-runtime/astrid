@@ -229,6 +229,7 @@ jobs:
             "storage_mount::tests::callback_revocation_tests::admin_revocation_acknowledges_only_after_an_admitted_write_finishes"
             "storage_mount::tests::callback_revocation_tests::admin_revocation_drains_an_admitted_write_with_a_cancelled_waiter"
             "storage_mount::tests::callback_revocation_tests::cancelled_revocation_still_drains_an_admitted_read"
+            "storage_mount::process_broker::restart_record::tests::opening_a_record_requires_both_its_root_and_leaf_to_be_unmounted"
             "storage_mount::tests::restart_tests::reopening_after_management_sync_recovers_bytes_without_retirement"
             "storage_mount::tests::restart_tests::revoke_router_publishes_correlated_cleanup_failure_and_retry"
             "storage_mount::tests::restart_tests::reopening_after_acknowledged_revocation_rejects_the_old_credential"
@@ -501,14 +502,16 @@ jobs:
           done
           sudo unshare --mount --propagation private -- "$test_binary" \
             "$prefix" --ignored --nocapture --test-threads=1
-          mounted_callback=storage_mount::tests::restart_tests::reopening_with_a_mounted_projection_denies_old_callback_authority
-          discovered=$("$test_binary" --exact "$mounted_callback" --ignored --list)
-          if ! grep -Fxq -- "$mounted_callback: test" <<< "$discovered"; then
-            echo "::error::Required Linux restart test was not discovered: $mounted_callback"
-            exit 1
-          fi
-          sudo unshare --mount --propagation private -- "$test_binary" \
-            --exact "$mounted_callback" --ignored --nocapture
+          for origin in projection launch_record; do
+            mounted_callback="storage_mount::tests::restart_tests::reopening_with_a_mounted_${origin}_denies_old_callback_authority"
+            discovered=$("$test_binary" --exact "$mounted_callback" --ignored --list)
+            if ! grep -Fxq -- "$mounted_callback: test" <<< "$discovered"; then
+              echo "::error::Required mounted callback restart test was not discovered: $mounted_callback"
+              exit 1
+            fi
+            sudo unshare --mount --propagation private -- "$test_binary" \
+              --exact "$mounted_callback" --ignored --nocapture --test-threads=1
+          done
 
   linux-journal-block-replay:
     name: Replay hosted journal block cuts on ext4 (${{ matrix.scenario }})
