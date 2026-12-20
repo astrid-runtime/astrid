@@ -226,8 +226,13 @@ pub(super) async fn dispatch_request(
         Admission::Stale => failure("stale-lease", STALE_LEASE),
         Admission::Unauthorized => StorageFilesystemOutcomeV1::unauthorized_credential(),
         Admission::ReadOnly => {
-            if let Some(_permit) = state.admit_effect() {
-                state.renew();
+            if lease_authority::renew_admitted(
+                &state.as_ref(),
+                |lease| (*lease).admit_effect(),
+                |lease, _permit| lease.renew(),
+            )
+            .is_some()
+            {
                 failure("read-only", "storage mount lease is read-only")
             } else {
                 failure("stale-lease", STALE_LEASE)
@@ -248,10 +253,13 @@ async fn execute_volume(
     state: &Arc<StorageMountLeaseState>,
     backing: &Arc<MountBacking>,
 ) -> StorageFilesystemOutcomeV1 {
-    let Some(callback) = state.accept_callback() else {
+    let Some(callback) = lease_authority::renew_admitted(
+        state,
+        |lease| lease.accept_callback(),
+        |lease, _permit| lease.renew(),
+    ) else {
         return failure("stale-lease", STALE_LEASE);
     };
-    state.renew();
     let state = Arc::clone(state);
     let backing = Arc::clone(backing);
     spawn_mount_worker((state, backing), callback, |(state, backing), callback| {
@@ -282,10 +290,13 @@ async fn execute_operation(admission: CallbackAdmission<'_>) -> StorageFilesyste
             (state, scope.target, backing, operation, class)
         },
     };
-    let Some(callback) = state.accept_callback() else {
+    let Some(callback) = lease_authority::renew_admitted(
+        state,
+        |lease| lease.accept_callback(),
+        |lease, _permit| lease.renew(),
+    ) else {
         return failure("stale-lease", STALE_LEASE);
     };
-    state.renew();
     let is_mutation = class.records_mutation();
     let guard = if class.requires_serialization() {
         Some(Arc::clone(&backing.mutations).lock_owned().await)

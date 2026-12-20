@@ -9,6 +9,15 @@ def consumer_defects():
     yield from mount_write_catalog.consumer_defects()
     yield from mount_sync.consumer_defects()
     yield (
+        "mount callback renewal may discard the admitted permit",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/requester.rs"),
+        lambda text: replace_once(
+            text,
+            "    renew(lease, &permit);\n    Some(permit)",
+            "    renew(lease, &permit);\n    None",
+        ),
+    )
+    yield (
         "mounted reply polls through a fresh gate after its own gate sealed",
         Path("verification/hosted_mount_reply.rs"),
         lambda source: replace_once(

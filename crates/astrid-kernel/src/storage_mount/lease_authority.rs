@@ -13,7 +13,7 @@ pub(super) mod worker;
 pub(super) use requester::bind_fresh_mount_authority;
 pub(super) use requester::{
     authorize_management_lease, begin_sync, initialize_fresh_tables, observe_row, render_status,
-    require_live_entry, resolve_from_live_table,
+    renew_admitted, require_live_entry, resolve_from_live_table,
 };
 use subtree::{BoundSubtree, Owner, Subtree};
 

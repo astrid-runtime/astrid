@@ -3,6 +3,22 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Renew the selected lease only while its newly admitted permit is held.
+pub(crate) fn renew_admitted<L, P, Admit, Renew>(
+    lease: &L, admit: Admit, renew: Renew,
+) -> (out: Option<P>)
+    where Admit: FnOnce(&L) -> Option<P>, Renew: FnOnce(&L, &P),
+    requires admit.requires((lease,)),
+        forall|permit: P| #[trigger] admit.ensures((lease,), Some(permit))
+            ==> renew.requires((lease, &permit)),
+    ensures admit.ensures((lease,), out),
+        out matches Some(permit) ==> renew.ensures((lease, &permit), ()),
+{
+    let permit = admit(lease)?;
+    renew(lease, &permit);
+    Some(permit)
+}
+
 /// Render status only with a permit belonging to the selected lease.
 pub(crate) fn render_status<L, P, S, Matches, Render>(
     lease: &L, permit: Option<P>, matches: Matches, render: Render,

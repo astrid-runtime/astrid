@@ -84,6 +84,34 @@ fn closed_listener_retires_its_bound_lease(
     match first { Some(selected) => Some(*selected), None => None }
 }
 
+// A client can renew before its backend operation runs. The callback
+// or read-only refusal still needs a fresh permit from the same gate.
+fn callback_renewal_requires_admission(
+    gate: &mut crate::runtime_work_state::State, live: bool, lease: u64,
+) -> (out: Option<u64>)
+    ensures
+        old(gate).parts().0 ==> out.is_none(),
+        out.is_some() ==> live && out == Some(lease),
+        final(gate).parts().0 == old(gate).parts().0,
+        final(gate).parts().1 as int == old(gate).parts().1 as int
+            + if out.is_some() { 1int } else { 0int },
+{
+    // Establish the state transition first, then keep the acquired permit
+    // through the same synchronous handoff used by both native producers.
+    let permit = gate.admit_permit(
+        || -> (out: bool) ensures out == live { live },
+        || -> (out: u64) ensures out == lease { lease },
+    );
+    crate::storage_lease_requester::renew_admitted(
+        &lease,
+        |selected: &u64| -> (admitted: Option<u64>)
+            requires *selected == lease,
+            ensures admitted == permit, admitted.is_some() ==> admitted == Some(*selected),
+        { permit },
+        |selected: &u64, held: &u64| requires *selected == *held {},
+    )
+}
+
 fn renewal_overflow_closes_the_existing_deadline() -> (state: storage_callback::IdleDeadline<u64>)
     ensures state.monotonic.is_none(), state.epoch_secs == u64::MAX,
 {
