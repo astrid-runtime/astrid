@@ -208,8 +208,8 @@ fn sealed_reply_keeps_the_unsent_frame<'a>(
     Some((remaining, status))
 }
 
-// Account for the complete prefix and first body byte while the gate
-// is open, then seal it before trying to write the remaining body.
+// Both writes poll while live. Seal may interleave with local accounting
+// of the body count, but the next transport poll is denied either way.
 fn seal_after_live_prefix_and_body_write(
     prefix: &[u8; 4],
     body: &[u8],
@@ -219,6 +219,7 @@ fn seal_after_live_prefix_and_body_write(
     expires: u64,
     now: u64,
     denial: u64,
+    seal_before_accounting: bool,
 ) -> (out: Option<(Ghost<Seq<u8>>, u64)>)
     requires
         !old(gate).parts().0,
@@ -264,12 +265,22 @@ fn seal_after_live_prefix_and_body_write(
         { 1 },
         denial,
     );
-    let Ok(cursor) = cursor.accept_write(body_written as usize) else {
-        assert(false);
-        return None;
+    let (cursor, status) = if seal_before_accounting {
+        gate.close();
+        let Some(result) =
+            sealed_reply_keeps_the_unsent_frame(cursor, body_written as usize, gate, denial) else {
+            assert(false);
+            return None;
+        };
+        result
+    } else {
+        let Ok(cursor) = cursor.accept_write(body_written as usize) else {
+            assert(false);
+            return None;
+        };
+        gate.close();
+        (cursor, sealed_gate_withholds_mount_reply(gate, denial))
     };
-    gate.close();
-    let status = sealed_gate_withholds_mount_reply(gate, denial);
     assert(cursor.remaining() == body@.skip(1));
     Some((Ghost(cursor.remaining()), status))
 }
