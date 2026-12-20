@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, LEASE_DEADLINE_SAMPLE, replace_once
 
 def consumer_defects():
     yield (
+        "mount refusal flush accepts an incomplete frame",
+        Path("verification/hosted_mount_refusal.rs"),
+        lambda source: replace_once(
+            source,
+            "    if !complete { return None; }\n    assert(sent@ == frame.prefix@ + frame.body@);",
+            "    let _ = complete;",
+        ),
+    )
+    yield (
         "mount refusal repeats body bytes accepted on the prior poll",
         Path("verification/hosted_mount_refusal.rs"),
         lambda source: replace_once(
@@ -30,8 +39,8 @@ def consumer_defects():
         Path("verification/hosted_mount_refusal.rs"),
         lambda source: replace_once(
             source,
-            "    let observed = if !open { None } else if frame.requires_live {",
-            "    let observed = if !open && frame.requires_live { None } else if frame.requires_live {",
+            "    // The native actor holds the work mutex across the guarded callback.\n    let open = gate.while_open(|| ()).is_some();\n    let observed = if !open { None } else if frame.requires_live {",
+            "    // The native actor holds the work mutex across the guarded callback.\n    let open = gate.while_open(|| ()).is_some();\n    let observed = if !open && frame.requires_live { None } else if frame.requires_live {",
         ),
     )
     yield (
