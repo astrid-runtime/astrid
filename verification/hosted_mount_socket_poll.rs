@@ -62,6 +62,33 @@ pub(crate) fn finish_mount_socket_observation<T, Poll>(
     state.finish(contended, retrying).1
 }
 
+// Both binding observations refer to the same read view passed to the check.
+fn retain_mount_principal_binding<'a, Guard, Observe>(
+    held: Guard, alias: &'a [u8], uid: &'a [u8; 32], observe: Observe,
+) -> (out: Option<Guard>)
+    where Observe: FnOnce(&Guard) -> (Option<&'a [u8; 32]>, Option<&'a [u8]>),
+    requires observe.requires((&held,)),
+    ensures out matches Some(retained) ==> retained == held
+        && exists|forward: Option<&'a [u8; 32]>, reverse: Option<&'a [u8]>|
+            #[trigger] observe.ensures((&held,), (forward, reverse))
+            && (forward matches Some(owner) && owner@ == uid@)
+            && (reverse matches Some(name) && name@ == alias@),
+{
+    crate::principal_binding::retain_matching_view(
+        held,
+        |view: &Guard| -> (live: bool)
+            requires *view == held,
+            ensures live ==> exists|forward: Option<&'a [u8; 32]>, reverse: Option<&'a [u8]>|
+                #[trigger] observe.ensures((view,), (forward, reverse))
+                && (forward matches Some(owner) && owner@ == uid@)
+                && (reverse matches Some(name) && name@ == alias@),
+        {
+            let (forward, reverse) = observe(view);
+            crate::principal_binding::matches_pair(alias, uid, forward, reverse)
+        },
+    )
+}
+
 // A changed or missing snapshot cannot yield an authorized callback or retry.
 fn mount_profile_snapshot_decision<Guard, Check>(
     held: Result<Guard, crate::SnapshotGuardError>, check: Check,

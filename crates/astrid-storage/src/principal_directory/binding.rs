@@ -37,6 +37,19 @@ pub(super) fn matches_pair(
     true
 }
 
+/// Retain the same read view only when the binding check on that view succeeds.
+pub(super) fn retain_matching_view<Guard, Check>(
+    held: Guard, check: Check,
+) -> (out: Option<Guard>)
+    where Check: FnOnce(&Guard) -> bool,
+    requires check.requires((&held,)),
+    ensures
+        out matches Some(retained) ==> retained == held && check.ensures((&held,), true),
+        out.is_none() ==> check.ensures((&held,), false),
+{
+    if check(&held) { Some(held) } else { None }
+}
+
 /// Forward and reverse observations from a single directory read guard.
 pub(super) struct BindingView<'a> {
     pub(super) alias: &'a [u8],

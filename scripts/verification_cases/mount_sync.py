@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "native principal guard retains a mismatched binding",
+        Path("crates/astrid-storage/src/principal_directory/binding.rs"),
+        lambda source: replace_once(
+            source,
+            "    if check(&held) { Some(held) } else { None }",
+            "    if check(&held) { Some(held) } else { Some(held) }",
+        ),
+        Path("crates/astrid-storage/src/principal_directory/binding.rs"),
+    )
+    yield (
         "native profile check retains a changed snapshot",
         Path("crates/astrid-capsule/src/profile_cache/snapshot_guard.rs"),
         lambda source: replace_once(

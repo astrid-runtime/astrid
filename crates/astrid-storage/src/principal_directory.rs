@@ -270,19 +270,16 @@ impl PrincipalDirectory {
         alias: &PrincipalId,
         uid: PrincipalUid,
     ) -> Option<impl Sized + use<'_>> {
-        let state = self.inner.try_read()?;
-        let (forward, reverse) =
-            binding::observations(&state.aliases, &state.principals, alias, &uid);
-        if binding::matches_pair(
-            alias.as_str().as_bytes(),
-            uid.as_bytes(),
-            forward.map(PrincipalUid::as_bytes),
-            reverse.map(|id| id.as_str().as_bytes()),
-        ) {
-            Some(state)
-        } else {
-            None
-        }
+        binding::retain_matching_view(self.inner.try_read()?, |state| {
+            let (forward, reverse) =
+                binding::observations(&state.aliases, &state.principals, alias, &uid);
+            binding::matches_pair(
+                alias.as_str().as_bytes(),
+                uid.as_bytes(),
+                forward.map(PrincipalUid::as_bytes),
+                reverse.map(|id| id.as_str().as_bytes()),
+            )
+        })
     }
 
     /// Run a synchronous operation with an owned input while both sides of the
