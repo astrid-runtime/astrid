@@ -611,8 +611,11 @@ write, the checked cursor moves past the accepted bytes. The next
 modeled poll offers only that suffix to the issuing lease and
 withdraws the poll after sealing, or after expiry for a result that
 requires a live deadline. The modeled flush carries a full-frame
-witness and checks authority for the selected lease again. The native
-writer checks these fences before each transport poll.
+witness and checks authority for the selected lease again. The stale
+notice composition rejects a count from any write observation with
+a closed gate, including when the full frame would fit. The native
+writer checks these fences before each transport poll. Matching the
+modeled observations to native scheduling remains open.
 The proof assumes native hash and token generation behavior and correctness
 of the constant-time comparison.
 After acknowledgement, the old gate remains sealed and empty for any

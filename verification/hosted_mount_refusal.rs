@@ -267,4 +267,35 @@ fn flush_encoded_mount_refusal<R, Flush>(
 }
 
 
+// Fixed stale notices still need an open gate at every successful write
+// and at flush. The observations come from the native work mutex.
+fn flush_stale_refusal_after_gated_writes<R, Flush>(
+    gate:&State, deadline:&mut crate::storage_callback::IdleDeadline<u64>,
+    frame:&crate::storage_callback::EncodedReply<u64>, writes:&[(bool,usize)], flush:Flush,
+) -> (out:Option<(R,Ghost<Seq<u8>>)>)
+    where Flush:FnOnce(u64)->R,
+    requires !frame.requires_live, flush.requires((frame.lease,)),
+    ensures
+        final(deadline).epoch_secs == old(deadline).epoch_secs,
+        gate.parts().0 ==> out.is_none(),
+        out matches Some((value,bytes)) ==> !gate.parts().0
+            && bytes@ == frame.prefix@ + frame.body@
+            && (forall|i:int| 0 <= i < writes@.len() ==> (#[trigger] writes@[i]).0)
+            && flush.ensures((frame.lease,),value),
+{
+    let mut counts = Vec::new();
+    for i in 0..writes.len()
+        invariant
+            counts@.len() == i,
+            forall|j:int| 0 <= j < i ==> (#[trigger] writes@[j]).0
+                && counts@[j] == writes@[j].1,
+    {
+        let (open,accepted) = writes[i];
+        if !open { return None; }
+        counts.push(accepted);
+    }
+    flush_encoded_mount_refusal(gate,deadline,frame,counts.as_slice(),false,None,flush)
+}
+
+
 }
