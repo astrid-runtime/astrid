@@ -38,8 +38,8 @@ async fn mount_watermark_compares_namespace_and_survives_reopen() {
         .runtime_kv
         .read_owner_point(
             crate::principal_state::StateOwner::System,
-            CONTROL_NAMESPACE,
-            KEY,
+            "system:control:mount-watermark",
+            "sequence-v1",
         )
         .await
         .unwrap();

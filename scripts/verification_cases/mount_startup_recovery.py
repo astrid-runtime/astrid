@@ -8,6 +8,15 @@ from .common import replace_once
 
 def defects():
     yield (
+        "mount allocation and recovery select a different watermark key",
+        Path("crates/astrid-storage/src/principal_state/mount_watermark/codec.rs"),
+        lambda text: replace_once(
+            text,
+            '    ("system:control:mount-watermark", "sequence-v1")',
+            '    ("system:control:mount-watermark", "sequence-v2")',
+        ),
+    )
+    yield (
         "mount watermark acknowledges an uncommitted successor",
         Path("crates/astrid-storage/src/principal_state/mount_watermark/codec.rs"),
         lambda text: replace_once(

@@ -14,9 +14,6 @@ pub use allocator::NativeMountAllocator;
 #[cfg(any(unix, windows))]
 pub use namespace::MountNamespaceRegistry;
 
-const SCOPE: &str = "mount-watermark";
-const KEY: &str = "sequence-v1";
-const CONTROL_NAMESPACE: &str = "system:control:mount-watermark";
 const NAMESPACE_LIMIT: u64 = 1 << 58;
 
 /// An exact observation of one store namespace and its issued sequence watermark.
@@ -82,7 +79,8 @@ impl RuntimePrincipalStore {
     /// # Errors
     /// Returns a store or record validation error.
     pub async fn mount_watermark(&self) -> StorageResult<Option<MountWatermark>> {
-        let row = self.system_control_kv(SCOPE)?.get(KEY).await?;
+        let (namespace, key) = codec::mount_watermark_location();
+        let row = self.kv.get(namespace, key).await?;
         MountWatermark::decode_row(row)
     }
 
@@ -96,9 +94,10 @@ impl RuntimePrincipalStore {
         Option<crate::storage_model::RootState>,
         Option<MountWatermark>,
     )> {
+        let (namespace, key) = codec::mount_watermark_location();
         let point = self
             .runtime_kv
-            .read_owner_point(super::StateOwner::System, CONTROL_NAMESPACE, KEY)
+            .read_owner_point(super::StateOwner::System, namespace, key)
             .await;
         codec::decode_rooted_observation(
             point,
@@ -113,8 +112,9 @@ impl RuntimePrincipalStore {
     /// Returns a store or namespace validation error.
     pub async fn initialize_mount_watermark(&self, namespace: u64) -> StorageResult<bool> {
         let initial = MountWatermark::initial(namespace)?;
-        self.system_control_kv(SCOPE)?
-            .compare_and_swap(KEY, None, initial.encode())
+        let (namespace, key) = codec::mount_watermark_location();
+        self.kv
+            .compare_and_swap(namespace, key, None, initial.encode())
             .await
     }
 
@@ -130,9 +130,10 @@ impl RuntimePrincipalStore {
         let (commit, expected, replacement) =
             codec::MountWatermarkCommit::prepare(observed.namespace, observed.sequence)
                 .ok_or_else(|| StorageError::Internal("mount sequence exhausted".to_owned()))?;
+        let (namespace, key) = codec::mount_watermark_location();
         let committed = self
-            .system_control_kv(SCOPE)?
-            .compare_and_swap(KEY, Some(&expected), replacement)
+            .kv
+            .compare_and_swap(namespace, key, Some(&expected), replacement)
             .await?;
         Ok(commit
             .finish(committed)

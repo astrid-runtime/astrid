@@ -3,6 +3,14 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Select the single System control address used by mount allocation and recovery.
+pub(crate) fn mount_watermark_location() -> (location: (&'static str, &'static str))
+    ensures location.0@ == "system:control:mount-watermark"@,
+        location.1@ == "sequence-v1"@,
+{
+    ("system:control:mount-watermark", "sequence-v1")
+}
+
 /// Reject an observation that moves below the selected allocator floor.
 #[cfg(any(unix, windows, verus_keep_ghost))]
 pub(crate) fn mount_watermark_covers(floor: (u64,u64), observed: (u64,u64)) -> (yes: bool)
