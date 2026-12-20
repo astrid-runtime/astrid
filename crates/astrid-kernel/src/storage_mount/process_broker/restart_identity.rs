@@ -615,16 +615,15 @@ pub(super) fn prepare_reclaim_intent<T, R, Check: FnOnce(&T) -> bool, Persist: F
 /// Begin replay only after the selected reclaim intent has been persisted.
 #[cfg(any(unix, test, verus_keep_ghost))]
 pub(super) fn replay_persisted_reclaim<T, E, R, Replay: FnOnce(T) -> R>(
-    target: T, persistence: Result<(), E>, replay: Replay,
+    persistence: Result<T, E>, replay: Replay,
 ) -> (result: Result<R, E>)
-    requires persistence.is_ok() ==> replay.requires((target,)),
+    requires persistence matches Ok(target) ==> replay.requires((target,)),
     ensures match persistence {
-        Ok(()) => result matches Ok(value) && replay.ensures((target,), value),
+        Ok(target) => result matches Ok(value) && replay.ensures((target,), value),
         Err(error) => result == Err(error),
     },
 {
-    persistence?;
-    Ok(replay(target))
+    Ok(replay(persistence?))
 }
 
 /// Fence the intent before moving the exact root named by the record.

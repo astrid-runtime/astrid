@@ -565,13 +565,13 @@ fn mounted_or_already_claimed_reclaim_is_not_replayed<T: Copy, R, Replay: FnOnce
 fn reclaim_replays_after_intent_persistence<T: Copy, E: Copy, R, Persist, Replay>(
     projection: T, gone: bool, empty: bool, inventory: bool,
     intent_clear: bool, original_clear: bool, moved_clear: bool,
-    persistence: Result<(), E>, persist: Persist, replay: Replay,
+    persistence: Result<T, E>, persist: Persist, replay: Replay,
 ) -> (result: Option<Result<R, E>>)
-    where Persist: FnOnce(T) -> Result<(), E>, Replay: FnOnce(T) -> R,
+    where Persist: FnOnce(T) -> Result<T, E>, Replay: FnOnce(T) -> R,
     requires
         persist.requires((projection,)),
-        forall |receipt: Result<(), E>| persist.ensures((projection,), receipt) ==> receipt == persistence,
-        persistence.is_ok() ==> replay.requires((projection,)),
+        forall |receipt: Result<T, E>| persist.ensures((projection,), receipt) ==> receipt == persistence,
+        persistence matches Ok(target) ==> target == projection && replay.requires((target,)),
     ensures
         result.is_some() == (gone && empty && inventory && intent_clear && original_clear && moved_clear),
         result.is_some() ==> persist.ensures((projection,), persistence),
@@ -582,7 +582,7 @@ fn reclaim_replays_after_intent_persistence<T: Copy, E: Copy, R, Persist, Replay
         projection, gone, empty, inventory, intent_clear, original_clear, moved_clear,
         persist,
     )?;
-    Some(crate::process_restart_identity::replay_persisted_reclaim(projection, persisted, replay))
+    Some(crate::process_restart_identity::replay_persisted_reclaim(persisted, replay))
 }
 
 fn reclaim_move_requires_recorded_intent<T, E, Persist, Move>(

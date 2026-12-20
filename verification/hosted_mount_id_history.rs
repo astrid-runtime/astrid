@@ -827,7 +827,7 @@ fn reclaim_only_confirmed_retained_launch<P, Identity, Read, Confirm, Persist, R
                 && confirm.ensures((&identity,), Ok(true))) by {
                 assert(confirm.ensures((&held,), Ok(true)));
             };
-            replay_persisted_reclaim(recorded, Ok::<(), u8>(()), replay)?;
+            replay_persisted_reclaim(persisted, replay)?;
             Ok(Some(()))
         },
     }

@@ -608,18 +608,14 @@ fn prepare_reclaim(
     ) else {
         return;
     };
-    let replay = super::restart_identity::replay_persisted_reclaim(
-        record.projection,
-        result,
-        |projection| {
-            report_reclaim_intent(
-                directory,
-                projection,
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
-                canonical_directory,
-            );
-        },
-    );
+    let replay = super::restart_identity::replay_persisted_reclaim(result, |projection| {
+        report_reclaim_intent(
+            directory,
+            projection,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            canonical_directory,
+        );
+    });
     if let Err(error) = replay {
         tracing::warn!(%error, projection = %record.projection, "Failed to persist projection reclaim intent");
     }
@@ -804,7 +800,7 @@ fn report_reclaim_intent(
 }
 
 #[cfg(any(unix, test))]
-fn persist_reclaim(directory: &Path, record: &LaunchRecord) -> io::Result<()> {
+fn persist_reclaim(directory: &Path, record: &LaunchRecord) -> io::Result<uuid::Uuid> {
     #[cfg(windows)]
     {
         super::restart_identity::persist_before_reclaim_move(
@@ -813,12 +809,11 @@ fn persist_reclaim(directory: &Path, record: &LaunchRecord) -> io::Result<()> {
                 reclaim_intent::persist(directory, record)
             },
             |(directory, record)| reclaim_intent::move_original(directory, record),
-        )
+        )?;
     }
     #[cfg(not(windows))]
-    {
-        reclaim_intent::persist(directory, record)
-    }
+    reclaim_intent::persist(directory, record)?;
+    Ok(record.projection)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
