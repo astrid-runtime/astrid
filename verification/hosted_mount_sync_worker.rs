@@ -561,4 +561,28 @@ fn mount_sync_join_preserves_the_worker_receipt<I, E, J, Failure>(
     crate::mount_retirement::joined_worker_result(joined, failure)
 }
 
+fn render_sync_reply_for_the_requested_mount(
+    requested: u128, joined: Result<Result<u128, u8>, u8>,
+) -> (reply: Result<u128, u8>)
+    ensures reply == match joined {
+        Ok(Ok(id)) => if id == requested { Ok(id) } else { Err(1) },
+        Ok(Err(error)) => Err(error),
+        Err(_) => Err(2),
+    },
+{
+    let worker = crate::mount_retirement::joined_worker_result(
+        joined, |_: u8| -> (error: u8) ensures error == 2 { 2 },
+    );
+    let receipt = crate::mount_shutdown::check_retirement(
+        &requested, worker,
+        |id: &u128| -> (subject: u128) ensures subject == *id { *id },
+        || -> (error: u8) ensures error == 1 { 1 },
+    );
+    crate::mount_retirement::render_management_result(
+        receipt,
+        |id: u128| -> (reply: Result<u128, u8>) ensures reply == Ok(id) { Ok(id) },
+        |error: u8| -> (reply: Result<u128, u8>) ensures reply == Err(error) { Err(error) },
+    )
+}
+
 }

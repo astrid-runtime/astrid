@@ -8,6 +8,16 @@ from .common import LEASE_CALLBACK, replace_once
 def consumer_defects():
     yield from mount_write_catalog.consumer_defects()
     yield (
+        "mount sync accepts a worker receipt for another mount",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
+        lambda source: replace_once(
+            source,
+            "    if I::eq(&subject(&value), expected) { Ok(value) } else { Err(mismatch()) }",
+            "    let _ = subject(&value);\n    Ok(value)",
+        ),
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
+    )
+    yield (
         "mount sync join loses the exact worker receipt",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
         lambda source: replace_once(
