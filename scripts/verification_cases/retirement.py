@@ -6,6 +6,39 @@ from .common import replace_once
 
 
 def defects():
+    projection_release = Path("crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs")
+    yield (
+        "reclaim root removal ignores failure to drain the selected target",
+        projection_release,
+        lambda source: replace_once(
+            source, "    drained?;\n    assert(observation.is_ok());\n    remove(target)",
+            "    let _ = drained;\n    remove(target)",
+        ),
+        projection_release,
+    )
+    yield (
+        "reclaim retirement skips the final directory inventory check",
+        projection_release,
+        lambda source: replace_once(
+            source, "    assert(launch_outcome.is_ok());\n    finish()",
+            "    assert(launch_outcome.is_ok());\n    Ok(())",
+        ),
+        projection_release,
+    )
+    yield (
+        "reclaim retirement skips removing the saved launch receipt",
+        projection_release,
+        lambda source: replace_once(source, "    let result = remove(launch);", "    let result = Ok(());"),
+        projection_release,
+    )
+    yield (
+        "projection interruption loses its selected retry destination",
+        projection_release,
+        lambda source: replace_once(
+            source, "        self.selected.take()", "        None",
+        ),
+        projection_release,
+    )
     projection = Path("verification/hosted_projection_diagnostic.rs")
     yield (
         "projection diagnostic may select another catalog",
