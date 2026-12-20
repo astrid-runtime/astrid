@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, LEASE_DEADLINE_SAMPLE, replace_once
 
 def consumer_defects():
     yield (
+        "failed read-only renewal replaces the fixed stale message",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/requester.rs"),
+        lambda source: replace_once(
+            source,
+            '    else { ("stale-lease", stale) }',
+            '    else { ("stale-lease", "lease unavailable") }',
+        ),
+    )
+    yield (
         "sampled mount renewal reports success after its deadline closed",
         LEASE_DEADLINE_SAMPLE,
         lambda source: replace_once(
