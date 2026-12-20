@@ -635,8 +635,8 @@ def defects():
             Path("verification/hosted_broker_reply.rs"),
             lambda text: replace_once(
                 text,
-                "            Ok(None)\n        },\n        Err(error) => Err(error),",
-                "            Ok(Some(frame.record_write(1)))\n        },\n        Err(error) => Err(error),",
+                "            Some(Ok(None))\n        },\n        Err(error) => {",
+                "            Some(Ok(Some(frame.record_write(1))))\n        },\n        Err(error) => {",
             ),
         ),
         (

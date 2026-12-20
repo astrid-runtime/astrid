@@ -314,8 +314,8 @@ def defects():
         Path("verification/hosted_mount_reply_delivery.rs"),
         lambda text: replace_once(
             text,
-            "            MountWritePoll::Scoped { accepted: Some(count), .. } => count as int,\n            _ => 0,",
-            "            MountWritePoll::Scoped { accepted: Some(count), .. } => count as int,\n            _ => 1,",
+            "            MountWritePoll::Scoped { result: Ok(Some(count)), .. } => count as int,\n            _ => 0,",
+            "            MountWritePoll::Scoped { result: Ok(Some(count)), .. } => count as int,\n            _ => 1,",
         ),
     )
     yield (

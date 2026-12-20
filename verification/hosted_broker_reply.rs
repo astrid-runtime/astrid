@@ -396,6 +396,8 @@ pub(crate) fn poll_mount_sync_segment<'a, Poll>(
             #[trigger] poll.ensures((bytes,), Ok(None))
             && bytes.len() == old(frame).offered()
             && bytes@ == old(frame).remaining().take(bytes.len() as int),
+        forall|error: u8| status == Some(Err(error)) ==> exists|bytes: &'a [u8]|
+            #[trigger] poll.ensures((bytes,), Err(error)),
         final(frame).remaining() == old(frame).remaining()
             || (status matches Some(Ok(Some(crate::native_frame_segments::WriteProgress::Advanced)))),
         status matches Some(Ok(Some(crate::native_frame_segments::WriteProgress::Advanced))) ==>
@@ -412,17 +414,20 @@ pub(crate) fn poll_mount_sync_segment<'a, Poll>(
             ensures poll.ensures((bytes,), out),
         { poll(bytes) },
     )?;
-    Some(match result {
+    match result {
         Ok(Some(count)) => {
             assert(poll.ensures((bytes,), Ok(Some(count))));
-            Ok(Some(frame.complete_write(bytes, count)))
+            Some(Ok(Some(frame.complete_write(bytes, count))))
         },
         Ok(None) => {
             assert(poll.ensures((bytes,), Ok(None)));
-            Ok(None)
+            Some(Ok(None))
         },
-        Err(error) => Err(error),
-    })
+        Err(error) => {
+            assert(poll.ensures((bytes,), Err(error)));
+            Some(Err(error))
+        },
+    }
 }
 
 /// The final flush poll is available only after all frame bytes were accepted.

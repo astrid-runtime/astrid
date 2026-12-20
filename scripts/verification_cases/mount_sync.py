@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "mount write turns a backend failure into a pending poll",
+        Path("verification/hosted_broker_reply.rs"),
+        lambda source: replace_once(
+            source,
+            "            assert(poll.ensures((bytes,), Err(error)));\n            Some(Err(error))",
+            "            assert(poll.ensures((bytes,), Err(error)));\n            Some(Ok(None))",
+        ),
+        Path("verification/hosted_broker_reply.rs"),
+    )
+    yield (
         "pending mount flush reuses stale session liveness",
         Path("verification/hosted_mount_socket_poll.rs"),
         lambda source: replace_once(

@@ -254,7 +254,7 @@ fn mount_scope_with_held_profile<'a, Guards, Snapshot, FenceView, Lookup>(
 #[derive(Clone, Copy)]
 pub(crate) enum MountWritePoll {
     ProfileContended,
-    Scoped { scope_live: bool, registration_retired: bool, device_live: bool, accepted: Option<usize> },
+    Scoped { scope_live: bool, registration_retired: bool, device_live: bool, result: Result<Option<usize>, u8> },
 }
 
 pub(crate) open spec fn write_prefix_authorized(polls: Seq<MountWritePoll>, used: int) -> bool
@@ -278,7 +278,7 @@ pub(crate) open spec fn write_prefix_bytes(polls: Seq<MountWritePoll>, used: int
         0
     } else {
         let accepted = match polls[used - 1] {
-            MountWritePoll::Scoped { accepted: Some(count), .. } => count as int,
+            MountWritePoll::Scoped { result: Ok(Some(count)), .. } => count as int,
             _ => 0,
         };
         write_prefix_bytes(polls, used - 1) + accepted
@@ -314,7 +314,7 @@ pub(crate) fn write_scoped_mount_reply<'a>(
         if frame.next_write().is_none() {
             return Some((frame, used));
         }
-        let MountWritePoll::Scoped { scope_live, registration_retired, device_live, accepted } = polls[used] else {
+        let MountWritePoll::Scoped { scope_live, registration_retired, device_live, result: observed } = polls[used] else {
             if !matches!(
                 crate::hosted_broker_reply::finish_mount_socket_observation(
                     Err(crate::native_profile_handoff::GatewayResponseAuthorization::ProfileContended),
@@ -341,18 +341,23 @@ pub(crate) fn write_scoped_mount_reply<'a>(
         let result = crate::hosted_broker_reply::poll_mount_sync_segment(
             &mut frame, released, !device_live,
             |_: &'a [u8]| -> (result: Result<Option<usize>, u8>)
-                ensures result == Ok(accepted),
-            { Ok(accepted) },
+                ensures result == observed,
+            { observed },
         )?;
         match result {
             Ok(None) => {
-                assert(accepted.is_none());
+                assert(observed == Ok(None));
                 assert(frame.remaining() == remaining);
             },
             Ok(Some(crate::native_frame_segments::WriteProgress::Advanced)) => {
-                let ghost count = accepted.unwrap();
+                let ghost count = observed.unwrap().unwrap();
                 assert(0 < count <= remaining.len());
                 assert(frame.remaining() =~= remaining.skip(count as int));
+            },
+            Err(error) => {
+                assert(observed == Err(error));
+                assert(frame.remaining() == remaining);
+                return None;
             },
             _ => return None,
         }
@@ -360,7 +365,7 @@ pub(crate) fn write_scoped_mount_reply<'a>(
         proof {
             reveal_with_fuel(write_prefix_authorized, 2);
             reveal_with_fuel(write_prefix_bytes, 2);
-            let count = match accepted { Some(count) => count as int, None => 0 };
+            let count = match observed { Ok(Some(count)) => count as int, _ => 0 };
             assert(write_prefix_authorized(polls@, (used as int) + 1));
             assert(write_prefix_bytes(polls@, (used as int) + 1) == written + count);
             assert(0 <= written + count <= (prefix@ + body@).len());
