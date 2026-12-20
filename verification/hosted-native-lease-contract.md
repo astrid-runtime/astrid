@@ -591,7 +591,13 @@ request ID, the `unauthorized` code and the exact diagnostic. The native
 reader and proof use the same selector to map the decoded protocol number
 to the request parser and reply version. Every other number is refused
 before dispatch. JSON decoding and transport delivery remain native
-adapter obligations.
+adapter obligations. The checked admission of the decoded request
+classifies an expired lease as stale, a live lease with a failed
+credential observation as unauthorized, and a live authenticated
+write-class operation through a read-only lease as read-only. The
+admission retains the request ID. Native decoding, the credential
+comparison adapter and the subsequent read-only renewal and reply
+delivery retain their own obligations.
 The proof assumes native hash and token generation behavior and correctness
 of the constant-time comparison.
 After acknowledgement, the old gate remains sealed and empty for any

@@ -946,6 +946,7 @@ pub(crate) fn admit_request<I, L>(
         request.0 == id,
         (request.1 is Stale) == !live,
         (request.1 is Unauthorized) == (live && !authenticated),
+        (request.1 is ReadOnly) == (live && authenticated && access_class(operation) == OperationClass::Write && !writable),
         (request.1 is Accepted) == (live && authenticated && (access_class(operation) != OperationClass::Write || writable)),
         request.1 matches Admission::Accepted(actual) ==>
             actual.binding() == (lease, operation, access_class(operation)),

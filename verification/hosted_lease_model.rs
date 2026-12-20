@@ -159,6 +159,9 @@ fn decoded_mount_request_admits_original_operands<L, Compare>(
         !(compare.ensures((token,), true) && compare.ensures((token,), false)),
     ensures result matches Some((received, admission)) && received == request
         && (admission is Stale) == !live
+        && (admission is Unauthorized) == (live && compare.ensures((token,), false))
+        && (admission is ReadOnly) == (live && compare.ensures((token,), true)
+            && storage_callback::access_class(operation) == OperationClass::Write && !writable)
         && (admission is Accepted) == (live && compare.ensures((token,), true)
             && (storage_callback::access_class(operation) != OperationClass::Write || writable))
         && (admission matches Admission::Accepted(actual) ==> actual.binding()
@@ -178,6 +181,7 @@ fn decoded_mount_request_admits_original_operands<L, Compare>(
         { compare(credential) },
     );
     assert(authenticated == (live && compare.ensures((token,), true)));
+    assert(live ==> (!authenticated == compare.ensures((token,), false)));
     let decision = storage_callback::admit_request(received, lease, live, authenticated, writable, effect);
     assert((decision.1 is Stale) == !live);
     assert((decision.1 is Accepted) == (live && authenticated
