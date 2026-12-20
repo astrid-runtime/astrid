@@ -141,4 +141,19 @@ fn live_lease_routes_one_result_bearing_poll(
     transport_poll_result(held, || -> (out: u64) ensures out == denial { denial })
 }
 
+// Once sealed, the gate withholds even the fixed stale notice. The
+// precondition on the probe rules out sampling or polling on this path.
+fn sealed_gate_withholds_mount_reply(gate: &State, denial: u64) -> (result: u64)
+    requires gate.parts().0,
+    ensures result == denial,
+{
+    let observed = gate.while_open(
+        || -> (out: Option<u64>) requires false { None },
+    );
+    let held = storage_callback::finish_reply_poll(observed);
+    storage_callback::transport_poll_result(held, || -> (out: u64) ensures out == denial {
+        denial
+    })
+}
+
 }
