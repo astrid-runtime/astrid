@@ -94,16 +94,23 @@ fn encode_read_only_callback_refusal<V1,V2>(
     encode_reply_frame(BoundReply::new(lease,reply),stale,v1,v2,limit)
 }
 
-// The first transport poll receives the prefix of the selected frame on
+// A transport poll receives the current slice of the selected frame on
 // its issuing lease. The stale notice bypasses only the deadline check.
-fn poll_encoded_refusal_prefix<R, Poll, Deny>(
+fn poll_encoded_refusal_slice<R, Poll, Deny>(
     gate:&State, deadline:&mut crate::storage_callback::IdleDeadline<u64>,
     frame:&crate::storage_callback::EncodedReply<u64>,
+    cursor:&crate::storage_callback::ReplyCursor<'_>,
     within_idle:bool, now:Option<u64>, poll:Poll, deny:Deny,
 ) -> (out:R)
     where Poll:FnOnce(u64,&[u8])->R, Deny:FnOnce()->R,
     requires
-        forall|offered:&[u8]| offered@ == frame.prefix@ ==> #[trigger] poll.requires((frame.lease,offered)),
+        cursor.remaining().len() > 0,
+        cursor.remaining().len() <= (frame.prefix@ + frame.body@).len(),
+        cursor.remaining() == (frame.prefix@ + frame.body@).skip(
+            ((frame.prefix@ + frame.body@).len() - cursor.remaining().len()) as int),
+        forall|offered:&[u8]|
+            offered@ == cursor.remaining().take(cursor.offered_len() as int)
+                ==> #[trigger] poll.requires((frame.lease,offered)),
         deny.requires(()),
     ensures
         final(deadline).epoch_secs == old(deadline).epoch_secs,
@@ -111,21 +118,20 @@ fn poll_encoded_refusal_prefix<R, Poll, Deny>(
             final(deadline).monotonic == old(deadline).monotonic,
         gate.parts().0 ==> deny.ensures((),out),
         !gate.parts().0 && !frame.requires_live ==>
-            (exists|offered:&[u8]| offered@ == frame.prefix@ && #[trigger] poll.ensures((frame.lease,offered),out)),
+            (exists|offered:&[u8]| offered@ == cursor.remaining().take(cursor.offered_len() as int) && #[trigger] poll.ensures((frame.lease,offered),out)),
         !gate.parts().0 && frame.requires_live ==> {
             let live = old(deadline).monotonic.is_some()
                 && (crate::storage_callback::ClockObservation {
                     within_idle, now, expires:old(deadline).epoch_secs,
                 }).valid();
             &&& final(deadline).monotonic == if live { old(deadline).monotonic } else { None }
-            &&& if live { (exists|offered:&[u8]| offered@ == frame.prefix@ && #[trigger] poll.ensures((frame.lease,offered),out)) }
+            &&& if live { (exists|offered:&[u8]| offered@ == cursor.remaining().take(cursor.offered_len() as int) && #[trigger] poll.ensures((frame.lease,offered),out)) }
                 else { deny.ensures((),out) }
         },
 {
     use crate::storage_callback::{finish_reply_poll,transport_poll_result};
-    let cursor = crate::storage_callback::ReplyCursor::new(&frame.prefix,frame.body.as_slice());
     let offered = cursor.next().unwrap();
-    assert(offered@ == frame.prefix@);
+    assert(offered@ == cursor.remaining().take(cursor.offered_len() as int));
     // The native actor holds the work mutex across the guarded callback.
     let open = gate.while_open(|| ()).is_some();
     let observed = if !open { None } else if frame.requires_live {
@@ -139,5 +145,34 @@ fn poll_encoded_refusal_prefix<R, Poll, Deny>(
     };
     transport_poll_result(finish_reply_poll(observed),deny)
 }
+
+// After a prefix write accepted under the gate, the next poll uses the
+// exact frame suffix and can be denied by a seal or a new deadline sample.
+fn poll_refusal_after_prefix_progress<R, Poll, Deny>(
+    gate:&State, deadline:&mut crate::storage_callback::IdleDeadline<u64>,
+    frame:&crate::storage_callback::EncodedReply<u64>, accepted:usize,
+    within_idle:bool, now:Option<u64>, poll:Poll, deny:Deny,
+) -> (out:R)
+    where Poll:FnOnce(u64,&[u8])->R, Deny:FnOnce()->R,
+    requires 0 < accepted < 4, deny.requires(()),
+        forall|offered:&[u8]| offered@ == frame.prefix@.skip(accepted as int)
+            ==> #[trigger] poll.requires((frame.lease,offered)),
+    ensures gate.parts().0 ==> deny.ensures((),out),
+        !gate.parts().0 && !frame.requires_live ==>
+            exists|offered:&[u8]| #[trigger] poll.ensures((frame.lease,offered),out)
+                && offered@ == frame.prefix@.skip(accepted as int),
+{
+    use crate::storage_callback::ReplyCursor;
+    let cursor = ReplyCursor::new(&frame.prefix,frame.body.as_slice());
+    let Ok(remaining) = cursor.accept_write(accepted) else { assert(false); unreached() };
+    let ghost all_bytes = frame.prefix@ + frame.body@;
+    assert(remaining.remaining() == all_bytes.skip(accepted as int));
+    assert(remaining.remaining().len() == all_bytes.len() - accepted);
+    assert(remaining.offered_len() == 4 - accepted);
+    assert(remaining.remaining().take(remaining.offered_len() as int)
+        =~= frame.prefix@.skip(accepted as int));
+    poll_encoded_refusal_slice(gate,deadline,frame,&remaining,within_idle,now,poll,deny)
+}
+
 
 }
