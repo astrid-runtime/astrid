@@ -815,7 +815,7 @@ pub(crate) fn deny_retired_sync_after_acknowledged_restart<P,D,C,H,Load,W>(
         Err(()) => return Err(recovery_failed),
     };
     crate::hosted_mount_boot_recovery::fresh_mount_ingress_denies_retired_sync(
-        Ok(sequence),inspected,configured,claimed,listener,retired_id,retired_sequence,admissions,missing,no_listener,
+        Ok(sequence),inspected,None,configured,claimed,listener,retired_id,retired_sequence,admissions,missing,no_listener,
     )
 }
 

@@ -111,7 +111,8 @@ impl Kernel {
             .open(quota, principal_directory.clone())
             .await?;
         let mount_startup_watermark =
-            storage_mount::capture_startup_watermark(Some(boot.store())).await?;
+            storage_mount::capture_startup_watermark(Some(boot.store())).await;
+        let boot = boot.with_observation(mount_startup_watermark)?;
         let kv = boot.store().kv();
         // TODO: clear ephemeral keys (e: prefix) on boot when the key
         // lifecycle tier convention is established.
@@ -135,9 +136,8 @@ impl Kernel {
         // The singleton is held while the native transport binds the endpoint.
         // The OS can queue connections here. No task accepts them until kernel
         // assembly and token publication complete and the listener is claimed.
-        let (principal_store, singleton_lock, listener, mount_startup_watermark) = boot
-            .with_observation(mount_startup_watermark)
-            .bind(socket::bind_listener)?;
+        let (principal_store, singleton_lock, listener, mount_startup_watermark) =
+            boot.bind(socket::bind_listener)?;
         // Record our PID immediately after acquiring the singleton lock, so the
         // PID on disk always belongs to the process that holds the state-db
         // lock. The CLI reads this to signal a wedged daemon that is no longer

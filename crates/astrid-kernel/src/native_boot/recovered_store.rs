@@ -22,11 +22,15 @@ impl<S, C, H> InspectedRecovery<S, C, H> {
     }
 
     /// Keep the startup observation with the inspected store until binding.
-    pub(super) fn with_observation<O>(self, observation: O)
-        -> (out: ObservedRecovery<S,C,H,O>)
-        ensures out.parts() == (self.parts(), observation),
+    pub(super) fn with_observation<O,E>(self, observation: Result<O,E>)
+        -> (out: Result<ObservedRecovery<S,C,H,O>,E>)
+        ensures match observation {
+            Err(error) => out == Err(error),
+            Ok(value) => out matches Ok(observed) && observed.parts() == (self.parts(), value),
+        },
     {
-        ObservedRecovery { recovered: self, observation }
+        let observation = observation?;
+        Ok(ObservedRecovery { recovered: self, observation })
     }
 
     /// Bind using the inspected home while the same custody is still held.
@@ -54,6 +58,12 @@ pub(super) struct ObservedRecovery<S,C,H,O> {
 impl<S,C,H,O> ObservedRecovery<S,C,H,O> {
     pub(super) closed spec fn parts(self) -> ((S,C,H),O) {
         (self.recovered.parts(),self.observation)
+    }
+
+    pub(super) fn store(&self) -> (store: &S)
+        ensures *store == self.parts().0.0,
+    {
+        self.recovered.store()
     }
 
     /// Release the recovered store and the same observation under one bind.

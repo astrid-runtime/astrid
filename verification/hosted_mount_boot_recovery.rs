@@ -876,7 +876,7 @@ fn first_retired_mount_sync_at_native_ingress<K, Uid: Copy, Device: Copy, Bus, T
 /// Intervening mount publications preserve that result when their reserved
 /// sequences are beyond the recovered watermark.
 pub(crate) fn fresh_mount_ingress_denies_retired_sync(
-    recovered: Result<u64, u8>, inspected: Result<(), u8>, configured: Result<(), u8>, claimed: bool,
+    recovered: Result<u64, u8>, inspected: Result<(), u8>, sample_failure: Option<u8>, configured: Result<(), u8>, claimed: bool,
     listener: Option<u64>, retired_id: u128, retired_sequence: u64,
     admissions: &[(u64, u128, u64, bool)], missing: u8, no_listener: u8,
 ) -> (out: Result<u64, u8>)
@@ -892,7 +892,7 @@ pub(crate) fn fresh_mount_ingress_denies_retired_sync(
         Err(error) => Err(error),
         Ok(_) => match inspected {
             Err(error) => Err(error),
-            Ok(()) => if claimed && listener.is_some() {
+            Ok(()) => if let Some(error) = sample_failure { Err(error) } else if claimed && listener.is_some() {
             match configured { Ok(()) => Err(missing), Err(error) => Err(error) }
         } else { Err(no_listener) },
         },
@@ -906,8 +906,8 @@ pub(crate) fn fresh_mount_ingress_denies_retired_sync(
         recovered, (), (),
         |_: &(), _: &()| -> (result: Result<(), u8>) ensures result == inspected { inspected },
     )?;
-    let sampled = *recovery.store();
-    let (watermark, _, bound_listener, startup_floor) = recovery.with_observation(sampled).bind(
+    let sampled = match sample_failure { Some(error) => Err(error), None => Ok(*recovery.store()) };
+    let (watermark, _, bound_listener, startup_floor) = recovery.with_observation(sampled)?.bind(
         |_: &()| -> (out: Result<u64, u8>) ensures out == listener.ok_or(no_listener) {
             listener.ok_or(no_listener)
         },

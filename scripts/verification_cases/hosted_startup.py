@@ -44,6 +44,16 @@ def defects():
             ),
         ),
         (
+            "native boot may transform a failed watermark read into success",
+            Path("crates/astrid-kernel/src/native_boot/recovered_store.rs"),
+            lambda text: replace_once(
+                text,
+                "            Err(error) => out == Err(error),\n            Ok(value) => out matches Ok(observed)",
+                "            Err(_) => true,\n            Ok(value) => out matches Ok(observed)",
+            ),
+            Path("verification/hosted_mount_boot_recovery.rs"),
+        ),
+        (
             "native listener receives recovered custody before retained-root inspection",
             Path("crates/astrid-kernel/src/native_boot/recovered_store.rs"),
             lambda text: replace_once(

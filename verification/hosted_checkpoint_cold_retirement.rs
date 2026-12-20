@@ -201,7 +201,7 @@ fn deny_retired_sync_from_checkpoint<'a, P: Ord, Sink: crate::group_frontier::Re
         recovered, sink, image, index, scheme, *system, head, journal, folded, prior_resizes,
     );
     let result = crate::hosted_mount_boot_recovery::fresh_mount_ingress_denies_retired_sync(
-        Ok(sequence), inspected, configured, claimed, listener, retired_id, retired_sequence,
+        Ok(sequence), inspected, None, configured, claimed, listener, retired_id, retired_sequence,
         admissions, missing, no_listener,
     );
     (result, Ghost(Some((commit, head))))

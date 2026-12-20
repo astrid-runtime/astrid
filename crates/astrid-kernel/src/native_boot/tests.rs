@@ -86,6 +86,37 @@ async fn open(
 }
 
 #[tokio::test]
+async fn native_boot_refuses_a_malformed_mount_watermark_before_binding() {
+    let (directory, home, store, singleton, _) = fixture().await;
+    store
+        .system_control_kv("mount-watermark")
+        .unwrap()
+        .set("sequence-v1", vec![0; 15])
+        .await
+        .unwrap();
+    drop(store);
+    drop(singleton);
+
+    let result = crate::Kernel::boot_configured_in_home(
+        home.clone(),
+        astrid_core::SessionId::new(),
+        directory.path().join("workspace"),
+        std::collections::HashMap::new(),
+        WorkspaceLayout::default(),
+        |_| panic!("boot policy ran after the watermark read failed"),
+    )
+    .await;
+    let Err(error) = result else {
+        panic!("boot accepted a malformed mount watermark");
+    };
+    assert!(
+        error.to_string().contains("read recovered mount watermark"),
+        "{error}"
+    );
+    assert!(!home.socket_path().try_exists().unwrap());
+}
+
+#[tokio::test]
 async fn native_boot_refuses_an_uninspectable_projection_root() {
     let (directory, home, store, singleton, _ledger) = fixture().await;
     let projection_root = home.run_dir().join("process-storage");
