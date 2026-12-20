@@ -694,26 +694,32 @@ pub(super) fn cancelled_mount_waiter_keeps_queued_admission<P, W>(
 
 // After cancellation the scheduled value still owns both the original
 // resources and callback permit. The normal return releases that same permit.
-fn cancelled_mount_waiter_completes_owned_worker<P, C, W, T, R, Run, Release>(
+fn cancelled_mount_waiter_completes_owned_worker<P, C, W, T, R, Run, Release, Notify>(
     state: &mut State, connections: &State, peers: usize, payload: P, callback: C,
-    work: crate::worker::Queued<P, C>, waiter: W, run: Run, release: Release,
-) -> (out: (Option<()>, R))
-    where Run: FnOnce(P, &C) -> T, Release: FnOnce(C, T) -> R,
+    work: crate::worker::Queued<P, C>, waiter: W, run: Run, release: Release, notify: Notify,
+) -> (out: (Option<()>, R, Option<()>))
+    where Run: FnOnce(P, &C) -> T, Release: FnOnce(C, T) -> R, Notify: FnOnce(),
     requires
         !old(state).parts().0, old(state).parts().1 as int == peers as int + 1,
+        peers == 0 ==> notify.requires(()),
         work.binding() == (payload, callback), run.requires((payload, &callback)),
         forall|value: T| #[trigger] run.ensures((payload, &callback), value)
             ==> release.requires((callback, value)),
-    ensures final(state).parts() == (true, old(state).parts().1)
-        && out.0.is_none()
-        && exists|value: T| #[trigger] run.ensures((payload, &callback), value)
+    ensures
+        final(state).parts() == (true, peers), out.0.is_none(),
+        out.2.is_some() == (peers == 0 && connections.parts() == (true, 0usize)),
+        peers == 0 ==> notify.ensures((), ()),
+        exists|value: T| #[trigger] run.ensures((payload, &callback), value)
             && release.ensures((callback, value), out.1),
 {
     let queued = cancelled_mount_waiter_keeps_queued_admission(state, peers, work, waiter);
     let early = acknowledge_mount_drains(state, connections, ());
     assert(early.is_none());
     let result = queued.run_then_release(run, release);
-    (early, result)
+    let released = state.release_and_notify(notify);
+    assert(released.is_some());
+    let after = acknowledge_mount_drains(state, connections, ());
+    (early, result, after)
 }
 
 // The scheduler can discard the queued callback, or start it after sealing.

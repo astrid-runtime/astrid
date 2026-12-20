@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "mount worker completion leaves its original callback counted",
+        Path("verification/hosted_runtime_work.rs"),
+        lambda source: replace_once(
+            source,
+            "    let released = state.release_and_notify(notify);\n    assert(released.is_some());\n    let after = acknowledge_mount_drains(state, connections, ());",
+            "    let after = acknowledge_mount_drains(state, connections, ());",
+        ),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
         "mount revocation acknowledges a cancelled waiter before its worker returns",
         Path("verification/hosted_runtime_work.rs"),
         lambda source: replace_once(
