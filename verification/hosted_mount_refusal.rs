@@ -146,21 +146,23 @@ fn poll_encoded_refusal_slice<R, Poll, Deny>(
     transport_poll_result(finish_reply_poll(observed),deny)
 }
 
-// After a prefix write accepted under the gate, the next poll uses the
-// exact frame suffix and can be denied by a seal or a new deadline sample.
+// After prefix progress, the next poll offers the unsent prefix or, once
+// the prefix is complete, the entire body. The same authority gate applies.
 fn poll_refusal_after_prefix_progress<R, Poll, Deny>(
     gate:&State, deadline:&mut crate::storage_callback::IdleDeadline<u64>,
     frame:&crate::storage_callback::EncodedReply<u64>, accepted:usize,
     within_idle:bool, now:Option<u64>, poll:Poll, deny:Deny,
 ) -> (out:R)
     where Poll:FnOnce(u64,&[u8])->R, Deny:FnOnce()->R,
-    requires 0 < accepted < 4, deny.requires(()),
-        forall|offered:&[u8]| offered@ == frame.prefix@.skip(accepted as int)
+    requires 0 < accepted <= 4,
+        accepted == 4 ==> frame.body@.len() > 0,
+        deny.requires(()),
+        forall|offered:&[u8]| offered@ == (if accepted < 4 { frame.prefix@.skip(accepted as int) } else { frame.body@ })
             ==> #[trigger] poll.requires((frame.lease,offered)),
     ensures gate.parts().0 ==> deny.ensures((),out),
         !gate.parts().0 && !frame.requires_live ==>
             exists|offered:&[u8]| #[trigger] poll.ensures((frame.lease,offered),out)
-                && offered@ == frame.prefix@.skip(accepted as int),
+                && offered@ == (if accepted < 4 { frame.prefix@.skip(accepted as int) } else { frame.body@ }),
 {
     use crate::storage_callback::ReplyCursor;
     let cursor = ReplyCursor::new(&frame.prefix,frame.body.as_slice());
@@ -168,9 +170,9 @@ fn poll_refusal_after_prefix_progress<R, Poll, Deny>(
     let ghost all_bytes = frame.prefix@ + frame.body@;
     assert(remaining.remaining() == all_bytes.skip(accepted as int));
     assert(remaining.remaining().len() == all_bytes.len() - accepted);
-    assert(remaining.offered_len() == 4 - accepted);
+    assert(remaining.offered_len() == if accepted < 4 { (4 - accepted) as nat } else { frame.body@.len() });
     assert(remaining.remaining().take(remaining.offered_len() as int)
-        =~= frame.prefix@.skip(accepted as int));
+        =~= (if accepted < 4 { frame.prefix@.skip(accepted as int) } else { frame.body@ }));
     poll_encoded_refusal_slice(gate,deadline,frame,&remaining,within_idle,now,poll,deny)
 }
 
