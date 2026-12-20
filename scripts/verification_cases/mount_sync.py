@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "bound mount writer treats the backend poll as profile contention",
+        Path("crates/astrid-uplink/src/native/transport_identity.rs"),
+        lambda source: replace_once(
+            source,
+            "        ScopedPoll::Effect(result) => result,\n        ScopedPoll::RetryProfile => retry(),",
+            "        ScopedPoll::Effect(_result) => retry(),\n        ScopedPoll::RetryProfile => retry(),",
+        ),
+        Path("crates/astrid-uplink/src/native/transport_identity.rs"),
+    )
+    yield (
         "mount socket ignores the selected retirement guard observation",
         Path("verification/hosted_mount_socket_poll.rs"),
         lambda source: replace_once(

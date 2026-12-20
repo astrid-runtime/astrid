@@ -119,6 +119,27 @@ pub(super) enum ScopedPoll<T> {
     Refused,
 }
 
+/// Translate the scoped poll into the caller's output without interpreting
+/// a backend result as a scheduler retry or an authority refusal.
+pub(super) fn publish_scoped_poll<T, Retry, Refuse>(
+    decision: ScopedPoll<T>, retry: Retry, refuse: Refuse,
+) -> (out: T)
+    where Retry: FnOnce() -> T, Refuse: FnOnce() -> T,
+    requires decision is RetryProfile ==> retry.requires(()),
+        decision is Refused ==> refuse.requires(()),
+    ensures match decision {
+        ScopedPoll::Effect(result) => out == result,
+        ScopedPoll::RetryProfile => retry.ensures((), out),
+        ScopedPoll::Refused => refuse.ensures((), out),
+    },
+{
+    match decision {
+        ScopedPoll::Effect(result) => result,
+        ScopedPoll::RetryProfile => retry(),
+        ScopedPoll::Refused => refuse(),
+    }
+}
+
 /// Keep the backend result separate from a scheduler retry or an authority refusal.
 pub(super) fn finish_scoped_poll<T>(
     contended: bool, untouched: bool, retrying: bool, outcome: Option<T>,

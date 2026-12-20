@@ -278,6 +278,27 @@ fn poll_captured_mount_binding<'a, Principal, Uid, Stamp, Poll, Scope, T>(
     finish_mount_socket_observation(released, retired, retrying, effect)
 }
 
+/// A profile retry and a backend Pending both suspend the writer, but only
+/// the profile retry arms the contention delay before the next scope check.
+fn publish_mount_poll_observation<T>(
+    decision: crate::native_transport_identity::ScopedPoll<(Result<Option<T>, u8>, bool)>,
+    refusal: u8,
+) -> (out: (Result<Option<T>, u8>, bool))
+    requires decision matches crate::native_transport_identity::ScopedPoll::Effect((_, delay))
+        ==> !delay,
+    ensures match decision {
+        crate::native_transport_identity::ScopedPoll::Effect((backend, _)) => out == (backend, false),
+        crate::native_transport_identity::ScopedPoll::RetryProfile => out == (Ok(None), true),
+        crate::native_transport_identity::ScopedPoll::Refused => out == (Err(refusal), false),
+    },
+{
+    crate::native_transport_identity::publish_scoped_poll(
+        decision,
+        || -> (out: (Result<Option<T>, u8>, bool)) ensures out == (Ok(None), true) { (Ok(None), true) },
+        || -> (out: (Result<Option<T>, u8>, bool)) ensures out == (Err(refusal), false) { (Err(refusal), false) },
+    )
+}
+
 // The pending backend result and the next poll's authority are separate.
 // No authorization observed before Pending is carried into the second poll.
 fn pending_mount_flush_rechecks_session<Again>(

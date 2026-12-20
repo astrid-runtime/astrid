@@ -331,9 +331,9 @@ impl<'a, W> ScopedWriter<'a, W> {
                     ) == WriteScopeOutcome::ProfileContended
                 };
                 let (untouched, disposition) = socket_poll.finish(contended, retrying);
-                match disposition {
-                    transport_identity::ScopedPoll::Effect(result) => result,
-                    transport_identity::ScopedPoll::RetryProfile => {
+                transport_identity::publish_scoped_poll(
+                    disposition,
+                    || {
                         // Retry only the untouched poll. Scope and device guards
                         // have already been dropped before this scheduler delay.
                         let mut delay = Box::pin(tokio::time::sleep(Duration::from_millis(1)));
@@ -343,7 +343,7 @@ impl<'a, W> ScopedWriter<'a, W> {
                         self.contention_retry = Some(delay);
                         Poll::Pending
                     },
-                    transport_identity::ScopedPoll::Refused => {
+                    || {
                         trace_refusal(if untouched {
                             "kernel scope"
                         } else {
@@ -351,7 +351,7 @@ impl<'a, W> ScopedWriter<'a, W> {
                         });
                         refused()
                     },
-                }
+                )
             },
         }
     }
