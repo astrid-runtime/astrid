@@ -7,6 +7,18 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "sync frame completion loses the checked reply length",
+        Path("verification/hosted_mount_sync_worker.rs"),
+        lambda source: replace_once(
+            source,
+            "    write_and_flush_selected_sync_frame(&selected, writes, flushes)",
+            "    let mut selected = selected;\n"
+            "    selected.body = Vec::new();\n"
+            "    write_and_flush_selected_sync_frame(&selected, writes, flushes)",
+        ),
+        Path("verification/hosted_mount_sync_worker.rs"),
+    )
+    yield (
         "sync frame completion loses the successful guarded flush",
         Path("verification/hosted_mount_reply_delivery.rs"),
         lambda source: replace_once(

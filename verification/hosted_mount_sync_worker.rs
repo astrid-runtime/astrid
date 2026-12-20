@@ -952,4 +952,33 @@ fn write_and_flush_selected_sync_frame(
     Some((used, flushed))
 }
 
+// Advancing an admitted reply uses the same event that passed the owner and
+// current-principal checks. Individual I/O polls carry fresh observations.
+fn complete_dequeued_sync_reply(
+    event: crate::hosted_mount_revoke_reply::MountReplyEvent<Vec<u8>, (Option<u128>, Option<[u8; 32]>)>,
+    owner: u128, captured: Option<&[u8; 32]>, current: Option<&[u8; 32]>, require_uid: bool,
+    writes: &[sync_reply_delivery::MountWritePoll],
+    flushes: &[sync_reply_delivery::MountFlushPoll],
+) -> (completed: Option<(usize, usize)>)
+    ensures completed matches Some((used, flushed)) ==>
+        event.recipient.0 == Some(owner)
+        && (match captured {
+            Some(uid) => (current matches Some(live) && live@ == uid@)
+                && (event.recipient.1 matches Some(target) ==> target@ == uid@),
+            None => !require_uid && event.recipient.1.is_none(),
+        })
+        && sync_reply_delivery::write_prefix_authorized(writes@, used as int)
+        && sync_reply_delivery::write_prefix_bytes(writes@, used as int) == event.body@.len() + 4
+        && sync_reply_delivery::flush_completed(flushes@, flushed as int),
+{
+    let admit = |selected: crate::hosted_mount_revoke_reply::MountReplyEvent<Vec<u8>, (Option<u128>, Option<[u8; 32]>)>|
+        -> (result: Option<_>)
+        ensures result == Some(selected),
+    {
+        Some(selected)
+    };
+    let selected = poll_dequeued_sync_reply(event, owner, captured, current, require_uid, admit)?;
+    write_and_flush_selected_sync_frame(&selected, writes, flushes)
+}
+
 }
