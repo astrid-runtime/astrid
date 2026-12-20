@@ -3,12 +3,15 @@ use vstd::prelude::*;
 
 verus! {
 
+pub(crate) const MOUNT_WATERMARK_NAMESPACE: [u8; 30] = *b"system:control:mount-watermark";
+pub(crate) const MOUNT_WATERMARK_KEY: [u8; 11] = *b"sequence-v1";
+
 /// Select the single System control address used by mount allocation and recovery.
-pub(crate) fn mount_watermark_location() -> (location: (&'static str, &'static str))
-    ensures location.0@ == "system:control:mount-watermark"@,
-        location.1@ == "sequence-v1"@,
+pub(crate) fn mount_watermark_location() -> (location: (&'static [u8], &'static [u8]))
+    ensures location.0@ == b"system:control:mount-watermark"@,
+        location.1@ == b"sequence-v1"@,
 {
-    ("system:control:mount-watermark", "sequence-v1")
+    (&MOUNT_WATERMARK_NAMESPACE, &MOUNT_WATERMARK_KEY)
 }
 
 /// Reject an observation that moves below the selected allocator floor.

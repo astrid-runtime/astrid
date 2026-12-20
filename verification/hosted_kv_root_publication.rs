@@ -683,7 +683,8 @@ pub(super) fn finish_watermark_from_durable_ack<P, Publication>(
 
     let (next, expected_row, replacement_row) =
         crate::mount_watermark_codec::mount_watermark_update(namespace, sequence).unwrap();
-    let address = crate::encoding::composite(b"system:control:mount-watermark", b"sequence-v1");
+    let (control, key) = crate::mount_watermark_codec::mount_watermark_location();
+    let address = crate::encoding::composite(control, key);
     proof {
         if let Some(bytes) = &observed {
             if crate::mount_watermark_codec::decoded_mount_watermark(bytes@) == Some((namespace, sequence)) {

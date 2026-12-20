@@ -73,13 +73,21 @@ impl MountWatermark {
     }
 }
 
+fn mount_watermark_text_location() -> (&'static str, &'static str) {
+    let (namespace, key) = codec::mount_watermark_location();
+    (
+        std::str::from_utf8(namespace).expect("mount watermark namespace must be UTF-8"),
+        std::str::from_utf8(key).expect("mount watermark key must be UTF-8"),
+    )
+}
+
 impl RuntimePrincipalStore {
     /// Read the host-only mount watermark, preserving absence as a separate state.
     ///
     /// # Errors
     /// Returns a store or record validation error.
     pub async fn mount_watermark(&self) -> StorageResult<Option<MountWatermark>> {
-        let (namespace, key) = codec::mount_watermark_location();
+        let (namespace, key) = mount_watermark_text_location();
         let row = self.kv.get(namespace, key).await?;
         MountWatermark::decode_row(row)
     }
@@ -94,7 +102,7 @@ impl RuntimePrincipalStore {
         Option<crate::storage_model::RootState>,
         Option<MountWatermark>,
     )> {
-        let (namespace, key) = codec::mount_watermark_location();
+        let (namespace, key) = mount_watermark_text_location();
         let point = self
             .runtime_kv
             .read_owner_point(super::StateOwner::System, namespace, key)
@@ -112,7 +120,7 @@ impl RuntimePrincipalStore {
     /// Returns a store or namespace validation error.
     pub async fn initialize_mount_watermark(&self, namespace: u64) -> StorageResult<bool> {
         let initial = MountWatermark::initial(namespace)?;
-        let (namespace, key) = codec::mount_watermark_location();
+        let (namespace, key) = mount_watermark_text_location();
         self.kv
             .compare_and_swap(namespace, key, None, initial.encode())
             .await
@@ -130,7 +138,7 @@ impl RuntimePrincipalStore {
         let (commit, expected, replacement) =
             codec::MountWatermarkCommit::prepare(observed.namespace, observed.sequence)
                 .ok_or_else(|| StorageError::Internal("mount sequence exhausted".to_owned()))?;
-        let (namespace, key) = codec::mount_watermark_location();
+        let (namespace, key) = mount_watermark_text_location();
         let committed = self
             .kv
             .compare_and_swap(namespace, key, Some(&expected), replacement)

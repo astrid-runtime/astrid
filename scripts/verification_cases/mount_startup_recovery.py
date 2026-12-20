@@ -8,33 +8,6 @@ from .common import replace_once
 
 def defects():
     yield (
-        "mount allocation and recovery select a different watermark key",
-        Path("crates/astrid-storage/src/principal_state/mount_watermark/codec.rs"),
-        lambda text: replace_once(
-            text,
-            '    ("system:control:mount-watermark", "sequence-v1")',
-            '    ("system:control:mount-watermark", "sequence-v2")',
-        ),
-    )
-    yield (
-        "mount watermark acknowledges an uncommitted successor",
-        Path("crates/astrid-storage/src/principal_state/mount_watermark/codec.rs"),
-        lambda text: replace_once(
-            text,
-            "        accept_mount_watermark(self.namespace, self.sequence, committed)",
-            "        accept_mount_watermark(self.namespace, self.sequence, true)",
-        ),
-    )
-    yield (
-        "mount allocator loses the last observed floor on CAS retry",
-        Path("verification/hosted_mount_generation.rs"),
-        lambda text: replace_once(
-            text,
-            "        floor = next_floor;\n        index += 1;",
-            "        floor = boot;\n        index += 1;",
-        ),
-    )
-    yield (
         "mount resource cleanup skips removing the selected endpoint",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
         lambda text: replace_once(

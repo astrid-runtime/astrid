@@ -8,6 +8,33 @@ from .common import replace_once
 def defects():
     return [
         (
+            "mount allocation and recovery select a different watermark key",
+            Path("crates/astrid-storage/src/principal_state/mount_watermark/codec.rs"),
+            lambda text: replace_once(
+                text,
+                'pub(crate) const MOUNT_WATERMARK_KEY: [u8; 11] = *b"sequence-v1";',
+                'pub(crate) const MOUNT_WATERMARK_KEY: [u8; 11] = *b"sequence-v2";',
+            ),
+        ),
+        (
+            "mount watermark acknowledges an uncommitted successor",
+            Path("crates/astrid-storage/src/principal_state/mount_watermark/codec.rs"),
+            lambda text: replace_once(
+                text,
+                "        accept_mount_watermark(self.namespace, self.sequence, committed)",
+                "        accept_mount_watermark(self.namespace, self.sequence, true)",
+            ),
+        ),
+        (
+            "mount allocator loses the last observed floor on CAS retry",
+            Path("verification/hosted_mount_generation.rs"),
+            lambda text: replace_once(
+                text,
+                "        floor = next_floor;\n        index += 1;",
+                "        floor = boot;\n        index += 1;",
+            ),
+        ),
+        (
             "mount checkpoint recovery uses an arena payload with the wrong offset",
             Path("verification/hosted_checkpoint_recovered_closure.rs"),
             lambda text: replace_once(
