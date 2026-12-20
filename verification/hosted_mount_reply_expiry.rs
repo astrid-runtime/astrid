@@ -184,4 +184,29 @@ fn expired_reply_keeps_the_unsent_frame<'a>(
     Some((remaining, refused))
 }
 
+// A write already admitted before retirement can make short progress.
+// After sealing, even a still-live clock cannot authorize its suffix.
+fn sealed_reply_keeps_the_unsent_frame<'a>(
+    cursor: storage_callback::ReplyCursor<'a>,
+    written: usize,
+    gate: &State,
+    denial: u64,
+) -> (out: Option<(storage_callback::ReplyCursor<'a>, u64)>)
+    requires
+        0 < written < cursor.offered_len(),
+        gate.parts().0,
+    ensures
+        out matches Some((remaining, status))
+            && remaining.remaining() == cursor.remaining().skip(written as int)
+            && remaining.offered_len() == cursor.offered_len() - written
+            && status == denial,
+{
+    let Ok(remaining) = cursor.accept_write(written) else {
+        assert(false);
+        return None;
+    };
+    let status = sealed_gate_withholds_mount_reply(gate, denial);
+    Some((remaining, status))
+}
+
 }
