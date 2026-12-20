@@ -322,7 +322,17 @@ fn bind_after_lookup(mut entries:Vec<Entry<u64>>, channel:u64, owner:&str, key:&
     let ghost prior = entries@;
     let outcome = registry::bind_registered(entries.as_mut_slice(),&channel,key.to_string(),None,same_channel);
     assert forall|i:int| 0 <= i < prior.len() && prior[i].signal == channel implies i == n by {};
-    match outcome {Binding::Bound => true, _ => false}
+    let binding = match outcome { Binding::Bound => Ok(()), _ => Err(()) };
+    let serving = registry::finish_bound_channel(binding, channel,
+        |receiver: u64| -> (session: u64) ensures session == receiver { receiver });
+    proof {
+        if let Ok(receiver) = serving {
+            assert(receiver == channel);
+            assert(entries@[n].signal == channel);
+            assert(entries@[n].phase.bound() == Some(key@));
+        }
+    }
+    serving.is_ok()
 }
 
 /// One signed envelope and the profile observed when re-entering its authority.

@@ -391,14 +391,31 @@ impl DeviceChallenge {
         key: DeviceKeyId,
         registration: Option<DeviceRegistrationId>,
     ) -> Result<DeviceSession, (Self, DeviceSessionError)> {
-        if let Err(error) = self.mark_bound(&key, registration) {
-            return Err((self, error));
-        }
-        Ok(DeviceSession {
-            principal: self.principal,
-            fingerprint: key,
-            signal: SessionSignal::new(self.receiver),
-            registration,
+        let binding = self.mark_bound(&key, registration);
+        let Self {
+            principal,
+            sessions,
+            signal,
+            receiver,
+        } = self;
+        phase::finish_bound_channel(binding, (principal, receiver), |(principal, receiver)| {
+            DeviceSession {
+                principal,
+                fingerprint: key,
+                signal: SessionSignal::new(receiver),
+                registration,
+            }
+        })
+        .map_err(|((principal, receiver), error)| {
+            (
+                Self {
+                    principal,
+                    sessions,
+                    signal,
+                    receiver,
+                },
+                error,
+            )
         })
     }
 

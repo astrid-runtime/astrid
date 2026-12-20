@@ -253,6 +253,23 @@ pub(super) fn bind_registered<S, F: Fn(&S, &S) -> bool>(
     Binding::Missing
 }
 
+/// Finish a successful bind with the same receiver the challenge owned.
+pub(super) fn finish_bound_channel<Receiver, E, Session, Build>(
+    binding: Result<(), E>, receiver: Receiver, build: Build,
+) -> (out: Result<Session, (Receiver, E)>)
+    where Build: FnOnce(Receiver) -> Session,
+    requires binding.is_ok() ==> build.requires((receiver,)),
+    ensures match binding {
+        Ok(()) => out matches Ok(session) && build.ensures((receiver,), session),
+        Err(error) => out == Err((receiver, error)),
+    },
+{
+    match binding {
+        Ok(()) => Ok(build(receiver)),
+        Err(error) => Err((receiver, error)),
+    }
+}
+
 /// Select every challenge and serving channel of this principal.
 pub(super) fn principal_slots<S>(entries: &[Entry<S>], owner: &str) -> (slots: Vec<usize>)
     ensures

@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "device binding refuses to preserve the original receiver on error",
+        Path("crates/astrid-core/src/profile/device_sessions/phase.rs"),
+        lambda source: replace_once(
+            source,
+            "        Err(error) => Err((receiver, error)),",
+            "        Err(_error) => Ok(build(receiver)),",
+        ),
+        Path("crates/astrid-core/src/profile/device_sessions/phase.rs"),
+    )
+    yield (
         "mount history lookup attributes an accepted count to the next poll",
         Path("verification/hosted_mount_reply_delivery.rs"),
         lambda source: replace_once(
