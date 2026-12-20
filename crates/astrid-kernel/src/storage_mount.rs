@@ -115,6 +115,17 @@ pub(crate) fn new_mount_authority() -> io::Result<(PendingMountIssues, LiveMount
     .ok_or_else(|| io::Error::other("fresh mount authority is not empty"))
 }
 
+#[cfg(any(unix, windows))]
+pub(crate) fn new_recovered_mount_authority(
+    watermark: Option<StartupMountWatermark>,
+) -> io::Result<(
+    PendingMountIssues,
+    LiveMounts,
+    Option<StartupMountWatermark>,
+)> {
+    lease_authority::bind_fresh_mount_authority(new_mount_authority(), watermark)
+}
+
 const LEASE_MANIFEST_NAME: &str = "lease.json";
 const STALE_LEASE: &str = "storage mount lease is expired or revoked";
 

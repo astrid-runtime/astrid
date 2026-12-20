@@ -8,6 +8,16 @@ from .common import replace_once
 def defects():
     return [
         (
+            "fresh mount authority can substitute the recovered watermark",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/requester.rs"),
+            lambda text: replace_once(
+                text,
+                "        Ok((pending, live)) => Ok((pending, live, watermark)),\n        Err(error) => Err(error),",
+                "        Ok((pending, live)) => out,\n        Err(error) => Err(error),",
+            ),
+            Path("verification/hosted_mount_boot_recovery.rs"),
+        ),
+        (
             "mount allocation and recovery select a different watermark key",
             Path("crates/astrid-storage/src/principal_state/mount_watermark/codec.rs"),
             lambda text: replace_once(

@@ -613,9 +613,12 @@ fn start_mount_from_retired_volume<S, Boot, Custody, Path, Pending, Live, Kernel
     assert(open.ensures((retired,),Ok(boot)));
     let observed=capture_floor(&boot)?;
     assert(startup_floor(observed)==recovered_floor);
-    let (pending,live)=crate::storage_lease_requester::initialize_fresh_tables(
+    let tables=crate::storage_lease_requester::initialize_fresh_tables(
         new_pending,new_live,pending_empty,live_empty,
-    ).ok_or(tables_error)?;
+    );
+    let (pending,live,observed)=crate::storage_lease_requester::bind_fresh_mount_authority(
+        tables.ok_or(tables_error),observed,
+    )?;
     assert(new_pending.ensures((),pending) && new_live.ensures((),live));
     let kernel=install((boot,kept,pending,live,observed));
     let selected_live=live_from_kernel(&kernel);

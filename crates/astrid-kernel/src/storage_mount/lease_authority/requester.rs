@@ -69,6 +69,20 @@ pub(crate) fn initialize_fresh_tables<P,L,NewPending,NewLive,PendingEmpty,LiveEm
     out
 }
 
+/// Install fresh authority together with the startup watermark it will use.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn bind_fresh_mount_authority<P, L, W, E>(
+    tables: Result<(P, L), E>, watermark: W,
+) -> (out: Result<(P, L, W), E>)
+    ensures out == match tables {
+        Ok((pending, live)) => Ok((pending, live, watermark)),
+        Err(error) => Err(error),
+    },
+{
+    let (pending, live) = tables?;
+    Ok((pending, live, watermark))
+}
+
 /// Select one row and copy its lease while the table's read guard is alive.
 pub(crate) fn observe_row<'a, Table, K, Guard, L, Get, CopyLease>(
     table: &'a Table, id: &K, get: Get, copy_lease: CopyLease,

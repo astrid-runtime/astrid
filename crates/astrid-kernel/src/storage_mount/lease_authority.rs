@@ -9,6 +9,8 @@ pub(super) mod retirement;
 pub(super) mod shutdown;
 pub(super) mod subtree;
 pub(super) mod worker;
+#[cfg(any(unix, windows))]
+pub(super) use requester::bind_fresh_mount_authority;
 pub(super) use requester::{
     authorize_management_lease, begin_sync, initialize_fresh_tables, observe_row, render_status,
     require_live_entry, resolve_from_live_table,

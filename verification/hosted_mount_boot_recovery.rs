@@ -925,7 +925,10 @@ pub(crate) fn fresh_mount_ingress_denies_retired_sync(
             ensures out == live@.is_empty(),
         { live.is_empty() },
     );
-    let (_, live_table) = tables.ok_or(no_listener)?;
+    let (_, live_table, startup_observation) =
+        crate::storage_lease_requester::bind_fresh_mount_authority(
+            tables.ok_or(no_listener), startup_observation,
+        )?;
     assert(hash_map_inv(&live_table) && live_table@ == Map::empty());
     assert(recovered == Ok(recovered_root));
     let boot = Ok((startup_observation, live_table));

@@ -1437,6 +1437,10 @@ impl Kernel {
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         let native_log_root = capsule_runtime::capture_native_log_root(&home);
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        #[cfg(any(unix, windows))]
+        let (pending_mount_issues, storage_mounts, mount_startup_watermark) =
+            storage_mount::new_recovered_mount_authority(mount_startup_watermark)?;
+        #[cfg(not(any(unix, windows)))]
         let (pending_mount_issues, storage_mounts) = storage_mount::new_mount_authority()?;
         #[cfg(not(target_family = "wasm"))]
         let sink_log = prepared_audit.into_log();
