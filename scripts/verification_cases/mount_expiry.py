@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, LEASE_DEADLINE_SAMPLE, replace_once
 
 def consumer_defects():
     yield (
+        "ordinary encoded mount refusal acknowledges a different lease",
+        Path("verification/hosted_mount_refusal.rs"),
+        lambda source: replace_once(
+            source,
+            "        Ok(receipt) => Ok((receipt,bytes)),",
+            "        Ok(receipt) => Ok((receipt.map(|_| 0u64),bytes)),",
+        ),
+    )
+    yield (
         "ordinary mount refusal acknowledges a denied flush",
         Path("verification/hosted_mount_refusal.rs"),
         lambda source: replace_once(
