@@ -3,7 +3,7 @@ use super::refuse_missing_mount_management;
 use vstd::prelude::*;
 
 #[path = "hosted_mount_reply_delivery.rs"]
-mod reply_delivery;
+pub(crate) mod reply_delivery;
 
 verus! {
 

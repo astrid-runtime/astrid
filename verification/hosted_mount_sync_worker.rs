@@ -4,6 +4,7 @@ use crate::hosted_runtime_work::{
 };
 use crate::runtime_work_state::State;
 use vstd::prelude::*;
+use crate::hosted_mount_admission::hosted_mount_registry_history::reply_delivery as sync_reply_delivery;
 
 verus! {
 
@@ -928,6 +929,27 @@ fn poll_dequeued_sync_reply<Payload, R, Guard>(
     crate::native_transport_identity::poll_once_under_device_guard(&mut operation, &mut outcome, guard);
     assert(operation.is_none());
     outcome
+}
+
+// A completed sync frame consists of its own length prefix and exact body,
+// and reaches completion only after the observed guarded flush.
+fn write_and_flush_selected_sync_frame(
+    event: &crate::hosted_mount_revoke_reply::MountReplyEvent<Vec<u8>,(Option<u128>,Option<[u8;32]>)>,
+    writes: &[sync_reply_delivery::MountWritePoll],
+    flushes: &[sync_reply_delivery::MountFlushPoll],
+) -> (completed: Option<(usize, usize)>)
+    ensures completed matches Some((used, flushed)) ==>
+        sync_reply_delivery::write_prefix_authorized(writes@, used as int)
+        && sync_reply_delivery::write_prefix_bytes(writes@, used as int)
+            == event.body@.len() + 4
+        && sync_reply_delivery::flush_completed(flushes@, flushed as int),
+{
+    let (prefix, body) = crate::native_frame_segments::prepare_wire_body(event.body.as_slice())?;
+    let (frame, used) = sync_reply_delivery::write_scoped_mount_reply(&prefix, body, writes)?;
+    let flushed = sync_reply_delivery::flush_scoped_mount_reply(&frame, flushes)?;
+    assert(body@ == event.body@);
+    assert(prefix@.len() == 4);
+    Some((used, flushed))
 }
 
 }

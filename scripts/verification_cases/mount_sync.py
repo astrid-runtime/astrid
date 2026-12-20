@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "sync frame completion loses the successful guarded flush",
+        Path("verification/hosted_mount_reply_delivery.rs"),
+        lambda source: replace_once(
+            source,
+            "    ensures out matches Some(index) ==> flush_completed(polls@, index as int),",
+            "    ensures true,",
+        ),
+        Path("verification/hosted_mount_sync_worker.rs"),
+    )
+    yield (
         "dequeued sync reply can poll without rechecking the current principal binding",
         Path("verification/hosted_mount_sync_worker.rs"),
         lambda source: replace_once(

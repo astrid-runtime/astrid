@@ -185,12 +185,12 @@ spec fn mount_reply_frame_body(bytes: &[u8], limit: usize, body: &[u8]) -> bool 
 }
 
 #[derive(Clone, Copy)]
-enum MountWritePoll {
+pub(crate) enum MountWritePoll {
     ProfileContended,
     Scoped { scope_live: bool, device_live: bool, accepted: Option<usize> },
 }
 
-spec fn write_prefix_authorized(polls: Seq<MountWritePoll>, used: int) -> bool
+pub(crate) open spec fn write_prefix_authorized(polls: Seq<MountWritePoll>, used: int) -> bool
     decreases used,
 {
     if used <= 0 {
@@ -204,7 +204,7 @@ spec fn write_prefix_authorized(polls: Seq<MountWritePoll>, used: int) -> bool
     }
 }
 
-spec fn write_prefix_bytes(polls: Seq<MountWritePoll>, used: int) -> int
+pub(crate) open spec fn write_prefix_bytes(polls: Seq<MountWritePoll>, used: int) -> int
     decreases used,
 {
     if used <= 0 {
@@ -220,7 +220,7 @@ spec fn write_prefix_bytes(polls: Seq<MountWritePoll>, used: int) -> int
 
 /// Replay the backend observations that precede flush. Pending does not
 /// advance the cursor. Loss of authority stops before offering more bytes.
-fn write_scoped_mount_reply<'a>(
+pub(crate) fn write_scoped_mount_reply<'a>(
     prefix: &'a [u8; 4], body: &'a [u8], polls: &[MountWritePoll],
 ) -> (out: Option<(crate::native_frame_segments::FrameSegments<'a>, usize)>)
     ensures out matches Some((frame, used)) ==> frame.remaining().len() == 0
@@ -298,7 +298,7 @@ fn write_scoped_mount_reply<'a>(
 }
 
 #[derive(Clone, Copy)]
-enum MountFlushPoll {
+pub(crate) enum MountFlushPoll {
     ProfileContended,
     Scoped { scope_live: bool, device_live: bool, result: Result<Option<()>, u8> },
 }
@@ -318,7 +318,7 @@ spec fn flush_prefix_waits(polls: Seq<MountFlushPoll>, used: int) -> bool
     }
 }
 
-spec fn flush_completed(polls: Seq<MountFlushPoll>, index: int) -> bool {
+pub(crate) closed spec fn flush_completed(polls: Seq<MountFlushPoll>, index: int) -> bool {
     &&& 0 <= index < polls.len()
     &&& flush_prefix_waits(polls, index)
     &&& match polls[index] {
@@ -329,7 +329,7 @@ spec fn flush_completed(polls: Seq<MountFlushPoll>, index: int) -> bool {
 }
 
 /// A completed frame is released only after a fresh authorized flush succeeds.
-fn flush_scoped_mount_reply(
+pub(crate) fn flush_scoped_mount_reply(
     frame: &crate::native_frame_segments::FrameSegments<'_>, polls: &[MountFlushPoll],
 ) -> (out: Option<usize>)
     requires frame.remaining().len() == 0,
