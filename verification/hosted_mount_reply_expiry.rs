@@ -156,4 +156,32 @@ fn sealed_gate_withholds_mount_reply(gate: &State, denial: u64) -> (result: u64)
     })
 }
 
+// After a short accepted write, expiry withholds every attempt to send
+// the remaining frame. The already-reported progress remains the cursor.
+fn expired_reply_keeps_the_unsent_frame<'a>(
+    cursor: storage_callback::ReplyCursor<'a>,
+    written: usize,
+    gate: &State,
+    deadline: &mut IdleDeadline<u64>,
+    samples: &[(bool, Option<u64>)],
+) -> (out: Option<(storage_callback::ReplyCursor<'a>, usize)>)
+    requires
+        0 < written < cursor.offered_len(),
+        old(deadline).monotonic.is_none(),
+    ensures
+        out matches Some((remaining, refused))
+            && remaining.remaining() == cursor.remaining().skip(written as int)
+            && remaining.offered_len() == cursor.offered_len() - written
+            && refused == samples.len(),
+        final(deadline).monotonic.is_none(),
+        final(deadline).epoch_secs == old(deadline).epoch_secs,
+{
+    let Ok(remaining) = cursor.accept_write(written) else {
+        assert(false);
+        return None;
+    };
+    let refused = closed_lease_withholds_every_result_bearing_poll(gate, deadline, 0, samples);
+    Some((remaining, refused))
+}
+
 }
