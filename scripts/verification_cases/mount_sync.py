@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "dequeued sync reply can poll without rechecking the current principal binding",
+        Path("verification/hosted_mount_sync_worker.rs"),
+        lambda source: replace_once(
+            source,
+            "        || !crate::native_transport_identity::allows(captured, current, event.recipient.1.as_ref(), require_uid)\n",
+            "",
+        ),
+        Path("verification/hosted_mount_sync_worker.rs"),
+    )
+    yield (
         "a later sync queue arrival can advance the selected reply as if dequeued",
         Path("verification/hosted_mount_sync_worker.rs"),
         lambda source: replace_once(

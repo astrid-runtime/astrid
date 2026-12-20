@@ -901,4 +901,33 @@ fn enqueue_selected_sync_reply<Payload, Match>(
     }
 }
 
+// Host UID observations and the device guard are supplied by the writer.
+// The poll receives precisely the dequeued event and can be consumed once.
+fn poll_dequeued_sync_reply<Payload, R, Guard>(
+    event: crate::hosted_mount_revoke_reply::MountReplyEvent<Payload,(Option<u128>,Option<[u8;32]>)>,
+    owner: u128, captured: Option<&[u8;32]>, current: Option<&[u8;32]>, require_uid: bool,
+    guard: Guard,
+) -> (out: Option<R>)
+    where Guard: FnOnce(crate::hosted_mount_revoke_reply::MountReplyEvent<Payload,(Option<u128>,Option<[u8;32]>)>) -> Option<R>,
+    requires guard.requires((event,)),
+    ensures out.is_some() ==> event.recipient.0 == Some(owner)
+        && guard.ensures((event,), out)
+        && match captured {
+            Some(uid) => (current matches Some(live) && live@ == uid@)
+                && (event.recipient.1 matches Some(target) ==> target@ == uid@),
+            None => !require_uid && event.recipient.1.is_none(),
+        },
+{
+    if !crate::native_recipient::management_owner(event.recipient.0, owner)
+        || !crate::native_transport_identity::allows(captured, current, event.recipient.1.as_ref(), require_uid)
+    {
+        return None;
+    }
+    let mut operation = Some(event);
+    let mut outcome = None;
+    crate::native_transport_identity::poll_once_under_device_guard(&mut operation, &mut outcome, guard);
+    assert(operation.is_none());
+    outcome
+}
+
 }
