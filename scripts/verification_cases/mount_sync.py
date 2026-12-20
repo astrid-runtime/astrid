@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "native sync selection ignores the requesting connection owner",
+        Path("verification/hosted_mount_sync_worker.rs"),
+        lambda source: replace_once(
+            source,
+            "    if !admitted || !crate::native_recipient::management_owner(event.recipient, connection_owner) {",
+            "    if !admitted {",
+        ),
+        Path("verification/hosted_mount_sync_worker.rs"),
+    )
+    yield (
         "sync publication loses the payload sent to the admitted bus",
         Path("verification/hosted_mount_sync_worker.rs"),
         lambda source: replace_once(

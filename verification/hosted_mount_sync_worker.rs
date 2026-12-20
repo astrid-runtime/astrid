@@ -805,4 +805,38 @@ fn publish_serialized_sync_to_kernel_bus<Payload, Bus, Guard, Receipt, Error, En
     serialized
 }
 
+// The subscription returns the observed event itself. Native mount egress
+// then requires that event's kernel-bus stamp and exact connection owner.
+fn select_native_sync_reply<Payload, Match>(
+    observed: crate::hosted_mount_revoke_reply::MountReplyEvent<Payload,Option<u128>>,
+    configured: Option<u64>, connection_owner: u128, matches: Match,
+) -> (selected: Option<crate::hosted_mount_revoke_reply::MountReplyEvent<Payload,Option<u128>>>)
+    where Match: FnOnce(&crate::hosted_mount_revoke_reply::MountReplyEvent<Payload,Option<u128>>) -> bool,
+    requires matches.requires((&observed,)),
+    ensures selected matches Some(event) ==> event == observed
+        && matches.ensures((&observed,), true)
+        && configured.is_some() && observed.stamp == configured
+        && observed.recipient == Some(connection_owner),
+{
+    use crate::hosted_mount_revoke_reply::MountReplyEvent;
+    let event = crate::bus_publication::matching_event(observed, matches)?;
+    let admitted = crate::native_topic_policy::admits_mount_reply(
+        &event, b"astrid.v1.admin.response.storage.mount.sync",
+        |candidate: &MountReplyEvent<Payload,Option<u128>>| -> (authentic: bool)
+            ensures authentic == (configured.is_some() && candidate.stamp == configured)
+        {
+            crate::kernel_reply_stamp::select(
+                configured.as_ref(), candidate.stamp.as_ref(),
+                |expected: &u64, actual: &u64| -> (same: bool)
+                    ensures same == (*expected == *actual)
+                { *expected == *actual },
+            ).is_some()
+        },
+    );
+    if !admitted || !crate::native_recipient::management_owner(event.recipient, connection_owner) {
+        return None;
+    }
+    Some(event)
+}
+
 }
