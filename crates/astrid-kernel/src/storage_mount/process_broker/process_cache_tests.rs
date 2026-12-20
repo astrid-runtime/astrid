@@ -26,6 +26,59 @@ fn projection_with_cleanup(
 }
 
 #[tokio::test]
+async fn cancelled_final_projection_teardown_leaves_the_selected_row_retryable() {
+    let calls = Arc::new(AtomicU64::new(0));
+    let cleanup_calls = Arc::clone(&calls);
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let cleanup_entered = Arc::clone(&entered);
+    let cleanup: ProjectionCleanup = Arc::new(move || {
+        let entered = Arc::clone(&cleanup_entered);
+        let calls = Arc::clone(&cleanup_calls);
+        Box::pin(async move {
+            if calls.fetch_add(1, Ordering::Relaxed) == 0 {
+                entered.notify_one();
+                std::future::pending::<()>().await;
+            }
+            true
+        })
+    });
+    let projection = projection_with_cleanup(cleanup, false);
+    let cache = Arc::new(tokio::sync::Mutex::new(ProjectionMap::new()));
+    let key = test_key(0xC5);
+    projection.closing.store(true, Ordering::Release);
+    cache.lock().await.insert(key, Arc::clone(&projection));
+    let worker = {
+        let projection = Arc::clone(&projection);
+        let cache = Arc::clone(&cache);
+        tokio::spawn(async move { finish_projection_close(&projection, &cache, key).await })
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(3), entered.notified())
+        .await
+        .expect("cleanup worker reaches provider teardown");
+
+    let guard = cache.lock().await;
+    let (cached, guard) = admit_cached_process_projection(&cache, guard, key)
+        .await
+        .expect("inspect the still-closing row");
+    assert!(Arc::ptr_eq(&cached.unwrap(), &projection));
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert!(!projection.cleanup_failed.load(Ordering::Acquire));
+    drop(guard);
+
+    worker.abort();
+    assert!(worker.await.unwrap_err().is_cancelled());
+    assert!(projection.cleanup_failed.load(Ordering::Acquire));
+    let guard = cache.lock().await;
+    assert!(Arc::ptr_eq(guard.get(&key).unwrap(), &projection));
+    let (cached, guard) = admit_cached_process_projection(&cache, guard, key)
+        .await
+        .expect("cancelled cleanup is retryable");
+    assert!(cached.is_none());
+    assert!(guard.is_empty());
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+}
+
+#[tokio::test]
 async fn failed_provider_observation_refuses_reuse_without_tearing_down_active_projection() {
     let checks = Arc::new(AtomicU64::new(0));
     let observer_calls = Arc::clone(&checks);

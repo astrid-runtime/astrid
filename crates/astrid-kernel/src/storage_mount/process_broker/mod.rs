@@ -865,20 +865,7 @@ pub(crate) fn projection_mount(
                 }
                 cleanup_projection.closing.store(true, Ordering::Release);
             }
-            let cleanup_ok = (cleanup_projection.cleanup)().await;
-            if !cleanup_ok {
-                cleanup_projection
-                    .cleanup_failed
-                    .store(true, Ordering::Release);
-                return;
-            }
-            let mut projections = projections.lock().await;
-            if projections
-                .get(&key)
-                .is_some_and(|current| Arc::ptr_eq(current, &cleanup_projection))
-            {
-                projections.remove(&key);
-            }
+            finish_projection_close(&cleanup_projection, &projections, key).await;
         })
     };
     let mut mount = astrid_capsule::context::ProcessStorageMount::new_async(
@@ -888,6 +875,38 @@ pub(crate) fn projection_mount(
     );
     mount.fleet_shared_root = fleet_shared_mountpoint;
     mount
+}
+
+#[cfg(any(unix, windows))]
+async fn finish_projection_close(
+    projection: &Arc<CachedProcessProjection>,
+    cache: &ProjectionCache,
+    key: ProcessProjectionKey,
+) {
+    struct RetryOnDrop<'a>(Option<&'a AtomicBool>);
+
+    impl Drop for RetryOnDrop<'_> {
+        fn drop(&mut self) {
+            if let Some(retry) = self.0.take() {
+                retry.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    // The close fence is already installed. Keep this guard through eviction
+    // since waiting for the cache mutex can also be interrupted.
+    let mut interrupted = RetryOnDrop(Some(&projection.cleanup_failed));
+    if !(projection.cleanup)().await {
+        return;
+    }
+    let mut projections = cache.lock().await;
+    if projections
+        .get(&key)
+        .is_some_and(|current| Arc::ptr_eq(current, projection))
+    {
+        projections.remove(&key);
+    }
+    interrupted.0 = None;
 }
 
 #[cfg(all(test, any(unix, windows)))]
