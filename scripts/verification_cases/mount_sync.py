@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "bound native writer retries an already visited poll",
+        Path("crates/astrid-uplink/src/native/transport_identity.rs"),
+        lambda source: replace_once(
+            source,
+            "        (untouched, finish_scoped_poll(contended, untouched, retrying, self.outcome))",
+            "        (untouched, finish_scoped_poll(contended, true, retrying, self.outcome))",
+        ),
+        Path("crates/astrid-uplink/src/native/transport_identity.rs"),
+    )
+    yield (
         "native frame write advances despite a backend error",
         Path("crates/astrid-uplink/src/frame_segments.rs"),
         lambda source: replace_once(

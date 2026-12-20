@@ -306,16 +306,11 @@ impl<'a, W> ScopedWriter<'a, W> {
                 stamp,
                 device_session,
             } => {
-                let mut operation = Some(operation);
-                let mut outcome = None;
+                let mut socket_poll = transport_identity::BoundSocketPoll::new(operation);
                 let mut poll = || {
-                    transport_identity::poll_once_under_device_guard(
-                        &mut operation,
-                        &mut outcome,
-                        |operation| {
-                            device_session.with_live_poll(|| operation(&mut self.writer, cx))
-                        },
-                    );
+                    socket_poll.visit(|operation| {
+                        device_session.with_live_poll(|| operation(&mut self.writer, cx))
+                    });
                 };
                 let contended = if let Some(capability) = capability {
                     let Some(audit_scope) = audit_scope else {
@@ -327,10 +322,8 @@ impl<'a, W> ScopedWriter<'a, W> {
                 } else {
                     scope(principal, *uid, *stamp, &mut poll) == WriteScopeOutcome::ProfileContended
                 };
-                let untouched = operation.is_some();
-                match transport_identity::finish_scoped_poll(
-                    contended, untouched, retrying, outcome,
-                ) {
+                let (untouched, disposition) = socket_poll.finish(contended, retrying);
+                match disposition {
                     transport_identity::ScopedPoll::Effect(result) => result,
                     transport_identity::ScopedPoll::RetryProfile => {
                         // Retry only the untouched poll. Scope and device guards

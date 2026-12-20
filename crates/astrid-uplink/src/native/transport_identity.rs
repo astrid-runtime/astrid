@@ -135,4 +135,47 @@ pub(super) fn poll_once_under_device_guard<F, T, Guard>(
     }
 }
 
+/// The live writer retains one pending callback and the result of its first visit.
+pub(super) struct BoundSocketPoll<F, T> {
+    operation: Option<F>,
+    outcome: Option<T>,
+}
+
+impl<F, T> BoundSocketPoll<F, T> {
+    pub(super) closed spec fn unclaimed(&self) -> Option<F> { self.operation }
+    pub(super) closed spec fn observation(&self) -> Option<T> { self.outcome }
+
+    pub(super) fn new(operation: F) -> (state: Self)
+        ensures state.unclaimed() == Some(operation), state.observation().is_none(),
+    {
+        Self { operation: Some(operation), outcome: None }
+    }
+
+    pub(super) fn visit<Guard>(&mut self, guard: Guard)
+        where Guard: FnOnce(F) -> Option<T>,
+        requires forall|poll: F| old(self).unclaimed() == Some(poll) ==> guard.requires((poll,)),
+        ensures
+            final(self).unclaimed().is_none(),
+            old(self).unclaimed().is_none() ==> final(self).observation() == old(self).observation(),
+            forall|poll: F| old(self).unclaimed() == Some(poll)
+                ==> guard.ensures((poll,), final(self).observation()),
+    {
+        poll_once_under_device_guard(&mut self.operation, &mut self.outcome, guard);
+    }
+
+    pub(super) fn finish(self, contended: bool, retrying: bool) -> (out: (bool, ScopedPoll<T>))
+        requires self.unclaimed().is_some() ==> self.observation().is_none(),
+        ensures
+            out.0 == self.unclaimed().is_some(),
+            match out.1 {
+                ScopedPoll::Effect(result) => self.observation() == Some(result) && !out.0,
+                ScopedPoll::RetryProfile => contended && out.0 && !retrying,
+                ScopedPoll::Refused => self.observation().is_none() && !(contended && out.0 && !retrying),
+            },
+    {
+        let untouched = self.operation.is_some();
+        (untouched, finish_scoped_poll(contended, untouched, retrying, self.outcome))
+    }
+}
+
 }

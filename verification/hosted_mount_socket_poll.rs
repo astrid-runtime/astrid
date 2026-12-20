@@ -20,29 +20,22 @@ pub(crate) fn finish_mount_socket_observation<T, Poll>(
             && !retrying) && !(scope == Ok(true) && !device_retired),
 {
     let contended = matches!(scope, Err(crate::native_profile_handoff::GatewayResponseAuthorization::ProfileContended));
+    let mut state = crate::native_transport_identity::BoundSocketPoll::new(poll);
     if matches!(scope, Ok(true)) {
-        let mut operation = Some(poll);
-        let mut outcome = None;
-        crate::native_transport_identity::poll_once_under_device_guard(
-            &mut operation, &mut outcome,
+        state.visit(
             |claimed: Poll| -> (result: Option<T>)
                 requires claimed == poll, !device_retired ==> claimed.requires(()),
                 ensures device_retired ==> result.is_none(),
                     !device_retired ==> (result matches Some(value) && poll.ensures((), value)),
             { crate::device_session_phase::poll_live(device_retired, claimed) },
         );
-        assert(operation == None);
-        assert(device_retired == outcome.is_none());
-        // A repeated visit to the live scope cannot replace the first outcome.
-        let ghost first = outcome;
-        crate::native_transport_identity::poll_once_under_device_guard(
-            &mut operation, &mut outcome,
-            |_unused: Poll| -> (result: Option<T>) { None },
-        );
-        assert(outcome == first);
-        crate::native_transport_identity::finish_scoped_poll(contended, operation.is_some(), retrying, outcome)
+        assert(device_retired == state.observation().is_none());
+        let ghost first = state.observation();
+        state.visit(|_unused: Poll| -> (result: Option<T>) { None });
+        assert(state.observation() == first);
+        state.finish(contended, retrying).1
     } else {
-        crate::native_transport_identity::finish_scoped_poll(contended, true, retrying, None)
+        state.finish(contended, retrying).1
     }
 }
 
