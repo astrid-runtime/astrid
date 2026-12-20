@@ -275,3 +275,58 @@ async fn expiry_between_read_only_admission_and_renewal_returns_stale_notice() {
         .unwrap();
     assert_eq!(read, 0, "no stale reply bytes remain after revocation");
 }
+
+#[tokio::test]
+async fn connection_reply_selection_keeps_only_its_own_lease_allocation() {
+    use crate::storage_mount::{
+        callback_service::select_reply_for_connection, lease_authority::callback::BoundReply,
+    };
+
+    let temporary = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let kernel = crate::test_kernel_with_home(home).await;
+    let caller = PrincipalId::default();
+    let first = issue_read_only(&kernel, &caller, &temporary.path().join("first")).await;
+    let second = issue_read_only(&kernel, &caller, &temporary.path().join("second")).await;
+    let first_state = Arc::clone(kernel.storage_mounts.get(&first.mount_id).unwrap().value());
+    let second_state = Arc::clone(kernel.storage_mounts.get(&second.mount_id).unwrap().value());
+
+    let outcome = StorageFilesystemOutcomeV1::fixed_mount_refusal("stale-lease", STALE_LEASE);
+    let response = || {
+        build_response(
+            StorageFilesystemReplyVersion::V2,
+            "bound-to-first".to_owned(),
+            outcome.clone(),
+        )
+    };
+    assert!(
+        select_reply_for_connection(
+            &second_state,
+            BoundReply::new(first_state.as_ref(), response()),
+        )
+        .is_none()
+    );
+    let (selected, selected_response) = select_reply_for_connection(
+        &first_state,
+        BoundReply::new(first_state.as_ref(), response()),
+    )
+    .expect("the issuing connection selects its own reply")
+    .into_parts();
+    assert!(std::ptr::eq(selected, first_state.as_ref()));
+    let serialize = |reply: CallbackResponse| {
+        reply
+            .serialize_with(
+                |frame| serde_json::to_vec(&frame),
+                |frame| serde_json::to_vec(&frame),
+            )
+            .unwrap()
+    };
+    assert_eq!(serialize(selected_response), serialize(response()));
+
+    revoke_lease(&kernel, &caller, false, first.mount_id)
+        .await
+        .unwrap();
+    revoke_lease(&kernel, &caller, false, second.mount_id)
+        .await
+        .unwrap();
+}

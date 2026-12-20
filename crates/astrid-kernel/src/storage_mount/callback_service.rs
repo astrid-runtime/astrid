@@ -191,9 +191,7 @@ async fn handle_connection(
                     return;
                 };
                 let response = dispatch_request(state, request).await;
-                let Some(response) = lease_authority::callback::select_connection_reply(
-                    &state.as_ref(), response, |connection, issued| std::ptr::eq(*connection, *issued),
-                ) else {
+                let Some(response) = select_reply_for_connection(state, response) else {
                     return;
                 };
                 if write_response(&mut connection.stream, response).await.is_err() {
@@ -208,6 +206,16 @@ async fn handle_connection(
     lease_authority::retirement::close_before_release(stream, permit, drop, |permit, ()| {
         drop(permit);
     });
+}
+
+#[cfg(any(unix, windows))]
+pub(super) fn select_reply_for_connection<'a>(
+    connection: &'a StorageMountLeaseState,
+    reply: lease_authority::callback::BoundReply<&'a StorageMountLeaseState, CallbackResponse>,
+) -> Option<lease_authority::callback::BoundReply<&'a StorageMountLeaseState, CallbackResponse>> {
+    lease_authority::callback::select_connection_reply(&connection, reply, |connection, issued| {
+        std::ptr::eq(*connection, *issued)
+    })
 }
 
 pub(super) async fn dispatch_request(

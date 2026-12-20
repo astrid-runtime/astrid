@@ -232,6 +232,7 @@ jobs:
             "storage_mount::tests::callback_shutdown_tests::revocation_discards_a_parked_callback_reply_before_acknowledging"
             "storage_mount::tests::callback_shutdown_tests::revocation_closes_a_backpressured_callback_with_only_admitted_bytes"
             "storage_mount::tests::callback_shutdown_tests::expiry_between_read_only_admission_and_renewal_returns_stale_notice"
+            "storage_mount::tests::callback_shutdown_tests::connection_reply_selection_keeps_only_its_own_lease_allocation"
             "storage_mount::tests::callback_revocation_tests::expiry_allows_only_the_fixed_stale_notice_until_sealed"
             "storage_mount::tests::callback_revocation_tests::dropping_the_revocation_waiter_leaves_retirement_with_the_listener"
             "storage_mount::tests::callback_revocation_tests::admin_revocation_acknowledges_only_after_an_admitted_write_finishes"
