@@ -41,17 +41,18 @@ fn deadline(now: Clock) -> Option<Deadline> {
     })
 }
 
-fn within_idle(deadline: &Deadline, now: Clock) -> bool {
-    deadline.monotonic.is_some_and(|end| now.monotonic <= end)
+fn within_idle(cutoff: Option<Instant>, now: Clock) -> bool {
+    cutoff.is_some_and(|end| now.monotonic <= end)
 }
 
 fn observe(deadline: &mut Deadline, now: Clock) -> bool {
-    deadline.observe(within_idle(deadline, now), now.epoch_secs())
+    deadline.observe(within_idle(deadline.monotonic, now), now.epoch_secs())
 }
 
-fn renew(deadline: &mut Deadline, now: Clock) {
-    deadline.renew(within_idle(deadline, now), now.epoch_secs(), || {
-        cutoffs(now)
+fn renew(deadline: &mut Deadline, sample: impl FnOnce() -> Clock) {
+    deadline.sample_then_renew(|cutoff| {
+        let now = sample();
+        (within_idle(cutoff, now), now.epoch_secs(), cutoffs(now))
     });
 }
 
@@ -89,7 +90,7 @@ impl LeaseExpiry {
     }
 
     pub(super) fn renew(&self) {
-        renew(&mut self.lock(), Clock::now());
+        renew(&mut self.lock(), Clock::now);
     }
 
     #[cfg(test)]
@@ -150,7 +151,7 @@ mod tests {
             wall: start.wall - Duration::from_secs(10),
         };
         assert!(!observe(&mut deadline, late));
-        renew(&mut deadline, late);
+        renew(&mut deadline, || late);
         assert!(!observe(&mut deadline, late));
     }
 
@@ -163,7 +164,7 @@ mod tests {
         };
         assert!(deadline(missing).is_none());
         let mut deadline = deadline(start).unwrap();
-        renew(&mut deadline, missing);
+        renew(&mut deadline, || missing);
         assert!(!observe(&mut deadline, start));
     }
 
@@ -175,7 +176,7 @@ mod tests {
             monotonic: start.monotonic + IDLE_TIMEOUT,
             wall: start.wall + IDLE_TIMEOUT,
         };
-        renew(&mut deadline, active);
+        renew(&mut deadline, || active);
         assert_eq!(
             deadline.epoch_secs,
             active.epoch_secs().unwrap() + IDLE_TIMEOUT.as_secs()

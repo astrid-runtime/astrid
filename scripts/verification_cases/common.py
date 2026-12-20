@@ -42,6 +42,7 @@ STORAGE_FILE = Path("crates/astrid-capsule/src/engine/wasm/storage_file.rs")
 LEASE_RESERVATION = Path("crates/astrid-kernel/src/storage_mount/lease_authority/reservation.rs")
 LEASE_SUBTREE = Path("crates/astrid-kernel/src/storage_mount/lease_authority/subtree.rs")
 LEASE_CALLBACK = Path("crates/astrid-kernel/src/storage_mount/lease_authority/callback.rs")
+LEASE_DEADLINE_SAMPLE = LEASE_CALLBACK.parent / "callback" / "deadline_sample.rs"
 LEASE_REQUESTER = Path("crates/astrid-kernel/src/storage_mount/lease_authority/requester.rs")
 INVOCATION_OWNER = Path("crates/astrid-capsule/src/engine/wasm/invocation_owner/admission.rs")
 MOUNT = Path("crates/astrid-capsule/src/engine/wasm/mount_selection.rs")
@@ -349,6 +350,7 @@ INPUTS = [
     Path("crates/astrid-kernel/src/capsule_restart/drained_generation.rs"),
     ROUTE_HANDOFF,
     LEASE_CALLBACK,
+    LEASE_DEADLINE_SAMPLE,
     Path("crates/astrid-capsule/src/engine/wasm/guest_kv.rs"),
     Path("crates/astrid-capsule/src/engine/wasm/guest_uplink.rs"),
     Path("crates/astrid-capsule/src/security/identity.rs"),

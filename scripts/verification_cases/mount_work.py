@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from . import mount_sync, mount_write_catalog
-from .common import LEASE_CALLBACK, replace_once
+from .common import LEASE_CALLBACK, LEASE_DEADLINE_SAMPLE, replace_once
 
 def consumer_defects():
     yield from mount_write_catalog.consumer_defects()
@@ -28,7 +28,7 @@ def consumer_defects():
     )
     yield (
         "mount reply clock samples a cutoff unrelated to the held lease",
-        LEASE_CALLBACK,
+        LEASE_DEADLINE_SAMPLE,
         lambda source: replace_once(
             source,
             "let (within_idle, now) = sample(self.monotonic);",

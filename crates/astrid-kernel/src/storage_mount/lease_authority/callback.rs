@@ -10,6 +10,8 @@ use astrid_core::storage_filesystem::{
     StorageFilesystemReply, StorageFilesystemResponseV1, StorageFilesystemResponseV2,
 };
 
+#[path = "callback/deadline_sample.rs"]
+mod deadline_sample;
 verus! {
 
 /// Select the exact available prefix of the admitted byte range.
@@ -718,34 +720,6 @@ impl<T> IdleDeadline<T> {
             result matches Some(value) ==> poll.ensures((), value),
     {
         if self.observe(within_idle, now) { Some(poll()) } else { None }
-    }
-
-    /// Sample the clock against the current cutoff and poll under the same
-    /// exclusive deadline borrow. The native caller holds the expiry lock.
-    pub(crate) fn sample_then_poll<R, Sample, Poll: FnOnce() -> R>(
-        &mut self, sample: Sample, poll: Poll,
-    ) -> (result: Option<R>)
-        where T: Copy, Sample: FnOnce(Option<T>) -> (bool, Option<u64>),
-        requires
-            sample.requires((old(self).monotonic,)),
-            forall|reading: (bool, Option<u64>)|
-                sample.ensures((old(self).monotonic,), reading)
-                && old(self).monotonic.is_some()
-                && (ClockObservation { within_idle: reading.0, now: reading.1,
-                    expires: old(self).epoch_secs }).valid()
-                ==> poll.requires(()),
-        ensures
-            exists|reading: (bool, Option<u64>)|
-                #[trigger] sample.ensures((old(self).monotonic,), reading)
-                && result.is_some() == (old(self).monotonic.is_some()
-                    && (ClockObservation { within_idle: reading.0, now: reading.1,
-                        expires: old(self).epoch_secs }).valid()),
-            final(self).epoch_secs == old(self).epoch_secs,
-            final(self).monotonic == if result.is_some() { old(self).monotonic } else { None },
-            result matches Some(value) ==> poll.ensures((), value),
-    {
-        let (within_idle, now) = sample(self.monotonic);
-        self.observe_then_poll(within_idle, now, poll)
     }
 
     pub(crate) fn renew<Next>(&mut self, within_idle: bool, now: Option<u64>, next: Next)
