@@ -456,6 +456,15 @@ def defects():
             ),
         ),
         (
+            "preserved mount drain accepts a foreign connection gate",
+            Path("verification/hosted_sync_drain_trace.rs"),
+            lambda text: replace_once(
+                text,
+                "connection.acknowledge_matching(callback, connection_matches, callback_matches, subject)",
+                "connection.acknowledge_matching(callback, true, callback_matches, subject)",
+            ),
+        ),
+        (
             "sync revocation acknowledges a different allocation",
             Path("verification/hosted_sync_drain_trace.rs"),
             lambda text: replace_once(
