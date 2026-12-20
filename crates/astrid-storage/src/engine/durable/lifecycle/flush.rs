@@ -19,6 +19,22 @@ pub(super) fn validate_authority_backing<E>(
     if arena_matches && roots_match && representations_match { Ok(()) } else { Err(mismatch) }
 }
 
+/// Validate and then carry the same selected container into the direct
+/// authority barriers. An absent container denotes native file backing.
+pub(super) fn retain_flush_backing<V, E, Check>(
+    volume: Option<V>, check: Check,
+) -> (out: Result<Option<V>, E>)
+    where Check: FnOnce(&Option<V>) -> Result<(), E>,
+    requires check.requires((&volume,)),
+    ensures match out {
+        Ok(selected) => selected == volume && check.ensures((&volume,), Ok(())),
+        Err(error) => check.ensures((&volume,), Err(error)),
+    },
+{
+    check(&volume)?;
+    Ok(volume)
+}
+
 /// Fence the retained container when the engine is volume-backed.
 pub(super) fn flush_selected_volume<V, E, Sync>(
     volume: Option<V>, sync: Sync,

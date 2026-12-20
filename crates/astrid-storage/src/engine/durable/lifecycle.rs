@@ -254,11 +254,13 @@ where
             // Validate the complete backing before staging a representation update.
             // Keep the representation guard through the container barrier.
             let result = (|| {
-                validate_flush_backing(
-                    live_files_mut(&mut inner.files)?,
-                    representations.as_deref(),
-                    volume.as_ref(),
-                )?;
+                let volume = flush::retain_flush_backing(volume, |selected| {
+                    validate_flush_backing(
+                        live_files_mut(&mut inner.files)?,
+                        representations.as_deref(),
+                        selected.as_ref(),
+                    )
+                })?;
                 let representation_update =
                     self.append_pending_direct_update(inner, representations.as_deref_mut(), &[])?;
                 let files = live_files_mut(&mut inner.files)?;

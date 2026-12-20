@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "durable sync drops the validated volume before the barrier",
+        Path("crates/astrid-storage/src/engine/durable/lifecycle/flush.rs"),
+        lambda source: replace_once(
+            source,
+            "    check(&volume)?;\n    Ok(volume)",
+            "    check(&volume)?;\n    Ok(None)",
+        ),
+        Path("crates/astrid-storage/src/engine/durable/lifecycle/flush.rs"),
+    )
+    yield (
         "native mount callback reports success after a worker join failure",
         Path("verification/hosted_mount_sync_worker.rs"),
         lambda source: replace_once(

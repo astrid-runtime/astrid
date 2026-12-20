@@ -377,26 +377,37 @@ fn mount_sync_after_direct_barriers(
         } })
     } else { None },
 {
-    let backing_result = crate::durable_explicit_flush::validate_authority_backing(
-        arena_matches, roots_match, representations_match, backing_error,
+    let backing_result = crate::durable_explicit_flush::retain_flush_backing(
+        volume,
+        |_: &Option<u64>| -> (result: Result<(), u8>)
+            ensures result == if arena_matches && roots_match && representations_match { Ok(()) } else { Err(backing_error) },
+        {
+            crate::durable_explicit_flush::validate_authority_backing(
+                arena_matches, roots_match, representations_match, backing_error,
+            )
+        },
     );
-    let authority = if let Err(error) = backing_result { Err(error) } else {
-        crate::durable_explicit_flush::flush_direct_authority(
-            || -> (out: Result<(), u8>) ensures out == arena { arena },
-            || -> (out: Result<(), u8>) ensures out == representations { representations },
-            || -> (out: Result<(), u8>) ensures out == roots { roots },
-            || -> (out: Result<(), u8>)
-                ensures out == if volume.is_some() { volume_barrier } else { Ok(()) },
-            {
-                crate::durable_explicit_flush::flush_selected_volume(
-                    volume,
-                    |selected: u64| -> (result: Result<(), u8>)
-                        requires volume == Some(selected),
-                        ensures result == volume_barrier,
-                    { volume_barrier },
-                )
-            },
-        )
+    let authority = match backing_result {
+        Err(error) => Err(error),
+        Ok(selected_volume) => {
+            assert(selected_volume == volume);
+            crate::durable_explicit_flush::flush_direct_authority(
+                || -> (out: Result<(), u8>) ensures out == arena { arena },
+                || -> (out: Result<(), u8>) ensures out == representations { representations },
+                || -> (out: Result<(), u8>) ensures out == roots { roots },
+                || -> (out: Result<(), u8>)
+                    ensures out == if volume.is_some() { volume_barrier } else { Ok(()) },
+                {
+                    crate::durable_explicit_flush::flush_selected_volume(
+                        selected_volume,
+                        |selected: u64| -> (result: Result<(), u8>)
+                            requires selected_volume == Some(selected),
+                            ensures result == volume_barrier,
+                        { volume_barrier },
+                    )
+                },
+            )
+        },
     };
     sync_receipt_for_allocation(
         mount_id, allocation, target, backing, lock, guard, live, callback,
