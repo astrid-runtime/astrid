@@ -160,6 +160,7 @@ jobs:
 
           daemon_tests=(
             "native_mount_restart::shipped_daemon_rejects_a_revoked_mount_at_first_ingress_after_restart"
+            "native_mount_restart::malformed_mount_watermark_prevents_public_ingress_and_allows_repair"
             "unreadable_consumption_marker_prevents_daemon_readiness_and_allows_repair"
             "malformed_packed_policy_fails_closed_then_recovers_after_correction"
             "unresolved_containment_refuses_boot_before_opening_shared_services"
@@ -178,6 +179,7 @@ jobs:
           outside_mount_suite=(
             "kernel_router::audit_emit::tests::mount_audit_emits_the_same_captured_uid_in_storage_and_on_the_bus"
             "native_boot::tests::native_boot_refuses_an_uninspectable_projection_root"
+            "native_boot::tests::native_boot_refuses_a_malformed_mount_watermark_before_binding"
             "native_boot::tests::native_boot_refuses_a_redirected_parent_of_an_absent_projection_root"
             "native_boot::tests::native_boot_preserves_classified_and_unclassified_projection_roots"
             "native_boot::tests::native_boot_keeps_the_recovered_principal_fences"

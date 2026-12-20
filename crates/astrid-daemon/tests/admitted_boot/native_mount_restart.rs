@@ -24,13 +24,64 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use super::native_device_fence::{
     kill_owned_daemon, save_device_profile, seed_identity, write_signing_key,
 };
-use super::{AstridHome, launch, stop};
+use super::{AstridHome, failed_boot, launch, stop};
 
 const PRINCIPAL: &str = "mount-restart-operator";
 const PHASE: &str = "ASTRID_BOOT_TEST_MOUNT_PHASE";
 const CHECKPOINT_FILE: &str = "restart-checkpoint";
 const CHECKPOINT: &[u8] = b"synced before daemon exit";
 const REPLACEMENT: &[u8] = b"synced by replacement";
+
+#[test]
+fn malformed_mount_watermark_prevents_public_ingress_and_allows_repair() {
+    let fixture = tempfile::tempdir().unwrap();
+    let home = AstridHome::from_path(fixture.path().join("home"));
+    let workspace = fixture.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let mut seed = launch(&home, &workspace, &fixture.path().join("seed.log"), false);
+    stop(&home, &mut seed);
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let change_watermark = |malformed| {
+        runtime.block_on(async {
+            let store = astrid_storage::open_runtime_principal_store(
+                &home,
+                std::sync::Arc::new(|_: &astrid_storage::StateOwner| Ok(None)),
+            )
+            .await
+            .unwrap();
+            let lane = store.system_control_kv("mount-watermark").unwrap();
+            if malformed {
+                lane.set("sequence-v1", vec![0; 15]).await.unwrap();
+            } else {
+                assert!(lane.delete("sequence-v1").await.unwrap());
+            }
+        });
+    };
+    change_watermark(true);
+    let socket = home.root().join("run").join(AstridHome::SOCKET_FILE_NAME);
+    assert!(!socket.exists(), "seed shutdown must release its listener");
+    failed_boot(
+        &home,
+        &workspace,
+        &fixture.path().join("malformed.log"),
+        false,
+        "read recovered mount watermark",
+    );
+    assert!(!socket.exists(), "rejected recovery must not bind a socket");
+
+    change_watermark(false);
+    let mut repaired = launch(
+        &home,
+        &workspace,
+        &fixture.path().join("repaired.log"),
+        false,
+    );
+    stop(&home, &mut repaired);
+}
 
 #[test]
 fn shipped_daemon_rejects_a_revoked_mount_at_first_ingress_after_restart() {
