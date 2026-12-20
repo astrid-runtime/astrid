@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "mount history lookup attributes an accepted count to the next poll",
+        Path("verification/hosted_mount_reply_delivery.rs"),
+        lambda source: replace_once(
+            source,
+            "&& write_prefix_bytes(polls, index + 1) == write_prefix_bytes(polls, index) + count,",
+            "&& write_prefix_bytes(polls, index + 1) == write_prefix_bytes(polls, index),",
+        ),
+        Path("verification/hosted_mount_reply_delivery.rs"),
+    )
+    yield (
         "mount reply history requires one extra byte to have been offered",
         Path("verification/hosted_mount_reply_delivery.rs"),
         lambda source: replace_once(

@@ -324,6 +324,49 @@ pub(crate) open spec fn write_prefix_segment_bounded(
     }
 }
 
+/// A complete delivery history exposes authorization, cursor and retry facts
+/// at every index. This lets a consumer check a single poll without replaying
+/// or guessing earlier counts.
+pub(crate) proof fn mount_write_history_step(
+    polls: Seq<MountWritePoll>, used: int, total: int, index: int,
+)
+    requires
+        0 <= index < used <= polls.len(),
+        write_prefix_authorized(polls, used),
+        write_prefix_segment_bounded(polls, used, total),
+        forall|i: int| 1 <= i < used && #[trigger] polls[i] is ProfileContended
+            ==> !(polls[i - 1] is ProfileContended),
+    ensures
+        0 <= write_prefix_bytes(polls, index) < total,
+        match polls[index] {
+            MountWritePoll::ProfileContended =>
+                (index == 0 || !(polls[index - 1] is ProfileContended))
+                && write_prefix_bytes(polls, index + 1) == write_prefix_bytes(polls, index),
+            MountWritePoll::Scoped { scope_live, registration_retired, device_live, result } =>
+                scope_live && !registration_retired && device_live
+                && match result {
+                    Ok(None) => write_prefix_bytes(polls, index + 1) == write_prefix_bytes(polls, index),
+                    Ok(Some(count)) => 0 < count
+                        && count <= if write_prefix_bytes(polls, index) < 4 {
+                            4 - write_prefix_bytes(polls, index)
+                        } else { total - write_prefix_bytes(polls, index) }
+                        && write_prefix_bytes(polls, index + 1) == write_prefix_bytes(polls, index) + count,
+                    Err(_) => false,
+                },
+        },
+    decreases used - index,
+{
+    reveal_with_fuel(write_prefix_segment_bounded, 2);
+    reveal_with_fuel(write_prefix_authorized, 2);
+    if index + 1 < used {
+        assert(write_prefix_segment_bounded(polls, used - 1, total));
+        assert(write_prefix_authorized(polls, used - 1));
+        mount_write_history_step(polls, used - 1, total, index);
+    } else {
+        reveal_with_fuel(write_prefix_bytes, 2);
+    }
+}
+
 /// Replay the backend observations that precede flush. Pending does not
 /// advance the cursor. Loss of authority stops before offering more bytes.
 pub(crate) fn write_scoped_mount_reply<'a>(
