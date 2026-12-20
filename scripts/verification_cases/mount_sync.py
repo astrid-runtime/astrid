@@ -1,0 +1,54 @@
+"""Mutation challenges for administrative mount-sync worker and reply proofs."""
+
+from pathlib import Path
+
+from .common import replace_once
+
+
+def consumer_defects():
+    yield (
+        "sync serialization loses provenance of the offered payload",
+        Path("crates/astrid-kernel/src/kernel_router/response/serialization.rs"),
+        lambda source: replace_once(
+            source, "        sent ==> exists|payload: Payload| #[trigger] encode.ensures((envelope,), Ok(payload))\n            && #[trigger] publish.ensures((payload,), ()),",
+            "        sent ==> true,",
+        ),
+        Path("verification/hosted_mount_sync_worker.rs"),
+    )
+    yield (
+        "mount sync reply loses its original request correlation",
+        Path("verification/hosted_mount_sync_worker.rs"),
+        lambda source: replace_once(
+            source, "    let envelope = wrap(request_id, body);",
+            "    let envelope = wrap(None, body);",
+        ),
+        Path("verification/hosted_mount_sync_worker.rs"),
+    )
+    yield (
+        "mount sync accepts a worker receipt for another mount",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
+        lambda source: replace_once(
+            source,
+            "    if I::eq(&subject(&value), expected) { Ok(value) } else { Err(mismatch()) }",
+            "    let _ = subject(&value);\n    Ok(value)",
+        ),
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
+    )
+    yield (
+        "mount sync join loses the exact worker receipt",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda source: replace_once(
+            source, "    ensures match joined {\n        Ok(observed) => result == observed,",
+            "    ensures match joined {\n        Ok(_) => true,",
+        ),
+        Path("verification/hosted_mount_sync_worker.rs"),
+    )
+    yield (
+        "admitted sync loses the exact submitted worker binding",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
+        lambda source: replace_once(
+            source, "        ensures spawn.ensures((self,), handle),",
+            "        ensures true,",
+        ),
+        Path("verification/hosted_mount_sync_worker.rs"),
+    )

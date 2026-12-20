@@ -2,57 +2,12 @@
 
 from pathlib import Path
 
-from . import mount_write_catalog
+from . import mount_sync, mount_write_catalog
 from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield from mount_write_catalog.consumer_defects()
-    yield (
-        "sync serialization loses provenance of the offered payload",
-        Path("crates/astrid-kernel/src/kernel_router/response/serialization.rs"),
-        lambda source: replace_once(
-            source, "        sent ==> exists|payload: Payload| #[trigger] encode.ensures((envelope,), Ok(payload))\n            && #[trigger] publish.ensures((payload,), ()),",
-            "        sent ==> true,",
-        ),
-        Path("verification/hosted_mount_sync_worker.rs"),
-    )
-    yield (
-        "mount sync reply loses its original request correlation",
-        Path("verification/hosted_mount_sync_worker.rs"),
-        lambda source: replace_once(
-            source, "    let envelope = wrap(request_id, body);",
-            "    let envelope = wrap(None, body);",
-        ),
-        Path("verification/hosted_mount_sync_worker.rs"),
-    )
-    yield (
-        "mount sync accepts a worker receipt for another mount",
-        Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
-        lambda source: replace_once(
-            source,
-            "    if I::eq(&subject(&value), expected) { Ok(value) } else { Err(mismatch()) }",
-            "    let _ = subject(&value);\n    Ok(value)",
-        ),
-        Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
-    )
-    yield (
-        "mount sync join loses the exact worker receipt",
-        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
-        lambda source: replace_once(
-            source, "    ensures match joined {\n        Ok(observed) => result == observed,",
-            "    ensures match joined {\n        Ok(_) => true,",
-        ),
-        Path("verification/hosted_mount_sync_worker.rs"),
-    )
-    yield (
-        "admitted sync loses the exact submitted worker binding",
-        Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
-        lambda source: replace_once(
-            source, "        ensures spawn.ensures((self,), handle),",
-            "        ensures true,",
-        ),
-        Path("verification/hosted_mount_sync_worker.rs"),
-    )
+    yield from mount_sync.consumer_defects()
     yield (
         "mounted reply polls through a fresh gate after its own gate sealed",
         Path("verification/hosted_mount_reply.rs"),
