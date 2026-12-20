@@ -630,7 +630,7 @@ async fn check_pending_mount_reply(fence: ReplyFence) {
     .await
     .unwrap();
     let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
-    let response = CallbackResponse::V1(StorageFilesystemResponseV1 {
+    let response = StorageFilesystemResponseV1 {
         protocol_version: STORAGE_FILESYSTEM_PROTOCOL_V1,
         request_id: "pending-flush".to_owned(),
         outcome: match fence {
@@ -641,7 +641,10 @@ async fn check_pending_mount_reply(fence: ReplyFence) {
                 StorageFilesystemOutcomeV1::unauthorized_credential()
             },
         },
-    });
+    };
+    let body = serde_json::to_vec(&response).unwrap();
+    let prefix = u32::try_from(body.len()).unwrap().to_be_bytes();
+    let response = CallbackResponse::V1(response);
     let mut writer = PendingReplyWriter {
         partial_at: match fence {
             ReplyFence::PartialExpiry => Some(1),
@@ -679,7 +682,8 @@ async fn check_pending_mount_reply(fence: ReplyFence) {
     }
     if let Some(partial_at) = writer.partial_at {
         let expected = if partial_at == 1 { 1 } else { 5 };
-        assert_eq!(writer.bytes.len(), expected);
+        let expected_bytes: Vec<_> = prefix.iter().chain(&body).copied().take(expected).collect();
+        assert_eq!(writer.bytes, expected_bytes);
         assert_eq!(writer.write_polls, partial_at.strict_add(1));
         assert_eq!(writer.flush_polls, 0);
     } else {

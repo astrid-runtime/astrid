@@ -209,4 +209,50 @@ fn sealed_reply_keeps_the_unsent_frame<'a>(
     Some((remaining, status))
 }
 
+// Account for the complete prefix and first body byte while the gate
+// is open, then seal it before trying to write the remaining body.
+fn seal_after_live_prefix_and_body_write(
+    prefix: &[u8; 4],
+    body: &[u8],
+    gate: &mut State,
+    deadline: &mut IdleDeadline<u64>,
+    cutoff: u64,
+    expires: u64,
+    now: u64,
+    denial: u64,
+) -> (out: Option<(Ghost<Seq<u8>>, u64)>)
+    requires
+        !old(gate).parts().0,
+        old(deadline).monotonic == Some(cutoff),
+        old(deadline).epoch_secs == expires,
+        now <= expires,
+        body@.len() > 1,
+    ensures
+        out matches Some((suffix, status)) && suffix@ == body@.skip(1) && status == denial,
+        final(gate).parts() == (true, old(gate).parts().1),
+        final(deadline).monotonic == Some(cutoff),
+        final(deadline).epoch_secs == expires,
+{
+    let prefix_written = live_lease_routes_one_result_bearing_poll(
+        gate, deadline, cutoff, expires, now, 4, denial,
+    );
+    let Ok(cursor) = storage_callback::ReplyCursor::new(prefix, body)
+        .accept_write(prefix_written as usize) else {
+        assert(false);
+        return None;
+    };
+    assert(cursor.offered_len() == body@.len());
+    let body_written = live_lease_routes_one_result_bearing_poll(
+        gate, deadline, cutoff, expires, now, 1, denial,
+    );
+    gate.close();
+    let Some((cursor, status)) =
+        sealed_reply_keeps_the_unsent_frame(cursor, body_written as usize, gate, denial) else {
+        assert(false);
+        return None;
+    };
+    assert(cursor.remaining() == body@.skip(1));
+    Some((Ghost(cursor.remaining()), status))
+}
+
 }
