@@ -57,8 +57,8 @@ def defects():
             Path("verification/hosted_checkpoint_cold_retirement.rs"),
             lambda text: replace_once(
                 text,
-                "    let (_, sequence) = match watermark {",
-                "    let (_, _sequence) = match watermark {",
+                "    let (recovered_namespace, sequence) = match watermark {",
+                "    let (recovered_namespace, _sequence) = match watermark {",
             ).replace(
                 "    proof {\n        let row = choose|i: int| 0 <= i < source.len()",
                 "    let sequence = retired_sequence.saturating_sub(1);\n"
@@ -169,8 +169,8 @@ def defects():
             Path("verification/hosted_mount_boot_recovery.rs"),
             lambda text: replace_once(
                 text,
-                "        |kernel: &(u64, HashMap<u128, u64>)| -> (bus: u64) ensures bus == kernel.0 { kernel.0 },",
-                "        |kernel: &(u64, HashMap<u128, u64>)| -> (bus: u64) ensures bus == kernel.0 { 0 },",
+                "            ensures bus == kernel.0.0 { kernel.0.0 },",
+                "            ensures bus == kernel.0.0 { crate::RootState { commit: kernel.0.0.commit, generation: crate::root_state::RootGeneration::new(0) } },",
             ),
         ),
         (

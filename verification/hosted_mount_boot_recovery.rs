@@ -876,14 +876,14 @@ fn first_retired_mount_sync_at_native_ingress<K, Uid: Copy, Device: Copy, Bus, T
 /// Intervening mount publications preserve that result when their reserved
 /// sequences are beyond the recovered watermark.
 pub(crate) fn fresh_mount_ingress_denies_retired_sync(
-    recovered: Result<u64, u8>, inspected: Result<(), u8>, sample_failure: Option<u8>, configured: Result<(), u8>, claimed: bool,
+    recovered: Result<(crate::RootState, u64, u64), u8>, inspected: Result<(), u8>, sample_failure: Option<u8>, configured: Result<(), u8>, claimed: bool,
     listener: Option<u64>, retired_id: u128, retired_sequence: u64,
     admissions: &[(u64, u128, u64, bool)], missing: u8, no_listener: u8,
 ) -> (out: Result<u64, u8>)
     requires
         (retired_id & 0x3fff_ffff_ffff_ffff) | (((retired_id >> 64) & 3) << 62)
             == retired_sequence as u128,
-        recovered matches Ok(watermark) ==> retired_sequence <= watermark
+        recovered matches Ok((_, _, watermark)) ==> retired_sequence <= watermark
             && (forall|i: int| 0 <= i < admissions.len() ==>
                 watermark < admissions@[i].0
                 && ((admissions@[i].1 & 0x3fff_ffff_ffff_ffff)
@@ -907,12 +907,12 @@ pub(crate) fn fresh_mount_ingress_denies_retired_sync(
         |_: &(), _: &()| -> (result: Result<(), u8>) ensures result == inspected { inspected },
     )?;
     let sampled = match sample_failure { Some(error) => Err(error), None => Ok(*recovery.store()) };
-    let (watermark, _, bound_listener, startup_floor) = recovery.with_observation(sampled)?.bind(
+    let (recovered_root, _, bound_listener, startup_observation) = recovery.with_observation(sampled)?.bind(
         |_: &()| -> (out: Result<u64, u8>) ensures out == listener.ok_or(no_listener) {
             listener.ok_or(no_listener)
         },
     )?;
-    assert(startup_floor == watermark);
+    assert(startup_observation == recovered_root);
     assert(listener == Some(bound_listener));
     let tables = crate::storage_lease_requester::initialize_fresh_tables(
         || -> (out: bool) ensures !out { false },
@@ -927,8 +927,8 @@ pub(crate) fn fresh_mount_ingress_denies_retired_sync(
     );
     let (_, live_table) = tables.ok_or(no_listener)?;
     assert(hash_map_inv(&live_table) && live_table@ == Map::empty());
-    assert(recovered == Ok(watermark));
-    let boot = Ok((startup_floor, live_table));
+    assert(recovered == Ok(recovered_root));
+    let boot = Ok((startup_observation, live_table));
     let grants = crate::mount_management_authority::MountGrants {
         full: false, read: false, write: false,
     };
@@ -936,14 +936,16 @@ pub(crate) fn fresh_mount_ingress_denies_retired_sync(
         boot, claimed, Some(bound_listener), no_listener, configured, retired_id, Some(Some(())), &grants,
         (), "astrid.v1.admin.storage.mount.sync", "astrid.v1.admin.storage.mount.sync",
         true, 0, 1, 1, 0, Ghost(Seq::empty()), u64::MAX, 1, missing, missing, missing, missing,
-        |kernel: &(u64, HashMap<u128, u64>)| -> (bus: u64) ensures bus == kernel.0 { kernel.0 },
-        |(selected, mut live): (u64, HashMap<u128, u64>), bus: u64| -> (table: HashMap<u128, u64>)
-            requires selected == watermark, hash_map_inv(&live), live@ == Map::empty(),
-                bus == selected,
+        |kernel: &((crate::RootState, u64, u64), HashMap<u128, u64>)| -> (bus: crate::RootState)
+            ensures bus == kernel.0.0 { kernel.0.0 },
+        |(selected, mut live): ((crate::RootState, u64, u64), HashMap<u128, u64>),
+            bus: crate::RootState| -> (table: HashMap<u128, u64>)
+            requires selected == recovered_root, hash_map_inv(&live), live@ == Map::empty(),
+                bus == selected.0,
             ensures hash_map_inv(&table), !table@.contains_key(retired_id),
         {
             crate::hosted_mount_id_history::publish_mount_history_without_reviving_retired_id(
-                &mut live, retired_id, retired_sequence, selected, admissions,
+                &mut live, retired_id, retired_sequence, selected.2, admissions,
             );
             live
         },

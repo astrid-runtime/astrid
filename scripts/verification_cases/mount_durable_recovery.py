@@ -388,8 +388,8 @@ def defects():
             Path("verification/hosted_checkpoint_cold_retirement.rs"),
             lambda text: replace_once(
                 text,
-                "        Ok(sequence), inspected, None, configured, claimed, listener, retired_id, retired_sequence,",
-                "        Ok(0), inspected, None, configured, claimed, listener, retired_id, retired_sequence,",
+                "        Ok((*installed_root, recovered_namespace, sequence)), inspected, None, configured, claimed, listener, retired_id, retired_sequence,",
+                "        Ok((*installed_root, recovered_namespace, 0)), inspected, None, configured, claimed, listener, retired_id, retired_sequence,",
             ),
         ),
         (
@@ -397,8 +397,8 @@ def defects():
             Path("verification/hosted_kv_root_publication.rs"),
             lambda text: replace_once(
                 text,
-                "        Ok(sequence),inspected,None,configured,claimed,listener,retired_id,retired_sequence,admissions,missing,no_listener,",
-                "        Ok(0),inspected,None,configured,claimed,listener,retired_id,retired_sequence,admissions,missing,no_listener,",
+                "        Ok(observation),inspected,None,configured,claimed,listener,retired_id,retired_sequence,admissions,missing,no_listener,",
+                "        Ok((observation.0,observation.1,0)),inspected,None,configured,claimed,listener,retired_id,retired_sequence,admissions,missing,no_listener,",
             ),
         ),
         (

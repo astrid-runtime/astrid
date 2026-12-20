@@ -820,12 +820,12 @@ pub(crate) fn deny_retired_sync_after_acknowledged_restart<P,D,C,H,Load,W>(
         Ghost(arena),Ghost(index),Ghost(journal),Ghost(journal_body),limit,
         Ghost(decode),Ghost(recode),Ghost(hash),Ghost(rows),Ghost(expected),
     );
-    let sequence=match watermark {
-        Ok((_acknowledged_root, (_,sequence))) => sequence,
+    let observation=match watermark {
+        Ok((root, (namespace,sequence))) => (root,namespace,sequence),
         Err(()) => return Err(recovery_failed),
     };
     crate::hosted_mount_boot_recovery::fresh_mount_ingress_denies_retired_sync(
-        Ok(sequence),inspected,None,configured,claimed,listener,retired_id,retired_sequence,admissions,missing,no_listener,
+        Ok(observation),inspected,None,configured,claimed,listener,retired_id,retired_sequence,admissions,missing,no_listener,
     )
 }
 

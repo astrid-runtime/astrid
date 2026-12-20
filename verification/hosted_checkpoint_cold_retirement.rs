@@ -187,7 +187,7 @@ fn deny_retired_sync_from_checkpoint<'a, P: Ord, Sink: crate::group_frontier::Re
         assert(retained_watermark_row(recovered, image, index, scheme, version, leaf, bytes@));
     }
     let watermark = mount_watermark_codec::read_mount_watermark_row(Some(bytes.as_slice()));
-    let (_, sequence) = match watermark {
+    let (recovered_namespace, sequence) = match watermark {
         Ok(Some(value)) => value,
         _ => return (Err(recovery_failed), Ghost(None)),
     };
@@ -200,8 +200,9 @@ fn deny_retired_sync_from_checkpoint<'a, P: Ord, Sink: crate::group_frontier::Re
     let ghost commit = compaction::bind_retired_mount_head(
         recovered, sink, image, index, scheme, *system, head, journal, folded, prior_resizes,
     );
+    let Some(installed_root) = recovered.roots.get(system) else { return (Err(recovery_failed), Ghost(None)); };
     let result = crate::hosted_mount_boot_recovery::fresh_mount_ingress_denies_retired_sync(
-        Ok(sequence), inspected, None, configured, claimed, listener, retired_id, retired_sequence,
+        Ok((*installed_root, recovered_namespace, sequence)), inspected, None, configured, claimed, listener, retired_id, retired_sequence,
         admissions, missing, no_listener,
     );
     (result, Ghost(Some((commit, head))))
