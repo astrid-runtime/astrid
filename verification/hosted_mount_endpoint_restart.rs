@@ -115,7 +115,7 @@ proof fn equal_durable_fskit_digits_preserve_uuid(
 }
 
 
-fn fskit_durable_recovered_filename_pair(a: u128, b: u128) -> (names: (Vec<u8>, Vec<u8>))
+pub(crate) fn fskit_durable_recovered_filename_pair(a: u128, b: u128) -> (names: (Vec<u8>, Vec<u8>))
     requires a != b,
     ensures names.0@ != names.1@, names.0@.len() == 26, names.1@.len() == 26,
         forall|i: int| 0 <= i < 26 ==> (48 <= #[trigger] names.0@[i] <= 57 || 97 <= names.0@[i] <= 118),

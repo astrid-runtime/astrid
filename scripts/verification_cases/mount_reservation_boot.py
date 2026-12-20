@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "cold FSKit replacement reports the retired endpoint as its own",
+            Path("verification/hosted_mount_id_history.rs"),
+            lambda text: replace_once(
+                text,
+                "    (old_name, new_name, old, own)",
+                "    (old_name.clone(), old_name, old, own)",
+            ),
+        ),
+        (
             "cold replacement callback discards successful credential verification",
             Path("verification/hosted_mount_id_history.rs"),
             lambda text: replace_once(

@@ -681,4 +681,38 @@ fn cold_mount_replacement_accepts_its_own_callback(
     (old, own)
 }
 
+
+/// Carry both generation-specific endpoint names with their callback outcomes.
+fn cold_fskit_replacement_preserves_endpoint_and_callback_separation(
+    retired_sequence: u64, recovered: u64, next: u64, namespace: u64,
+    allocation: u64, own_digest: [u8; 32], previous_digest: [u8; 32],
+    old_operation: crate::storage_filesystem::StorageFilesystemOperationV1,
+    own_operation: crate::storage_filesystem::StorageFilesystemOperationV1,
+) -> (result: (
+    Vec<u8>, Vec<u8>,
+    crate::storage_callback::Admission<u64, crate::storage_filesystem::StorageFilesystemOperationV1>,
+    crate::storage_callback::Admission<u64, crate::storage_filesystem::StorageFilesystemOperationV1>,
+))
+    requires retired_sequence <= recovered < next, namespace < (1u64 << 58),
+        own_digest@ != previous_digest@,
+    ensures result.0@ != result.1@,
+        result.0@.len() == 26, result.1@.len() == 26,
+        result.2 is Unauthorized,
+        result.3 matches crate::storage_callback::Admission::Accepted(grant)
+            && grant.binding().0 == allocation,
+{
+    let retired = crate::mount_watermark_codec::mount_namespaced_uuid(retired_sequence, namespace);
+    let replacement = crate::mount_watermark_codec::mount_namespaced_uuid(next, namespace);
+    assert(retired != replacement);
+    let (old_name, new_name) =
+        crate::hosted_mount_generation::mount_endpoint_restart::fskit_durable_recovered_filename_pair(
+            retired, replacement,
+        );
+    let (old, own) = cold_mount_replacement_accepts_its_own_callback(
+        retired, retired_sequence, recovered, next, replacement, allocation,
+        own_digest, previous_digest, old_operation, own_operation,
+    );
+    (old_name, new_name, old, own)
+}
+
 }

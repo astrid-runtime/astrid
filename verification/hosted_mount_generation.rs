@@ -4,7 +4,7 @@ use crate::fskit_name::fskit_uuid_index;
 use crate::mount_watermark_codec::mount_namespaced_uuid;
 
 #[path = "hosted_mount_endpoint_restart.rs"]
-mod mount_endpoint_restart;
+pub(super) mod mount_endpoint_restart;
 
 verus! {
 
