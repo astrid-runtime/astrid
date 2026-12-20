@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "mount sync acknowledges a failed prepared footer flush",
+        Path("verification/hosted_mount_admission.rs"),
+        lambda source: replace_once(
+            source,
+            "requires *same == volume, ensures out == flush_footer,\n        { flush_footer };",
+            "requires *same == volume, ensures out == Ok(()),\n        { Ok(()) };",
+        ),
+        Path("verification/hosted_mount_admission.rs"),
+    )
+    yield (
         "durable sync drops the validated volume before the barrier",
         Path("crates/astrid-storage/src/engine/durable/lifecycle/flush.rs"),
         lambda source: replace_once(

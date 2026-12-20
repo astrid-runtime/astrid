@@ -415,6 +415,62 @@ fn mount_sync_after_direct_barriers(
     )
 }
 
+/// A mount using a prepared volume boundary can acknowledge only once
+/// namespace publication and both barriers have reached that same backing.
+fn mount_sync_after_prepared_volume_footer(
+    id: u64, lease: u64, volume: u64, checkpoint: Result<(), u8>,
+    namespace: Result<(), u8>, records: Result<(), u8>, write_footer: Result<(), u8>,
+    flush_footer: Result<(), u8>,
+) -> (receipt: Result<u64, u8>)
+    ensures receipt.is_ok() ==> receipt == Ok(id) && namespace.is_ok() && records.is_ok()
+        && write_footer.is_ok() && flush_footer.is_ok() && checkpoint.is_ok(),
+{
+    let durable = |selected: u64| -> (result: Result<(), u8>)
+        requires selected == volume,
+        ensures result.is_ok() ==> records.is_ok() && write_footer.is_ok() && flush_footer.is_ok(),
+    {
+        let mut confirmed = crate::hosted_volume_footer::FlushState::Required;
+        let record_barrier = |same: &u64| -> (out: Result<(), u8>)
+            requires *same == volume, ensures out == records,
+        { records };
+        let footer_write = |same: &u64| -> (out: Result<(), u8>)
+            requires *same == volume, ensures out == write_footer,
+        { write_footer };
+        let footer_barrier = |same: &u64| -> (out: Result<(), u8>)
+            requires *same == volume, ensures out == flush_footer,
+        { flush_footer };
+        let result = crate::hosted_volume_footer::confirm_prepared(
+            &mut confirmed, &selected, record_barrier, footer_write, footer_barrier,
+        );
+        proof {
+            if let Ok(value) = result {
+                assert(value == ());
+                assert(result == Ok(()));
+                assert(record_barrier.ensures((&selected,), Ok(())));
+                assert(footer_write.ensures((&selected,), Ok(())));
+                assert(footer_barrier.ensures((&selected,), Ok(())));
+            }
+        }
+        result
+    };
+    let authority = crate::hosted_volume_reclaim_cleanup::sync_published(volume,
+        |original: u64| -> (out: Result<u64, u8>)
+            ensures out == match namespace { Ok(()) => Ok(original), Err(error) => Err(error) },
+        { match namespace { Ok(()) => Ok(original), Err(error) => Err(error) } },
+        durable,
+    );
+    let retained = crate::durable_explicit_flush::flush_then_checkpoint(
+        volume,
+        |selected: u64| -> (result: Result<u64, u8>)
+            ensures result == match authority { Ok(()) => Ok(selected), Err(error) => Err(error) },
+        { match authority { Ok(()) => Ok(selected), Err(error) => Err(error) } },
+        |selected: u64| -> (result: Result<(), u8>)
+            requires selected == volume, ensures result == checkpoint,
+        { checkpoint },
+    );
+    crate::worker::sync_receipt(id, &lease, retained, |_| ())
+}
+
 /// A validated cache and a successful rebuild expose the same arena authority.
 pub(crate) fn recover_mount_sync_arena(
     cached: Option<u64>, scanned: Result<u64, u8>, published: Result<(), u8>, durable_arena: u64,
