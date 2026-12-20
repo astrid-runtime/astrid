@@ -255,10 +255,8 @@ pub(super) fn observe(directory: &Path, projection: uuid::Uuid) -> io::Result<Re
     let source_exists = exists(&source)?;
     let destination_exists = exists(&destination)?;
     let moved = super::super::restart_identity::reopen_reclaim_root(
-        source,
-        destination,
-        source_exists,
-        destination_exists,
+        (source, source_exists),
+        (destination, destination_exists),
         &contents,
         |retained| {
             let record = super::read_launch_at(&retained, projection)?;
@@ -420,8 +418,7 @@ fn resume_unix_receipts(
     verify_mount_boundary: impl Fn() -> io::Result<()>,
 ) -> io::Result<Option<ReclaimProgress>> {
     use super::super::restart_identity::{
-        ReclaimRootAction, classify_reclaim_root, mutate_recorded_child, retire_after_root_absence,
-        retire_reclaim_records,
+        mutate_recorded_child, retire_after_root_absence, retire_reclaim_records,
     };
 
     verify_mount_boundary()?;
@@ -446,79 +443,77 @@ fn resume_unix_receipts(
     let original = projection.simple().to_string();
     let retired = moved_name(projection);
     let retired_present = inspect_unix_reclaim_names(directory, parent_id, &original, &retired)?;
-    match classify_reclaim_root(retired_present, intent.is_some()) {
-        ReclaimRootAction::RemoveRecordedRoot => {
-            super::super::projection_release::remove_drained_reclaim_root(
-                &(directory, parent_id, retired.as_str(), record.root_identity),
-                |&(directory, _, leaf, identity)| {
-                    remove_unix_receipt_files(
-                        &directory.join(leaf),
-                        identity,
-                        &receipts,
-                        &verify_mount_boundary,
-                    )
-                },
-                |&(directory, parent, leaf, identity)| {
-                    mutate_recorded_child(
-                        directory,
-                        parent,
-                        leaf,
-                        identity,
-                        &verify_mount_boundary,
-                        |(directory, parent, leaf, identity)| {
-                            platform_fs::remove_recorded_empty_private_child(
-                                directory, parent, leaf, identity,
-                            )
-                        },
-                    )
-                },
-            )?;
+    let target = (
+        &selected_parent,
+        [original.as_str(), retired.as_str()],
+        record.root_identity,
+    );
+    super::super::projection_release::finish_reclaim_root(
+        &target,
+        retired_present,
+        intent.is_some(),
+        |&(&(directory, _), [_, retired], root)| {
+            let path = directory.join(retired);
+            remove_unix_receipt_files(&path, root, &receipts, &verify_mount_boundary)
         },
-        ReclaimRootAction::FinishAbsentRoot => {},
-        ReclaimRootAction::Preserve => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "retired projection has no reclaim intent",
-            ));
-        },
-    }
-
-    let observed_root_names = (&selected_parent, [original.as_str(), retired.as_str()]);
-    retire_after_root_absence(
-        &observed_root_names,
-        |(parent, _): &(&_, [_; 2])| sync_parent(parent),
-        |&(&(directory, identity), names): &(&_, [_; 2])| {
-            verify_mount_boundary()?;
-            platform_fs::private_child_names_absent(directory, identity, &names)
-        },
-        |&(parent, _): &(&_, [_; 2])| {
-            let intent_bytes = serde_json::to_vec(&record).map_err(io::Error::other)?;
-            retire_reclaim_records(
+        |&(&(directory, parent), [_, retired], root)| {
+            mutate_recorded_child(
+                directory,
                 parent,
-                &(intent_leaf, intent_bytes.as_slice()),
-                &(checkpoint_leaf, snapshot.as_slice()),
-                |&(directory, identity), (leaf, bytes): &(String, &[u8])| {
-                    mutate_recorded_child(
-                        directory,
-                        identity,
-                        leaf.as_str(),
-                        *bytes,
-                        &verify_mount_boundary,
-                        |(directory, parent, leaf, bytes)| {
-                            platform_fs::remove_matching_private_file(
-                                directory, parent, leaf, bytes,
-                            )
-                        },
+                retired,
+                root,
+                &verify_mount_boundary,
+                |(directory, parent, leaf, identity)| {
+                    platform_fs::remove_recorded_empty_private_child(
+                        directory, parent, leaf, identity,
                     )
                 },
-                sync_parent,
-                sync_parent,
             )
         },
-        io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "projection root name remains occupied",
-        ),
+        |&(parent, names, _)| {
+            retire_after_root_absence(
+                &(parent, names),
+                |(parent, _): &(&_, [_; 2])| sync_parent(parent),
+                |&(&(directory, identity), names): &(&_, [_; 2])| {
+                    verify_mount_boundary()?;
+                    platform_fs::private_child_names_absent(directory, identity, &names)
+                },
+                |&(parent, _): &(&_, [_; 2])| {
+                    let intent_bytes = serde_json::to_vec(&record).map_err(io::Error::other)?;
+                    retire_reclaim_records(
+                        parent,
+                        &(intent_leaf, intent_bytes.as_slice()),
+                        &(checkpoint_leaf, snapshot.as_slice()),
+                        |&(directory, identity), (leaf, bytes): &(String, &[u8])| {
+                            mutate_recorded_child(
+                                directory,
+                                identity,
+                                leaf.as_str(),
+                                *bytes,
+                                &verify_mount_boundary,
+                                |(directory, parent, leaf, bytes)| {
+                                    platform_fs::remove_matching_private_file(
+                                        directory, parent, leaf, bytes,
+                                    )
+                                },
+                            )
+                        },
+                        sync_parent,
+                        sync_parent,
+                    )
+                },
+                io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "projection root name remains occupied",
+                ),
+            )
+        },
+        || {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "retired projection has no reclaim intent",
+            )
+        },
     )?;
     Ok(Some(ReclaimProgress::RootRemoved))
 }

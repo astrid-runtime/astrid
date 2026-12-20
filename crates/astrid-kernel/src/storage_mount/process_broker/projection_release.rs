@@ -273,25 +273,43 @@ pub(super) fn remove_reclaim_receipts<N, B, E, Remove, Finish>(
     finish()
 }
 
-/// Remove only the root whose exact target was drained successfully.
+/// Reconcile the selected root before retiring its durable records.
+/// An observed root without an intent remains untouched.
 #[cfg(any(target_os = "linux", target_os = "macos", verus_keep_ghost))]
-pub(super) fn remove_drained_reclaim_root<T, E, Drain, Remove>(
-    target: &T, drain: Drain, remove: Remove,
+pub(super) fn finish_reclaim_root<T, E, Drain, Remove, Retire, Missing>(
+    target: &T, present: bool, has_intent: bool, drain: Drain, remove: Remove,
+    retire: Retire, missing: Missing,
 ) -> (result: Result<(), E>)
     where Drain: FnOnce(&T) -> Result<(), E>, Remove: FnOnce(&T) -> Result<(), E>,
-    requires drain.requires((target,)),
-        drain.ensures((target,), Ok(())) ==> remove.requires((target,)),
+        Retire: FnOnce(&T) -> Result<(), E>, Missing: FnOnce() -> E,
+    requires
+        present && has_intent ==> drain.requires((target,)),
+        present && has_intent && drain.ensures((target,), Ok(())) ==> remove.requires((target,)),
+        !present || (present && has_intent && drain.ensures((target,), Ok(()))
+            && remove.ensures((target,), Ok(()))) ==> retire.requires((target,)),
+        present && !has_intent ==> missing.requires(()),
     ensures
-        result.is_ok() ==> drain.ensures((target,), Ok(())) && remove.ensures((target,), result),
-        result matches Err(error) ==> drain.ensures((target,), Err(error))
-            || (drain.ensures((target,), Ok(())) && remove.ensures((target,), Err(error))),
+        present && !has_intent ==> (result matches Err(error) && missing.ensures((), error)),
+        result.is_ok() ==> retire.ensures((target,), result)
+            && (present ==> has_intent && drain.ensures((target,), Ok(()))
+                && remove.ensures((target,), Ok(()))),
 {
-    let drained = drain(target);
-    assert(drain.ensures((target,), drained));
-    let ghost observation = drained;
-    drained?;
-    assert(observation.is_ok());
-    remove(target)
+    if present {
+        if !has_intent {
+            return Err(missing());
+        }
+        let drained = drain(target);
+        assert(drain.ensures((target,), drained));
+        let ghost observation = drained;
+        drained?;
+        assert(observation.is_ok());
+        let removed = remove(target);
+        assert(remove.ensures((target,), removed));
+        let ghost removal = removed;
+        removed?;
+        assert(removal.is_ok());
+    }
+    retire(target)
 }
 
 }

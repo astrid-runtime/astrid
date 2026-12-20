@@ -861,14 +861,14 @@ def defects():
         "reopened restart root loses its intent byte mismatch refusal",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
         lambda source: replace_once(source,
-            """            && (exists|bytes: Vec<u8>| read.ensures((moved,), Ok(bytes)) && bytes@ == intended@)
+            """            && (exists|bytes: Vec<u8>| read.ensures((moved.0,), Ok(bytes)) && bytes@ == intended@)
         } else {
-            source_exists && !moved_exists
-            && (exists|bytes: Vec<u8>| read.ensures((source,), Ok(bytes)) && bytes@ == intended@)""",
-            """            && (exists|bytes: Vec<u8>| read.ensures((moved,), Ok(bytes)))
+            source.1 && !moved.1
+            && (exists|bytes: Vec<u8>| read.ensures((source.0,), Ok(bytes)) && bytes@ == intended@)""",
+            """            && (exists|bytes: Vec<u8>| read.ensures((moved.0,), Ok(bytes)))
         } else {
-            source_exists && !moved_exists
-            && (exists|bytes: Vec<u8>| read.ensures((source,), Ok(bytes)))"""),
+            source.1 && !moved.1
+            && (exists|bytes: Vec<u8>| read.ensures((source.0,), Ok(bytes)))"""),
         Path("verification/hosted_projection_diagnostic.rs"),
     )
     yield (

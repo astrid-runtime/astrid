@@ -941,7 +941,7 @@ fn reopened_reclaim_root_requires_the_exact_intent_bytes(
 {
     let ghost expected = launch@;
     crate::process_restart_identity::reopen_reclaim_root(
-        0u8, 1u8, source_exists, moved_exists, intent,
+        (0u8, source_exists), (1u8, moved_exists), intent,
         move |_: u8| -> (bytes: Result<Vec<u8>, u8>)
             ensures bytes matches Ok(data) && data@ == expected
         { Ok(launch) },

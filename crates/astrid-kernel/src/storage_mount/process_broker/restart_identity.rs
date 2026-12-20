@@ -665,28 +665,28 @@ pub(super) fn select_reclaim_root<P>(
 /// Reopen the sole root selected from the parent and match its launch to the intent.
 #[cfg(any(unix, test, verus_keep_ghost))]
 pub(super) fn reopen_reclaim_root<P, E, Read, Ambiguous, Conflict>(
-    source: P, moved: P, source_exists: bool, moved_exists: bool,
+    source: (P, bool), moved: (P, bool),
     intended: &[u8], read: Read, ambiguous: Ambiguous, conflict: Conflict,
 ) -> (result: Result<bool, E>)
     where Read: FnOnce(P) -> Result<Vec<u8>, E>,
         Ambiguous: FnOnce() -> E, Conflict: FnOnce() -> E,
     requires
-        source_exists && !moved_exists ==> read.requires((source,)),
-        !source_exists && moved_exists ==> read.requires((moved,)),
-        source_exists == moved_exists ==> ambiguous.requires(()),
+        source.1 && !moved.1 ==> read.requires((source.0,)),
+        !source.1 && moved.1 ==> read.requires((moved.0,)),
+        source.1 == moved.1 ==> ambiguous.requires(()),
         conflict.requires(()),
     ensures
-        source_exists == moved_exists ==> (result matches Err(error)
+        source.1 == moved.1 ==> (result matches Err(error)
             && ambiguous.ensures((), error)),
         result matches Ok(relocated) ==> (if relocated {
-            !source_exists && moved_exists
-            && (exists|bytes: Vec<u8>| read.ensures((moved,), Ok(bytes)) && bytes@ == intended@)
+            !source.1 && moved.1
+            && (exists|bytes: Vec<u8>| read.ensures((moved.0,), Ok(bytes)) && bytes@ == intended@)
         } else {
-            source_exists && !moved_exists
-            && (exists|bytes: Vec<u8>| read.ensures((source,), Ok(bytes)) && bytes@ == intended@)
+            source.1 && !moved.1
+            && (exists|bytes: Vec<u8>| read.ensures((source.0,), Ok(bytes)) && bytes@ == intended@)
         }),
 {
-    let Some((root, relocated)) = select_reclaim_root(source, moved, source_exists, moved_exists)
+    let Some((root, relocated)) = select_reclaim_root(source.0, moved.0, source.1, moved.1)
     else {
         return Err(ambiguous());
     };
@@ -827,14 +827,14 @@ pub(super) fn move_under_rechecked_boundary<T, E, Before, Move, After>(
 }
 
 /// A saved checkpoint alone can retire records, but cannot authorize deleting a root.
-#[cfg(any(target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
+#[cfg(any(windows, test, verus_keep_ghost))]
 pub(super) enum ReclaimRootAction {
     RemoveRecordedRoot,
     FinishAbsentRoot,
     Preserve,
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
+#[cfg(any(windows, test, verus_keep_ghost))]
 pub(super) fn classify_reclaim_root(root_present: bool, intent_present: bool)
     -> (action: ReclaimRootAction)
     ensures
