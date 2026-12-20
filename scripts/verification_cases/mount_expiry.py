@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, LEASE_DEADLINE_SAMPLE, replace_once
 
 def consumer_defects():
     yield (
+        "stale refusal flush accepts bytes observed behind a closed gate",
+        Path("verification/hosted_mount_refusal.rs"),
+        lambda source: replace_once(
+            source,
+            "        let (open,accepted) = writes[i];\n        if !open { return None; }",
+            "        let (_,accepted) = writes[i];",
+        ),
+    )
+    yield (
         "mount refusal flush treats the current deadline sample as always live",
         Path("verification/hosted_mount_refusal.rs"),
         lambda source: replace_once(
