@@ -349,6 +349,62 @@ fn bind_retired_challenge(
         |receiver: u64| -> (session: u64) ensures session == receiver { receiver })
 }
 
+/// Exact-generation retirement captures the same registered channel that
+/// a guarded session poll will read. Other channels cannot appear in the batch.
+fn retire_exact_session_channel<'a>(
+    entries: &mut [Entry<u64>], owner: &'a str, key: &'a str, generation: Option<u128>,
+) -> (batch: registry::DrainBatch<'a, u64>)
+    requires forall|i: int| 0 <= i < old(entries).len() ==> old(entries)@[i].phase.consistent(),
+    ensures
+        forall|channel: u64| #[trigger] batch.handles().contains(channel) == (
+            exists|i: int| 0 <= i < old(entries).len()
+                && (#[trigger] old(entries)@[i]).signal == channel
+                && old(entries)@[i].owner@ == owner@
+                && old(entries)@[i].phase.bound() == Some(key@)
+                && old(entries)@[i].phase.generation() == generation
+        ),
+{
+    let batch = registry::retire_and_capture(entries, owner, key,
+        registry::RetirementScope::Registration(generation),
+        |signal: &u64| -> (captured: u64) ensures captured == *signal { *signal });
+    proof {
+        let scope = registry::RetirementScope::Registration(generation);
+        let slots = choose|slots: Seq<usize>| slots.len() == batch.handles().len() && slots.no_duplicates()
+            && (forall|j: usize| #[trigger] slots.contains(j) ==
+                (j < old(entries).len() && registry::target(old(entries)@[j as int], owner, key, scope)))
+            && (forall|k: int| 0 <= k < slots.len() ==>
+                batch.handles()[k] == old(entries)@[slots[k] as int].signal);
+        assert forall|channel: u64| #[trigger] batch.handles().contains(channel) == (
+            exists|i: int| 0 <= i < old(entries).len()
+                && (#[trigger] old(entries)@[i]).signal == channel
+                && old(entries)@[i].owner@ == owner@
+                && old(entries)@[i].phase.bound() == Some(key@)
+                && old(entries)@[i].phase.generation() == generation
+        ) by {
+            if batch.handles().contains(channel) {
+                let k = choose|k: int| 0 <= k < batch.handles().len() && batch.handles()[k] == channel;
+                let i = slots[k];
+                assert(slots.contains(i));
+                assert(registry::target(old(entries)@[i as int], owner, key, scope));
+            } else if exists|i: int| 0 <= i < old(entries).len()
+                && (#[trigger] old(entries)@[i]).signal == channel
+                && old(entries)@[i].owner@ == owner@
+                && old(entries)@[i].phase.bound() == Some(key@)
+                && old(entries)@[i].phase.generation() == generation {
+                let i = choose|i: int| 0 <= i < old(entries).len()
+                    && (#[trigger] old(entries)@[i]).signal == channel
+                    && old(entries)@[i].owner@ == owner@
+                    && old(entries)@[i].phase.bound() == Some(key@)
+                    && old(entries)@[i].phase.generation() == generation;
+                assert(slots.contains(i as usize));
+                let k = choose|k: int| 0 <= k < slots.len() && slots[k] == i as usize;
+                assert(batch.handles().contains(batch.handles()[k]));
+            }
+        }
+    }
+    batch
+}
+
 /// One signed envelope and the profile observed when re-entering its authority.
 /// The two sides of a reply can observe different snapshots.
 pub(super) struct SignedLookup<'a> {

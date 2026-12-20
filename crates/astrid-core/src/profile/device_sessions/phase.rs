@@ -336,7 +336,7 @@ pub(super) fn principal_slots<S>(entries: &[Entry<S>], owner: &str) -> (slots: V
     slots
 }
 
-pub(super) closed spec fn target<S>(entry: Entry<S>, owner: &str, key: &str, scope: RetirementScope) -> bool {
+pub(super) open spec fn target<S>(entry: Entry<S>, owner: &str, key: &str, scope: RetirementScope) -> bool {
     entry.owner@ == owner@ && entry.phase.bound() == Some(key@) && scope.includes(entry.phase.generation())
 }
 

@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "device generation retirement captures fingerprint-wide channels",
+        Path("verification/hosted_device_profile.rs"),
+        lambda source: replace_once(
+            source,
+            "        registry::RetirementScope::Registration(generation),",
+            "        registry::RetirementScope::Fingerprint,",
+        ),
+        Path("verification/hosted_device_profile.rs"),
+    )
+    yield (
         "device registry binds a challenge after retirement",
         Path("crates/astrid-core/src/profile/device_sessions/phase.rs"),
         lambda source: replace_once(
