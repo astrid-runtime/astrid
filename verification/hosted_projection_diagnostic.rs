@@ -950,4 +950,36 @@ fn reopened_reclaim_root_requires_the_exact_intent_bytes(
     )
 }
 
+// Check the actual ordered replay over role/byte pairs, including Fleet.
+fn replay_decodes_the_exact_checkpoint_receipts<'a, E, Decode, Oversized>(
+    workspace: &'a [u8], owner: &'a [u8], shared: Option<&'a [u8]>,
+    limit: u64, decode: Decode, oversized: Oversized,
+) -> (result: Result<((), (), Option<()>), E>)
+    where Decode: Fn(u8, &[u8]) -> Result<(), E>, Oversized: Fn() -> E,
+    requires
+        forall|role: u8, bytes: &'a [u8]| bytes.len() <= limit
+            ==> decode.requires((role, bytes)),
+        oversized.requires(()),
+    ensures
+        result.is_ok() ==> workspace.len() <= limit && owner.len() <= limit
+            && decode.ensures((0u8, workspace), Ok(()))
+            && decode.ensures((1u8, owner), Ok(()))
+            && (shared matches Some(bytes) ==> bytes.len() <= limit
+                && decode.ensures((2u8, bytes), Ok(()))),
+{
+    use crate::process_restart_identity::{
+        capture_reclaim_provider_receipts, validate_bounded_checkpoint_receipt,
+    };
+    let fleet = match shared { Some(bytes) => Some((2u8, bytes)), None => None };
+    capture_reclaim_provider_receipts(
+        (0u8, workspace), (1u8, owner), fleet,
+        |pair: (u8, &'a [u8])| -> (decoded: Result<(), E>)
+            ensures decoded.is_ok() ==> pair.1.len() <= limit
+                && decode.ensures((pair.0, pair.1), decoded)
+        {
+            validate_bounded_checkpoint_receipt(pair.0, pair.1, limit, &decode, &oversized)
+        },
+    )
+}
+
 }

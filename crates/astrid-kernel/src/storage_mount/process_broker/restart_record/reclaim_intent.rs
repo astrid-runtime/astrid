@@ -180,27 +180,30 @@ impl DrainedReceipts {
                 "drained receipt checkpoint differs from reclaim intent",
             ));
         }
-        for (role, bytes) in [
-            (ProviderRole::Workspace, Some(self.workspace.as_slice())),
-            (ProviderRole::Owner, Some(self.owner.as_slice())),
-            (ProviderRole::Shared, self.shared.as_deref()),
-        ] {
-            let Some(bytes) = bytes else { continue };
-            super::super::restart_identity::validate_bounded_checkpoint_receipt(
-                role,
-                bytes,
-                super::MAX_PROVIDER_RECEIPT_BYTES,
-                |role, bytes| {
-                    super::decode_provider_receipt(&record, role, record.root_identity, bytes)
-                },
-                || {
-                    io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "drained provider receipt exceeds read limit",
-                    )
-                },
-            )?;
-        }
+        super::super::restart_identity::capture_reclaim_provider_receipts(
+            (ProviderRole::Workspace, self.workspace.as_slice()),
+            (ProviderRole::Owner, self.owner.as_slice()),
+            self.shared
+                .as_deref()
+                .map(|bytes| (ProviderRole::Shared, bytes)),
+            |(role, bytes)| {
+                super::super::restart_identity::validate_bounded_checkpoint_receipt(
+                    role,
+                    bytes,
+                    super::MAX_PROVIDER_RECEIPT_BYTES,
+                    |role, bytes| {
+                        super::decode_provider_receipt(&record, role, record.root_identity, bytes)
+                            .map(|_| ())
+                    },
+                    || {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "drained provider receipt exceeds read limit",
+                        )
+                    },
+                )
+            },
+        )?;
         Ok(record)
     }
 }
