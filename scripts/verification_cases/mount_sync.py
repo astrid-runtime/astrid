@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "mount poll accepts a replaced profile registration",
+        Path("verification/hosted_mount_socket_poll.rs"),
+        lambda source: replace_once(
+            source,
+            "enabled, keypair, selected_rows, fingerprint, generation,",
+            "enabled, keypair, selected_rows, fingerprint, None,",
+        ),
+        Path("verification/hosted_mount_socket_poll.rs"),
+    )
+    yield (
         "native principal guard retains a fenced retirement view",
         Path("crates/astrid-core/src/principal/retirement.rs"),
         lambda source: replace_once(

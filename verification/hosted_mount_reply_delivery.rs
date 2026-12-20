@@ -194,7 +194,7 @@ fn mount_socket_scope_released(scope_live: bool, registration_retired: bool) -> 
 
 // The guard-owning adapter must read the retirement map for the same
 // authenticated owner, fingerprint and registration used for this poll.
-fn mount_socket_scope_from_guarded_row<'a, Guard, Lookup>(
+pub(crate) fn mount_socket_scope_from_guarded_row<'a, Guard, Lookup>(
     guard: &'a Guard, owner: &'a [u8; 32], fingerprint: &'a str, registration: Option<u128>,
     Ghost(retired): Ghost<Set<([u8; 32], Seq<char>, Option<u128>)>>, lookup: Lookup,
 ) -> (released: bool)
