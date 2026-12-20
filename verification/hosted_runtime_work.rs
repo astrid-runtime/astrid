@@ -722,27 +722,28 @@ fn cancelled_mount_waiter_completes_owned_worker<P, C, W, T, R, Run, Release, No
     (early, result, after)
 }
 
-// The scheduler can discard the queued callback, or start it after sealing.
-// In either case no effect is admitted, and dropping the callback can wake a
-// revoker when the callback was the final counted permit.
-fn discard_queued_mount_callback<P, W, Notify: FnOnce()>(
-    state: &mut State, peers: usize, payload: P, waiter: W, notify: Notify,
-) -> (result: (P, bool))
+// Scheduler destruction cannot run the effect. It drops resources before releasing the counted permit.
+fn discard_queued_mount_callback<P, C, W, Discard, Notify: FnOnce()>(
+    state: &mut State, connections: &State, peers: usize, payload: P, callback: C,
+    work: crate::worker::Queued<P, C>, waiter: W, discard: Discard, notify: Notify,
+) -> (out: (Option<()>, Option<()>))
+    where Discard: FnOnce(crate::worker::Queued<P, C>),
     requires
-        !old(state).parts().0,
-        old(state).parts().1 as int == peers as int + 1,
+        !old(state).parts().0, old(state).parts().1 as int == peers as int + 1,
+        work.binding() == (payload, callback), discard.requires((work,)),
         peers == 0 ==> notify.requires(()),
     ensures
-        result == (payload, peers == 0),
-        final(state).parts() == (true, peers),
-        peers == 0 ==> notify.ensures((), ()),
+        out.0.is_none(), final(state).parts() == (true, peers),
+        out.1.is_some() == (peers == 0 && connections.parts() == (true, 0usize)),
+        discard.ensures((work,), ()), peers == 0 ==> notify.ensures((), ()),
 {
-    let queued = cancelled_mount_waiter_keeps_queued_admission(state, peers, payload, waiter);
-    let permit = state.admit_permit(|| -> (live: bool) ensures live { true }, || ());
-    assert(permit.is_none());
+    let queued = cancelled_mount_waiter_keeps_queued_admission(state, peers, work, waiter);
+    let early = acknowledge_mount_drains(state, connections, ());
+    assert(early.is_none());
+    discard(queued);
     let released = state.release_and_notify(notify);
     assert(released.is_some());
-    (queued, state.observe_drain().is_some())
+    (early, acknowledge_mount_drains(state, connections, ()))
 }
 
 fn last_mount_worker_release_notifies_retirement<Notify: FnOnce()>(state: &mut State, notify: Notify)

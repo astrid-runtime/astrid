@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "scheduler discard loses custody of the queued mount payload",
+        Path("verification/hosted_runtime_work.rs"),
+        lambda source: replace_once(
+            source,
+            "    discard(queued);",
+            "    let _ = queued;",
+        ),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
         "mount worker completion leaves its original callback counted",
         Path("verification/hosted_runtime_work.rs"),
         lambda source: replace_once(
@@ -21,8 +31,8 @@ def consumer_defects():
         Path("verification/hosted_runtime_work.rs"),
         lambda source: replace_once(
             source,
-            "    let early = acknowledge_mount_drains(state, connections, ());",
-            "    let early = Some(());",
+            "    let early = acknowledge_mount_drains(state, connections, ());\n    assert(early.is_none());\n    let result = queued.run_then_release",
+            "    let early = Some(());\n    assert(early.is_none());\n    let result = queued.run_then_release",
         ),
         Path("verification/hosted_runtime_work.rs"),
     )
