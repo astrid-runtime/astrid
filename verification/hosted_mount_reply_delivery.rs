@@ -303,6 +303,27 @@ pub(crate) open spec fn write_prefix_bytes(polls: Seq<MountWritePoll>, used: int
     }
 }
 
+/// Every retained write count belongs to a single offered segment.
+pub(crate) open spec fn write_prefix_segment_bounded(
+    polls: Seq<MountWritePoll>, used: int, total: int,
+) -> bool
+    decreases used,
+{
+    if used <= 0 {
+        true
+    } else {
+        let before = write_prefix_bytes(polls, used - 1);
+        let valid = match polls[used - 1] {
+            MountWritePoll::ProfileContended
+            | MountWritePoll::Scoped { result: Ok(None), .. } => true,
+            MountWritePoll::Scoped { result: Ok(Some(count)), .. } =>
+                0 < count && count <= if before < 4 { 4 - before } else { total - before },
+            MountWritePoll::Scoped { result: Err(_), .. } => false,
+        };
+        0 <= before < total && valid && write_prefix_segment_bounded(polls, used - 1, total)
+    }
+}
+
 /// Replay the backend observations that precede flush. Pending does not
 /// advance the cursor. Loss of authority stops before offering more bytes.
 pub(crate) fn write_scoped_mount_reply<'a>(
@@ -311,6 +332,7 @@ pub(crate) fn write_scoped_mount_reply<'a>(
     ensures out matches Some((frame, used)) ==> frame.remaining().len() == 0
         && 0 < used <= polls.len()
         && write_prefix_authorized(polls@, used as int)
+        && write_prefix_segment_bounded(polls@, used as int, (prefix@ + body@).len() as int)
         && (forall|i: int| 1 <= i < used && #[trigger] polls@[i] is ProfileContended
             ==> !(polls@[i - 1] is ProfileContended))
         && write_prefix_bytes(polls@, used as int) == (prefix@ + body@).len(),
@@ -330,11 +352,14 @@ pub(crate) fn write_scoped_mount_reply<'a>(
                 4 - write_prefix_bytes(polls@, used as int)
             } else { 0 },
             write_prefix_authorized(polls@, used as int),
+            write_prefix_segment_bounded(polls@, used as int, (prefix@ + body@).len() as int),
         decreases polls.len() - used,
     {
         if frame.next_write().is_none() {
             return Some((frame, used));
         }
+        let ghost written_before = write_prefix_bytes(polls@, used as int);
+        assert(written_before < (prefix@ + body@).len());
         let MountWritePoll::Scoped { scope_live, registration_retired, device_live, result: observed } = polls[used] else {
             if !crate::hosted_broker_reply::publish_mount_contention(retrying) {
                 return None;
@@ -342,6 +367,8 @@ pub(crate) fn write_scoped_mount_reply<'a>(
             proof {
                 reveal_with_fuel(write_prefix_authorized, 2);
                 reveal_with_fuel(write_prefix_bytes, 2);
+                reveal_with_fuel(write_prefix_segment_bounded, 2);
+                assert(write_prefix_segment_bounded(polls@, (used as int) + 1, (prefix@ + body@).len() as int));
                 assert(write_prefix_authorized(polls@, (used as int) + 1));
                 assert(write_prefix_bytes(polls@, (used as int) + 1) == write_prefix_bytes(polls@, used as int));
             }
@@ -388,9 +415,11 @@ pub(crate) fn write_scoped_mount_reply<'a>(
         proof {
             reveal_with_fuel(write_prefix_authorized, 2);
             reveal_with_fuel(write_prefix_bytes, 2);
+            reveal_with_fuel(write_prefix_segment_bounded, 2);
             let count = match observed { Ok(Some(count)) => count as int, _ => 0 };
             assert(write_prefix_authorized(polls@, (used as int) + 1));
             assert(write_prefix_bytes(polls@, (used as int) + 1) == written + count);
+            assert(write_prefix_segment_bounded(polls@, (used as int) + 1, (prefix@ + body@).len() as int));
             assert(0 <= written + count <= (prefix@ + body@).len());
             assert(frame.prefix_remaining() == if written + count < 4 { 4 - written - count } else { 0 });
             assert(frame.remaining() =~= (prefix@ + body@).skip(written + count));
@@ -616,6 +645,7 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
             (exists|used: int| 0 < used <= write_polls.len()
                 && #[trigger] write_prefix_authorized(write_polls@, used)
                 && write_prefix_bytes(write_polls@, used) == bytes.len()
+                && write_prefix_segment_bounded(write_polls@, used, bytes.len() as int)
                 && (forall|i: int| 1 <= i < used && #[trigger] write_polls@[i] is ProfileContended
                     ==> !(write_polls@[i - 1] is ProfileContended))),
         result matches Ok(Some(_)) ==> (exists|prefix: [u8; 4], payload: Seq<u8>| bytes@ == prefix@ + payload
@@ -838,6 +868,7 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
     assert(exists|n: int| 0 < n <= write_polls.len()
         && #[trigger] write_prefix_authorized(write_polls@, n)
         && write_prefix_bytes(write_polls@, n) == bytes.len()
+        && write_prefix_segment_bounded(write_polls@, n, bytes.len() as int)
         && (forall|i: int| 1 <= i < n && #[trigger] write_polls@[i] is ProfileContended
             ==> !(write_polls@[i - 1] is ProfileContended))) by {
         assert(0 < used as int <= write_polls.len());

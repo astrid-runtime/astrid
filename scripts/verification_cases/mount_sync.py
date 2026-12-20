@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "mount reply history requires one extra byte to have been offered",
+        Path("verification/hosted_mount_reply_delivery.rs"),
+        lambda source: replace_once(
+            source,
+            "0 < count && count <= if before < 4 { 4 - before } else { total - before }",
+            "0 < count && count < if before < 4 { 4 - before } else { total - before }",
+        ),
+        Path("verification/hosted_mount_reply_delivery.rs"),
+    )
+    yield (
         "mount cursor renames a zero-byte backend result as an oversized write",
         Path("verification/hosted_mount_write_cursor.rs"),
         lambda source: replace_once(

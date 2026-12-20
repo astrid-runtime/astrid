@@ -940,6 +940,7 @@ fn write_and_flush_selected_sync_frame(
 ) -> (completed: Option<(usize, usize)>)
     ensures completed matches Some((used, flushed)) ==>
         sync_reply_delivery::write_prefix_authorized(writes@, used as int)
+        && sync_reply_delivery::write_prefix_segment_bounded(writes@, used as int, event.body@.len() as int + 4)
         && sync_reply_delivery::write_prefix_bytes(writes@, used as int)
             == event.body@.len() + 4
         && sync_reply_delivery::flush_completed(flushes@, flushed as int),
@@ -968,6 +969,7 @@ fn complete_dequeued_sync_reply(
             None => !require_uid && event.recipient.1.is_none(),
         })
         && sync_reply_delivery::write_prefix_authorized(writes@, used as int)
+        && sync_reply_delivery::write_prefix_segment_bounded(writes@, used as int, event.body@.len() as int + 4)
         && sync_reply_delivery::write_prefix_bytes(writes@, used as int) == event.body@.len() + 4
         && sync_reply_delivery::flush_completed(flushes@, flushed as int),
 {
