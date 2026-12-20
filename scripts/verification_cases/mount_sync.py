@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "profile retry consumes a timer before it is ready",
+        Path("crates/astrid-uplink/src/native/transport_identity.rs"),
+        lambda source: replace_once(
+            source,
+            "    let (timer, elapsed) = ready(timer);\n    if elapsed {",
+            "    let (timer, _elapsed) = ready(timer);\n    if true {",
+        ),
+        Path("crates/astrid-uplink/src/native/transport_identity.rs"),
+    )
+    yield (
         "native socket write drops the offered frame bytes",
         Path("crates/astrid-uplink/src/native/transport_identity.rs"),
         lambda source: replace_once(

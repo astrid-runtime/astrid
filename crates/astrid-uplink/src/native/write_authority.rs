@@ -269,12 +269,14 @@ impl<'a, W> ScopedWriter<'a, W> {
         cx: &mut Context<'_>,
         operation: impl FnOnce(&mut W, &mut Context<'_>) -> Poll<io::Result<T>>,
     ) -> Poll<io::Result<T>> {
-        let retrying = if let Some(delay) = self.contention_retry.as_mut() {
-            std::task::ready!(delay.as_mut().poll(cx));
-            self.contention_retry = None;
-            true
-        } else {
-            false
+        let Some(retrying) = transport_identity::poll_profile_retry_delay(
+            &mut self.contention_retry,
+            |mut delay| {
+                let ready = delay.as_mut().poll(cx).is_ready();
+                (delay, ready)
+            },
+        ) else {
+            return Poll::Pending;
         };
         match &self.authority {
             WriteAuthority::Standalone(_) if capability.is_some() => {

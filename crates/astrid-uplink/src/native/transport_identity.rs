@@ -119,6 +119,34 @@ pub(super) enum ScopedPoll<T> {
     Refused,
 }
 
+/// Poll an armed profile delay before taking any new scope observation.
+pub(super) fn poll_profile_retry_delay<D, Ready>(
+    delay: &mut Option<D>, ready: Ready,
+) -> (out: Option<bool>)
+    where Ready: FnOnce(D) -> (D, bool),
+    requires forall|timer: D| *old(delay) == Some(timer) ==> ready.requires((timer,)),
+    ensures
+        old(delay).is_none() ==> out == Some(false) && final(delay).is_none(),
+        old(delay).is_some() ==> out != Some(false),
+        out.is_some() ==> final(delay).is_none(),
+        out.is_none() ==> exists|before: D, after: D|
+            *old(delay) == Some(before) && *final(delay) == Some(after)
+                && #[trigger] ready.ensures((before,), (after, false)),
+        out == Some(true) ==> exists|before: D, after: D|
+            *old(delay) == Some(before) && #[trigger] ready.ensures((before,), (after, true)),
+{
+    let Some(timer) = delay.take() else {
+        return Some(false);
+    };
+    let (timer, elapsed) = ready(timer);
+    if elapsed {
+        Some(true)
+    } else {
+        *delay = Some(timer);
+        None
+    }
+}
+
 /// Translate the scoped poll into the caller's output without interpreting
 /// a backend result as a scheduler retry or an authority refusal.
 pub(super) fn publish_scoped_poll<T, Retry, Refuse>(

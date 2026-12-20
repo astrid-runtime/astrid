@@ -373,6 +373,44 @@ pub(crate) fn publish_mount_contention(retrying: bool) -> (armed: bool)
     status == Ok(None) && delay
 }
 
+/// An armed but unready delay leaves the scope callback untouched. An
+/// elapsed delay triggers a fresh observation and cannot arm a second retry.
+fn poll_mount_flush_after_delay<D, Ready, Observe>(
+    delay: &mut Option<D>, ready: Ready, observe: Observe,
+) -> (out: (Result<Option<()>, u8>, bool))
+    where
+        Ready: FnOnce(D) -> (D, bool),
+        Observe: FnOnce(bool) -> crate::native_transport_identity::ScopedPoll<(Result<Option<()>, u8>, bool)>,
+    requires
+        forall|timer: D| *old(delay) == Some(timer) ==> ready.requires((timer,)),
+        observe.requires((true,)), observe.requires((false,)),
+        forall|retrying: bool, observed: crate::native_transport_identity::ScopedPoll<(Result<Option<()>, u8>, bool)>|
+            #[trigger] observe.ensures((retrying,), observed)
+            ==> (observed matches crate::native_transport_identity::ScopedPoll::Effect((_, armed)) ==> !armed),
+        !observe.ensures((true,), crate::native_transport_identity::ScopedPoll::RetryProfile),
+    ensures
+        final(delay).is_some() ==> out == (Ok(None), false),
+        old(delay).is_some() ==> !out.1,
+        out.0 == Ok(Some(())) ==> final(delay).is_none()
+            && exists|retrying: bool| #[trigger] observe.ensures(
+                (retrying,), crate::native_transport_identity::ScopedPoll::Effect((Ok(Some(())), false)))
+                && retrying == old(delay).is_some(),
+{
+    let Some(retrying) = crate::native_transport_identity::poll_profile_retry_delay(delay, ready)
+        else { return (Ok(None), false); };
+    let decision = observe(retrying);
+    let ghost observed = decision;
+    assert(observe.ensures((retrying,), observed));
+    let published = publish_mount_poll_observation(decision, 0);
+    proof {
+        if published.0 == Ok(Some(())) {
+            assert(observed == crate::native_transport_identity::ScopedPoll::Effect((Ok(Some(())), false)));
+            assert(observe.ensures((retrying,), crate::native_transport_identity::ScopedPoll::Effect((Ok(Some(())), false))));
+        }
+    }
+    published
+}
+
 // The pending backend result and the next poll's authority are separate.
 // No authorization observed before Pending is carried into the second poll.
 fn pending_mount_flush_rechecks_session<Again>(
