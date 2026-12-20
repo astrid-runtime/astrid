@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "device registry binds a challenge after retirement",
+        Path("crates/astrid-core/src/profile/device_sessions/phase.rs"),
+        lambda source: replace_once(
+            source,
+            "    if retired {\n        Binding::Retired\n    } else {",
+            "    if false {\n        Binding::Retired\n    } else {",
+        ),
+        Path("crates/astrid-core/src/profile/device_sessions/phase.rs"),
+    )
+    yield (
         "device binding refuses to preserve the original receiver on error",
         Path("crates/astrid-core/src/profile/device_sessions/phase.rs"),
         lambda source: replace_once(

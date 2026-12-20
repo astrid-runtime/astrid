@@ -253,6 +253,34 @@ pub(super) fn bind_registered<S, F: Fn(&S, &S) -> bool>(
     Binding::Missing
 }
 
+/// Bind only after sampling the challenge receiver under the registry lock.
+pub(super) fn bind_live_registered<S, F: Fn(&S, &S) -> bool>(
+    entries: &mut [Entry<S>], retired: bool, challenge: &S, key: String,
+    generation: Option<u128>, same_channel: F,
+) -> (out: Binding)
+    requires
+        forall|j: int| 0 <= j < old(entries).len() ==> old(entries)@[j].phase.consistent(),
+        forall|s: &S| #[trigger] same_channel.requires((challenge, s)),
+    ensures
+        final(entries).len() == old(entries).len(),
+        retired ==> out == Binding::Retired && final(entries)@ == old(entries)@,
+        out is Bound ==> !retired && exists|i: int| 0 <= i < old(entries).len()
+            && same_channel.ensures((challenge, &old(entries)@[i].signal), true)
+            && final(entries)@[i].signal == old(entries)@[i].signal
+            && final(entries)@[i].owner == old(entries)@[i].owner
+            && final(entries)@[i].phase.bound() == Some(key@)
+            && final(entries)@[i].phase.generation() == generation
+            && (forall|j: int| 0 <= j < old(entries).len() && j != i
+                ==> final(entries)@[j] == old(entries)@[j]),
+        !(out is Bound) ==> final(entries)@ == old(entries)@,
+{
+    if retired {
+        Binding::Retired
+    } else {
+        bind_registered(entries, challenge, key, generation, same_channel)
+    }
+}
+
 /// Finish a successful bind with the same receiver the challenge owned.
 pub(super) fn finish_bound_channel<Receiver, E, Session, Build>(
     binding: Result<(), E>, receiver: Receiver, build: Build,

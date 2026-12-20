@@ -335,6 +335,20 @@ fn bind_after_lookup(mut entries:Vec<Entry<u64>>, channel:u64, owner:&str, key:&
     serving.is_ok()
 }
 
+// A retired watch observation cannot commit any change to the registry
+// or pass the original receiver into a serving session.
+fn bind_retired_challenge(
+    entries: &mut [Entry<u64>], channel: u64, key: String, generation: Option<u128>,
+) -> (out: Result<u64, (u64, ())>)
+    requires forall|i: int| 0 <= i < old(entries).len() ==> old(entries)@[i].phase.consistent(),
+    ensures out == Err((channel, ())), final(entries)@ == old(entries)@,
+{
+    let state = registry::bind_live_registered(entries, true, &channel, key, generation, same_channel);
+    let binding = match state { Binding::Bound => Ok(()), _ => Err(()) };
+    registry::finish_bound_channel(binding, channel,
+        |receiver: u64| -> (session: u64) ensures session == receiver { receiver })
+}
+
 /// One signed envelope and the profile observed when re-entering its authority.
 /// The two sides of a reply can observe different snapshots.
 pub(super) struct SignedLookup<'a> {

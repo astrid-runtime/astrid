@@ -429,11 +429,10 @@ impl DeviceChallenge {
             .0
             .lock()
             .map_err(|_| DeviceSessionError::Unavailable)?;
-        if *self.receiver.borrow() {
-            return Err(DeviceSessionError::Retired);
-        }
-        match phase::bind_registered(
+        let retired = *self.receiver.borrow();
+        match phase::bind_live_registered(
             &mut registry.entries,
+            retired,
             &self.signal,
             key.as_str().to_owned(),
             registration_generation(registration),
