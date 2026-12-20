@@ -750,7 +750,7 @@ fn flush_serialized_mount_write<P:Ord,V1,V2,R:crate::frame_repair::FrameReader,
     Ghost(scan):Ghost<(Seq<crate::frame_scan::Call>,Seq<Map<P,(crate::RootState,u64)>>,Seq<u8>)>,
     version:crate::mount_wire_reply::StorageFilesystemReplyVersion,request:String,
     v1:V1,v2:V2,limit:usize,writes:&[MountReplyWake<usize>],flushes:&[MountReplyWake<()>],
-) -> (out:(Result<Option<(u64,u64,crate::RootState,u64)>,u8>,Ghost<Seq<u8>>,Result<Option<crate::root_transition::Replay>,crate::frame_repair::FrameError<R::Error>>))
+) -> (out:(Result<Option<(u64,u64,crate::RootState,u64)>,u8>,Ghost<Seq<u8>>,Result<Option<crate::root_transition::Replay>,crate::frame_repair::FrameError<R::Error>>,Ghost<nat>))
     where V1:FnOnce(crate::mount_wire_reply::StorageFilesystemResponseV1)->Result<Vec<u8>,u8>,
         V2:FnOnce(crate::mount_wire_reply::StorageFilesystemResponseV2)->Result<Vec<u8>,u8>,
     requires
@@ -791,6 +791,10 @@ fn flush_serialized_mount_write<P:Ord,V1,V2,R:crate::frame_repair::FrameReader,
         forall|frame:crate::mount_wire_reply::StorageFilesystemResponseV2|
             #[trigger] v2.requires((frame,)),
     ensures
+        out.3@ <= writes@.len(),
+        out.1@.len() == reply_progress(writes@, out.3@),
+        forall|i:int| 0 <= i < out.3@ ==> (#[trigger] writes@[i]).permits(),
+        out.0 matches Ok(Some(_)) ==> out.3@ == writes@.len(),
         final(reader).target() == old(reader).target(),
         final(reader).image() == old(reader).image(),
         out.2 matches Err(error) ==> error is Io,
@@ -897,7 +901,7 @@ fn flush_serialized_mount_write<P:Ord,V1,V2,R:crate::frame_repair::FrameReader,
         Ok(None)
     };
     let Some(Ok(receipt)) = crate::lease_model::replay::poll_mount_receipt(selected,row,interrupted)
-    else { return (Ok(None),Ghost(Seq::empty()),replay); };
+    else { return (Ok(None),Ghost(Seq::empty()),replay,Ghost(0nat)); };
     let root = receipt.root();
     let ack = storage_callback::acknowledge_write(Ok::<_,u64>(root),extent,
         |committed:crate::RootState,n:u64| -> (out:(crate::RootState,u64))
@@ -915,12 +919,12 @@ fn flush_serialized_mount_write<P:Ord,V1,V2,R:crate::frame_repair::FrameReader,
     } = match storage_callback::encode_reply_frame(bound,"stale-lease",v1,v2,limit) {
         Ok(frame) => frame,
         Err(storage_callback::EncodeReplyError::Serialize(error)) =>
-            return (Err(error),Ghost(Seq::empty()),replay),
+            return (Err(error),Ghost(Seq::empty()),replay,Ghost(0nat)),
         Err(storage_callback::EncodeReplyError::Frame(_)) =>
-            return (Err(0),Ghost(Seq::empty()),replay),
+            return (Err(0),Ghost(Seq::empty()),replay,Ghost(0nat)),
     };
     assert(requires_live);
-    let (flushed,sent,_consumed) = flush_mount_reply_wakes(gate,deadline,&prefix,framed.as_slice(),writes,flushes);
+    let (flushed,sent,consumed) = flush_mount_reply_wakes(gate,deadline,&prefix,framed.as_slice(),writes,flushes);
     let ghost frame = storage_callback::frame_prefix(framed@.len() as u32) + framed@;
     assert(frame == prefix@ + framed@);
     assert(sent@ == frame.take(sent@.len() as int));
@@ -929,7 +933,7 @@ fn flush_serialized_mount_write<P:Ord,V1,V2,R:crate::frame_repair::FrameReader,
         Ok(false) => Ok(None),
         Err(error) => Err(error),
     };
-    (outcome,sent,replay)
+    (outcome,sent,replay,consumed)
 }
 
 fn callback_frame_prefix_round_trips(length: usize, limit: usize) -> (accepted: Option<usize>)
