@@ -309,6 +309,7 @@ fn flush_live_refusal_after_gated_writes(
     requires frame.requires_live,
     ensures
         out.1@ == (frame.prefix@ + frame.body@).take(out.1@.len() as int),
+        out.1@.len() <= (frame.prefix@ + frame.body@).len(),
         out.2@ <= writes@.len(),
         out.1@.len() == crate::hosted_mount_reply::reply_progress(writes@,out.2@),
         forall|i:int| 0 <= i < out.2@ ==> (#[trigger] writes@[i]).permits(),
@@ -360,17 +361,30 @@ fn encode_and_flush_live_mount_refusal<V1,V2>(
         &&& flushes@.len() > 0
         &&& forall|i:int| 0 <= i < writes@.len() ==> (#[trigger] writes@[i]).permits()
         &&& forall|i:int| 0 <= i < flushes@.len() ==> (#[trigger] flushes@[i]).permits()
+        },
+        out.1@.len() > 0 ==> {
+        &&& live && renewed && !old(gate).parts().0
         &&& match version {
             crate::mount_wire_reply::StorageFilesystemReplyVersion::V1 =>
                 exists|frame:crate::mount_wire_reply::StorageFilesystemResponseV1,body:Vec<u8>|
                     #[trigger] v1.ensures((frame,),Ok(body)) && frame.request_id == request
                     && frame.outcome is Failure && body@.len() <= limit && body@.len() <= u32::MAX
-                    && out.1@ == crate::storage_callback::frame_prefix(body@.len() as u32) + body@,
+                    && {
+                        let frame_bytes = crate::storage_callback::frame_prefix(body@.len() as u32) + body@;
+                        &&& out.1@.len() <= frame_bytes.len()
+                        &&& out.1@ == frame_bytes.take(out.1@.len() as int)
+                        &&& if out.0 matches Ok(Some(_)) { out.1@ == frame_bytes } else { true }
+                    },
             crate::mount_wire_reply::StorageFilesystemReplyVersion::V2 =>
                 exists|frame:crate::mount_wire_reply::StorageFilesystemResponseV2,body:Vec<u8>|
                     #[trigger] v2.ensures((frame,),Ok(body)) && frame.request_id == request
                     && frame.outcome is Failure && body@.len() <= limit && body@.len() <= u32::MAX
-                    && out.1@ == crate::storage_callback::frame_prefix(body@.len() as u32) + body@,
+                    && {
+                        let frame_bytes = crate::storage_callback::frame_prefix(body@.len() as u32) + body@;
+                        &&& out.1@.len() <= frame_bytes.len()
+                        &&& out.1@ == frame_bytes.take(out.1@.len() as int)
+                        &&& if out.0 matches Ok(Some(_)) { out.1@ == frame_bytes } else { true }
+                    },
         }
     },
 {
@@ -381,6 +395,9 @@ fn encode_and_flush_live_mount_refusal<V1,V2>(
     };
     if !frame.requires_live { return (Ok(None),Ghost(Seq::empty()),Ghost(0nat)); }
     let (outcome,bytes,consumed) = flush_live_refusal_after_gated_writes(gate,deadline,&frame,writes,flushes);
+    let ghost framed = crate::storage_callback::frame_prefix(frame.body@.len() as u32) + frame.body@;
+    assert(bytes@ == framed.take(bytes@.len() as int));
+    assert(bytes@.len() <= framed.len());
     match outcome {
         Ok(receipt) => (Ok(receipt),bytes,consumed),
         Err(error) => (Err(Err(error)),bytes,consumed),
