@@ -226,17 +226,12 @@ pub(super) async fn dispatch_request(
         Admission::Stale => failure("stale-lease", STALE_LEASE),
         Admission::Unauthorized => StorageFilesystemOutcomeV1::unauthorized_credential(),
         Admission::ReadOnly => {
-            if lease_authority::renew_admitted(
+            let (code, message) = lease_authority::renew_read_only_reply(
                 &state.as_ref(),
                 |lease| (*lease).admit_effect(),
                 |lease, _permit| lease.renew(),
-            )
-            .is_some()
-            {
-                failure("read-only", "storage mount lease is read-only")
-            } else {
-                failure("stale-lease", STALE_LEASE)
-            }
+            );
+            failure(code, message.unwrap_or(STALE_LEASE))
         },
         Admission::Accepted(operation) => execute_operation(operation).await,
     };

@@ -19,6 +19,27 @@ pub(crate) fn renew_admitted<L, P, Admit, Renew>(
     Some(permit)
 }
 
+/// Choose the read-only refusal after renewing under fresh admission.
+pub(crate) fn renew_read_only_reply<L, P, Admit, Renew>(
+    lease: &L, admit: Admit, renew: Renew,
+) -> (reply: (&'static str, Option<&'static str>))
+    where Admit: FnOnce(&L) -> Option<P>, Renew: FnOnce(&L, &P),
+    requires admit.requires((lease,)),
+        forall|permit: P| #[trigger] admit.ensures((lease,), Some(permit))
+            ==> renew.requires((lease, &permit)),
+    ensures
+        reply.0@ == if reply.1.is_some() { "read-only"@ } else { "stale-lease"@ },
+        reply.1 matches Some(message) ==> message@ == "storage mount lease is read-only"@
+            && exists|permit:P| #[trigger] admit.ensures((lease,), Some(permit))
+                && renew.ensures((lease, &permit), ()),
+        reply.1.is_none() ==> admit.ensures((lease,), None),
+{
+    match renew_admitted(lease, admit, renew) {
+        Some(_) => ("read-only", Some("storage mount lease is read-only")),
+        None => ("stale-lease", None),
+    }
+}
+
 /// Render status only with a permit belonging to the selected lease.
 pub(crate) fn render_status<L, P, S, Matches, Render>(
     lease: &L, permit: Option<P>, matches: Matches, render: Render,
