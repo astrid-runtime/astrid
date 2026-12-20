@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "partial mount write skips the rest of the offered segment",
+        Path("crates/astrid-uplink/src/frame_segments.rs"),
+        lambda source: replace_once(
+            source,
+            "        *segment = suffix;",
+            "        *segment = &[];",
+        ),
+        Path("crates/astrid-uplink/src/frame_segments.rs"),
+    )
+    yield (
         "guarded mount refusal advances the frame cursor",
         Path("verification/hosted_mount_socket_poll.rs"),
         lambda source: replace_once(

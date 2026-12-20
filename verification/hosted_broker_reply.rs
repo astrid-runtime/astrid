@@ -403,11 +403,16 @@ pub(crate) fn poll_mount_sync_segment<'a, Poll>(
             && bytes@ == old(frame).remaining().take(bytes.len() as int),
         final(frame).remaining() == old(frame).remaining()
             || (status matches Some(Ok(Some(crate::native_frame_segments::WriteProgress::Advanced)))),
+        !(status matches Some(Ok(Some(crate::native_frame_segments::WriteProgress::Advanced))))
+            ==> final(frame).prefix_remaining() == old(frame).prefix_remaining(),
         status matches Some(Ok(Some(crate::native_frame_segments::WriteProgress::Advanced))) ==>
             exists|bytes: &'a [u8], count: usize| #[trigger] poll.ensures((bytes,), Ok(Some(count)))
                 && bytes.len() == old(frame).offered()
                 && bytes@ == old(frame).remaining().take(bytes.len() as int)
                 && 0 < count <= bytes.len()
+                && final(frame).prefix_remaining() == if count <= old(frame).prefix_remaining() {
+                    old(frame).prefix_remaining() - count
+                } else { old(frame).prefix_remaining() as int }
                 && old(frame).remaining() == bytes@.take(count as int) + final(frame).remaining(),
 {
     let bytes = frame.next_write()?;
@@ -445,9 +450,14 @@ pub(crate) fn update_mount_write_cursor<'a>(
         forall|error: u8| status == Some(Err(error)) ==> result == Err(error),
         final(frame).remaining() == old(frame).remaining()
             || (status matches Some(Ok(Some(crate::native_frame_segments::WriteProgress::Advanced)))),
+        !(status matches Some(Ok(Some(crate::native_frame_segments::WriteProgress::Advanced))))
+            ==> final(frame).prefix_remaining() == old(frame).prefix_remaining(),
         status matches Some(Ok(Some(crate::native_frame_segments::WriteProgress::Advanced))) ==>
             (exists|count: usize| result == Ok(Some(count))
                 && 0 < count <= bytes.len()
+                && final(frame).prefix_remaining() == if count <= old(frame).prefix_remaining() {
+                    old(frame).prefix_remaining() - count
+                } else { old(frame).prefix_remaining() as int }
                 && old(frame).remaining() == bytes@.take(count as int) + final(frame).remaining()),
 {
     match result {

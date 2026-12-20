@@ -326,6 +326,9 @@ pub(crate) fn write_scoped_mount_reply<'a>(
                 ==> !(polls@[i - 1] is ProfileContended),
             0 <= write_prefix_bytes(polls@, used as int) <= (prefix@ + body@).len(),
             frame.remaining() =~= (prefix@ + body@).skip(write_prefix_bytes(polls@, used as int)),
+            frame.prefix_remaining() == if write_prefix_bytes(polls@, used as int) < 4 {
+                4 - write_prefix_bytes(polls@, used as int)
+            } else { 0 },
             write_prefix_authorized(polls@, used as int),
         decreases polls.len() - used,
     {
@@ -347,7 +350,9 @@ pub(crate) fn write_scoped_mount_reply<'a>(
             continue;
         };
         retrying = false;
+        proof { frame.offer_stays_in_current_segment(); }
         let ghost remaining = frame.remaining();
+        let ghost prefix_before = frame.prefix_remaining();
         let ghost written = write_prefix_bytes(polls@, used as int);
         let released = mount_socket_scope_released(scope_live, registration_retired);
         let result = crate::hosted_broker_reply::poll_mount_sync_segment(
@@ -360,11 +365,17 @@ pub(crate) fn write_scoped_mount_reply<'a>(
             Ok(None) => {
                 assert(observed == Ok(None));
                 assert(frame.remaining() == remaining);
+                assert(frame.prefix_remaining() == prefix_before);
             },
             Ok(Some(crate::native_frame_segments::WriteProgress::Advanced)) => {
                 let ghost count = observed.unwrap().unwrap();
                 assert(0 < count <= remaining.len());
                 assert(frame.remaining() =~= remaining.skip(count as int));
+                proof {
+                    if prefix_before > 0 {
+                        assert(count <= prefix_before);
+                    }
+                }
             },
             Err(error) => {
                 assert(observed == Err(error));
@@ -381,6 +392,7 @@ pub(crate) fn write_scoped_mount_reply<'a>(
             assert(write_prefix_authorized(polls@, (used as int) + 1));
             assert(write_prefix_bytes(polls@, (used as int) + 1) == written + count);
             assert(0 <= written + count <= (prefix@ + body@).len());
+            assert(frame.prefix_remaining() == if written + count < 4 { 4 - written - count } else { 0 });
             assert(frame.remaining() =~= (prefix@ + body@).skip(written + count));
         }
         used += 1;

@@ -202,6 +202,14 @@ impl<'a> FrameSegments<'a> {
         if self.prefix.len() == 0 { self.body@.len() } else { self.prefix@.len() }
     }
 
+    pub(super) proof fn offer_stays_in_current_segment(&self)
+        ensures
+            self.offered() == if self.prefix_remaining() == 0 {
+                self.remaining().len()
+            } else { self.prefix_remaining() },
+    {
+    }
+
     pub(super) fn next(&self) -> (bytes: &'a [u8])
         ensures
             bytes@ == self.remaining().take(bytes.len() as int),
@@ -277,6 +285,10 @@ impl<'a> FrameSegments<'a> {
             progress is Advanced <==> 0 < count <= _offered.len(),
             progress is WriteZero <==> count == 0,
             progress is BeyondOffer <==> count > _offered.len(),
+            final(self).prefix_remaining() == if progress is Advanced
+                && count <= old(self).prefix_remaining() {
+                old(self).prefix_remaining() - count
+            } else { old(self).prefix_remaining() as int },
             progress is Advanced ==> old(self).remaining()
                 == _offered@.take(count as int) + final(self).remaining(),
             !(progress is Advanced) ==> final(self).remaining() == old(self).remaining(),
@@ -301,11 +313,16 @@ impl<'a> FrameSegments<'a> {
             offered@ == old(self).remaining().take(offered.len() as int),
         ensures
             forall|error: E| outcome == Err(error) ==> progress == Err(error)
-                && final(self).remaining() == old(self).remaining(),
+                && final(self).remaining() == old(self).remaining()
+                && final(self).prefix_remaining() == old(self).prefix_remaining(),
             outcome matches Ok(count) ==> progress.is_ok()
                 && (progress == Ok(WriteProgress::Advanced)) == (0 < count <= offered.len())
                 && (progress == Ok(WriteProgress::WriteZero)) == (count == 0)
                 && (progress == Ok(WriteProgress::BeyondOffer)) == (count > offered.len())
+                && final(self).prefix_remaining() == if 0 < count <= old(self).prefix_remaining()
+                    && count <= offered.len() {
+                    old(self).prefix_remaining() - count
+                } else { old(self).prefix_remaining() as int }
                 && final(self).remaining() == if 0 < count <= offered.len() {
                     old(self).remaining().skip(count as int)
                 } else { old(self).remaining() }
