@@ -75,6 +75,15 @@ def consumer_defects():
         Path("verification/hosted_mount_reply_expiry.rs"),
     )
     yield (
+        "sealed mount reply forgets the previously admitted short write",
+        Path("verification/hosted_mount_reply_expiry.rs"),
+        lambda source: replace_once(
+            source,
+            "sealed_reply_keeps_the_unsent_frame(cursor, body_written as usize, gate, denial) else {",
+            "sealed_reply_keeps_the_unsent_frame(cursor, 0, gate, denial) else {",
+        ),
+    )
+    yield (
         "mounted reply accepts a flush using a different deadline observation",
         Path("verification/hosted_mount_reply.rs"),
         lambda source: replace_once(
