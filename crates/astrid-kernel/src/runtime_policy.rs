@@ -6,6 +6,8 @@ use astrid_core::{
 };
 use astrid_events::ipc::DeviceStamp;
 
+mod profile_handoff;
+
 /// Outcome of the synchronous kernel response authorization check.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GatewayResponseAuthorization {
@@ -230,15 +232,15 @@ impl Kernel {
             tracing::warn!("response authority refused: profile unavailable");
             return Err(GatewayResponseAuthorization::Refused);
         };
-        let Some(_retirement) = self.capabilities.try_hold_unfenced_principal(principal) else {
+        let Some(retirement) = self.capabilities.try_hold_unfenced_principal(principal) else {
             tracing::warn!("response authority refused: principal retirement guard unavailable");
             return Err(GatewayResponseAuthorization::Refused);
         };
-        let Some(_binding) = self.principal_directory.try_guard_binding(principal, uid) else {
+        let Some(binding) = self.principal_directory.try_guard_binding(principal, uid) else {
             tracing::warn!("response authority refused: principal binding guard unavailable");
             return Err(GatewayResponseAuthorization::Refused);
         };
-        let _profile = match self.profile_cache.check_hold_snapshot(principal, &profile) {
+        let snapshot = match self.profile_cache.check_hold_snapshot(principal, &profile) {
             Ok(guard) => guard,
             Err(reason) => {
                 tracing::warn!(
@@ -254,7 +256,12 @@ impl Kernel {
                 );
             },
         };
-        operation(uid, profile.as_ref());
+        profile_handoff::with_profile_guards(
+            (retirement, binding, snapshot),
+            uid,
+            profile.as_ref(),
+            |_, uid, profile| operation(uid, profile),
+        );
         Ok(())
     }
 

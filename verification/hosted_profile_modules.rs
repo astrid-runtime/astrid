@@ -17,3 +17,6 @@ mod audit_principal_uid;
 
 #[path = "../crates/astrid-capabilities/src/policy/attenuation.rs"]
 mod management_attenuation;
+
+#[path = "../crates/astrid-kernel/src/runtime_policy/profile_handoff.rs"]
+mod native_profile_handoff;

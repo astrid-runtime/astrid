@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "mount profile handoff skips exact active registration",
+        Path("verification/hosted_mount_reply_delivery.rs"),
+        lambda source: replace_once(
+            source,
+            "            if crate::hosted_device_profile::resolve(enabled, keypair, snapshot, fingerprint, generation).is_none() {",
+            "            if false {",
+        ),
+        Path("verification/hosted_mount_reply_delivery.rs"),
+    )
+    yield (
         "native registration lookup drops the selected key",
         Path("crates/astrid-kernel/src/native_device_fences/address.rs"),
         lambda source: replace_once(

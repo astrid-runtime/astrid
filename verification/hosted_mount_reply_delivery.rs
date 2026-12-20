@@ -211,6 +211,43 @@ fn mount_socket_scope_from_guarded_row<'a, Guard, Lookup>(
     mount_socket_scope_released(true, fenced)
 }
 
+// The kernel obtains this snapshot under the selected principal's binding.
+fn mount_scope_with_held_profile<'a, Guards, FenceView, Lookup>(
+    guards: Guards, fence_view: &'a FenceView, owner: &'a [u8; 32], rows: &'a [crate::hosted_device_profile::Registration],
+    enabled: bool, keypair: bool, fingerprint: &'a str, generation: Option<u128>,
+    Ghost(retired): Ghost<Set<([u8; 32], Seq<char>, Option<u128>)>>, lookup: Lookup,
+) -> (released: bool)
+    where Lookup: FnOnce(&'a FenceView, &'a [u8; 32], &'a str, Option<u128>) -> bool,
+    requires lookup.requires((fence_view, owner, fingerprint, generation)),
+        forall|found: bool| #[trigger] lookup.ensures((fence_view, owner, fingerprint, generation), found)
+            ==> found == retired.contains((*owner, fingerprint@, generation)),
+    ensures released == (
+        enabled && keypair
+        && (exists|i: int| crate::hosted_device_profile::eligible(rows@, fingerprint, generation, i))
+        && !retired.contains((*owner, fingerprint@, generation))
+    ),
+{
+    crate::native_profile_handoff::with_profile_guards(
+        guards, owner, rows,
+        |_: &Guards, uid: &'a [u8; 32], snapshot: &'a [crate::hosted_device_profile::Registration]|
+            -> (allowed: bool)
+            requires uid == owner, snapshot == rows,
+            ensures allowed == (
+                enabled && keypair
+                && (exists|i: int| crate::hosted_device_profile::eligible(rows@, fingerprint, generation, i))
+                && !retired.contains((*owner, fingerprint@, generation))
+            ),
+        {
+            if crate::hosted_device_profile::resolve(enabled, keypair, snapshot, fingerprint, generation).is_none() {
+                return false;
+            }
+            mount_socket_scope_from_guarded_row(
+                fence_view, uid, fingerprint, generation, Ghost(retired), lookup,
+            )
+        },
+    )
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum MountWritePoll {
     ProfileContended,

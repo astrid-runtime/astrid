@@ -147,6 +147,7 @@ INPUTS = [
     Path("verification/hosted_install_batch_identity.rs"),
     Path("verification/hosted_install_admission.rs"),
     Path("crates/astrid-kernel/src/native_device_fences/address.rs"),
+    Path("crates/astrid-kernel/src/runtime_policy/profile_handoff.rs"),
     Path("crates/astrid-storage/src/kv/tree/write_admission.rs"),
     Path("crates/astrid-events/src/bus/native_prompt/topic.rs"),
     Path("crates/astrid-kernel/src/kernel_router/install/env_edit.rs"),
