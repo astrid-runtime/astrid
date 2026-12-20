@@ -613,8 +613,13 @@ can still be read from the peer's receive queue after revocation. The
 backpressure regression leaves the peer undrained, observes a pending
 body write after an admitted short write, revokes, and checks that the
 peer reads exactly the admitted prefix followed by EOF. This exercises
-one native scheduling boundary. The refinement over all transport
-schedules remains open.
+one native scheduling boundary. For any supplied write transcript,
+the model preserves the exact frame prefix and equates its length
+with the sum of accepted counts in the consumed observations.
+A pending poll contributes zero, and cancellation preserves the
+counts already accepted. The refinement still needs to establish
+that every production transport schedule supplies the corresponding
+observations and that peer delivery respects this prefix.
 
 The pinned Windows named-pipe stack can report a write as accepted when
 Mio queues an overlapped operation. Tokio's pipe flush does not wait for

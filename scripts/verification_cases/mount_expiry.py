@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, LEASE_DEADLINE_SAMPLE, replace_once
 
 def consumer_defects():
     yield (
+        "mount reply cancellation loses the already admitted byte count",
+        Path("verification/hosted_mount_reply.rs"),
+        lambda source: replace_once(
+            source,
+            "if wake.cancelled { return (Ok(false),Ghost(sent),Ghost(i as nat)); }",
+            "if wake.cancelled { return (Ok(false),Ghost(Seq::empty()),Ghost(i as nat)); }",
+        ),
+    )
+    yield (
         "mount callback renewal may discard the admitted permit",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/requester.rs"),
         lambda text: replace_once(

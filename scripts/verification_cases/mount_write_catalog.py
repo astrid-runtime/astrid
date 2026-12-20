@@ -57,8 +57,8 @@ def consumer_defects():
         Path("verification/hosted_mount_reply.rs"),
         lambda source: replace_once(
             source,
-            "        if wake.cancelled { return (Ok(false),Ghost(sent)); }",
-            "        if wake.cancelled { return (Ok(false),Ghost(Seq::new(1, |_:int| 255u8))); }",
+            "        if wake.cancelled { return (Ok(false),Ghost(sent),Ghost(i as nat)); }",
+            "        if wake.cancelled { return (Ok(false),Ghost(Seq::new(1, |_:int| 255u8)),Ghost(i as nat)); }",
         ),
     )
     yield (
@@ -66,7 +66,7 @@ def consumer_defects():
         Path("verification/hosted_mount_reply.rs"),
         lambda source: replace_once(
             source,
-            "                Err(error) => return (Err(error),Ghost(sent)),\n            };\n            assert(value == ());",
+            "                Err(error) => return (Err(error),Ghost(sent),Ghost(writes.len() as nat)),\n            };\n            assert(value == ());",
             "                Err(_) => (),\n            };\n            assert(value == ());",
         ),
     )
