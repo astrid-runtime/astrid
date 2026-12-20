@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "profile snapshot contention becomes a terminal refusal",
+        Path("crates/astrid-kernel/src/runtime_policy/profile_handoff.rs"),
+        lambda source: replace_once(
+            source,
+            "    let held = snapshot?;",
+            "    let held = snapshot.map_err(|_| GatewayResponseAuthorization::Refused)?;",
+        ),
+        Path("crates/astrid-kernel/src/runtime_policy/profile_handoff.rs"),
+    )
+    yield (
         "mount profile handoff skips exact active registration",
         Path("verification/hosted_mount_reply_delivery.rs"),
         lambda source: replace_once(

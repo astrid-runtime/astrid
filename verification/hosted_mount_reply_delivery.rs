@@ -212,24 +212,27 @@ fn mount_socket_scope_from_guarded_row<'a, Guard, Lookup>(
 }
 
 // The kernel obtains this snapshot under the selected principal's binding.
-fn mount_scope_with_held_profile<'a, Guards, FenceView, Lookup>(
-    guards: Guards, fence_view: &'a FenceView, owner: &'a [u8; 32], rows: &'a [crate::hosted_device_profile::Registration],
+fn mount_scope_with_held_profile<'a, Guards, Snapshot, FenceView, Lookup>(
+    guards: Guards, snapshot: Result<Snapshot, crate::native_profile_handoff::GatewayResponseAuthorization>,
+    fence_view: &'a FenceView, owner: &'a [u8; 32], rows: &'a [crate::hosted_device_profile::Registration],
     enabled: bool, keypair: bool, fingerprint: &'a str, generation: Option<u128>,
     Ghost(retired): Ghost<Set<([u8; 32], Seq<char>, Option<u128>)>>, lookup: Lookup,
-) -> (released: bool)
+) -> (released: Result<bool, crate::native_profile_handoff::GatewayResponseAuthorization>)
     where Lookup: FnOnce(&'a FenceView, &'a [u8; 32], &'a str, Option<u128>) -> bool,
     requires lookup.requires((fence_view, owner, fingerprint, generation)),
         forall|found: bool| #[trigger] lookup.ensures((fence_view, owner, fingerprint, generation), found)
             ==> found == retired.contains((*owner, fingerprint@, generation)),
-    ensures released == (
+    ensures
+        snapshot matches Err(reason) ==> released == Err(reason),
+        snapshot.is_ok() ==> released == Ok(
         enabled && keypair
         && (exists|i: int| crate::hosted_device_profile::eligible(rows@, fingerprint, generation, i))
         && !retired.contains((*owner, fingerprint@, generation))
     ),
 {
     crate::native_profile_handoff::with_profile_guards(
-        guards, owner, rows,
-        |_: &Guards, uid: &'a [u8; 32], snapshot: &'a [crate::hosted_device_profile::Registration]|
+        guards, snapshot, owner, rows,
+        |_: &Guards, _: &Snapshot, uid: &'a [u8; 32], snapshot: &'a [crate::hosted_device_profile::Registration]|
             -> (allowed: bool)
             requires uid == owner, snapshot == rows,
             ensures allowed == (

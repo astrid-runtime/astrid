@@ -8,16 +8,7 @@ use astrid_events::ipc::DeviceStamp;
 
 mod profile_handoff;
 
-/// Outcome of the synchronous kernel response authorization check.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum GatewayResponseAuthorization {
-    /// The authorized handoff was invoked.
-    Released,
-    /// A profile-cache writer prevented sampling the exact snapshot.
-    ProfileContended,
-    /// The required authority was unavailable or did not match.
-    Refused,
-}
+pub use profile_handoff::GatewayResponseAuthorization;
 
 impl Kernel {
     /// Admit a gateway revocation effect before the runtime closes its stores.
@@ -240,29 +231,27 @@ impl Kernel {
             tracing::warn!("response authority refused: principal binding guard unavailable");
             return Err(GatewayResponseAuthorization::Refused);
         };
-        let snapshot = match self.profile_cache.check_hold_snapshot(principal, &profile) {
-            Ok(guard) => guard,
-            Err(reason) => {
+        let snapshot = self
+            .profile_cache
+            .check_hold_snapshot(principal, &profile)
+            .map_err(|reason| {
                 tracing::warn!(
                     ?reason,
                     "response authority refused: exact profile snapshot unavailable"
                 );
-                return Err(
-                    if reason == astrid_capsule::profile_cache::SnapshotGuardError::Contended {
-                        GatewayResponseAuthorization::ProfileContended
-                    } else {
-                        GatewayResponseAuthorization::Refused
-                    },
-                );
-            },
-        };
+                if reason == astrid_capsule::profile_cache::SnapshotGuardError::Contended {
+                    GatewayResponseAuthorization::ProfileContended
+                } else {
+                    GatewayResponseAuthorization::Refused
+                }
+            });
         profile_handoff::with_profile_guards(
-            (retirement, binding, snapshot),
+            (retirement, binding),
+            snapshot,
             uid,
             profile.as_ref(),
-            |_, uid, profile| operation(uid, profile),
-        );
-        Ok(())
+            |_, _, uid, profile| operation(uid, profile),
+        )
     }
 
     fn runtime_device_policy(

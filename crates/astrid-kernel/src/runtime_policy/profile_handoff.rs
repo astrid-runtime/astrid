@@ -3,15 +3,34 @@ use vstd::prelude::*;
 
 verus! {
 
-#[expect(clippy::needless_pass_by_value, reason = "The helper keeps ownership of the authority guards until the effect returns")]
-pub(super) fn with_profile_guards<'a, Uid, Profile: ?Sized, Guards, Effect, Output>(
-    guards: Guards, uid: Uid, profile: &'a Profile, effect: Effect,
-) -> (output: Output)
-    where Effect: FnOnce(&Guards, Uid, &'a Profile) -> Output,
-    requires effect.requires((&guards, uid, profile)),
-    ensures effect.ensures((&guards, uid, profile), output),
+/// Outcome of the synchronous kernel response authorization check.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GatewayResponseAuthorization {
+    /// The authorized handoff was invoked.
+    Released,
+    /// A profile-cache writer prevented sampling the exact snapshot.
+    ProfileContended,
+    /// The required authority was unavailable or did not match.
+    Refused,
+}
+
+#[expect(clippy::needless_pass_by_value, reason = "The helper owns the authority guards until the effect returns")]
+pub(super) fn with_profile_guards<'a, Uid, Profile: ?Sized, Guards, Snapshot, Effect, Output>(
+    guards: Guards,
+    snapshot: Result<Snapshot, GatewayResponseAuthorization>,
+    uid: Uid,
+    profile: &'a Profile,
+    effect: Effect,
+) -> (output: Result<Output, GatewayResponseAuthorization>)
+    where Effect: FnOnce(&Guards, &Snapshot, Uid, &'a Profile) -> Output,
+    requires snapshot matches Ok(held) ==> effect.requires((&guards, &held, uid, profile)),
+    ensures match snapshot {
+        Ok(held) => output matches Ok(value) && effect.ensures((&guards, &held, uid, profile), value),
+        Err(reason) => output == Err(reason),
+    },
 {
-    effect(&guards, uid, profile)
+    let held = snapshot?;
+    Ok(effect(&guards, &held, uid, profile))
 }
 
 }
