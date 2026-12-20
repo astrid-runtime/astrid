@@ -125,18 +125,19 @@ fn mount_profile_snapshot_decision<Guard, Check>(
 
 // A release is possible only while the matching directory view and exact
 // profile view are both retained by the kernel handoff.
-fn poll_under_mount_binding_and_profile<'a, Retirement, Binding, Snapshot, FenceView, Session, Inspect, Retired, Contains, Observe, Check, Lookup, Poll, T>(
+fn poll_under_mount_binding_and_profile<'a, Retirement, Binding, Snapshot, FenceView, Session, Signal, Inspect, ReadSignal, Retired, Contains, Observe, Check, Lookup, Poll, T>(
     retirement: Retirement, contains: Contains, binding: Binding, principal: &'a str, alias: &'a [u8], uid: &'a [u8; 32], observe: Observe,
     snapshot: Result<Snapshot, crate::SnapshotGuardError>, check: Check,
     rows: &'a [crate::hosted_device_profile::Registration], enabled: bool, keypair: bool,
     fingerprint: &'a str, generation: Option<u128>,
-    session: &'a Session, inspect: Inspect, session_retired: Retired,
+    session: &'a Session, inspect: Inspect, read_signal: ReadSignal, session_retired: Retired,
     fence: &'a FenceView, Ghost(fenced): Ghost<Set<([u8; 32], Seq<char>, Option<u128>)>>,
     lookup: Lookup, retrying: bool, poll: Poll,
 ) -> (result: crate::native_transport_identity::ScopedPoll<T>)
     where
         Inspect: FnOnce(&'a Session) -> (&'a str, &'a str, Option<u128>),
-        Retired: FnOnce(&'a Session) -> bool,
+        ReadSignal: FnOnce(&'a Session) -> Signal,
+        Retired: FnOnce(&Signal) -> bool,
         Contains: FnOnce(&Retirement, &[u8]) -> bool,
         Observe: FnOnce(&Binding) -> (Option<&'a [u8; 32]>, Option<&'a [u8]>),
         Check: FnOnce(&Snapshot) -> Option<bool>,
@@ -150,10 +151,13 @@ fn poll_under_mount_binding_and_profile<'a, Retirement, Binding, Snapshot, Fence
         lookup.requires((fence, uid, fingerprint, generation)),
         forall|found: bool| #[trigger] lookup.ensures((fence, uid, fingerprint, generation), found)
             ==> found == fenced.contains((*uid, fingerprint@, generation)),
-        inspect.requires((session,)), session_retired.requires((session,)),
+        inspect.requires((session,)), read_signal.requires((session,)),
+        forall|signal: Signal| #[trigger] read_signal.ensures((session,), signal)
+            ==> session_retired.requires((&signal,)),
         poll.requires(()),
     ensures result matches crate::native_transport_identity::ScopedPoll::Effect(out) ==>
-        session_retired.ensures((session,), false) && poll.ensures((), out)
+        (exists|signal: Signal| #[trigger] read_signal.ensures((session,), signal)
+            && session_retired.ensures((&signal,), false)) && poll.ensures((), out)
         && contains.ensures((&retirement, alias), false)
         && (exists|name: &'a str, key: &'a str, epoch: Option<u128>|
             #[trigger] inspect.ensures((session,), (name, key, epoch))
@@ -198,7 +202,8 @@ fn poll_under_mount_binding_and_profile<'a, Retirement, Binding, Snapshot, Fence
             requires selected_uid == uid, selected_rows == rows,
                 guards.0 == retirement, guards.1 == binding, snapshot == Ok(*loaded),
             ensures decision matches crate::native_transport_identity::ScopedPoll::Effect(out)
-                ==> session_retired.ensures((session,), false) && poll.ensures((), out)
+                ==> (exists|signal: Signal| #[trigger] read_signal.ensures((session,), signal)
+                        && session_retired.ensures((&signal,), false)) && poll.ensures((), out)
                     && enabled && keypair
                     && (exists|i: int| crate::hosted_device_profile::eligible(rows@, fingerprint, generation, i))
                     && !fenced.contains((*uid, fingerprint@, generation)),
@@ -211,12 +216,31 @@ fn poll_under_mount_binding_and_profile<'a, Retirement, Binding, Snapshot, Fence
             let scoped = crate::hosted_mount_admission::hosted_mount_registry_history::reply_delivery::poll_under_mount_fence(
                 fence, selected_uid, fingerprint, generation, Ghost(fenced), lookup,
                 |_: &'a FenceView| -> (outcome: crate::native_transport_identity::ScopedPoll<T>)
-                    requires selected == session, session_retired.requires((session,)), poll.requires(()),
+                    requires selected == session, read_signal.requires((session,)), poll.requires(()),
                     ensures outcome matches crate::native_transport_identity::ScopedPoll::Effect(value)
-                        ==> session_retired.ensures((session,), false) && poll.ensures((), value),
+                        ==> (exists|signal: Signal| #[trigger] read_signal.ensures((session,), signal)
+                                && session_retired.ensures((&signal,), false)) && poll.ensures((), value),
                 {
-                    let retired = session_retired(selected);
-                    finish_mount_socket_observation(Ok(true), retired, retrying, poll)
+                    let mut state = crate::native_transport_identity::BoundSocketPoll::new(poll);
+                    state.visit(
+                        |effect: Poll| -> (out: Option<T>)
+                            requires effect == poll, poll.requires(()), read_signal.requires((selected,)),
+                            ensures out matches Some(value) ==> poll.ensures((), value)
+                                && (exists|signal: Signal| #[trigger] read_signal.ensures((session,), signal)
+                                    && session_retired.ensures((&signal,), false)),
+                        {
+                            let signal = read_signal(selected);
+                            let out = crate::device_session_phase::poll_live_under_guard(
+                                signal, session_retired, effect,
+                            );
+                            if out.is_some() {
+                                assert(read_signal.ensures((session,), signal)
+                                    && session_retired.ensures((&signal,), false));
+                            }
+                            out
+                        },
+                    );
+                    state.finish(false, retrying).1
                 },
             );
             match scoped {

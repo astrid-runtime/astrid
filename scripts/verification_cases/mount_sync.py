@@ -7,12 +7,12 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
-        "mount socket ignores the retirement signal of the selected session",
+        "mount socket ignores the selected retirement guard observation",
         Path("verification/hosted_mount_socket_poll.rs"),
         lambda source: replace_once(
             source,
-            "                    let retired = session_retired(selected);",
-            "                    let retired = false;",
+            "                                signal, session_retired, effect,",
+            "                                signal, |_: &Signal| false, effect,",
         ),
         Path("verification/hosted_mount_socket_poll.rs"),
     )
