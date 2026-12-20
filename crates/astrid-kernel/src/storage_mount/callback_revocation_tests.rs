@@ -727,16 +727,18 @@ async fn revoking_a_mount_wakes_an_idle_connection() {
         .await,
         StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done)
     ));
-    revoke_lease(&kernel, &caller, false, lease.mount_id)
-        .await
-        .unwrap();
-    let mut byte = [0];
-    let read = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        connection.read(&mut byte),
+    let timeout = std::time::Duration::from_secs(5);
+    tokio::time::timeout(
+        timeout,
+        revoke_lease(&kernel, &caller, false, lease.mount_id),
     )
     .await
-    .expect("revocation must wake the parked transport");
+    .expect("revocation must drain the idle connection before acknowledging")
+    .unwrap();
+    let mut byte = [0];
+    let read = tokio::time::timeout(timeout, connection.read(&mut byte))
+        .await
+        .expect("the peer must observe closure after revocation acknowledges");
     assert_eq!(read.unwrap(), 0);
 }
 
