@@ -7,6 +7,15 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "sync FIFO proof loses the exact event appended by enqueue",
+        Path("crates/astrid-uplink/src/native/delivery_queue.rs"),
+        lambda source: replace_once(
+            source, "            accepted ==> final(self).contents() == old(self).contents().push((event, bytes)),",
+            "            accepted ==> final(self).contents().len() == old(self).contents().len() + 1,",
+        ),
+        Path("verification/hosted_mount_sync_worker.rs"),
+    )
+    yield (
         "native sync selection ignores the requesting connection owner",
         Path("verification/hosted_mount_sync_worker.rs"),
         lambda source: replace_once(

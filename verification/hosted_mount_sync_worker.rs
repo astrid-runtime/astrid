@@ -839,4 +839,44 @@ fn select_native_sync_reply<Payload, Match>(
     Some(event)
 }
 
+// Follow a selected native reply through the real bounded FIFO operations.
+// With no later arrivals, exactly the preexisting entries precede it.
+fn enqueue_selected_sync_reply<Payload, Match>(
+    queue: &mut crate::native_delivery_queue::DeliveryQueue<
+        crate::hosted_mount_revoke_reply::MountReplyEvent<Payload,Option<u128>>>,
+    observed: crate::hosted_mount_revoke_reply::MountReplyEvent<Payload,Option<u128>>,
+    configured: Option<u64>, connection_owner: u128, matches: Match,
+    ahead: usize, charge: usize, slots: usize, budget: usize,
+) -> (out: Option<crate::hosted_mount_revoke_reply::MountReplyEvent<Payload,Option<u128>>>)
+    where Match: FnOnce(&crate::hosted_mount_revoke_reply::MountReplyEvent<Payload,Option<u128>>) -> bool,
+    requires old(queue).contents().len() == ahead, ahead < usize::MAX,
+        matches.requires((&observed,)),
+    ensures out matches Some(reply) ==> reply == observed
+        && configured.is_some() && observed.stamp == configured
+        && observed.recipient == Some(connection_owner)
+        && final(queue).contents().len() == 0 && !final(queue).terminal(),
+{
+    let event = select_native_sync_reply(observed, configured, connection_owner, matches)?;
+    if !queue.enqueue(event, charge, slots, budget, false) {
+        return None;
+    }
+    let mut remaining = ahead;
+    while remaining > 0
+        invariant
+            !queue.terminal(), queue.contents().len() == remaining + 1,
+            queue.contents().last() == (observed, charge),
+        decreases remaining,
+    {
+        let ghost pending = queue.contents();
+        let received = queue.receive();
+        assert(received matches crate::native_delivery_queue::Receipt::Event(_));
+        assert(queue.contents().last() == pending.last());
+        remaining -= 1;
+    }
+    match queue.receive() {
+        crate::native_delivery_queue::Receipt::Event(reply) => Some(reply),
+        _ => None,
+    }
+}
+
 }
