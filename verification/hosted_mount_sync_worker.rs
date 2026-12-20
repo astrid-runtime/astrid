@@ -840,13 +840,15 @@ fn select_native_sync_reply<Payload, Match>(
 }
 
 // Follow a selected native reply through the real bounded FIFO operations.
-// With no later arrivals, exactly the preexisting entries precede it.
+// Later arrivals append behind it, or overflow terminates the queue.
 fn enqueue_selected_sync_reply<Payload, Match>(
     queue: &mut crate::native_delivery_queue::DeliveryQueue<
         crate::hosted_mount_revoke_reply::MountReplyEvent<Payload,Option<u128>>>,
     observed: crate::hosted_mount_revoke_reply::MountReplyEvent<Payload,Option<u128>>,
     configured: Option<u64>, connection_owner: u128, matches: Match,
     ahead: usize, charge: usize, slots: usize, budget: usize,
+    schedule: &[bool],
+    mut arrivals: Vec<(crate::hosted_mount_revoke_reply::MountReplyEvent<Payload,Option<u128>>, usize, bool)>,
 ) -> (out: Option<crate::hosted_mount_revoke_reply::MountReplyEvent<Payload,Option<u128>>>)
     where Match: FnOnce(&crate::hosted_mount_revoke_reply::MountReplyEvent<Payload,Option<u128>>) -> bool,
     requires old(queue).contents().len() == ahead, ahead < usize::MAX,
@@ -854,25 +856,45 @@ fn enqueue_selected_sync_reply<Payload, Match>(
     ensures out matches Some(reply) ==> reply == observed
         && configured.is_some() && observed.stamp == configured
         && observed.recipient == Some(connection_owner)
-        && final(queue).contents().len() == 0 && !final(queue).terminal(),
+        && !final(queue).terminal(),
 {
     let event = select_native_sync_reply(observed, configured, connection_owner, matches)?;
     if !queue.enqueue(event, charge, slots, budget, false) {
         return None;
     }
     let mut remaining = ahead;
-    while remaining > 0
+    let mut step = 0;
+    while remaining > 0 || (step < schedule.len() && schedule[step])
         invariant
-            !queue.terminal(), queue.contents().len() == remaining + 1,
-            queue.contents().last() == (observed, charge),
-        decreases remaining,
+            !queue.terminal(), remaining <= ahead, step <= schedule.len(),
+            remaining < queue.contents().len(),
+            queue.contents()[remaining as int] == (observed, charge),
+        decreases schedule.len() - step, remaining,
     {
         let ghost pending = queue.contents();
-        let received = queue.receive();
-        assert(received matches crate::native_delivery_queue::Receipt::Event(_));
-        assert(queue.contents().last() == pending.last());
-        remaining -= 1;
+        let arrival = if step < schedule.len() {
+            let next = schedule[step];
+            step += 1;
+            next
+        } else {
+            false
+        };
+        if arrival {
+            let Some((event, bytes, overflow)) = arrivals.pop() else { return None; };
+            if !queue.enqueue(event, bytes, slots, budget, overflow) {
+                assert(queue.terminal() && queue.contents().len() == 0);
+                return None;
+            }
+            assert(queue.contents()[remaining as int] == pending[remaining as int]);
+        } else {
+            assert(remaining > 0);
+            let received = queue.receive();
+            assert(received matches crate::native_delivery_queue::Receipt::Event(_));
+            assert(queue.contents()[remaining - 1] == pending[remaining as int]);
+            remaining -= 1;
+        }
     }
+    assert(remaining == 0);
     match queue.receive() {
         crate::native_delivery_queue::Receipt::Event(reply) => Some(reply),
         _ => None,

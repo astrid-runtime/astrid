@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "a later sync queue arrival can advance the selected reply as if dequeued",
+        Path("verification/hosted_mount_sync_worker.rs"),
+        lambda source: replace_once(
+            source,
+            "            assert(queue.contents()[remaining as int] == pending[remaining as int]);",
+            "            assert(queue.contents()[remaining as int] == pending[remaining as int]);\n            remaining = remaining.saturating_sub(1);",
+        ),
+        Path("verification/hosted_mount_sync_worker.rs"),
+    )
+    yield (
         "sync FIFO proof loses the exact event appended by enqueue",
         Path("crates/astrid-uplink/src/native/delivery_queue.rs"),
         lambda source: replace_once(
