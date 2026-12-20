@@ -632,7 +632,7 @@ def defects():
         ),
         (
             "native mount sync pending write advances the frame cursor",
-            Path("verification/hosted_broker_reply.rs"),
+            Path("verification/hosted_mount_write_cursor.rs"),
             lambda text: replace_once(
                 text,
                 "            Some(Ok(None))\n        },\n        Err(error) => {",

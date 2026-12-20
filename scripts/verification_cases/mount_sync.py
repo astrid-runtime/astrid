@@ -234,13 +234,13 @@ def consumer_defects():
     )
     yield (
         "mount write turns a backend failure into a pending poll",
-        Path("verification/hosted_broker_reply.rs"),
+        Path("verification/hosted_mount_write_cursor.rs"),
         lambda source: replace_once(
             source,
             "            let Err(failure) = completed else { return None; };\n            Some(Err(failure))",
             "            let Err(failure) = completed else { return None; };\n            Some(Ok(None))",
         ),
-        Path("verification/hosted_broker_reply.rs"),
+        Path("verification/hosted_mount_write_cursor.rs"),
     )
     yield (
         "pending mount flush reuses stale session liveness",
