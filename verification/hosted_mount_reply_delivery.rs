@@ -184,10 +184,18 @@ spec fn mount_reply_frame_body(bytes: &[u8], limit: usize, body: &[u8]) -> bool 
     &&& body@ == bytes@.subrange(4, 4 + crate::native_frame_segments::declared(bytes@))
 }
 
+// The kernel holds the profile scope and native registration fence view
+// before the writer checks the separate connection retirement signal.
+fn mount_socket_scope_released(scope_live: bool, registration_retired: bool) -> (released: bool)
+    ensures released == (scope_live && !registration_retired),
+{
+    scope_live && crate::native_device_fence_address::release_pair(false, registration_retired, || ()).is_some()
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum MountWritePoll {
     ProfileContended,
-    Scoped { scope_live: bool, device_live: bool, accepted: Option<usize> },
+    Scoped { scope_live: bool, registration_retired: bool, device_live: bool, accepted: Option<usize> },
 }
 
 pub(crate) open spec fn write_prefix_authorized(polls: Seq<MountWritePoll>, used: int) -> bool
@@ -198,7 +206,7 @@ pub(crate) open spec fn write_prefix_authorized(polls: Seq<MountWritePoll>, used
     } else {
         let permitted = match polls[used - 1] {
             MountWritePoll::ProfileContended => true,
-            MountWritePoll::Scoped { scope_live, device_live, .. } => scope_live && device_live,
+            MountWritePoll::Scoped { scope_live, registration_retired, device_live, .. } => scope_live && !registration_retired && device_live,
         };
         permitted && write_prefix_authorized(polls, used - 1)
     }
@@ -247,7 +255,7 @@ pub(crate) fn write_scoped_mount_reply<'a>(
         if frame.next_write().is_none() {
             return Some((frame, used));
         }
-        let MountWritePoll::Scoped { scope_live, device_live, accepted } = polls[used] else {
+        let MountWritePoll::Scoped { scope_live, registration_retired, device_live, accepted } = polls[used] else {
             if !matches!(
                 crate::native_transport_identity::finish_scoped_poll::<()>(true, true, retrying, None),
                 crate::native_transport_identity::ScopedPoll::RetryProfile,
@@ -267,8 +275,9 @@ pub(crate) fn write_scoped_mount_reply<'a>(
         retrying = false;
         let ghost remaining = frame.remaining();
         let ghost written = write_prefix_bytes(polls@, used as int);
+        let released = mount_socket_scope_released(scope_live, registration_retired);
         let result = crate::hosted_broker_reply::poll_mount_sync_segment(
-            &mut frame, scope_live, !device_live,
+            &mut frame, released, !device_live,
             |_: &'a [u8]| -> (result: Result<Option<usize>, u8>)
                 ensures result == Ok(accepted),
             { Ok(accepted) },
@@ -285,7 +294,7 @@ pub(crate) fn write_scoped_mount_reply<'a>(
             },
             _ => return None,
         }
-        assert(scope_live && device_live);
+        assert(scope_live && !registration_retired && device_live);
         proof {
             reveal_with_fuel(write_prefix_authorized, 2);
             reveal_with_fuel(write_prefix_bytes, 2);
@@ -303,7 +312,7 @@ pub(crate) fn write_scoped_mount_reply<'a>(
 #[derive(Clone, Copy)]
 pub(crate) enum MountFlushPoll {
     ProfileContended,
-    Scoped { scope_live: bool, device_live: bool, result: Result<Option<()>, u8> },
+    Scoped { scope_live: bool, registration_retired: bool, device_live: bool, result: Result<Option<()>, u8> },
 }
 
 spec fn flush_prefix_waits(polls: Seq<MountFlushPoll>, used: int) -> bool
@@ -314,8 +323,8 @@ spec fn flush_prefix_waits(polls: Seq<MountFlushPoll>, used: int) -> bool
     } else {
         let waits = match polls[used - 1] {
             MountFlushPoll::ProfileContended => used == 1 || !(polls[used - 2] is ProfileContended),
-            MountFlushPoll::Scoped { scope_live, device_live, result } =>
-                scope_live && device_live && result == Ok(None),
+            MountFlushPoll::Scoped { scope_live, registration_retired, device_live, result } =>
+                scope_live && !registration_retired && device_live && result == Ok(None),
         };
         waits && flush_prefix_waits(polls, used - 1)
     }
@@ -325,8 +334,8 @@ pub(crate) closed spec fn flush_completed(polls: Seq<MountFlushPoll>, index: int
     &&& 0 <= index < polls.len()
     &&& flush_prefix_waits(polls, index)
     &&& match polls[index] {
-        MountFlushPoll::Scoped { scope_live, device_live, result } =>
-            scope_live && device_live && result == Ok(Some(())),
+        MountFlushPoll::Scoped { scope_live, registration_retired, device_live, result } =>
+            scope_live && !registration_retired && device_live && result == Ok(Some(())),
         MountFlushPoll::ProfileContended => false,
     }
 }
@@ -360,11 +369,12 @@ pub(crate) fn flush_scoped_mount_reply(
                 }
                 retrying = true;
             },
-            MountFlushPoll::Scoped { scope_live, device_live, result } => {
+            MountFlushPoll::Scoped { scope_live, registration_retired, device_live, result } => {
                 retrying = false;
-                let status = crate::hosted_broker_reply::poll_mount_sync_flush(frame, scope_live, !device_live,
+                let released = mount_socket_scope_released(scope_live, registration_retired);
+                let status = crate::hosted_broker_reply::poll_mount_sync_flush(frame, released, !device_live,
                     || -> (out: Result<Option<()>, u8>) ensures out == result { result })?;
-                assert(scope_live && device_live && status == result);
+                assert(scope_live && !registration_retired && device_live && status == result);
                 if status == Ok(Some(())) && result == Ok(Some(())) {
                     assert(flush_completed(polls@, index as int));
                     return Some(index);

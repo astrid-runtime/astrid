@@ -323,8 +323,8 @@ def defects():
         Path("verification/hosted_mount_reply_delivery.rs"),
         lambda text: replace_once(
             text,
-            "            &mut frame, scope_live, !device_live,",
-            "            &mut frame, scope_live, false,",
+            "            &mut frame, released, !device_live,",
+            "            &mut frame, released, false,",
         ),
     )
     yield (

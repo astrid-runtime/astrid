@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "mount socket release ignores the observed registration fence",
+        Path("verification/hosted_mount_reply_delivery.rs"),
+        lambda source: replace_once(
+            source,
+            "    scope_live && crate::native_device_fence_address::release_pair(false, registration_retired, || ()).is_some()",
+            "    scope_live",
+        ),
+        Path("verification/hosted_mount_reply_delivery.rs"),
+    )
+    yield (
         "native frame poll retries after its permitted wait",
         Path("crates/astrid-uplink/src/native/transport_identity.rs"),
         lambda source: replace_once(
