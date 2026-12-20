@@ -313,6 +313,15 @@ def defects():
     )
     projection_release = Path("crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs")
     yield (
+        "reclaim retirement skips the final directory inventory check",
+        projection_release,
+        lambda source: replace_once(
+            source, "    assert(launch_outcome.is_ok());\n    finish()",
+            "    assert(launch_outcome.is_ok());\n    Ok(())",
+        ),
+        projection_release,
+    )
+    yield (
         "reclaim retirement skips removing the saved launch receipt",
         projection_release,
         lambda source: replace_once(source, "    let result = remove(launch);", "    let result = Ok(());"),

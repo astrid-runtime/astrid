@@ -593,15 +593,23 @@ fn remove_unix_receipt_files(
                 },
             )
         },
-    )?;
-    verify_mount_boundary()?;
-    if !platform_fs::observe_private_directory_inventory(retired, record.root_identity, &[])? {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "unexpected survivor after receipt retirement",
-        ));
-    }
-    Ok(())
+        || {
+            super::super::restart_identity::mutate_after_mount_check(
+                (retired, record.root_identity),
+                &verify_mount_boundary,
+                |(directory, identity)| {
+                    if platform_fs::observe_private_directory_inventory(directory, identity, &[])? {
+                        Ok(())
+                    } else {
+                        Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "unexpected survivor after receipt retirement",
+                        ))
+                    }
+                },
+            )
+        },
+    )
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

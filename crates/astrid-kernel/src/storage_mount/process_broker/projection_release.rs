@@ -232,18 +232,19 @@ pub(super) fn remove_closed_projection(cleanup_ok: bool, matches_cache: bool) ->
 
 /// Remove each selected name with its exact saved bytes, in receipt order.
 #[cfg(any(target_os = "linux", target_os = "macos", verus_keep_ghost))]
-pub(super) fn remove_reclaim_receipts<N, B, E, Remove>(
+pub(super) fn remove_reclaim_receipts<N, B, E, Remove, Finish>(
     workspace: (N, B), owner: (N, B), shared: Option<(N, B)>, launch: (N, B),
-    remove: Remove,
+    remove: Remove, finish: Finish,
 ) -> (result: Result<(), E>)
-    where Remove: Fn((N, B)) -> Result<(), E>,
+    where Remove: Fn((N, B)) -> Result<(), E>, Finish: FnOnce() -> Result<(), E>,
     requires remove.requires((workspace,)), remove.requires((owner,)),
         shared matches Some(receipt) ==> remove.requires((receipt,)),
-        remove.requires((launch,)),
+        remove.requires((launch,)), finish.requires(()),
     ensures result.is_ok() ==>
         (exists|out: Result<(), E>| out.is_ok() && remove.ensures((workspace,), out))
         && (exists|out: Result<(), E>| out.is_ok() && remove.ensures((owner,), out))
-        && remove.ensures((launch,), result)
+        && (exists|out: Result<(), E>| out.is_ok() && remove.ensures((launch,), out))
+        && finish.ensures((), result)
         && (shared matches Some(receipt) ==>
             (exists|out: Result<(), E>| out.is_ok() && remove.ensures((receipt,), out))),
 {
@@ -261,12 +262,15 @@ pub(super) fn remove_reclaim_receipts<N, B, E, Remove>(
         let shared_result = remove(receipt);
         assert(remove.ensures((receipt,), shared_result));
         let ghost shared_outcome = shared_result;
-    shared_result?;
-    assert(shared_outcome.is_ok());
+        shared_result?;
+        assert(shared_outcome.is_ok());
     }
     let result = remove(launch);
     assert(remove.ensures((launch,), result));
-    result
+    let ghost launch_outcome = result;
+    result?;
+    assert(launch_outcome.is_ok());
+    finish()
 }
 
 }
