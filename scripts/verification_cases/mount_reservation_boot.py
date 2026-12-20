@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "cold replacement callback discards successful credential verification",
+            Path("verification/hosted_mount_id_history.rs"),
+            lambda text: replace_once(
+                text,
+                "        (), selected, true, authenticated, true, own_operation,",
+                "        (), selected, true, false, true, own_operation,",
+            ),
+        ),
+        (
             "cold mount callback substitutes the replacement credential digest",
             Path("verification/hosted_mount_id_history.rs"),
             lambda text: replace_once(

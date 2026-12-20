@@ -557,7 +557,9 @@ fn publish_after_recovering_mount_sequence(
             == next as u128,
     ensures
         hash_map_inv(final(live)), !final(live)@.contains_key(retired),
-        published ==> issued != retired && final(live)@.contains_key(issued),
+        published == (!pending && !old(live)@.contains_key(issued)),
+        published ==> issued != retired && final(live)@.contains_key(issued)
+            && final(live)@[issued] == allocation,
 {
     assert(issued != retired);
     publish_mount_without_reviving_retired_id(live, retired, issued, allocation, pending)
@@ -607,6 +609,76 @@ fn cold_mount_history_refuses_previous_callback(
         },
     );
     Some(admission)
+}
+
+
+/// Exhibit both outcomes on the same replacement after a fresh reservation.
+fn cold_mount_replacement_accepts_its_own_callback(
+    retired: u128, retired_sequence: u64, recovered: u64, next: u64,
+    issued: u128, allocation: u64, own_digest: [u8; 32], previous_digest: [u8; 32],
+    old_operation: crate::storage_filesystem::StorageFilesystemOperationV1,
+    own_operation: crate::storage_filesystem::StorageFilesystemOperationV1,
+) -> (result: (
+    crate::storage_callback::Admission<u64, crate::storage_filesystem::StorageFilesystemOperationV1>,
+    crate::storage_callback::Admission<u64, crate::storage_filesystem::StorageFilesystemOperationV1>,
+))
+    requires
+        retired_sequence <= recovered < next,
+        (retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62)
+            == retired_sequence as u128,
+        (issued & 0x3fff_ffff_ffff_ffff) | (((issued >> 64) & 3) << 62)
+            == next as u128,
+        own_digest@ != previous_digest@,
+    ensures
+        result.0 is Unauthorized,
+        result.1 matches crate::storage_callback::Admission::Accepted(grant)
+            && grant.binding().0 == allocation,
+{
+    let mut table = HashMap::<u128, u64>::new();
+    let published = publish_after_recovering_mount_sequence(
+        &mut table, retired, retired_sequence, recovered, next, issued, allocation, false,
+    );
+    assert(published);
+    let selected = *table.get(&issued).unwrap();
+    let (_, old) = crate::lease_model::previous_credential_cannot_enter_fresh_listener(
+        (), selected, old_operation, true, true, &own_digest, &previous_digest, previous_digest,
+        |supplied: &[u8; 32]| -> (digest: [u8; 32])
+            requires *supplied == previous_digest,
+            ensures digest == previous_digest,
+        { *supplied },
+        |expected: &[u8; 32], actual: &[u8; 32]| -> (equal: bool)
+            ensures equal == (expected@ == actual@),
+        {
+            if expected.as_slice() != actual.as_slice() { return false; }
+            assert(expected@ =~= actual@);
+            true
+        },
+    );
+    let authenticated = crate::storage_callback::authenticates_live_lease(
+        true,
+        || -> (accepted: bool) ensures accepted {
+            crate::storage_callback::compare_credential(
+                &own_digest, &own_digest,
+                |supplied: &[u8; 32]| -> (digest: [u8; 32])
+                    requires *supplied == own_digest,
+                    ensures digest == own_digest,
+                { *supplied },
+                |expected: &[u8; 32], actual: &[u8; 32]| -> (equal: bool)
+                    requires expected@ == actual@,
+                    ensures equal,
+                {
+                    let expected_bytes = expected.as_slice();
+                    let actual_bytes = actual.as_slice();
+                    assert(expected_bytes@ =~= actual_bytes@);
+                    expected_bytes == actual_bytes
+                },
+            )
+        },
+    );
+    let (_, own) = crate::storage_callback::admit_request(
+        (), selected, true, authenticated, true, own_operation,
+    );
+    (old, own)
 }
 
 }
