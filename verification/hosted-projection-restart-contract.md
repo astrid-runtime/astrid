@@ -404,8 +404,12 @@ and an exact root inventory. It passes the selected record to the last path
 observation, which on Linux and macOS checks the intent path and both projection
 subtrees against the mount snapshot. Only a positive response passes the same
 record and selected parent to intent persistence under the home singleton.
-The checked handoff preserves the persistence result, including any error. The private
-projection writer fences the file and parent on the selected backend. An exact
+The native persistence adapter returns the recorded projection only after the
+intent write or matching-record fence succeeds. On Windows this receipt also
+requires the ordered move to succeed. The checked replay handoff consumes the
+projection supplied by that receipt. A persistence error is preserved and the
+replay callback is skipped. The private projection writer fences the file
+and parent on the selected backend. An exact
 retry reuses the record and a divergent record is refused. The intent survives
 changes to the projection's own namespace. When boot reopens the bounded
 intent, the checked root selector passes the sole observed name to the
