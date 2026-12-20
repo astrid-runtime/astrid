@@ -6,6 +6,10 @@ use vstd::prelude::*;
 #[path = "../crates/astrid-kernel/src/kernel_router/response/recipient.rs"]
 pub(crate) mod reply_recipient;
 
+#[path = "hosted_mount_socket_poll.rs"]
+mod mount_socket_poll;
+pub(crate) use mount_socket_poll::finish_mount_socket_observation;
+
 verus! {
 
 fn broker_reply_to_socket(
@@ -524,7 +528,6 @@ pub(crate) closed spec fn mount_sync_written(counts: Seq<usize>) -> int
     }
 }
 
-/// Reentry into the native scope cannot repeat a write or replace its result.
 fn poll_native_retirement_socket<T, Poll>(scope_live: bool, retired: bool, poll: Poll)
     -> (outcome: Option<T>)
     where Poll: FnOnce() -> T,
@@ -533,29 +536,7 @@ fn poll_native_retirement_socket<T, Poll>(scope_live: bool, retired: bool, poll:
         !scope_live || retired ==> outcome.is_none(),
         scope_live && !retired ==> (outcome matches Some(value) && poll.ensures((), value)),
 {
-    let mut pending = Some(poll);
-    let mut outcome = None;
-    if !scope_live {
-        let observed = crate::native_transport_identity::finish_scoped_poll(false, true, false, outcome);
-        assert(observed is Refused);
-        return None;
-    }
-    crate::native_transport_identity::poll_once_under_device_guard(
-        &mut pending, &mut outcome,
-        |effect: Poll| -> (out: Option<T>)
-            requires effect == poll, !retired ==> effect.requires(()),
-            ensures retired ==> out.is_none(),
-                !retired ==> (out matches Some(value) && poll.ensures((), value)),
-        { crate::device_session_phase::poll_live(retired, effect) },
-    );
-    let ghost first = outcome;
-    assert(pending.is_none());
-    crate::native_transport_identity::poll_once_under_device_guard(
-        &mut pending, &mut outcome,
-        |_unused: Poll| -> (out: Option<T>) { None },
-    );
-    assert(outcome == first);
-    match crate::native_transport_identity::finish_scoped_poll(false, pending.is_some(), false, outcome) {
+    match finish_mount_socket_observation(Ok(scope_live), retired, false, poll) {
         crate::native_transport_identity::ScopedPoll::Effect(result) => Some(result),
         _ => None,
     }

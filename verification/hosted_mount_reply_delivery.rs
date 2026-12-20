@@ -251,44 +251,6 @@ fn mount_scope_with_held_profile<'a, Guards, Snapshot, FenceView, Lookup>(
     )
 }
 
-// Classify one observed kernel-scope invocation and the device guard's
-// outcome using the same decision as the live native writer.
-fn finish_mount_socket_observation<T>(
-    scope: Result<bool, crate::native_profile_handoff::GatewayResponseAuthorization>,
-    device_retired: bool, retrying: bool, value: T,
-) -> (out: crate::native_transport_identity::ScopedPoll<T>)
-    ensures
-        out is RetryProfile ==> scope == Err(crate::native_profile_handoff::GatewayResponseAuthorization::ProfileContended)
-            && !retrying,
-        out matches crate::native_transport_identity::ScopedPoll::Effect(result) ==>
-            scope == Ok(true) && !device_retired && result == value,
-        out is Refused ==> !(scope == Err(crate::native_profile_handoff::GatewayResponseAuthorization::ProfileContended)
-            && !retrying) && !(scope == Ok(true) && !device_retired),
-{
-    let contended = matches!(scope, Err(crate::native_profile_handoff::GatewayResponseAuthorization::ProfileContended));
-    if matches!(scope, Ok(true)) {
-        let mut operation = Some(value);
-        let mut outcome = None;
-        crate::native_transport_identity::poll_once_under_device_guard(
-            &mut operation, &mut outcome,
-            |claimed: T| -> (result: Option<T>)
-                requires claimed == value,
-                ensures result == if device_retired { None } else { Some(value) },
-            {
-                crate::device_session_phase::poll_live(
-                    device_retired,
-                    || -> (result: T) ensures result == value { claimed },
-                )
-            },
-        );
-        assert(operation == None);
-        assert(outcome == if device_retired { None } else { Some(value) });
-        crate::native_transport_identity::finish_scoped_poll(contended, operation.is_some(), retrying, outcome)
-    } else {
-        crate::native_transport_identity::finish_scoped_poll(contended, true, retrying, None)
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(crate) enum MountWritePoll {
     ProfileContended,
@@ -354,9 +316,9 @@ pub(crate) fn write_scoped_mount_reply<'a>(
         }
         let MountWritePoll::Scoped { scope_live, registration_retired, device_live, accepted } = polls[used] else {
             if !matches!(
-                finish_mount_socket_observation(
+                crate::hosted_broker_reply::finish_mount_socket_observation(
                     Err(crate::native_profile_handoff::GatewayResponseAuthorization::ProfileContended),
-                    false, retrying, (),
+                    false, retrying, || (),
                 ),
                 crate::native_transport_identity::ScopedPoll::RetryProfile,
             ) {
@@ -462,9 +424,9 @@ pub(crate) fn flush_scoped_mount_reply(
         match sample {
             MountFlushPoll::ProfileContended => {
                 if !matches!(
-                    finish_mount_socket_observation(
+                    crate::hosted_broker_reply::finish_mount_socket_observation(
                         Err(crate::native_profile_handoff::GatewayResponseAuthorization::ProfileContended),
-                        false, retrying, (),
+                        false, retrying, || (),
                     ),
                     crate::native_transport_identity::ScopedPoll::RetryProfile,
                 ) {
