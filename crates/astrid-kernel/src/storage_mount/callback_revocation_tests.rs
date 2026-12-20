@@ -440,6 +440,11 @@ async fn revocation_refuses_to_resume_a_pending_mount_reply_flush() {
 }
 
 #[tokio::test]
+async fn revocation_refuses_to_resume_a_partial_mount_reply_body() {
+    check_pending_mount_reply(ReplyFence::BodyRevocation).await;
+}
+
+#[tokio::test]
 async fn expiry_refuses_to_resume_a_pending_mount_refusal_flush() {
     check_pending_mount_reply(ReplyFence::Expiry).await;
 }
@@ -549,6 +554,7 @@ async fn expiry_refuses_to_resume_a_partial_mount_refusal_body() {
 
 enum ReplyFence {
     Revocation,
+    BodyRevocation,
     Expiry,
     PartialExpiry,
     BodyExpiry,
@@ -628,7 +634,7 @@ async fn check_pending_mount_reply(fence: ReplyFence) {
         protocol_version: STORAGE_FILESYSTEM_PROTOCOL_V1,
         request_id: "pending-flush".to_owned(),
         outcome: match fence {
-            ReplyFence::Revocation => {
+            ReplyFence::Revocation | ReplyFence::BodyRevocation => {
                 StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done)
             },
             ReplyFence::Expiry | ReplyFence::PartialExpiry | ReplyFence::BodyExpiry => {
@@ -639,7 +645,7 @@ async fn check_pending_mount_reply(fence: ReplyFence) {
     let mut writer = PendingReplyWriter {
         partial_at: match fence {
             ReplyFence::PartialExpiry => Some(1),
-            ReplyFence::BodyExpiry => Some(2),
+            ReplyFence::BodyExpiry | ReplyFence::BodyRevocation => Some(2),
             _ => None,
         },
         ..PendingReplyWriter::default()
@@ -655,7 +661,7 @@ async fn check_pending_mount_reply(fence: ReplyFence) {
         })
         .await;
         match fence {
-            ReplyFence::Revocation => {
+            ReplyFence::Revocation | ReplyFence::BodyRevocation => {
                 revoke_lease(&kernel, &caller, false, lease.mount_id)
                     .await
                     .unwrap();
