@@ -96,13 +96,13 @@ fn closed_lease_withholds_every_result_bearing_poll(
 
 // A live lease with an open gate routes exactly one result-bearing poll and
 // leaves its deadline open. The terminal denial is not produced.
-fn live_lease_routes_one_result_bearing_poll(
+fn live_lease_routes_one_result_bearing_poll<Poll: FnOnce() -> u64>(
     gate: &State,
     deadline: &mut IdleDeadline<u64>,
     cutoff: u64,
     expires: u64,
     now: u64,
-    value: u64,
+    poll: Poll,
     denial: u64,
 ) -> (result: u64)
     requires
@@ -110,8 +110,9 @@ fn live_lease_routes_one_result_bearing_poll(
         old(deadline).monotonic == Some(cutoff),
         old(deadline).epoch_secs == expires,
         now <= expires,
+        poll.requires(()),
     ensures
-        result == value,
+        poll.ensures((), result),
         final(deadline).monotonic == Some(cutoff),
         final(deadline).epoch_secs == expires,
 {
@@ -119,16 +120,14 @@ fn live_lease_routes_one_result_bearing_poll(
     let probed = gate.while_open(
         || -> (out: (Option<u64>, IdleDeadline<u64>))
             ensures
-                out.0 == Some(value),
+                out.0 matches Some(value) && poll.ensures((), value),
                 out.1.monotonic == Some(cutoff),
                 out.1.epoch_secs == expires,
         {
             let mut sampled = IdleDeadline { monotonic: Some(cutoff), epoch_secs: expires };
             let live = sampled.observe(true, Some(now));
             assert(live);
-            let routed = route_live_reply_poll(live, || -> (out: u64) ensures out == value {
-                value
-            });
+            let routed = route_live_reply_poll(live, poll);
             (routed, sampled)
         },
     );
@@ -233,24 +232,44 @@ fn seal_after_live_prefix_and_body_write(
         final(deadline).monotonic == Some(cutoff),
         final(deadline).epoch_secs == expires,
 {
+    let cursor = storage_callback::ReplyCursor::new(prefix, body);
+    let Some(prefix_slice) = cursor.next() else {
+        assert(false);
+        return None;
+    };
+    assert(prefix_slice@ =~= prefix@);
     let prefix_written = live_lease_routes_one_result_bearing_poll(
-        gate, deadline, cutoff, expires, now, 4, denial,
+        gate, deadline, cutoff, expires, now,
+        || -> (out: u64)
+            requires prefix_slice@ == prefix@,
+            ensures out == 4,
+        { prefix_slice.len() as u64 },
+        denial,
     );
-    let Ok(cursor) = storage_callback::ReplyCursor::new(prefix, body)
-        .accept_write(prefix_written as usize) else {
+    let Ok(cursor) = cursor.accept_write(prefix_written as usize) else {
         assert(false);
         return None;
     };
     assert(cursor.offered_len() == body@.len());
-    let body_written = live_lease_routes_one_result_bearing_poll(
-        gate, deadline, cutoff, expires, now, 1, denial,
-    );
-    gate.close();
-    let Some((cursor, status)) =
-        sealed_reply_keeps_the_unsent_frame(cursor, body_written as usize, gate, denial) else {
+    let Some(body_slice) = cursor.next() else {
         assert(false);
         return None;
     };
+    assert(body_slice@ =~= body@);
+    let body_written = live_lease_routes_one_result_bearing_poll(
+        gate, deadline, cutoff, expires, now,
+        || -> (out: u64)
+            requires body_slice@ == body@, body_slice.len() > 1,
+            ensures out == 1,
+        { 1 },
+        denial,
+    );
+    let Ok(cursor) = cursor.accept_write(body_written as usize) else {
+        assert(false);
+        return None;
+    };
+    gate.close();
+    let status = sealed_gate_withholds_mount_reply(gate, denial);
     assert(cursor.remaining() == body@.skip(1));
     Some((Ghost(cursor.remaining()), status))
 }
