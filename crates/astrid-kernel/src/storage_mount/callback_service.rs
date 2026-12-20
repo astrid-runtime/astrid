@@ -223,7 +223,9 @@ pub(super) async fn dispatch_request(
         request.operation,
     );
     let outcome = match admission {
-        Admission::Stale => failure("stale-lease", STALE_LEASE),
+        Admission::Stale => {
+            StorageFilesystemOutcomeV1::fixed_mount_refusal("stale-lease", STALE_LEASE)
+        },
         Admission::Unauthorized => StorageFilesystemOutcomeV1::unauthorized_credential(),
         Admission::ReadOnly => {
             let (code, message) = lease_authority::renew_read_only_reply(
@@ -232,7 +234,7 @@ pub(super) async fn dispatch_request(
                 |lease| (*lease).admit_effect(),
                 |lease, _permit| lease.expiry.renew(),
             );
-            failure(code, message)
+            StorageFilesystemOutcomeV1::fixed_mount_refusal(code, message)
         },
         Admission::Accepted(operation) => execute_operation(operation).await,
     };

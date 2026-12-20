@@ -255,6 +255,18 @@ impl StorageFilesystemOutcomeV2 {
 }
 
 impl StorageFilesystemOutcomeV1 {
+    /// Copy fixed mount refusal fields verbatim into the wire outcome.
+    #[must_use]
+    pub fn fixed_mount_refusal(code: &str, message: &str) -> (outcome: Self)
+        ensures outcome matches Self::Failure(error)
+            && error.code@ == code@ && error.message@ == message@,
+    {
+        Self::Failure(StorageFilesystemFailureV1 {
+            code: code.to_owned(),
+            message: message.to_owned(),
+        })
+    }
+
     /// Build the fixed refusal for a nonmatching mount credential.
     #[must_use]
     pub fn unauthorized_credential() -> (outcome: Self)

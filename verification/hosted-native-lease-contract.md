@@ -603,8 +603,11 @@ or a replacement cutoff cannot be established, the sample leaves the
 deadline closed and the callback selects the fixed stale notice. A
 read-only reply requires both fresh admission and successful renewal.
 The production selection returns both failure fields and preserves the
-fixed stale message supplied by the caller. The writer still checks
-authority before each transport poll.
+fixed stale message supplied by the caller. A checked constructor
+copies both fixed fields into the failure outcome. The composition
+checks both wire versions, including the original request ID and the
+live-deadline requirement on the resulting envelope. The writer still
+checks authority before each transport poll.
 The proof assumes native hash and token generation behavior and correctness
 of the constant-time comparison.
 After acknowledgement, the old gate remains sealed and empty for any
