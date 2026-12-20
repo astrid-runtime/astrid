@@ -7,6 +7,26 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "mount poll ignores refusal under held authority guards",
+        Path("verification/hosted_mount_socket_poll.rs"),
+        lambda source: replace_once(
+            source,
+            "            finish_mount_socket_observation(Ok(allowed), retired, retrying, poll)",
+            "            finish_mount_socket_observation(Ok(true), retired, retrying, poll)",
+        ),
+        Path("verification/hosted_mount_socket_poll.rs"),
+    )
+    yield (
+        "mount profile handoff accepts a missing principal binding",
+        Path("verification/hosted_mount_socket_poll.rs"),
+        lambda source: replace_once(
+            source,
+            "    let Some(retained) = retain_mount_principal_binding(binding, alias, uid, observe) else {",
+            "    let Some(retained) = Some(binding) else {",
+        ),
+        Path("verification/hosted_mount_socket_poll.rs"),
+    )
+    yield (
         "native principal guard retains a mismatched binding",
         Path("crates/astrid-storage/src/principal_directory/binding.rs"),
         lambda source: replace_once(

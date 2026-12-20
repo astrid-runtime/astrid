@@ -114,6 +114,66 @@ fn mount_profile_snapshot_decision<Guard, Check>(
     out
 }
 
+// A release is possible only while the matching directory view and exact
+// profile view are both retained by the kernel handoff.
+fn poll_under_mount_binding_and_profile<'a, Binding, Snapshot, Profile, Observe, Check, Release, Poll, T>(
+    binding: Binding, alias: &'a [u8], uid: &'a [u8; 32], observe: Observe,
+    snapshot: Result<Snapshot, crate::SnapshotGuardError>, check: Check,
+    profile: &'a Profile, release: Release, retired: bool, retrying: bool, poll: Poll,
+) -> (result: crate::native_transport_identity::ScopedPoll<T>)
+    where
+        Observe: FnOnce(&Binding) -> (Option<&'a [u8; 32]>, Option<&'a [u8]>),
+        Check: FnOnce(&Snapshot) -> Option<bool>,
+        Release: FnOnce(&Binding, &Snapshot, &'a [u8; 32], &'a Profile) -> bool,
+        Poll: FnOnce() -> T,
+    requires
+        observe.requires((&binding,)),
+        snapshot matches Ok(view) ==> check.requires((&view,)),
+        forall|view: Snapshot| snapshot == Ok(view)
+            ==> #[trigger] release.requires((&binding, &view, uid, profile)),
+        !retired ==> poll.requires(()),
+    ensures result matches crate::native_transport_identity::ScopedPoll::Effect(out) ==>
+        !retired && poll.ensures((), out)
+        && (exists|forward: Option<&'a [u8; 32]>, reverse: Option<&'a [u8]>|
+            #[trigger] observe.ensures((&binding,), (forward, reverse))
+            && (forward matches Some(owner) && owner@ == uid@)
+            && (reverse matches Some(name) && name@ == alias@))
+        && (exists|view: Snapshot| snapshot == Ok(view) && #[trigger] check.ensures((&view,), Some(true))
+            && release.ensures((&binding, &view, uid, profile), true)),
+{
+    let Some(retained) = retain_mount_principal_binding(binding, alias, uid, observe) else {
+        return finish_mount_socket_observation(
+            Err(GatewayResponseAuthorization::Refused), retired, retrying, poll,
+        );
+    };
+    let profile_view = mount_profile_snapshot_decision(snapshot, check);
+    let Ok(held_profile) = profile_view else {
+        let Err(reason) = profile_view else { return crate::native_transport_identity::ScopedPoll::Refused; };
+        return finish_mount_socket_observation(Err(reason), retired, retrying, poll);
+    };
+    let out = crate::native_profile_handoff::with_profile_guards(
+        retained,
+        Ok(held_profile),
+        uid,
+        profile,
+        |directory: &Binding, loaded: &Snapshot, selected_uid: &'a [u8; 32], selected_profile: &'a Profile|
+            -> (decision: crate::native_transport_identity::ScopedPoll<T>)
+            requires selected_uid == uid, selected_profile == profile,
+                *directory == binding, snapshot == Ok(*loaded),
+            ensures decision matches crate::native_transport_identity::ScopedPoll::Effect(out)
+                ==> !retired && poll.ensures((), out)
+                    && release.ensures((directory, loaded, selected_uid, selected_profile), true),
+        {
+            let allowed = release(directory, loaded, selected_uid, selected_profile);
+            finish_mount_socket_observation(Ok(allowed), retired, retrying, poll)
+        },
+    );
+    let Ok(decision) = out else {
+        return crate::native_transport_identity::ScopedPoll::Refused;
+    };
+    decision
+}
+
 // The host callback receives the same principal, owner and registration
 // captured by the native connection, along with the selected backend effect.
 fn poll_captured_mount_binding<'a, Principal, Uid, Stamp, Poll, Scope, T>(
