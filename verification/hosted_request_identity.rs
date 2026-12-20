@@ -109,41 +109,43 @@ fn require_retirement_priority<C,T>(
 /// its channel belongs to a matching serving slot in the registry snapshot.
 /// Channel identity and the native watch receiver count are adapter inputs.
 fn certify_registry<'a,F>(entries:&mut [crate::device_session_phase::Entry<u64>],
-    owner:&'a str,key:&'a str,scope:crate::device_session_phase::RetirementScope,closed:F,Ghost(open):Ghost<Set<u64>>)
+    owner:&'a str,key:&'a str,generation:Option<u128>,closed:F,Ghost(open):Ghost<Set<u64>>)
     -> (out:Option<crate::device_session_phase::DeviceRetirement<'a>>)
     where F:Fn(&u64)->bool,
     requires forall|j:int| 0<=j<old(entries).len() ==> old(entries)@[j].phase.consistent(),
         forall|s:&u64| #[trigger] closed.requires((s,)),
         forall|s:&u64,v:bool| #[trigger] closed.ensures((s,),v) ==> v == !open.contains(*s),
-    ensures out matches Some(r) ==> r.identity()==(owner,key) && r.scope()==scope,
+    ensures out matches Some(r) ==> r.identity()==(owner,key)
+            && r.scope()==crate::device_session_phase::RetirementScope::Registration(generation),
         out.is_none() == exists|j:usize| j<old(entries).len() &&
-            #[trigger] crate::device_session_phase::target(old(entries)@[j as int],owner,key,scope) &&
+            #[trigger] crate::device_session_phase::target(old(entries)@[j as int],owner,key,crate::device_session_phase::RetirementScope::Registration(generation)) &&
             open.contains(old(entries)@[j as int].signal),
 {
-    use crate::device_session_phase::{retire_and_capture,target};
-    let ghost original=entries@;
-    let capture=|s:&u64| -> (v:u64) ensures v==*s {*s};
-    let batch=retire_and_capture(entries,owner,key,scope,capture);
-    let ghost handles=batch.handles();
-    let ghost slots=choose|slots:Seq<usize>| slots.len()==handles.len() && slots.no_duplicates()
-        && (forall|j:usize| #[trigger] slots.contains(j)==(j<original.len() && target(original[j as int],owner,key,scope)))
-        && (forall|k:int| 0<=k<slots.len() ==> capture.ensures((&original[slots[k] as int].signal,),handles[k]));
-    let receipt=batch.certify(closed);
+    use crate::device_session_phase::{RetirementScope, target};
+    let ghost original = entries@;
+    let batch = crate::hosted_device_profile::retire_exact_session_channel(entries, owner, key, generation);
+    let ghost scope = RetirementScope::Registration(generation);
+    let ghost handles = batch.handles();
+    let receipt = batch.certify(closed);
     proof {
         if receipt.is_some() {
-            assert forall|j:usize| j<original.len() && #[trigger] target(original[j as int],owner,key,scope)
+            assert forall|j: usize| j < original.len() && #[trigger] target(original[j as int], owner, key, scope)
                 implies !open.contains(original[j as int].signal) by {
-                assert(slots.contains(j));
-                let k=choose|k:int| 0<=k<slots.len() && slots[k]==j;
-                assert(capture.ensures((&original[slots[k] as int].signal,),handles[k]));
-                assert(closed.ensures((&handles[k],),true));
+                let channel = original[j as int].signal;
+                assert(handles.contains(channel));
+                let k = choose|k: int| 0 <= k < handles.len() && handles[k] == channel;
+                assert(closed.ensures((&handles[k],), true));
             }
         } else {
-            let k=choose|k:int| 0<=k<handles.len() && closed.ensures((&handles[k],),false);
-            let j=slots[k];
-            assert(slots.contains(j));
-            assert(capture.ensures((&original[slots[k] as int].signal,),handles[k]));
-            assert(target(original[j as int],owner,key,scope));
+            let k = choose|k: int| 0 <= k < handles.len() && closed.ensures((&handles[k],), false);
+            let channel = handles[k];
+            assert(handles.contains(channel));
+            let j = choose|j: int| 0 <= j < original.len()
+                && (#[trigger] original[j]).signal == channel && original[j].owner@ == owner@
+                && original[j].phase.bound() == Some(key@) && original[j].phase.generation() == generation;
+            assert(target(original[j], owner, key, scope));
+            assert(exists|i: usize| i < original.len() && #[trigger] target(original[i as int], owner, key, scope)
+                && open.contains(original[i as int].signal)) by { assert(j as usize as int == j); }
         }
     }
     receipt
@@ -180,19 +182,37 @@ fn acknowledge_removal<F,W,S>(directory:u64,owner:&str,key:&str,generation:Optio
         &&& (out is SyncFailed)==(write_ok && !pending && !sync_ok)
         &&& (out is Acknowledged)==(write_ok && !pending && sync_ok)
         &&& out matches PublicationResult::Acknowledged(id,certified) ==> id@==key@ && certified==generation
+            && (forall|i: int| 0 <= i < old(entries).len()
+                && (#[trigger] old(entries)@[i]).owner@ == owner@
+                && old(entries)@[i].phase.bound() == Some(key@)
+                && old(entries)@[i].phase.generation() == generation
+                ==> !open.contains(old(entries)@[i].signal))
     }),
 {
+    let ghost original = entries@;
     let target=(directory,crate::profile_name::filename(owner));
     let ghost at=target;
     let published=match crate::published_removal::PublishedRemoval::publish(target,(owner,key,generation),&profile,write) {
         Ok(p)=>p,Err(())=>{ assert(write.ensures((&at,&profile),Err(()))); return (PublicationResult::WriteFailed,Ghost(at)); },
     };
     let subject=published.subject();
-    let receipt=match certify_registry(entries,subject.0,subject.1,crate::device_session_phase::RetirementScope::Registration(subject.2),closed,Ghost(open)) {
+    let receipt=match certify_registry(entries,subject.0,subject.1,subject.2,closed,Ghost(open)) {
         Some(r)=>r,None=>return (PublicationResult::Pending,Ghost(at)),
     };
     use crate::published_removal::RemovalConfirmationError;
     use crate::device_session_phase::DeviceRetirement;
+    proof {
+        assert forall|i: int| 0 <= i < original.len()
+            && (#[trigger] original[i]).owner@ == owner@
+            && original[i].phase.bound() == Some(key@)
+            && original[i].phase.generation() == generation
+            implies !open.contains(original[i].signal) by {
+            let slot = i as usize;
+            assert(slot as int == i);
+            assert(crate::device_session_phase::target(original[slot as int], owner, key,
+                crate::device_session_phase::RetirementScope::Registration(generation)));
+        }
+    }
     let certified_generation = receipt.certifies_generation(generation);
     assert(certified_generation && receipt.covers_registration(generation));
     let outcome=match published.confirm_matching(

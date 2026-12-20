@@ -351,11 +351,13 @@ fn bind_retired_challenge(
 
 /// Exact-generation retirement captures the same registered channel that
 /// a guarded session poll will read. Other channels cannot appear in the batch.
-fn retire_exact_session_channel<'a>(
+pub(crate) fn retire_exact_session_channel<'a>(
     entries: &mut [Entry<u64>], owner: &'a str, key: &'a str, generation: Option<u128>,
 ) -> (batch: registry::DrainBatch<'a, u64>)
     requires forall|i: int| 0 <= i < old(entries).len() ==> old(entries)@[i].phase.consistent(),
     ensures
+        batch.identity() == (owner, key),
+        batch.scope() == registry::RetirementScope::Registration(generation),
         forall|channel: u64| #[trigger] batch.handles().contains(channel) == (
             exists|i: int| 0 <= i < old(entries).len()
                 && (#[trigger] old(entries)@[i]).signal == channel

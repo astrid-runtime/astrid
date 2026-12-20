@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "device removal acknowledges a mismatched generation",
+        Path("verification/hosted_request_identity.rs"),
+        lambda source: replace_once(
+            source,
+            "PublicationResult::Acknowledged(confirmed.key_id().to_owned(),subject.2)",
+            "PublicationResult::Acknowledged(confirmed.key_id().to_owned(),None)",
+        ),
+        Path("verification/hosted_request_identity.rs"),
+    )
+    yield (
         "device generation retirement captures fingerprint-wide channels",
         Path("verification/hosted_device_profile.rs"),
         lambda source: replace_once(
