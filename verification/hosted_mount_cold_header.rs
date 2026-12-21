@@ -753,4 +753,78 @@ pub(super) fn observe_cold_mount_watermark<'a,F,Chunk>(
     observed
 }
 
+
+/// Check owner capture before reading the replayed startup watermark.
+pub(super) fn read_captured_cold_mount_watermark<'a,F,Chunk>(
+    system: u64, header: &'a ColdMountHeader<'a>, key: &[u8],
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>,
+    version: crate::ObjectFormatVersion, chunked: crate::ObjectFormatVersion,
+    validate: F, chunk: Chunk, checkpoint_error: String, missing_root: String,
+) -> (out: Result<(Option<crate::RootState>,Option<Vec<u8>>),String>)
+    where F: Fn(&[u8]) -> Result<(), ()> + Copy,
+        Chunk: FnOnce(crate::ObjectId,u64,&crate::ObjectRecord) -> Result<Vec<u8>, ()>,
+    requires key@ == crate::hosted_mount_generation::mount_watermark_address(),
+        vstd::std_specs::btree::btree_map_inv(&recovered.records),
+        vstd::std_specs::btree::btree_map_inv(&recovered.roots),
+        vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+        recovered.roots@.contains_key(system) ==> recovered.roots@[system] == header.root,
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        forall|address: &[u8]| #[trigger] validate.requires((address,)),
+        forall|id: crate::ObjectId,n: u64,r: &crate::ObjectRecord| #[trigger] chunk.requires((id,n,r)),
+    ensures !recovered.roots@.contains_key(system) ==> out == Err(missing_root),
+        out matches Ok((root,row)) ==> recovered.roots@.contains_key(system)
+        && root == Some(recovered.roots@[system]) && root == Some(header.root)
+        && match header.overlay.value_at(key@) {
+            Some(None) => row.is_none(),
+            Some(Some(value)) => row matches Some(bytes) && bytes@ == value@,
+            None => (header.tree.is_none() ==> row.is_none())
+                && (row matches Some(bytes) ==> header.tree.is_some()
+                    && retained_checkpoint_bytes(recovered,key@,version,chunked,validate,chunk,bytes)),
+        },
+{
+    let capture = |owner: u64| -> (out: Result<&'a ColdMountHeader<'a>,String>)
+        requires owner == system,
+            vstd::std_specs::btree::btree_map_inv(&recovered.roots),
+            vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+        ensures out matches Ok(captured) ==> captured == header && recovered.roots@.contains_key(owner),
+            out matches Err(error) ==> error == missing_root,
+    {
+        recovered.roots.get(&owner).ok_or(missing_root)?;
+        Ok(header)
+    };
+    let root = |captured: &&ColdMountHeader<'a>| -> (out: Option<crate::RootState>)
+        ensures out == Some(captured.root),
+    { Some(captured.root) };
+    let read = |captured: &&'a ColdMountHeader<'a>, address: &[u8]|
+        -> (out: Result<Option<Vec<u8>>,String>)
+        requires *captured == header, address@ == key@,
+            vstd::std_specs::btree::btree_map_inv(&recovered.records),
+            vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+            forall|key: &[u8]| #[trigger] validate.requires((key,)),
+            forall|id: crate::ObjectId,n: u64,r: &crate::ObjectRecord| #[trigger] chunk.requires((id,n,r)),
+        ensures out matches Ok(row) ==> match captured.overlay.value_at(address@) {
+            Some(None) => row.is_none(),
+            Some(Some(value)) => row matches Some(bytes) && bytes@ == value@,
+            None => (captured.tree.is_none() ==> row.is_none())
+                && (row matches Some(bytes) ==> captured.tree.is_some()
+                    && retained_checkpoint_bytes(recovered,address@,version,chunked,validate,chunk,bytes)),
+        },
+    {
+        read_cold_projected_watermark(*captured,address,recovered,version,chunked,validate,chunk,checkpoint_error)
+    };
+    let observed = crate::hot_lookup::read_captured_point(system,key,capture,root,read);
+    proof {
+        if let Ok((selected,row)) = &observed {
+            let witness = choose|captured: &&'a ColdMountHeader<'a>|
+                #[trigger] capture.ensures((system,),Ok(*captured))
+                && root.ensures((captured,),*selected)
+                && read.ensures((captured,key),Ok(*row));
+            assert(*witness == header);
+        }
+    }
+    observed
+}
+
+
+
 }
