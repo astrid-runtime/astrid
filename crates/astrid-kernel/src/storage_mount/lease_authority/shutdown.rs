@@ -66,6 +66,60 @@ pub(crate) fn authorize_registry_row<I:Eq,L,E,Subject,Mismatch,Authorize>(
     authorize(selected)
 }
 
+/// Keep the expected receipt identity with the operation while it completes.
+pub(crate) struct RetirementWork<I, Work> {
+    expected: I,
+    work: Work,
+}
+
+impl<I, Work> RetirementWork<I, Work> {
+    pub(crate) closed spec fn identity(&self) -> I { self.expected }
+
+    pub(crate) closed spec fn operation(&self) -> Work { self.work }
+
+    pub(crate) fn new(expected: I, work: Work) -> (out: Self)
+        ensures out.identity() == expected, out.operation() == work,
+    {
+        Self { expected, work }
+    }
+
+    /// Move only the operation through the native await; retain its identity.
+    pub(crate) fn into_parts(self) -> (parts: (I, Work))
+        ensures parts == (self.identity(), self.operation()),
+    {
+        (self.expected, self.work)
+    }
+
+}
+
+impl<I: Eq, R, E> RetirementWork<I, Result<R, E>> {
+    /// Check the returned receipt against the identity carried across await.
+    pub(crate) fn record<Subject, Mismatch>(
+        self, failures: &mut Vec<E>, subject: Subject, mismatch: Mismatch,
+    )
+        where Subject: FnOnce(&R) -> I, Mismatch: FnOnce(&I) -> E,
+        requires vstd::laws_eq::obeys_concrete_eq::<I>(),
+            self.operation() matches Ok(ref value) ==> subject.requires((&value,)),
+            self.operation() matches Ok(ref value) ==> forall|id: I| subject.ensures((&value,), id)
+                && id != self.identity() ==> mismatch.requires((&self.identity(),)),
+        ensures match self.operation() {
+            Err(error) => final(failures)@ == old(failures)@.push(error),
+            Ok(value) => exists|id: I| subject.ensures((&value,), id)
+                && if id == self.identity() { final(failures)@ == old(failures)@ }
+                   else { exists|error: E| mismatch.ensures((&self.identity(),), error)
+                       && final(failures)@ == old(failures)@.push(error) },
+        },
+    {
+        let expected = &self.expected;
+        record_checked_retirement(failures, expected, self.work, subject,
+            || -> (error: E)
+                requires mismatch.requires((expected,)),
+                ensures mismatch.ensures((expected,), error),
+            { mismatch(expected) },
+        );
+    }
+}
+
 /// Retain the errors in retirement order while successful receipts add nothing.
 pub(crate) fn record_retirement<R, E>(failures: &mut Vec<E>, result: Result<R,E>)
     ensures final(failures)@ == match result {

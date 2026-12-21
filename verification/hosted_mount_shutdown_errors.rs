@@ -61,10 +61,10 @@ fn sealed_mount_retirement_preserves_receipt_errors(
         assert(lease == leases.entries()[current_index as int]);
         let ghost prefix = expected.take(current_index as int);
         let ghost prior = failures@;
-        crate::mount_shutdown::record_checked_retirement(
-            &mut failures, &lease, receipt,
+        crate::mount_shutdown::RetirementWork::new(lease, receipt).record(
+            &mut failures,
             |returned: &u64| -> (id: u64) ensures id == *returned { *returned },
-            || -> (error: u64) ensures error == mismatch { mismatch },
+            |_: &u64| -> (error: u64) ensures error == mismatch { mismatch },
         );
         proof {
             let current = expected[current_index as int];

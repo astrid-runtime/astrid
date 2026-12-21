@@ -862,15 +862,15 @@ async fn retire_mount_snapshot(
 ) -> Result<(), String> {
     let mut failures = Vec::new();
     let mut next = 0;
-    while let Some((id, retirement)) = leases.next_retirement(&mut next, |lease| {
-        (lease.issued.scope.id, retire_lease(Some(kernel), lease))
+    use lease_authority::shutdown::RetirementWork;
+    while let Some(work) = leases.next_retirement(&mut next, |lease| {
+        RetirementWork::new(lease.issued.scope.id, retire_lease(Some(kernel), lease))
     }) {
-        lease_authority::shutdown::record_checked_retirement(
+        let (id, retirement) = work.into_parts();
+        RetirementWork::new(id, retirement.await).record(
             &mut failures,
-            &id,
-            retirement.await,
             |receipt| receipt.mount_id,
-            || format!("storage mount {id} retirement returned a different identity"),
+            |id| format!("storage mount {id} retirement returned a different identity"),
         );
     }
     lease_authority::shutdown::finish_retirement(failures, |errors| errors.join("; "))
