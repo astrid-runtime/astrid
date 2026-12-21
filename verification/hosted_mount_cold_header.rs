@@ -9,6 +9,41 @@ pub(super) struct ColdMountHeader<'a> {
     pub(super) overlay: &'a crate::overlay::OverlayMap,
 }
 
+pub(super) open spec fn retained_projection_read<Check>(
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>, version: crate::ObjectFormatVersion, check: Check,
+    address: crate::ObjectId, head: crate::delta_chain::Head,
+) -> bool
+    where Check: Fn(&[u8]) -> Option<()> + Copy,
+{
+    recovered.records@.contains_key(address)
+        && crate::projection_record::valid(&recovered.records@[address], version,
+            crate::projection_record::ROOT_LABEL, check, Ok(head))
+}
+
+pub(super) open spec fn retained_projection_chain<Check>(
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>, version: crate::ObjectFormatVersion, check: Check,
+    chain: crate::delta_chain::Chain, end: Option<crate::ObjectId>,
+) -> bool
+    where Check: Fn(&[u8]) -> Option<()> + Copy,
+{
+    &&& (forall|i: int| 0 <= i < chain.newest_first@.len() ==> {
+        let row = #[trigger] chain.newest_first@[i];
+        let previous = if i + 1 < chain.newest_first@.len() {
+            Some(chain.newest_first@[i + 1].object)
+        } else { end };
+        retained_projection_read(recovered, version, check, row.object,
+            crate::delta_chain::Head::Delta {
+                previous, depth: row.depth, delta_bytes: row.delta_bytes,
+                mutations: row.mutations, totals: row.totals,
+            })
+    })
+    &&& match end {
+        Some(address) => retained_projection_read(recovered, version, check,
+            address, crate::delta_chain::Head::Checkpoint { tree: chain.tree, totals: chain.totals }),
+        None => chain.tree.is_none() && crate::delta_chain::zero(chain.totals),
+    }
+}
+
 fn decode_cold_projection_head<Check>(
     record: &crate::ObjectRecord, version: crate::ObjectFormatVersion, check: Check,
 ) -> (out: Result<crate::delta_chain::Head, String>)
@@ -50,6 +85,8 @@ pub(super) fn capture_cold_mount_header<'a, Capture, Check>(
         vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
         vstd::std_specs::btree::btree_map_inv(&recovered.records),
         forall|key: &[u8]| #[trigger] check.requires((key,)),
+        recovered.records@.contains_key(component),
+        *record == recovered.records@[component],
         forall|chain: crate::delta_chain::Chain| capture.requires((root, component, record, chain)),
         forall|chain: crate::delta_chain::Chain, value: ColdMountHeader<'a>|
             #[trigger] capture.ensures((root, component, record, chain), Ok(value))
@@ -60,8 +97,9 @@ pub(super) fn capture_cold_mount_header<'a, Capture, Check>(
     ensures
         out matches Ok(header) ==> header.root == root && header.component == component
             && header.overlay == overlay
-            && exists|chain: crate::delta_chain::Chain|
+            && exists|chain: crate::delta_chain::Chain, end: Option<crate::ObjectId>|
                 #[trigger] capture.ensures((root, component, record, chain), Ok(header))
+                && #[trigger] retained_projection_chain(recovered, version, check, chain, end)
                 && (chain.newest_first@.len() > 0 ==> chain.newest_first@[0].object == component),
         out matches Err(error) ==> error == malformed_header
             || error == capture_error && exists|chain: crate::delta_chain::Chain|
@@ -71,12 +109,10 @@ pub(super) fn capture_cold_mount_header<'a, Capture, Check>(
         requires vstd::std_specs::btree::btree_map_inv(&recovered.records),
             vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
             forall|key: &[u8]| #[trigger] check.requires((key,)),
+        ensures out matches Ok(head) ==> retained_projection_read(
+            recovered, version, check, address, head),
     {
-        if address == component {
-            decode_cold_projection_head(record, version, check)
-        } else {
-            decode_retained_projection_at(recovered, address, version, check)
-        }
+        decode_retained_projection_at(recovered, address, version, check)
     };
     let chain = match crate::delta_chain::walk(owner, component, load) {
         Ok(chain) => chain,
@@ -85,9 +121,23 @@ pub(super) fn capture_cold_mount_header<'a, Capture, Check>(
     proof {
         let end = choose|end: Option<crate::ObjectId>|
             #[trigger] crate::delta_chain::complete(owner, component, chain, end, load);
+        assert forall|i: int| 0 <= i < chain.newest_first@.len() implies {
+            let row = #[trigger] chain.newest_first@[i];
+            let previous = if i + 1 < chain.newest_first@.len() {
+                Some(chain.newest_first@[i + 1].object)
+            } else { end };
+            retained_projection_read(recovered, version, check, row.object,
+                crate::delta_chain::Head::Delta {
+                    previous, depth: row.depth, delta_bytes: row.delta_bytes,
+                    mutations: row.mutations, totals: row.totals,
+                })
+        } by {
+            crate::delta_chain::at(owner, component, chain.newest_first@, end, load, i);
+        }
         if chain.newest_first@.len() > 0 {
             crate::delta_chain::at(owner, component, chain.newest_first@, end, load, 0);
         }
+        assert(retained_projection_chain(recovered, version, check, chain, end));
     }
     capture(root, component, record, chain)
 }
