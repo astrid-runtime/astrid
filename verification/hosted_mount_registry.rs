@@ -122,7 +122,7 @@ fn first_lookup_after_confirmed_retirement(
 }
 
 /// Use the native management selectors without allowing an absent lease to enter work.
-fn refuse_absent_boot_management(lookup:Result<Option<u64>,u8>,missing:u8)
+pub(super) fn refuse_absent_boot_management(lookup:Result<Option<u64>,u8>,missing:u8)
     -> (out:(Result<u64,u8>,Result<(u64,()),u8>,Result<crate::mount_retirement::SealedLease<u64>,u8>))
     requires lookup.is_err() || lookup == Ok(None),
     ensures out == match lookup {
@@ -246,7 +246,7 @@ fn recovered_mount_authority_keeps_the_inspected_store(
     Ok((store,held,endpoint,published,first))
 }
 
-fn first_lookup_on_fresh_authority<W>(
+pub(super) fn first_lookup_on_fresh_authority<W>(
     watermark: W, first_key: &u128,
 ) -> (out: Result<(W,Option<u64>),u8>)
     requires vstd::laws_cmp::obeys_cmp::<u128>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u128>(),

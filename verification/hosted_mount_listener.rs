@@ -267,6 +267,44 @@ fn confirm_registry_after_joined_exit<T,Select,Wait>(
 }
 
 /// Normal listener exit can authorize retirement after the selected work drains.
+fn refuse_confirmed_mount_after_joined_restart<T,Select,Wait>(
+    next: Option<T>, transport: &mut Option<(u64,u64)>, lease: &u64,
+    select: Select, wait: Wait, id: u128, endpoint_matches: bool,
+    callbacks: &crate::runtime_work_state::State, connections: &crate::runtime_work_state::State,
+    callback_matches: bool, connection_matches: bool, refused: u8, replaced: u8,
+    entries: std::collections::BTreeMap<u128,u64>, registry: u64, guard: u64,
+    boot_watermark: Result<(u64,u64),u8>, missing: u8,
+) -> (out: Result<(Result<u64,u8>,Result<(u64,()),u8>,Result<crate::mount_retirement::SealedLease<u64>,u8>),u8>)
+    where Select: FnOnce(&u64) -> u64, Wait: FnOnce(u64) -> Result<(),()>,
+    requires vstd::std_specs::btree::btree_map_inv(&entries),
+        vstd::laws_cmp::obeys_cmp::<u128>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u128>(),
+        select.requires((lease,)),
+        forall|channel: u64| #[trigger] select.ensures((lease,),channel)
+            ==> wait.requires((channel,)),
+        forall|channel: u64, observation: Result<(),()>|
+            #[trigger] wait.ensures((channel,),observation) && observation.is_err()
+            ==> (*old(transport) matches Some((_,sender)) && channel == sender),
+    ensures *final(transport) == if next.is_none() {None} else {*old(transport)},
+        out.is_ok() ==> out == Ok((Err(missing),Err(missing),Err(missing)))
+            && entries@.get(id) == Some(*lease) && registry == guard && boot_watermark.is_ok()
+            && next.is_none() && endpoint_matches && callback_matches && connection_matches
+            && callbacks.parts() == (true,0usize) && connections.parts() == (true,0usize),
+        (next.is_some() || old(transport).is_none() || !endpoint_matches
+            || !callback_matches || !connection_matches || callbacks.parts() != (true,0usize)
+            || connections.parts() != (true,0usize)) ==> out == Err(refused),
+{
+    let (retired_table,retired) = confirm_registry_after_joined_exit(
+        next,transport,lease,select,wait,id,endpoint_matches,callbacks,connections,
+        callback_matches,connection_matches,refused,replaced,entries,registry,guard,
+    )?;
+    assert(retired == id && !retired_table@.contains_key(retired));
+    let (_,lookup) = crate::hosted_mount_registry::first_lookup_on_fresh_authority(
+        boot_watermark?,&retired,
+    )?;
+    Ok(crate::hosted_mount_registry::refuse_absent_boot_management(Ok(lookup),missing))
+}
+
+/// Normal listener exit can authorize retirement after the selected work drains.
 fn joined_listener_and_work_authorize_retirement<T,Wait>(
     next:Option<T>,transport:&mut Option<(u64,u64)>,lease:&u64,wait:Wait,
     gates:(&crate::runtime_work_state::State,&crate::runtime_work_state::State),
