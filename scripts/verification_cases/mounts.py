@@ -263,6 +263,15 @@ def defects():
             ),
         ),
         (
+            "keyed shutdown sealing drops the selected allocations",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
+            lambda text: replace_once(
+                text,
+                "    let sealed = prepare_retirement(leases, seal);\n    assert forall",
+                "    let sealed = prepare_retirement(Vec::new(), seal);\n    assert forall",
+            ),
+        ),
+        (
             "mount shutdown retains a row from outside the guarded observation interval",
             Path("verification/hosted_mount_shutdown.rs"),
             lambda text: replace_once(

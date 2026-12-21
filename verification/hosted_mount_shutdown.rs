@@ -383,25 +383,12 @@ fn select_guarded_shutdown_mounts<L: Copy, Seal: Fn(&L)>(
             )?
         },
     )??;
-    let allocations = crate::mount_shutdown::snapshot_allocations(
-            selected.as_slice(),
-            |lease: &L| -> (retained: L) ensures retained == *lease { *lease },
-    );
-    assert forall|i: int| 0 <= i < allocations@.len()
-        implies seal.requires((&allocations@[i],)) by {
-        assert(allocations@[i] == rows@[i].1);
-    };
-    let sealed = crate::mount_shutdown::select_and_seal(
-        allocations,
-        |snapshot: Vec<L>| -> (out: Vec<L>) ensures out == snapshot { snapshot },
+    let sealed = crate::mount_shutdown::seal_keyed_snapshot(
+        selected.as_slice(),
+        |lease: &L| -> (retained: L) ensures retained == *lease { *lease },
         seal,
     );
     proof {
-        assert forall|i: int| 0 <= i < rows@.len() implies
-            #[trigger] seal.ensures((&rows@[i].1,), ()) by {
-            assert(sealed.entries()[i] == rows@[i].1);
-            assert(seal.ensures((&sealed.entries()[i],), ()));
-        };
         let ghost live = mount_snapshot_at(initial, published, commits, last);
         let ghost keys = rows@.map_values(|row: (u128, L)| row.0);
         assert forall|i: int| 0 <= i < rows@.len() implies

@@ -846,11 +846,9 @@ pub(crate) async fn drain_shutdown_mounts(
             "mount shutdown could not validate the live registry snapshot".into(),
         )
     })?;
-    let leases = lease_authority::shutdown::snapshot_allocations(&snapshot, Arc::clone);
-    let sealed =
-        lease_authority::shutdown::select_and_seal(leases, std::convert::identity, |lease| {
-            StorageMountLeaseState::seal_callbacks(lease);
-        });
+    let sealed = lease_authority::shutdown::seal_keyed_snapshot(&snapshot, Arc::clone, |lease| {
+        StorageMountLeaseState::seal_callbacks(lease);
+    });
     retire_mount_snapshot(kernel, sealed)
         .await
         .map_err(astrid_storage::StorageError::Internal)

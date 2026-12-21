@@ -438,8 +438,36 @@ pub(crate) fn snapshot_allocations<'a, K, L, Retain>(
     leases
 }
 
-/// Seal exactly the mounts returned by the kernel's snapshot adapter.
+/// Project and seal the exact allocations in the guarded keyed rows.
 #[cfg(any(not(target_family = "wasm"), verus_keep_ghost))]
+pub(crate) fn seal_keyed_snapshot<'a, K, L, Retain, Seal>(
+    rows: &'a [(K, L)], retain: Retain, seal: Seal,
+) -> (sealed: SealedSnapshot<L>)
+    where Retain: Fn(&'a L) -> L, Seal: Fn(&L),
+    requires
+        forall|lease: &'a L| retain.requires((lease,)),
+        forall|lease: &'a L, out: L| #[trigger] retain.ensures((lease,), out) ==> out == *lease,
+        forall|i: int| 0 <= i < rows@.len() ==> seal.requires((&rows@[i].1,)),
+    ensures
+        sealed.entries().len() == rows@.len(),
+        forall|i: int| 0 <= i < rows@.len() ==> #[trigger] sealed.entries()[i] == rows@[i].1,
+        forall|i: int| 0 <= i < rows@.len() ==> seal.ensures((&rows@[i].1,), ()),
+{
+    let leases = snapshot_allocations(rows, retain);
+    assert forall|i: int| 0 <= i < leases@.len() implies seal.requires((&leases@[i],)) by {
+        assert(leases@[i] == rows@[i].1);
+    };
+    let sealed = prepare_retirement(leases, seal);
+    assert forall|i: int| 0 <= i < rows@.len() implies
+        #[trigger] seal.ensures((&rows@[i].1,), ()) by {
+        assert(sealed.entries()[i] == rows@[i].1);
+        assert(seal.ensures((&sealed.entries()[i],), ()));
+    };
+    sealed
+}
+
+/// Seal exactly the mounts returned by a modeled snapshot adapter.
+#[cfg(verus_keep_ghost)]
 pub(crate) fn select_and_seal<K, L, Snapshot: FnOnce(K) -> Vec<L>, Seal: Fn(&L)>(
     kernel: K,
     snapshot: Snapshot,
