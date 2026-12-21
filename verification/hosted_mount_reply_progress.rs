@@ -325,6 +325,38 @@ spec fn mount_peer_drained(
     }
 }
 
+// The same peer may consume bytes on either side of a daemon restart.
+// The adapter preserves its cursor across boot. Ordered reads ending at
+// EOF reconstruct the admitted prefix, even if either read window is empty.
+proof fn mount_peer_reads_across_restart(
+    admitted: Seq<u8>, before: Seq<Seq<u8>>, before_offsets: Seq<int>,
+    after: Seq<Seq<u8>>, after_offsets: Seq<int>, stream: u64, peer: u64,
+)
+    requires
+        before_offsets.len() == before.len() + 1,
+        before_offsets[0] == 0,
+        forall|i: int| 0 <= i < before_offsets.len() ==>
+            0 <= #[trigger] before_offsets[i] <= admitted.len(),
+        forall|i: int| 0 <= i < before.len() ==> {
+            let bytes = #[trigger] before[i];
+            &&& before_offsets[i + 1] == before_offsets[i] + bytes.len()
+            &&& bytes == admitted.subrange(before_offsets[i], before_offsets[i + 1])
+        },
+        mount_peer_drained(stream, peer, admitted, after, after_offsets),
+        before_offsets[before.len() as int] == after_offsets[0],
+    ensures
+        stream == peer,
+        mount_peer_bytes(before, before.len()) + mount_peer_bytes(after, after.len())
+            == admitted,
+{
+    broadcast use vstd::seq::group_seq_lemmas;
+    concatenate_mount_peer_reads(admitted, before, before_offsets, before.len());
+    concatenate_mount_peer_reads(admitted, after, after_offsets, after.len());
+    let split = after_offsets[0];
+    assert(admitted.subrange(0, split) + admitted.subrange(split, admitted.len() as int)
+        =~= admitted);
+}
+
 fn close_mount_reply_with_peer_eof<Close>(
     callbacks: &mut State, connections: &mut State,
     accepted: crate::hosted_mount_listener::AcceptedMountStream,
