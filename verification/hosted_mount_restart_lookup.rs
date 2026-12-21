@@ -211,12 +211,27 @@ fn install_restart_mount_from_pending_map<Insert,Start>(
             old(pending)@.insert(request_id,crate::mount_reservation::Reservation::Closed)
         } else { old(pending)@ },
 {
-    let Some(entry) = crate::mount_reservation::pending_mount_entry(pending,&request_id) else {
-        return Err(1);
-    };
-    install_restart_mount_with_writer(
-        reserved,request_id,requester,candidate,entry,live_registry,guard_registry,request_registry,insert,start,
-    )
+    let Some(reserved_id) = reserved? else { return Err(1); };
+    if reserved_id != request_id || candidate.1 != requester {
+        return Err(2);
+    }
+    let selected = crate::mount_reservation::bind_registry_writer(
+        live_registry,guard_registry,
+        |table: &u64, guard: &u64| -> (same: bool) ensures same == (*table == *guard),
+        { *table == *guard },
+        |table: u64, guard: u64| -> (bound: (u64,u64)) ensures bound == (table,guard),
+        { (table,guard) },
+    );
+    let Some((table,_)) = selected else { return Err(3); };
+    match crate::mount_reservation::publish_from_pending(
+        pending,&request_id,candidate.0 == request_id,table == request_registry,candidate,
+        |source: &u64| -> (same: bool) ensures same == (*source == requester),
+        { *source == requester },
+        insert,start,
+    ) {
+        Ok(()) => Ok(()),
+        Err(_) => Err(2),
+    }
 }
 
 /// Feed a rooted advancing CAS into publication using the exact accepted successor.

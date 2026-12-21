@@ -231,6 +231,33 @@ pub(crate) fn publish_scoped<R, L, Requester, Insert, Start>(
     out
 }
 
+/// Select and consume a single pending entry while the registry writer is held.
+pub(crate) fn publish_from_pending<K: Ord,R,L,Requester,Insert,Start>(
+    pending: &mut std::collections::BTreeMap<K,Reservation<R>>, id: &K,
+    same_mount: bool, same_registry: bool, candidate: L, same_requester: Requester,
+    insert: Insert, start: Start,
+) -> (out: Result<(),L>)
+    where Requester: FnOnce(&R) -> bool, Insert: FnOnce(&L), Start: FnOnce(L),
+    requires vstd::std_specs::btree::btree_map_inv(old(pending)),
+        vstd::laws_cmp::obeys_cmp::<K>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<K>(),
+        forall|requester: &R| old(pending)@.get(*id) == Some(Reservation::Preparing(*requester))
+            ==> #[trigger] same_requester.requires((requester,)),
+        insert.requires((&candidate,)),
+        insert.ensures((&candidate,),()) ==> start.requires((candidate,)),
+    ensures vstd::std_specs::btree::btree_map_inv(final(pending)),
+        out.is_ok() ==> same_mount && same_registry
+            && (old(pending)@.get(*id) matches Some(Reservation::Preparing(requester))
+                && same_requester.ensures((&requester,),true))
+            && insert.ensures((&candidate,),()) && start.ensures((candidate,),()),
+        out.is_err() ==> out == Err(candidate),
+        final(pending)@ == if out.is_ok() {
+            old(pending)@.insert(*id,Reservation::Closed)
+        } else { old(pending)@ },
+{
+    let entry = pending_mount_entry(pending,id);
+    publish_scoped(entry,same_mount,same_registry,candidate,same_requester,insert,start)
+}
+
 /// A prepared listener may be installed only with both lifecycle channels
 /// belonging to the lease selected for publication.
 #[cfg(any(unix, windows, verus_keep_ghost))]

@@ -230,8 +230,9 @@ impl<'a> Issue<'a> {
         let Some((reservations, live)) = kernel.storage_mounts.bind_writer(&mut pending) else {
             return Err(listener);
         };
-        super::lease_authority::reservation::publish_scoped(
-            super::lease_authority::reservation::pending_mount_entry(reservations, &self.id),
+        super::lease_authority::reservation::publish_from_pending(
+            reservations,
+            &self.id,
             same_mount,
             same_registry,
             (Arc::clone(state), listener),
