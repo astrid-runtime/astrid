@@ -710,16 +710,19 @@ fn profile_resolution_retries_stale_attempts_until_the_first_terminal_observatio
     let attempts = std::cell::Cell::new(0);
     let result = super::policy_snapshot::resolve_current_profile(
         &caller,
-        |selected| {
+        0,
+        |selected, index| {
             assert_eq!(selected, &caller);
+            assert_eq!(index, attempts.get());
             let attempt = attempts.get();
             attempts.set(attempt + 1);
             match attempt {
-                0 | 1 => Ok(None),
+                0 | 1 => Ok((index + 1, None)),
                 2 => Err("profile load failed"),
                 _ => panic!("a terminal load failure must not be retried"),
             }
         },
+        vstd::prelude::Ghost::assume_new(),
         vstd::prelude::Ghost::assume_new(),
     );
     let result: Result<(), &str> = result;

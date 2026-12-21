@@ -619,6 +619,7 @@ pub(super) struct RestartMountAdmission<'a> {
     pub(super) capture: RestartDirectory,
     pub(super) before_policy: RestartDirectory,
     pub(super) profiles: std::collections::BTreeMap<u64,&'a RestartProfile<'a>>,
+    pub(super) stale_load: Option<RestartProfileLoad<'a>>,
     pub(super) cache_miss: Option<RestartProfileLoad<'a>>,
     pub(super) retiring: bool,
     pub(super) after_policy: RestartDirectory,
@@ -633,6 +634,10 @@ impl RestartMountAdmission<'_> {
             && vstd::std_specs::btree::btree_map_inv(&self.profiles)
             && (forall|caller:u64| #[trigger] self.profiles@.contains_key(caller)
                 ==> self.profiles@[caller].groups.ready())
+            && (self.stale_load matches Some(stale) ==>
+                vstd::std_specs::btree::btree_map_inv(&stale.profiles)
+                && vstd::std_specs::btree::btree_map_inv(&stale.loads)
+                && (forall|caller:u64| #[trigger] stale.loads@.get(caller) != Some(stale.ticket)))
             && (self.cache_miss matches Some(miss) ==>
                 vstd::std_specs::btree::btree_map_inv(&miss.profiles)
                 && vstd::std_specs::btree::btree_map_inv(&miss.loads)
@@ -772,29 +777,59 @@ fn admit_restart_mount(
             ensures valid == restart_binding_matches(expected,admission.before_policy@.get(*alias)),
         { restart_uid_is_bound(&admission.before_policy,alias,expected) },
     ) { return Err(admission.denied); }
-    let hit = profile_policy_snapshot::snapshot_cached_profile(
-        &admission.profiles,&caller,
-        |held: &std::collections::BTreeMap<u64,&RestartProfile<'_>>, alias: &u64|
-            -> (out: Option<&&RestartProfile<'_>>)
-            requires held == &admission.profiles, *alias == caller,
-            ensures held@.get(*alias) == match out { Some(value) => Some(*value), None => None },
-        { held.get(alias) },
-        |found: &&RestartProfile<'_>| -> (retained: &RestartProfile<'_>)
-            ensures retained == *found,
-        { *found },
-        Ghost(admission.profiles@.get(caller)),
-        Ghost(|selected: &RestartProfile<'_>,retained: &RestartProfile<'_>| selected == retained),
-    );
-    let selected = match hit {
-        Some(profile) => Some(profile),
-        None => match &admission.cache_miss {
-            Some(miss) => restart_publish_loaded_profile(
-                &miss.profiles,&miss.loads,caller,miss.ticket,miss.loaded,
-            ),
-            None => None,
+    let profile = profile_policy_snapshot::resolve_current_profile(
+        &caller,false,
+        |alias: &u64,retried: bool| -> (out: Result<(bool,Option<&RestartProfile<'_>>),u8>)
+            requires *alias == caller,
+                admission.stale_load matches Some(stale) ==> stale.loads@.get(*alias) != Some(stale.ticket),
+            ensures match out {
+                Ok((next,None)) => !retried && next,
+                Ok((_,Some(profile))) => admission.selected_profile(*alias) == Some(profile),
+                Err(error) => error == admission.denied && admission.selected_profile(*alias).is_none(),
+            },
+        {
+            if !retried {
+                if let Some(stale) = &admission.stale_load {
+                    let rejected = restart_publish_loaded_profile(
+                        &stale.profiles,&stale.loads,*alias,stale.ticket,stale.loaded,
+                    );
+                    assert(rejected.is_none());
+                    return Ok((true,rejected));
+                }
+            }
+            let hit = profile_policy_snapshot::snapshot_cached_profile(
+                &admission.profiles,alias,
+                |held: &std::collections::BTreeMap<u64,&RestartProfile<'_>>, routed: &u64|
+                    -> (out: Option<&&RestartProfile<'_>>)
+                    requires held == &admission.profiles, *routed == *alias,
+                    ensures held@.get(*routed) == match out { Some(value) => Some(*value), None => None },
+                { held.get(routed) },
+                |found: &&RestartProfile<'_>| -> (retained: &RestartProfile<'_>)
+                    ensures retained == *found,
+                { *found },
+                Ghost(admission.profiles@.get(*alias)),
+                Ghost(|selected: &RestartProfile<'_>,retained: &RestartProfile<'_>| selected == retained),
+            );
+            let selected = match hit {
+                Some(profile) => Some(profile),
+                None => match &admission.cache_miss {
+                    Some(miss) => restart_publish_loaded_profile(
+                        &miss.profiles,&miss.loads,*alias,miss.ticket,miss.loaded,
+                    ),
+                    None => None,
+                },
+            };
+            match selected {
+                Some(profile) => Ok((retried,Some(profile))),
+                None => Err(admission.denied),
+            }
         },
-    };
-    let Some(profile) = selected else { return Err(admission.denied); };
+        Ghost(|_: bool| true),
+        Ghost(|out: Result<&RestartProfile<'_>,u8>| out == match admission.selected_profile(caller) {
+            Some(profile) => Ok(profile),
+            None => Err(admission.denied),
+        }),
+    )?;
     let (profile,groups) = profile_policy_snapshot::bind_profile_groups(
         &profile,
         |resolved: &&RestartProfile<'_>| -> (retained: &RestartProfile<'_>)

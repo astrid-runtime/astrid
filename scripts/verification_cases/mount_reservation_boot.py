@@ -8,14 +8,23 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart cache treats an invalidated load attempt as terminal",
+            Path("verification/hosted_mount_registry.rs"),
+            lambda text: replace_once(
+                text,
+                "                    return Ok((true,rejected));",
+                "                    return Err(admission.denied);",
+            ),
+        ),
+        (
             "restart admission discards the cold-cache publication result",
             Path("verification/hosted_mount_registry.rs"),
             lambda text: replace_once(
                 text,
-                "            Some(miss) => restart_publish_loaded_profile(\n"
-                "                &miss.profiles,&miss.loads,caller,miss.ticket,miss.loaded,\n"
-                "            ),",
-                "            Some(_miss) => None,",
+                "                    Some(miss) => restart_publish_loaded_profile(\n"
+                "                        &miss.profiles,&miss.loads,*alias,miss.ticket,miss.loaded,\n"
+                "                    ),",
+                "                    Some(_miss) => None,",
             ),
         ),
         (

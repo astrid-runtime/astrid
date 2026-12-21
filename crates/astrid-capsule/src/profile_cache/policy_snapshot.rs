@@ -33,27 +33,38 @@ pub(super) fn snapshot_cached_profile<'a,Table,K,P: 'a,Out,Get,Snapshot>(
 /// Return the first completed observation for this caller. A stale load
 /// returns no snapshot and the next attempt obtains fresh cache views.
 #[verifier::exec_allows_no_decreases_clause]
-pub(super) fn resolve_current_profile<K,Out,E,Attempt>(
-    caller: &K, attempt: Attempt, Ghost(completed): Ghost<spec_fn(Result<Out,E>) -> bool>,
+pub(super) fn resolve_current_profile<K,S,Out,E,Attempt>(
+    caller: &K, initial: S, attempt: Attempt,
+    Ghost(valid): Ghost<spec_fn(S) -> bool>,
+    Ghost(completed): Ghost<spec_fn(Result<Out,E>) -> bool>,
 ) -> (out: Result<Out,E>)
-    where Attempt: Fn(&K) -> Result<Option<Out>,E>,
-    requires attempt.requires((caller,)),
-        forall|value: Out| #[trigger] attempt.ensures((caller,),Ok(Some(value)))
+    where Attempt: Fn(&K,S) -> Result<(S,Option<Out>),E>,
+    requires valid(initial),
+        forall|state:S| valid(state) ==> #[trigger] attempt.requires((caller,state)),
+        forall|state:S,next:S,value:Out| valid(state)
+            && #[trigger] attempt.ensures((caller,state),Ok((next,Some(value))))
             ==> completed(Ok(value)),
-        forall|error: E| #[trigger] attempt.ensures((caller,),Err(error))
+        forall|state:S,next:S| valid(state) && #[trigger] attempt.ensures((caller,state),Ok((next,None)))
+            ==> valid(next),
+        forall|state:S,error:E| valid(state) && #[trigger] attempt.ensures((caller,state),Err(error))
             ==> completed(Err(error)),
     ensures completed(out),
 {
+    let mut state = initial;
     loop
-        invariant attempt.requires((caller,)),
-            forall|value: Out| #[trigger] attempt.ensures((caller,),Ok(Some(value)))
+        invariant valid(state),
+            forall|s:S| valid(s) ==> #[trigger] attempt.requires((caller,s)),
+            forall|s:S,next:S,value:Out| valid(s)
+                && #[trigger] attempt.ensures((caller,s),Ok((next,Some(value))))
                 ==> completed(Ok(value)),
-            forall|error: E| #[trigger] attempt.ensures((caller,),Err(error))
+            forall|s:S,next:S| valid(s) && #[trigger] attempt.ensures((caller,s),Ok((next,None)))
+                ==> valid(next),
+            forall|s:S,error:E| valid(s) && #[trigger] attempt.ensures((caller,s),Err(error))
                 ==> completed(Err(error)),
     {
-        match attempt(caller) {
-            Ok(Some(value)) => return Ok(value),
-            Ok(None) => {},
+        match attempt(caller,state) {
+            Ok((_,Some(value))) => return Ok(value),
+            Ok((next,None)) => state = next,
             Err(error) => return Err(error),
         }
     }

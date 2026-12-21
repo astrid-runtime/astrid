@@ -334,7 +334,8 @@ impl PrincipalProfileCache {
         // would restore authority after its profile fence was removed.
         let result = policy_snapshot::resolve_current_profile(
             principal,
-            |caller| -> ProfileResult<Option<T>> {
+            (),
+            |caller, ()| -> ProfileResult<((), Option<T>)> {
                 let state = self
                     .state
                     .read()
@@ -347,13 +348,14 @@ impl PrincipalProfileCache {
                     vstd::prelude::Ghost::assume_new(),
                     vstd::prelude::Ghost::assume_new(),
                 ) {
-                    return Ok(Some(value));
+                    return Ok(((), Some(value)));
                 }
                 drop(state);
                 let load = self.begin_load(caller);
                 let profile = Arc::new(self.load_profile(caller)?);
-                Ok(self.publish_loaded(profile, &load, &snapshot))
+                Ok(((), self.publish_loaded(profile, &load, &snapshot)))
             },
+            vstd::prelude::Ghost::assume_new(),
             vstd::prelude::Ghost::assume_new(),
         )?;
         #[cfg(test)]
