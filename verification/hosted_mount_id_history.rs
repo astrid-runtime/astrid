@@ -677,7 +677,7 @@ fn read_cold_projected_watermark<'a, Read>(
 // Carry the exact identity from checked retirement into the cold
 // registry, including the first management requests after publication.
 #[verifier::rlimit(20)]
-fn retirement_receipt_binds_cold_management_lookup<Read>(
+fn retirement_receipt_binds_cold_management_lookup<'a, Capture, Read>(
     callbacks: &crate::runtime_work_state::State, connections: &crate::runtime_work_state::State,
     callback_matches: bool, connection_matches: bool, endpoint_matches: bool,
     id: u128, lease: u64, listener: u64, exit: &Result<(), ()>, current: Option<u64>,
@@ -685,7 +685,8 @@ fn retirement_receipt_binds_cold_management_lookup<Read>(
     removed: bool, absent: bool, removal_error: String,
     retired_sequence: u64, namespace: u64, recovered: u64,
     roots: &crate::hosted_recovered_roots::Loaded<u64>, system: u64,
-    recovered_root: crate::RootState, component: crate::ObjectId, missing_root: String, overlay: &crate::overlay::OverlayMap, read: Read,
+    recovered_root: crate::RootState, component: crate::ObjectId, missing_root: String, capture: Capture, read: Read,
+    Ghost(overlay): Ghost<&'a crate::overlay::OverlayMap>,
     Ghost(arena): Ghost<(
         Seq<u8>, Map<crate::ObjectId, crate::ArenaLocation>, crate::root_wire::Scheme,
         crate::ObjectId, crate::ObjectId,
@@ -695,7 +696,8 @@ fn retirement_receipt_binds_cold_management_lookup<Read>(
     admissions: &[(u64, u128, u64, bool)],
     missing: String, revoke_missing: String, stale: String,
 ) -> (out: Result<(Result<u64, String>, Result<u64, String>), String>)
-    where Read: FnOnce(crate::RootState, crate::ObjectId, &[u8]) -> Result<Option<Vec<u8>>, String>,
+    where Capture: FnOnce(crate::RootState, crate::ObjectId) -> ColdMountHeader<'a>,
+        Read: FnOnce(crate::RootState, crate::ObjectId, &[u8]) -> Result<Option<Vec<u8>>, String>,
     requires
         crate::hosted_recovered_roots::retained(roots, arena.0, arena.1, arena.2),
         vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
@@ -707,6 +709,9 @@ fn retirement_receipt_binds_cold_management_lookup<Read>(
                 matches Some(edge) && edge.fields() == (b"kv"@, arena.4, crate::ReferenceKind::Owns))
         },
         component == arena.4,
+        capture.requires((recovered_root, component)),
+        forall|header: ColdMountHeader<'a>| #[trigger] capture.ensures((recovered_root, component), header)
+            ==> header.root == recovered_root && header.component == component && header.overlay == overlay,
         forall|key: &[u8]| key@ == crate::hosted_mount_generation::mount_watermark_address()
             ==> #[trigger] read.requires((recovered_root, component, key)),
         forall|key: &[u8], observed: Result<Option<Vec<u8>>, String>|
@@ -719,7 +724,9 @@ fn retirement_receipt_binds_cold_management_lookup<Read>(
             && ((admissions@[i].1 & 0x3fff_ffff_ffff_ffff)
                 | (((admissions@[i].1 >> 64) & 3) << 62)) == admissions@[i].0 as u128,
     ensures
-        out.is_ok() ==> arena.1.contains_key(component),
+        out.is_ok() ==> arena.1.contains_key(component)
+            && exists|header: ColdMountHeader<'a>| #[trigger] capture.ensures((recovered_root, component), header)
+                && header.overlay == overlay,
         out.is_ok() ==> (roots.history@.get(system) matches Some(entry) && entry.0 == recovered_root),
         out.is_ok() && overlay.value_at(crate::hosted_mount_generation::mount_watermark_address()).is_none()
             ==> exists|key: &[u8]| key@ == crate::hosted_mount_generation::mount_watermark_address()
@@ -764,7 +771,9 @@ fn retirement_receipt_binds_cold_management_lookup<Read>(
     }
     let key = crate::encoding::composite(b"system:control:mount-watermark", b"sequence-v1");
     assert(key@ == crate::hosted_mount_generation::mount_watermark_address());
-    let captured = ColdMountHeader { root: selected_root, component, overlay };
+    let captured = capture(selected_root, component);
+    assert(capture.ensures((recovered_root, component), captured));
+    assert(captured.overlay == overlay);
     let observed = read_cold_projected_watermark(
         &captured, key.as_slice(), read, Ghost(checkpoint_row),
     );

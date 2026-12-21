@@ -41,6 +41,15 @@ def defects():
             ),
         ),
         (
+            "cold management skips capturing the recovered component header",
+            Path("verification/hosted_mount_id_history.rs"),
+            lambda text: replace_once(
+                text,
+                "    let captured = capture(selected_root, component);",
+                "    let captured = capture(selected_root, selected_root.commit);",
+            ),
+        ),
+        (
             "cold management ignores a recovered overlay watermark",
             Path("verification/hosted_mount_id_history.rs"),
             lambda text: replace_once(
