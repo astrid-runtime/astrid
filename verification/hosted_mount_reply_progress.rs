@@ -246,26 +246,27 @@ proof fn concatenate_mount_peer_reads(
     requires
         count <= chunks.len(),
         offsets.len() == chunks.len() + 1,
-        offsets[0] == 0,
         forall|i: int| 0 <= i < offsets.len() ==> 0 <= #[trigger] offsets[i] <= frame.len(),
         forall|i: int| 0 <= i < chunks.len() ==> {
             let chunk = #[trigger] chunks[i];
-            &&& chunk == frame.subrange(offsets[i], offsets[i + 1])
             &&& offsets[i + 1] == offsets[i] + chunk.len()
+            &&& chunk == frame.subrange(offsets[i], offsets[i + 1])
         },
     ensures
-        mount_peer_bytes(chunks, count) == frame.take(offsets[count as int]),
+        offsets[0] <= offsets[count as int],
+        mount_peer_bytes(chunks, count) == frame.subrange(offsets[0], offsets[count as int]),
     decreases count,
 {
     broadcast use vstd::seq::group_seq_lemmas;
     if count == 0 {
-        assert(frame.take(0) =~= Seq::<u8>::empty());
+        assert(frame.subrange(offsets[0], offsets[0]) =~= Seq::<u8>::empty());
     } else {
         let last = (count - 1) as nat;
         concatenate_mount_peer_reads(frame, chunks, offsets, last);
+        assert(offsets[count as int] == offsets[last as int] + chunks[last as int].len());
         assert(chunks[last as int] == frame.subrange(offsets[last as int], offsets[count as int]));
-        assert(frame.take(offsets[last as int]) + chunks[last as int]
-            =~= frame.take(offsets[count as int]));
+        assert(frame.subrange(offsets[0], offsets[last as int]) + chunks[last as int]
+            =~= frame.subrange(offsets[0], offsets[count as int]));
     }
 }
 
@@ -279,7 +280,6 @@ proof fn closed_mount_peer_reads_prefix_then_eof(
         admitted.len() <= frame.len(),
         admitted == frame.take(admitted.len() as int),
         offsets.len() == chunks.len() + 1,
-        offsets[0] == 0,
         forall|i: int| 0 <= i < offsets.len() ==> 0 <= #[trigger] offsets[i] <= admitted.len(),
         forall|i: int| 0 <= i < chunks.len() ==> {
             let bytes = #[trigger] chunks[i];
@@ -291,7 +291,8 @@ proof fn closed_mount_peer_reads_prefix_then_eof(
     ensures
         forall|i: int| 0 <= i < chunks.len() ==>
             #[trigger] chunks[i] == frame.subrange(offsets[i], offsets[i + 1]),
-        eof ==> frame.take(offsets[chunks.len() as int]) == admitted,
+        eof ==> frame.subrange(offsets[0], offsets[chunks.len() as int])
+            == admitted.skip(offsets[0]),
 {
     broadcast use vstd::seq::group_seq_lemmas;
     assert forall|i: int| 0 <= i < chunks.len() implies
@@ -300,17 +301,20 @@ proof fn closed_mount_peer_reads_prefix_then_eof(
         assert(admitted.subrange(offsets[i], offsets[i + 1])
             =~= frame.subrange(offsets[i], offsets[i + 1]));
     }
+    if eof {
+        assert(admitted.skip(offsets[0]) =~= frame.subrange(offsets[0], admitted.len() as int));
+    }
 }
 
 // Correlate the peer observation with the stream closed by the sender.
-// The adapter supplies ordered reads and the offset at the observed EOF.
+// The adapter supplies ordered reads, the existing read cursor and the EOF offset.
+// A retained peer can have already consumed bytes before the replacement starts.
 spec fn mount_peer_drained(
     stream: u64, peer: u64, admitted: Seq<u8>,
     chunks: Seq<Seq<u8>>, offsets: Seq<int>,
 ) -> bool {
     &&& stream == peer
     &&& offsets.len() == chunks.len() + 1
-    &&& offsets[0] == 0
     &&& offsets[chunks.len() as int] == admitted.len()
     &&& forall|i: int| 0 <= i < offsets.len() ==> 0 <= #[trigger] offsets[i] <= admitted.len()
     &&& forall|i: int| 0 <= i < chunks.len() ==> {
@@ -349,8 +353,9 @@ fn close_mount_reply_with_peer_eof<Close>(
             ==> {
                 let wire = frame.prefix@ + frame.body@;
                 &&& close.ensures((accepted.binding().0,), peer)
-                &&& wire.take(offsets[chunks.len() as int]) == out.1@
-                &&& mount_peer_bytes(chunks, chunks.len()) == out.1@
+                &&& wire.subrange(offsets[0], offsets[chunks.len() as int])
+                    == out.1@.skip(offsets[0])
+                &&& mount_peer_bytes(chunks, chunks.len()) == out.1@.skip(offsets[0])
                 &&& forall|i: int| 0 <= i < chunks.len() ==>
                     #[trigger] chunks[i] == wire.subrange(offsets[i], offsets[i + 1])
             },
