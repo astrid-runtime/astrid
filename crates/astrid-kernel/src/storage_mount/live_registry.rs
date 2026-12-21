@@ -195,6 +195,38 @@ mod tests {
         })
     }
 
+    fn snapshot_during_removal(
+        table: &LiveMounts,
+        issues: &super::super::requester_lifecycle::PendingMountIssues,
+        id: StorageMountId,
+        selected: &Lease,
+    ) -> Vec<(StorageMountId, Lease)> {
+        std::thread::scope(|scope| {
+            let guard = issues.lock();
+            let (attempt, attempted) = std::sync::mpsc::channel();
+            let (finished, removed) = std::sync::mpsc::channel();
+            let retirement = scope.spawn(move || {
+                attempt.send(()).unwrap();
+                let guard = issues.lock();
+                finished
+                    .send(table.remove_selected(&guard, &id, selected))
+                    .unwrap();
+            });
+            let timeout = std::time::Duration::from_secs(5);
+            attempted.recv_timeout(timeout).unwrap();
+            let snapshot = table.snapshot(&guard).unwrap();
+            let before_release = removed.try_recv();
+            drop(guard);
+            assert!(matches!(
+                before_release,
+                Err(std::sync::mpsc::TryRecvError::Empty)
+            ));
+            retirement.join().unwrap();
+            assert!(removed.recv_timeout(timeout).unwrap());
+            snapshot
+        })
+    }
+
     #[tokio::test]
     async fn guarded_read_orders_removal_and_retains_its_selected_lease() {
         let temporary = tempfile::tempdir().unwrap();
@@ -263,6 +295,33 @@ mod tests {
         }
 
         revoke_lease(&kernel, &caller, true, id).await.unwrap();
+
+        // The native revoke already drained and cleaned this allocation.
+        // Use an isolated table so this adapter check cannot revive a live lease.
+        let source = Arc::new(Mutex::default());
+        let issues = super::super::requester_lifecycle::PendingMountIssues::with_reservations(
+            Arc::clone(&source),
+        );
+        let isolated = LiveMounts::new(source);
+        {
+            let mut guard = issues.lock();
+            let (_, writer) = isolated.bind_writer(&mut guard).unwrap();
+            writer.publish(id, &observed);
+            writer.publish(neighbor.mount_id, &neighbor_state);
+        }
+        let snapshot = snapshot_during_removal(&isolated, &issues, id, &observed);
+        assert_eq!(snapshot.len(), 2);
+        assert!(
+            snapshot
+                .iter()
+                .any(|(key, lease)| *key == id && Arc::ptr_eq(lease, &observed))
+        );
+        assert!(
+            snapshot.iter().any(
+                |(key, lease)| *key == neighbor.mount_id && Arc::ptr_eq(lease, &neighbor_state)
+            )
+        );
+        assert!(isolated.observe(&id).is_none());
 
         assert_eq!(observed.issued.scope.id, id);
         assert!(table.observe(&id).is_none());
