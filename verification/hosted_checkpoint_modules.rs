@@ -18,6 +18,7 @@ mod hosted_checkpoint_page;
 mod hosted_checkpoint_leaf;
 mod hosted_checkpoint_walk;
 mod hosted_checkpoint_membership;
+mod hosted_mount_checkpoint_path;
 
 #[path = "../crates/astrid-storage/src/kv/tree/checkpoint_window.rs"]
 mod checkpoint_window;

@@ -676,6 +676,7 @@ INPUTS = [
     Path("verification/hosted_checkpoint_record.rs"),
     Path("verification/hosted_checkpoint_walk.rs"),
     Path("verification/hosted_checkpoint_membership.rs"),
+    Path("verification/hosted_mount_checkpoint_path.rs"),
     Path("crates/astrid-storage/src/kv/tree/validation/membership.rs"),
     Path("crates/astrid-storage/src/kv/tree/commit_receipt.rs"),
     Path("crates/astrid-storage/src/kv/tree/mutation_ack.rs"),

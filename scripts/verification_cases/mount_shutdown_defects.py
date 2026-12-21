@@ -144,6 +144,15 @@ def defects():
             ),
         ),
         (
+            "cold checkpoint descent starts at a different root",
+            Path("verification/hosted_mount_cold_header.rs"),
+            lambda text: replace_once(
+                text,
+                "    let (_,slot) = descent::lookup_with_state((),tree,key,read).map_err(|_| ())?;",
+                "    let (_,slot) = descent::lookup_with_state((),None,key,read).map_err(|_| ())?;",
+            ),
+        ),
+        (
             "cold management requests an unrelated checkpoint key",
             Path("verification/hosted_mount_cold_header.rs"),
             lambda text: replace_once(
