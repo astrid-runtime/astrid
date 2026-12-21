@@ -87,31 +87,6 @@ pub(crate) fn confirm_fresh_tables<P, L, PendingEmpty, LiveEmpty>(
     }
 }
 
-/// Construct and confirm fresh tables for the standalone proof consumers.
-#[cfg(verus_keep_ghost)]
-pub(crate) fn initialize_fresh_tables<P,L,NewPending,NewLive,PendingEmpty,LiveEmpty>(
-    new_pending:NewPending,new_live:NewLive,pending_empty:PendingEmpty,live_empty:LiveEmpty,
-) -> (out:Option<(P,L)>)
-    where NewPending:FnOnce()->P, NewLive:FnOnce()->L,
-        PendingEmpty:FnOnce(&P)->bool, LiveEmpty:FnOnce(&L)->bool,
-    requires new_pending.requires(()), new_live.requires(()),
-        forall|pending:P| #[trigger] new_pending.ensures((),pending) ==> pending_empty.requires((&pending,)),
-        forall|live:L| #[trigger] new_live.ensures((),live) ==> live_empty.requires((&live,)),
-    ensures exists|pending:P,live:L| #[trigger] new_pending.ensures((),pending)
-        && #[trigger] new_live.ensures((),live)
-        && confirm_fresh_tables.ensures((pending,live,pending_empty,live_empty),out),
-{
-    let pending=new_pending();
-    let live=new_live();
-    let ghost constructed=(pending,live);
-    let out=confirm_fresh_tables(pending,live,pending_empty,live_empty);
-    proof {
-        assert(new_pending.ensures((),constructed.0) && new_live.ensures((),constructed.1));
-        assert(confirm_fresh_tables.ensures((constructed.0,constructed.1,pending_empty,live_empty),out));
-    }
-    out
-}
-
 /// Initialize both tables from the same reservation source before publication.
 pub(crate) fn initialize_mount_tables_from_source<S,P,L,NewPending,NewLive,PendingEmpty,LiveEmpty>(
     source: &S, new_pending: NewPending, new_live: NewLive,

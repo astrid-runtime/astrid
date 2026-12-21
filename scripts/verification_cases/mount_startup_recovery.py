@@ -876,10 +876,10 @@ def defects():
         Path("verification/hosted_recovery_barrier.rs"),
         lambda text: replace_once(
             text,
-            "    let tables=crate::storage_lease_requester::initialize_fresh_tables(\n"
-            "        new_pending,new_live,pending_empty,live_empty,\n"
+            "    let tables=crate::storage_lease_requester::initialize_mount_tables_from_source(\n"
+            "        &kept,new_pending,new_live,pending_empty,live_empty,\n"
             "    );",
-            "    let tables=Some((new_pending(),new_live()));",
+            "    let tables=Some((new_pending(&kept),new_live(&kept)));",
         ),
     )
     yield (

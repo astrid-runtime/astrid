@@ -515,7 +515,7 @@ fn start_mount_from_retired_volume<S, Boot, Custody, Path, Pending, Live, Kernel
         Open:FnOnce(S)->Result<Boot,crate::group_frontier::CheckpointError<S::Error>>,
         Inspect:FnOnce(&Custody,&Path)->Result<(),crate::group_frontier::CheckpointError<S::Error>>,
         CaptureFloor:FnOnce(&Boot)->Result<Observation,crate::group_frontier::CheckpointError<S::Error>>,
-        NewPending:FnOnce()->Pending, NewLive:FnOnce()->Live,
+        NewPending:FnOnce(&Custody)->Pending, NewLive:FnOnce(&Custody)->Live,
         PendingEmpty:FnOnce(&Pending)->bool, LiveEmpty:FnOnce(&Live)->bool,
         Install:FnOnce((Boot,Custody,Pending,Live,Observation))->Kernel,
         Claim:FnOnce(&Kernel)->Result<Listener,crate::group_frontier::CheckpointError<S::Error>>,
@@ -531,11 +531,11 @@ fn start_mount_from_retired_volume<S, Boot, Custody, Path, Pending, Live, Kernel
         initial.roots_target().0==container && initial.arena_target().0==container
             && initial.wal_target().0==container,
         inspect.requires((&custody,path)),
-        new_pending.requires(()), new_live.requires(()),
-        forall|pending:Pending| #[trigger] new_pending.ensures((),pending) ==> pending_empty.requires((&pending,)),
-        forall|live:Live| #[trigger] new_live.ensures((),live) ==> live_empty.requires((&live,)),
+        new_pending.requires((&custody,)), new_live.requires((&custody,)),
+        forall|pending:Pending| #[trigger] new_pending.ensures((&custody,),pending) ==> pending_empty.requires((&pending,)),
+        forall|live:Live| #[trigger] new_live.ensures((&custody,),live) ==> live_empty.requires((&live,)),
         forall|boot:Boot,pending:Pending,live:Live,observed:Observation|
-            new_pending.ensures((),pending) && new_live.ensures((),live)
+            new_pending.ensures((&custody,),pending) && new_live.ensures((&custody,),live)
                 && #[trigger] capture_floor.ensures((&boot,),Ok(observed)) ==> #[trigger] install.requires(((boot,custody,pending,live,observed),)),
         forall|boot:Boot,pending:Pending,live:Live,kernel:Kernel,observed:Observation|
             #[trigger] install.ensures(((boot,custody,pending,live,observed),),kernel) ==> claim.requires((&kernel,)) && live_from_kernel.requires((&kernel,)),
@@ -596,7 +596,7 @@ fn start_mount_from_retired_volume<S, Boot, Custody, Path, Pending, Live, Kernel
             &&& install.ensures(((boot,custody,pending,live,observed),),kernel)
                 && claim.ensures((&kernel,),Ok(listener)) && configure.ensures((&kernel,),Ok(policy))
                 && select.ensures((&kernel,),bus) && start.ensures((kernel,listener,bus,policy),task)
-                && new_pending.ensures((),pending) && new_live.ensures((),live)
+                && new_pending.ensures((&custody,),pending) && new_live.ensures((&custody,),live)
                 && pending_empty.ensures((&pending,),true) && live_empty.ensures((&live,),true)
                 && open.ensures((s,),Ok(boot))
                 && images(boot)==(initial.roots_target(),initial.canonical_pending()[Target::Roots],
@@ -613,13 +613,13 @@ fn start_mount_from_retired_volume<S, Boot, Custody, Path, Pending, Live, Kernel
     assert(open.ensures((retired,),Ok(boot)));
     let observed=capture_floor(&boot)?;
     assert(startup_floor(observed)==recovered_floor);
-    let tables=crate::storage_lease_requester::initialize_fresh_tables(
-        new_pending,new_live,pending_empty,live_empty,
+    let tables=crate::storage_lease_requester::initialize_mount_tables_from_source(
+        &kept,new_pending,new_live,pending_empty,live_empty,
     );
     let (pending,live,observed)=crate::storage_lease_requester::bind_fresh_mount_authority(
         tables.ok_or(tables_error),observed,
     )?;
-    assert(new_pending.ensures((),pending) && new_live.ensures((),live));
+    assert(new_pending.ensures((&custody,),pending) && new_live.ensures((&custody,),live));
     let kernel=install((boot,kept,pending,live,observed));
     let selected_live=live_from_kernel(&kernel);
     assert(selected_live==live);

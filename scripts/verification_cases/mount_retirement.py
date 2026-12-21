@@ -773,19 +773,10 @@ def defects():
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/requester.rs"),
             lambda text: replace_once(
                 text,
-                "&& confirm_fresh_tables.ensures((pending,live,pending_empty,live_empty),out),",
-                "&& true,",
+                "ensures result.is_some() ==> result == Some((pending, live))",
+                "ensures result.is_some() ==> true",
             ),
             Path("verification/hosted_lease_model.rs"),
-        ),
-        (
-            "mount startup returns fresh tables without checking their emptiness",
-            Path("crates/astrid-kernel/src/storage_mount/lease_authority/requester.rs"),
-            lambda text: replace_once(
-                text,
-                "let out=confirm_fresh_tables(pending,live,pending_empty,live_empty);",
-                "let out=Some((pending,live));",
-            ),
         ),
         (
             "mount retirement ignores the registry slot observation",

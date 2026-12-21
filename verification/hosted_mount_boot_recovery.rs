@@ -914,9 +914,10 @@ pub(crate) fn fresh_mount_ingress_denies_retired_sync(
     )?;
     assert(startup_observation == recovered_root);
     assert(listener == Some(bound_listener));
-    let tables = crate::storage_lease_requester::initialize_fresh_tables(
-        || -> (out: bool) ensures !out { false },
-        || -> (out: HashMap<u128, u64>) ensures hash_map_inv(&out), out@ == Map::empty() {
+    let tables = crate::storage_lease_requester::initialize_mount_tables_from_source(
+        &recovered_root,
+        |_: &(crate::RootState,u64,u64)| -> (out: bool) ensures !out { false },
+        |_: &(crate::RootState,u64,u64)| -> (out: HashMap<u128, u64>) ensures hash_map_inv(&out), out@ == Map::empty() {
             HashMap::new()
         },
         |pending: &bool| -> (out: bool) ensures out == !*pending { !*pending },
