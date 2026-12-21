@@ -188,6 +188,41 @@ fn retire_selected_mount_after_exit<Retire>(
 
 /// Normal listener exit can authorize the carried retirement only after both
 /// selected work gates have drained and the endpoint observation matches.
+fn retire_after_joined_channel_exit<T,Select,Wait,Retire>(
+    next: Option<T>, transport: &mut Option<(u64,u64)>, lease: &u64,
+    select: Select, wait: Wait, id: u128, endpoint_matches: bool,
+    callbacks: &crate::runtime_work_state::State, connections: &crate::runtime_work_state::State,
+    callback_matches: bool, connection_matches: bool, refused: u8, retire: Retire,
+) -> (out: Result<u128,u8>)
+    where Select: FnOnce(&u64) -> u64, Wait: FnOnce(u64) -> Result<(),()>,
+        Retire: FnOnce((u128,u64)) -> Result<u128,u8>,
+    requires select.requires((lease,)),
+        forall|channel: u64| #[trigger] select.ensures((lease,),channel)
+            ==> wait.requires((channel,)),
+        forall|channel: u64, observation: Result<(),()>|
+            #[trigger] wait.ensures((channel,),observation) && observation.is_err()
+            ==> (*old(transport) matches Some((_,sender)) && channel == sender),
+        retire.requires(((id,*lease),)),
+    ensures *final(transport) == if next.is_none() {None} else {*old(transport)},
+        out.is_ok() ==> next.is_none() && endpoint_matches && callback_matches && connection_matches
+            && callbacks.parts() == (true,0usize) && connections.parts() == (true,0usize)
+            && retire.ensures(((id,*lease),),out)
+            && (*old(transport) matches Some((_,sender))
+                && select.ensures((lease,),sender)
+                && exists|observation: Result<(),()>| #[trigger] wait.ensures((sender,),observation)
+                    && observation.is_err()),
+        (next.is_some() || old(transport).is_none() || !endpoint_matches
+            || !callback_matches || !connection_matches || callbacks.parts() != (true,0usize)
+            || connections.parts() != (true,0usize)) ==> out == Err(refused),
+{
+    let listener = joined_listener_exit_uses_selected_channel(next,transport,lease,select,wait);
+    retire_selected_mount_after_exit(
+        listener,*lease,id,endpoint_matches,callbacks,connections,
+        callback_matches,connection_matches,refused,retire,
+    )
+}
+
+/// Normal listener exit can authorize retirement after the selected work drains.
 fn joined_listener_and_work_authorize_retirement<T,Wait>(
     next:Option<T>,transport:&mut Option<(u64,u64)>,lease:&u64,wait:Wait,
     gates:(&crate::runtime_work_state::State,&crate::runtime_work_state::State),
