@@ -56,6 +56,33 @@ pub(crate) fn select_listener_exit<L, R, Select>(lease: &L, select: Select)
     (lease, select(lease))
 }
 
+/// Carry the selected receiver, and only that receiver, into the exit wait.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) struct SelectedListenerExit<L,R> {
+    lease: L,
+    receiver: R,
+}
+
+#[cfg(any(unix, windows, verus_keep_ghost))]
+impl<L,R> SelectedListenerExit<L,R> {
+    pub(crate) closed spec fn binding(self) -> (L,R) { (self.lease,self.receiver) }
+
+    pub(crate) fn new(lease: L, receiver: R) -> (out: Self)
+        ensures out.binding() == (lease,receiver),
+    {
+        Self { lease,receiver }
+    }
+
+    pub(crate) fn begin<Wait,F>(self, wait: Wait) -> (out: (L,F))
+        where Wait: FnOnce(R) -> F,
+        requires wait.requires((self.binding().1,)),
+        ensures out.0 == self.binding().0,
+            wait.ensures((self.binding().1,),out.1),
+    {
+        (self.lease,wait(self.receiver))
+    }
+}
+
 /// Values delivered by the channel do not witness listener exit.
 #[cfg(any(unix, windows, verus_keep_ghost))]
 pub(crate) fn observe_listener_exit<L, V>(

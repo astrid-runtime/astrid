@@ -138,7 +138,7 @@ fn joined_listener_exit_uses_selected_channel<T,Select,Wait>(
 {
     let subject = joined_connections_close_the_listener(next,transport,lease)?;
     let (_,receiver) = crate::mount_retirement::select_listener_exit(lease,select);
-    let observed = wait(receiver);
+    let (subject,observed) = crate::mount_retirement::SelectedListenerExit::new(subject,receiver).begin(wait);
     if observed.is_ok() {
         return None;
     }

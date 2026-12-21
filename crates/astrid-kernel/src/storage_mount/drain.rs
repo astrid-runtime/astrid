@@ -9,7 +9,7 @@ use super::{
 #[cfg(windows)]
 use lease_authority::retirement::EndpointAbsent;
 #[cfg(any(unix, windows))]
-use lease_authority::retirement::ListenerExited;
+use lease_authority::retirement::{ListenerExited, SelectedListenerExit};
 use lease_authority::retirement::{RegistryObservation, SealedLease};
 use std::sync::Arc;
 #[cfg(any(unix, windows))]
@@ -90,10 +90,18 @@ pub(super) async fn wait_for_mount_listener_exit(
 #[cfg(any(unix, windows))]
 pub(super) async fn observe_mount_listener_exit<L>(
     lease: L,
-    mut exit: watch::Receiver<()>,
+    exit: watch::Receiver<()>,
 ) -> ListenerExited<L> {
     // Only sender closure witnesses listener exit. Values carry no evidence.
-    let observation = exit.wait_for(|()| false).await.map_err(|_| ());
+    let (lease, observation) =
+        SelectedListenerExit::new(lease, exit).begin(|mut receiver| async move {
+            receiver
+                .wait_for(|()| false)
+                .await
+                .map(|_| ())
+                .map_err(|_| ())
+        });
+    let observation = observation.await;
     ListenerExited::observe(lease, &observation)
         .expect("a false listener exit predicate cannot observe a successful value")
 }
