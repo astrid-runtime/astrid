@@ -199,7 +199,8 @@ pub(super) open spec fn consistent(map:Map<ObjectId,ArenaLocation>, tail:Option<
     &&& match tail {Some(loc) => tails.contains(loc),None => covered == 0}
 }
 
-#[verifier::rlimit(12)]
+// The full entry point needs headroom for the row and gap invariants.
+#[verifier::rlimit(24)]
 pub(super) fn accept<A:Arena>(map:&BTreeMap<ObjectId,ArenaLocation>, tail:Option<ArenaLocation>,
     covered:u64, measured:u64, arena:&mut A) -> (ok:bool)
     requires btree_map_inv(map),obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
