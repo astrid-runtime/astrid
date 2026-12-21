@@ -24,6 +24,7 @@ async fn exit_with_a_parked_callback_reply() {
     let root = PathBuf::from(std::env::var_os(CHILD_ROOT).unwrap());
     let home = astrid_core::dirs::AstridHome::from_path(root.join("runtime"));
     let kernel = crate::test_kernel_with_home(home).await;
+    crate::kernel_router::admin::seed_operator(&kernel).await;
     let lease = issue_reply_mount(&root, &kernel).await;
     let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
     let gate = Arc::new(WorkerTestGate {
@@ -143,6 +144,7 @@ async fn restart_does_not_resume_a_partially_written_callback_reply() {
     assert!(!kernel.storage_mounts.contains_key(&old.mount_id));
     assert!(kernel.storage_mounts.is_empty());
     assert!(kernel.pending_mount_issues.lock().is_empty());
+    super::restart_tests::assert_stale_mount_management(&kernel, old.mount_id).await;
     assert!(old.resource_path.join(LEASE_MANIFEST_NAME).is_file());
     assert!(
         std::fs::symlink_metadata(&old.callback_path)
@@ -159,6 +161,7 @@ async fn restart_does_not_resume_a_partially_written_callback_reply() {
     let fresh = issue_reply_mount(root, &kernel).await;
     assert_ne!(old.mount_id, fresh.mount_id);
     assert_ne!(old.callback_path, fresh.callback_path);
+    super::restart_tests::assert_stale_mount_management(&kernel, old.mount_id).await;
 
     tokio::time::timeout(timeout, async {
         let mut fresh_peer = local_transport::connect(&fresh.callback_path).await.unwrap();

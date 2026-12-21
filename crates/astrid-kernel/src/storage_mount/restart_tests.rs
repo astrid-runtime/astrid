@@ -434,7 +434,7 @@ async fn assert_mount_sync_through_router(kernel: &Kernel, id: StorageMountId) {
     );
 }
 
-async fn assert_stale_mount_management(kernel: &Arc<Kernel>, old_id: StorageMountId) {
+pub(super) async fn assert_stale_mount_management(kernel: &Arc<Kernel>, old_id: StorageMountId) {
     let missing = format!("storage mount lease {old_id} was not found");
     let live_before: Vec<_> = kernel
         .storage_mounts
