@@ -789,15 +789,6 @@ fn recovered_management_lookup<M,H,I>(
     let (chain,Ghost(end)) =
         walk_indexed_mount_projection(roots,&system,component,version,crate::composite_validation::refusal,
             malformed_header,reader,index,format,hash,identify)?;
-    let chunk = |_: crate::ObjectId, length: u64, record: &crate::ObjectRecord|
-        -> (out: Result<Vec<u8>, ()>)
-        requires vstd::std_specs::btree::btree_map_inv(&roots.records),
-            vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
-        ensures out matches Ok(bytes) ==>
-            crate::hosted_mount_cold_header::retained_chunk_bytes(roots,record,length,maximum,bytes),
-    {
-        crate::hosted_mount_cold_header::read_retained_chunked_value(roots,record,length,maximum,file_version)
-    };
     let load = |id: crate::ObjectId| -> (out: Result<std::sync::Arc<crate::ObjectRecord>, ()>)
         requires crate::hosted_recovered_roots::retained(roots,reader.file.image(),index@,format.scheme),
             vstd::std_specs::btree::btree_map_inv(index),
@@ -808,6 +799,19 @@ fn recovered_management_lookup<M,H,I>(
             && record.same_contents(&roots.records@[id]),
     {
         read_indexed_mount_record(roots,&system,id,reader,index,format,hash,identify)
+    };
+    let chunk = |_: crate::ObjectId, length: u64, record: &crate::ObjectRecord|
+        -> (out: Result<Vec<u8>, ()>)
+        requires vstd::std_specs::btree::btree_map_inv(&roots.records),
+            vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+            forall|id: crate::ObjectId| #[trigger] load.requires((id,)),
+            forall|id: crate::ObjectId,record: std::sync::Arc<crate::ObjectRecord>|
+                #[trigger] load.ensures((id,),Ok(record)) ==> roots.records@.contains_key(id)
+                    && record.same_contents(&roots.records@[id]),
+        ensures out matches Ok(bytes) ==>
+            crate::hosted_mount_cold_header::retained_chunk_bytes(roots,record,length,maximum,bytes),
+    {
+        crate::hosted_mount_cold_header::read_retained_chunked_value(roots,record,length,maximum,file_version,load)
     };
     let replayed = replay_cold_mount_projection(
         &system, component, chain, roots, version, chunked, crate::composite_validation::check, chunk, load,
