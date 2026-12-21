@@ -383,8 +383,7 @@ pub(super) fn native_mount_revocation_receipt<I, V>(
     },
 {
     use crate::mount_retirement::{
-        ListenerExited, RegistryObservation, observe_locked_cleanup_and_acknowledge, confirm_locked_registry_retirement,
-        retire_observed_drain, select_listener_exit,
+        ListenerExited, retire_observed_drain, select_listener_exit,
     };
     let (listener, observed) = select_listener_exit(&listener,
         |_: &u64| -> (observed: &Result<V, ()>) ensures observed == exit { exit });
@@ -417,41 +416,62 @@ pub(super) fn native_mount_revocation_receipt<I, V>(
                     },
                 },
         {
-            let (confirmed, retired) = selected;
-            let ghost expected_error = removal_error;
-            let observe = |table: &u64, guard: &u64, key: &I, allocation: &u64| -> (observation: RegistryObservation)
-                requires *guard == lease, (*key, *allocation) == (id, lease),
-                ensures observation == match current {
-                    None => RegistryObservation::Absent,
-                    Some(other) if other == lease => RegistryObservation::Selected,
-                    Some(_) => RegistryObservation::Replacement,
-                },
-            { RegistryObservation::observe(current, allocation,
-                |left: &u64, right: &u64| -> (matches: bool) ensures matches == (*left == *right) { *left == *right }) };
-            let clean = |table: &u64, guard: &u64, selected: &u64| -> (out: Result<(), String>)
-                requires *guard == lease, *selected == lease, ensures out == cleanup
-            { cleanup };
-            let remove = |table: &u64, guard: &u64, receipt_id: &I, selected: &u64| -> (out: Result<(), String>)
-                requires *guard == lease, (*receipt_id, *selected) == (id, lease),
-                ensures match out { Ok(()) => removed && absent, Err(error) => !(removed && absent) && error == expected_error }
-            {
-                confirm_locked_registry_retirement(
-                    receipt_id, guard, receipt_id, selected,
-                    |table: &I, guard: &u64, key: &I, allocation: &u64| -> (observed: bool)
-                        requires *table == id, *guard == lease, (*key, *allocation) == (id, lease),
-                        ensures observed == removed,
-                    { removed },
-                    |table: &I, guard: &u64, key: &I| -> (observed: bool)
-                        requires *table == id, *guard == lease, *key == id,
-                        ensures observed == absent,
-                    { absent },
-                    || -> (error: String) ensures error == expected_error { removal_error.clone() },
-                    || -> (error: String) ensures error == expected_error { removal_error.clone() },
-                )
-            };
-            observe_locked_cleanup_and_acknowledge(&lease, &lease, confirmed, &retired, observe, replaced, clean, remove)
+            acknowledged_mount_registry_cleanup(selected,current,replaced,cleanup,removed,absent,removal_error)
         },
     )
+}
+
+/// Keep the acknowledged identity through the exact locked registry protocol.
+pub(super) fn acknowledged_mount_registry_cleanup<I>(
+    selected:(I,u64),current:Option<u64>,replaced:String,cleanup:Result<(),String>,
+    removed:bool,absent:bool,removal_error:String,
+) -> (out:Result<I,String>)
+    ensures out == match current {
+        None => Ok(selected.0),
+        Some(other) if other != selected.1 => Err(replaced),
+        Some(_) => match cleanup {
+            Err(error) => Err(error),
+            Ok(()) => if removed && absent {Ok(selected.0)} else {Err(removal_error)},
+        },
+    },
+{
+    use crate::mount_retirement::{RegistryObservation,confirm_locked_registry_retirement,
+        observe_locked_cleanup_and_acknowledge};
+    let (confirmed, retired) = selected;
+    let ghost id = confirmed;
+    let lease = retired;
+    let ghost expected_error = removal_error;
+    let observe = |table: &u64, guard: &u64, key: &I, allocation: &u64| -> (observation: RegistryObservation)
+        requires *guard == lease, (*key, *allocation) == (id, lease),
+        ensures observation == match current {
+            None => RegistryObservation::Absent,
+            Some(other) if other == lease => RegistryObservation::Selected,
+            Some(_) => RegistryObservation::Replacement,
+        },
+    { RegistryObservation::observe(current, allocation,
+        |left: &u64, right: &u64| -> (matches: bool) ensures matches == (*left == *right) { *left == *right }) };
+    let clean = |table: &u64, guard: &u64, selected: &u64| -> (out: Result<(), String>)
+        requires *guard == lease, *selected == lease, ensures out == cleanup
+    { cleanup };
+    let remove = |table: &u64, guard: &u64, receipt_id: &I, selected: &u64| -> (out: Result<(), String>)
+        requires *guard == lease, (*receipt_id, *selected) == (id, lease),
+        ensures match out { Ok(()) => removed && absent, Err(error) => !(removed && absent) && error == expected_error }
+    {
+        confirm_locked_registry_retirement(
+            receipt_id, guard, receipt_id, selected,
+            |table: &I, guard: &u64, key: &I, allocation: &u64| -> (observed: bool)
+                requires *table == id, *guard == lease, (*key, *allocation) == (id, lease),
+                ensures observed == removed,
+            { removed },
+            |table: &I, guard: &u64, key: &I| -> (observed: bool)
+                requires *table == id, *guard == lease, *key == id,
+                ensures observed == absent,
+            { absent },
+            || -> (error: String) ensures error == expected_error { removal_error.clone() },
+            || -> (error: String) ensures error == expected_error { removal_error.clone() },
+        )
+    };
+    observe_locked_cleanup_and_acknowledge(&lease, &lease, confirmed, &retired, observe, replaced, clean, remove)
 }
 
 // Closing before backend admission rejects entry even with a retained lease.

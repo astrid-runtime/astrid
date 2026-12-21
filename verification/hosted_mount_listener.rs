@@ -159,6 +159,50 @@ fn joined_listener_and_work_authorize_retirement<T,Wait>(
     )
 }
 
+/// Follow joined listener authorization through locked registry retirement.
+fn retire_joined_mount<T,Wait>(
+    next:Option<T>,transport:&mut Option<(u64,u64)>,lease:&u64,wait:Wait,
+    gates:(&crate::runtime_work_state::State,&crate::runtime_work_state::State),
+    endpoint_matches:bool,id:u128,current:Option<u64>,drain_error:String,replaced:String,
+    cleanup:Result<(),String>,removed:bool,absent:bool,removal_error:String,
+) -> (out:Result<u128,String>)
+    where Wait:FnOnce(u64)->Result<(),()>,
+    requires next.is_none() && old(transport).is_some() ==> wait.requires((*lease,)),
+        forall|value:Result<(),()>| #[trigger] wait.ensures((*lease,),value) ==> value == Err(()),
+    ensures out == if next.is_none() && old(transport).is_some() && endpoint_matches
+        && gates.0.parts() == (true,0usize) && gates.1.parts() == (true,0usize) {
+        match current {
+            None => Ok(id),
+            Some(other) if other != *lease => Err(replaced),
+            Some(_) => match cleanup {
+                Err(error) => Err(error),
+                Ok(()) => if removed && absent {Ok(id)} else {Err(removal_error)},
+            },
+        }
+    } else {Err(drain_error)},
+{
+    let subject = joined_listener_and_work_authorize_retirement(
+        next,transport,lease,wait,gates,endpoint_matches,id,
+    );
+    let ghost refusal = drain_error;
+    crate::mount_retirement::retire_after_drain(subject,
+        || -> (error:String) ensures error == refusal, {drain_error},
+        |selected:(u128,u64)| -> (result:Result<u128,String>)
+            requires selected == (id,*lease),
+            ensures result == match current {
+                None => Ok(id),
+                Some(other) if other != *lease => Err(replaced),
+                Some(_) => match cleanup {
+                    Err(error) => Err(error),
+                    Ok(()) => if removed && absent {Ok(id)} else {Err(removal_error)},
+                },
+            },
+        {crate::hosted_runtime_work::acknowledged_mount_registry_cleanup(
+            selected,current,replaced,cleanup,removed,absent,removal_error,
+        )},
+    )
+}
+
 // A client can renew before its backend operation runs. The callback
 // or read-only refusal still needs a fresh permit from the same gate.
 fn callback_renewal_requires_admission(
