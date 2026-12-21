@@ -696,6 +696,38 @@ fn publish_mount_under_owning_guard(
     (receipt, after)
 }
 
+// Production claims the preparation before its writer publishes and
+// starts the listener. A failed claim contributes no publication.
+fn record_scoped_mount_publication(
+    pending: &mut crate::mount_reservation::Reservation<u64>,
+    table: u64, guard: u64, key: u128, allocation: u64, requester: u64,
+    same_mount: bool, same_registry: bool,
+    Ghost(before): Ghost<Map<u128, u64>>,
+) -> (out: (Result<(), u64>, Ghost<Map<u128, u64>>))
+    ensures
+        out.0.is_ok() ==> same_mount && same_registry
+            && *old(pending) == crate::mount_reservation::Reservation::Preparing(requester)
+            && *final(pending) is Closed,
+        out.1@ == if out.0.is_ok() { before.insert(key, allocation) } else { before },
+{
+    let result = crate::mount_reservation::publish_scoped(
+        Some(pending), same_mount, same_registry, allocation,
+        |owner: &u64| -> (matches: bool) ensures matches == (*owner == requester)
+        { *owner == requester },
+        |selected: &u64|
+            requires *selected == allocation,
+        {
+            let (_, after) = publish_mount_under_owning_guard(
+                table, guard, guard, key, *selected, Ghost(before),
+            );
+            assert(after@ == before.insert(key, allocation));
+        },
+        |_: u64| (),
+    );
+    let ghost recorded = if result.is_ok() { before.insert(key, allocation) } else { before };
+    (result, Ghost(recorded))
+}
+
 // Bind removal to both the owning reservation lock and the selected row.
 fn registry_remove_under_owning_guard(
     registry: u64, held_registry: u64,
