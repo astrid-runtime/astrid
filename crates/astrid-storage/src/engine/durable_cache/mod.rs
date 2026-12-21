@@ -892,7 +892,7 @@ where
                 vstd::prelude::Ghost::assume_new(),
             ),
         };
-        self.resident_record_bytes = self.resident_record_bytes.saturating_sub(entry.weight);
+        self.resident_record_bytes = trim::debit_record(self.resident_record_bytes, entry.weight);
         self.evictions = self.evictions.saturating_add(1);
     }
 

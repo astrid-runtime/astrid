@@ -120,6 +120,21 @@ pub(super) fn clear_indexed<M>(
     recency.clear();
 }
 
+/// Debit the removed resident's record charge using the same saturation as budget reads.
+pub(super) fn debit_record(before:u64,weight:u64) -> (out:u64)
+    ensures out == super::resident::saturating_bytes(before as int-weight as int),
+        out <= before,
+{
+    before.saturating_sub(weight)
+}
+
+pub(super) proof fn charge_does_not_grow(before:(u64,u64,u64),after:(u64,u64,u64))
+    requires after.0 <= before.0,after.1 <= before.1,after.2 <= before.2,
+    ensures super::resident::saturating_bytes(after.0 as int+after.1 as int+after.2 as int)
+        <= super::resident::saturating_bytes(before.0 as int+before.1 as int+before.2 as int),
+{
+}
+
 /// Remove a specific resident while preserving agreement for every survivor.
 pub(super) fn remove_indexed<M>(
     objects:&mut BTreeMap<ObjectId,CachedObject<M>>,

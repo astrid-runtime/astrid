@@ -558,9 +558,10 @@ fn evict_shared_symmetric(
     physical:&mut BTreeMap<ObjectId,crate::resident::CachedObject<std::collections::BTreeSet<Arc<u64>>>>,
     recency:&mut std::collections::BTreeSet<(u64,ObjectId)>,
     state:super::cache_reads::ReleaseState,
-    id:ObjectId,record:u64,association:u64,
-) -> (out:super::cache_reads::ReleaseState)
+    id:ObjectId,record:u64,association:u64,record_bytes:u64,
+) -> (out:(super::cache_reads::ReleaseState,u64))
     requires btree_map_inv(old(physical)),btree_set_inv(old(recency)),
+        crate::cache_trim::indexed(old(physical)@,old(recency)@),
         obeys_cmp::<Arc<u64>>(),obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
         obeys_cmp::<(u64,ObjectId)>(),obeys_cmp_concrete_eq::<(u64,ObjectId)>(),
         old(physical)@.contains_key(id),old(physical)@[id].weight == record,
@@ -570,10 +571,14 @@ fn evict_shared_symmetric(
             ==> exists|key:Arc<u64>| #[trigger] old(physical)@[id].principals@.contains(key) && *key == p,
     ensures final(physical)@ == old(physical)@.remove(id),
         !final(recency)@.contains((old(physical)@[id].last_access,id)),
-        forall|p:u64| #[trigger] out.0@.contains_key(p) ==> !out.0@[p].entries@.contains_key(id),
-        super::cache_reads::valid_release_state(&out),
+        forall|p:u64| #[trigger] out.0.0@.contains_key(p) ==> !out.0.0@[p].entries@.contains_key(id),
+        crate::cache_trim::indexed(final(physical)@,final(recency)@),
+        super::cache_reads::valid_release_state(&out.0),
+        out.1 == crate::resident::saturating_bytes(record_bytes as int-old(physical)@[id].weight as int),
+        crate::resident::saturating_bytes(out.1 as int+out.0.1.0 as int+out.0.1.2 as int)
+            <= crate::resident::saturating_bytes(record_bytes as int+state.1.0 as int+state.1.2 as int),
 {
-    let removed = crate::resident::remove_with_recency(physical,recency,id).unwrap();
+    let removed = crate::cache_trim::remove_indexed(physical,recency,id).unwrap();
     let members = &removed.principals;
     let out = super::cache_reads::release_shared_partitions(members,state,id,removed.weight,association);
     assert forall|p:u64| #[trigger] out.0@.contains_key(p) implies !out.0@[p].entries@.contains_key(id) by {
@@ -582,7 +587,11 @@ fn evict_shared_symmetric(
             let key = choose|key:Arc<u64>| #[trigger] members@.contains(key) && *key == p;
         }
     }
-    out
+    let record_after = crate::cache_trim::debit_record(record_bytes,removed.weight);
+    proof {
+        crate::cache_trim::charge_does_not_grow((record_bytes,state.1.0,state.1.2),(record_after,out.1.0,out.1.2));
+    }
+    (out,record_after)
 }
 
 proof fn inline_release_trace<F>(
@@ -691,9 +700,10 @@ pub(super) fn release_inline_partitions(
 fn evict_inline_symmetric(
     physical:&mut BTreeMap<ObjectId,crate::resident::CachedObject<[Option<Arc<u64>>;3]>>,
     recency:&mut std::collections::BTreeSet<(u64,ObjectId)>,
-    state:super::cache_reads::ReleaseState,id:ObjectId,association:u64,
-) -> (out:super::cache_reads::ReleaseState)
+    state:super::cache_reads::ReleaseState,id:ObjectId,association:u64,record_bytes:u64,
+) -> (out:(super::cache_reads::ReleaseState,u64))
     requires btree_map_inv(old(physical)),btree_set_inv(old(recency)),
+        crate::cache_trim::indexed(old(physical)@,old(recency)@),
         obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
         obeys_cmp::<(u64,ObjectId)>(),obeys_cmp_concrete_eq::<(u64,ObjectId)>(),
         old(physical)@.contains_key(id),super::cache_reads::valid_release_state(&state),
@@ -701,10 +711,14 @@ fn evict_inline_symmetric(
             ==> exists|slot:int| 0 <= slot < 3 && (#[trigger] old(physical)@[id].principals@[slot] matches Some(key) && *key == p),
     ensures final(physical)@ == old(physical)@.remove(id),
         !final(recency)@.contains((old(physical)@[id].last_access,id)),
-        forall|p:u64| #[trigger] out.0@.contains_key(p) ==> !out.0@[p].entries@.contains_key(id),
-        super::cache_reads::valid_release_state(&out),
+        forall|p:u64| #[trigger] out.0.0@.contains_key(p) ==> !out.0.0@[p].entries@.contains_key(id),
+        crate::cache_trim::indexed(final(physical)@,final(recency)@),
+        super::cache_reads::valid_release_state(&out.0),
+        out.1 == crate::resident::saturating_bytes(record_bytes as int-old(physical)@[id].weight as int),
+        crate::resident::saturating_bytes(out.1 as int+out.0.1.0 as int+out.0.1.2 as int)
+            <= crate::resident::saturating_bytes(record_bytes as int+state.1.0 as int+state.1.2 as int),
 {
-    let removed = crate::resident::remove_with_recency(physical,recency,id).unwrap();
+    let removed = crate::cache_trim::remove_indexed(physical,recency,id).unwrap();
     let members = &removed.principals;
     let out = release_inline_partitions(members,state,id,removed.weight,association);
     assert forall|p:u64| #[trigger] out.0@.contains_key(p) implies !out.0@[p].entries@.contains_key(id) by {
@@ -713,7 +727,11 @@ fn evict_inline_symmetric(
             let slot = choose|slot:int| 0 <= slot < 3 && (#[trigger] members@[slot] matches Some(key) && *key == p);
         }
     }
-    out
+    let record_after = crate::cache_trim::debit_record(record_bytes,removed.weight);
+    proof {
+        crate::cache_trim::charge_does_not_grow((record_bytes,state.1.0,state.1.2),(record_after,out.1.0,out.1.2));
+    }
+    (out,record_after)
 }
 
 }
