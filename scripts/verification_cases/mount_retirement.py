@@ -460,7 +460,7 @@ def defects():
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/reservation.rs"),
             lambda text: replace_once(
                 text,
-                "    if exit_matches && shutdown_matches { install(listener) } else { Err(listener) }",
+                "    if mount_listener_channels_match(exit_matches,shutdown_matches) { install(listener) } else { Err(listener) }",
                 "    if shutdown_matches { install(listener) } else { Err(listener) }",
             ),
         ),

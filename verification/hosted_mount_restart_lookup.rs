@@ -234,6 +234,43 @@ fn install_restart_mount_from_pending_map<Insert,Start>(
     }
 }
 
+/// A mismatched listener channel must stop before selecting or closing the pending entry.
+fn install_restart_listener_from_pending_map<Insert,Start>(
+    reserved: Result<Option<u128>,u8>, request_id: u128, requester: u64,
+    candidate: (u128,u64,u64),
+    pending: std::collections::BTreeMap<u128,crate::mount_reservation::Reservation<u64>>,
+    live_registry: u64, guard_registry: u64, request_registry: u64,
+    exit_matches: bool, shutdown_matches: bool, insert: Insert, start: Start,
+) -> (out: (std::collections::BTreeMap<u128,crate::mount_reservation::Reservation<u64>>,Result<(),u64>))
+    where Insert: FnOnce(&(u128,u64,u64)), Start: FnOnce((u128,u64,u64)),
+    requires vstd::std_specs::btree::btree_map_inv(&pending),
+        vstd::laws_cmp::obeys_cmp::<u128>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u128>(),
+        insert.requires((&candidate,)),
+        insert.ensures((&candidate,),()) ==> start.requires((candidate,)),
+    ensures vstd::std_specs::btree::btree_map_inv(&out.0),
+        out.1.is_ok() ==> exit_matches && shutdown_matches
+            && live_registry == guard_registry && guard_registry == request_registry
+            && reserved == Ok(Some(request_id)) && candidate.0 == request_id && candidate.1 == requester
+            && pending@.get(request_id) == Some(crate::mount_reservation::Reservation::Preparing(requester))
+            && insert.ensures((&candidate,),()) && start.ensures((candidate,),()),
+        out.1.is_err() ==> out.1 == Err(candidate.2),
+        out.0@ == if out.1.is_ok() {
+            pending@.insert(request_id,crate::mount_reservation::Reservation::Closed)
+        } else { pending@ },
+{
+    let mut table = pending;
+    if !crate::mount_reservation::mount_listener_channels_match(exit_matches,shutdown_matches) {
+        return (table,Err(candidate.2));
+    }
+    let result = install_restart_mount_from_pending_map(
+        reserved,request_id,requester,candidate,&mut table,live_registry,guard_registry,request_registry,insert,start,
+    );
+    match result {
+        Ok(()) => (table,Ok(())),
+        Err(_) => (table,Err(candidate.2)),
+    }
+}
+
 /// Feed a rooted advancing CAS into publication using the exact accepted successor.
 fn publish_acknowledged_restart_reservation<E: Copy, Publish>(
     live: &mut HashMap<u128, u64>, retired: u128, retired_sequence: u64,

@@ -261,6 +261,14 @@ pub(crate) fn publish_from_pending<K: Ord,R,L,Requester,Insert,Start>(
 /// A prepared listener may be installed only with both lifecycle channels
 /// belonging to the lease selected for publication.
 #[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn mount_listener_channels_match(exit_matches: bool, shutdown_matches: bool)
+    -> (matches: bool)
+    ensures matches == (exit_matches && shutdown_matches),
+{
+    exit_matches && shutdown_matches
+}
+
+#[cfg(any(unix, windows, verus_keep_ghost))]
 pub(crate) fn install_bound_listener<L, Install>(
     listener: L, exit_matches: bool, shutdown_matches: bool, install: Install,
 ) -> (out: Result<(), L>)
@@ -270,7 +278,7 @@ pub(crate) fn install_bound_listener<L, Install>(
         !exit_matches || !shutdown_matches ==> out == Err(listener),
         exit_matches && shutdown_matches ==> install.ensures((listener,), out),
 {
-    if exit_matches && shutdown_matches { install(listener) } else { Err(listener) }
+    if mount_listener_channels_match(exit_matches,shutdown_matches) { install(listener) } else { Err(listener) }
 }
 
 /// Install only a prepared listener and release its receipt only on success.
