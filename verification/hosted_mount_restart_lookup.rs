@@ -183,7 +183,8 @@ fn publish_restart_reservation_from_captured_point<E: Copy, Publish>(
         forall|root: crate::RootState, rows: Vec<crate::kv_replacement::Replacement>|
             rows.len() == 1 && rows@[0].fields().0 == crate::hosted_mount_generation::mount_watermark_address()
             ==> #[trigger] publish.requires((root,rows)),
-    ensures out matches Ok(RestartReservation::Retry(floor)) ==>
+    ensures (point is Err) ==> out == Err(point->Err_0),
+        out matches Ok(RestartReservation::Retry(floor)) ==>
             (point matches Ok((Some(_),Some(bytes)))
                 && (crate::mount_watermark_codec::decoded_mount_watermark(bytes@) matches Some((ns,sequence))
                     && ns == boot.0 && sequence == floor && sequence >= boot.1)),
@@ -215,36 +216,39 @@ fn publish_restart_reservation_from_captured_point<E: Copy, Publish>(
     )
 }
 
+struct RestartAttempt {
+    point: Result<(Option<crate::RootState>,Option<Vec<u8>>),u8>,
+    commit: Result<bool,u8>,
+}
+
 /// Each conflict requires a fresh point and raises the minimum sequence for the next try.
 fn publish_from_restart_retry_history(
     live: &mut HashMap<u128,u64>, retired: u128, retired_sequence: u64, boot: (u64,u64),
-    attempts: &[(crate::RootState,(u64,u64),bool)], allocation: u64, pending: bool,
+    attempts: Vec<RestartAttempt>, allocation: u64, pending: bool,
 ) -> (out: Result<RestartReservation,u8>)
     requires hash_map_inv(old(live)), !old(live)@.contains_key(retired),
         retired_sequence <= boot.1,
         (retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62) == retired_sequence as u128,
-        forall|i: int| 0 <= i < attempts.len() ==> #[trigger] attempts@[i].1.0 < (1u64 << 58),
     ensures hash_map_inv(final(live)), !final(live)@.contains_key(retired),
         out matches Ok(RestartReservation::Published(id)) ==> id != retired && final(live)@.get(id) == Some(allocation),
         !(out matches Ok(RestartReservation::Published(_))) ==> final(live)@ == old(live)@,
 {
     let ghost initial = live@;
     let mut floor = boot.1;
-    let mut i = 0;
-    while i < attempts.len()
-        invariant i <= attempts.len(), live@ == initial, initial == old(live)@, hash_map_inv(live),
+    let mut remaining = attempts;
+    remaining.reverse();
+    while remaining.len() > 0
+        invariant live@ == initial, initial == old(live)@, hash_map_inv(live),
             !initial.contains_key(retired), retired_sequence <= boot.1 <= floor,
             (retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62) == retired_sequence as u128,
-            forall|j: int| 0 <= j < attempts.len() ==> #[trigger] attempts@[j].1.0 < (1u64 << 58),
-        decreases attempts.len() - i,
+        decreases remaining.len(),
     {
-        let (root,(namespace,sequence),committed) = attempts[i];
-        let row = crate::mount_watermark_codec::encode_mount_watermark_bytes(namespace,sequence);
+        let RestartAttempt {point,commit} = remaining.pop().unwrap();
         let result = publish_restart_reservation_from_captured_point(
-            live,retired,retired_sequence,(boot.0,floor),Ok((Some(root),Some(row))),
+            live,retired,retired_sequence,(boot.0,floor),point,
             1u8,2u8,3u8,4u8,
             |_: crate::RootState, _: Vec<crate::kv_replacement::Replacement>|
-                -> (ack: Result<bool,u8>) ensures ack == Ok(committed), { Ok(committed) },
+                -> (ack: Result<bool,u8>) ensures ack == commit, { commit },
             allocation,pending,
         );
         match result {
@@ -258,7 +262,6 @@ fn publish_from_restart_retry_history(
                 return terminal;
             },
         }
-        i += 1;
     }
     Ok(RestartReservation::Retry(floor))
 }
