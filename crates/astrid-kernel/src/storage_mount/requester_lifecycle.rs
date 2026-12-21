@@ -408,6 +408,48 @@ mod tests {
         assert!(kernel.pending_mount_issues.lock().is_empty());
     }
 
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn publication_checks_both_channels_against_the_selected_lease() {
+        use crate::storage_mount::{
+            StorageFilesystemTargetV1, StorageProviderAccessV1, StorageProviderViewV1, issue_lease,
+            listener_channels_match_lease, revoke_lease,
+        };
+        use tokio::sync::watch;
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = astrid_core::dirs::AstridHome::from_path(dir.path().join(".astrid"));
+        let kernel = crate::test_kernel_with_home(home).await;
+        let alias = PrincipalId::default();
+        let lease = issue_lease(
+            &kernel,
+            alias.clone(),
+            false,
+            StorageProviderViewV1::Principal(alias.clone()),
+            StorageFilesystemTargetV1::OwnerRoot,
+            StorageProviderAccessV1::ReadOnly,
+            "test-provider".to_owned(),
+            dir.path().join("mount"),
+        )
+        .await
+        .unwrap();
+        let state = kernel.storage_mounts.observe(&lease.mount_id).unwrap();
+        let own_shutdown = state.shutdown_tx.subscribe();
+        let (foreign_exit, _) = watch::channel(());
+        let (_, foreign_shutdown) = watch::channel(false);
+        assert_eq!(
+            listener_channels_match_lease(&state, &foreign_exit, &own_shutdown),
+            (false, true)
+        );
+        assert_eq!(
+            listener_channels_match_lease(&state, &foreign_exit, &foreign_shutdown),
+            (false, false)
+        );
+        revoke_lease(&kernel, &alias, false, lease.mount_id)
+            .await
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn installation_holds_the_writer_through_listener_handoff() {
         use crate::storage_mount::{

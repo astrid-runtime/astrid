@@ -445,6 +445,21 @@ async fn issue_bound_lease(
 }
 
 #[cfg(any(unix, windows))]
+fn listener_channels_match_lease(
+    state: &StorageMountLeaseState,
+    exit: &watch::Sender<()>,
+    shutdown: &watch::Receiver<bool>,
+) -> (bool, bool) {
+    lease_authority::reservation::observe_listener_channels(
+        state,
+        exit,
+        shutdown,
+        |lease, exit| lease.listener_exit.same_channel(&exit.subscribe()),
+        |lease, shutdown| shutdown.same_channel(&lease.shutdown_tx.subscribe()),
+    )
+}
+
+#[cfg(any(unix, windows))]
 fn publish_mount(
     kernel: &Arc<Kernel>,
     issue: &Issue<'_>,
@@ -471,13 +486,7 @@ fn publish_mount(
         prepared,
         |listener| {
             let (exit_matches, shutdown_matches) =
-                lease_authority::reservation::observe_listener_channels(
-                    state,
-                    &listener_exit,
-                    &shutdown_rx,
-                    |lease, exit| lease.listener_exit.same_channel(&exit.subscribe()),
-                    |lease, shutdown| shutdown.same_channel(&lease.shutdown_tx.subscribe()),
-                );
+                listener_channels_match_lease(state, &listener_exit, &shutdown_rx);
             lease_authority::reservation::install_bound_listener(
                 listener,
                 exit_matches,
