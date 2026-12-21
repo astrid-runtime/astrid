@@ -128,6 +128,62 @@ proof fn mount_shard_keys_membership(shards: Seq<Set<u128>>)
     };
 }
 
+// A key belongs to the shard chosen by the table's stable index function.
+spec fn mount_shards_at<L>(
+    live: Map<u128, L>, shard_count: nat, shard_of: spec_fn(u128) -> int,
+) -> Seq<Set<u128>> {
+    Seq::new(shard_count, |index: int| live.dom().filter(|key: u128| shard_of(key) == index))
+}
+
+proof fn mount_shard_contains_key(shards: Seq<Set<u128>>, i: int, key: u128)
+    requires 0 <= i < shards.len(), shards[i].contains(key),
+    ensures mount_shard_keys(shards).contains(key),
+    decreases shards.len(),
+{
+    reveal(mount_shard_keys);
+    if i == shards.len() - 1 {
+        assert(shards.last().contains(key));
+    } else {
+        let earlier = shards.drop_last();
+        assert(earlier[i] == shards[i]);
+        mount_shard_contains_key(earlier, i, key);
+    }
+}
+
+proof fn mount_shards_cover_live_registry<L>(
+    live: Map<u128, L>, shard_count: nat, shard_of: spec_fn(u128) -> int,
+)
+    requires forall|key: u128| #[trigger] live.contains_key(key)
+        ==> 0 <= shard_of(key) < shard_count,
+    ensures mount_shard_count(mount_shards_at(live, shard_count, shard_of)) == live.dom().len(),
+{
+    let shards = mount_shards_at(live, shard_count, shard_of);
+    assert forall|i: int, j: int| 0 <= i < j < shards.len()
+        implies #[trigger] shards[i].disjoint(#[trigger] shards[j]) by {
+        assert forall|key: u128| #[trigger] shards[i].contains(key)
+            implies !shards[j].contains(key) by {
+            assert(shard_of(key) == i);
+            assert(shards[j].contains(key) ==> shard_of(key) == j);
+        };
+    };
+    count_disjoint_mount_shards(shards);
+    mount_shard_keys_membership(shards);
+    assert forall|key: u128| #[trigger] mount_shard_keys(shards).contains(key)
+        == live.dom().contains(key) by {
+        if mount_shard_keys(shards).contains(key) {
+            let i = choose|i: int| 0 <= i < shards.len() && #[trigger] shards[i].contains(key);
+            assert(live.dom().contains(key));
+        }
+        if live.dom().contains(key) {
+            assert(live.contains_key(key));
+            let i = shard_of(key);
+            assert(shards[i].contains(key));
+            mount_shard_contains_key(shards, i, key);
+        }
+    };
+    assert(mount_shard_keys(shards) =~= live.dom());
+}
+
 // Snapshot collection is allowed only after the same lifecycle has
 // drained and the snapshot adapter accepts its table's reservation guard.
 fn select_guarded_shutdown_mounts<L: Copy, Seal: Fn(&L)>(
@@ -135,17 +191,17 @@ fn select_guarded_shutdown_mounts<L: Copy, Seal: Fn(&L)>(
     rows: Vec<(u128, L)>, table_count: usize, seal: Seal,
     Ghost(initial): Ghost<Map<u128, L>>,
     Ghost(published): Ghost<Seq<MountRegistryChange<L>>>,
-    Ghost(shards): Ghost<Seq<Set<u128>>>,
+    Ghost(shard_count): Ghost<nat>, Ghost(shard_of): Ghost<spec_fn(u128) -> int>,
 ) -> (out: Option<crate::mount_shutdown::SealedSnapshot<L>>)
     requires
         forall|i: int| 0 <= i < rows@.len() ==> seal.requires((&rows@[i].1,)),
         forall|i: int| 0 <= i < rows@.len() ==>
             mount_registry_after(initial, published)
                 .get(#[trigger] rows@[i].0) == Some(rows@[i].1),
-        table_count == mount_shard_count(shards),
-        mount_shard_keys(shards) == mount_registry_after(initial, published).dom(),
-        forall|i: int, j: int| 0 <= i < j < shards.len()
-            ==> #[trigger] shards[i].disjoint(#[trigger] shards[j]),
+        table_count == mount_shard_count(mount_shards_at(
+            mount_registry_after(initial, published), shard_count, shard_of)),
+        forall|key: u128| #[trigger] mount_registry_after(initial, published).contains_key(key)
+            ==> 0 <= shard_of(key) < shard_count,
         rows@.map_values(|row: (u128, L)| row.0).no_duplicates(),
     ensures
         out.is_some() == (lifecycle.parts() == (true, 0usize) && guard == owner && rows@.len() == table_count),
@@ -201,7 +257,7 @@ fn select_guarded_shutdown_mounts<L: Copy, Seal: Fn(&L)>(
         assert forall|i: int| 0 <= i < keys.len() implies live.contains_key(#[trigger] keys[i]) by {
             assert(keys[i] == rows@[i].0);
         };
-        count_disjoint_mount_shards(shards);
+        mount_shards_cover_live_registry(live, shard_count, shard_of);
         complete_mount_snapshot_keys(live, keys);
         assert forall|id: u128| #[trigger] live.contains_key(id) implies
             exists|i: int| 0 <= i < sealed.entries().len() && #[trigger] rows@[i].0 == id

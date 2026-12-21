@@ -257,7 +257,8 @@ def defects():
             Path("verification/hosted_mount_shutdown.rs"),
             lambda text: replace_once(
                 text,
-                "        table_count == mount_shard_count(shards),",
+                "        table_count == mount_shard_count(mount_shards_at(\n"
+                "            mount_registry_after(initial, published), shard_count, shard_of)),",
                 "",
             ),
         ),
