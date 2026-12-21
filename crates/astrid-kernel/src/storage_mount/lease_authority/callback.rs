@@ -15,7 +15,7 @@ mod deadline_sample;
 #[path = "callback/selected_reply.rs"]
 mod selected_reply;
 #[cfg(any(unix, windows, verus_keep_ghost))]
-pub(crate) use selected_reply::SelectedConnectionReply;
+pub(crate) use selected_reply::{SelectedConnectionFrame, SelectedConnectionReply};
 verus! {
 
 /// Select the exact available prefix of the admitted byte range.

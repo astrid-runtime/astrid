@@ -17,6 +17,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use super::lease_authority::callback::{BoundReply, encode_reply_frame};
 use super::lease_authority::callback::{
     EncodeReplyError, EncodedReply, ReplyCursor, ReplyFrameError, ReplyWriteError,
+    SelectedConnectionFrame,
 };
 use super::{MAX_CALLBACK_FRAME_BYTES, STALE_LEASE, StorageMountLeaseState};
 
@@ -155,7 +156,7 @@ pub(super) async fn write_selected_response(
         CallbackResponse,
     >,
 ) -> Result<(), io::Error> {
-    let (stream, frame) = selected
+    let frame = selected
         .encode(
             STALE_LEASE,
             |response| serde_json::to_vec(&response),
@@ -163,7 +164,7 @@ pub(super) async fn write_selected_response(
             MAX_CALLBACK_FRAME_BYTES,
         )
         .map_err(reply_encoding_error)?;
-    write_encoded_response(stream, frame).await
+    write_encoded_response(frame).await
 }
 
 #[cfg(all(test, any(unix, windows)))]
@@ -179,7 +180,7 @@ pub(super) async fn write_response<W: AsyncWrite + Unpin>(
         MAX_CALLBACK_FRAME_BYTES,
     )
     .map_err(reply_encoding_error)?;
-    write_encoded_response(stream, frame).await
+    write_encoded_response(SelectedConnectionFrame::for_test(stream, frame)).await
 }
 
 fn reply_encoding_error(error: EncodeReplyError<serde_json::Error>) -> io::Error {
@@ -197,9 +198,9 @@ fn reply_encoding_error(error: EncodeReplyError<serde_json::Error>) -> io::Error
 
 #[cfg(any(unix, windows))]
 async fn write_encoded_response<W: AsyncWrite + Unpin>(
-    stream: &mut W,
-    frame: EncodedReply<&StorageMountLeaseState>,
+    selected: SelectedConnectionFrame<&mut W, &StorageMountLeaseState>,
 ) -> Result<(), io::Error> {
+    let (stream, frame) = selected.into_parts();
     let EncodedReply {
         lease,
         requires_live,

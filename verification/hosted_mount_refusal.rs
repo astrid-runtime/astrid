@@ -457,7 +457,11 @@ fn encode_selected_mount_connection_reply<S,V1,V2>(
         |held:&u64, issued:&u64| -> (same:bool)
             ensures same == (*held == *issued)
         { *held == *issued })?;
-    Some(selected.encode(stale,v1,v2,limit))
+    let encoded = selected.encode(stale,v1,v2,limit);
+    Some(match encoded {
+        Ok(frame) => Ok(frame.into_parts()),
+        Err(error) => Err(error),
+    })
 }
 
 
