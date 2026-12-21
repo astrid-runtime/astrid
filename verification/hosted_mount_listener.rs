@@ -576,7 +576,8 @@ fn close_sealed_mount_reply_connection<Close>(
 fn retire_after_closing_selected_mount_reply<Close>(
     callbacks: &crate::runtime_work_state::State,
     connections: &mut crate::runtime_work_state::State,
-    stream: u64, close: Close, id: u128, lease: u64,
+    accepted: AcceptedMountStream, close: Close, id: u128,
+    callback_lease: u64, connection_lease: u64,
     listener: u64, listener_exit: &Result<(), ()>,
     current: Option<u64>, cleanup: Result<(), String>, removed: bool, absent: bool,
     drain_error: String, replaced: String, removal_error: String,
@@ -586,26 +587,31 @@ fn retire_after_closing_selected_mount_reply<Close>(
         callbacks.parts().0,
         old(connections).parts().0,
         old(connections).parts().1 > 0,
-        close.requires((stream,)),
-        forall|closed: u64| #[trigger] close.ensures((stream,), closed) ==> closed == stream,
+        callback_lease == accepted.binding().1,
+        connection_lease == accepted.binding().1,
+        close.requires((accepted.binding().0,)),
+        forall|closed: u64| #[trigger] close.ensures((accepted.binding().0,), closed)
+            ==> closed == accepted.binding().0,
     ensures
         final(connections).parts().0,
         final(connections).parts().1 as int == old(connections).parts().1 as int - 1,
         receipt == if callbacks.parts().1 != 0 || old(connections).parts().1 != 1
-            || listener != lease || listener_exit.is_ok() {
+            || listener != accepted.binding().1 || listener_exit.is_ok() {
             Err(drain_error)
         } else {
             match current {
                 None => Ok(id),
-                Some(other) if other != lease => Err(replaced),
+                Some(other) if other != accepted.binding().1 => Err(replaced),
                 Some(_) => match cleanup {
                     Err(error) => Err(error),
                     Ok(()) => if removed && absent { Ok(id) } else { Err(removal_error) },
                 },
             }
         },
-        receipt.is_ok() ==> close.ensures((stream,), stream),
+        receipt.is_ok() ==> close.ensures((accepted.binding().0,), accepted.binding().0)
+            && listener == callback_lease && listener == connection_lease,
 {
+    let (stream, lease) = accepted.into_parts();
     let closed = close_sealed_mount_reply_connection(callbacks, connections, stream, close);
     let receipt = crate::hosted_runtime_work::native_mount_revocation_receipt(
         callbacks, connections, true, true, true,
