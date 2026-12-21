@@ -7,7 +7,29 @@ use crate::{
 };
 use vstd::prelude::*;
 
+#[path = "../crates/astrid-storage/src/kv/tree/validation/membership.rs"]
+mod membership;
+
 verus! {
+
+/// Exercise the native token mint and reader's descriptor gate together.
+fn read_certified_checkpoint_file(
+    tree: Option<crate::ObjectId>, retrieved: crate::ObjectId, opened: crate::ObjectId,
+) -> (out: Result<crate::ObjectId,u8>)
+    ensures out == if tree.is_some() && opened == retrieved { Ok(retrieved) }
+        else if tree.is_none() { Err(1u8) } else { Err(2u8) },
+{
+    let certificate = match tree {
+        Some(root) => membership::ValidatedCheckpoint::certified(root),
+        None => membership::ValidatedCheckpoint::empty(),
+    };
+    let token = certificate.membership_for_retrieved_file(retrieved).ok_or(1u8)?;
+    crate::file_wire::read_member(opened,token.file(),
+        |file: &crate::ObjectId| -> (out: crate::ObjectId) ensures out == *file, { *file },
+        |file: crate::ObjectId| -> (out: Result<crate::ObjectId,u8>) ensures out == Ok(file), { Ok(file) },
+        || -> (out: u8) ensures out == 2u8, { 2u8 },
+    )
+}
 
 pub(super) open spec fn stable<I,T,V,E,R:Fn(Page<I,T>)->Result<Contents<I,T,V>,E>>(read:R) -> bool {
     forall|p:Page<I,T>,a:Contents<I,T,V>,b:Contents<I,T,V>|

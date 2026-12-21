@@ -19,78 +19,8 @@ use super::node::{NodeHandle, ValueSlot};
 use crate::error::{StorageError, StorageResult};
 use crate::kv::tree_error::invalid;
 
-/// Opaque constant-size certificate that an exact immutable KV checkpoint tree
-/// may use certified point-reads.
-///
-/// Constructed only inside this module after full `validate_tree`, for the empty
-/// tree, or by inductive checkpoint derivation from a header that already
-/// carried a matching certificate. Owner binding is the carrying
-/// [`super::header::TreeHeader`] / principal partition: `projected_get` only
-/// skips content-boundary revalidation when the live context principal owns
-/// that header and `header.tree` matches this certificate. An empty
-/// (`None`-root) certificate never authorizes an opened content DAG.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ValidatedCheckpoint {
-    root: Option<ObjectId>,
-}
-
-impl ValidatedCheckpoint {
-    const EMPTY: Self = Self { root: None };
-
-    const fn certified(root: ObjectId) -> Self {
-        Self { root: Some(root) }
-    }
-
-    /// Empty checkpoint tree certificate. Never authorizes content tokens.
-    #[must_use]
-    pub(super) const fn empty() -> Self {
-        Self::EMPTY
-    }
-
-    /// Exact checkpoint tree root covered by this certificate, if any.
-    #[must_use]
-    pub(crate) const fn root(self) -> Option<ObjectId> {
-        self.root
-    }
-
-    /// Return whether this certificate names exactly `tree`.
-    #[must_use]
-    pub(super) fn matches_tree(self, tree: Option<ObjectId>) -> bool {
-        self.root == tree
-    }
-
-    /// Mint a per-read membership token for a content file retrieved under this
-    /// certificate. Empty certificates cannot mint; callers must only invoke
-    /// this after a bound leaf traversal found the file in this tree.
-    const fn membership_for_retrieved_file(
-        self,
-        file: ObjectId,
-    ) -> Option<CertifiedValueMembership> {
-        if self.root.is_none() {
-            return None;
-        }
-        Some(CertifiedValueMembership { file })
-    }
-}
-
-/// Constant-size per-read proof that one content file was retrieved under a
-/// sealed [`ValidatedCheckpoint`] tree traversal.
-///
-/// Constructed only in this module. The content-DAG bridge accepts this type
-/// and checks the opened descriptor's file identity; arbitrary opened DAGs
-/// cannot be authorized by presenting a tree certificate alone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct CertifiedValueMembership {
-    file: ObjectId,
-}
-
-impl CertifiedValueMembership {
-    /// Content-DAG file identity bound by the certified retrieval.
-    #[must_use]
-    pub(crate) const fn file(self) -> ObjectId {
-        self.file
-    }
-}
+mod membership;
+pub(crate) use membership::{CertifiedValueMembership, ValidatedCheckpoint};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::kv) struct TreeValidation {
@@ -102,7 +32,7 @@ pub(in crate::kv) struct TreeValidation {
 
 impl TreeValidation {
     pub(in crate::kv) const EMPTY: Self = Self {
-        certificate: ValidatedCheckpoint::EMPTY,
+        certificate: ValidatedCheckpoint::empty(),
         entries: 0,
         logical_bytes: 0,
         quota_bytes: 0,

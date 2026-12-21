@@ -41,6 +41,15 @@ def defects():
             ),
         ),
         (
+            "empty checkpoint grants file membership",
+            Path("crates/astrid-storage/src/kv/tree/validation/membership.rs"),
+            lambda text: replace_once(
+                text,
+                "        if self.root.is_none() {\n            return None;\n        }\n",
+                "",
+            ),
+        ),
+        (
             "cold mount restart discards a loaded chunk batch row",
             Path("verification/hosted_mount_cold_header.rs"),
             lambda text: replace_once(
