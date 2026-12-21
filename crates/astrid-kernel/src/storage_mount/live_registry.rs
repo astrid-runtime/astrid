@@ -37,6 +37,16 @@ impl LiveMounts {
         self.entries.get(id)
     }
 
+    pub(super) fn observe(&self, id: &StorageMountId) -> Option<Lease> {
+        super::lease_authority::observe_row(
+            self,
+            id,
+            Self::get,
+            |entry| Arc::clone(entry.value()),
+            vstd::prelude::Ghost::assume_new(),
+        )
+    }
+
     pub(super) fn iter(&self) -> dashmap::iter::Iter<'_, StorageMountId, Lease> {
         self.entries.iter()
     }
@@ -173,7 +183,9 @@ mod tests {
         )
         .unwrap();
 
-        let neighbor_state = Arc::clone(table.get(&neighbor.mount_id).unwrap().value());
+        let production = table.observe(&id).expect("live row is observable");
+        assert!(Arc::ptr_eq(&production, &observed));
+        let neighbor_state = table.observe(&neighbor.mount_id).unwrap();
         let foreign = super::super::requester_lifecycle::PendingMountIssues::default();
         {
             let mut guard = foreign.lock();
@@ -198,7 +210,7 @@ mod tests {
         revoke_lease(&kernel, &caller, true, id).await.unwrap();
 
         assert_eq!(observed.issued.scope.id, id);
-        assert!(table.get(&id).is_none());
+        assert!(table.observe(&id).is_none());
         assert!(Arc::ptr_eq(
             table.get(&neighbor.mount_id).unwrap().value(),
             &neighbor_state
