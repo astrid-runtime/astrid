@@ -38,20 +38,21 @@ fn listener_exit_sender_follows_endpoint_close<S, E, Receipt, Close, Release>(
     crate::mount_retirement::close_before_release(endpoint, sender, close, release);
 }
 
-// Explicit close and subsequent drop consume the original pair only once.
-fn listener_transport_is_closed_once(
+// A listener sender or a connection permit is released only once, against
+// the same socket, even when explicit close is followed by destruction.
+fn mount_transport_is_closed_once(
     transport: &mut Option<(u64, u64)>,
 ) -> (observed: (Option<(u64, u64)>, Option<(u64, u64)>))
     ensures observed == (*old(transport), None), final(transport).is_none(),
 {
-    use crate::mount_retirement::close_listener_once;
-    let first = close_listener_once(
+    use crate::mount_retirement::close_transport_once;
+    let first = close_transport_once(
         transport,
         |socket: u64| -> (closed: u64) ensures closed == socket { socket },
         |sender: u64, socket: u64| -> (pair: (u64, u64)) ensures pair == (socket, sender)
         { (socket, sender) },
     );
-    let second = close_listener_once(
+    let second = close_transport_once(
         transport,
         |socket: u64| -> (closed: u64) ensures closed == socket { socket },
         |sender: u64, socket: u64| -> (pair: (u64, u64)) ensures pair == (socket, sender)

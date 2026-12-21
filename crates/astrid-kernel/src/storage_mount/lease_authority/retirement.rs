@@ -914,7 +914,7 @@ pub(crate) fn rollback_mount_paths<P, E, Endpoint, Prepare, Manifest, Root>(
 
 /// Consume the socket and exit signal before closing either one.
 #[cfg(any(unix, windows, verus_keep_ghost))]
-pub(crate) fn close_listener_once<L, E, Receipt, R, Close, Signal>(
+pub(crate) fn close_transport_once<L, E, Receipt, R, Close, Signal>(
     transport: &mut Option<(L, E)>, close: Close, signal: Signal,
 ) -> (result: Option<R>)
     where Close: FnOnce(L) -> Receipt, Signal: FnOnce(E, Receipt) -> R,
@@ -955,7 +955,7 @@ pub(crate) fn close_bound_listener<'a, L, E, Lease, Receipt, Close, Signal>(
                     && signal.ensures((exit, receipt), ()),
         },
 {
-    close_listener_once(transport, close, signal)?;
+    close_transport_once(transport, close, signal)?;
     Some(lease)
 }
 

@@ -469,8 +469,8 @@ def defects():
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
             lambda text: replace_once(
                 text,
-                "    close_listener_once(transport, close, signal)?;\n    Some(lease)",
-                "    let _ = close_listener_once(transport, close, signal);\n    Some(lease)",
+                "    close_transport_once(transport, close, signal)?;\n    Some(lease)",
+                "    let _ = close_transport_once(transport, close, signal);\n    Some(lease)",
             ),
         ),
         (

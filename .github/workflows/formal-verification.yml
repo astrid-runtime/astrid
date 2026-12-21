@@ -230,6 +230,7 @@ jobs:
             "storage_mount::tests::callback_revocation_tests::cancelled_mount_write_reply_leaves_only_the_selected_frame_prefix"
             "storage_mount::tests::callback_revocation_tests::revoking_a_mount_wakes_an_idle_connection"
             "storage_mount::tests::shutdown_tests::revocation_joins_an_accepted_connection_before_acknowledging"
+            "storage_mount::callback_service::tests::aborting_a_parked_callback_closes_its_peer_and_drains_its_permit"
             "storage_mount::tests::callback_shutdown_tests::revocation_discards_a_parked_callback_reply_before_acknowledging"
             "storage_mount::tests::callback_shutdown_tests::revocation_closes_a_backpressured_callback_with_only_admitted_bytes"
             "storage_mount::tests::callback_shutdown_tests::expiry_between_read_only_admission_and_renewal_returns_stale_notice"

@@ -129,7 +129,7 @@ pub(super) async fn serve_listener(
                                 permit.belongs_to(&lease.connections)
                             },
                             |kernel, state, stream, permit| connections.spawn(handle_connection(
-                                kernel, MountedConnection { stream, permit, state },
+                                kernel, MountedConnection { transport: Some((stream, permit)), state },
                             )),
                             |stream, permit| drop((stream, permit)),
                         ).is_none() { break }
@@ -168,9 +168,26 @@ pub(super) async fn serve_listener(
 /// Cancellation drops the socket before releasing its connection permit.
 #[cfg(any(unix, windows))]
 struct MountedConnection {
-    stream: LocalStream,
-    permit: OwnedWorkPermit,
+    transport: Option<(LocalStream, OwnedWorkPermit)>,
     state: Arc<StorageMountLeaseState>,
+}
+
+#[cfg(any(unix, windows))]
+impl MountedConnection {
+    fn close(&mut self) {
+        lease_authority::retirement::close_transport_once(
+            &mut self.transport,
+            drop,
+            |permit, ()| drop(permit),
+        );
+    }
+}
+
+#[cfg(any(unix, windows))]
+impl Drop for MountedConnection {
+    fn drop(&mut self) {
+        self.close();
+    }
 }
 
 #[cfg(any(unix, windows))]
@@ -180,20 +197,24 @@ async fn handle_connection(
     mut connection: MountedConnection,
 ) {
     let state = &connection.state;
+    let (stream, _) = connection
+        .transport
+        .as_mut()
+        .expect("accepted mount callback owns a socket");
     let mut shutdown = state.shutdown_tx.subscribe();
     tokio::select! {
         biased;
         _ = shutdown.wait_for(|closed| *closed) => {},
         () = async {
             loop {
-                let read = read_request(&mut connection.stream).await;
+                let read = read_request(&mut *stream).await;
                 let Some(request) = lease_authority::callback::decoded_request(read) else {
                     return;
                 };
                 let response = dispatch_request(state, request).await;
                 let Some(selected) = select_reply_for_connection(
                     state,
-                    &mut connection.stream,
+                    &mut *stream,
                     response,
                 ) else {
                     return;
@@ -206,10 +227,7 @@ async fn handle_connection(
     }
     #[cfg(test)]
     pause_worker_for_test(&state.connection_exit_test_gate).await;
-    let MountedConnection { stream, permit, .. } = connection;
-    lease_authority::retirement::close_before_release(stream, permit, drop, |permit, ()| {
-        drop(permit);
-    });
+    connection.close();
 }
 
 #[cfg(any(unix, windows))]
@@ -505,4 +523,76 @@ pub(super) fn failure(code: &str, message: &str) -> StorageFilesystemOutcomeV1 {
         code: code.to_owned(),
         message: message.chars().take(1024).collect(),
     })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::super::{WorkerTestGate, issue_lease};
+    use super::*;
+    use astrid_core::PrincipalId;
+    use astrid_core::storage_filesystem::{
+        STORAGE_FILESYSTEM_PROTOCOL_V1, StorageFilesystemRequestV1, StorageFilesystemTargetV1,
+    };
+    use astrid_core::storage_provider::StorageProviderViewV1;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    #[tokio::test]
+    async fn aborting_a_parked_callback_closes_its_peer_and_drains_its_permit() {
+        let temporary = tempfile::tempdir().unwrap();
+        let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+        let kernel = crate::test_kernel_with_home(home).await;
+        let caller = PrincipalId::default();
+        let lease = issue_lease(
+            &kernel,
+            caller.clone(),
+            false,
+            StorageProviderViewV1::Principal(caller),
+            StorageFilesystemTargetV1::OwnerRoot,
+            StorageProviderAccessV1::ReadOnly,
+            "test-provider".to_owned(),
+            temporary.path().join("mount"),
+        )
+        .await
+        .unwrap();
+        let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
+        let gate = Arc::new(WorkerTestGate {
+            entered: tokio::sync::Semaphore::new(0),
+            release: tokio::sync::Semaphore::new(0),
+        });
+        *state.reply_body_test_gate.lock().unwrap() = Some(Arc::clone(&gate));
+
+        let (stream, mut peer) = LocalStream::pair().unwrap();
+        let task = tokio::spawn(handle_connection(
+            Arc::clone(&kernel),
+            MountedConnection {
+                transport: Some((stream, state.connections.admit_owned().unwrap())),
+                state: Arc::clone(&state),
+            },
+        ));
+        let request = StorageFilesystemRequestV1 {
+            protocol_version: STORAGE_FILESYSTEM_PROTOCOL_V1,
+            request_id: "aborted-callback".to_owned(),
+            lease_token: lease.lease_token,
+            operation: StorageFilesystemOperationV1::Sync,
+        };
+        let bytes = serde_json::to_vec(&request).unwrap();
+        let timeout = std::time::Duration::from_secs(5);
+        tokio::time::timeout(timeout, async {
+            peer.write_all(&u32::try_from(bytes.len()).unwrap().to_be_bytes())
+                .await
+                .unwrap();
+            peer.write_all(&bytes).await.unwrap();
+            gate.entered.acquire().await.unwrap().forget();
+
+            let mut prefix = [0; 4];
+            peer.read_exact(&mut prefix).await.unwrap();
+            assert!(u32::from_be_bytes(prefix) > 0);
+            task.abort();
+            let _drained = state.connections.close_and_drain().await;
+            assert_eq!(peer.read(&mut [0]).await.unwrap(), 0);
+            assert!(task.await.unwrap_err().is_cancelled());
+        })
+        .await
+        .expect("aborting the parked reply must close the peer and drain its permit");
+    }
 }
