@@ -868,8 +868,7 @@ where
     }
 
     fn remove_physical(&mut self, object: ObjectId) {
-        let Some(entry) = resident::remove_with_recency(&mut self.entries, &mut self.lru, object)
-        else {
+        let Some(entry) = trim::remove_indexed(&mut self.entries, &mut self.lru, object) else {
             return;
         };
         self.release_physical(object, entry);

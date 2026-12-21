@@ -106,6 +106,55 @@ pub(super) fn visit_indexed<P:Ord,M,V,F>(
     out
 }
 
+/// Clear the physical rows and their recency index together.
+pub(super) fn clear_indexed<M>(
+    objects:&mut BTreeMap<ObjectId,CachedObject<M>>,
+    recency:&mut BTreeSet<(u64,ObjectId)>,
+)
+    requires btree_map_inv(old(objects)),btree_set_inv(old(recency)),
+    ensures btree_map_inv(final(objects)),btree_set_inv(final(recency)),
+        final(objects)@.dom().is_empty(),final(recency)@.is_empty(),
+        indexed(final(objects)@,final(recency)@),
+{
+    super::resident::clear(objects);
+    recency.clear();
+}
+
+/// Remove a specific resident while preserving agreement for every survivor.
+pub(super) fn remove_indexed<M>(
+    objects:&mut BTreeMap<ObjectId,CachedObject<M>>,
+    recency:&mut BTreeSet<(u64,ObjectId)>,id:ObjectId,
+) -> (out:Option<CachedObject<M>>)
+    requires btree_map_inv(old(objects)),btree_set_inv(old(recency)),indexed(old(objects)@,old(recency)@),
+        obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
+        obeys_cmp::<(u64,ObjectId)>(),obeys_cmp_concrete_eq::<(u64,ObjectId)>(),
+    ensures btree_map_inv(final(objects)),btree_set_inv(final(recency)),indexed(final(objects)@,final(recency)@),
+        out == old(objects)@.get(id),
+        match out {
+            Some(row) => final(objects)@ == old(objects)@.remove(id)
+                && final(recency)@ == old(recency)@.remove((row.last_access,id))
+                && final(recency)@.len() + 1 == old(recency)@.len(),
+            None => final(objects)@ == old(objects)@ && final(recency)@ == old(recency)@,
+        },
+{
+    let row = super::resident::remove_with_recency(objects,recency,id)?;
+    proof {
+        assert(old(recency)@.contains((row.last_access,id)));
+        lemma_set_remove_len(old(recency)@,(row.last_access,id));
+        assert forall|key:(u64,ObjectId)| #[trigger] final(recency)@.contains(key) implies
+            final(objects)@.contains_key(key.1) && final(objects)@[key.1].last_access == key.0 by {
+            assert(old(recency)@.contains(key));
+            assert(key.1 != id);
+        }
+        assert forall|key:ObjectId| #[trigger] final(objects)@.contains_key(key) implies
+            final(recency)@.contains((final(objects)@[key].last_access,key)) by {
+            assert(old(objects)@.contains_key(key));
+            assert(key != id);
+        }
+    }
+    Some(row)
+}
+
 pub(super) fn take_victim<M>(
     objects:&mut BTreeMap<ObjectId,CachedObject<M>>,
     recency:&mut BTreeSet<(u64,ObjectId)>,
@@ -135,22 +184,9 @@ pub(super) fn take_victim<M>(
     };
     proof {
         let tick = choose|tick:u64| #[trigger] old(recency)@.contains((tick,id));
-        assert(old(recency)@.contains((old(objects)@[id].last_access,id)));
+        assert(old(objects)@.contains_key(id));
     }
-    let row = super::resident::remove_with_recency(objects,recency,id)?;
-    proof {
-        lemma_set_remove_len(old(recency)@,(row.last_access,id));
-        assert forall|key:(u64,ObjectId)| #[trigger] final(recency)@.contains(key) implies
-            final(objects)@.contains_key(key.1) && final(objects)@[key.1].last_access == key.0 by {
-            assert(old(recency)@.contains(key));
-            assert(key.1 != id);
-        }
-        assert forall|key:ObjectId| #[trigger] final(objects)@.contains_key(key) implies
-            final(recency)@.contains((final(objects)@[key].last_access,key)) by {
-            assert(old(objects)@.contains_key(key));
-            assert(key != id);
-        }
-    }
+    let row = remove_indexed(objects,recency,id)?;
     Some((id,row))
 }
 
