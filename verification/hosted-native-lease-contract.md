@@ -103,8 +103,11 @@ the modeled table count. The shutdown theorem now indexes the count and
 rows at separate observation points and proves those points select the
 same history prefix when no mutation commits during collection. Production
 holds the table's reservation guard across both observations. The adapter
-still needs to connect the length and row observations to that prefix,
-including retention of the exact Arc allocation.
+still needs to connect the measured lengths and exact Arc retention to
+that prefix. The row proof consumes the shard and observation point of
+each retained entry. Under the guard's no-commit condition, it derives
+that the entry's key and allocation appear in the full map at the end
+of collection.
 A lease removed before the snapshot has already drained, and no new
 reservation can enter after shutdown seals admission. Verus checks that
 the selection callback receives the kernel carried by the drain consumer.

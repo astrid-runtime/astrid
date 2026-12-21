@@ -263,6 +263,15 @@ def defects():
             ),
         ),
         (
+            "mount shutdown retains a row from outside the guarded observation interval",
+            Path("verification/hosted_mount_shutdown.rs"),
+            lambda text: replace_once(
+                text,
+                "            &&& first <= row_points[i] <= last",
+                "",
+            ),
+        ),
+        (
             "mount shutdown combines registry observations across a mutation",
             Path("verification/hosted_mount_shutdown.rs"),
             lambda text: replace_once(

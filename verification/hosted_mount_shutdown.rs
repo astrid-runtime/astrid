@@ -303,6 +303,14 @@ spec fn mount_snapshot_at<L>(
     mount_registry_after(initial, changes.take(mount_registry_commit_prefix(commits, point)))
 }
 
+// Iteration observes a key and allocation together in one shard. Restrict
+// the live map to that shard before relating its row to the full history.
+spec fn mount_shard_binding<L>(
+    live: Map<u128, L>, shard_of: spec_fn(u128) -> int, shard: int, key: u128,
+) -> Option<L> {
+    if shard_of(key) == shard { live.get(key) } else { None }
+}
+
 // Snapshot collection is allowed only after the same lifecycle has
 // drained and the snapshot adapter accepts its table's reservation guard.
 fn select_guarded_shutdown_mounts<L: Copy, Seal: Fn(&L)>(
@@ -314,6 +322,7 @@ fn select_guarded_shutdown_mounts<L: Copy, Seal: Fn(&L)>(
     Ghost(published): Ghost<Seq<MountRegistryChange<L>>>,
     Ghost(commits): Ghost<Seq<int>>, Ghost(first): Ghost<int>, Ghost(last): Ghost<int>,
     Ghost(shard_count): Ghost<nat>, Ghost(shard_of): Ghost<spec_fn(u128) -> int>,
+    Ghost(row_shards): Ghost<Seq<int>>, Ghost(row_points): Ghost<Seq<int>>,
 ) -> (out: Option<crate::mount_shutdown::SealedSnapshot<L>>)
     requires
         commits.len() == published.len(),
@@ -323,9 +332,16 @@ fn select_guarded_shutdown_mounts<L: Copy, Seal: Fn(&L)>(
         forall|i: int| 0 <= i < commits.len()
             ==> !(first <= #[trigger] commits[i] < last),
         forall|i: int| 0 <= i < rows@.len() ==> seal.requires((&rows@[i].1,)),
-        forall|i: int| 0 <= i < rows@.len() ==>
-            mount_snapshot_at(initial, published, commits, last)
-                .get(#[trigger] rows@[i].0) == Some(rows@[i].1),
+        row_shards.len() == rows@.len(), row_points.len() == rows@.len(),
+        forall|i: int| 0 <= i < rows@.len() ==> {
+            let row = #[trigger] rows@[i];
+            &&& first <= row_points[i] <= last
+            &&& 0 <= row_shards[i] < shard_count
+            &&& mount_shard_binding(
+                mount_snapshot_at(initial, published, commits, row_points[i]),
+                shard_of, row_shards[i], row.0,
+            ) == Some(row.1)
+        },
         table_count == mount_shard_count(mount_shards_at(
             mount_snapshot_at(initial, published, commits, first), shard_count, shard_of)),
         forall|key: u128| #[trigger] mount_snapshot_at(initial, published, commits, last).contains_key(key)
@@ -388,6 +404,20 @@ fn select_guarded_shutdown_mounts<L: Copy, Seal: Fn(&L)>(
         };
         let ghost live = mount_snapshot_at(initial, published, commits, last);
         let ghost keys = rows@.map_values(|row: (u128, L)| row.0);
+        assert forall|i: int| 0 <= i < rows@.len() implies
+            live.get(#[trigger] rows@[i].0) == Some(rows@[i].1) by {
+            let row = rows@[i];
+            let point = row_points[i];
+            assert forall|j: int| 0 <= j < commits.len()
+                implies !(point <= #[trigger] commits[j] < last) by {
+                assert(!(first <= commits[j] < last));
+            };
+            mount_snapshot_prefix_stays_fixed(commits, point, last);
+            assert(mount_shard_binding(
+                mount_snapshot_at(initial, published, commits, point),
+                shard_of, row_shards[i], row.0,
+            ) == Some(row.1));
+        };
         assert forall|i: int| 0 <= i < keys.len() implies live.contains_key(#[trigger] keys[i]) by {
             assert(keys[i] == rows@[i].0);
         };
