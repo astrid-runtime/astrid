@@ -605,19 +605,26 @@ spec fn restart_lookup_outcome(
 
 // Carry the exact identity from checked retirement into the cold
 // registry, including the first management requests after publication.
-fn retirement_receipt_binds_cold_management_lookup(
+fn retirement_receipt_binds_cold_management_lookup<Read>(
     callbacks: &crate::runtime_work_state::State, connections: &crate::runtime_work_state::State,
     callback_matches: bool, connection_matches: bool, endpoint_matches: bool,
     id: u128, lease: u64, listener: u64, exit: &Result<(), ()>, current: Option<u64>,
     drain_error: String, replaced: String, cleanup: Result<(), String>,
     removed: bool, absent: bool, removal_error: String,
     retired_sequence: u64, namespace: u64, recovered: u64,
-    recovered_row: Result<Option<Vec<u8>>, String>,
+    recovered_root: crate::RootState, read: Read,
+    Ghost(recovered_row): Ghost<Result<Option<Vec<u8>>, String>>,
     missing_row: String, malformed_row: String, inconsistent_row: String,
     admissions: &[(u64, u128, u64, bool)],
     missing: String, revoke_missing: String, stale: String,
 ) -> (out: Result<(Result<u64, String>, Result<u64, String>), String>)
+    where Read: FnOnce(crate::RootState, Vec<u8>) -> Result<Option<Vec<u8>>, String>,
     requires
+        forall|key: Vec<u8>| key@ == crate::hosted_mount_generation::mount_watermark_address()
+            ==> #[trigger] read.requires((recovered_root, key)),
+        forall|key: Vec<u8>, observed: Result<Option<Vec<u8>>, String>|
+            key@ == crate::hosted_mount_generation::mount_watermark_address()
+            && #[trigger] read.ensures((recovered_root, key), observed) ==> observed == recovered_row,
         retired_sequence <= recovered,
         (id & 0x3fff_ffff_ffff_ffff) | (((id >> 64) & 3) << 62) == retired_sequence as u128,
         forall|i: int| 0 <= i < admissions.len() ==>
@@ -625,6 +632,9 @@ fn retirement_receipt_binds_cold_management_lookup(
             && ((admissions@[i].1 & 0x3fff_ffff_ffff_ffff)
                 | (((admissions@[i].1 >> 64) & 3) << 62)) == admissions@[i].0 as u128,
     ensures
+        out.is_ok() ==> exists|key: Vec<u8>|
+            key@ == crate::hosted_mount_generation::mount_watermark_address()
+            && #[trigger] read.ensures((recovered_root, key), recovered_row),
         if callbacks.parts() != (true, 0usize) || connections.parts() != (true, 0usize)
             || !callback_matches || !connection_matches || !endpoint_matches || exit.is_ok()
             || listener != lease {
@@ -651,8 +661,14 @@ fn retirement_receipt_binds_cold_management_lookup(
     );
     let receipt = crate::mount_shutdown::MountRevocation::from_retirement(retired)?;
     let retired = receipt.mount_id();
+    let key = crate::encoding::composite(b"system:control:mount-watermark", b"sequence-v1");
+    assert(key@ == crate::hosted_mount_generation::mount_watermark_address());
+    let ghost address = key;
+    let observed = read(recovered_root, key);
+    assert(observed == recovered_row);
+    assert(read.ensures((recovered_root, address), recovered_row));
     let (observed_namespace, observed_sequence) =
-        crate::mount_watermark_codec::decode_mount_watermark_observation(recovered_row, malformed_row)?
+        crate::mount_watermark_codec::decode_mount_watermark_observation(observed, malformed_row)?
             .ok_or(missing_row)?;
     if observed_namespace != namespace || observed_sequence != recovered {
         return Err(inconsistent_row);

@@ -2,7 +2,13 @@
 
 from pathlib import Path
 
-from . import mount_callback_defects, mount_durable_recovery, mount_retirement, mount_watermark_projection
+from . import (
+    mount_callback_defects,
+    mount_durable_recovery,
+    mount_retirement,
+    mount_shutdown_defects,
+    mount_watermark_projection,
+)
 from .common import (
     FILESYSTEM_PATH,
     RELATIVE_FILESYSTEM_PATH,
@@ -229,111 +235,7 @@ def defects():
                 "        (Ok(()), Some(_)) => Ok(()),\n",
             ),
         ),
-        (
-            "two failing shutdown producers report only the mount error",
-            Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
-            lambda text: replace_once(
-                text,
-                "        (Err(first), Err(second)) => Err(both(first, second)),\n",
-                "        (Err(first), Err(_)) => Err(first),\n",
-            ),
-        ),
-        (
-            "shutdown drops a mount cleanup failure",
-            Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
-            lambda text: replace_once(text, "        failures.push(error);\n", ""),
-        ),
-        (
-            "mount shutdown selects the snapshot before lifecycle drains",
-            Path("verification/hosted_mount_shutdown.rs"),
-            lambda text: replace_once(
-                text,
-                "    let Some(drained) = lifecycle.observe_drain() else { return None; };\n    let select =",
-                "    let Some(drained) = lifecycle.observe_drain() else {\n        return Some(crate::mount_shutdown::select_and_seal(kernel, snapshot, seal).into_leases());\n    };\n    let select =",
-            ),
-        ),
-        (
-            "mount shutdown accepts an unrelated shard count",
-            Path("verification/hosted_mount_shutdown.rs"),
-            lambda text: replace_once(
-                text,
-                "        table_count == mount_shard_count(mount_shards_at(\n"
-                "            mount_snapshot_at(initial, published, commits, first), shard_count, shard_of)),",
-                "",
-            ),
-        ),
-        (
-            "cold management accepts the wrong recovered mount namespace",
-            Path("verification/hosted_mount_id_history.rs"),
-            lambda text: replace_once(
-                text,
-                "    if observed_namespace != namespace || observed_sequence != recovered {",
-                "    if observed_sequence != recovered {",
-            ),
-        ),
-        (
-            "cold management lookup proceeds after failed mount retirement",
-            Path("verification/hosted_mount_id_history.rs"),
-            lambda text: replace_once(
-                text,
-                "    let receipt = crate::mount_shutdown::MountRevocation::from_retirement(retired)?;",
-                "    let receipt = crate::mount_shutdown::MountRevocation::from_retirement(Ok::<u128, String>(id))?;",
-            ),
-        ),
-        (
-            "mount receipt discards a retirement failure",
-            Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
-            lambda text: replace_once(
-                text,
-                "            Err(error) => Err(error),\n        }\n    }\n\n    pub(crate) fn mount_id",
-                "            Err(_) => panic!(\"lost retirement failure\"),\n        }\n    }\n\n    pub(crate) fn mount_id",
-            ),
-        ),
-        (
-            "shutdown retirement skips an allocation after selecting it",
-            Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
-            lambda text: replace_once(
-                text,
-                "        Some(start(lease))",
-                "        *index = index.saturating_add(1);\n        Some(start(lease))",
-            ),
-        ),
-        (
-            "keyed shutdown sealing drops the selected allocations",
-            Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
-            lambda text: replace_once(
-                text,
-                "    let sealed = prepare_retirement(leases, seal);\n    assert forall",
-                "    let sealed = prepare_retirement(Vec::new(), seal);\n    assert forall",
-            ),
-        ),
-        (
-            "mount shutdown retains a row from outside the guarded observation interval",
-            Path("verification/hosted_mount_shutdown.rs"),
-            lambda text: replace_once(
-                text,
-                "            &&& first <= row_points[i] <= last",
-                "",
-            ),
-        ),
-        (
-            "mount shutdown combines registry observations across a mutation",
-            Path("verification/hosted_mount_shutdown.rs"),
-            lambda text: replace_once(
-                text,
-                "        mount_snapshot_prefix_stays_fixed(commits, first, last);",
-                "",
-            ),
-        ),
-        (
-            "mount shutdown accepts rows without passing the observed issuing identity",
-            Path("verification/hosted_mount_shutdown.rs"),
-            lambda text: replace_once(
-                text,
-                "collected.retain(key, key, id,",
-                "collected.retain(key, key, key,",
-            ),
-        ),
+        *mount_shutdown_defects.defects(),
         (
             "mount restart proof skips draining old connections",
             Path("verification/hosted_runtime_work.rs"),
