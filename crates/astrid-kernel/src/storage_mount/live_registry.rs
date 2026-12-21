@@ -51,11 +51,10 @@ impl LiveMounts {
         &'a self,
         reservations: &'a mut ReservationGuard<'_>,
     ) -> Option<(&'a mut Reservations, LiveMountWriter<'a>)> {
-        let same_registry = reservations.belongs_to(&self.reservations);
         super::lease_authority::reservation::bind_registry_writer(
             self,
             reservations,
-            same_registry,
+            |table, guard| guard.belongs_to(&table.reservations),
             |table, guard| (&mut **guard, LiveMountWriter { table }),
         )
     }

@@ -12,15 +12,17 @@ pub(crate) fn admits_registry_guard(same_registry: bool) -> (admitted: bool)
 
 
 /// Bind the writer to the same table and guard that passed the identity check.
-pub(crate) fn bind_registry_writer<Table, Guard, Writer, Bind>(
-    table: Table, guard: Guard, same_registry: bool, bind: Bind,
+pub(crate) fn bind_registry_writer<Table, Guard, Writer, Matches, Bind>(
+    table: Table, guard: Guard, matches: Matches, bind: Bind,
 ) -> (writer: Option<Writer>)
-    where Bind: FnOnce(Table, Guard) -> Writer,
-    requires same_registry ==> bind.requires((table, guard)),
-    ensures writer.is_some() == same_registry,
+    where Matches: FnOnce(&Table, &Guard) -> bool,
+        Bind: FnOnce(Table, Guard) -> Writer,
+    requires matches.requires((&table, &guard)),
+        matches.ensures((&table, &guard), true) ==> bind.requires((table, guard)),
+    ensures matches.ensures((&table, &guard), writer.is_some()),
         writer matches Some(selected) ==> bind.ensures((table, guard), selected),
 {
-    if admits_registry_guard(same_registry) {
+    if admits_registry_guard(matches(&table, &guard)) {
         Some(bind(table, guard))
     } else {
         None

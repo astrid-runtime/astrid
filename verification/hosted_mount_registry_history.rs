@@ -619,7 +619,9 @@ fn publish_mount_under_owning_guard(
     ensures out == if guard == owning_guard { Some((table, guard, key, allocation)) } else { None },
 {
     let binding = crate::mount_reservation::bind_registry_writer(
-        table, guard, guard == owning_guard,
+        table, guard,
+        |_: &u64, held: &u64| -> (matched: bool) ensures matched == (*held == owning_guard)
+        { *held == owning_guard },
         |selected: u64, held: u64| -> (writer: (u64, u64)) ensures writer == (selected, held)
         { (selected, held) },
     )?;
