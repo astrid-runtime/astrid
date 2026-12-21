@@ -295,8 +295,47 @@ pub(super) fn capture_retained_snapshot<M,H,I>(
 {
     let pending = BTreeMap::<ObjectId,crate::overlay_object::Object<
         std::sync::Arc<ObjectRecord>,ArenaLocation,()>>::new();
-    let snapshot = crate::overlay_object::read_snapshot(&pending,index,generation,id);
-    read_retained_snapshot(recovered,reader,index,owner,snapshot,current,format,hash,identify)
+    let capture = |_: (), requested: ObjectId|
+        -> (out: Result<((),crate::ReadSnapshot<ObjectId,ArenaLocation>),crate::indexed_frame::SingleError<M::Error>>)
+        requires requested == id, btree_map_inv(index),
+            obeys_cmp::<ObjectId>(), obeys_cmp_concrete_eq::<ObjectId>(), index@.contains_key(id),
+        ensures out matches Ok((_,snapshot)) && snapshot.id == requested
+            && snapshot.generation == generation && snapshot.pending.is_none()
+            && snapshot.location == Some(index@[requested]),
+    {
+        let snapshot = crate::read_admission::capture_guarded(
+            Ok::<_,crate::indexed_frame::SingleError<M::Error>>(index),
+            requested,
+            |guard: &BTreeMap<ObjectId,ArenaLocation>, object: ObjectId|
+                -> (out: crate::ReadSnapshot<ObjectId,ArenaLocation>)
+                requires guard == index, object == requested, requested == id,
+                    btree_map_inv(index), obeys_cmp::<ObjectId>(), obeys_cmp_concrete_eq::<ObjectId>(),
+                ensures out.id == object && out.generation == generation && out.pending.is_none()
+                    && out.location == Some(index@[object]),
+            {
+                crate::overlay_object::read_snapshot(&pending,guard,generation,object)
+            },
+        )?;
+        Ok(((),snapshot))
+    };
+    let read = |_: (), snapshot: crate::ReadSnapshot<ObjectId,ArenaLocation>|
+        -> (out: Result<crate::read_admission::Attempt<std::sync::Arc<ObjectRecord>>,
+            crate::indexed_frame::SingleError<M::Error>>)
+        requires retained(recovered,reader.file.image(),index@,format.scheme),
+            btree_map_inv(index), obeys_cmp::<ObjectId>(), obeys_cmp_concrete_eq::<ObjectId>(),
+            recovered.records@.contains_key(id), index@.contains_key(id),
+            forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+            forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
+            snapshot.id == id, snapshot.generation == generation,
+            snapshot.pending.is_none(), snapshot.location == Some(index@[id]),
+        ensures out matches Ok(crate::read_admission::Attempt::Found(record)) ==>
+            generation == current && generation == reader.generation
+                && record.same_contents(&recovered.records@[id]),
+            generation != reader.generation ==> out == Ok(crate::read_admission::Attempt::Retry),
+    {
+        read_retained_snapshot(recovered,reader,index,owner,snapshot,current,format,hash,identify)
+    };
+    crate::read_admission::with_object_snapshot(id,(),capture,read)
 }
 
 /// Any terminal reply from the point-read loop preserves the recovered row,

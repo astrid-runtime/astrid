@@ -678,8 +678,8 @@ def consumer_defects():
         Path("verification/hosted_recovered_roots.rs"),
         lambda source: replace_once(
             source,
-            "    let snapshot = crate::overlay_object::read_snapshot(&pending,index,generation,id);",
-            "    let snapshot = crate::overlay_object::read_snapshot(&pending,index,generation,ObjectId::new([0;32]));",
+            "                crate::overlay_object::read_snapshot(&pending,guard,generation,object)",
+            "                crate::overlay_object::read_snapshot(&pending,guard,generation,ObjectId::new([0;32]))",
         ),
     )
     yield (
