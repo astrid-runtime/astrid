@@ -204,6 +204,7 @@ fn close_live_mount_reply_trace<Close>(
         final(callbacks).parts().0,
         final(connections).parts().0,
         final(connections).parts().1 as int == old(connections).parts().1 as int - 1,
+        close.ensures((accepted.binding().0,), accepted.binding().0),
         out.3.is_some() == (final(callbacks).parts().1 == 0 && old(connections).parts().1 == 1),
         out.3 matches Some(closed) ==> closed == accepted.binding().0
             && close.ensures((accepted.binding().0,), closed),
@@ -344,7 +345,7 @@ fn close_mount_reply_with_peer_eof<Close>(
         final(connections).parts().0,
         final(connections).parts().1 as int == old(connections).parts().1 as int - 1,
         out.1@.len() == crate::hosted_mount_reply::reply_progress(writes@, out.2@),
-        out.3 == Some(peer) && mount_peer_drained(accepted.binding().0, peer, out.1@, chunks, offsets)
+        mount_peer_drained(accepted.binding().0, peer, out.1@, chunks, offsets)
             ==> {
                 let wire = frame.prefix@ + frame.body@;
                 &&& close.ensures((accepted.binding().0,), peer)
@@ -360,7 +361,7 @@ fn close_mount_reply_with_peer_eof<Close>(
         callbacks, connections, accepted, deadline, frame, writes, flushes, close,
     );
     proof {
-        if result.3 == Some(peer) && mount_peer_drained(stream, peer, result.1@, chunks, offsets) {
+        if mount_peer_drained(stream, peer, result.1@, chunks, offsets) {
             let wire = frame.prefix@ + frame.body@;
             assert(result.1@.len() <= wire.len());
             closed_mount_peer_reads_prefix_then_eof(result.1@, wire, chunks, offsets, true);

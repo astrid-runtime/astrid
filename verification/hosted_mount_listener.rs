@@ -542,6 +542,7 @@ pub(super) fn close_sealed_mount_reply_connection<Close>(
     ensures
         final(connections).parts().0,
         final(connections).parts().1 as int == old(connections).parts().1 as int - 1,
+        close.ensures((stream,), stream),
         receipt.is_some() == (callbacks.parts().1 == 0 && old(connections).parts().1 == 1),
         receipt matches Some(closed) ==> closed == stream && close.ensures((stream,), closed),
 {
