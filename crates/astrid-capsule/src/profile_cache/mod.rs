@@ -332,28 +332,30 @@ impl PrincipalProfileCache {
         // principal is an isolation boundary: silently manufacturing the
         // permissive default profile for a deleted or half-provisioned alias
         // would restore authority after its profile fence was removed.
-        let result = loop {
-            let state = self
-                .state
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(value) = policy_snapshot::snapshot_cached_profile(
-                &*state,
-                principal,
-                |held, caller| held.profiles.get(caller),
-                &snapshot,
-                vstd::prelude::Ghost::assume_new(),
-                vstd::prelude::Ghost::assume_new(),
-            ) {
-                break value;
-            }
-            drop(state);
-            let load = self.begin_load(principal);
-            let profile = Arc::new(self.load_profile(principal)?);
-            if let Some(profile) = self.publish_loaded(profile, &load, &snapshot) {
-                break profile;
-            }
-        };
+        let result = policy_snapshot::resolve_current_profile(
+            principal,
+            |caller| -> ProfileResult<Option<T>> {
+                let state = self
+                    .state
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(value) = policy_snapshot::snapshot_cached_profile(
+                    &*state,
+                    caller,
+                    |held, caller| held.profiles.get(caller),
+                    &snapshot,
+                    vstd::prelude::Ghost::assume_new(),
+                    vstd::prelude::Ghost::assume_new(),
+                ) {
+                    return Ok(Some(value));
+                }
+                drop(state);
+                let load = self.begin_load(caller);
+                let profile = Arc::new(self.load_profile(caller)?);
+                Ok(self.publish_loaded(profile, &load, &snapshot))
+            },
+            vstd::prelude::Ghost::assume_new(),
+        )?;
         #[cfg(test)]
         if let Some(after_unlock) = tests::AFTER_SNAPSHOT_UNLOCK.take() {
             after_unlock();

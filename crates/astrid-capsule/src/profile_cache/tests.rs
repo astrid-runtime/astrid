@@ -705,6 +705,29 @@ fn shared_load_token_lives_until_last_loader_and_cannot_publish_after_alias_reus
 }
 
 #[test]
+fn profile_resolution_retries_stale_attempts_until_the_first_terminal_observation() {
+    let caller = principal("retried-profile");
+    let attempts = std::cell::Cell::new(0);
+    let result = super::policy_snapshot::resolve_current_profile(
+        &caller,
+        |selected| {
+            assert_eq!(selected, &caller);
+            let attempt = attempts.get();
+            attempts.set(attempt + 1);
+            match attempt {
+                0 | 1 => Ok(None),
+                2 => Err("profile load failed"),
+                _ => panic!("a terminal load failure must not be retried"),
+            }
+        },
+        vstd::prelude::Ghost::assume_new(),
+    );
+    let result: Result<(), &str> = result;
+    assert_eq!(result, Err("profile load failed"));
+    assert_eq!(attempts.get(), 3);
+}
+
+#[test]
 fn current_load_projects_the_resident_profile_after_a_competing_publication() {
     let (_directory, cache) = fixture();
     let caller = principal("concurrent-publication");

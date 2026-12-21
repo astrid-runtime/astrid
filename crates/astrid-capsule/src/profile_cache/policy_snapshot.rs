@@ -30,6 +30,35 @@ pub(super) fn snapshot_cached_profile<'a,Table,K,P: 'a,Out,Get,Snapshot>(
     }
 }
 
+/// Return the first completed observation for this caller. A stale load
+/// returns no snapshot and the next attempt obtains fresh cache views.
+#[verifier::exec_allows_no_decreases_clause]
+pub(super) fn resolve_current_profile<K,Out,E,Attempt>(
+    caller: &K, attempt: Attempt, Ghost(completed): Ghost<spec_fn(Result<Out,E>) -> bool>,
+) -> (out: Result<Out,E>)
+    where Attempt: Fn(&K) -> Result<Option<Out>,E>,
+    requires attempt.requires((caller,)),
+        forall|value: Out| #[trigger] attempt.ensures((caller,),Ok(Some(value)))
+            ==> completed(Ok(value)),
+        forall|error: E| #[trigger] attempt.ensures((caller,),Err(error))
+            ==> completed(Err(error)),
+    ensures completed(out),
+{
+    loop
+        invariant attempt.requires((caller,)),
+            forall|value: Out| #[trigger] attempt.ensures((caller,),Ok(Some(value)))
+                ==> completed(Ok(value)),
+            forall|error: E| #[trigger] attempt.ensures((caller,),Err(error))
+                ==> completed(Err(error)),
+    {
+        match attempt(caller) {
+            Ok(Some(value)) => return Ok(value),
+            Ok(None) => {},
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 /// Match a retained load token to the entry for its own caller.
 pub(super) fn current_load_token<K,T,Entry,Read,Same>(
     caller: &K, token: Option<&T>, read: Read, same: Same,
