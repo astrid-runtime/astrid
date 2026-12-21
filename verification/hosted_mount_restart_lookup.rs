@@ -141,6 +141,8 @@ fn publish_acknowledged_restart_reservation<E: Copy, Publish>(
         hash_map_inv(final(live)), !final(live)@.contains_key(retired),
         out matches Ok(RestartReservation::Published(id)) ==> id != retired && final(live)@.get(id) == Some(allocation)
             && current.0 == boot.0 && current.1 >= boot.1 && current.1 < u64::MAX
+            && (row matches Ok(Some(bytes))
+                && crate::mount_watermark_codec::decoded_mount_watermark(bytes@) == Some(current))
             && exists|rows: Vec<crate::kv_replacement::Replacement>|
                 #[trigger] publish.ensures((root,rows),Ok(true))
                 && rows.len() == 1 && rows@[0].fields().0 == crate::hosted_mount_generation::mount_watermark_address()
@@ -222,6 +224,51 @@ fn publish_restart_reservation_from_captured_point<E: Copy, Publish>(
 struct RestartAttempt {
     point: Result<(Option<crate::RootState>,Option<Vec<u8>>),u8>,
     commit: Result<bool,u8>,
+}
+
+/// The write transaction may sample a different root while the watermark is unchanged.
+fn publish_with_resampled_transaction<E: Copy, Publish>(
+    live: &mut HashMap<u128,u64>, retired: u128, retired_sequence: u64,
+    boot: (u64,u64), observed: Vec<u8>, transaction_root: crate::RootState,
+    transaction_row: Result<Option<Vec<u8>>,E>, malformed: E, refused: E, exhausted: E,
+    publish: Publish, allocation: u64, pending: bool,
+) -> (out: Result<RestartReservation,E>)
+    where Publish: FnOnce(crate::RootState, Vec<crate::kv_replacement::Replacement>) -> Result<bool,E>,
+    requires hash_map_inv(old(live)), !old(live)@.contains_key(retired),
+        retired_sequence <= boot.1,
+        (retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62) == retired_sequence as u128,
+        forall|rows: Vec<crate::kv_replacement::Replacement>|
+            rows.len() == 1 && rows@[0].fields().0 == crate::hosted_mount_generation::mount_watermark_address()
+            ==> #[trigger] publish.requires((transaction_root,rows)),
+    ensures hash_map_inv(final(live)), !final(live)@.contains_key(retired),
+        out matches Ok(RestartReservation::Published(id)) ==> id != retired
+            && final(live)@.get(id) == Some(allocation)
+            && (transaction_row matches Ok(Some(bytes)) && bytes@ == observed@)
+            && exists|rows: Vec<crate::kv_replacement::Replacement>|
+                #[trigger] publish.ensures((transaction_root,rows),Ok(true))
+                && rows.len() == 1 && rows@[0].fields().0 == crate::hosted_mount_generation::mount_watermark_address()
+                && (rows@[0].fields().1 matches Some(next)
+                    && crate::hosted_mount_generation::watermark_row_advances(observed@,next)),
+        !(out matches Ok(RestartReservation::Published(_))) ==> final(live)@ == old(live)@,
+{
+    let current = crate::mount_watermark_codec::read_mount_watermark_bytes(observed.as_slice())
+        .ok_or(malformed)?;
+    if current.0 >= (1u64 << 58) {
+        return Err(malformed);
+    }
+    let result = publish_acknowledged_restart_reservation(
+        live,retired,retired_sequence,boot,current,transaction_root,transaction_row,
+        refused,exhausted,publish,allocation,pending,
+    );
+    proof {
+        if result matches Ok(RestartReservation::Published(_)) {
+            let bytes = transaction_row->Ok_0->Some_0;
+            crate::mount_watermark_codec::canonical_mount_watermark(
+                observed@,bytes@,current.0,current.1,
+            );
+        }
+    }
+    result
 }
 
 /// Capture the System header and read the canonical watermark address on it.
