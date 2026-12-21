@@ -323,6 +323,28 @@ proof fn retain_replay_batches<'a,P,S,B,V,E,L,M,I,K,W,F>(
     }
 }
 
+/// Apply one recovered batch and translate its error at the failing object address.
+pub(super) fn apply_recovered_batch<S,E,K,W,A>(
+    state:(S,OverlayMap),tree:Option<ObjectId>,id:ObjectId,rows:&Vec<Mutation>,totals:NodeTotals,
+    lookup:K,value:W,translate:&A,
+) -> (out:Result<((S,OverlayMap),NodeTotals),E>)
+    where K:Fn(S,Option<ObjectId>,&Vec<u8>)->Result<(S,Option<Vec<u8>>),E>+Copy,
+        W:Fn(S,&ValueSlot)->Result<(S,Vec<u8>),E>+Copy,A:Fn(ObjectId,ApplyError<E>)->E,
+    requires state.1.ordered_snapshot(),
+        forall|s:S,t:Option<ObjectId>,key:&Vec<u8>| #[trigger] lookup.requires((s,t,key)),
+        forall|s:S,v:&ValueSlot| #[trigger] value.requires((s,v)),
+        forall|address:ObjectId,error:ApplyError<E>| #[trigger] translate.requires((address,error)),
+    ensures out matches Ok(((c,o),m)) ==> o.ordered_snapshot()
+        && state.1.recovered_batch((state.0,totals),tree,id,rows@,lookup,value,(c,o,m))
+        && (forall|k:Seq<u8>| #[trigger] o.presence(k) ==
+            super::overlay_batch::after_rows(rows@,rows.len() as nat,k,state.1.presence(k))),
+{
+    match state.1.recover((state.0,totals),tree,id,rows.as_slice(),lookup,value) {
+        Ok((c,o,m)) => Ok(((c,o),m)),
+        Err((_,(address,e))) => Err(translate(address,e)),
+    }
+}
+
 /// Decode using the production mutation applicator. The remaining callbacks read
 /// checkpoint values and resolve value slots; they cannot choose overlay keys.
 pub(super) fn read<'a,P,S,B,V,E,L,M,I,K,W,A>(owner:&'a P,head:ObjectId,load:L,measure:M,start:I,
@@ -348,10 +370,7 @@ pub(super) fn read<'a,P,S,B,V,E,L,M,I,K,W,A>(owner:&'a P,head:ObjectId,load:L,me
             && (forall|k:Seq<u8>| #[trigger] o.presence(k) ==
                 super::overlay_batch::after_rows(rows@,rows.len() as nat,k,s.1.presence(k))),
     {
-        match s.1.recover((s.0,n),t,id,rows.as_slice(),lookup,value) {
-            Ok((c,o,m)) => Ok(((c,o),m)),
-            Err((_,(address,e))) => Err(translate(address,e)),
-        }
+        apply_recovered_batch(s,t,id,rows,n,lookup,value,&translate)
     };
     let out=decode(owner,head,load,measure,start,apply);
     let ghost result=out;
