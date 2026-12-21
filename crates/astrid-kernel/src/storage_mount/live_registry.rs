@@ -144,33 +144,41 @@ mod tests {
     };
     use dashmap::try_result::TryResult;
 
-    fn observe_during_retirement_attempt(
+    fn observe_during_stale_removal(
         table: &LiveMounts,
         kernel: &crate::Kernel,
         id: StorageMountId,
+        stale: &Lease,
     ) -> Lease {
-        crate::storage_mount::lease_authority::observe_row(
-            table,
-            &id,
-            LiveMounts::get,
-            |entry| {
-                std::thread::scope(|scope| {
-                    scope
-                        .spawn(|| {
-                            let reservations = kernel.pending_mount_issues.lock();
-                            assert!(table.owns_guard(&reservations));
-                            // The writer holds the registry reservation lock but
-                            // cannot acquire this shard until the read releases it.
-                            assert!(matches!(table.entries.try_get_mut(&id), TryResult::Locked));
-                        })
-                        .join()
+        std::thread::scope(|scope| {
+            let (read_locked, reader) = std::sync::mpsc::channel();
+            let (write_blocked, writer) = std::sync::mpsc::channel();
+            let removal = scope.spawn(move || {
+                let timeout = std::time::Duration::from_secs(5);
+                reader.recv_timeout(timeout).unwrap();
+                let reservations = kernel.pending_mount_issues.lock();
+                assert!(table.owns_guard(&reservations));
+                assert!(matches!(table.entries.try_get_mut(&id), TryResult::Locked));
+                write_blocked.send(()).unwrap();
+                table.remove_selected(&reservations, &id, stale)
+            });
+            let observed = crate::storage_mount::lease_authority::observe_row(
+                table,
+                &id,
+                LiveMounts::get,
+                |entry| {
+                    read_locked.send(()).unwrap();
+                    writer
+                        .recv_timeout(std::time::Duration::from_secs(5))
                         .unwrap();
-                });
-                Arc::clone(entry.value())
-            },
-            vstd::prelude::Ghost::assume_new(),
-        )
-        .unwrap()
+                    Arc::clone(entry.value())
+                },
+                vstd::prelude::Ghost::assume_new(),
+            )
+            .unwrap();
+            assert!(!removal.join().unwrap());
+            observed
+        })
     }
 
     #[tokio::test]
@@ -205,11 +213,11 @@ mod tests {
         .unwrap();
         let table = &kernel.storage_mounts;
         let id = lease.mount_id;
-        let observed = observe_during_retirement_attempt(table, &kernel, id);
+        let neighbor_state = table.observe(&neighbor.mount_id).unwrap();
+        let observed = observe_during_stale_removal(table, &kernel, id, &neighbor_state);
 
         let production = table.observe(&id).expect("live row is observable");
         assert!(Arc::ptr_eq(&production, &observed));
-        let neighbor_state = table.observe(&neighbor.mount_id).unwrap();
         let foreign = super::super::requester_lifecycle::PendingMountIssues::default();
         {
             let mut guard = foreign.lock();
@@ -223,11 +231,6 @@ mod tests {
             assert!(matches!(result, Err(error) if error.contains("foreign reservation guard")));
             assert!(observed.resource_path.is_dir());
             assert!(observed.callback_path.exists());
-            assert!(Arc::ptr_eq(table.get(&id).unwrap().value(), &observed));
-        }
-        {
-            let reservations = kernel.pending_mount_issues.lock();
-            assert!(!table.remove_selected(&reservations, &id, &neighbor_state));
             assert!(Arc::ptr_eq(table.get(&id).unwrap().value(), &observed));
         }
 
