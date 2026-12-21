@@ -45,4 +45,64 @@ fn seal_after_mount_reply_progress<T, W, F>(
     Some((write_result, flush_result))
 }
 
+// A write result belongs to the exact slice offered while the gate was
+// held. Sealing before local cursor accounting does not discard that result.
+fn account_mount_write_across_seal<'a, Write, Next>(
+    gate: &mut State, cursor: crate::storage_callback::ReplyCursor<'a>,
+    write: Write, next: Next, seal_before_accounting: bool,
+) -> (out: Option<crate::storage_callback::ReplyCursor<'a>>)
+    where Write: FnOnce(&'a [u8]) -> usize, Next: FnOnce() -> (),
+    requires
+        !old(gate).parts().0,
+        forall|bytes: &'a [u8]| bytes@ == cursor.remaining().take(cursor.offered_len() as int)
+            && bytes@.len() == cursor.offered_len() ==> write.requires((bytes,)),
+    ensures
+        final(gate).parts() == (true, old(gate).parts().1),
+        cursor.remaining().len() > 0 ==> exists|bytes: &'a [u8], count: usize|
+            #[trigger] write.ensures((bytes,), count)
+            && bytes@ == cursor.remaining().take(cursor.offered_len() as int)
+            && bytes@.len() == cursor.offered_len()
+            && out.is_some() == (0 < count <= bytes@.len()),
+        out matches Some(advanced) ==> exists|bytes: &'a [u8], count: usize|
+            #[trigger] write.ensures((bytes,), count)
+            && bytes@ == cursor.remaining().take(cursor.offered_len() as int)
+            && bytes@.len() == cursor.offered_len()
+            && 0 < count <= bytes@.len()
+            && advanced.remaining() == cursor.remaining().skip(count as int),
+{
+    let advanced = match cursor.next() {
+        None => {
+            gate.close();
+            None
+        },
+        Some(offered) => {
+            let written = gate.while_open(|| -> (count: usize)
+                ensures write.ensures((offered,), count)
+            { write(offered) }).unwrap();
+            if seal_before_accounting {
+                gate.close();
+            }
+            let advanced = cursor.accept_write(written).ok();
+            proof {
+                assert(advanced.is_some() == (0 < written <= offered@.len()));
+                assert(exists|bytes: &'a [u8], count: usize|
+                    #[trigger] write.ensures((bytes,), count)
+                    && bytes@ == cursor.remaining().take(cursor.offered_len() as int)
+                    && bytes@.len() == cursor.offered_len()
+                    && advanced.is_some() == (0 < count <= bytes@.len())) by {
+                    assert(write.ensures((offered,), written));
+                }
+            }
+            if !seal_before_accounting {
+                gate.close();
+            }
+            advanced
+        },
+    };
+    let denied = gate.while_open(next);
+    assert(denied.is_none());
+    advanced
+}
+
+
 }
