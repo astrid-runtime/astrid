@@ -610,8 +610,15 @@ fn restart_profile_allows(
 pub(super) struct RestartProfileLoad<'a> {
     pub(super) profiles: std::collections::BTreeMap<u64,&'a RestartProfile<'a>>,
     pub(super) loads: std::collections::BTreeMap<u64,u64>,
-    pub(super) ticket: u64,
+    pub(super) live_at_begin: std::collections::BTreeMap<u64,u64>,
+    pub(super) allocated: u64,
     pub(super) loaded: &'a RestartProfile<'a>,
+}
+
+impl RestartProfileLoad<'_> {
+    pub(super) open spec fn ticket(&self, caller: u64) -> u64 {
+        self.live_at_begin@.get(caller).unwrap_or(self.allocated)
+    }
 }
 
 /// Separate directory views for capture and the checks around policy.
@@ -637,10 +644,12 @@ impl RestartMountAdmission<'_> {
             && (self.stale_load matches Some(stale) ==>
                 vstd::std_specs::btree::btree_map_inv(&stale.profiles)
                 && vstd::std_specs::btree::btree_map_inv(&stale.loads)
-                && (forall|caller:u64| #[trigger] stale.loads@.get(caller) != Some(stale.ticket)))
+                && vstd::std_specs::btree::btree_map_inv(&stale.live_at_begin)
+                && (forall|caller:u64| #[trigger] stale.loads@.get(caller) != Some(stale.ticket(caller))))
             && (self.cache_miss matches Some(miss) ==>
                 vstd::std_specs::btree::btree_map_inv(&miss.profiles)
                 && vstd::std_specs::btree::btree_map_inv(&miss.loads)
+                && vstd::std_specs::btree::btree_map_inv(&miss.live_at_begin)
                 && miss.loaded.groups.ready()
                 && (forall|caller:u64| #[trigger] miss.profiles@.contains_key(caller)
                     ==> miss.profiles@[caller].groups.ready()))
@@ -651,7 +660,7 @@ impl RestartMountAdmission<'_> {
             self.profiles@.get(caller)
         } else {
             match self.cache_miss {
-                Some(miss) if miss.loads@.get(caller) == Some(miss.ticket) =>
+                Some(miss) if miss.loads@.get(caller) == Some(miss.ticket(caller)) =>
                     Some(miss.profiles@.get(caller).unwrap_or(miss.loaded)),
                 _ => None,
             }
@@ -701,6 +710,34 @@ fn restart_uid_is_bound(
     let Some(current) = observe_restart_directory(directory,caller)
         else { return false; };
     crate::principal_binding::select(Some(expected),current).is_some()
+}
+
+/// The native allocation adapter supplies a fresh identity on a miss.
+/// A held live allocation is reused when the same caller begins another load.
+fn restart_begin_profile_load(
+    live: &std::collections::BTreeMap<u64,u64>, caller: u64, allocated: u64,
+) -> (token:u64)
+    requires vstd::std_specs::btree::btree_map_inv(live),
+        vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+    ensures token == live@.get(caller).unwrap_or(allocated),
+{
+    profile_policy_snapshot::begin_profile_load(
+        live,&caller,
+        |held: &&std::collections::BTreeMap<u64,u64>, alias: &u64| -> (out:Option<u64>)
+            requires *held == live, *alias == caller,
+            ensures out == live@.get(*alias),
+        {
+            match held.get(alias) {
+                Some(token) => Some(*token),
+                None => None,
+            }
+        },
+        |_: &std::collections::BTreeMap<u64,u64>, _: &u64| -> (out:u64)
+            ensures out == allocated,
+        { allocated },
+        Ghost(live@.get(caller)),
+        Ghost(|out:u64| out == allocated),
+    )
 }
 
 /// A fresh load keeps the first profile published for this caller. A retired
@@ -781,7 +818,7 @@ fn admit_restart_mount(
         &caller,false,
         |alias: &u64,retried: bool| -> (out: Result<(bool,Option<&RestartProfile<'_>>),u8>)
             requires *alias == caller,
-                admission.stale_load matches Some(stale) ==> stale.loads@.get(*alias) != Some(stale.ticket),
+                admission.stale_load matches Some(stale) ==> stale.loads@.get(*alias) != Some(stale.ticket(*alias)),
             ensures match out {
                 Ok((next,None)) => !retried && next,
                 Ok((_,Some(profile))) => admission.selected_profile(*alias) == Some(profile),
@@ -790,8 +827,9 @@ fn admit_restart_mount(
         {
             if !retried {
                 if let Some(stale) = &admission.stale_load {
+                    let ticket = restart_begin_profile_load(&stale.live_at_begin,*alias,stale.allocated);
                     let rejected = restart_publish_loaded_profile(
-                        &stale.profiles,&stale.loads,*alias,stale.ticket,stale.loaded,
+                        &stale.profiles,&stale.loads,*alias,ticket,stale.loaded,
                     );
                     assert(rejected.is_none());
                     return Ok((true,rejected));
@@ -813,9 +851,10 @@ fn admit_restart_mount(
             let selected = match hit {
                 Some(profile) => Some(profile),
                 None => match &admission.cache_miss {
-                    Some(miss) => restart_publish_loaded_profile(
-                        &miss.profiles,&miss.loads,*alias,miss.ticket,miss.loaded,
-                    ),
+                    Some(miss) => {
+                        let ticket = restart_begin_profile_load(&miss.live_at_begin,*alias,miss.allocated);
+                        restart_publish_loaded_profile(&miss.profiles,&miss.loads,*alias,ticket,miss.loaded)
+                    },
                     None => None,
                 },
             };

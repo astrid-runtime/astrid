@@ -8,6 +8,16 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart profile load discards the observed live token",
+            Path("crates/astrid-capsule/src/profile_cache/policy_snapshot.rs"),
+            lambda text: replace_once(
+                text,
+                "    ensures match existing { Some(token) => out == token, None => fresh(out) },",
+                "    ensures true,",
+            ),
+            Path("verification/hosted_mount_registry.rs"),
+        ),
+        (
             "restart cache treats an invalidated load attempt as terminal",
             Path("verification/hosted_mount_registry.rs"),
             lambda text: replace_once(
@@ -21,9 +31,10 @@ def defects():
             Path("verification/hosted_mount_registry.rs"),
             lambda text: replace_once(
                 text,
-                "                    Some(miss) => restart_publish_loaded_profile(\n"
-                "                        &miss.profiles,&miss.loads,*alias,miss.ticket,miss.loaded,\n"
-                "                    ),",
+                "                    Some(miss) => {\n"
+                "                        let ticket = restart_begin_profile_load(&miss.live_at_begin,*alias,miss.allocated);\n"
+                "                        restart_publish_loaded_profile(&miss.profiles,&miss.loads,*alias,ticket,miss.loaded)\n"
+                "                    },",
                 "                    Some(_miss) => None,",
             ),
         ),

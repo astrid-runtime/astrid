@@ -15,21 +15,22 @@ pub(super) struct ProfileLoad<'a> {
 
 impl PrincipalProfileCache {
     pub(super) fn begin_load<'a>(&'a self, principal: &'a PrincipalId) -> ProfileLoad<'a> {
-        let mut state = self
+        let state = self
             .state
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let token = state
-            .loads
-            .get(principal)
-            .and_then(Weak::upgrade)
-            .unwrap_or_else(|| {
+        let token = super::policy_snapshot::begin_profile_load(
+            state,
+            principal,
+            |held, caller| held.loads.get(caller).and_then(Weak::upgrade),
+            |mut held, caller| {
                 let token = Arc::new(ProfileLoadToken);
-                state
-                    .loads
-                    .insert(principal.clone(), Arc::downgrade(&token));
+                held.loads.insert(caller.clone(), Arc::downgrade(&token));
                 token
-            });
+            },
+            vstd::prelude::Ghost::assume_new(),
+            vstd::prelude::Ghost::assume_new(),
+        );
         ProfileLoad {
             cache: self,
             principal,

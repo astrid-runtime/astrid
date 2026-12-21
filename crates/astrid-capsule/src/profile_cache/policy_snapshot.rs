@@ -70,6 +70,25 @@ pub(super) fn resolve_current_profile<K,S,Out,E,Attempt>(
     }
 }
 
+/// Reuse a live token for the same caller, or install a new token under
+/// the guard that observed the missing or expired entry.
+pub(super) fn begin_profile_load<H,K,T,Read,Install>(
+    held: H, caller: &K, read: Read, install: Install,
+    Ghost(existing): Ghost<Option<T>>, Ghost(fresh): Ghost<spec_fn(T) -> bool>,
+) -> (out:T)
+    where Read: FnOnce(&H,&K) -> Option<T>, Install: FnOnce(H,&K) -> T,
+    requires read.requires((&held,caller)),
+        forall|value: Option<T>| #[trigger] read.ensures((&held,caller),value) ==> value == existing,
+        existing.is_none() ==> install.requires((held,caller)),
+        forall|value:T| #[trigger] install.ensures((held,caller),value) ==> fresh(value),
+    ensures match existing { Some(token) => out == token, None => fresh(out) },
+{
+    if let Some(token) = read(&held,caller) {
+        return token;
+    }
+    install(held,caller)
+}
+
 /// Match a retained load token to the entry for its own caller.
 pub(super) fn current_load_token<K,T,Entry,Read,Same>(
     caller: &K, token: Option<&T>, read: Read, same: Same,
