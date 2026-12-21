@@ -326,6 +326,8 @@ async fn retire_matching(
 ) -> Result<(), String> {
     let retired = {
         let mut pending = kernel.pending_mount_issues.lock();
+        // Fence new publication even if the live snapshot cannot be validated.
+        // The caller receives the error and can retry retirement.
         for reservation in pending.values_mut() {
             let affected = reservation
                 .requester()
@@ -337,11 +339,7 @@ async fn retire_matching(
             "mount requester retirement could not validate the live registry snapshot".to_owned()
         })?;
         for (_, lease) in snapshot {
-            if lease.issued.scope.requester.key().retires(
-                alias.as_str(),
-                uid.map(|id| *id.as_bytes()),
-                scope,
-            ) {
+            if lease.issued.scope.requester.retiring(alias, uid, scope) {
                 retired.push(lease);
             }
         }
@@ -408,6 +406,66 @@ mod tests {
         let abandoned = Issue::begin(&kernel, id, Requester::Registered(uid)).unwrap();
         drop(abandoned);
         assert!(kernel.pending_mount_issues.lock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn invalid_live_snapshot_still_closes_the_requesters_pending_publication() {
+        use crate::storage_mount::{
+            StorageFilesystemTargetV1, StorageProviderAccessV1, StorageProviderViewV1, issue_lease,
+            revoke_lease,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = astrid_core::dirs::AstridHome::from_path(dir.path().join(".astrid"));
+        let kernel = crate::test_kernel_with_home(home).await;
+        let alias = PrincipalId::default();
+        let uid = kernel.principal_directory.uid_for(&alias).unwrap();
+        let pending_id = StorageMountId::new();
+        let pending = Issue::begin(&kernel, pending_id, Requester::Registered(uid)).unwrap();
+        let live = issue_lease(
+            &kernel,
+            alias.clone(),
+            false,
+            StorageProviderViewV1::Principal(alias.clone()),
+            StorageFilesystemTargetV1::OwnerRoot,
+            StorageProviderAccessV1::ReadOnly,
+            "test-provider".to_owned(),
+            dir.path().join("mount"),
+        )
+        .await
+        .unwrap();
+        let original = kernel.storage_mounts.observe(&live.mount_id).unwrap();
+        {
+            let mut guard = kernel.pending_mount_issues.lock();
+            let (_, writer) = kernel.storage_mounts.bind_writer(&mut guard).unwrap();
+            writer.publish(pending_id, &original);
+        }
+        let error = retire_disabled_alias(&kernel, &alias, Some(uid))
+            .await
+            .unwrap_err();
+        assert!(error.contains("could not validate the live registry snapshot"));
+        assert_eq!(
+            pending.publish(
+                |_| true,
+                pending_id,
+                |_| panic!("closed preparation published")
+            ),
+            Err(pending_id),
+        );
+        assert!(original.is_live());
+
+        {
+            let guard = kernel.pending_mount_issues.lock();
+            assert!(
+                kernel
+                    .storage_mounts
+                    .remove_selected(&guard, &pending_id, &original)
+            );
+        }
+        drop(pending);
+        revoke_lease(&kernel, &alias, false, live.mount_id)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

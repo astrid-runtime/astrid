@@ -244,6 +244,7 @@ mod tests {
         let guard = kernel.pending_mount_issues.lock();
         let previous = table.insert(id, Arc::clone(wrong)).unwrap();
         assert!(table.snapshot(&guard).is_none());
+        assert!(Arc::ptr_eq(&table.observe(&id).unwrap(), wrong));
         table.insert(id, previous).unwrap();
     }
 
