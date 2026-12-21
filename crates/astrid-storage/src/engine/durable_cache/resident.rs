@@ -276,12 +276,14 @@ pub(super) fn release_inline_members<P,S,F>(slots:&[Option<Arc<P>>;3],state:S,re
 }
 
 /// Apply one release step for every distinct key in the shared membership set.
-pub(super) fn release_shared_members<P:Ord,S,F>(members:&BTreeSet<Arc<P>>,state:S,release:F)
+pub(super) fn release_shared_members<P:Ord,S,F>(members:&BTreeSet<Arc<P>>,state:S,release:F,Ghost(valid):Ghost<spec_fn(S)->bool>)
     -> (out:S)
     where F:Fn(S,&P)->S,
     requires btree_set_inv(members),obeys_cmp::<Arc<P>>(),
-        forall|s:S,p:&P| #[trigger] release.requires((s,p)),
-    ensures exists|keys:Seq<&Arc<P>>,trace:Seq<S>| #![trigger keys.len(),trace.len()]
+        valid(state),
+        forall|s:S,p:&P| valid(s) ==> #[trigger] release.requires((s,p)),
+        forall|s:S,p:&P,t:S| valid(s) && #[trigger] release.ensures((s,p),t) ==> valid(t),
+    ensures valid(out), exists|keys:Seq<&Arc<P>>,trace:Seq<S>| #![trigger keys.len(),trace.len()]
         keys.unref().to_set() == members@ && keys.no_duplicates()
         && trace.len() == keys.len()+1 && trace[0] == state && trace.last() == out
         && (forall|i:int| 0 <= i < keys.len() ==>
@@ -295,7 +297,9 @@ pub(super) fn release_shared_members<P:Ord,S,F>(members:&BTreeSet<Arc<P>>,state:
         invariant keys.len() == members.len(),keys.unref().to_set() == members@,keys.no_duplicates(),
             1 <= trace.len() <= keys.len()+1,trace[0] == state,trace.last() == current,
             entries.remaining() == keys.skip(trace.len() as int-1),
-            forall|s:S,p:&P| #[trigger] release.requires((s,p)),
+            valid(current),
+            forall|s:S,p:&P| valid(s) ==> #[trigger] release.requires((s,p)),
+            forall|s:S,p:&P,t:S| valid(s) && #[trigger] release.ensures((s,p),t) ==> valid(t),
             forall|i:int| 0 <= i < trace.len()-1 ==>
                 #[trigger] release.ensures((trace[i],&**keys[i]),trace[i+1]),
         decreases members.len() as int+1-trace.len(),

@@ -665,7 +665,9 @@ fn evicted_projection_table(
         vstd::std_specs::btree::btree_set_inv(&old(partition).lru),
         vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
         vstd::laws_cmp::obeys_cmp::<(u64,ObjectId)>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<(u64,ObjectId)>(),
-    ensures !final(partition).entries@.contains_key(id),
+    ensures vstd::std_specs::btree::btree_map_inv(&final(partition).entries),
+        vstd::std_specs::btree::btree_set_inv(&final(partition).lru),
+        !final(partition).entries@.contains_key(id),
         final(partition).entries@ == old(partition).entries@.remove(id),
         match old(partition).entries@.get(id) {
             None => out == counters && final(partition).lru == old(partition).lru
@@ -686,6 +688,139 @@ fn evicted_projection_table(
         |charge:&(u64,u64)| -> (out:(u64,u64)) ensures out == *charge, { *charge },
     ) else {return counters;};
     crate::resident::release_association(counters.0,counters.1,counters.2,counters.3,association,bytes,count)
+}
+
+type ReleasePartition = crate::resident::Partition<(u64,u64)>;
+type ReleaseCounters = (u64,u64,u64,u64);
+type ReleaseState = (std::collections::BTreeMap<u64,ReleasePartition>,ReleaseCounters);
+
+spec fn valid_release_state(state:&ReleaseState) -> bool {
+    &&& vstd::std_specs::btree::btree_map_inv(&state.0)
+    &&& forall|owner:u64| #[trigger] state.0@.contains_key(owner) ==>
+        vstd::std_specs::btree::btree_map_inv(&state.0@[owner].entries)
+        && vstd::std_specs::btree::btree_set_inv(&state.0@[owner].lru)
+}
+
+spec fn releases_owner(before:Map<u64,ReleasePartition>,after:Map<u64,ReleasePartition>,
+    owner:u64,id:ObjectId) -> bool {
+    &&& after.dom().subset_of(before.dom())
+    &&& !after.contains_key(owner) || !after[owner].entries@.contains_key(id)
+    &&& forall|peer:u64| #[trigger] before.contains_key(peer) && peer != owner ==>
+        after.contains_key(peer) && after[peer] == before[peer]
+    &&& forall|p:u64| #[trigger] after.contains_key(p) ==>
+        after[p].entries@.submap_of(before[p].entries@)
+}
+
+fn release_one_owner(
+    state:ReleaseState,owner:&u64,id:ObjectId,record:u64,association:u64,
+) -> (out:ReleaseState)
+    requires valid_release_state(&state),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        vstd::laws_cmp::obeys_cmp::<(u64,ObjectId)>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<(u64,ObjectId)>(),
+    ensures valid_release_state(&out),
+        releases_owner(state.0@,out.0@,*owner,id),
+        out.1.0 <= state.1.0 && out.1.1 <= state.1.1 && out.1.2 <= state.1.2 && out.1.3 <= state.1.3,
+{
+    let (mut partitions,counters) = state;
+    let ghost original = partitions@;
+    let Some(mut removed) = partitions.remove(owner) else {
+        return (partitions,counters);
+    };
+    let after = evicted_projection_table(&mut removed,id,record,counters,association);
+    if !removed.entries.is_empty() {
+        partitions.insert(*owner,removed);
+    }
+    assert forall|p:u64| #[trigger] partitions@.contains_key(p) implies
+        partitions@[p].entries@.submap_of(original[p].entries@) by {
+        if p == *owner {
+            assert(partitions@[p].entries@ == original[p].entries@.remove(id));
+        } else {
+            assert(partitions@[p] == original[p]);
+        }
+    }
+    (partitions,after)
+}
+
+proof fn shared_release_trace<'a,F>(
+    state:ReleaseState,keys:Seq<&'a Arc<u64>>,trace:Seq<ReleaseState>,release:F,
+    id:ObjectId,n:nat,
+)
+    where F:Fn(ReleaseState,&u64)->ReleaseState,
+    requires valid_release_state(&state),trace.len() == keys.len()+1,trace[0] == state,
+        n <= keys.len(),
+        forall|i:int| 0 <= i < keys.len() ==> #[trigger] release.ensures((trace[i],&**keys[i]),trace[i+1]),
+        forall|s:ReleaseState,p:&u64,t:ReleaseState| valid_release_state(&s)
+            && #[trigger] release.ensures((s,p),t) ==> valid_release_state(&t)
+                && releases_owner(s.0@,t.0@,*p,id)
+                && t.1.0 <= s.1.0 && t.1.1 <= s.1.1 && t.1.2 <= s.1.2 && t.1.3 <= s.1.3,
+    ensures valid_release_state(&trace[n as int]),
+        trace[n as int].1.0 <= state.1.0 && trace[n as int].1.1 <= state.1.1
+            && trace[n as int].1.2 <= state.1.2 && trace[n as int].1.3 <= state.1.3,
+        forall|j:int| 0 <= j < n ==> {
+            let owner = **#[trigger] keys[j];
+            !trace[n as int].0@.contains_key(owner) || !trace[n as int].0@[owner].entries@.contains_key(id)
+        },
+    decreases n,
+{
+    if n > 0 {
+        let prior = n as int-1;
+        shared_release_trace(state,keys,trace,release,id,prior as nat);
+        let owner = **keys[prior];
+        assert(0 <= prior < keys.len());
+        assert(prior+1 == n as int);
+        assert(release.ensures((trace[prior],&**keys[prior]),trace[n as int]));
+        assert forall|j:int| 0 <= j < n implies {
+            let p = **#[trigger] keys[j];
+            !trace[n as int].0@.contains_key(p) || !trace[n as int].0@[p].entries@.contains_key(id)
+        } by {
+            if j < prior {
+                let peer = **keys[j];
+                if peer != owner && trace[n as int].0@.contains_key(peer) {
+                    assert(trace[prior].0@.contains_key(peer));
+                    assert(trace[n as int].0@[peer] == trace[prior].0@[peer]);
+                }
+            }
+        }
+    }
+}
+
+/// Checked shared-membership eviction clears the forward row of every inverse member.
+fn release_shared_partitions(
+    members:&std::collections::BTreeSet<Arc<u64>>,state:ReleaseState,
+    id:ObjectId,record:u64,association:u64,
+) -> (out:ReleaseState)
+    requires vstd::std_specs::btree::btree_set_inv(members),vstd::laws_cmp::obeys_cmp::<Arc<u64>>(),
+        valid_release_state(&state),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        vstd::laws_cmp::obeys_cmp::<(u64,ObjectId)>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<(u64,ObjectId)>(),
+    ensures valid_release_state(&out),
+        forall|member:Arc<u64>| #[trigger] members@.contains(member) ==>
+            !out.0@.contains_key(*member) || !out.0@[*member].entries@.contains_key(id),
+        out.1.0 <= state.1.0 && out.1.1 <= state.1.1 && out.1.2 <= state.1.2 && out.1.3 <= state.1.3,
+{
+    let release = |s:ReleaseState,owner:&u64| -> (out:ReleaseState)
+        requires valid_release_state(&s),
+        ensures valid_release_state(&out)
+            && releases_owner(s.0@,out.0@,*owner,id)
+            && out.1.0 <= s.1.0 && out.1.1 <= s.1.1 && out.1.2 <= s.1.2 && out.1.3 <= s.1.3,
+    {
+        release_one_owner(s,owner,id,record,association)
+    };
+    let out = crate::resident::release_shared_members(members,state,release,Ghost(|s:ReleaseState| valid_release_state(&s)));
+    proof {
+        let (keys,trace) = choose|keys:Seq<&Arc<u64>>,trace:Seq<ReleaseState>| #![trigger keys.len(),trace.len()]
+            keys.unref().to_set() == members@ && keys.no_duplicates()
+            && trace.len() == keys.len()+1 && trace[0] == state && trace.last() == out
+            && (forall|i:int| 0 <= i < keys.len() ==>
+                #[trigger] release.ensures((trace[i],&**keys[i]),trace[i+1]));
+        shared_release_trace(state,keys,trace,release,id,keys.len());
+        assert forall|member:Arc<u64>| #[trigger] members@.contains(member) implies
+            !out.0@.contains_key(*member) || !out.0@[*member].entries@.contains_key(id) by {
+            keys.unref().to_set_ensures();
+            let j = choose|j:int| 0 <= j < keys.len() && *#[trigger] keys[j] == member;
+        }
+    }
+    out
 }
 
 /// A reopened durable engine cannot select a pre-restart projection.

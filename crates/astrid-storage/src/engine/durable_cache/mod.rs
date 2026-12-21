@@ -844,9 +844,12 @@ where
             CachedPrincipals::Inline(members) => {
                 resident::release_inline_members(&members, &mut *self, release)
             },
-            CachedPrincipals::Shared(members) => {
-                resident::release_shared_members(&members, &mut *self, release)
-            },
+            CachedPrincipals::Shared(members) => resident::release_shared_members(
+                &members,
+                &mut *self,
+                release,
+                vstd::prelude::Ghost::assume_new(),
+            ),
         };
         self.resident_record_bytes = self.resident_record_bytes.saturating_sub(entry.weight);
         self.evictions = self.evictions.saturating_add(1);
