@@ -823,6 +823,97 @@ fn release_shared_partitions(
     out
 }
 
+proof fn inline_release_trace<F>(
+    state:ReleaseState,slots:Seq<Option<Arc<u64>>>,trace:Seq<ReleaseState>,release:F,
+    id:ObjectId,n:nat,
+)
+    where F:Fn(ReleaseState,&u64)->ReleaseState,
+    requires valid_release_state(&state),trace.len() == slots.len()+1,trace[0] == state,
+        n <= slots.len(),
+        forall|i:int| 0 <= i < slots.len() ==> match #[trigger] slots[i] {
+            Some(member) => exists|key:&u64| *key == *member &&
+                #[trigger] release.ensures((trace[i],key),trace[i+1]),
+            None => trace[i+1] == trace[i],
+        },
+        forall|s:ReleaseState,p:&u64,t:ReleaseState| valid_release_state(&s)
+            && #[trigger] release.ensures((s,p),t) ==> valid_release_state(&t)
+                && releases_owner(s.0@,t.0@,*p,id)
+                && t.1.0 <= s.1.0 && t.1.1 <= s.1.1 && t.1.2 <= s.1.2 && t.1.3 <= s.1.3,
+    ensures valid_release_state(&trace[n as int]),
+        trace[n as int].1.0 <= state.1.0 && trace[n as int].1.1 <= state.1.1
+            && trace[n as int].1.2 <= state.1.2 && trace[n as int].1.3 <= state.1.3,
+        forall|j:int| 0 <= j < n ==> match #[trigger] slots[j] {
+            Some(member) => !trace[n as int].0@.contains_key(*member)
+                || !trace[n as int].0@[*member].entries@.contains_key(id),
+            None => true,
+        },
+    decreases n,
+{
+    if n > 0 {
+        let prior = n as int-1;
+        inline_release_trace(state,slots,trace,release,id,prior as nat);
+        assert(0 <= prior < slots.len());
+        assert(prior+1 == n as int);
+        match slots[prior] {
+            None => assert(trace[n as int] == trace[prior]),
+            Some(member) => {
+                let key = choose|key:&u64| *key == *member &&
+                    #[trigger] release.ensures((trace[prior],key),trace[n as int]);
+                assert(releases_owner(trace[prior].0@,trace[n as int].0@,*key,id));
+                assert forall|j:int| 0 <= j < n implies match #[trigger] slots[j] {
+                    Some(peer) => !trace[n as int].0@.contains_key(*peer)
+                        || !trace[n as int].0@[*peer].entries@.contains_key(id),
+                    None => true,
+                } by {
+                    if let Some(peer) = slots[j] {
+                        if *peer != *key && trace[n as int].0@.contains_key(*peer) {
+                            assert(j < prior);
+                            assert(trace[prior].0@.contains_key(*peer));
+                            assert(trace[n as int].0@[*peer] == trace[prior].0@[*peer]);
+                        }
+                    }
+                }
+            },
+        }
+    }
+}
+
+/// The inline representation clears all occupied forward rows, including after holes.
+fn release_inline_partitions(
+    members:&[Option<Arc<u64>>;3],state:ReleaseState,id:ObjectId,record:u64,association:u64,
+) -> (out:ReleaseState)
+    requires valid_release_state(&state),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        vstd::laws_cmp::obeys_cmp::<(u64,ObjectId)>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<(u64,ObjectId)>(),
+    ensures valid_release_state(&out),
+        forall|i:int| 0 <= i < 3 ==> match #[trigger] members@[i] {
+            Some(owner) => !out.0@.contains_key(*owner) || !out.0@[*owner].entries@.contains_key(id),
+            None => true,
+        },
+        out.1.0 <= state.1.0 && out.1.1 <= state.1.1 && out.1.2 <= state.1.2 && out.1.3 <= state.1.3,
+{
+    let release = |s:ReleaseState,owner:&u64| -> (out:ReleaseState)
+        requires valid_release_state(&s),
+        ensures valid_release_state(&out)
+            && releases_owner(s.0@,out.0@,*owner,id)
+            && out.1.0 <= s.1.0 && out.1.1 <= s.1.1 && out.1.2 <= s.1.2 && out.1.3 <= s.1.3,
+    {
+        release_one_owner(s,owner,id,record,association)
+    };
+    let out = crate::resident::release_inline_members(members,state,release,Ghost(|s:ReleaseState| valid_release_state(&s)));
+    proof {
+        let trace = choose|trace:Seq<ReleaseState>| #[trigger] trace.len() == 4
+            && trace[0] == state && trace[3] == out
+            && (forall|i:int| 0 <= i < 3 ==> match #[trigger] members@[i] {
+                Some(member) => exists|key:&u64| *key == *member &&
+                    #[trigger] release.ensures((trace[i],key),trace[i+1]),
+                None => trace[i+1] == trace[i],
+            });
+        inline_release_trace(state,members@,trace,release,id,3);
+    }
+    out
+}
+
 /// A reopened durable engine cannot select a pre-restart projection.
 pub(crate) fn cold_projection_table(owner:&u64,id:ObjectId) -> (out:Option<u64>)
     requires vstd::laws_cmp::obeys_cmp::<ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),

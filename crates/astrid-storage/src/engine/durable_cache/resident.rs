@@ -218,11 +218,13 @@ pub(super) fn inline_after_removal<P:Ord>(shared:&BTreeSet<Arc<P>>)
 }
 
 /// Apply one release step for each occupied inline slot.
-pub(super) fn release_inline_members<P,S,F>(slots:&[Option<Arc<P>>;3],state:S,release:F)
+pub(super) fn release_inline_members<P,S,F>(slots:&[Option<Arc<P>>;3],state:S,release:F,Ghost(valid):Ghost<spec_fn(S)->bool>)
     -> (out:S)
     where F:Fn(S,&P)->S,
-    requires forall|s:S,p:&P| #[trigger] release.requires((s,p)),
-    ensures exists|trace:Seq<S>| #[trigger] trace.len() == 4
+    requires valid(state),
+        forall|s:S,p:&P| valid(s) ==> #[trigger] release.requires((s,p)),
+        forall|s:S,p:&P,t:S| valid(s) && #[trigger] release.ensures((s,p),t) ==> valid(t),
+    ensures valid(out), exists|trace:Seq<S>| #[trigger] trace.len() == 4
         && trace[0] == state && trace[3] == out
         && (forall|i:int| 0 <= i < 3 ==> match #[trigger] slots@[i] {
             Some(member) => exists|key:&P| *key == *member &&
@@ -235,7 +237,9 @@ pub(super) fn release_inline_members<P,S,F>(slots:&[Option<Arc<P>>;3],state:S,re
     let ghost mut trace = seq![state];
     while index < 3
         invariant index <= 3,trace.len() == index+1,trace[0] == state,trace[index as int] == current,
-            forall|s:S,p:&P| #[trigger] release.requires((s,p)),
+            valid(current),
+            forall|s:S,p:&P| valid(s) ==> #[trigger] release.requires((s,p)),
+            forall|s:S,p:&P,t:S| valid(s) && #[trigger] release.ensures((s,p),t) ==> valid(t),
             forall|i:int| 0 <= i < index ==> match #[trigger] slots@[i] {
                 Some(member) => exists|key:&P| *key == *member &&
                     #[trigger] release.ensures((trace[i],key),trace[i+1]),

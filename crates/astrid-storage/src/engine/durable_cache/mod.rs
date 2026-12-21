@@ -841,9 +841,12 @@ where
             Self::release_evicted_member(state, principal, object, entry.weight)
         };
         match entry.principals {
-            CachedPrincipals::Inline(members) => {
-                resident::release_inline_members(&members, &mut *self, release)
-            },
+            CachedPrincipals::Inline(members) => resident::release_inline_members(
+                &members,
+                &mut *self,
+                release,
+                vstd::prelude::Ghost::assume_new(),
+            ),
             CachedPrincipals::Shared(members) => resident::release_shared_members(
                 &members,
                 &mut *self,
