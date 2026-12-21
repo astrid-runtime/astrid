@@ -227,4 +227,37 @@ fn close_live_mount_reply_trace<Close>(
 }
 
 
+// Compose arbitrary peer read fragmentation with the admitted frame prefix.
+// The native adapter supplies the successful reads and terminal EOF offset.
+proof fn closed_mount_peer_reads_prefix_then_eof(
+    admitted: Seq<u8>, frame: Seq<u8>, chunks: Seq<Seq<u8>>,
+    offsets: Seq<int>, eof: bool,
+)
+    requires
+        admitted.len() <= frame.len(),
+        admitted == frame.take(admitted.len() as int),
+        offsets.len() == chunks.len() + 1,
+        offsets[0] == 0,
+        forall|i: int| 0 <= i < offsets.len() ==> 0 <= #[trigger] offsets[i] <= admitted.len(),
+        forall|i: int| 0 <= i < chunks.len() ==> {
+            let bytes = #[trigger] chunks[i];
+            &&& bytes.len() > 0
+            &&& offsets[i + 1] == offsets[i] + bytes.len()
+            &&& bytes == admitted.subrange(offsets[i], offsets[i + 1])
+        },
+        eof ==> offsets[chunks.len() as int] == admitted.len(),
+    ensures
+        forall|i: int| 0 <= i < chunks.len() ==>
+            #[trigger] chunks[i] == frame.subrange(offsets[i], offsets[i + 1]),
+        eof ==> frame.take(offsets[chunks.len() as int]) == admitted,
+{
+    broadcast use vstd::seq::group_seq_lemmas;
+    assert forall|i: int| 0 <= i < chunks.len() implies
+        #[trigger] chunks[i] == frame.subrange(offsets[i], offsets[i + 1]) by {
+        assert(chunks[i] == admitted.subrange(offsets[i], offsets[i + 1]));
+        assert(admitted.subrange(offsets[i], offsets[i + 1])
+            =~= frame.subrange(offsets[i], offsets[i + 1]));
+    }
+}
+
 }
