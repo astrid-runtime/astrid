@@ -263,6 +263,15 @@ def defects():
             ),
         ),
         (
+            "shutdown retirement skips an allocation after selecting it",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
+            lambda text: replace_once(
+                text,
+                "        Some(start(lease))",
+                "        *index = index.saturating_add(1);\n        Some(start(lease))",
+            ),
+        ),
+        (
             "keyed shutdown sealing drops the selected allocations",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
             lambda text: replace_once(

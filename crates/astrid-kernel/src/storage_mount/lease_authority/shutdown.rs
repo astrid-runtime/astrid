@@ -313,6 +313,24 @@ impl<L> SealedSnapshot<L> {
         Some(selected)
     }
 
+    /// Bind a retirement operation to the next sealed allocation.
+    pub(crate) fn next_retirement<'a, Work, Start>(
+        &'a self, index: &mut usize, start: Start,
+    ) -> (work: Option<Work>)
+        where Start: FnOnce(&'a L) -> Work,
+        requires *old(index) < self.entries().len()
+            ==> start.requires((&self.entries()[*old(index) as int],)),
+        ensures match work {
+            Some(selected) => *old(index) < self.entries().len()
+                && *final(index) as int == *old(index) as int + 1
+                && start.ensures((&self.entries()[*old(index) as int],), selected),
+            None => *old(index) >= self.entries().len() && *final(index) == *old(index),
+        },
+    {
+        let lease = self.next_lease(index)?;
+        Some(start(lease))
+    }
+
     #[cfg(verus_keep_ghost)]
     pub(crate) fn len(&self) -> (len: usize)
         ensures len == self.entries().len(),

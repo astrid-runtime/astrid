@@ -862,12 +862,13 @@ async fn retire_mount_snapshot(
 ) -> Result<(), String> {
     let mut failures = Vec::new();
     let mut next = 0;
-    while let Some(lease) = leases.next_lease(&mut next) {
-        let id = lease.issued.scope.id;
+    while let Some((id, retirement)) = leases.next_retirement(&mut next, |lease| {
+        (lease.issued.scope.id, retire_lease(Some(kernel), lease))
+    }) {
         lease_authority::shutdown::record_checked_retirement(
             &mut failures,
             &id,
-            retire_lease(Some(kernel), lease).await,
+            retirement.await,
             |receipt| receipt.mount_id,
             || format!("storage mount {id} retirement returned a different identity"),
         );

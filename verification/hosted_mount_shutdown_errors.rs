@@ -52,18 +52,23 @@ fn sealed_mount_retirement_preserves_receipt_errors(
         decreases count - index,
     {
         let current_index = index;
-        let lease = leases.next_lease(&mut index).unwrap();
-        let receipt = receipts[current_index];
+        let (lease, receipt) = leases.next_retirement(
+            &mut index,
+            |selected: &u64| -> (work: (u64, Result<u64, u64>))
+                ensures work == (*selected, receipts@[current_index as int]),
+            { (*selected, receipts[current_index]) },
+        ).unwrap();
+        assert(lease == leases.entries()[current_index as int]);
         let ghost prefix = expected.take(current_index as int);
         let ghost prior = failures@;
         crate::mount_shutdown::record_checked_retirement(
-            &mut failures, lease, receipt,
+            &mut failures, &lease, receipt,
             |returned: &u64| -> (id: u64) ensures id == *returned { *returned },
             || -> (error: u64) ensures error == mismatch { mismatch },
         );
         proof {
             let current = expected[current_index as int];
-            assert(current == retirement_error(*lease, receipt, mismatch));
+            assert(current == retirement_error(lease, receipt, mismatch));
             assert(failures@ == if current.is_some() { prior.push(current.unwrap()) } else { prior });
             assert(expected.take(index as int) =~= prefix.push(current)) by {
                 assert forall|j: int| 0 <= j < index as int implies
