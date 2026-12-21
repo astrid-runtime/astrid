@@ -486,6 +486,26 @@ fn retired_mount_preparation_refuses_publication<Insert, Start, Close, Cleanup>(
     crate::mount_reservation::publish_prepared(Ok((listener, manifest)), install, rejected, rollback)
 }
 
+// Requester retirement closes the pending claim before validating its live
+// snapshot. Refusing the snapshot leaves that claim closed for publication.
+fn snapshot_count_refusal_keeps_pending_mount_closed<R>(
+    pending: &mut crate::mount_reservation::Reservation<R>, affected: bool,
+    rows: Vec<(u128, u64)>, count: usize, id: u128, listener: u64,
+) -> (result: (bool, Result<(), u64>))
+    requires affected, rows@.len() != count,
+    ensures !result.0, result.1 == Err(listener),
+        *final(pending) is Closed,
+{
+    pending.retire(affected);
+    let selected = crate::mount_shutdown::finish_snapshot_rows(rows, count);
+    let publication = install_under_reserved_mount_id(
+        Some(pending), id, id, true, listener,
+        |_: &R| -> (matches: bool) ensures matches { true },
+        |_: u128, _: u128| {}, |_: (u128, u64)| {},
+    );
+    (selected.is_some(), publication)
+}
+
 // Use the same cleanup driver as native rollback. Even if endpoint
 // removal reports an error, the admitted root still receives both steps.
 fn retired_mount_rollback_attempts_exact_native_paths<Remove, Manifest, Directory>(
