@@ -714,7 +714,7 @@ impl RecoveredMountFloor {
 
 /// After any number of CAS conflicts, the first committing contender
 /// still issues above the selected boot floor and the last observed row.
-fn reserve_mount_above_boot_floor_after_retries(
+pub(super) fn reserve_mount_above_boot_floor_after_retries(
     boot: (u64, u64), attempts: &[((u64, u64), bool)],
 ) -> (issued: Option<(u128, usize)>)
     ensures issued matches Some((id, index)) ==> {

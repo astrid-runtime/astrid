@@ -936,8 +936,38 @@ pub(super) fn publish_after_recovering_mount_sequence(
         published == (!pending && !old(live)@.contains_key(issued)),
         published ==> issued != retired && final(live)@.contains_key(issued)
             && final(live)@[issued] == allocation,
+        !published ==> final(live)@ == old(live)@,
 {
     assert(issued != retired);
     publish_mount_without_reviving_retired_id(live, retired, issued, allocation, pending)
+}
+
+/// Publish only an ID returned by the checked retry model at the recovered floor.
+fn publish_reservation_after_cold_restart(
+    live: &mut HashMap<u128, u64>, retired: u128, retired_sequence: u64,
+    boot: (u64, u64), attempts: &[((u64, u64), bool)], allocation: u64, pending: bool,
+) -> (out: Option<u128>)
+    requires hash_map_inv(old(live)), !old(live)@.contains_key(retired),
+        retired_sequence <= boot.1,
+        (retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62)
+            == retired_sequence as u128,
+    ensures hash_map_inv(final(live)), !final(live)@.contains_key(retired),
+        out matches Some(id) ==> id != retired && final(live)@.get(id) == Some(allocation),
+        out.is_none() ==> final(live)@ == old(live)@,
+{
+    let Some((issued, index)) = crate::hosted_mount_generation::reserve_mount_above_boot_floor_after_retries(
+        boot, attempts,
+    ) else {
+        return None;
+    };
+    let (namespace, observed) = attempts[index].0;
+    let (_, next) = crate::mount_watermark_codec::next_mount_watermark(namespace, observed)?;
+    if publish_after_recovering_mount_sequence(
+        live, retired, retired_sequence, boot.1, next, issued, allocation, pending,
+    ) {
+        Some(issued)
+    } else {
+        None
+    }
 }
 }
