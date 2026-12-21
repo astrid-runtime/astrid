@@ -648,8 +648,17 @@ fn retirement_receipt_binds_cold_management_lookup(
             recovered < admissions@[i].0
             && ((admissions@[i].1 & 0x3fff_ffff_ffff_ffff)
                 | (((admissions@[i].1 >> 64) & 3) << 62)) == admissions@[i].0 as u128,
-    ensures out.is_ok() ==> (roots.history@.get(system) matches Some(entry) && entry.0 == recovered_root)
-        && exists|state: crate::ObjectId, component: crate::ObjectId, chain: crate::delta_chain::Chain, end: Option<crate::ObjectId>, overlay: crate::overlay::OverlayMap,
+    ensures out.is_ok() ==> {
+        &&& callbacks.parts() == (true, 0usize)
+        &&& connections.parts() == (true, 0usize)
+        &&& callback_matches && connection_matches && endpoint_matches
+        &&& !exit.is_ok() && listener == lease
+        &&& match current {
+            None => true,
+            Some(allocation) => allocation == lease && cleanup.is_ok() && removed && absent,
+        }
+        &&& (roots.history@.get(system) matches Some(entry) && entry.0 == recovered_root)
+        &&& exists|state: crate::ObjectId, component: crate::ObjectId, chain: crate::delta_chain::Chain, end: Option<crate::ObjectId>, overlay: crate::overlay::OverlayMap,
             bytes: Vec<u8>|
             #[trigger] crate::hosted_mount_cold_header::retained_projection_chain(roots,version,crate::composite_validation::refusal,chain,end)
             && #[trigger] arena.1.contains_key(component)
@@ -672,9 +681,8 @@ fn retirement_receipt_binds_cold_management_lookup(
                     && crate::hosted_mount_cold_header::retained_checkpoint_value(roots,
                         crate::hosted_mount_generation::mount_watermark_address(),version,chunked,crate::composite_validation::check,maximum,bytes),
             })
-            && out == Ok((Err(missing),Err(revoke_missing))),
-
-
+            && out == Ok((Err(missing),Err(revoke_missing)))
+    },
 {
     hide(crate::hosted_mount_cold_header::retained_projection_chain);
     hide(crate::composite_validation::canonical);
