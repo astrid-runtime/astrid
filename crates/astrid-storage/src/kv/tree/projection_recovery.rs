@@ -3,17 +3,14 @@ use super::{
     ObjectId, checkpoint_replay,
     checkpoint_totals::NodeTotals,
     checkpoint_value::ValueSlot,
-    delta_chain::{self, Head},
+    delta_chain::{self, Chain, Head},
     delta_mutation::Mutation,
     delta_totals::ApplyError,
     memo_projection::Projection,
     overlay::OverlayMap,
 };
 #[cfg(verus_keep_ghost)]
-use super::{
-    delta_chain::Chain,
-    delta_replay::{self, Cursor},
-};
+use super::delta_replay::{self, Cursor};
 #[cfg(verus_keep_ghost)]
 use vstd::laws_cmp::{obeys_cmp, obeys_cmp_concrete_eq};
 use vstd::prelude::*;
@@ -113,6 +110,22 @@ pub(super) fn decode<'a,P,S,B,V,E,L,M,I,F>(owner:&'a P,head:ObjectId,load:L,meas
     },
 {
     let chain = match delta_chain::walk(owner,head,load) {Ok(c) => c,Err(e) => return Err(Error::Chain(e))};
+    let out = replay_chain(owner, head, chain, measure, start, apply);
+    assert(!(out is Err && out->Err_0 is Chain));
+    out
+}
+
+/// Validate the checkpoint and use the already decoded chain to build the projection.
+pub(super) fn replay_chain<'a,P,S,B,V,E,M,I,F>(owner:&'a P,head:ObjectId,chain:Chain,measure:M,start:I,apply:F)
+    -> (out:Result<(Projection<B>,V),Error<E>>)
+    where M:FnOnce(&P,Option<ObjectId>)->Result<Measured<B,V>,E>,I:FnOnce(&'a P)->S,
+        F:Fn((S,OverlayMap),Option<ObjectId>,ObjectId,&Vec<Mutation>,NodeTotals)->Result<((S,OverlayMap),NodeTotals),E>,
+    requires
+        forall|tree:Option<ObjectId>| #[trigger] measure.requires((owner,tree)),
+        start.requires((owner,)),
+        writes(apply),delta_replay::preserves(apply,|s:(S,OverlayMap)| s.1.ordered_snapshot()),
+    ensures from_chain(owner,head,chain,measure,start,apply,out),
+{
     let tree = chain.tree;
     let m = match measure(owner,tree) {Ok(m) => m,Err(e) => return Err(Error::Validation(e))};
     let begin = || -> (s:(S,OverlayMap)) ensures start.ensures((owner,),s.0) && s.1.is_empty_snapshot() && s.1.ordered_snapshot(), {
