@@ -273,6 +273,52 @@ pub(super) fn read_retained_checkpoint_slot<F>(
     Ok(slot)
 }
 
+/// Resolve the selected checkpoint slot through the production value decoder.
+pub(super) fn resolve_retained_checkpoint_slot<Chunk>(
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>,
+    slot: &crate::checkpoint_value::ValueSlot, plain: crate::ObjectFormatVersion,
+    chunked: crate::ObjectFormatVersion, chunk: Chunk,
+) -> (out: Result<Vec<u8>, ()>)
+    where Chunk: FnOnce(crate::ObjectId,u64,&crate::ObjectRecord) -> Result<Vec<u8>, ()>,
+    requires vstd::std_specs::btree::btree_map_inv(&recovered.records),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        forall|id: crate::ObjectId,n: u64,r: &crate::ObjectRecord| #[trigger] chunk.requires((id,n,r)),
+    ensures out matches Ok(bytes) ==> match *slot {
+        crate::checkpoint_value::ValueSlot::Inline(data) => bytes@ == data@,
+        crate::checkpoint_value::ValueSlot::Spilled { object, length } => {
+            &&& recovered.records@.contains_key(object)
+            &&& if recovered.records@[object].contents().1 == chunked.number() {
+                exists|record: crate::ObjectRecord| #[trigger] chunk.ensures((object,length,&record),Ok(bytes))
+                    && record.same_contents(&recovered.records@[object])
+            } else {
+                crate::spill_record::valid_payload(&recovered.records@[object],plain,length)
+                    && bytes@ == recovered.records@[object].contents().2
+            }
+        },
+    },
+{
+    let load = |id: crate::ObjectId| -> (out: Result<crate::ObjectRecord, ()>)
+        requires vstd::std_specs::btree::btree_map_inv(&recovered.records),
+            vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        ensures out matches Ok(record) ==> recovered.records@.contains_key(id)
+            && record.same_contents(&recovered.records@[id]),
+    {
+        let record = recovered.records.get(&id).ok_or(())?;
+        assert(*record == recovered.records@[id]);
+        Ok(record.owned_record())
+    };
+    let bytes = crate::spill_record::resolve(slot,plain,chunked,load,chunk).map_err(|_| ())?;
+    proof {
+        if let crate::checkpoint_value::ValueSlot::Spilled { object, length } = *slot {
+            let record = choose|r: crate::ObjectRecord| #[trigger] load.ensures((object,),Ok(r)) &&
+                if r.contents().1 == chunked.number() {chunk.ensures((object,length,&r),Ok(bytes))}
+                else {crate::spill_record::valid_payload(&r,plain,length) && bytes@ == r.contents().2};
+            assert(record.same_contents(&recovered.records@[object]));
+        }
+    }
+    Ok(bytes)
+}
+
 pub(super) fn read_cold_projected_watermark<'a, Read>(
     header: &'a ColdMountHeader<'a>,
     key: &[u8], read: Read, Ghost(checkpoint_row): Ghost<Result<Option<Vec<u8>>, String>>,
