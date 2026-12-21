@@ -682,7 +682,7 @@ fn start_mount_ingress_after_wal_recovery<Kernel, Inspect, Install, Start>(
 }
 
 // A claimed listener carries the kernel produced by the earlier boot boundary.
-fn claim_listener_after_mount_boot<K>(
+pub(super) fn claim_listener_after_mount_boot<K>(
     boot: Result<K, u8>, claimed: bool, listener: Option<u64>, missing: u8,
 ) -> (ready: Result<crate::native_ingress::ClaimedIngress<K, u64>, u8>)
     ensures match boot {

@@ -381,6 +381,7 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
     system: u64,
     recovery: Result<&crate::hosted_recovered_roots::Loaded<u64>,u8>,
     custody: u64, home: u64, inspection: Result<(),u8>, listener: Result<u64,u8>,
+    claimed: bool, configured: Result<(),u8>, no_listener: u8,
     capture: Capture, root: Root, read: Read, old_id: &u128,
 ) -> (out: Result<(Option<(crate::RootState,(u64,u64))>,Option<u64>),u8>)
     where Capture: FnOnce(u64) -> Result<H,u8>,
@@ -400,6 +401,7 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
         recovery matches Ok(store) && inspection.is_ok() && !store.roots@.contains_key(system)
             ==> out == Err(252u8),
         out matches Ok((watermark,row)) ==> row.is_none() && inspection.is_ok() && listener.is_ok()
+            && claimed && configured.is_ok()
             && (recovery matches Ok(store) && store.roots@.contains_key(system)
             && (watermark matches Some((selected,floor)) ==> store.history@.contains_key(system)
             && selected == store.history@[system].0
@@ -419,10 +421,26 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
     assert forall|owner:u64| #[trigger] store.roots@.contains_key(owner)
         implies store.history@.contains_key(owner) && store.roots@[owner] == store.history@[owner].0 by {};
     let sample = boot_watermark_from_captured_owner_point(system,store,capture,root,read);
-    let (_,_,_,watermark) = inspected.with_observation(sample)?.bind(
+    let (_,_,endpoint,watermark) = inspected.with_observation(sample)?.bind(
         |_: &u64| -> (out: Result<u64,u8>) ensures out == listener, {listener},
     )?;
-    first_lookup_on_fresh_authority(watermark,old_id)
+    let boot = crate::hosted_mount_boot_recovery::claim_listener_after_mount_boot(
+        Ok(watermark),claimed,Some(endpoint),no_listener,
+    )?;
+    let ingress = boot.configure(
+        |_: &Option<(crate::RootState,(u64,u64))>| -> (out: Result<(),u8>)
+            ensures out == configured, { configured },
+    )?;
+    let (lookup,_) = ingress.start_on_bus(
+        |_: &Option<(crate::RootState,(u64,u64))>| -> (bus: ()) ensures bus == (), {()},
+        |selected: Option<(crate::RootState,(u64,u64))>, _: u64, _: (), _: ()|
+            -> (out: Result<(Option<(crate::RootState,(u64,u64))>,Option<u64>),u8>)
+            ensures out == Ok((selected,None)),
+        {
+            first_lookup_on_fresh_authority(selected,old_id)
+        },
+    );
+    lookup
 }
 
 }
