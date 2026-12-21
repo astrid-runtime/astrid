@@ -31,11 +31,19 @@ pub(super) async fn drain_retired_lease(
     let state = lease.borrow();
     // A callback waiting for the mutation lock still owns its lease permit.
     // Drain without either the mutation lock or the issue reservation lock.
-    let callbacks = state.callbacks.close_and_drain().await;
+    #[cfg(any(unix, windows))]
+    let (callback_gate, connection_gate) = lease_authority::retirement::select_drain_gates(
+        state.as_ref(),
+        |lease: &StorageMountLeaseState| lease.callbacks.as_ref(),
+        |lease: &StorageMountLeaseState| lease.connections.as_ref(),
+    );
+    #[cfg(not(any(unix, windows)))]
+    let callback_gate = state.callbacks.as_ref();
+    let callbacks = callback_gate.close_and_drain().await;
     #[cfg(any(unix, windows))]
     let (listener, connections) = {
         let listener = wait_for_mount_listener_exit(state.as_ref()).await;
-        let connections = state.connections.close_and_drain().await;
+        let connections = connection_gate.close_and_drain().await;
         (listener, connections)
     };
     #[cfg(windows)]

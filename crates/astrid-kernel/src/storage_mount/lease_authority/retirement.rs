@@ -34,6 +34,18 @@ pub(crate) fn expiry_ends_listener<L, Live>(lease: &L, live: Live) -> (expired: 
     !live(lease)
 }
 
+/// Select both work gates from the same sealed lease before either drain starts.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn select_drain_gates<'a,L,C,D,Callbacks,Connections>(
+    lease:&'a L,callbacks:Callbacks,connections:Connections,
+) -> (selected:(&'a C,&'a D))
+    where Callbacks:FnOnce(&'a L)->&'a C,Connections:FnOnce(&'a L)->&'a D,
+    requires callbacks.requires((lease,)),connections.requires((lease,)),
+    ensures callbacks.ensures((lease,),selected.0),connections.ensures((lease,),selected.1),
+{
+    (callbacks(lease),connections(lease))
+}
+
 /// Observe only the receiver selected for the lease carried into the wait.
 #[cfg(any(unix, windows, verus_keep_ghost))]
 pub(crate) fn select_listener_exit<L, R, Select>(lease: &L, select: Select)

@@ -346,6 +346,23 @@ pub(super) fn refuse_mismatched_mount_drain<T>(callback_gate: &State, connection
     connection.acknowledge_matching(callback, connection_matches, callback_matches, subject)
 }
 
+/// Both drains in the native wrapper come from the carried lease, even
+/// when the callback and connection axes have different progress.
+fn drains_selected_from_carried_lease(lease:&(u64,State,State)) -> (out:Option<u64>)
+    ensures out == if lease.1.parts() == (true,0usize) && lease.2.parts() == (true,0usize) {
+        Some(lease.0)
+    } else {None},
+{
+    let (callbacks,connections) = crate::mount_retirement::select_drain_gates(
+        lease,
+        |selected:&(u64,State,State)| -> (gate:&State)
+            requires selected == lease, ensures gate == &lease.1, { &selected.1 },
+        |selected:&(u64,State,State)| -> (gate:&State)
+            requires selected == lease, ensures gate == &lease.2, { &selected.2 },
+    );
+    acknowledge_mount_drains(callbacks,connections,lease.0)
+}
+
 // Follow both drains through the exact registry observation and removal.
 pub(super) fn native_mount_revocation_receipt<I, V>(
     callbacks: &State, connections: &State, callback_matches: bool, connection_matches: bool,
