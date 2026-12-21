@@ -42,7 +42,7 @@ def defects():
         ),
         (
             "cold projection ancestor lookup reuses an unrelated record",
-            Path("verification/hosted_mount_cold_header.rs"),
+            Path("verification/hosted_mount_indexed_header.rs"),
             lambda text: replace_once(
                 text,
                 "        let record = read_indexed_mount_record(recovered,selected,address,reader,index,format,hash,identify)",
@@ -125,7 +125,7 @@ def defects():
         ),
         (
             "cold management replays a component other than the owned KV component",
-            Path("verification/hosted_mount_cold_header.rs"),
+            Path("verification/hosted_mount_indexed_header.rs"),
             lambda text: replace_once(
                 text,
                 "    Ok((graph.state_id,component))",
@@ -154,7 +154,7 @@ def defects():
         ),
         (
             "cold management accepts a rooted observation from a different System root",
-            Path("verification/hosted_mount_boot_recovery.rs"),
+            Path("verification/hosted_mount_restart_lookup.rs"),
             lambda text: replace_once(
                 text,
                 "    if !crate::hot_lookup::same_root(root, Some(installed)) {",
@@ -163,7 +163,7 @@ def defects():
         ),
         (
             "cold management accepts the wrong recovered mount namespace",
-            Path("verification/hosted_mount_boot_recovery.rs"),
+            Path("verification/hosted_mount_restart_lookup.rs"),
             lambda text: replace_once(
                 text,
                 "    if observed_namespace != namespace || observed_sequence != recovered {",

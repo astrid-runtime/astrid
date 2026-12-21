@@ -27,7 +27,7 @@ def defects():
         ),
         (
             "cold FSKit replacement reports the retired endpoint as its own",
-            Path("verification/hosted_mount_id_history.rs"),
+            Path("verification/hosted_mount_restart_callbacks.rs"),
             lambda text: replace_once(
                 text,
                 "    (old_name, new_name, old, own)",
@@ -36,7 +36,7 @@ def defects():
         ),
         (
             "cold replacement callback discards successful credential verification",
-            Path("verification/hosted_mount_id_history.rs"),
+            Path("verification/hosted_mount_restart_callbacks.rs"),
             lambda text: replace_once(
                 text,
                 "        (), selected, true, authenticated, true, own_operation,",
@@ -45,7 +45,7 @@ def defects():
         ),
         (
             "cold mount callback substitutes the replacement credential digest",
-            Path("verification/hosted_mount_id_history.rs"),
+            Path("verification/hosted_mount_restart_callbacks.rs"),
             lambda text: replace_once(
                 text,
                 "        &previous_digest, previous_digest,",
