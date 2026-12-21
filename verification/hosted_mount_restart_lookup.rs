@@ -115,4 +115,49 @@ fn publish_reservation_after_cold_restart(
         None
     }
 }
+
+/// Feed a rooted advancing CAS into publication using the exact accepted successor.
+fn publish_acknowledged_restart_reservation<E: Copy, Publish>(
+    live: &mut HashMap<u128, u64>, retired: u128, retired_sequence: u64,
+    boot: (u64,u64), current: (u64,u64), root: crate::RootState,
+    row: Result<Option<Vec<u8>>,E>, refused: E, exhausted: E, publish: Publish,
+    allocation: u64, pending: bool,
+) -> (out: Result<Option<u128>,E>)
+    where Publish: FnOnce(crate::RootState, Vec<crate::kv_replacement::Replacement>) -> Result<bool,E>,
+    requires hash_map_inv(old(live)), !old(live)@.contains_key(retired),
+        retired_sequence <= boot.1, current.0 < (1u64 << 58),
+        (retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62) == retired_sequence as u128,
+        forall|rows: Vec<crate::kv_replacement::Replacement>|
+            rows.len() == 1 && rows@[0].fields().0 == crate::hosted_mount_generation::mount_watermark_address()
+            ==> #[trigger] publish.requires((root,rows)),
+    ensures hash_map_inv(final(live)), !final(live)@.contains_key(retired),
+        out matches Ok(Some(id)) ==> id != retired && final(live)@.get(id) == Some(allocation)
+            && current.0 == boot.0 && current.1 >= boot.1
+            && exists|rows: Vec<crate::kv_replacement::Replacement>|
+                #[trigger] publish.ensures((root,rows),Ok(true))
+                && rows.len() == 1 && rows@[0].fields().0 == crate::hosted_mount_generation::mount_watermark_address()
+                && (rows@[0].fields().1 matches Some(bytes)
+                    && crate::mount_watermark_codec::decoded_mount_watermark(bytes)
+                        == Some((current.0,(current.1 + 1) as u64))),
+        (out.is_err() || out == Ok(None)) ==> final(live)@ == old(live)@,
+{
+    crate::mount_watermark_codec::advance_mount_floor(boot,current).ok_or(refused)?;
+    let ack = crate::hosted_mount_generation::acknowledge_native_watermark_cas(
+        root,current.0,current.1,row,exhausted,publish,
+    )?;
+    if ack != Some(true) {
+        return Ok(None);
+    }
+    let (namespace, next) = crate::mount_watermark_codec::next_mount_watermark(
+        current.0,current.1,
+    ).ok_or(exhausted)?;
+    let id = crate::mount_watermark_codec::mount_namespaced_uuid(next,namespace);
+    if crate::hosted_mount_id_history::publish_after_recovering_mount_sequence(
+        live,retired,retired_sequence,boot.1,next,id,allocation,pending,
+    ) {
+        Ok(Some(id))
+    } else {
+        Ok(None)
+    }
+}
 }
