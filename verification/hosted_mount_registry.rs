@@ -277,15 +277,20 @@ fn recovered_mount_authority_keeps_the_inspected_store(
         |run:&u64| -> (out:Result<u64,u8>)
             requires *run == home, ensures out == listener, {listener},
     )?;
-    let (published,first) = first_lookup_on_fresh_authority(held,watermark,first_key)?;
+    let (published,first) = first_lookup_on_fresh_authority(install_fresh_mount_authority(held,watermark)?,first_key)?;
     Ok((store,held,endpoint,published,first))
 }
 
-pub(super) fn first_lookup_on_fresh_authority<W>(
-    source: u64, watermark: W, first_key: &u128,
-) -> (out: Result<(W,Option<u64>),u8>)
-    requires vstd::laws_cmp::obeys_cmp::<u128>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u128>(),
-    ensures out == Ok((watermark,None)),
+type BootMountTable = std::collections::BTreeMap<u128,u64>;
+type BootMountAuthority<W> = (u64, BootMountTable, W);
+type RecoveredWatermark = Option<(crate::RootState,(u64,u64))>;
+type RecoveredAuthority = BootMountAuthority<RecoveredWatermark>;
+
+fn install_fresh_mount_authority<W>(source: u64, watermark: W)
+    -> (out: Result<BootMountAuthority<W>,u8>)
+    requires vstd::laws_cmp::obeys_cmp::<u128>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u128>(),
+    ensures out matches Ok((held,live,published)) && held == source && published == watermark
+        && vstd::std_specs::btree::btree_map_inv(&live) && live@ == Map::empty(),
 {
     use std::collections::BTreeMap;
     use vstd::std_specs::btree::btree_map_inv;
@@ -309,6 +314,19 @@ pub(super) fn first_lookup_on_fresh_authority<W>(
         )?;
     assert(pending_source == live_source && live_source == source);
     assert(btree_map_inv(&live) && live@ == Map::empty());
+    Ok((live_source,live,published))
+}
+
+fn first_lookup_on_fresh_authority<W>(
+    authority: BootMountAuthority<W>, first_key: &u128,
+) -> (out: Result<(W,Option<u64>),u8>)
+    requires vstd::laws_cmp::obeys_cmp::<u128>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u128>(),
+        vstd::std_specs::btree::btree_map_inv(&authority.1), authority.1@ == Map::empty(),
+    ensures out == Ok((authority.2,None)),
+{
+    use std::collections::BTreeMap;
+    use vstd::std_specs::btree::btree_map_inv;
+    let (_,live,published) = authority;
     let first = crate::storage_lease_requester::resolve_from_live_table(
         &live,first_key,
         |table:&BTreeMap<u128,u64>,key:&u128| -> (out:Option<u64>)
@@ -467,20 +485,23 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
     let (_,_,endpoint,watermark) = inspected.with_observation(sample)?.bind(
         |_: &u64| -> (out: Result<u64,u8>) ensures out == listener, {listener},
     )?;
+    let authority = install_fresh_mount_authority(custody,watermark)?;
+    let ghost installed = authority;
     let boot = crate::hosted_mount_boot_recovery::claim_listener_after_mount_boot(
-        Ok(watermark),claimed,Some(endpoint),no_listener,
+        Ok(authority),claimed,Some(endpoint),no_listener,
     )?;
     let ingress = boot.configure(
-        |_: &Option<(crate::RootState,(u64,u64))>| -> (out: Result<(),u8>)
+        |_: &RecoveredAuthority| -> (out: Result<(),u8>)
             ensures out == configured, { configured },
     )?;
     let (lookup,_) = ingress.start_on_bus(
-        |_: &Option<(crate::RootState,(u64,u64))>| -> (bus: ()) ensures bus == (), {()},
-        |selected: Option<(crate::RootState,(u64,u64))>, _: u64, _: (), _: ()|
-            -> (out: Result<(Option<(crate::RootState,(u64,u64))>,Option<u64>),u8>)
-            ensures out == Ok((selected,None)),
+        |_: &RecoveredAuthority| -> (bus: ()) ensures bus == (), {()},
+        |selected: RecoveredAuthority, _: u64, _: (), _: ()|
+            -> (out: Result<(RecoveredWatermark,Option<u64>),u8>)
+            requires selected == installed,
+            ensures out == Ok((selected.2,None)),
         {
-            first_lookup_on_fresh_authority(custody,selected,old_id)
+            first_lookup_on_fresh_authority(selected,old_id)
         },
     );
     lookup
