@@ -619,7 +619,7 @@ pub(super) open spec fn restart_lookup_outcome(
 // Carry the exact identity from checked retirement into the cold
 // registry, including the first management requests after publication.
 #[verifier::rlimit(45)]
-fn retirement_receipt_binds_cold_management_lookup<M,I,K,W,A,S,B,V,Validate,Chunk,Check>(
+fn retirement_receipt_binds_cold_management_lookup<M,B,V,Validate,Chunk,Check>(
     callbacks: &crate::runtime_work_state::State, connections: &crate::runtime_work_state::State,
     callback_matches: bool, connection_matches: bool, endpoint_matches: bool,
     id: u128, lease: u64, listener: u64, exit: &Result<(), ()>, current: Option<u64>,
@@ -629,7 +629,7 @@ fn retirement_receipt_binds_cold_management_lookup<M,I,K,W,A,S,B,V,Validate,Chun
     roots: &crate::hosted_recovered_roots::Loaded<u64>, system: u64,
     recovered_root: crate::RootState, component: crate::ObjectId, missing_root: String, version: crate::ObjectFormatVersion, malformed_header: String, replay_error: String, check: Check,
     chunked: crate::ObjectFormatVersion, validate: Validate, chunk: Chunk, checkpoint_error: String,
-    measure: M, start: I, readers: (K,W), translate: A,
+    measure: M,
     Ghost(arena): Ghost<(
         Seq<u8>, Map<crate::ObjectId, crate::ArenaLocation>, crate::root_wire::Scheme,
         crate::ObjectId, crate::ObjectId,
@@ -639,13 +639,9 @@ fn retirement_receipt_binds_cold_management_lookup<M,I,K,W,A,S,B,V,Validate,Chun
     missing: String, revoke_missing: String, stale: String,
 ) -> (out: Result<(Result<u64, String>, Result<u64, String>), String>)
     where
-        M: FnOnce(&u64,Option<crate::ObjectId>) -> Result<crate::projection_recovery::Measured<B,V>,String>,
-        I: FnOnce(&u64) -> S,
-        K: Fn(S,Option<crate::ObjectId>,&Vec<u8>) -> Result<(S,Option<Vec<u8>>),String> + Copy,
-        W: Fn(S,&crate::checkpoint_value::ValueSlot) -> Result<(S,Vec<u8>),String> + Copy,
-        A: Fn(crate::ObjectId,crate::delta_totals::ApplyError<String>) -> String,
+        M: FnOnce(&u64,Option<crate::ObjectId>) -> Result<crate::projection_recovery::Measured<B,V>,()>,
         Validate: Fn(&[u8]) -> Result<(), ()> + Copy,
-        Chunk: FnOnce(crate::ObjectId,u64,&crate::ObjectRecord) -> Result<Vec<u8>, ()>,
+        Chunk: Fn(crate::ObjectId,u64,&crate::ObjectRecord) -> Result<Vec<u8>, ()> + Copy,
         Check: Fn(&[u8]) -> Option<()> + Copy,
     requires
         forall|key: &[u8]| #[trigger] check.requires((key,)),
@@ -662,10 +658,6 @@ fn retirement_receipt_binds_cold_management_lookup<M,I,K,W,A,S,B,V,Validate,Chun
         component == arena.4,
         forall|owner: &u64, tree: Option<crate::ObjectId>| *owner == system
             ==> #[trigger] measure.requires((owner,tree)),
-        forall|owner: &u64| *owner == system ==> #[trigger] start.requires((owner,)),
-        forall|s: S,t: Option<crate::ObjectId>,key: &Vec<u8>| #[trigger] readers.0.requires((s,t,key)),
-        forall|s: S,v: &crate::checkpoint_value::ValueSlot| #[trigger] readers.1.requires((s,v)),
-        forall|id: crate::ObjectId,e: crate::delta_totals::ApplyError<String>| #[trigger] translate.requires((id,e)),
         forall|address: &[u8]| #[trigger] validate.requires((address,)),
         forall|id: crate::ObjectId,n: u64,r: &crate::ObjectRecord| #[trigger] chunk.requires((id,n,r)),
         retired_sequence <= recovered,
@@ -719,7 +711,7 @@ fn retirement_receipt_binds_cold_management_lookup<M,I,K,W,A,S,B,V,Validate,Chun
     let (chain,Ghost(end)) =
         walk_retained_projection(component,&system,version,malformed_header,check,roots)?;
     let replayed = replay_cold_mount_projection(
-        &system, component, chain, measure, start, readers, translate,
+        &system, component, chain, measure, roots, version, chunked, validate, chunk,
     );
     let (projection, _) = retain_replayed_projection(replayed, replay_error)?;
     let captured = capture_replayed_mount_header(selected_root, component, &projection);

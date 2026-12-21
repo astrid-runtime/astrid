@@ -133,22 +133,22 @@ pub(super) fn walk_retained_projection<Check>(
 
 /// Build the cold projection with the storage replay engine and the same batch
 /// applicator used by native header recovery.
-pub(super) fn replay_cold_mount_projection<'a,S,B,V,E,M,I,K,W,A>(
-    owner: &'a u64, component: crate::ObjectId, chain: crate::delta_chain::Chain,
-    measure: M, start: I, readers: (K,W), translate: A,
-) -> (out: Result<(crate::memo_projection::Projection<B>,V),crate::projection_recovery::Error<E>>)
+pub(super) fn replay_cold_mount_projection<B,V,M,F,Chunk>(
+    owner: &u64, component: crate::ObjectId, chain: crate::delta_chain::Chain,
+    measure: M, recovered: &crate::hosted_recovered_roots::Loaded<u64>,
+    version: crate::ObjectFormatVersion, chunked: crate::ObjectFormatVersion,
+    validate: F, chunk: Chunk,
+) -> (out: Result<(crate::memo_projection::Projection<B>,V),crate::projection_recovery::Error<()>>)
     where
-        M: FnOnce(&u64,Option<crate::ObjectId>) -> Result<crate::projection_recovery::Measured<B,V>,E>,
-        I: FnOnce(&'a u64) -> S,
-        K: Fn(S,Option<crate::ObjectId>,&Vec<u8>) -> Result<(S,Option<Vec<u8>>),E> + Copy,
-        W: Fn(S,&crate::checkpoint_value::ValueSlot) -> Result<(S,Vec<u8>),E> + Copy,
-        A: Fn(crate::ObjectId,crate::delta_totals::ApplyError<E>) -> E,
+        M: FnOnce(&u64,Option<crate::ObjectId>) -> Result<crate::projection_recovery::Measured<B,V>,()>,
+        F: Fn(&[u8]) -> Result<(), ()> + Copy,
+        Chunk: Fn(crate::ObjectId,u64,&crate::ObjectRecord) -> Result<Vec<u8>, ()> + Copy,
     requires
         forall|tree: Option<crate::ObjectId>| #[trigger] measure.requires((owner,tree)),
-        start.requires((owner,)),
-        forall|s: S,t: Option<crate::ObjectId>,key: &Vec<u8>| #[trigger] readers.0.requires((s,t,key)),
-        forall|s: S,v: &crate::checkpoint_value::ValueSlot| #[trigger] readers.1.requires((s,v)),
-        forall|id: crate::ObjectId,e: crate::delta_totals::ApplyError<E>| #[trigger] translate.requires((id,e)),
+        vstd::std_specs::btree::btree_map_inv(&recovered.records),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        forall|address: &[u8]| #[trigger] validate.requires((address,)),
+        forall|id: crate::ObjectId,n: u64,r: &crate::ObjectRecord| #[trigger] chunk.requires((id,n,r)),
     ensures out matches Ok((projection,_)) ==>
         projection.head == Some(component)
         && projection.tree == chain.tree
@@ -156,19 +156,41 @@ pub(super) fn replay_cold_mount_projection<'a,S,B,V,E,M,I,K,W,A>(
         && forall|key: Seq<u8>| #[trigger] projection.overlay.presence(key) ==
             crate::projection_recovery::after_chain(chain.newest_first@,chain.newest_first@.len() as nat,key),
 {
-    let (lookup,value) = readers;
-    let apply = |state: (S,crate::overlay::OverlayMap), tree: Option<crate::ObjectId>,
+    let lookup = |_: (), tree: Option<crate::ObjectId>, key: &Vec<u8>|
+        -> (out: Result<((),Option<Vec<u8>>), ()>)
+        requires
+            vstd::std_specs::btree::btree_map_inv(&recovered.records),
+            vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+            forall|address: &[u8]| #[trigger] validate.requires((address,)),
+            forall|id: crate::ObjectId,n: u64,r: &crate::ObjectRecord| #[trigger] chunk.requires((id,n,r)),
+    {
+        let bytes = read_retained_checkpoint_bytes(recovered,tree,key.as_slice(),version,chunked,validate,chunk)?;
+        Ok(((),bytes))
+    };
+    let value = |_: (), slot: &crate::checkpoint_value::ValueSlot| -> (out: Result<((),Vec<u8>), ()>)
+        requires
+            vstd::std_specs::btree::btree_map_inv(&recovered.records),
+            vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+            forall|id: crate::ObjectId,n: u64,r: &crate::ObjectRecord| #[trigger] chunk.requires((id,n,r)),
+    {
+        let bytes = resolve_retained_checkpoint_slot(recovered,slot,version,chunked,chunk)?;
+        Ok(((),bytes))
+    };
+    let apply = |state: ((),crate::overlay::OverlayMap), tree: Option<crate::ObjectId>,
                  id: crate::ObjectId, rows: &Vec<crate::delta_mutation::Mutation>,
                  totals: crate::checkpoint_totals::NodeTotals|
-        -> (out: Result<((S,crate::overlay::OverlayMap),crate::checkpoint_totals::NodeTotals),E>)
+        -> (out: Result<(((),crate::overlay::OverlayMap),crate::checkpoint_totals::NodeTotals),()>)
         requires state.1.ordered_snapshot(),
+            forall|t: Option<crate::ObjectId>,key: &Vec<u8>| #[trigger] lookup.requires(((),t,key)),
+            forall|v: &crate::checkpoint_value::ValueSlot| #[trigger] value.requires(((),v)),
         ensures out matches Ok(((next,overlay),measured)) ==> overlay.ordered_snapshot()
             && (forall|key: Seq<u8>| #[trigger] overlay.presence(key) ==
                 crate::overlay_batch::after_rows(rows@,rows@.len() as nat,key,state.1.presence(key))),
     {
-        crate::projection_recovery::apply_recovered_batch(state,tree,id,rows,totals,lookup,value,&translate)
+        crate::projection_recovery::apply_recovered_batch(state,tree,id,rows,totals,lookup,value,
+            &|_: crate::ObjectId, _: crate::delta_totals::ApplyError<()>| ())
     };
-    crate::projection_recovery::replay_chain(owner,component,chain,measure,start,apply)
+    crate::projection_recovery::replay_chain(owner,component,chain,measure,|_: &u64| (),apply)
 }
 
 pub(super) fn retain_replayed_projection<T,E>(result: Result<T,E>, replay_error: String)
