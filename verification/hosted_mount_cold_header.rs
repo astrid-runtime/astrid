@@ -361,6 +361,45 @@ fn retained_owned_record(
     }
 }
 
+/// Resolve the owning edges through a loader tied to the retained records.
+fn read_mount_component_with<Load>(
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>, owner: &u64,
+    root: crate::RootState, version: crate::ObjectFormatVersion, load: Load,
+) -> (out: Result<(crate::ObjectId, crate::ObjectId), ()>)
+    where Load: Fn(&u64,crate::ObjectId) -> Result<std::sync::Arc<crate::ObjectRecord>, ()>,
+    requires
+        forall|id: crate::ObjectId| #[trigger] load.requires((owner,id)),
+        forall|id: crate::ObjectId, record: std::sync::Arc<crate::ObjectRecord>|
+            #[trigger] load.ensures((owner,id),Ok(record)) ==> recovered.records@.contains_key(id)
+                && record.same_contents(&recovered.records@[id]),
+    ensures out matches Ok((state, component)) ==> {
+        &&& recovered.records@.contains_key(root.commit)
+        &&& recovered.records@.contains_key(state)
+        &&& crate::header_graph::state_edge(recovered.records@[root.commit]) matches Some(edge)
+            && edge.fields() == (b"state"@,state,crate::ReferenceKind::Owns)
+        &&& crate::header_graph::kv_edge(recovered.records@[state]) matches Some(edge)
+            && edge.fields() == (b"kv"@,component,crate::ReferenceKind::Owns)
+    },
+{
+    use crate::header_graph::{self, KV, STATE};
+    use crate::hosted_kv_root_publication::same_selected_reference;
+    let (graph, component) = header_graph::read_kv(owner,root,version,load).map_err(|_| ())?;
+    let component = component.ok_or(())?;
+    proof {
+        assert(load.ensures((owner,root.commit),Ok(graph.commit)));
+        assert(load.ensures((owner,graph.state_id),Ok(graph.state)));
+        same_selected_reference(graph.commit.contents().3, recovered.records@[root.commit].contents().3,
+            STATE@, 0, graph.commit.contents().3.len() as int);
+        same_selected_reference(graph.state.contents().3, recovered.records@[graph.state_id].contents().3,
+            KV@, 0, graph.state.contents().3.len() as int);
+        assert(header_graph::state_edge(recovered.records@[root.commit]) matches Some(edge)
+            && edge.fields() == (STATE@,graph.state_id,crate::ReferenceKind::Owns));
+        assert(header_graph::kv_edge(recovered.records@[graph.state_id]) matches Some(edge)
+            && edge.fields() == (KV@,component,crate::ReferenceKind::Owns));
+    }
+    Ok((graph.state_id,component))
+}
+
 /// Follow the same checked commit and owning edges as the native KV header.
 pub(super) fn read_retained_mount_component(
     recovered: &crate::hosted_recovered_roots::Loaded<u64>, owner: &u64,
@@ -377,8 +416,6 @@ pub(super) fn read_retained_mount_component(
             && edge.fields() == (b"kv"@,component,crate::ReferenceKind::Owns)
     },
 {
-    use crate::header_graph::{self, KV, STATE};
-    use crate::hosted_kv_root_publication::same_selected_reference;
     let load = |_: &u64, id: crate::ObjectId|
         -> (out: Result<std::sync::Arc<crate::ObjectRecord>, ()>)
         requires vstd::std_specs::btree::btree_map_inv(&recovered.records),
@@ -389,21 +426,50 @@ pub(super) fn read_retained_mount_component(
         let record = retained_owned_record(recovered,id).ok_or(())?;
         Ok(std::sync::Arc::new(record))
     };
-    let (graph, component) = header_graph::read_kv(owner,root,version,load).map_err(|_| ())?;
-    let component = component.ok_or(())?;
-    proof {
-        assert(load.ensures((owner,root.commit),Ok(graph.commit)));
-        assert(load.ensures((owner,graph.state_id),Ok(graph.state)));
-        same_selected_reference(graph.commit.contents().3, recovered.records@[root.commit].contents().3,
-            STATE@, 0, graph.commit.contents().3.len() as int);
-        same_selected_reference(graph.state.contents().3, recovered.records@[graph.state_id].contents().3,
-            KV@, 0, graph.state.contents().3.len() as int);
-        assert(header_graph::state_edge(recovered.records@[root.commit]) matches Some(edge)
-            && edge.fields() == (STATE@,graph.state_id,crate::ReferenceKind::Owns));
-        assert(header_graph::kv_edge(recovered.records@[graph.state_id]) matches Some(edge)
-            && edge.fields() == (KV@,component,crate::ReferenceKind::Owns));
-    }
-    Ok((graph.state_id,component))
+    read_mount_component_with(recovered,owner,root,version,load)
+}
+
+/// Resolve the mount component using the cold generation-checked arena reader.
+pub(super) fn read_indexed_mount_component<M,H,I>(
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>, owner: &u64,
+    root: crate::RootState, version: crate::ObjectFormatVersion,
+    reader: &crate::read_admission::Reader<M>, index: &std::collections::BTreeMap<crate::ObjectId,crate::ArenaLocation>,
+    format: crate::indexed_frame::Format, hash: H, identify: I,
+) -> (out: Result<(crate::ObjectId, crate::ObjectId), ()>)
+    where M: crate::positional_read::Media,
+        H: Fn([u8;8],u64,&[u8]) -> [u8;32] + Copy,
+        I: Fn(&crate::ObjectRecord) -> [u8;32] + Copy,
+    requires
+        crate::hosted_recovered_roots::retained(recovered,reader.file.image(),index@,format.scheme),
+        vstd::std_specs::btree::btree_map_inv(index),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|r:&crate::ObjectRecord| #[trigger] identify.requires((r,)),
+    ensures out matches Ok((state, component)) ==> {
+        &&& recovered.records@.contains_key(root.commit)
+        &&& recovered.records@.contains_key(state)
+        &&& crate::header_graph::state_edge(recovered.records@[root.commit]) matches Some(edge)
+            && edge.fields() == (b"state"@,state,crate::ReferenceKind::Owns)
+        &&& crate::header_graph::kv_edge(recovered.records@[state]) matches Some(edge)
+            && edge.fields() == (b"kv"@,component,crate::ReferenceKind::Owns)
+    },
+{
+    let load = |selected: &u64, id: crate::ObjectId|
+        -> (out: Result<std::sync::Arc<crate::ObjectRecord>, ()>)
+        requires crate::hosted_recovered_roots::retained(recovered,reader.file.image(),index@,format.scheme),
+            vstd::std_specs::btree::btree_map_inv(index),
+            vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+            forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+            forall|r:&crate::ObjectRecord| #[trigger] identify.requires((r,)),
+        ensures out matches Ok(record) ==> recovered.records@.contains_key(id)
+            && record.same_contents(&recovered.records@[id]),
+    {
+        recovered.records.get(&id).ok_or(())?;
+        assert(index@.contains_key(id));
+        crate::hosted_recovered_roots::cold_read_retained(recovered,reader,index,selected,id,format,hash,identify)
+            .map_err(|_| ())?.ok_or(())
+    };
+    read_mount_component_with(recovered,owner,root,version,load)
 }
 
 fn retained_record_batch(
