@@ -170,6 +170,43 @@ fn select_shutdown_mounts<K, L, Snapshot: FnOnce(K) -> Vec<L>, Seal: Fn(&L)>(
     drained.select_matching(true, kernel, select)
 }
 
+// Snapshot collection is allowed only after the same lifecycle has
+// drained and the snapshot adapter accepts its table's reservation guard.
+fn select_guarded_shutdown_mounts<L, Seal: Fn(&L)>(
+    lifecycle: &State, table: u64, guard: u64, owner: u64,
+    leases: Vec<L>, seal: Seal,
+) -> (out: Option<crate::mount_shutdown::SealedSnapshot<L>>)
+    requires
+        forall|i: int| 0 <= i < leases@.len() ==> seal.requires((&leases[i],)),
+    ensures
+        out.is_some() == (lifecycle.parts() == (true, 0usize) && guard == owner),
+        out matches Some(sealed) ==> sealed.entries() == leases@
+            && forall|i: int| 0 <= i < leases@.len() ==> seal.ensures((&leases[i],), ()),
+{
+    let Some(drained) = lifecycle.observe_drain() else { return None; };
+    let selected = drained.select_matching(
+        true, table,
+        |selected: u64| -> (snapshot: Option<Vec<L>>)
+            requires selected == table,
+            ensures snapshot == if guard == owner { Some(leases) } else { None },
+        {
+            crate::mount_reservation::bind_registry_writer(
+                selected, guard,
+                |_: &u64, held: &u64| -> (matches: bool) ensures matches == (*held == owner)
+                { *held == owner },
+                |_: u64, _: u64| -> (snapshot: Vec<L>) ensures snapshot == leases
+                { leases },
+            )
+        },
+    )??;
+    let sealed = crate::mount_shutdown::select_and_seal(
+        selected,
+        |snapshot: Vec<L>| -> (out: Vec<L>) ensures out == snapshot { snapshot },
+        seal,
+    );
+    Some(sealed)
+}
+
 // A different gate cannot select mounts even when the receipt is a valid drain.
 fn foreign_shutdown_drain_cannot_select_mounts<K, L, Select: FnOnce(K) -> L>(
     lifecycle: &State, kernel: K, select: Select,
