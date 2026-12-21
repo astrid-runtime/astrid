@@ -1,6 +1,6 @@
 //! Whole-cache eviction without rebuilding indexes that are being discarded.
 
-use super::{CacheState, association_weight, projection_weight};
+use super::{CacheState, association_weight, projection_weight, resident};
 
 impl<P: Ord> CacheState<P> {
     pub(super) fn clear(&mut self) {
@@ -13,7 +13,7 @@ impl<P: Ord> CacheState<P> {
         // The caller holds both accounting and state locks. Drop every owned
         // reference before returning its leases, preserving ordinary eviction
         // metrics without allocating an ID list or rebalancing each index.
-        self.entries.clear();
+        resident::clear(&mut self.entries);
         self.lru.clear();
         self.principals.clear();
         self.resident_record_bytes = 0;

@@ -356,6 +356,84 @@ pub(super) fn capture_retained_snapshot<M,H,I>(
     crate::read_admission::with_object_snapshot(id,(),capture,read)
 }
 
+/// Admit a generation-confirmed retained read through the vacant resident path.
+pub(super) fn cache_retained_snapshot<M,H,I,Members>(
+    recovered:&Loaded<u64>, reader:&crate::read_admission::Reader<M>,
+    index:&BTreeMap<ObjectId,ArenaLocation>,owner:&u64,id:ObjectId,
+    generation:u64,current:u64,format:Format,hash:H,identify:I,
+    objects:&mut BTreeMap<ObjectId,crate::resident::CachedObject<Members>>,
+    weight:u64,tick:u64,members:Members,
+) -> (out:Result<crate::read_admission::Attempt<std::sync::Arc<ObjectRecord>>,
+    crate::indexed_frame::SingleError<M::Error>>)
+    where M:positional_read::Media,H:FnOnce([u8;8],u64,&[u8])->[u8;32],
+        I:FnOnce(&ObjectRecord)->[u8;32],
+    requires retained(recovered,reader.file.image(),index@,format.scheme),
+        btree_map_inv(index), obeys_cmp::<ObjectId>(), obeys_cmp_concrete_eq::<ObjectId>(),
+        recovered.records@.contains_key(id), index@.contains_key(id),
+        btree_map_inv(old(objects)), !old(objects)@.contains_key(id),
+        crate::resident::agrees_with(old(objects)@,recovered.records@),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
+    ensures btree_map_inv(final(objects)),
+        crate::resident::agrees_with(final(objects)@,recovered.records@),
+        match out {
+            Ok(crate::read_admission::Attempt::Found(record)) =>
+                generation == current && generation == reader.generation
+                && record.same_contents(&recovered.records@[id])
+                && final(objects)@ == old(objects)@.insert(id,crate::resident::CachedObject {
+                    record,weight,last_access:tick,principals:members,
+                }),
+            _ => final(objects)@ == old(objects)@,
+        },
+{
+    let out = capture_retained_snapshot(
+        recovered,reader,index,owner,id,generation,current,format,hash,identify,
+    );
+    if let Ok(crate::read_admission::Attempt::Found(record)) = &out {
+        let ghost prior = objects@;
+        crate::resident::install(objects,id,std::sync::Arc::clone(record),weight,tick,members);
+        proof {
+            crate::resident::install_preserves_contents(prior,id,objects@[id],recovered.records@);
+        }
+    }
+    out
+}
+
+/// A resident hit uses the requested key in the sampled cache table.
+pub(super) fn read_retained_resident<Members,Projection,Check>(
+    recovered:&Loaded<u64>, owner:&u64,id:ObjectId,
+    partitions:&mut BTreeMap<std::sync::Arc<u64>,crate::resident::Partition<Projection>>,
+    objects:&mut BTreeMap<ObjectId,crate::resident::CachedObject<Members>>,
+    clock:&mut u64,recency:&mut BTreeSet<(u64,ObjectId)>,check:Check,
+) -> (out:Option<std::sync::Arc<ObjectRecord>>)
+    where Check:FnOnce(&Members),
+    requires recovered.records@.contains_key(id),
+        btree_map_inv(old(partitions)),btree_map_inv(old(objects)),
+        vstd::std_specs::btree::btree_set_inv(old(recency)),
+        obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
+        obeys_cmp::<(u64,ObjectId)>(),obeys_cmp_concrete_eq::<(u64,ObjectId)>(),
+        obeys_cmp::<std::sync::Arc<u64>>(),obeys_cmp::<&u64>(),
+        obeys_cmp_concrete_eq::<&u64>(),obeys_cmp_concrete_eq::<u64>(),
+        vstd::std_specs::cmp::borrowed_key_ordering_matches::<std::sync::Arc<u64>,u64>(),
+        forall|key:std::sync::Arc<u64>| #[trigger] old(partitions)@.contains_key(key)
+            && *key == *owner ==> btree_map_inv(&old(partitions)@[key].entries)
+                && vstd::std_specs::btree::btree_set_inv(&old(partitions)@[key].lru),
+        old(objects)@.contains_key(id) && crate::resident::member(old(partitions)@,*owner,id)
+            ==> check.requires((&old(objects)@[id].principals,)),
+        crate::resident::agrees_with(old(objects)@,recovered.records@),
+    ensures crate::resident::agrees_with(final(objects)@,recovered.records@),
+        out matches Some(row) ==> row.same_contents(&recovered.records@[id]),
+{
+    let ghost before = objects@;
+    let result = crate::resident::visit(owner,id,partitions,objects,clock,recency,check);
+    assert forall|key:ObjectId| #[trigger] objects@.contains_key(key)
+        && recovered.records@.contains_key(key) implies
+        objects@[key].record.same_contents(&recovered.records@[key]) by {
+        assert(before.contains_key(key));
+    }
+    result
+}
+
 /// Any terminal reply from the point-read loop preserves the recovered row,
 /// provided later probes and retries continue to refine the same immutable object.
 fn read_retained_until_current<S,Probe,Read,E>(

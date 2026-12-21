@@ -411,6 +411,47 @@ pub(super) fn install<M>(objects:&mut BTreeMap<ObjectId,CachedObject<M>>,id:Obje
     objects.insert(id,CachedObject {record,weight,last_access:tick,principals:members});
 }
 
+/// Cached rows that overlap a retained catalog preserve its immutable contents.
+pub(super) open spec fn agrees_with<M>(
+    objects:Map<ObjectId,CachedObject<M>>, retained:Map<ObjectId,ObjectRecord>,
+) -> bool {
+    forall|id:ObjectId| #[trigger] objects.contains_key(id) && retained.contains_key(id) ==>
+        objects[id].record.same_contents(&retained[id])
+}
+
+pub(super) proof fn install_preserves_contents<M>(
+    before:Map<ObjectId,CachedObject<M>>, id:ObjectId, entry:CachedObject<M>,
+    retained:Map<ObjectId,ObjectRecord>,
+)
+    requires agrees_with(before,retained),
+        retained.contains_key(id) ==> entry.record.same_contents(&retained[id]),
+    ensures agrees_with(before.insert(id,entry),retained),
+{
+    assert forall|key:ObjectId| #[trigger] before.insert(id,entry).contains_key(key)
+        && retained.contains_key(key) implies
+        before.insert(id,entry)[key].record.same_contents(&retained[key]) by {
+        if key != id {
+            assert(before.contains_key(key));
+        }
+    }
+}
+
+pub(super) fn remove<M>(objects:&mut BTreeMap<ObjectId,CachedObject<M>>,id:ObjectId)
+    -> (out:Option<CachedObject<M>>)
+    requires btree_map_inv(old(objects)),obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
+    ensures btree_map_inv(final(objects)),final(objects)@ == old(objects)@.remove(id),
+        out == old(objects)@.get(id),
+{
+    objects.remove(&id)
+}
+
+pub(super) fn clear<M>(objects:&mut BTreeMap<ObjectId,CachedObject<M>>)
+    requires btree_map_inv(old(objects)),
+    ensures btree_map_inv(final(objects)),final(objects)@.dom().is_empty(),
+{
+    objects.clear();
+}
+
 type Recency = BTreeSet<(u64,ObjectId)>;
 
 pub(super) open spec fn next(tick:u64) -> u64 { if tick == u64::MAX {tick} else {(tick+1) as u64} }

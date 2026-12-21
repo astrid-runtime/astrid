@@ -873,7 +873,7 @@ where
     }
 
     fn remove_physical(&mut self, object: ObjectId) {
-        let Some(entry) = self.entries.remove(&object) else {
+        let Some(entry) = resident::remove(&mut self.entries, object) else {
             return;
         };
         self.lru.remove(&(entry.last_access, object));
