@@ -8,12 +8,21 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart mount policy ignores the native device registration generation",
+            Path("verification/hosted_mount_registry.rs"),
+            lambda text: replace_once(
+                text,
+                "active(profile.enabled,profile.keypair,rows,key,generation,",
+                "active(profile.enabled,profile.keypair,rows,key,None,",
+            ),
+        ),
+        (
             "restart mount admits a disabled principal profile",
             Path("verification/hosted_mount_registry.rs"),
             lambda text: replace_once(
                 text,
-                "    if !profile.enabled { return Err(admission.denied); }",
-                "",
+                "return profile.enabled && generation.is_none() && profile.principal.allows",
+                "return generation.is_none() && profile.principal.allows",
             ),
         ),
         (
@@ -21,7 +30,7 @@ def defects():
             Path("verification/hosted_mount_registry.rs"),
             lambda text: replace_once(
                 text,
-                '    if !profile.policy.allows("self:storage:mount".as_bytes()) { return Err(admission.denied); }',
+                '    if !restart_profile_allows(profile,device,generation) { return Err(admission.denied); }',
                 "",
             ),
         ),
@@ -48,7 +57,7 @@ def defects():
             Path("verification/hosted_mount_registry.rs"),
             lambda text: replace_once(
                 text,
-                "            admit_restart_mount(stamp.0,stamp.1,admission)?;\n",
+                "            admit_restart_mount(stamp,admission)?;\n",
                 "",
             ),
         ),

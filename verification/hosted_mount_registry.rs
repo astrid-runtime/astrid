@@ -478,10 +478,96 @@ fn route_retired_mount_event<'a, Stamp: Copy>(
 
 type RestartDirectory = std::collections::HashMap<u64,[u8;32]>;
 
-/// The resolved configuration for the caller, including its device scope.
+/// The origin metadata carried with the native management request.
+pub(super) type RestartSession<'a> = (u64,Option<[u8;32]>,Option<&'a str>,Option<u128>);
+
+pub(super) struct RestartDevice<'a> {
+    pub(super) fingerprint: &'a str,
+    pub(super) generation: Option<u128>,
+    pub(super) policy: RestartMountPolicy<'a>,
+}
+
+/// Resolved profile and group grants with registered device views.
 pub(super) struct RestartProfile<'a> {
     pub(super) enabled: bool,
-    pub(super) policy: RestartMountPolicy<'a>,
+    pub(super) keypair: bool,
+    pub(super) principal: RestartMountPolicy<'a>,
+    pub(super) devices: &'a [RestartDevice<'a>],
+}
+
+impl RestartProfile<'_> {
+    pub(super) open spec fn device_at(&self,key: &str,generation: Option<u128>,i:int) -> bool {
+        &&& 0 <= i < self.devices.len()
+        &&& self.devices@[i].generation == generation
+        &&& forall|j:int| 0 <= j < self.devices.len() ==>
+            ((#[trigger] self.devices@[j]).fingerprint@ == key@) == (j == i)
+    }
+
+    pub(super) open spec fn permits(&self,device: Option<&str>,generation: Option<u128>) -> bool {
+        self.enabled && match device {
+            None => generation.is_none() && self.principal.permits("self:storage:mount".spec_bytes()),
+            Some(key) => self.keypair && exists|i:int|
+                self.device_at(key,generation,i)
+                && (#[trigger] self.devices@[i]).policy.permits("self:storage:mount".spec_bytes()),
+        }
+    }
+}
+
+fn restart_device_fingerprint<'a,'b>(row: &'b RestartDevice<'a>) -> (out: &'b str)
+    ensures out@ == row.fingerprint@,
+{ row.fingerprint }
+
+fn restart_device_generation(row: &RestartDevice<'_>) -> (out: Option<u128>)
+    ensures out == row.generation,
+{ row.generation }
+
+/// Consult the capability view attached to the exact admitted device record.
+fn restart_profile_allows(
+    profile: &RestartProfile<'_>, device: Option<&str>, generation: Option<u128>,
+) -> (allowed: bool)
+    ensures allowed == profile.permits(device,generation),
+{
+    use crate::device_registration::{active,observed,unique_at};
+    let Some(key) = device else {
+        return profile.enabled && generation.is_none() && profile.principal.allows("self:storage:mount".as_bytes());
+    };
+    let rows = profile.devices;
+    let selected = active(profile.enabled,profile.keypair,rows,key,generation,
+        restart_device_fingerprint,restart_device_generation);
+    assert forall|j:int,b:bool| 0 <= j < rows.len()
+        && #[trigger] observed(restart_device_fingerprint,rows@[j],key,b)
+        implies (rows@[j].fingerprint@ == key@) == b by {};
+    if let Some(record) = selected {
+        let ghost i = choose|i:int| unique_at(rows@,key,restart_device_fingerprint,i)
+            && *record == rows@[i];
+        assert(profile.device_at(key,generation,i));
+        let allowed = record.policy.allows("self:storage:mount".as_bytes());
+        if !allowed {
+            assert forall|j:int| 0 <= j < rows.len() && #[trigger] profile.device_at(key,generation,j)
+                implies !rows@[j].policy.permits("self:storage:mount".spec_bytes()) by {
+                assert(i == j);
+            };
+        }
+        allowed
+    } else {
+        if profile.enabled && profile.keypair {
+            assert forall|i:int| 0 <= i < rows.len()
+                implies !#[trigger] profile.device_at(key,generation,i) by {
+                if profile.device_at(key,generation,i) {
+                    assert(observed(restart_device_fingerprint,rows@[i],key,true));
+                    assert(!observed(restart_device_fingerprint,rows@[i],key,false));
+                    assert forall|j:int| !observed(restart_device_fingerprint,#[trigger] rows@[j],key,true)
+                        || j == i || j < 0 || j >= rows.len() by {};
+                    assert forall|j:int,g:Option<u128>| unique_at(rows@,key,restart_device_fingerprint,j)
+                        && restart_device_generation.ensures((&rows@[j],),g) implies g == generation by {
+                        assert(observed(restart_device_fingerprint,rows@[j],key,true));
+                        assert(j == i);
+                    };
+                }
+            };
+        }
+        false
+    }
 }
 
 /// Separate directory views for capture and the checks around policy.
@@ -502,10 +588,11 @@ impl RestartMountAdmission<'_> {
             && vstd::std_specs::btree::btree_map_inv(&self.profiles)
     }
 
-    pub(super) open spec fn permits(&self, caller: u64, transport_uid: Option<[u8;32]>) -> bool {
+    pub(super) open spec fn permits(&self, session: RestartSession<'_>) -> bool {
+        let (caller,transport_uid,device,generation) = session;
         let uid = if transport_uid.is_some() { transport_uid } else { self.capture@.get(caller) };
         (self.profiles@.get(caller) matches Some(profile)
-            && profile.enabled && profile.policy.permits("self:storage:mount".spec_bytes()))
+            && profile.permits(device,generation))
             && !self.retiring && match uid {
             None => true,
             Some(expected) => restart_binding_matches(expected,self.before_policy@.get(caller))
@@ -547,16 +634,17 @@ fn restart_uid_is_bound(
 }
 
 fn admit_restart_mount(
-    caller: u64, transport_uid: Option<[u8;32]>, admission: &RestartMountAdmission<'_>,
+    session: RestartSession<'_>, admission: &RestartMountAdmission<'_>,
 ) -> (out: Result<Option<[u8;32]>,u8>)
     requires admission.directory_views_valid(),
         vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
         vstd::std_specs::hash::obeys_key_model::<u64>(), vstd::laws_eq::obeys_concrete_eq::<u64>(),
-    ensures out.is_ok() == admission.permits(caller,transport_uid),
-        out matches Ok(uid) ==> uid == if transport_uid.is_some() {
-            transport_uid
-        } else { admission.capture@.get(caller) },
+    ensures out.is_ok() == admission.permits(session),
+        out matches Ok(uid) ==> uid == if session.1.is_some() {
+            session.1
+        } else { admission.capture@.get(session.0) },
 {
+    let (caller,transport_uid,device,generation) = session;
     use crate::management_caller_uid::{capture_mount,check,finish_management,mount_admission_uid};
     let captured = capture_mount(true,&caller,transport_uid,
         |alias: &u64| -> (out: Option<[u8;32]>)
@@ -571,8 +659,7 @@ fn admit_restart_mount(
         { restart_uid_is_bound(&admission.before_policy,alias,expected) },
     ) { return Err(admission.denied); }
     let Some(profile) = admission.profiles.get(&caller) else { return Err(admission.denied); };
-    if !profile.enabled { return Err(admission.denied); }
-    if !profile.policy.allows("self:storage:mount".as_bytes()) { return Err(admission.denied); }
+    if !restart_profile_allows(profile,device,generation) { return Err(admission.denied); }
     let live = finish_management(&caller,uid,admission.retiring,
         |alias: &u64, expected: [u8;32]| -> (valid: bool)
             ensures valid == restart_binding_matches(expected,admission.after_policy@.get(*alias)),
@@ -590,7 +677,7 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
     claimed: bool, configured: Result<(),u8>, no_listener: u8,
     capture: Capture, root: Root, read: Read, old_id: &u128,
     actual_topic: &str, expected_topic: &str, requested: u128, wrong_route: u8,
-    session: (u64,Option<[u8;32]>), sequence: u64, subscribed: bool,
+    session: RestartSession<'_>, sequence: u64, subscribed: bool,
     admission: &RestartMountAdmission<'_>,
 ) -> (out: Result<(Option<(crate::RootState,(u64,u64))>,Option<u64>),u8>)
     where Capture: FnOnce(u64) -> Result<H,u8>,
@@ -614,7 +701,7 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
         out matches Ok((watermark,row)) ==> row.is_none() && inspection.is_ok() && listener.is_ok()
             && claimed && configured.is_ok()
             && subscribed && actual_topic@ == expected_topic@ && requested == *old_id
-            && admission.permits(session.0,session.1)
+            && admission.permits(session)
             && (recovery matches Ok(store) && store.roots@.contains_key(system)
             && (watermark matches Some((selected,floor)) ==> store.history@.contains_key(system)
             && selected == store.history@[system].0
@@ -652,7 +739,7 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
             -> (out: Result<(RecoveredWatermark,Option<u64>),u8>)
             requires selected == installed,
             ensures out.is_ok() == (subscribed && actual_topic@ == expected_topic@
-                && requested == *old_id && admission.permits(session.0,session.1)),
+                && requested == *old_id && admission.permits(session)),
                 out.is_ok() ==> out == Ok((selected.2,None)),
         {
             let Ok((mount_id,stamp,delivered)) = route_retired_mount_event(
@@ -660,7 +747,7 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
             ) else { return Err(wrong_route); };
             assert(stamp == session && delivered == sequence);
             if mount_id != *old_id { return Err(wrong_route); }
-            admit_restart_mount(stamp.0,stamp.1,admission)?;
+            admit_restart_mount(stamp,admission)?;
             first_lookup_on_fresh_authority(selected,&mount_id)
         },
     );
