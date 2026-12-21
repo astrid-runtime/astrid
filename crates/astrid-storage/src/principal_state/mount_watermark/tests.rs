@@ -32,8 +32,22 @@ async fn mount_watermark_compares_namespace_and_survives_reopen() {
     let reopened = open_runtime_principal_store(&home, unlimited_quota())
         .await
         .unwrap();
-    assert_eq!(reopened.mount_watermark().await.unwrap(), Some(next));
+    let owner = crate::principal_state::StateOwner::System;
+    let cache = reopened.runtime_kv.validation_cache();
+    cache.forget_owner(&owner, reopened.content.validated_catalogs());
+    assert!(!cache.cached_owners_for_test().contains(&owner));
+    let before = cache.tree_validation_invocations_for_test();
+
     let (root, watermark) = reopened.startup_mount_watermark().await.unwrap();
+    assert!(cache.tree_validation_invocations_for_test() > before);
+    assert!(cache.cached_owners_for_test().contains(&owner));
+    let after_cold = cache.tree_validation_invocations_for_test();
+    assert_eq!(
+        reopened.startup_mount_watermark().await.unwrap(),
+        (root, watermark),
+    );
+    assert_eq!(cache.tree_validation_invocations_for_test(), after_cold);
+    assert_eq!(reopened.mount_watermark().await.unwrap(), Some(next));
     let (selected, row) = reopened
         .runtime_kv
         .read_owner_point(
