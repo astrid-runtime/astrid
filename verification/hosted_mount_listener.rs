@@ -529,6 +529,54 @@ fn close_sealed_mount_reply_connection<Close>(
 }
 
 
+// Closing the selected stream is only one part of public revocation.
+// The retirement receipt also requires listener exit and exact registry cleanup.
+fn retire_after_closing_selected_mount_reply<Close>(
+    callbacks: &crate::runtime_work_state::State,
+    connections: &mut crate::runtime_work_state::State,
+    stream: u64, close: Close, id: u128, lease: u64,
+    listener: u64, listener_exit: &Result<(), ()>,
+    current: Option<u64>, cleanup: Result<(), String>, removed: bool, absent: bool,
+    drain_error: String, replaced: String, removal_error: String,
+) -> (receipt: Result<u128, String>)
+    where Close: FnOnce(u64) -> u64,
+    requires
+        callbacks.parts().0,
+        old(connections).parts().0,
+        old(connections).parts().1 > 0,
+        close.requires((stream,)),
+        forall|closed: u64| #[trigger] close.ensures((stream,), closed) ==> closed == stream,
+    ensures
+        final(connections).parts().0,
+        final(connections).parts().1 as int == old(connections).parts().1 as int - 1,
+        receipt == if callbacks.parts().1 != 0 || old(connections).parts().1 != 1
+            || listener != lease || listener_exit.is_ok() {
+            Err(drain_error)
+        } else {
+            match current {
+                None => Ok(id),
+                Some(other) if other != lease => Err(replaced),
+                Some(_) => match cleanup {
+                    Err(error) => Err(error),
+                    Ok(()) => if removed && absent { Ok(id) } else { Err(removal_error) },
+                },
+            }
+        },
+        receipt.is_ok() ==> close.ensures((stream,), stream),
+{
+    let closed = close_sealed_mount_reply_connection(callbacks, connections, stream, close);
+    let receipt = crate::hosted_runtime_work::native_mount_revocation_receipt(
+        callbacks, connections, true, true, true,
+        id, lease, listener, listener_exit, current,
+        drain_error, replaced, cleanup, removed, absent, removal_error,
+    );
+    if receipt.is_ok() {
+        assert(closed.is_some());
+    }
+    receipt
+}
+
+
 // Volume queries have no serialization guard. Both permits must belong
 // to this lease before the worker can read from its selected backing.
 fn mount_volume_checks_both_permits(
