@@ -693,10 +693,17 @@ fn restart_publish_loaded_profile(
             requires *held == (profiles,loads), *load == (caller,ticket),
             ensures current == (held.1@.get(load.0) == Some(load.1)),
         {
-            match held.1.get(&load.0) {
-                Some(current) => *current == load.1,
-                None => false,
-            }
+            profile_policy_snapshot::current_load_token(
+                &load.0,Some(&load.1),
+                |alias: &u64| -> (entry: Option<&u64>)
+                    requires *alias == load.0,
+                    ensures held.1@.get(*alias) == match entry { Some(row) => Some(*row), None => None },
+                { held.1.get(alias) },
+                |entry: &u64,retained: &u64| -> (matches_token: bool)
+                    ensures matches_token == (*entry == *retained),
+                { *entry == *retained },
+                Ghost(held.1@.get(load.0) == Some(load.1)),
+            )
         },
         |held: (&std::collections::BTreeMap<u64,u64>,&std::collections::BTreeMap<u64,u64>),
             load: (u64,u64), candidate: u64| -> (selected: u64)

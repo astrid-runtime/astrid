@@ -44,12 +44,13 @@ impl ProfileLoad<'_> {
     }
 
     pub(super) fn is_current(&self, state: &ProfileCacheState) -> bool {
-        self.token.as_ref().is_some_and(|token| {
-            state
-                .loads
-                .get(self.principal)
-                .is_some_and(|current| Weak::ptr_eq(current, &Arc::downgrade(token)))
-        })
+        super::policy_snapshot::current_load_token(
+            self.principal,
+            self.token.as_ref(),
+            |caller| state.loads.get(caller),
+            |current, retained| Weak::ptr_eq(current, &Arc::downgrade(retained)),
+            vstd::prelude::Ghost::assume_new(),
+        )
     }
 
     pub(super) fn finish(&mut self) {

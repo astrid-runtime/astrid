@@ -30,6 +30,27 @@ pub(super) fn snapshot_cached_profile<'a,Table,K,P: 'a,Out,Get,Snapshot>(
     }
 }
 
+/// Match a retained load token to the entry for its own caller.
+pub(super) fn current_load_token<K,T,Entry,Read,Same>(
+    caller: &K, token: Option<&T>, read: Read, same: Same,
+    Ghost(expected): Ghost<bool>,
+) -> (current: bool)
+    where Read: FnOnce(&K) -> Option<Entry>, Same: FnOnce(Entry,&T) -> bool,
+    requires token.is_some() ==> read.requires((caller,)),
+        forall|entry: Entry| #[trigger] read.ensures((caller,),Some(entry))
+            ==> (token matches Some(retained) ==> same.requires((entry,retained))),
+        (token.is_none() || read.ensures((caller,),None)) ==> !expected,
+        forall|entry: Entry,retained: &T,matched: bool|
+            #[trigger] same.ensures((entry,retained),matched)
+            && token == Some(retained) && read.ensures((caller,),Some(entry))
+            ==> matched == expected,
+    ensures current == expected,
+{
+    let Some(retained) = token else { return false; };
+    let Some(entry) = read(caller) else { return false; };
+    same(entry,retained)
+}
+
 /// Use the same held view for load validation and publication.
 pub(super) fn publish_current_profile<H,L,P,Out,Current,Publish>(
     held: H, load: L, loaded: P, current: Current, publish: Publish,

@@ -8,6 +8,16 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart cache token match loses its checked identity result",
+            Path("crates/astrid-capsule/src/profile_cache/policy_snapshot.rs"),
+            lambda text: replace_once(
+                text,
+                "    ensures current == expected,",
+                "    ensures true,",
+            ),
+            Path("verification/hosted_mount_registry.rs"),
+        ),
+        (
             "retired profile loader can publish under the cache write guard",
             Path("crates/astrid-capsule/src/profile_cache/policy_snapshot.rs"),
             lambda text: replace_once(
