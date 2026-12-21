@@ -89,6 +89,8 @@ mod child_range;
 mod batch_slots;
 #[path = "../crates/astrid-storage/src/engine/durable/read_admission.rs"]
 mod read_admission;
+#[path = "../crates/astrid-storage/src/engine/durable_cache/policy.rs"]
+mod cache_policy;
 #[path = "../crates/astrid-storage/src/engine/durable_cache/resident.rs"]
 mod resident;
 #[path = "../crates/astrid-storage/src/engine/kv/ready_root.rs"]
@@ -184,7 +186,6 @@ mod hosted_sleep_admission;
 mod ready_signal;
 #[path = "../crates/astrid-capsule/src/engine/wasm/worker_join.rs"]
 mod worker_join;
-
 #[path = "../crates/astrid-capsule/src/profile_cache/command.rs"]
 mod profile_command;
 mod hosted_process_command;
@@ -196,7 +197,6 @@ mod guest_uplink;
 mod guest_effect_admission;
 mod hosted_uplink_model;
 mod hosted_wal_model;
-
 #[path = "hosted_kv_model.rs"]
 mod guest_kv_model;
 #[path = "../crates/astrid-capsule/src/security/identity.rs"]

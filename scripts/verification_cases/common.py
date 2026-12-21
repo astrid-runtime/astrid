@@ -416,6 +416,7 @@ INPUTS = [
     Path("verification/hosted_closure_model.rs"),
     Path("verification/hosted_record_model.rs"),
     Path("crates/astrid-storage/src/engine/durable_cache/resident.rs"),
+    Path("crates/astrid-storage/src/engine/durable_cache/policy.rs"),
     Path("crates/astrid-storage/src/engine/durable/format/arena_history.rs"),
     Path("crates/astrid-storage/src/engine/durable/format/recovered_record.rs"),
     Path("crates/astrid-storage/src/engine/durable/read_admission.rs"),

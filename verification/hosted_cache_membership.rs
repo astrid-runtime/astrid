@@ -96,7 +96,8 @@ fn offer_vacant<V>(
     recency:&mut std::collections::BTreeSet<(u64,ObjectId)>,
     owner:Arc<u64>,id:ObjectId,record:&Arc<ObjectRecord>,weight:u64,tick:u64,projections:V,
     catalog:Ghost<Map<ObjectId,ObjectRecord>>,charged:(u64,u64,u64),associations:u64,
-    association_weight:u64,limits:(Option<u64>,Option<u64>),
+    association_weight:u64,reserved:(crate::cache_policy::ObjectCacheCapacity,crate::cache_policy::ObjectCacheCapacity),
+    live:(crate::cache_policy::ObjectCacheCapacity,crate::cache_policy::ObjectCacheCapacity),
 ) -> (out:(Arc<ObjectRecord>,bool,(u64,u64)))
     requires btree_map_inv(old(partitions)),btree_map_inv(old(physical)),btree_set_inv(old(recency)),
         obeys_cmp::<Arc<u64>>(),obeys_cmp_concrete_eq::<Arc<u64>>(),
@@ -114,8 +115,12 @@ fn offer_vacant<V>(
             let principal_used = if old(partitions)@.contains_key(owner) {old(partitions)@[owner].charged_bytes} else {0u64};
             let total = crate::resident::saturating_bytes(charged.0 as int+charged.1 as int+charged.2 as int);
             let requested = crate::resident::saturating_bytes(weight as int+association_weight as int);
-            out.1 == ((limits.0.is_none() || total as int+requested as int <= limits.0.unwrap())
-                && (limits.1.is_none() || principal_used as int+weight as int <= limits.1.unwrap()))
+            out.1 == (reserved.0.retains(requested) && live.0.retains(requested)
+                && reserved.1.retains(weight) && live.1.retains(weight)
+                && (reserved.0.ceiling().is_none() || total as int+requested as int <= reserved.0.ceiling().unwrap())
+                && (live.0.ceiling().is_none() || total as int+requested as int <= live.0.ceiling().unwrap())
+                && (reserved.1.ceiling().is_none() || principal_used as int+weight as int <= reserved.1.ceiling().unwrap())
+                && (live.1.ceiling().is_none() || principal_used as int+weight as int <= live.1.ceiling().unwrap()))
         }),
         if out.1 {
             &&& final(physical)@.contains_key(id) && final(physical)@[id].record == *record
@@ -136,8 +141,11 @@ fn offer_vacant<V>(
     };
     let total = crate::resident::resident_bytes(charged.0,charged.1,charged.2);
     let requested = weight.saturating_add(association_weight);
-    if !crate::resident::fits_charge(principal_used,weight,limits.1)
-        || !crate::resident::fits_charge(total,requested,limits.0) {
+    let global = reserved.0.min(live.0);
+    let principal = reserved.1.min(live.1);
+    if !global.accepts(requested) || !principal.accepts(weight)
+        || !crate::resident::fits_charge(principal_used,weight,principal.limit())
+        || !crate::resident::fits_charge(total,requested,global.limit()) {
         return (Arc::clone(record),false,(charged.1,associations));
     }
     let after = admit_vacant_symmetric(

@@ -5,6 +5,9 @@ use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use vstd::prelude::*;
+
+verus! {
 /// Live byte capacity selected by the embedding runtime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObjectCacheCapacity {
@@ -40,7 +43,25 @@ impl ObjectCacheCapacity {
         }
     }
 
-    pub(super) const fn accepts(self, bytes: u64) -> bool {
+    pub(super) open spec fn ceiling(self) -> Option<u64> {
+        match self {
+            Self::Disabled => Some(0),
+            Self::Bounded(limit) => Some(limit@),
+            Self::Unbounded => None,
+        }
+    }
+
+    pub(super) open spec fn retains(self,bytes:u64) -> bool {
+        match self {
+            Self::Disabled => false,
+            Self::Bounded(limit) => bytes <= limit@,
+            Self::Unbounded => true,
+        }
+    }
+
+    pub(super) const fn accepts(self, bytes: u64) -> (out:bool)
+        ensures out == self.retains(bytes),
+    {
         match self {
             Self::Disabled => false,
             Self::Bounded(limit) => bytes <= limit.get(),
@@ -48,7 +69,9 @@ impl ObjectCacheCapacity {
         }
     }
 
-    pub(super) const fn limit(self) -> Option<u64> {
+    pub(super) const fn limit(self) -> (out:Option<u64>)
+        ensures out == self.ceiling(),
+    {
         match self {
             Self::Disabled => Some(0),
             Self::Bounded(limit) => Some(limit.get()),
@@ -56,7 +79,22 @@ impl ObjectCacheCapacity {
         }
     }
 
-    pub(super) const fn min(self, other: Self) -> Self {
+    pub(super) const fn min(self, other: Self) -> (out:Self)
+        ensures forall|bytes:u64| #[trigger] out.retains(bytes) == (self.retains(bytes) && other.retains(bytes)),
+            out.ceiling() == match (self.ceiling(),other.ceiling()) {
+                (None,None) => None,
+                (Some(left),Some(right)) => Some(if left <= right {left} else {right}),
+                (Some(limit),None) | (None,Some(limit)) => Some(limit),
+            },
+    {
+        proof {
+            if let Self::Bounded(limit) = self {
+                vstd::std_specs::nonzero::axiom_nonzero_is_not_zero(limit);
+            }
+            if let Self::Bounded(limit) = other {
+                vstd::std_specs::nonzero::axiom_nonzero_is_not_zero(limit);
+            }
+        }
         match (self.limit(), other.limit()) {
             (None, None) => Self::Unbounded,
             (Some(0), _) | (_, Some(0)) => Self::Disabled,
@@ -72,6 +110,8 @@ impl ObjectCacheCapacity {
             },
         }
     }
+}
+
 }
 
 /// External physical-memory lease behind the decoded-object cache.
