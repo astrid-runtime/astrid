@@ -39,8 +39,8 @@ def consumer_defects():
         Path("verification/hosted_mount_refusal.rs"),
         lambda source: replace_once(
             source,
-            "    let (selected,bound) = mount_connection_reply_uses_exact_lease(connection,stream,issuing,reply)?;",
-            "    let (selected,bound) = mount_connection_reply_uses_exact_lease(issuing,stream,issuing,reply)?;",
+            "    let selected = select_connection_reply(&connection,stream,BoundReply::new(issuing,reply),",
+            "    let selected = select_connection_reply(&issuing,stream,BoundReply::new(issuing,reply),",
         ),
     )
     yield (

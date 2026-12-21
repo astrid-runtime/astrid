@@ -13,9 +13,10 @@ use astrid_core::storage_filesystem::{
 use base64::Engine as _;
 use tokio::io::{AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
+#[cfg(test)]
+use super::lease_authority::callback::{BoundReply, encode_reply_frame};
 use super::lease_authority::callback::{
-    BoundReply, EncodeReplyError, EncodedReply, ReplyCursor, ReplyFrameError, ReplyWriteError,
-    encode_reply_frame,
+    EncodeReplyError, EncodedReply, ReplyCursor, ReplyFrameError, ReplyWriteError,
 };
 use super::{MAX_CALLBACK_FRAME_BYTES, STALE_LEASE, StorageMountLeaseState};
 
@@ -154,28 +155,35 @@ pub(super) async fn write_selected_response(
         CallbackResponse,
     >,
 ) -> Result<(), io::Error> {
-    let (stream, response) = selected.into_parts();
-    write_response(stream, response).await
+    let (stream, frame) = selected
+        .encode(
+            STALE_LEASE,
+            |response| serde_json::to_vec(&response),
+            |response| serde_json::to_vec(&response),
+            MAX_CALLBACK_FRAME_BYTES,
+        )
+        .map_err(reply_encoding_error)?;
+    write_encoded_response(stream, frame).await
 }
 
-#[cfg(any(unix, windows))]
+#[cfg(all(test, any(unix, windows)))]
 pub(super) async fn write_response<W: AsyncWrite + Unpin>(
     stream: &mut W,
     response: BoundReply<&StorageMountLeaseState, CallbackResponse>,
 ) -> Result<(), io::Error> {
-    let EncodedReply {
-        lease,
-        requires_live,
-        prefix,
-        body: bytes,
-    } = encode_reply_frame(
+    let frame = encode_reply_frame(
         response,
         STALE_LEASE,
         |response| serde_json::to_vec(&response),
         |response| serde_json::to_vec(&response),
         MAX_CALLBACK_FRAME_BYTES,
     )
-    .map_err(|error| match error {
+    .map_err(reply_encoding_error)?;
+    write_encoded_response(stream, frame).await
+}
+
+fn reply_encoding_error(error: EncodeReplyError<serde_json::Error>) -> io::Error {
+    match error {
         EncodeReplyError::Serialize(error) => io::Error::other(error),
         EncodeReplyError::Frame(error) => {
             let message = match error {
@@ -184,7 +192,20 @@ pub(super) async fn write_response<W: AsyncWrite + Unpin>(
             };
             io::Error::new(io::ErrorKind::InvalidData, message)
         },
-    })?;
+    }
+}
+
+#[cfg(any(unix, windows))]
+async fn write_encoded_response<W: AsyncWrite + Unpin>(
+    stream: &mut W,
+    frame: EncodedReply<&StorageMountLeaseState>,
+) -> Result<(), io::Error> {
+    let EncodedReply {
+        lease,
+        requires_live,
+        prefix,
+        body: bytes,
+    } = frame;
     let mut cursor = ReplyCursor::new(&prefix, &bytes);
     #[cfg(all(test, unix))]
     let mut body_started = false;

@@ -452,12 +452,12 @@ fn encode_selected_mount_connection_reply<S,V1,V2>(
                 crate::mount_wire_reply::StorageFilesystemReply::V2(frame) => v2.ensures((frame,),Ok(encoded.body)),
             },
 {
-    let (selected,bound) = mount_connection_reply_uses_exact_lease(connection,stream,issuing,reply)?;
-    let encoded = crate::storage_callback::encode_reply_frame(bound,stale,v1,v2,limit);
-    Some(match encoded {
-        Ok(frame) => Ok((selected,frame)),
-        Err(error) => Err(error),
-    })
+    use crate::storage_callback::{BoundReply,select_connection_reply};
+    let selected = select_connection_reply(&connection,stream,BoundReply::new(issuing,reply),
+        |held:&u64, issued:&u64| -> (same:bool)
+            ensures same == (*held == *issued)
+        { *held == *issued })?;
+    Some(selected.encode(stale,v1,v2,limit))
 }
 
 
