@@ -161,8 +161,9 @@ fn refused_management_after_retirement_and_boot(
 /// Bind a startup observation of the inspected store before installing fresh authority.
 fn recovered_mount_authority_keeps_the_inspected_store(
     recovered:Result<u64,u8>,custody:u64,home:u64,inspection:Result<(),u8>,
-    sample_error:Option<u8>,listener:Result<u64,u8>,
-) -> (out:Result<(u64,u64,u64,u64),u8>)
+    sample_error:Option<u8>,listener:Result<u64,u8>,first_key:&u128,
+) -> (out:Result<(u64,u64,u64,u64,Option<u64>),u8>)
+    requires vstd::laws_cmp::obeys_cmp::<u128>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u128>(),
     ensures out == match recovered {
         Err(error) => Err(error),
         Ok(store) => match inspection {
@@ -171,7 +172,7 @@ fn recovered_mount_authority_keeps_the_inspected_store(
                 Some(error) => Err(error),
                 None => match listener {
                     Err(error) => Err(error),
-                    Ok(endpoint) => Ok((store,custody,endpoint,store)),
+                    Ok(endpoint) => Ok((store,custody,endpoint,store,None)),
                 },
             },
         },
@@ -198,10 +199,19 @@ fn recovered_mount_authority_keeps_the_inspected_store(
         {table.is_empty()},
     );
     assert(tables.is_some());
-    let (_,_,published) = crate::storage_lease_requester::bind_fresh_mount_authority(
+    let (_,live,published) = crate::storage_lease_requester::bind_fresh_mount_authority(
         tables.ok_or(255u8),watermark,
     )?;
-    Ok((store,held,endpoint,published))
+    assert(vstd::std_specs::btree::btree_map_inv(&live) && live@ == Map::empty());
+    let first = crate::storage_lease_requester::resolve_from_live_table(
+        &live,first_key,
+        |table:&std::collections::BTreeMap<u128,u64>,key:&u128| -> (out:Option<u64>)
+            requires vstd::std_specs::btree::btree_map_inv(table),
+            ensures out == table@.get(*key),
+        {match table.get(key) {Some(row) => Some(*row),None => None}},
+        |_:u64| -> (out:Result<u64,u8>) requires false, {Err(255u8)},
+    )?;
+    Ok((store,held,endpoint,published,first))
 }
 
 }
