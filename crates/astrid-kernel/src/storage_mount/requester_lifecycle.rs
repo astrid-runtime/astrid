@@ -1,6 +1,6 @@
 //! Order lease publication against disable and deletion without holding a lock
 //! while a provider callback path is being prepared.
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use astrid_core::storage_provider::StorageMountId;
@@ -46,7 +46,7 @@ impl Requester {
     }
 }
 
-pub(super) type Reservations = HashMap<StorageMountId, Reservation<Requester>>;
+pub(super) type Reservations = BTreeMap<StorageMountId, Reservation<Requester>>;
 
 #[derive(Default)]
 pub(crate) struct PendingMountIssues(
@@ -231,7 +231,7 @@ impl<'a> Issue<'a> {
             return Err(listener);
         };
         super::lease_authority::reservation::publish_scoped(
-            reservations.get_mut(&self.id),
+            super::lease_authority::reservation::pending_mount_entry(reservations, &self.id),
             same_mount,
             same_registry,
             (Arc::clone(state), listener),

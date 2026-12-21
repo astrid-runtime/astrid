@@ -42,6 +42,22 @@ pub(crate) fn bind_registry_writer<Table, Guard, Writer, Matches, Bind>(
 
 pub(crate) enum Reservation<R> { Preparing(R), Closed }
 
+/// Borrow only the reservation selected by the mount ID from the held table.
+pub(crate) fn pending_mount_entry<'a,K: Ord,R>(
+    pending: &'a mut std::collections::BTreeMap<K,Reservation<R>>, id: &K,
+) -> (entry: Option<&'a mut Reservation<R>>)
+    requires vstd::std_specs::btree::btree_map_inv(old(pending)),
+        vstd::laws_cmp::obeys_cmp::<K>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<K>(),
+    ensures vstd::std_specs::btree::btree_map_inv(final(pending)),
+        match entry {
+            Some(row) => old(pending)@.get(*id) == Some(*row)
+                && final(pending)@ == old(pending)@.insert(*id,*final(row)),
+            None => !old(pending)@.contains_key(*id) && final(pending)@ == old(pending)@,
+        },
+{
+    pending.get_mut(id)
+}
+
 /// Reserve an ID only if neither registry has it. Query the live registry
 /// only when the pending registry did not already rule out publication.
 pub(crate) fn mount_id_available<K, Live>(id: &K, pending: bool, live: Live)

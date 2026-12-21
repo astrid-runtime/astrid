@@ -211,7 +211,9 @@ fn install_restart_mount_from_pending_map<Insert,Start>(
             old(pending)@.insert(request_id,crate::mount_reservation::Reservation::Closed)
         } else { old(pending)@ },
 {
-    let Some(entry) = pending.get_mut(&request_id) else { return Err(1); };
+    let Some(entry) = crate::mount_reservation::pending_mount_entry(pending,&request_id) else {
+        return Err(1);
+    };
     install_restart_mount_with_writer(
         reserved,request_id,requester,candidate,entry,live_registry,guard_registry,request_registry,insert,start,
     )
