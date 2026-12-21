@@ -33,13 +33,14 @@ fn admit_vacant_symmetric<V>(
     physical:&mut BTreeMap<ObjectId,crate::resident::CachedObject<[Option<Arc<u64>>;3]>>,
     recency:&mut std::collections::BTreeSet<(u64,ObjectId)>,
     owner:Arc<u64>,id:ObjectId,record:Arc<ObjectRecord>,weight:u64,tick:u64,projections:V,
-    catalog:Ghost<Map<ObjectId,ObjectRecord>>,association_bytes:u64,associations:u64,association_weight:u64,
-) -> (out:(u64,u64))
+    catalog:Ghost<Map<ObjectId,ObjectRecord>>,association_bytes:u64,associations:u64,record_bytes:u64,association_weight:u64,
+) -> (out:(u64,u64,u64))
     requires btree_map_inv(old(partitions)),btree_map_inv(old(physical)),btree_set_inv(old(recency)),
         obeys_cmp::<Arc<u64>>(),obeys_cmp_concrete_eq::<Arc<u64>>(),
         obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
         obeys_cmp::<(u64,ObjectId)>(),obeys_cmp_concrete_eq::<(u64,ObjectId)>(),
         !old(physical)@.contains_key(id),
+        crate::cache_trim::indexed(old(physical)@,old(recency)@),
         old(partitions)@.contains_key(owner) ==>
             btree_map_inv(&old(partitions)@[owner].entries) && btree_set_inv(&old(partitions)@[owner].lru),
         synchronized(old(partitions)@,id,|_:Arc<u64>| false),
@@ -50,6 +51,8 @@ fn admit_vacant_symmetric<V>(
             record,weight,last_access:tick,principals:[Some(owner),None,None],
         }),
         final(recency)@ == old(recency)@.insert((tick,id)),
+        crate::cache_trim::indexed(final(physical)@,final(recency)@),
+        out.2 == crate::resident::saturating_bytes(record_bytes as int+weight as int),
         synchronized(final(partitions)@,id,
             |p:Arc<u64>| crate::resident::inline_contains(final(physical)@[id].principals@,p)),
         final(partitions)@[owner].lru@.contains((tick,id)),
@@ -65,8 +68,8 @@ fn admit_vacant_symmetric<V>(
     let ghost prior = partitions@;
     let ghost resident_before = physical@;
     let membership = [Some(Arc::clone(&owner)),None,None];
-    crate::resident::install(physical,id,record,weight,tick,membership);
-    recency.insert((tick,id));
+    let record_after = crate::cache_trim::install_vacant(physical,recency,id,
+        crate::resident::CachedObject {record,weight,last_access:tick,principals:membership},record_bytes);
     let mut partition = match partitions.remove(&owner) {
         Some(partition) => partition,
         None => crate::resident::Partition {
@@ -85,7 +88,8 @@ fn admit_vacant_symmetric<V>(
             }
         }
     }
-    crate::resident::charge_association(association_bytes,associations,association_weight)
+    let (bytes,count) = crate::resident::charge_association(association_bytes,associations,association_weight);
+    (bytes,count,record_after)
 }
 
 /// A native reservation uses the original owner and the requested charges.
@@ -202,18 +206,19 @@ fn offer_vacant<V>(
     catalog:Ghost<Map<ObjectId,ObjectRecord>>,charged:(u64,u64,u64),associations:u64,
     association_weight:u64,reserved:(crate::cache_policy::ObjectCacheCapacity,crate::cache_policy::ObjectCacheCapacity),
     live:(crate::cache_policy::ObjectCacheCapacity,crate::cache_policy::ObjectCacheCapacity),
-) -> (out:(Arc<ObjectRecord>,bool,(u64,u64)))
+) -> (out:(Arc<ObjectRecord>,bool,(u64,u64,u64)))
     requires btree_map_inv(old(partitions)),btree_map_inv(old(physical)),btree_set_inv(old(recency)),
         obeys_cmp::<Arc<u64>>(),obeys_cmp_concrete_eq::<Arc<u64>>(),
         obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
         obeys_cmp::<(u64,ObjectId)>(),obeys_cmp_concrete_eq::<(u64,ObjectId)>(),
         !old(physical)@.contains_key(id),
+        crate::cache_trim::indexed(old(physical)@,old(recency)@),
         old(partitions)@.contains_key(owner) ==>
             btree_map_inv(&old(partitions)@[owner].entries) && btree_set_inv(&old(partitions)@[owner].lru),
         synchronized(old(partitions)@,id,|_:Arc<u64>| false),
         crate::resident::agrees_with(old(physical)@,catalog@),
         catalog@.contains_key(id) ==> record.same_contents(&catalog@[id]),
-    ensures out.0 == *record,
+    ensures out.0 == *record,crate::cache_trim::indexed(final(physical)@,final(recency)@),
         crate::resident::agrees_with(final(physical)@,catalog@),
         ({
             let principal_used = if old(partitions)@.contains_key(owner) {old(partitions)@[owner].charged_bytes} else {0u64};
@@ -232,11 +237,12 @@ fn offer_vacant<V>(
                 |p:Arc<u64>| crate::resident::inline_contains(final(physical)@[id].principals@,p))
             &&& out.2.0 == crate::resident::saturating_bytes(charged.1 as int+association_weight as int)
             &&& out.2.1 == crate::resident::saturating_bytes(associations as int+1)
+            &&& out.2.2 == crate::resident::saturating_bytes(charged.0 as int+weight as int)
         } else {
             &&& final(physical)@ == old(physical)@
             &&& final(partitions)@ == old(partitions)@
             &&& final(recency)@ == old(recency)@
-            &&& out.2 == (charged.1,associations)
+            &&& out.2 == (charged.1,associations,charged.0)
         },
 {
     let principal_used = match partitions.get(&owner) {
@@ -250,11 +256,11 @@ fn offer_vacant<V>(
     if !global.accepts(requested) || !principal.accepts(weight)
         || !crate::resident::fits_charge(principal_used,weight,principal.limit())
         || !crate::resident::fits_charge(total,requested,global.limit()) {
-        return (Arc::clone(record),false,(charged.1,associations));
+        return (Arc::clone(record),false,(charged.1,associations,charged.0));
     }
     let after = admit_vacant_symmetric(
         partitions,physical,recency,owner,id,Arc::clone(record),weight,tick,projections,
-        catalog,charged.1,associations,association_weight,
+        catalog,charged.1,associations,charged.0,association_weight,
     );
     (Arc::clone(record),true,after)
 }

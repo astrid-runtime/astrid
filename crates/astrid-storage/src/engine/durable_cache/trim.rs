@@ -31,8 +31,8 @@ pub(super) open spec fn indexed<M>(
 pub(super) fn install_vacant<M>(
     objects:&mut BTreeMap<ObjectId,CachedObject<M>>,
     recency:&mut BTreeSet<(u64,ObjectId)>,
-    id:ObjectId,entry:CachedObject<M>,
-)
+    id:ObjectId,entry:CachedObject<M>,record_bytes:u64,
+) -> (out:u64)
     requires btree_map_inv(old(objects)),btree_set_inv(old(recency)),indexed(old(objects)@,old(recency)@),
         !old(objects)@.contains_key(id),
         obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
@@ -40,8 +40,10 @@ pub(super) fn install_vacant<M>(
     ensures btree_map_inv(final(objects)),btree_set_inv(final(recency)),indexed(final(objects)@,final(recency)@),
         final(objects)@ == old(objects)@.insert(id,entry),
         final(recency)@ == old(recency)@.insert((entry.last_access,id)),
+        out == super::resident::saturating_bytes(record_bytes as int+entry.weight as int),
 {
     let tick = entry.last_access;
+    let weight = entry.weight;
     super::resident::install(objects,id,entry.record,entry.weight,tick,entry.principals);
     recency.insert((tick,id));
     assert forall|key:(u64,ObjectId)| #[trigger] final(recency)@.contains(key) implies
@@ -57,6 +59,7 @@ pub(super) fn install_vacant<M>(
             assert(old(objects)@.contains_key(key));
         }
     };
+    record_bytes.saturating_add(weight)
 }
 
 /// A hit rewrites only the resident's recency row and preserves the index.

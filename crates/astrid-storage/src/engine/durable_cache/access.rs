@@ -20,7 +20,7 @@ impl<P: Clone + Ord> CacheState<P> {
         let tick = self.tick();
         let principal_key = self.principal_key(principal);
         let principals = CachedPrincipals::new(Arc::clone(&principal_key));
-        trim::install_vacant(
+        self.resident_record_bytes = trim::install_vacant(
             &mut self.entries,
             &mut self.lru,
             object,
@@ -30,11 +30,11 @@ impl<P: Clone + Ord> CacheState<P> {
                 last_access: tick,
                 principals,
             },
+            self.resident_record_bytes,
         );
         let partition = self.principals.entry(principal_key).or_default();
         resident::charge_attachment(partition, object, weight, tick, BTreeMap::new());
         partition.lru.insert((tick, object));
-        self.resident_record_bytes = self.resident_record_bytes.saturating_add(weight);
         (self.resident_association_bytes, self.resident_associations) =
             resident::charge_association(
                 self.resident_association_bytes,
