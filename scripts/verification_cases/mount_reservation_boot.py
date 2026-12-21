@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "boot registry observation substitutes a different requested mount key",
+            Path("verification/hosted_mount_registry.rs"),
+            lambda text: replace_once(
+                text,
+                "observe_mount_shard(\n                table,key,",
+                "observe_mount_shard(\n                table,&(*key ^ 1),",
+            ),
+        ),
+        (
             "first mount lookup substitutes a different boot authority watermark",
             Path("verification/hosted_mount_registry.rs"),
             lambda text: replace_once(

@@ -321,7 +321,7 @@ fn first_lookup_on_fresh_authority<W>(
     authority: BootMountAuthority<W>, first_key: &u128,
 ) -> (out: Result<(W,Option<u64>),u8>)
     requires vstd::laws_cmp::obeys_cmp::<u128>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u128>(),
-        vstd::std_specs::btree::btree_map_inv(&authority.1), authority.1@ == Map::empty(),
+        vstd::std_specs::btree::btree_map_inv(&authority.1), !authority.1@.contains_key(*first_key),
     ensures out == Ok((authority.2,None)),
 {
     use std::collections::BTreeMap;
@@ -332,7 +332,17 @@ fn first_lookup_on_fresh_authority<W>(
         |table:&BTreeMap<u128,u64>,key:&u128| -> (out:Option<u64>)
             requires btree_map_inv(table),
             ensures out == table@.get(*key),
-        {match table.get(key) {Some(row) => Some(*row),None => None}},
+        {
+            crate::hosted_mount_admission::hosted_mount_registry_history::observe_mount_shard(
+                table,key,
+                |live: &BTreeMap<u128,u64>, id: &u128| -> (guard: Option<u64>)
+                    requires btree_map_inv(live), live == table, id == key,
+                    ensures guard == live@.get(*id),
+                { match live.get(id) { Some(row) => Some(*row), None => None } },
+                |guard: &u64| -> (row: u64) ensures row == *guard, { *guard },
+                Ghost(table@), Ghost(|row: u64| row),
+            )
+        },
         |_:u64| -> (out:Result<u64,u8>) requires false, {Err(255u8)},
     )?;
     Ok((published,first))
