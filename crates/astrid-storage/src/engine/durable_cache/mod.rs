@@ -20,6 +20,7 @@ mod clear;
 mod policy;
 mod principals;
 mod resident;
+mod trim;
 
 use principals::CachedPrincipals;
 
@@ -837,10 +838,11 @@ where
             capacity,
             |state| state.resident_bytes(),
             |state| {
-                let Some(victim) = resident::unprotected_victim(&state.lru, None) else {
+                let Some((victim, entry)) = trim::take_victim(&mut state.entries, &mut state.lru)
+                else {
                     return (state, false);
                 };
-                state.remove_physical(victim);
+                state.release_physical(victim, entry);
                 (state, true)
             },
             vstd::prelude::Ghost::assume_new(),
@@ -870,6 +872,10 @@ where
         else {
             return;
         };
+        self.release_physical(object, entry);
+    }
+
+    fn release_physical(&mut self, object: ObjectId, entry: CachedObject<P>) {
         let release = |state, principal: &P| {
             Self::release_evicted_member(state, principal, object, entry.weight)
         };

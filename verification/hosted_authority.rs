@@ -93,6 +93,8 @@ mod read_admission;
 mod cache_policy;
 #[path = "../crates/astrid-storage/src/engine/durable_cache/resident.rs"]
 mod resident;
+#[path = "../crates/astrid-storage/src/engine/durable_cache/trim.rs"]
+mod cache_trim;
 #[path = "../crates/astrid-storage/src/engine/kv/ready_root.rs"]
 mod ready_root;
 #[path = "../crates/astrid-storage/src/kv/tree/hot_snapshot.rs"]
