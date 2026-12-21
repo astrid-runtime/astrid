@@ -138,7 +138,7 @@ def defects():
             Path("verification/hosted_mount_id_history.rs"),
             lambda text: replace_once(
                 text,
-                "    let selected_root = *roots.roots.get(&system).ok_or(missing_root)?;",
+                "    let selected_root = *roots.roots.get(&system).ok_or_else(|| missing_root.clone())?;",
                 "    let selected_root = recovered_root;",
             ),
         ),
@@ -151,6 +151,15 @@ def defects():
                 "    assert(key@ == crate::hosted_mount_generation::mount_watermark_address());",
                 '    let key = crate::encoding::composite(namespace_bytes, b"other");\n'
                 "    assert(key@ == crate::hosted_mount_generation::mount_watermark_address());",
+            ),
+        ),
+        (
+            "cold management accepts a rooted observation from a different System root",
+            Path("verification/hosted_mount_boot_recovery.rs"),
+            lambda text: replace_once(
+                text,
+                "    if !crate::hot_lookup::same_root(root, Some(installed)) {",
+                "    if !crate::hot_lookup::same_root(root, root) {",
             ),
         ),
         (

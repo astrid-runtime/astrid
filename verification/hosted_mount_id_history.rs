@@ -689,7 +689,7 @@ fn retirement_receipt_binds_cold_management_lookup(
     let receipt = crate::mount_shutdown::MountRevocation::from_retirement(retired)?;
     let retired = receipt.mount_id();
     assert(retired == id);
-    let selected_root = *roots.roots.get(&system).ok_or(missing_root)?;
+    let selected_root = *roots.roots.get(&system).ok_or_else(|| missing_root.clone())?;
     assert(selected_root == recovered_root);
     let (state, component) =
         read_retained_mount_component(roots,&system,selected_root,version).map_err(|_| malformed_header.clone())?;
@@ -720,8 +720,12 @@ fn retirement_receipt_binds_cold_management_lookup(
     let observed = read_cold_projected_watermark(
         &captured, key.as_slice(), roots, version, chunked, crate::composite_validation::check, chunk, checkpoint_error,
     );
+    let point = match observed {
+        Ok(row) => Ok((Some(captured.root), row)),
+        Err(error) => Err(error),
+    };
     let result = crate::hosted_mount_boot_recovery::cold_lookup_from_projected_row(
-        observed, retired, retired_sequence, namespace, recovered, admissions,
+        point, recovered_root, missing_root, retired, retired_sequence, namespace, recovered, admissions,
         missing_row, malformed_row, inconsistent_row, missing, revoke_missing, stale,
     );
     proof {
