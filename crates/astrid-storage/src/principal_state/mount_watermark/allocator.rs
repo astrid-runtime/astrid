@@ -160,9 +160,8 @@ impl NativeMountAllocator {
     }
 
     async fn read_watermark(&self) -> StorageResult<MountWatermark> {
-        self.store
-            .mount_watermark()
-            .await?
+        let (_, watermark) = self.store.read_rooted_mount_watermark().await?;
+        watermark
             .ok_or_else(|| StorageError::Internal("mount namespace is not initialized".to_owned()))
     }
 }

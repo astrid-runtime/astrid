@@ -102,6 +102,16 @@ impl RuntimePrincipalStore {
         Option<crate::storage_model::RootState>,
         Option<MountWatermark>,
     )> {
+        self.read_rooted_mount_watermark().await
+    }
+
+    /// Read the row from the same captured System header used to report its root.
+    pub(super) async fn read_rooted_mount_watermark(
+        &self,
+    ) -> StorageResult<(
+        Option<crate::storage_model::RootState>,
+        Option<MountWatermark>,
+    )> {
         let (namespace, key) = mount_watermark_text_location();
         let point = self
             .runtime_kv

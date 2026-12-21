@@ -344,7 +344,8 @@ where
     E: KvProjectionEngine<P> + 'static,
 {
     /// Read an explicitly selected owner and retain the root observed by the
-    /// same point read. Startup uses this before the hot cache is authoritative.
+    /// same point read. Startup and native mount reservations use this to
+    /// select the root and value from one header.
     pub(crate) async fn read_owner_point(
         &self,
         owner: P,
