@@ -5,7 +5,7 @@ use vstd::std_specs::hash::hash_map_inv;
 
 use crate::hosted_mount_cold_header::{
     capture_replayed_mount_header, read_captured_cold_mount_watermark, replay_cold_mount_projection,
-    read_indexed_mount_component, retain_replayed_projection, walk_retained_projection,
+    read_indexed_mount_component, retain_replayed_projection, walk_indexed_mount_projection,
 };
 
 verus! {
@@ -787,7 +787,8 @@ fn recovered_management_lookup<M,H,I>(
     let key = crate::encoding::composite(namespace_bytes, key_bytes);
     assert(key@ == crate::hosted_mount_generation::mount_watermark_address());
     let (chain,Ghost(end)) =
-        walk_retained_projection(component,&system,version,malformed_header,crate::composite_validation::refusal,roots)?;
+        walk_indexed_mount_projection(roots,&system,component,version,crate::composite_validation::refusal,
+            malformed_header,reader,index,format,hash,identify)?;
     let chunk = |_: crate::ObjectId, length: u64, record: &crate::ObjectRecord|
         -> (out: Result<Vec<u8>, ()>)
         requires vstd::std_specs::btree::btree_map_inv(&roots.records),

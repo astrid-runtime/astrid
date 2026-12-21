@@ -45,9 +45,8 @@ def defects():
             Path("verification/hosted_mount_cold_header.rs"),
             lambda text: replace_once(
                 text,
-                "    let record = recovered.records.get(&address).ok_or_else(String::new)?;",
-                "    let record = recovered.records.get(&address).ok_or_else(String::new)?;\n"
-                "    let record = recovered.records.get(&crate::ObjectId::new([0; 32])).unwrap_or(record);",
+                "        let record = read_indexed_mount_record(recovered,selected,address,reader,index,format,hash,identify)",
+                "        let record = read_indexed_mount_record(recovered,selected,crate::ObjectId::new([0;32]),reader,index,format,hash,identify)",
             ),
         ),
         (

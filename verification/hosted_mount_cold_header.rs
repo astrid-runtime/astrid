@@ -16,8 +16,9 @@ pub(super) open spec fn retained_projection_read<Check>(
     where Check: Fn(&[u8]) -> Option<()> + Copy,
 {
     recovered.records@.contains_key(address)
-        && crate::projection_record::valid(&recovered.records@[address], version,
-            crate::projection_record::ROOT_LABEL, check, Ok(head))
+        && exists|record: crate::ObjectRecord| #[trigger] crate::projection_record::valid(
+            &record,version,crate::projection_record::ROOT_LABEL,check,Ok(head))
+            && record.same_contents(&recovered.records@[address])
 }
 
 pub(super) open spec fn retained_projection_chain<Check>(
@@ -56,33 +57,19 @@ fn decode_cold_projection_head<Check>(
         .map_err(|_| String::new())
 }
 
-fn decode_retained_projection_at<Check>(
-    recovered: &crate::hosted_recovered_roots::Loaded<u64>, address: crate::ObjectId,
-    version: crate::ObjectFormatVersion, check: Check,
-) -> (out: Result<crate::delta_chain::Head, String>)
-    where Check: Fn(&[u8]) -> Option<()> + Copy,
-    requires vstd::std_specs::btree::btree_map_inv(&recovered.records),
-        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
-        forall|key: &[u8]| #[trigger] check.requires((key,)),
-    ensures out matches Ok(head) ==> recovered.records@.contains_key(address)
-        && crate::projection_record::valid(&recovered.records@[address], version,
-            crate::projection_record::ROOT_LABEL, check, Ok(head)),
-{
-    let record = recovered.records.get(&address).ok_or_else(String::new)?;
-    assert(*record == recovered.records@[address]);
-    decode_cold_projection_head(record, version, check)
-}
-
 #[verifier::rlimit(20)]
-pub(super) fn walk_retained_projection<Check>(
+pub(super) fn walk_retained_projection<Check,Load>(
     component: crate::ObjectId, owner: &u64, version: crate::ObjectFormatVersion,
-    malformed_header: String, check: Check, recovered: &crate::hosted_recovered_roots::Loaded<u64>,
+    malformed_header: String, check: Check, recovered: &crate::hosted_recovered_roots::Loaded<u64>, load: Load,
 ) -> (out: Result<(crate::delta_chain::Chain,Ghost<Option<crate::ObjectId>>), String>)
     where Check: Fn(&[u8]) -> Option<()> + Copy,
+        Load: Fn(&u64,crate::ObjectId) -> Result<crate::delta_chain::Head,String>,
     requires
         vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
-        vstd::std_specs::btree::btree_map_inv(&recovered.records),
-        forall|key: &[u8]| #[trigger] check.requires((key,)),
+        forall|selected: &u64,address: crate::ObjectId| #[trigger] load.requires((selected,address)),
+        forall|address: crate::ObjectId,head: crate::delta_chain::Head|
+            #[trigger] load.ensures((owner,address),Ok(head)) ==>
+                retained_projection_read(recovered,version,check,address,head),
     ensures
         out matches Ok((chain,witness)) ==>
             { let end = witness@;
@@ -92,15 +79,6 @@ pub(super) fn walk_retained_projection<Check>(
             } else { end == Some(component) }) },
         out matches Err(error) ==> error == malformed_header,
 {
-    let load = |_: &u64, address: crate::ObjectId| -> (out: Result<crate::delta_chain::Head, String>)
-        requires vstd::std_specs::btree::btree_map_inv(&recovered.records),
-            vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
-            forall|key: &[u8]| #[trigger] check.requires((key,)),
-        ensures out matches Ok(head) ==> retained_projection_read(
-            recovered, version, check, address, head),
-    {
-        decode_retained_projection_at(recovered, address, version, check)
-    };
     let chain = match crate::delta_chain::walk(owner, component, load) {
         Ok(chain) => chain,
         Err(_) => return Err(malformed_header),
@@ -400,6 +378,29 @@ fn read_mount_component_with<Load>(
     Ok((graph.state_id,component))
 }
 
+fn read_indexed_mount_record<M,H,I>(
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>, owner: &u64, id: crate::ObjectId,
+    reader: &crate::read_admission::Reader<M>, index: &std::collections::BTreeMap<crate::ObjectId,crate::ArenaLocation>,
+    format: crate::indexed_frame::Format, hash: H, identify: I,
+) -> (out: Result<std::sync::Arc<crate::ObjectRecord>, ()>)
+    where M: crate::positional_read::Media,
+        H: Fn([u8;8],u64,&[u8]) -> [u8;32] + Copy,
+        I: Fn(&crate::ObjectRecord) -> [u8;32] + Copy,
+    requires
+        crate::hosted_recovered_roots::retained(recovered,reader.file.image(),index@,format.scheme),
+        vstd::std_specs::btree::btree_map_inv(index),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|r:&crate::ObjectRecord| #[trigger] identify.requires((r,)),
+    ensures out matches Ok(record) ==> recovered.records@.contains_key(id)
+        && record.same_contents(&recovered.records@[id]),
+{
+    recovered.records.get(&id).ok_or(())?;
+    assert(index@.contains_key(id));
+    crate::hosted_recovered_roots::cold_read_retained(recovered,reader,index,owner,id,format,hash,identify)
+        .map_err(|_| ())?.ok_or(())
+}
+
 /// Resolve the mount component using the cold generation-checked arena reader.
 pub(super) fn read_indexed_mount_component<M,H,I>(
     recovered: &crate::hosted_recovered_roots::Loaded<u64>, owner: &u64,
@@ -435,12 +436,53 @@ pub(super) fn read_indexed_mount_component<M,H,I>(
         ensures out matches Ok(record) ==> recovered.records@.contains_key(id)
             && record.same_contents(&recovered.records@[id]),
     {
-        recovered.records.get(&id).ok_or(())?;
-        assert(index@.contains_key(id));
-        crate::hosted_recovered_roots::cold_read_retained(recovered,reader,index,selected,id,format,hash,identify)
-            .map_err(|_| ())?.ok_or(())
+        read_indexed_mount_record(recovered,selected,id,reader,index,format,hash,identify)
     };
     read_mount_component_with(recovered,owner,root,version,load)
+}
+
+pub(super) fn walk_indexed_mount_projection<M,H,I,Check>(
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>, owner: &u64,
+    component: crate::ObjectId, version: crate::ObjectFormatVersion, check: Check, malformed_header: String,
+    reader: &crate::read_admission::Reader<M>, index: &std::collections::BTreeMap<crate::ObjectId,crate::ArenaLocation>,
+    format: crate::indexed_frame::Format, hash: H, identify: I,
+) -> (out: Result<(crate::delta_chain::Chain,Ghost<Option<crate::ObjectId>>), String>)
+    where M: crate::positional_read::Media,
+        H: Fn([u8;8],u64,&[u8]) -> [u8;32] + Copy,
+        I: Fn(&crate::ObjectRecord) -> [u8;32] + Copy,
+        Check: Fn(&[u8]) -> Option<()> + Copy,
+    requires
+        crate::hosted_recovered_roots::retained(recovered,reader.file.image(),index@,format.scheme),
+        vstd::std_specs::btree::btree_map_inv(index),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|r:&crate::ObjectRecord| #[trigger] identify.requires((r,)),
+        forall|key: &[u8]| #[trigger] check.requires((key,)),
+    ensures out matches Ok((chain,witness)) ==> {
+        let end = witness@;
+        retained_projection_chain(recovered,version,check,chain,end)
+            && (if chain.newest_first@.len() > 0 { chain.newest_first@[0].object == component }
+                else { end == Some(component) })
+    },
+    out matches Err(error) ==> error == malformed_header,
+{
+    let load = |selected: &u64, address: crate::ObjectId|
+        -> (out: Result<crate::delta_chain::Head, String>)
+        requires crate::hosted_recovered_roots::retained(recovered,reader.file.image(),index@,format.scheme),
+            vstd::std_specs::btree::btree_map_inv(index),
+            vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+            forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+            forall|r:&crate::ObjectRecord| #[trigger] identify.requires((r,)),
+            forall|key: &[u8]| #[trigger] check.requires((key,)),
+        ensures out matches Ok(head) ==> retained_projection_read(recovered,version,check,address,head),
+    {
+        let record = read_indexed_mount_record(recovered,selected,address,reader,index,format,hash,identify)
+            .map_err(|_| String::new())?;
+        let head = decode_cold_projection_head(&record,version,check)?;
+        assert(retained_projection_read(recovered,version,check,address,head));
+        Ok(head)
+    };
+    walk_retained_projection(component,owner,version,malformed_header,check,recovered,load)
 }
 
 fn retained_record_batch(
