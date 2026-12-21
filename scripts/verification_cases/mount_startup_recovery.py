@@ -587,6 +587,15 @@ def defects():
         ),
     )
     yield (
+        "occupied mount entry removal skips the guarded identity check",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement_row.rs"),
+        lambda text: replace_once(
+            text,
+            "    if inspect(&entry) { Some(remove(entry)) } else { None }",
+            "    Some(remove(entry))",
+        ),
+    )
+    yield (
         "paged journal restart skips the retired key lookup",
         Path("verification/hosted_wal_mount_startup.rs"),
         lambda text: replace_once(

@@ -24,14 +24,22 @@ fn remove_selected_registry_slot(
             ensures row == if observed matches Some((actual,row)) && *actual == *key && row == *lease
                 {Some((*key,*lease))} else {None},
         {
-            let Some((actual,row)) = observed else {return None;};
-            let matched = matches_registry_removal(key,actual,lease,&row,
-                |wanted:&u128,actual:&u128| -> (same:bool) ensures same == (*wanted == *actual),
-                { *wanted == *actual },
-                |wanted:&u64,actual:&u64| -> (same:bool) ensures same == (*wanted == *actual),
-                { *wanted == *actual },
-            );
-            if matched {Some((*actual,row))} else {None}
+            crate::mount_retirement::remove_occupied_registry_entry(
+                observed,
+                |entry: &(&u128,u64)| -> (matched: bool)
+                    ensures matched == (*entry.0 == *key && entry.1 == *lease),
+                {
+                    matches_registry_removal(key,entry.0,lease,&entry.1,
+                        |wanted:&u128,actual:&u128| -> (same:bool) ensures same == (*wanted == *actual),
+                        { *wanted == *actual },
+                        |wanted:&u64,actual:&u64| -> (same:bool) ensures same == (*wanted == *actual),
+                        { *wanted == *actual },
+                    )
+                },
+                |entry: (&u128,u64)| -> (removed: (u128,u64))
+                    ensures removed == (*entry.0,entry.1),
+                { (*entry.0,entry.1) },
+            )
         },
         |wanted:&u128, actual:&u128| -> (same:bool) ensures same == (*wanted == *actual),
         { *wanted == *actual },

@@ -9,7 +9,9 @@ pub(crate) use transport::{close_before_release, close_bound_listener, close_tra
 
 #[path = "retirement_row.rs"]
 mod row;
-pub(crate) use row::{matches_registry_removal, remove_from_live_table};
+pub(crate) use row::{
+    matches_registry_removal, remove_from_live_table, remove_occupied_registry_entry,
+};
 
 verus! {
 

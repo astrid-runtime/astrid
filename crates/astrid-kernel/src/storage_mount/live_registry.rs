@@ -3,7 +3,10 @@
 use std::sync::{Arc, Mutex};
 
 use astrid_core::storage_provider::StorageMountId;
-use dashmap::{DashMap, mapref::one::Ref};
+use dashmap::{
+    DashMap,
+    mapref::{entry::Entry, one::Ref},
+};
 
 use super::{
     StorageMountLeaseState,
@@ -114,16 +117,27 @@ impl LiveMounts {
             id,
             selected,
             |table, _, key, lease| {
-                table.entries.remove_if(key, |actual, current| {
-                    super::lease_authority::retirement::matches_registry_removal(
-                        key,
-                        actual,
-                        lease,
-                        current,
-                        PartialEq::eq,
-                        Arc::ptr_eq,
-                    )
-                })
+                use super::lease_authority::retirement::{
+                    matches_registry_removal, remove_occupied_registry_entry,
+                };
+                let occupied = match table.entries.entry(*key) {
+                    Entry::Occupied(entry) => Some(entry),
+                    Entry::Vacant(_) => None,
+                };
+                remove_occupied_registry_entry(
+                    occupied,
+                    |entry| {
+                        matches_registry_removal(
+                            key,
+                            entry.key(),
+                            lease,
+                            entry.get(),
+                            PartialEq::eq,
+                            Arc::ptr_eq,
+                        )
+                    },
+                    dashmap::mapref::entry::OccupiedEntry::remove_entry,
+                )
             },
             PartialEq::eq,
             Arc::ptr_eq,
