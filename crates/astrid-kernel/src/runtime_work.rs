@@ -266,6 +266,35 @@ mod tests {
         close.await;
     }
 
+    #[test]
+    fn final_release_wakes_the_registered_drain() {
+        use std::future::Future;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::task::{Context, Wake, Waker};
+
+        struct DrainWake(AtomicBool);
+
+        impl Wake for DrainWake {
+            fn wake(self: Arc<Self>) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+
+        let work = RuntimeWork::default();
+        let permit = work.admit().unwrap();
+        let wake = Arc::new(DrainWake(AtomicBool::new(false)));
+        let waker = Waker::from(Arc::clone(&wake));
+        let mut context = Context::from_waker(&waker);
+        let mut drain = std::pin::pin!(work.close_and_drain());
+
+        assert!(drain.as_mut().poll(&mut context).is_pending());
+        assert!(!wake.0.load(Ordering::Relaxed));
+        drop(permit);
+        assert!(wake.0.load(Ordering::Relaxed));
+        assert!(drain.as_mut().poll(&mut context).is_ready());
+    }
+
     #[tokio::test]
     async fn close_waits_for_work_and_rejects_new_and_nested_admission() {
         let work = RuntimeWork::default();

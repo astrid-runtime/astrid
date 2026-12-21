@@ -665,6 +665,30 @@ fn registered_mount_drain(id:u64,state:&State) -> (out:Option<u64>)
     }
 }
 
+/// For an already sealed gate with one permit, either the last release
+/// precedes the observation or it runs after a waiter has registered.
+fn last_release_and_registered_observation<Notify:FnOnce()>(
+    state:&mut State,id:u64,release_before_observation:bool,notify:Notify,
+) -> (out:(Option<u64>,Option<u64>))
+    requires old(state).parts() == (true,1usize),notify.requires(()),
+    ensures final(state).parts() == (true,0usize),
+        out.0 == if release_before_observation {Some(id)} else {None},
+        out.1 == Some(id),notify.ensures((),()),
+{
+    if release_before_observation {
+        let released = state.release_and_notify(notify);
+        assert(released.is_some());
+        let observed = registered_mount_drain(id,state);
+        (observed,observed)
+    } else {
+        let before = registered_mount_drain(id,state);
+        let released = state.release_and_notify(notify);
+        assert(released.is_some());
+        let after = registered_mount_drain(id,state);
+        (before,after)
+    }
+}
+
 // A permit is present, but the gate identity comparator refuses it.
 fn refuse_wrong_mount_gate<G, E, P, R, F, M>(
     guard: G, effect: E, permit: P, compare: M, sink: F,
