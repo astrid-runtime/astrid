@@ -382,12 +382,14 @@ proof fn copy_retains_contents(
     }
 }
 
+/// Startup's KV context starts with no staged writes and loads chunks in request order.
 fn retained_record_batch<Provider>(
-    recovered: &crate::hosted_recovered_roots::Loaded<u64>, ids: Vec<crate::ObjectId>, provider: Provider,
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>, owner: &u64,
+    ids: Vec<crate::ObjectId>, provider: Provider,
 ) -> (out: Result<Vec<Option<crate::ObjectRecord>>, ()>)
     where Provider: Fn(crate::ObjectId) -> Result<std::sync::Arc<crate::ObjectRecord>, ()> + Copy,
-    requires vstd::std_specs::btree::btree_map_inv(&recovered.records),
-        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+    requires vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
         forall|id: crate::ObjectId| #[trigger] provider.requires((id,)),
         forall|id: crate::ObjectId,record: std::sync::Arc<crate::ObjectRecord>|
             #[trigger] provider.ensures((id,),Ok(record)) ==> recovered.records@.contains_key(id)
@@ -395,26 +397,35 @@ fn retained_record_batch<Provider>(
     ensures out matches Ok(rows) ==> rows.len() == ids.len()
         && forall|i: int| 0 <= i < ids.len() ==> (#[trigger] rows@[i]).is_some()
             && rows@[i].unwrap().same_contents(&recovered.records@[ids@[i]]),
-
 {
+    let staged = std::collections::BTreeMap::new();
+    let read = |selected: &u64, id: crate::ObjectId|
+        -> (out: Result<Option<std::sync::Arc<crate::ObjectRecord>>, ()>)
+        requires *selected == *owner, provider.requires((id,)),
+        ensures out matches Ok(Some(record)) ==> provider.ensures((id,),Ok(record)),
+    { Ok(Some(provider(id)?)) };
+    let loaded = crate::record_source::load_shared_in_order(&staged,owner,ids.as_slice(),read)
+        .map_err(|_| ())?;
+    proof {
+        assert forall|i:int| 0 <= i < ids.len() implies (#[trigger] loaded@[i]).is_some()
+            && loaded@[i].unwrap().same_contents(&recovered.records@[ids@[i]]) by {
+            assert(read.ensures((owner,ids@[i]),Ok(loaded@[i])));
+        }
+    }
     let mut rows = Vec::<Option<crate::ObjectRecord>>::with_capacity(ids.len());
     let mut i = 0;
     while i < ids.len()
-        invariant i <= ids.len(), rows.len() == i,
-            forall|id: crate::ObjectId| #[trigger] provider.requires((id,)),
-            forall|id: crate::ObjectId,record: std::sync::Arc<crate::ObjectRecord>|
-                #[trigger] provider.ensures((id,),Ok(record)) ==> recovered.records@.contains_key(id)
-                    && record.same_contents(&recovered.records@[id]),
-            forall|j: int| 0 <= j < i ==> (#[trigger] rows@[j]).is_some()
+        invariant i <= ids.len(), rows.len() == i, loaded.len() == ids.len(),
+            forall|j:int| 0 <= j < ids.len() ==> (#[trigger] loaded@[j]).is_some()
+                && loaded@[j].unwrap().same_contents(&recovered.records@[ids@[j]]),
+            forall|j:int| 0 <= j < i ==> (#[trigger] rows@[j]).is_some()
                 && rows@[j].unwrap().same_contents(&recovered.records@[ids@[j]]),
         decreases ids.len() - i,
     {
-        let id = ids[i];
-        let loaded = provider(id)?;
-        let record = loaded.owned_record();
-        assert(provider.ensures((id,),Ok(loaded)));
-        proof { copy_retains_contents(&record,&loaded,&recovered.records@[id]); }
-        rows.push(Some(record));
+        let record = loaded[i].as_ref().unwrap();
+        let copy = record.owned_record();
+        proof { copy_retains_contents(&copy,record,&recovered.records@[ids@[i as int]]); }
+        rows.push(Some(copy));
         i += 1;
     }
     Ok(rows)
@@ -445,7 +456,7 @@ pub(super) open spec fn retained_chunk_bytes(
 
 /// Reconstruct a spilled value against the same recovered map as its wrapper.
 pub(super) fn read_retained_chunked_value<Provider>(
-    recovered: &crate::hosted_recovered_roots::Loaded<u64>, wrapper: &crate::ObjectRecord,
+    owner: &u64, recovered: &crate::hosted_recovered_roots::Loaded<u64>, wrapper: &crate::ObjectRecord,
     length: u64, maximum: u32, file_version: crate::ObjectFormatVersion, provider: Provider,
 ) -> (out: Result<Vec<u8>, ()>)
     where Provider: Fn(crate::ObjectId) -> Result<std::sync::Arc<crate::ObjectRecord>, ()> + Copy,
@@ -483,7 +494,7 @@ pub(super) fn read_retained_chunked_value<Provider>(
         ensures out matches Ok(rows) ==> rows.len() == ids.len()
             && forall|i: int| 0 <= i < ids.len() && (#[trigger] rows@[i]).is_some() ==>
                 rows@[i].unwrap().same_contents(&recovered.records@[ids@[i]]),
-    { retained_record_batch(recovered,ids,provider).map_err(|_| 0u8) };
+    { retained_record_batch(recovered,owner,ids,provider).map_err(|_| 0u8) };
     let bytes = crate::hosted_audit_replay::recovery_row::reconstruct_chunked_slot(
         wrapper,length,maximum,file_version,load,read,0,Ghost(|id| recovered.records@[id]),
     ).map_err(|_| ())?;

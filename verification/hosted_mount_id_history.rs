@@ -814,7 +814,7 @@ fn recovered_management_lookup<M,H,I>(
         ensures out matches Ok(bytes) ==>
             crate::hosted_mount_cold_header::retained_chunk_bytes(roots,record,length,maximum,bytes),
     {
-        crate::hosted_mount_cold_header::read_retained_chunked_value(roots,record,length,maximum,file_version,load)
+        crate::hosted_mount_cold_header::read_retained_chunked_value(&system,roots,record,length,maximum,file_version,load)
     };
     let replayed = replay_cold_mount_projection(
         &system, component, chain, roots, version, chunked, crate::composite_validation::check, chunk, load,

@@ -41,6 +41,15 @@ def defects():
             ),
         ),
         (
+            "cold mount restart discards a loaded chunk batch row",
+            Path("verification/hosted_mount_cold_header.rs"),
+            lambda text: replace_once(
+                text,
+                "        rows.push(Some(copy));",
+                "        rows.push(None);",
+            ),
+        ),
+        (
             "cold projection ancestor lookup reuses an unrelated record",
             Path("verification/hosted_mount_indexed_header.rs"),
             lambda text: replace_once(
