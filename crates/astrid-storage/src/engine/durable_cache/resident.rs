@@ -170,7 +170,6 @@ pub(super) enum InlineMembership<P:Ord> {
     Inline([Option<Arc<P>>;3]),
     Shared(BTreeSet<Arc<P>>),
 }
-
 impl<P:Ord> InlineMembership<P> {
     pub(super) open spec fn contains(&self,member:Arc<P>) -> bool {
         match self {
@@ -960,6 +959,8 @@ pub(super) fn visit<P:Ord,M,V,F>(owner:&P,id:ObjectId,partitions:&mut BTreeMap<A
         } else { None },
         final(objects)@.dom() == old(objects)@.dom(),
         forall|k:ObjectId| #[trigger] final(objects)@.contains_key(k) ==> final(objects)@[k].record == old(objects)@[k].record,
+        forall|k:ObjectId| #[trigger] final(objects)@.contains_key(k) ==>
+            final(objects)@[k].principals == old(objects)@[k].principals,
         out.is_none() ==> final(objects)@ == old(objects)@ &&
             *final(clock) == *old(clock) && final(global_lru)@ == old(global_lru)@,
         out.is_some() ==> *final(clock) == next(*old(clock)),
