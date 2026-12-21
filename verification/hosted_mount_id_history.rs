@@ -684,7 +684,9 @@ fn retirement_receipt_binds_cold_management_lookup<'a, Capture, Read, Check>(
                 | (((admissions@[i].1 >> 64) & 3) << 62)) == admissions@[i].0 as u128,
     ensures
         out.is_ok() ==> arena.1.contains_key(component)
-            && exists|chain: crate::delta_chain::Chain, header: ColdMountHeader<'a>| #[trigger] capture.ensures((recovered_root, component, &roots.records@[component], chain), Ok(header))
+            && exists|chain: crate::delta_chain::Chain, end: Option<crate::ObjectId>, header: ColdMountHeader<'a>|
+                #[trigger] capture.ensures((recovered_root, component, &roots.records@[component], chain), Ok(header))
+                && #[trigger] crate::hosted_mount_cold_header::retained_projection_chain(roots, version, check, chain, end)
                 && header.overlay == overlay,
         out.is_ok() ==> (roots.history@.get(system) matches Some(entry) && entry.0 == recovered_root),
         out.is_ok() && overlay.value_at(crate::hosted_mount_generation::mount_watermark_address()).is_none()
