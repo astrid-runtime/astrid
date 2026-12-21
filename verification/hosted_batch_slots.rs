@@ -288,7 +288,7 @@ fn publish_retained_batch<Offer>(
     owner:&u64,ids:&[ObjectId],batch:&mut slots::Batch<ObjectRecord>,
     mut indexed:std::collections::BTreeMap<ObjectId,ObjectRecord>,
     pending:Vec<(ObjectId,ObjectRecord)>,catalog:Ghost<Map<ObjectId,ObjectRecord>>,
-    captured:u64,reader:u64,current:u64,offer:Offer,
+    read:slots::BatchRead,current:u64,offer:Offer,
 ) -> (out:bool)
     where Offer:Fn(&u64,ObjectId,Arc<ObjectRecord>)+Copy,
     requires vstd::std_specs::btree::btree_map_inv(&indexed),
@@ -303,14 +303,13 @@ fn publish_retained_batch<Offer>(
             && (#[trigger] old(batch).records@[i]).is_some() ==>
             old(batch).records@[i].unwrap().same_contents(&catalog@[ids@[i]]),
         forall|p:&u64,id:ObjectId,row:Arc<ObjectRecord>| #[trigger] offer.requires((p,id,row)),
-    ensures out == (captured == reader && reader == current),
+    ensures out == (read.captured() == current),
         !out ==> *final(batch) == *old(batch),
         final(batch).records.len() == ids.len(), final(batch).missing == old(batch).missing,
         forall|i:int| 0 <= i < ids.len() && catalog@.contains_key(ids@[i])
             && (#[trigger] final(batch).records@[i]).is_some() ==>
             final(batch).records@[i].unwrap().same_contents(&catalog@[ids@[i]]),
 {
-    let Some(read) = slots::BatchRead::begin(captured,reader) else {return false;};
     let ghost before = indexed@;
     let ghost pending_rows = pending@;
     slots::merge_pending(&mut indexed,pending,Ghost(pending_rows));
@@ -337,6 +336,83 @@ fn publish_retained_batch<Offer>(
     }
     slots::publish_all(permit,batch,owner,ids,rows,insert,Ghost((rows@,witness)));
     true
+}
+
+/// Follow a batch miss from the sampled pending/index tables through the
+/// grouped reader and the same generation ticket used for publication.
+fn retained_batch_attempt<M,H,I,Offer,D>(
+    owner:&u64,ids:&[ObjectId],batch:&mut slots::Batch<ObjectRecord>,
+    pending:&std::collections::BTreeMap<ObjectId,crate::overlay_object::Object<
+        Arc<ObjectRecord>,crate::ArenaLocation,D>>,
+    index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    reader:&crate::read_admission::Reader<M>,catalog:Ghost<Map<ObjectId,ObjectRecord>>,
+    captured:u64,current:u64,target:u64,format:crate::indexed_frame::Format,
+    hash:H,identify:I,offer:Offer,
+) -> (out:Result<bool,()>)
+    where M:crate::positional_read::Media,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
+        I:Fn(&ObjectRecord)->[u8;32]+Copy,Offer:Fn(&u64,ObjectId,Arc<ObjectRecord>)+Copy,
+    requires vstd::std_specs::btree::btree_map_inv(index),
+        vstd::std_specs::btree::btree_map_inv(pending),
+        vstd::std_specs::btree::btree_map_inv(&old(batch).missing),
+        slots::indexed(old(batch).missing@,ids@),old(batch).records.len() == ids.len(),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        crate::hosted_journal_history::backed_by_arena(reader.file.image(),index@,format.scheme,catalog@),
+        forall|id:ObjectId| #[trigger] pending@.contains_key(id) && catalog@.contains_key(id)
+            ==> pending@[id].record.same_contents(&catalog@[id]),
+        forall|i:int| 0 <= i < ids.len() && catalog@.contains_key(ids@[i])
+            && (#[trigger] old(batch).records@[i]).is_some() ==>
+            old(batch).records@[i].unwrap().same_contents(&catalog@[ids@[i]]),
+        forall|m:[u8;8],n:u64,p:&[u8]| #[trigger] hash.requires((m,n,p)),
+        forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
+        forall|p:&u64,id:ObjectId,row:Arc<ObjectRecord>| #[trigger] offer.requires((p,id,row)),
+    ensures captured != reader.generation ==> out == Ok(false),
+        out matches Ok(published) ==> published == (captured == reader.generation && captured == current),
+        out != Ok(true) ==> *final(batch) == *old(batch),
+        final(batch).records.len() == ids.len(),final(batch).missing == old(batch).missing,
+        forall|i:int| 0 <= i < ids.len() && catalog@.contains_key(ids@[i])
+            && (#[trigger] final(batch).records@[i]).is_some() ==>
+            final(batch).records@[i].unwrap().same_contents(&catalog@[ids@[i]]),
+{
+    let select_pending = |id:ObjectId| -> (out:Option<ObjectRecord>)
+        ensures out.is_some() == pending@.contains_key(id),
+            out matches Some(row) ==> pending@.contains_key(id) && row.same_contents(&*pending@[id].record)
+                && (catalog@.contains_key(id) ==> row.same_contents(&catalog@[id])),
+    {
+        let entry = pending.get(&id)?;
+        let row = entry.record.owned_record();
+        proof {
+            if catalog@.contains_key(id) {
+                assert(entry.record.same_contents(&catalog@[id]));
+                let f = row.contents().3;
+                let g = entry.record.contents().3;
+                let h = catalog@[id].contents().3;
+                assert forall|j:int| 0 <= j < f.len() implies
+                    (#[trigger] f[j]).fields() == (#[trigger] h[j]).fields() by {
+                    assert(f[j].fields() == g[j].fields());
+                    assert(g[j].fields() == h[j].fields());
+                }
+            }
+        }
+        Some(row)
+    };
+    let select_location = |id:ObjectId| -> (out:Option<crate::ArenaLocation>)
+        ensures out == index@.get(id),
+    {
+        index.get(&id).copied()
+    };
+    let misses = slots::capture_misses(&batch.missing,select_pending,select_location);
+    let Some(read) = slots::BatchRead::begin(captured,reader.generation()) else {return Ok(false);};
+    assert forall|i:int| 0 <= i < misses.locations.len() implies
+        index@.get((#[trigger] misses.locations@[i]).0) == Some(misses.locations@[i].1) by {};
+    let decoded = read_retained_batch_arena(
+        &misses.locations,&reader.file,target,format,hash,identify,Ghost(index@),catalog,
+    )?;
+    assert forall|i:int| 0 <= i < misses.pending.len() && catalog@.contains_key((#[trigger] misses.pending@[i]).0)
+        implies misses.pending@[i].1.same_contents(&catalog@[misses.pending@[i].0]) by {
+        let (id,row) = misses.pending@[i];
+        assert(select_pending.ensures((id,),Some(row)));
+    }
+    Ok(publish_retained_batch(owner,ids,batch,decoded,misses.pending,catalog,read,current,offer))
 }
 
 /// A competing generation or a missing object cannot publish a stale load.
