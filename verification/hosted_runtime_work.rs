@@ -421,39 +421,6 @@ pub(super) fn native_mount_revocation_receipt<I, V>(
     )
 }
 
-/// Model the native conditional removal while the owning writer is borrowed.
-fn remove_selected_registry_slot(
-    registry:&u64,guard:&u64,id:&u128,selected:&u64,observed:Option<(&u128,u64)>,
-) -> (out:bool)
-    ensures out == (*registry == *guard && (observed matches Some((key,row)) && *key == *id && row == *selected)),
-{
-    use crate::mount_reservation::bind_registry_writer;
-    use crate::mount_retirement::{matches_registry_removal,remove_from_live_table};
-    let Some((table,locked)) = bind_registry_writer(
-        registry,guard,
-        |table:&&u64,held:&&u64| -> (same:bool) ensures same == (**table == **held),
-        {**table == **held},
-        |table:&u64,held:&u64| -> (bound:(&u64,&u64)) ensures bound == (table,held),
-        {(table,held)},
-    ) else {return false;};
-    remove_from_live_table(table,locked,id,selected,
-        |table:&u64,held:&u64,key:&u128,lease:&u64| -> (row:Option<u64>)
-            requires (*table,*held) == (*registry,*guard),*key == *id,*lease == *selected,
-            ensures row == if observed matches Some((actual,row)) && *actual == *key && row == *lease
-                {Some(*lease)} else {None},
-        {
-            let Some((actual,row)) = observed else {return None;};
-            let matched = matches_registry_removal(key,actual,lease,&row,
-                |wanted:&u128,actual:&u128| -> (same:bool) ensures same == (*wanted == *actual),
-                { *wanted == *actual },
-                |wanted:&u64,actual:&u64| -> (same:bool) ensures same == (*wanted == *actual),
-                { *wanted == *actual },
-            );
-            if matched {Some(row)} else {None}
-        },
-    )
-}
-
 /// Keep the acknowledged identity through the exact locked registry protocol.
 pub(super) fn acknowledged_mount_registry_cleanup<I>(
     selected:(I,u64),current:Option<u64>,replaced:String,cleanup:Result<(),String>,
