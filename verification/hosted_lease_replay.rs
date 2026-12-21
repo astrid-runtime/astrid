@@ -222,7 +222,7 @@ pub(crate) fn poll_committed_mount_reply(
         { (committed,Success::Written(n)) },
     );
     let Ok((ack,outcome)) = reply else { assert(false); unreached() };
-    crate::hosted_mount_listener::poll_bound_mount_success(
+    crate::hosted_mount_reply_transport::poll_bound_mount_success(
         gate,lease,request,outcome,live,stale_message,
         |l:u64,q:u64,payload:Outcome| -> (sent:(u64,u64,RootState,u64))
             requires payload == Outcome::Success(Success::Written(extent)),

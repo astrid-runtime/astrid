@@ -462,7 +462,7 @@ def consumer_defects():
     )
     yield (
         "mount listener close may leave transport available to close again",
-        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement_transport.rs"),
         lambda source: replace_once(source, "    ensures final(transport).is_none(),", "    ensures true,"),
         Path("verification/hosted_mount_listener.rs"),
     )
@@ -498,11 +498,11 @@ def consumer_defects():
     )
     yield (
         "mount success skips the live lease observation",
-        Path("verification/hosted_mount_listener.rs"),
+        Path("verification/hosted_mount_reply_transport.rs"),
         lambda source: replace_once(source,
             "        poll_success_on_live_observation(live,",
             "        poll_success_on_live_observation(true,"),
-        Path("verification/hosted_mount_listener.rs"),
+        Path("verification/hosted_mount_reply_transport.rs"),
     )
     yield (
         "mount reply loses the exact transport refusal result",
@@ -510,15 +510,15 @@ def consumer_defects():
         lambda source: replace_once(source,
             "        None => deny.ensures((), result),",
             "        None => true,"),
-        Path("verification/hosted_mount_listener.rs"),
+        Path("verification/hosted_mount_reply_transport.rs"),
     )
     yield (
         "mount reply substitutes a different deadline sample",
-        Path("verification/hosted_mount_listener.rs"),
+        Path("verification/hosted_mount_reply_transport.rs"),
         lambda source: replace_once(source,
             "    let observed = if open {\n        deadline.observe_then_poll(within_idle, now,",
             "    let observed = if open {\n        deadline.observe_then_poll(true, Some(0),"),
-        Path("verification/hosted_mount_listener.rs"),
+        Path("verification/hosted_mount_reply_transport.rs"),
     )
     yield (
         "projection reclaim ignores a mounted original tree",
@@ -614,7 +614,7 @@ def consumer_defects():
     )
     yield (
         "mount listener exit loses the endpoint close receipt",
-        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement_transport.rs"),
         lambda source: replace_once(source,
             "    ensures exists|receipt: Receipt| close.ensures((listener,), receipt)\n"
             "        && signal.ensures((exit, receipt), result),",

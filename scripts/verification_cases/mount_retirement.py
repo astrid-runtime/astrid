@@ -476,7 +476,7 @@ def defects():
         ),
         (
             "listener retirement ignores the consumed transport",
-            Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement_transport.rs"),
             lambda text: replace_once(
                 text,
                 "    close_transport_once(transport, close, signal)?;\n    Some(lease)",

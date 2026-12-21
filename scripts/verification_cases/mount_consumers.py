@@ -458,7 +458,7 @@ def consumer_defects():
     )
     yield (
         "mount close no longer supplies the receipt consumed by release",
-        retirement,
+        retirement.with_name("retirement_transport.rs"),
         lambda text: replace_once(
             text,
             "forall|receipt: Receipt| close.ensures((listener,), receipt)\n            ==> signal.requires((exit, receipt)),",

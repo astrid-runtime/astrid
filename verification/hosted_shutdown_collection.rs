@@ -704,7 +704,7 @@ fn poll_windows_probe_restart_refusal<V>(
     let Some(version) = crate::mount_wire_reply::StorageFilesystemReplyVersion::from_request_protocol(protocol)
     else { return Ok(None); };
     use crate::mount_wire_reply::StorageFilesystemReply;
-    Ok(crate::hosted_mount_listener::bound_credential_refusal_samples_deadline(
+    Ok(crate::hosted_mount_reply_transport::bound_credential_refusal_samples_deadline(
         replacement_gate, deadline, within_idle, now,
         listener, reply, version, request, stale_message,
         |selected: u64, payload: StorageFilesystemReply| -> (out: Option<(u64, StorageFilesystemReply)>)

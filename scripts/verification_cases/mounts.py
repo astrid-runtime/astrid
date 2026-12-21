@@ -351,7 +351,7 @@ def defects():
             Path("verification/hosted_shutdown_collection.rs"),
             lambda text: replace_once(
                 text,
-                "    Ok(crate::hosted_mount_listener::bound_credential_refusal_samples_deadline(\n"
+                "    Ok(crate::hosted_mount_reply_transport::bound_credential_refusal_samples_deadline(\n"
                 "        replacement_gate, deadline, within_idle, now,\n"
                 "        listener, reply, version, request, stale_message,\n"
                 "        |selected: u64, payload: StorageFilesystemReply| -> (out: Option<(u64, StorageFilesystemReply)>)\n"
