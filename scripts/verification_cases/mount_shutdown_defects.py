@@ -41,6 +41,15 @@ def defects():
             ),
         ),
         (
+            "cold management discards a header capture error",
+            Path("verification/hosted_mount_id_history.rs"),
+            lambda text: replace_once(
+                text,
+                "    capture(root, component)\n}",
+                "    match capture(root, component) { Ok(header) => Ok(header), Err(_) => panic!(\"lost capture error\") }\n}",
+            ),
+        ),
+        (
             "cold management skips capturing the recovered component header",
             Path("verification/hosted_mount_id_history.rs"),
             lambda text: replace_once(
