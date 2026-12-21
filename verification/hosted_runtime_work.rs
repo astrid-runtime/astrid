@@ -569,15 +569,35 @@ fn sealed_mount_listener_closes_accepted_stream<S, Close>(
 
 // The scheduling adapter puts authority in the queued task and gives the
 // caller only the waiter. Cancelling that waiter cannot drain a sealed gate.
-pub(super) fn cancelled_mount_waiter_keeps_queued_admission<P, W>(
-    state: &mut State, peers: usize, payload: P, waiter: W,
-) -> (queued: P)
+pub(super) fn cancelled_mount_waiter_keeps_queued_admission<P, C, W>(
+    state: &mut State, peers: usize, payload: crate::worker::Queued<P,C>, waiter: W,
+) -> (queued: crate::worker::Queued<P,C>)
     requires !old(state).parts().0, old(state).parts().1 as int == peers as int + 1,
     ensures queued == payload, final(state).parts() == (true, old(state).parts().1),
 {
-    let (_cancelled_waiter, queued) = crate::worker::handoff(payload,
-        |work: P| -> (scheduled: (W, P)) ensures scheduled == (waiter, work)
+    let (_cancelled_waiter, queued) = payload.submit(
+        |work: crate::worker::Queued<P,C>| -> (scheduled: (W, crate::worker::Queued<P,C>)) ensures scheduled == (waiter, work)
         { (waiter, work) });
+    state.close();
+    let drain = state.observe_drain();
+    assert(drain.is_none());
+    queued
+}
+
+/// The constructor used by the native callback binds both resources before
+/// scheduler submission, and the waiting handle carries no callback permit.
+fn schedule_mount_callback<P,C,W>(
+    state:&mut State,payload:P,callback:C,waiter:W,
+) -> (queued:crate::worker::Queued<P,C>)
+    requires old(state).parts() == (false,1usize),
+    ensures queued.binding() == (payload,callback),final(state).parts() == (true,1usize),
+{
+    let (_cancelled,queued) = crate::worker::Queued::schedule(payload,callback,
+        |work:crate::worker::Queued<P,C>| -> (out:(W,crate::worker::Queued<P,C>))
+            requires work.binding() == (payload,callback),
+            ensures out == (waiter,work),
+        {(waiter,work)},
+    );
     state.close();
     let drain = state.observe_drain();
     assert(drain.is_none());
