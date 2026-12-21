@@ -142,13 +142,13 @@ where
                 )
             }
         };
-        let global_capacity = self.controller.ensure_capacity(global_required);
-        let principal_capacity = if global_capacity == ObjectCacheCapacity::Disabled {
-            ObjectCacheCapacity::Disabled
-        } else {
-            self.principal_budget
-                .ensure_capacity(principal, principal_required)
-        };
+        let (global_capacity, principal_capacity) = policy::reserve_capacity(
+            principal,
+            global_required,
+            principal_required,
+            |required| self.controller.ensure_capacity(required),
+            |owner, required| self.principal_budget.ensure_capacity(owner, required),
+        );
         let mut state = self.state.lock();
         let global_capacity = global_capacity.min(self.controller.capacity());
         let principal_capacity = principal_capacity.min(self.principal_budget.capacity(principal));
@@ -236,13 +236,13 @@ where
                 )
             }
         };
-        let global_capacity = self.controller.ensure_capacity(global_required);
-        let principal_capacity = if global_capacity == ObjectCacheCapacity::Disabled {
-            ObjectCacheCapacity::Disabled
-        } else {
-            self.principal_budget
-                .ensure_capacity(principal, principal_required)
-        };
+        let (global_capacity, principal_capacity) = policy::reserve_capacity(
+            principal,
+            global_required,
+            principal_required,
+            |required| self.controller.ensure_capacity(required),
+            |owner, required| self.principal_budget.ensure_capacity(owner, required),
+        );
         let mut state = self.state.lock();
         let global_capacity = global_capacity.min(self.controller.capacity());
         let principal_capacity = principal_capacity.min(self.principal_budget.capacity(principal));
@@ -381,13 +381,13 @@ where
                     .saturating_add(weight),
             )
         };
-        let global_capacity = self.controller.ensure_capacity(global_required);
-        let principal_capacity = if global_capacity == ObjectCacheCapacity::Disabled {
-            ObjectCacheCapacity::Disabled
-        } else {
-            self.principal_budget
-                .ensure_capacity(principal, principal_required)
-        };
+        let (global_capacity, principal_capacity) = policy::reserve_capacity(
+            principal,
+            global_required,
+            principal_required,
+            |required| self.controller.ensure_capacity(required),
+            |owner, required| self.principal_budget.ensure_capacity(owner, required),
+        );
         let mut state = self.state.lock();
         let global_capacity = global_capacity.min(self.controller.capacity());
         let principal_capacity = principal_capacity.min(self.principal_budget.capacity(principal));

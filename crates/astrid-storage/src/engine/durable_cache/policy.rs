@@ -112,6 +112,30 @@ impl ObjectCacheCapacity {
     }
 }
 
+/// Request each reservation for the measured charge. A disabled global
+/// reservation short-circuits the principal callback.
+pub(super) fn reserve_capacity<P,G,U>(
+    principal:&P,global_bytes:u64,principal_bytes:u64,global:G,user:U,
+) -> (out:(ObjectCacheCapacity,ObjectCacheCapacity))
+    where G:FnOnce(u64)->ObjectCacheCapacity,U:FnOnce(&P,u64)->ObjectCacheCapacity,
+    requires global.requires((global_bytes,)),
+        forall|capacity:ObjectCacheCapacity| #[trigger] global.ensures((global_bytes,),capacity)
+            && capacity != ObjectCacheCapacity::Disabled ==> user.requires((principal,principal_bytes)),
+    ensures global.ensures((global_bytes,),out.0),
+        if out.0 == ObjectCacheCapacity::Disabled {
+            out.1 == ObjectCacheCapacity::Disabled
+        } else {
+            user.ensures((principal,principal_bytes),out.1)
+        },
+{
+    let global = global(global_bytes);
+    let principal = match global {
+        ObjectCacheCapacity::Disabled => ObjectCacheCapacity::Disabled,
+        _ => user(principal,principal_bytes),
+    };
+    (global,principal)
+}
+
 }
 
 /// External physical-memory lease behind the decoded-object cache.

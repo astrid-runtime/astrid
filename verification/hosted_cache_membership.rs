@@ -88,6 +88,25 @@ fn admit_vacant_symmetric<V>(
     crate::resident::charge_association(association_bytes,associations,association_weight)
 }
 
+/// A native reservation uses the original owner and the requested charges.
+fn sampled_reservations(
+    owner:&u64,global_bytes:u64,principal_bytes:u64,global:crate::cache_policy::ObjectCacheCapacity,
+    principal:crate::cache_policy::ObjectCacheCapacity,
+) -> (out:(crate::cache_policy::ObjectCacheCapacity,crate::cache_policy::ObjectCacheCapacity))
+    ensures out.0 == global, out.1 == if global == crate::cache_policy::ObjectCacheCapacity::Disabled {
+        global
+    } else { principal },
+{
+    crate::cache_policy::reserve_capacity(owner,global_bytes,principal_bytes,
+        |required:u64| -> (result:crate::cache_policy::ObjectCacheCapacity)
+            requires required == global_bytes, ensures result == global, {global},
+        |selected:&u64,required:u64| -> (result:crate::cache_policy::ObjectCacheCapacity)
+            requires global != crate::cache_policy::ObjectCacheCapacity::Disabled
+                && selected == owner && required == principal_bytes,
+            ensures result == principal, {principal},
+    )
+}
+
 /// A vacant offer fits both budgets sampled after eviction, or returns the
 /// fetched allocation without publishing a membership or changing either charge.
 fn offer_vacant<V>(
