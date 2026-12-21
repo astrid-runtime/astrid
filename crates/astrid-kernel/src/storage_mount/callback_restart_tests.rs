@@ -100,7 +100,21 @@ async fn restart_does_not_resume_a_partially_written_callback_reply() {
     .unwrap()
     .0;
     assert!(!kernel.storage_mounts.contains_key(&old.mount_id));
-    assert!(local_transport::connect(&old.callback_path).await.is_err());
+    assert!(kernel.storage_mounts.is_empty());
+    assert!(kernel.pending_mount_issues.lock().is_empty());
+    assert!(old.resource_path.join(LEASE_MANIFEST_NAME).is_file());
+    assert!(
+        std::fs::symlink_metadata(&old.callback_path)
+            .unwrap()
+            .file_type()
+            .is_socket()
+    );
+    assert!(matches!(
+        local_transport::connect_outcome(&old.callback_path)
+            .await
+            .unwrap(),
+        local_transport::ConnectOutcome::Stale
+    ));
     let fresh = issue_reply_mount(root, &kernel).await;
     assert_ne!(old.mount_id, fresh.mount_id);
     assert_ne!(old.callback_path, fresh.callback_path);
@@ -119,9 +133,12 @@ async fn restart_does_not_resume_a_partially_written_callback_reply() {
             |reply| serde_json::to_vec(&reply),
             |reply| serde_json::to_vec(&reply),
         ).unwrap();
-        let mut prefix = [0; 4];
-        old_peer.read_exact(&mut prefix).await.unwrap();
-        assert_eq!(prefix, u32::try_from(expected.len()).unwrap().to_be_bytes());
+        let prefix = u32::try_from(expected.len()).unwrap().to_be_bytes();
+        for expected in prefix {
+            let mut byte = [0];
+            assert_eq!(old_peer.read(&mut byte).await.unwrap(), 1);
+            assert_eq!(byte[0], expected);
+        }
         assert_eq!(old_peer.read(&mut [0]).await.unwrap(), 0);
     }).await.expect("fresh replies stay on the new stream and the old stream reaches EOF");
     cleanup_resource(&old.resource_path, &old.callback_path);
