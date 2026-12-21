@@ -795,7 +795,7 @@ pub(super) fn windows_mount_revocation_receipt<V>(
 
 // Status and sync require a live target. Explicit revoke uses its separate
 // target selector. Neither selector can turn the absent entry into a lease.
-fn refuse_missing_mount_management<L>(
+pub(super) fn refuse_missing_mount_management<L>(
     selected: Result<Option<L>, String>, missing: String, revoke_missing: String, stale: String,
 ) -> (result: (Result<L, String>, Result<L, String>))
     requires selected == Ok(None),

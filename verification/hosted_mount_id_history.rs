@@ -542,6 +542,40 @@ pub(super) fn publish_mount_history_without_reviving_retired_id(
     }
 }
 
+// Use the live-table lookup and management selectors after arbitrary
+// replacement publications beyond the recovered mount watermark.
+fn cold_mount_publications_refuse_retired_management(
+    retired: u128, retired_sequence: u64, recovered: u64,
+    admissions: &[(u64, u128, u64, bool)],
+    missing: String, revoke_missing: String, stale: String,
+) -> (out: (Result<u64, String>, Result<u64, String>))
+    requires
+        retired_sequence <= recovered,
+        (retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62)
+            == retired_sequence as u128,
+        forall|i: int| 0 <= i < admissions.len() ==>
+            recovered < admissions@[i].0
+            && ((admissions@[i].1 & 0x3fff_ffff_ffff_ffff)
+                | (((admissions@[i].1 >> 64) & 3) << 62)) == admissions@[i].0 as u128,
+    ensures out == (Err(missing), Err(revoke_missing)),
+{
+    let mut live = HashMap::<u128, u64>::new();
+    publish_mount_history_without_reviving_retired_id(
+        &mut live, retired, retired_sequence, recovered, admissions,
+    );
+    let selected = crate::storage_lease_requester::resolve_from_live_table(
+        &live, &retired,
+        |table: &HashMap<u128, u64>, id: &u128| -> (lease: Option<u64>)
+            requires hash_map_inv(table), !table@.contains_key(*id),
+            ensures lease.is_none(),
+        { table.get(id).copied() },
+        |_: u64| -> (result: Result<u64, String>) requires false { Ok(0) },
+    );
+    crate::hosted_mount_admission::refuse_missing_mount_management(
+        selected, missing, revoke_missing, stale,
+    )
+}
+
 // A recovered allocator advances past the retired sequence on every
 // successful issue. Keep the full UUID when intersecting with the live map.
 fn publish_after_recovering_mount_sequence(
