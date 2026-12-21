@@ -1,5 +1,42 @@
 use super::*;
 
+// Park an independent actor at exit so the first peer can reach EOF
+// while revocation still has a connection permit to drain.
+async fn hold_other_callback_at_exit(
+    state: &StorageMountLeaseState,
+    lease: &StorageMountLeaseV1,
+    deadline: std::time::Duration,
+) -> Arc<WorkerTestGate> {
+    let gate = Arc::new(WorkerTestGate {
+        entered: tokio::sync::Semaphore::new(0),
+        release: tokio::sync::Semaphore::new(0),
+    });
+    *state.connection_exit_test_gate.lock().unwrap() = Some(Arc::clone(&gate));
+    let mut other = local_transport::connect(&lease.callback_path)
+        .await
+        .unwrap();
+    let reply = tokio::time::timeout(
+        deadline,
+        request_v1(
+            &mut other,
+            &lease.lease_token,
+            StorageFilesystemOperationV1::Sync,
+        ),
+    )
+    .await
+    .expect("the independent connection is serving replies");
+    assert!(matches!(reply, StorageFilesystemOutcomeV1::Success(_)));
+    drop(other);
+    tokio::time::timeout(deadline, gate.entered.acquire())
+        .await
+        .expect("the independent connection reached orderly exit")
+        .unwrap()
+        .forget();
+    // Only the actor that already captured this gate remains parked.
+    *state.connection_exit_test_gate.lock().unwrap() = None;
+    gate
+}
+
 #[tokio::test]
 async fn revocation_discards_a_parked_callback_reply_before_acknowledging() {
     let temporary = tempfile::tempdir().unwrap();
@@ -31,7 +68,7 @@ async fn revocation_discards_a_parked_callback_reply_before_acknowledging() {
     let request = StorageFilesystemRequestV1 {
         protocol_version: STORAGE_FILESYSTEM_PROTOCOL_V1,
         request_id: "parked-reply".to_owned(),
-        lease_token: lease.lease_token,
+        lease_token: lease.lease_token.clone(),
         operation: StorageFilesystemOperationV1::Sync,
     };
     let request_bytes = serde_json::to_vec(&request).unwrap();
@@ -65,23 +102,25 @@ async fn revocation_discards_a_parked_callback_reply_before_acknowledging() {
         .unwrap();
     assert_eq!(prefix, u32::try_from(expected.len()).unwrap().to_be_bytes());
 
-    // Leave the body future parked. Watch shutdown must drop it for retirement to finish.
-    let result = tokio::time::timeout(
-        timeout,
-        revoke_lease(&kernel, &caller, false, lease.mount_id),
-    )
-    .await;
-    gate.release.add_permits(1);
-    let receipt = result
-        .expect("revocation cancelled the parked reply and joined the connection")
+    // The first future already owns its pause handle. Later replies
+    // can proceed without sharing that test-only pause.
+    *state.reply_body_test_gate.lock().unwrap() = None;
+    let other_exit = hold_other_callback_at_exit(&state, &lease, timeout).await;
+    let mut revoke = std::pin::pin!(revoke_lease(&kernel, &caller, false, lease.mount_id));
+    let mut byte = [0];
+    let read = tokio::select! {
+        early = &mut revoke => panic!("revocation acknowledged before the other actor exited: {early:?}"),
+        read = tokio::time::timeout(timeout, stream.read(&mut byte)) => {
+            read.expect("shutdown closed the first socket despite the other actor").unwrap()
+        },
+    };
+    assert_eq!(read, 0, "the cancelled reply body never reached the peer");
+    other_exit.release.add_permits(1);
+    let receipt = tokio::time::timeout(timeout, revoke)
+        .await
+        .expect("revocation joined both connections")
         .unwrap();
     assert_eq!(receipt.mount_id(), lease.mount_id);
-    let mut byte = [0];
-    let read = tokio::time::timeout(timeout, stream.read(&mut byte))
-        .await
-        .expect("acknowledged revocation closed the peer stream")
-        .unwrap();
-    assert_eq!(read, 0, "the cancelled reply body never reached the peer");
 }
 
 #[tokio::test]
