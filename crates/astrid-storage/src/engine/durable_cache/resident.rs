@@ -576,20 +576,40 @@ pub(super) fn remove_projection_key<K:Ord,V>(table:&mut BTreeMap<K,V>,key:&K)
     table.remove(key)
 }
 
-/// Remove the object's association, including all its cached projections.
-pub(super) fn remove_attachment<V>(partition:&mut Partition<V>,id:ObjectId)
-    -> (out:Option<PrincipalEntry<V>>)
-    requires btree_map_inv(&old(partition).entries),
-        obeys_cmp::<ObjectId>(), obeys_cmp_concrete_eq::<ObjectId>(),
-    ensures btree_map_inv(&final(partition).entries),
+/// Retire one association and its recency row, debiting the matching partition.
+pub(super) fn release_attachment<V,F>(
+    partition:&mut Partition<V>,id:ObjectId,weight:u64,measure:F,
+) -> (out:Option<(u64,u64)>)
+    where F:FnOnce(&V)->(u64,u64),
+    requires btree_map_inv(&old(partition).entries),btree_set_inv(&old(partition).lru),
+        obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
+        obeys_cmp::<(u64,ObjectId)>(),obeys_cmp_concrete_eq::<(u64,ObjectId)>(),
+        forall|value:&V| old(partition).entries@.contains_key(id)
+            && *value == old(partition).entries@[id].projections ==> #[trigger] measure.requires((value,)),
+    ensures btree_map_inv(&final(partition).entries),btree_set_inv(&final(partition).lru),
         final(partition).entries@ == old(partition).entries@.remove(id),
-        final(partition).lru == old(partition).lru,
-        final(partition).charged_bytes == old(partition).charged_bytes,
-        out == if old(partition).entries@.contains_key(id) {
-            Some(old(partition).entries@[id])
-        } else { None },
+        match out {
+            Some((bytes,count)) => old(partition).entries@.contains_key(id) && ({
+                let removed = old(partition).entries@[id];
+                &&& exists|value:&V| *value == removed.projections && #[trigger] measure.ensures((value,),(bytes,count))
+                &&& final(partition).lru@ == old(partition).lru@.remove((removed.last_access,id))
+                &&& final(partition).charged_bytes ==
+                    saturating_bytes(old(partition).charged_bytes as int-weight as int-bytes as int)
+            }),
+            None => !old(partition).entries@.contains_key(id)
+                && final(partition).lru == old(partition).lru
+                && final(partition).charged_bytes == old(partition).charged_bytes,
+        },
 {
-    partition.entries.remove(&id)
+    let Some(entry) = partition.entries.remove(&id) else {
+        assert(partition.entries@ == old(partition).entries@);
+        return None;
+    };
+    let (projection,count) = measure(&entry.projections);
+    assert(measure.ensures((&entry.projections,),(projection,count)));
+    partition.lru.remove(&(entry.last_access,id));
+    partition.charged_bytes = release_principal_bytes(partition.charged_bytes,weight,projection);
+    Some((projection,count))
 }
 
 pub(super) fn partition<'a,P:Ord,V>(map:&'a mut BTreeMap<Arc<P>,V>,p:&P) -> (out:Option<&'a mut V>)

@@ -656,19 +656,36 @@ fn replace_and_read_projection<V:Copy>(
     crate::resident::projection_at(table,&key).copied()
 }
 
-/// After eviction the selected association can offer no projection table.
-fn evicted_projection_table<V>(
-    partition:&mut crate::resident::Partition<V>,id:ObjectId,
-) -> (out:Option<crate::resident::PrincipalEntry<V>>)
+/// Retire the selected partition row and apply its measured global debit.
+fn evicted_projection_table(
+    partition:&mut crate::resident::Partition<(u64,u64)>,id:ObjectId,record:u64,
+    counters:(u64,u64,u64,u64),association:u64,
+) -> (out:(u64,u64,u64,u64))
     requires vstd::std_specs::btree::btree_map_inv(&old(partition).entries),
-        vstd::laws_cmp::obeys_cmp::<ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
-    ensures vstd::std_specs::btree::btree_map_inv(&final(partition).entries),
-        !final(partition).entries@.contains_key(id),
-        forall|peer:ObjectId| peer != id && #[trigger] old(partition).entries@.contains_key(peer) ==>
-            final(partition).entries@.contains_key(peer)
-            && final(partition).entries@[peer] == old(partition).entries@[peer],
+        vstd::std_specs::btree::btree_set_inv(&old(partition).lru),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        vstd::laws_cmp::obeys_cmp::<(u64,ObjectId)>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<(u64,ObjectId)>(),
+    ensures !final(partition).entries@.contains_key(id),
+        final(partition).entries@ == old(partition).entries@.remove(id),
+        match old(partition).entries@.get(id) {
+            None => out == counters && final(partition).lru == old(partition).lru
+                && final(partition).charged_bytes == old(partition).charged_bytes,
+            Some(entry) => {
+                let (bytes,count) = entry.projections;
+                &&& out.0 == crate::resident::saturating_bytes(counters.0 as int-association as int)
+                &&& out.1 == crate::resident::saturating_bytes(counters.1 as int-1)
+                &&& out.2 == crate::resident::saturating_bytes(counters.2 as int-bytes as int)
+                &&& out.3 == crate::resident::saturating_bytes(counters.3 as int-count as int)
+                &&& !final(partition).lru@.contains((entry.last_access,id))
+                &&& final(partition).charged_bytes ==
+                    crate::resident::saturating_bytes(old(partition).charged_bytes as int-record as int-bytes as int)
+            },
+        },
 {
-    crate::resident::remove_attachment(partition,id)
+    let Some((bytes,count)) = crate::resident::release_attachment(partition,id,record,
+        |charge:&(u64,u64)| -> (out:(u64,u64)) ensures out == *charge, { *charge },
+    ) else {return counters;};
+    crate::resident::release_association(counters.0,counters.1,counters.2,counters.3,association,bytes,count)
 }
 
 /// A reopened durable engine cannot select a pre-restart projection.

@@ -741,8 +741,8 @@ def consumer_defects():
         Path("crates/astrid-storage/src/engine/durable_cache/resident.rs"),
         lambda source: replace_once(
             source,
-            "    partition.entries.remove(&id)",
-            "    None",
+            "    let Some(entry) = partition.entries.remove(&id) else {",
+            "    let Some(entry) = Option::<PrincipalEntry<V>>::None else {",
         ),
     )
     yield (
