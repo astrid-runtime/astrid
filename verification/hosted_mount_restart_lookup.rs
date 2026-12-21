@@ -274,7 +274,7 @@ pub(super) fn publish_durably_acknowledged_restart<P,Publication>(
 }
 
 /// The journal branch binds the replacement to the descriptor for its actual durable bytes.
-fn publish_after_journal_watermark_flush<H>(
+pub(super) fn publish_after_journal_watermark_flush<H>(
     live: &mut HashMap<u128,u64>, retired: u128, retired_sequence: u64, boot: (u64,u64),
     graph: &crate::hosted_kv_root_publication::Graph<crate::owner_codec::Owner>, previous: crate::RootState,
     current: (u64,u64), observed: Option<Vec<u8>>,

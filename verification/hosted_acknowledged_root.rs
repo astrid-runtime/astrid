@@ -682,4 +682,79 @@ fn publish_native_journal_acknowledgement<S,H,MapError,Advance,P:Ord+Clone,R,B>(
     Some(((submitter,ack),Ghost((target,durable,location,end))))
 }
 
+/// Carry the receipt from the selected flushed System entry into replacement publication.
+#[verifier::spinoff_prover]
+fn publish_mount_from_native_journal_batch<S,H,MapError,Advance,R,B>(
+    sink: &mut S, hash: H, buffers: (Vec<u8>,Vec<arena_frame::ArenaLocation>),
+    map_error: MapError, advance: Advance,
+    entries: Vec<AcceptedJournal<crate::owner_codec::Owner,R,B>>,
+    writer: BTreeMap<crate::owner_codec::Owner,RootState>, selected: usize, limit: u64,
+    live: &mut std::collections::HashMap<u128,u64>, retired: u128, retired_sequence: u64,
+    boot: (u64,u64), current: (u64,u64), observed: Option<Vec<u8>>,
+    graph: &crate::hosted_kv_root_publication::Graph<crate::owner_codec::Owner>,
+    previous: RootState, scheme: crate::root_wire::Scheme, delivered: bool,
+    predecessor: &crate::delta_writer::DeltaPredecessor, totals: crate::checkpoint_totals::NodeTotals,
+    version: crate::ObjectFormatVersion, Ghost(rows): Ghost<Seq<crate::delta_mutation::Mutation>>,
+    allocation: u64, pending: bool,
+) -> (out: Result<Option<(R,u128)>,u8>)
+    where S:crate::group_frontier::JournalSink+arena_frame::BatchFile<Error=<S as crate::group_frontier::JournalSink>::Error>,
+        H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
+        MapError:FnOnce(arena_frame::BatchError<<S as crate::group_frontier::JournalSink>::Error>)
+            -><S as crate::group_frontier::JournalSink>::Error,
+        Advance:FnOnce()->Result<(),<S as crate::group_frontier::JournalSink>::Error>,
+    requires buffers.0.len()==0,buffers.1.len()==0,
+        old(sink).target()==old(sink).journal_target(),old(sink).image()==old(sink).pending(),
+        old(sink).image().len()<=u64::MAX,
+        forall|s:S| s.target()==old(sink).target() && s.image()==old(sink).image()
+            && s.cursor()==old(sink).image().len() ==> s.journal_target()==old(sink).journal_target()
+                && s.pending()==old(sink).pending() && s.position()==s.cursor()
+                && s.journal_calls()==old(sink).journal_calls(),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((arena_frame::ROOT_MAGIC,n,b)),
+        forall|e:arena_frame::BatchError<<S as crate::group_frontier::JournalSink>::Error>|
+            #[trigger] map_error.requires((e,)),
+        advance.requires(()), btree_map_inv(&writer),
+        obeys_cmp::<crate::owner_codec::Owner>(), obeys_cmp_concrete_eq::<crate::owner_codec::Owner>(),
+        obeys_clone_eq::<crate::owner_codec::Owner>(),
+        selected < entries.len(),
+        entries@[selected as int].prepared.binding().0 == crate::owner_codec::Owner::System,
+        entries@[selected as int].prepared.binding().3@ == crate::journal_transition::wire(
+            crate::owner_codec::Owner::System.bytes(),scheme,Some(previous),
+            entries@[selected as int].prepared.binding().2),
+        vstd::std_specs::hash::hash_map_inv(old(live)), !old(live)@.contains_key(retired),
+        retired_sequence <= boot.1, current.1 < u64::MAX, current.0 < (1u64 << 58),
+        (retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62) == retired_sequence as u128,
+        graph.records@.contains_key(graph.component),
+        graph.links(crate::owner_codec::Owner::System,Some(previous),graph.records@[graph.component],version),
+        crate::delta_writer::encodes(graph.records@[graph.component],version,
+            predecessor.head,predecessor.depth,predecessor.bytes,rows,totals),
+        rows.len() == 1 && rows[0].key@ == crate::hosted_mount_generation::mount_watermark_address(),
+        rows[0].value matches Some(crate::checkpoint_value::ValueSlot::Inline(bytes))
+            && crate::mount_watermark_codec::decoded_mount_watermark(bytes@)
+                == Some((current.0,(current.1 + 1) as u64)),
+    ensures vstd::std_specs::hash::hash_map_inv(final(live)), !final(live)@.contains_key(retired),
+        out matches Ok(Some((submitter,id))) ==> submitter == entries@[selected as int].receipt
+            && id != retired && final(live)@.get(id) == Some(allocation) && delivered,
+        !(out matches Ok(Some(_))) ==> final(live)@ == old(live)@,
+{
+    let ghost expected_submitter = entries@[selected as int].receipt;
+    let Some(((submitter,ack),witness)) = publish_native_journal_acknowledgement(
+        sink,hash,buffers,map_error,advance,entries,writer,selected,limit,
+    ) else { return Ok(None); };
+    assert(submitter == expected_submitter);
+    let ghost (_,durable,frame,_) = witness@;
+    let Some(crate::group_receipt::Publication::Journal(location)) = ack.publication_ref() else {
+        return Err(4);
+    };
+    let location = *location;
+    assert(location == frame);
+    let result = crate::hosted_mount_restart_lookup::publish_after_journal_watermark_flush::<H>(
+        live,retired,retired_sequence,boot,graph,previous,current,observed,ack,location,delivered,
+        Ghost(durable),Ghost(hash),scheme,limit,predecessor,totals,version,Ghost(rows),allocation,pending,
+    )?;
+    match result {
+        Some(id) => Ok(Some((submitter,id))),
+        None => Ok(None),
+    }
+}
+
 }

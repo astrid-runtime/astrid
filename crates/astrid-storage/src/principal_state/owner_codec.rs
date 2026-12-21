@@ -3,7 +3,7 @@ use vstd::prelude::*;
 
 verus! {
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Owner {
     System,
     Principal([u8; 32]),
