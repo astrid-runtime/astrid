@@ -221,6 +221,65 @@ struct RestartAttempt {
     commit: Result<bool,u8>,
 }
 
+/// Capture the System header and read the canonical watermark address on it.
+fn capture_and_publish_restart_reservation<E: Copy,H,Capture,Root,Read,Publish>(
+    live: &mut HashMap<u128,u64>, retired: u128, retired_sequence: u64, boot: (u64,u64),
+    system: u64, capture: Capture, select_root: Root, read: Read, publish: Publish,
+    missing: E, malformed: E, refused: E, exhausted: E, allocation: u64, pending: bool,
+) -> (out: Result<RestartReservation,E>)
+    where Capture: FnOnce(u64) -> Result<H,E>,
+        Root: FnOnce(&H) -> Option<crate::RootState>,
+        Read: FnOnce(&H,&[u8]) -> Result<Option<Vec<u8>>,E>,
+        Publish: FnOnce(crate::RootState, Vec<crate::kv_replacement::Replacement>) -> Result<bool,E>,
+    requires hash_map_inv(old(live)), !old(live)@.contains_key(retired),
+        retired_sequence <= boot.1,
+        (retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62) == retired_sequence as u128,
+        capture.requires((system,)),
+        forall|header: &H| #[trigger] capture.ensures((system,),Ok(*header))
+            ==> select_root.requires((header,)),
+        forall|header: &H,key: &[u8]| key@ == crate::hosted_mount_generation::mount_watermark_address()
+            ==> #[trigger] read.requires((header,key)),
+        forall|root: crate::RootState, rows: Vec<crate::kv_replacement::Replacement>|
+            rows.len() == 1 && rows@[0].fields().0 == crate::hosted_mount_generation::mount_watermark_address()
+            ==> #[trigger] publish.requires((root,rows)),
+    ensures hash_map_inv(final(live)), !final(live)@.contains_key(retired),
+        !(out matches Ok(RestartReservation::Published(_))) ==> final(live)@ == old(live)@,
+        out matches Ok(RestartReservation::Published(id)) ==> final(live)@.get(id) == Some(allocation)
+            && exists|header: &H, key: &[u8], selected: crate::RootState, row: Vec<u8>,
+                replacement: Vec<crate::kv_replacement::Replacement>|
+                #[trigger] capture.ensures((system,),Ok(*header))
+                && select_root.ensures((header,),Some(selected))
+                && key@ == crate::hosted_mount_generation::mount_watermark_address()
+                && #[trigger] read.ensures((header,key),Ok(Some(row)))
+                && #[trigger] publish.ensures((selected,replacement),Ok(true))
+                && replacement.len() == 1 && replacement@[0].fields().0 == key@
+                && (crate::mount_watermark_codec::decoded_mount_watermark(row@) matches Some((ns,seq))
+                    && ns == boot.0 && boot.1 <= seq && seq < u64::MAX
+                    && (replacement@[0].fields().1 matches Some(bytes)
+                        && crate::mount_watermark_codec::decoded_mount_watermark(bytes)
+                            == Some((ns,(seq + 1) as u64)))),
+{
+    let (namespace,key) = crate::mount_watermark_codec::mount_watermark_location();
+    let address = crate::encoding::composite(namespace,key);
+    let key = address.as_slice();
+    assert(key@ == crate::hosted_mount_generation::mount_watermark_address());
+    assert forall|header: &H| #[trigger] capture.ensures((system,),Ok(*header))
+        implies select_root.requires((header,)) && read.requires((header,key)) by {};
+    let point = crate::hot_lookup::read_captured_point(system,key,capture,select_root,read);
+    let result = publish_restart_reservation_from_captured_point(
+        live,retired,retired_sequence,boot,point,missing,malformed,refused,exhausted,publish,allocation,pending,
+    );
+    proof {
+        if result matches Ok(RestartReservation::Published(_)) {
+            let (selected,row) = point->Ok_0;
+            let header = choose|header: &H| #[trigger] capture.ensures((system,),Ok(*header))
+                && select_root.ensures((header,),selected) && read.ensures((header,key),Ok(row));
+            assert(read.ensures((header,key),Ok(Some(row->Some_0))));
+        }
+    }
+    result
+}
+
 /// Each conflict requires a fresh point and raises the minimum sequence for the next try.
 fn publish_from_restart_retry_history(
     live: &mut HashMap<u128,u64>, retired: u128, retired_sequence: u64, boot: (u64,u64),
