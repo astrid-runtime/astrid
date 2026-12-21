@@ -88,6 +88,65 @@ fn admit_vacant_symmetric<V>(
     crate::resident::charge_association(association_bytes,associations,association_weight)
 }
 
+/// A vacant offer fits both budgets sampled after eviction, or returns the
+/// fetched allocation without publishing a membership or changing either charge.
+fn offer_vacant<V>(
+    partitions:&mut BTreeMap<Arc<u64>,crate::resident::Partition<V>>,
+    physical:&mut BTreeMap<ObjectId,crate::resident::CachedObject<[Option<Arc<u64>>;3]>>,
+    recency:&mut std::collections::BTreeSet<(u64,ObjectId)>,
+    owner:Arc<u64>,id:ObjectId,record:&Arc<ObjectRecord>,weight:u64,tick:u64,projections:V,
+    catalog:Ghost<Map<ObjectId,ObjectRecord>>,charged:(u64,u64,u64),associations:u64,
+    association_weight:u64,limits:(Option<u64>,Option<u64>),
+) -> (out:(Arc<ObjectRecord>,bool,(u64,u64)))
+    requires btree_map_inv(old(partitions)),btree_map_inv(old(physical)),btree_set_inv(old(recency)),
+        obeys_cmp::<Arc<u64>>(),obeys_cmp_concrete_eq::<Arc<u64>>(),
+        obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
+        obeys_cmp::<(u64,ObjectId)>(),obeys_cmp_concrete_eq::<(u64,ObjectId)>(),
+        !old(physical)@.contains_key(id),
+        old(partitions)@.contains_key(owner) ==>
+            btree_map_inv(&old(partitions)@[owner].entries) && btree_set_inv(&old(partitions)@[owner].lru),
+        synchronized(old(partitions)@,id,|_:Arc<u64>| false),
+        crate::resident::agrees_with(old(physical)@,catalog@),
+        catalog@.contains_key(id) ==> record.same_contents(&catalog@[id]),
+    ensures out.0 == *record,
+        crate::resident::agrees_with(final(physical)@,catalog@),
+        ({
+            let principal_used = if old(partitions)@.contains_key(owner) {old(partitions)@[owner].charged_bytes} else {0u64};
+            let total = crate::resident::saturating_bytes(charged.0 as int+charged.1 as int+charged.2 as int);
+            let requested = crate::resident::saturating_bytes(weight as int+association_weight as int);
+            out.1 == ((limits.0.is_none() || total as int+requested as int <= limits.0.unwrap())
+                && (limits.1.is_none() || principal_used as int+weight as int <= limits.1.unwrap()))
+        }),
+        if out.1 {
+            &&& final(physical)@.contains_key(id) && final(physical)@[id].record == *record
+            &&& synchronized(final(partitions)@,id,
+                |p:Arc<u64>| crate::resident::inline_contains(final(physical)@[id].principals@,p))
+            &&& out.2.0 == crate::resident::saturating_bytes(charged.1 as int+association_weight as int)
+            &&& out.2.1 == crate::resident::saturating_bytes(associations as int+1)
+        } else {
+            &&& final(physical)@ == old(physical)@
+            &&& final(partitions)@ == old(partitions)@
+            &&& final(recency)@ == old(recency)@
+            &&& out.2 == (charged.1,associations)
+        },
+{
+    let principal_used = match partitions.get(&owner) {
+        Some(partition) => partition.charged_bytes,
+        None => 0u64,
+    };
+    let total = crate::resident::resident_bytes(charged.0,charged.1,charged.2);
+    let requested = weight.saturating_add(association_weight);
+    if !crate::resident::fits_charge(principal_used,weight,limits.1)
+        || !crate::resident::fits_charge(total,requested,limits.0) {
+        return (Arc::clone(record),false,(charged.1,associations));
+    }
+    let after = admit_vacant_symmetric(
+        partitions,physical,recency,owner,id,Arc::clone(record),weight,tick,projections,
+        catalog,charged.1,associations,association_weight,
+    );
+    (Arc::clone(record),true,after)
+}
+
 /// Adding the selected forward row preserves symmetry for all owners.
 fn attach_symmetric<V>(
     partitions:&mut BTreeMap<Arc<u64>,crate::resident::Partition<V>>,
