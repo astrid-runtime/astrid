@@ -729,7 +729,9 @@ pub(super) fn reserve_mount_above_boot_floor_after_retries(
         &&& forall|i: int| 0 <= i < index ==> !attempts@[i].1
     },
 {
-    use crate::mount_watermark_codec::{advance_mount_floor, mount_namespaced_uuid, next_mount_watermark};
+    use crate::mount_watermark_codec::{
+        advance_mount_floor, mount_namespaced_uuid, next_mount_watermark, resolve_mount_reservation,
+    };
     let mut floor = boot;
     let mut index = 0usize;
     while index < attempts.len()
@@ -741,11 +743,15 @@ pub(super) fn reserve_mount_above_boot_floor_after_retries(
     {
         let (observed, committed) = attempts[index];
         let next_floor = advance_mount_floor(floor, observed)?;
-        if committed {
-            let (namespace, next) = next_mount_watermark(observed.0, observed.1)?;
-            return Some((mount_namespaced_uuid(next, namespace), index));
+        let next = if committed {
+            Some(next_mount_watermark(observed.0, observed.1)?)
+        } else {
+            None
+        };
+        match resolve_mount_reservation(next_floor, next) {
+            Ok((namespace, next)) => return Some((mount_namespaced_uuid(next, namespace), index)),
+            Err(retry) => floor = retry,
         }
-        floor = next_floor;
         index += 1;
     }
     None

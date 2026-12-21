@@ -36,6 +36,16 @@ pub(crate) fn advance_mount_floor(
     if mount_watermark_covers(floor, observed) { Some(observed) } else { None }
 }
 
+/// Continue only after a comparison miss, carrying the exact last observed floor.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn resolve_mount_reservation<T>(
+    observed: (u64, u64), committed: Option<T>,
+) -> (out: Result<T, (u64, u64)>)
+    ensures out == match committed { Some(value) => Ok(value), None => Err(observed) },
+{
+    committed.ok_or(observed)
+}
+
 // UUID version 8 distinguishes this sequence from previously issued v4 IDs.
 // Put the two highest sequence bits above the RFC variant field.
 #[cfg(any(unix, windows, verus_keep_ghost))]

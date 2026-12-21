@@ -40,8 +40,8 @@ def defects():
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(
                 text,
-                "        floor = next_floor;\n        index += 1;",
-                "        floor = boot;\n        index += 1;",
+                "            Err(retry) => floor = retry,",
+                "            Err(_retry) => floor = boot,",
             ),
         ),
         (

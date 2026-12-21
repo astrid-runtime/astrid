@@ -145,13 +145,16 @@ impl NativeMountAllocator {
             })
             .await
             .map_err(storage_error)??;
-            if let Some(next) = self.store.advance_mount_watermark(observed).await? {
-                return Ok(encode_mount_id(next));
+            let committed = self.store.advance_mount_watermark(observed).await?;
+            match super::codec::resolve_mount_reservation((namespace, sequence), committed) {
+                Ok(next) => return Ok(encode_mount_id(next)),
+                Err((namespace, sequence)) => {
+                    floor = MountWatermark {
+                        namespace,
+                        sequence,
+                    }
+                },
             }
-            floor = MountWatermark {
-                namespace,
-                sequence,
-            };
             observed = self.read_watermark().await?;
         }
     }
