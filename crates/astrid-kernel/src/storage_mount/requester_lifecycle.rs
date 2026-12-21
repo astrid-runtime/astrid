@@ -409,6 +409,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn installation_holds_the_writer_through_listener_handoff() {
+        use crate::storage_mount::{
+            StorageFilesystemTargetV1, StorageProviderAccessV1, StorageProviderViewV1, issue_lease,
+            revoke_lease,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = astrid_core::dirs::AstridHome::from_path(dir.path().join(".astrid"));
+        let kernel = crate::test_kernel_with_home(home).await;
+        let alias = PrincipalId::default();
+        let lease = issue_lease(
+            &kernel,
+            alias.clone(),
+            false,
+            StorageProviderViewV1::Principal(alias.clone()),
+            StorageFilesystemTargetV1::OwnerRoot,
+            StorageProviderAccessV1::ReadOnly,
+            "test-provider".to_owned(),
+            dir.path().join("mount"),
+        )
+        .await
+        .unwrap();
+        let state = kernel.storage_mounts.observe(&lease.mount_id).unwrap();
+        {
+            let guard = kernel.pending_mount_issues.lock();
+            assert!(
+                kernel
+                    .storage_mounts
+                    .remove_selected(&guard, &lease.mount_id, &state)
+            );
+        }
+        let issue = Issue::begin(
+            &kernel,
+            lease.mount_id,
+            state.issued.scope.requester.clone(),
+        )
+        .unwrap();
+        let transport = Box::new(0u8);
+        let transport_identity = std::ptr::from_ref(transport.as_ref());
+        let mut handed_off = false;
+        issue
+            .install(&kernel, &state, transport, |published, listener| {
+                assert!(Arc::ptr_eq(&published, &state));
+                assert_eq!(std::ptr::from_ref(listener.as_ref()), transport_identity);
+                assert!(matches!(
+                    kernel.pending_mount_issues.0.try_lock(),
+                    Err(std::sync::TryLockError::WouldBlock)
+                ));
+                let registered = kernel.storage_mounts.observe(&lease.mount_id).unwrap();
+                assert!(Arc::ptr_eq(&registered, &published));
+                handed_off = true;
+            })
+            .unwrap();
+        assert!(handed_off);
+        assert!(matches!(
+            kernel.pending_mount_issues.lock().get(&lease.mount_id),
+            Some(Reservation::Closed)
+        ));
+        drop(issue);
+        revoke_lease(&kernel, &alias, false, lease.mount_id)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn invalid_live_snapshot_still_closes_the_requesters_pending_publication() {
         use crate::storage_mount::{
             StorageFilesystemTargetV1, StorageProviderAccessV1, StorageProviderViewV1, issue_lease,
