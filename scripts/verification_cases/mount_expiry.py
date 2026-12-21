@@ -6,6 +6,17 @@ from .common import LEASE_CALLBACK, LEASE_DEADLINE_SAMPLE, replace_once
 
 def consumer_defects():
     yield (
+        "mount connection acknowledges while another actor still holds its permit",
+        Path("verification/hosted_mount_listener.rs"),
+        lambda source: replace_once(
+            source,
+            """            crate::hosted_runtime_work::refuse_mismatched_mount_drain(
+                callbacks, connections, true, true, closed,
+            )""",
+            """            Some(closed)""",
+        ),
+    )
+    yield (
         "mount reply receipt drops the checked issuing lease",
         Path("verification/hosted_mount_refusal.rs"),
         lambda source: replace_once(

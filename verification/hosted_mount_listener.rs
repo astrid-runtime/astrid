@@ -482,6 +482,53 @@ fn admitted_connection_closes_its_stream_before_releasing_its_permit(
     true
 }
 
+// A sealed callback gate denies further polls while the connection remains
+// counted. Closing this stream releases one permit, never the other actors'.
+fn close_sealed_mount_reply_connection<Close>(
+    callbacks: &crate::runtime_work_state::State,
+    connections: &mut crate::runtime_work_state::State,
+    stream: u64,
+    close: Close,
+) -> (receipt: Option<u64>)
+    where Close: FnOnce(u64) -> u64,
+    requires
+        callbacks.parts().0,
+        old(connections).parts().0,
+        old(connections).parts().1 > 0,
+        close.requires((stream,)),
+        forall|closed: u64| #[trigger] close.ensures((stream,), closed) ==> closed == stream,
+    ensures
+        final(connections).parts().0,
+        final(connections).parts().1 as int == old(connections).parts().1 as int - 1,
+        receipt.is_some() == (callbacks.parts().1 == 0 && old(connections).parts().1 == 1),
+        receipt matches Some(closed) ==> closed == stream && close.ensures((stream,), closed),
+{
+    let denied = callbacks.while_open(|| Some(()));
+    let observed = crate::storage_callback::finish_reply_poll(denied);
+    assert(observed.is_none());
+    let premature = connections.observe_drain();
+    assert(premature.is_none());
+    let ghost prior_count = connections.parts().1;
+    crate::mount_retirement::close_before_release(
+        stream, connections, close,
+        |connections: &mut crate::runtime_work_state::State, closed: u64| -> (out: Option<u64>)
+            requires
+                old(connections).parts() == (true, prior_count),
+                prior_count > 0, closed == stream, close.ensures((stream,), closed),
+            ensures
+                final(connections).parts() == (true, (prior_count - 1) as usize),
+                out == if callbacks.parts().1 == 0 && prior_count == 1 { Some(closed) } else { None },
+        {
+            let released = connections.release_and_notify(|| ());
+            assert(released.is_some());
+            crate::hosted_runtime_work::refuse_mismatched_mount_drain(
+                callbacks, connections, true, true, closed,
+            )
+        },
+    )
+}
+
+
 // Volume queries have no serialization guard. Both permits must belong
 // to this lease before the worker can read from its selected backing.
 fn mount_volume_checks_both_permits(
