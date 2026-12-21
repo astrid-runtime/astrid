@@ -112,6 +112,33 @@ impl ObjectCacheCapacity {
     }
 }
 
+pub(super) open spec fn charged_after_credit(before:u64,credit:u64,added:u64) -> u64 {
+    let amount = (if credit <= before {before as int-credit as int} else {0int})+added as int;
+    if amount > u64::MAX {u64::MAX} else {amount as u64}
+}
+
+/// Project the two lease requests from one guarded accounting sample.
+pub(super) fn required_charge(
+    resident:u64,principal:u64,credit:u64,global_delta:u64,principal_delta:u64,
+) -> (out:(u64,u64))
+    ensures out == (charged_after_credit(resident,credit,global_delta),
+        charged_after_credit(principal,credit,principal_delta)),
+{
+    (resident.saturating_sub(credit).saturating_add(global_delta),
+     principal.saturating_sub(credit).saturating_add(principal_delta))
+}
+
+/// Read both requested charges from the same acquired accounting state.
+pub(super) fn sample_required<G,P,O,S>(
+    guard:G,principal:&P,object:O,sample:S,
+) -> (out:(u64,u64))
+    where S:FnOnce(G,&P,O)->(u64,u64),
+    requires sample.requires((guard,principal,object)),
+    ensures sample.ensures((guard,principal,object),out),
+{
+    sample(guard,principal,object)
+}
+
 /// Request each reservation for the measured charge. A disabled global
 /// reservation short-circuits the principal callback.
 pub(super) fn reserve_capacity<P,G,U>(

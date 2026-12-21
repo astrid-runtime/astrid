@@ -107,6 +107,37 @@ fn sampled_reservations(
     )
 }
 
+/// Projection replacement leases debit the selected row's credit in both accounts.
+fn reserve_projection_sample(
+    entries:&BTreeMap<(u64,ObjectId,u64),u64>,owner:&u64,id:ObjectId,key:u64,
+    resident:u64,principal:u64,weight:u64,global:crate::cache_policy::ObjectCacheCapacity,
+    user:crate::cache_policy::ObjectCacheCapacity,
+) -> (out:((u64,u64),(crate::cache_policy::ObjectCacheCapacity,crate::cache_policy::ObjectCacheCapacity)))
+    requires btree_map_inv(entries),obeys_cmp::<(u64,ObjectId,u64)>(),obeys_cmp_concrete_eq::<(u64,ObjectId,u64)>(),
+    ensures ({
+        let credit = entries@.get((*owner,id,key)).unwrap_or(0);
+        &&& out.0 == (crate::cache_policy::charged_after_credit(resident,credit,weight),
+            crate::cache_policy::charged_after_credit(principal,credit,weight))
+        &&& out.1.0 == global
+        &&& out.1.1 == if global == crate::cache_policy::ObjectCacheCapacity::Disabled {global} else {user}
+    }),
+{
+    let charges = crate::cache_policy::sample_required(entries,owner,(id,key),
+        |held:&BTreeMap<(u64,ObjectId,u64),u64>,who:&u64,projection:(ObjectId,u64)| -> (out:(u64,u64))
+            requires held == entries,who == owner,projection == (id,key),
+            ensures ({
+                let credit = entries@.get((*owner,id,key)).unwrap_or(0);
+                out == (crate::cache_policy::charged_after_credit(resident,credit,weight),
+                    crate::cache_policy::charged_after_credit(principal,credit,weight))
+            }),
+        {
+            let credit = held.get(&(*who,projection.0,projection.1)).copied().unwrap_or(0);
+            crate::cache_policy::required_charge(resident,principal,credit,weight,weight)
+        },
+    );
+    (charges,sampled_reservations(owner,charges.0,charges.1,global,user))
+}
+
 /// A vacant offer fits both budgets sampled after eviction, or returns the
 /// fetched allocation without publishing a membership or changing either charge.
 fn offer_vacant<V>(

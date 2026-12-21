@@ -128,20 +128,27 @@ where
 
     pub(super) fn get(&self, principal: &P, object: ObjectId) -> Option<Arc<ObjectRecord>> {
         let _accounting = self.accounting.lock();
-        let (global_required, principal_required) = {
-            let state = self.state.lock();
-            let weight = state.entries.get(&object).map_or(0, |entry| entry.weight);
-            if weight == 0 || state.is_attached(principal, object) {
-                (state.resident_bytes(), state.principal_charge(principal))
-            } else {
-                (
-                    state
-                        .resident_bytes()
-                        .saturating_add(association_weight::<P>()),
-                    state.principal_charge(principal).saturating_add(weight),
+        let (global_required, principal_required) = policy::sample_required(
+            self.state.lock(),
+            principal,
+            object,
+            |state, owner, object| {
+                let weight = state.entries.get(&object).map_or(0, |entry| entry.weight);
+                let (global_delta, principal_delta) =
+                    if weight == 0 || state.is_attached(owner, object) {
+                        (0, 0)
+                    } else {
+                        (association_weight::<P>(), weight)
+                    };
+                policy::required_charge(
+                    state.resident_bytes(),
+                    state.principal_charge(owner),
+                    0,
+                    global_delta,
+                    principal_delta,
                 )
-            }
-        };
+            },
+        );
         let (global_capacity, principal_capacity) = policy::reserve_capacity(
             principal,
             global_required,
@@ -218,24 +225,29 @@ where
         let weight = cache_weight(record);
         let association_weight = association_weight::<P>();
         let initial_weight = weight.saturating_add(association_weight);
-        let (global_required, principal_required) = {
-            let state = self.state.lock();
-            if state.entries.contains_key(&object) {
-                if state.is_attached(principal, object) {
-                    (state.resident_bytes(), state.principal_charge(principal))
+        let (global_required, principal_required) = policy::sample_required(
+            self.state.lock(),
+            principal,
+            object,
+            |state, owner, object| {
+                let (global_delta, principal_delta) = if state.entries.contains_key(&object) {
+                    if state.is_attached(owner, object) {
+                        (0, 0)
+                    } else {
+                        (association_weight, weight)
+                    }
                 } else {
-                    (
-                        state.resident_bytes().saturating_add(association_weight),
-                        state.principal_charge(principal).saturating_add(weight),
-                    )
-                }
-            } else {
-                (
-                    state.resident_bytes().saturating_add(initial_weight),
-                    state.principal_charge(principal).saturating_add(weight),
+                    (initial_weight, weight)
+                };
+                policy::required_charge(
+                    state.resident_bytes(),
+                    state.principal_charge(owner),
+                    0,
+                    global_delta,
+                    principal_delta,
                 )
-            }
-        };
+            },
+        );
         let (global_capacity, principal_capacity) = policy::reserve_capacity(
             principal,
             global_required,
@@ -362,25 +374,26 @@ where
         let _accounting = self.accounting.lock();
         let (value, payload_weight) = value.into_parts();
         let weight = projection_cache_weight(payload_weight);
-        let (global_required, principal_required) = {
-            let state = self.state.lock();
-            let replaced = state
-                .principals
-                .get(principal)
-                .and_then(|partition| partition.entries.get(&object))
-                .and_then(|entry| entry.projections.get(&key))
-                .map_or(0, |entry| entry.weight);
-            (
-                state
-                    .resident_bytes()
-                    .saturating_sub(replaced)
-                    .saturating_add(weight),
-                state
-                    .principal_charge(principal)
-                    .saturating_sub(replaced)
-                    .saturating_add(weight),
-            )
-        };
+        let (global_required, principal_required) = policy::sample_required(
+            self.state.lock(),
+            principal,
+            (object, &key),
+            |state, owner, (object, key)| {
+                let replaced = state
+                    .principals
+                    .get(owner)
+                    .and_then(|partition| partition.entries.get(&object))
+                    .and_then(|entry| entry.projections.get(key))
+                    .map_or(0, |entry| entry.weight);
+                policy::required_charge(
+                    state.resident_bytes(),
+                    state.principal_charge(owner),
+                    replaced,
+                    weight,
+                    weight,
+                )
+            },
+        );
         let (global_capacity, principal_capacity) = policy::reserve_capacity(
             principal,
             global_required,
