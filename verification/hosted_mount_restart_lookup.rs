@@ -116,13 +116,20 @@ fn publish_reservation_after_cold_restart(
     }
 }
 
+/// Distinguish a retryable CAS miss from an acknowledged ID that could not publish.
+enum RestartReservation {
+    Retry(u64),
+    Unpublished,
+    Published(u128),
+}
+
 /// Feed a rooted advancing CAS into publication using the exact accepted successor.
 fn publish_acknowledged_restart_reservation<E: Copy, Publish>(
     live: &mut HashMap<u128, u64>, retired: u128, retired_sequence: u64,
     boot: (u64,u64), current: (u64,u64), root: crate::RootState,
     row: Result<Option<Vec<u8>>,E>, refused: E, exhausted: E, publish: Publish,
     allocation: u64, pending: bool,
-) -> (out: Result<Option<u128>,E>)
+) -> (out: Result<RestartReservation,E>)
     where Publish: FnOnce(crate::RootState, Vec<crate::kv_replacement::Replacement>) -> Result<bool,E>,
     requires hash_map_inv(old(live)), !old(live)@.contains_key(retired),
         retired_sequence <= boot.1, current.0 < (1u64 << 58),
@@ -130,8 +137,9 @@ fn publish_acknowledged_restart_reservation<E: Copy, Publish>(
         forall|rows: Vec<crate::kv_replacement::Replacement>|
             rows.len() == 1 && rows@[0].fields().0 == crate::hosted_mount_generation::mount_watermark_address()
             ==> #[trigger] publish.requires((root,rows)),
-    ensures hash_map_inv(final(live)), !final(live)@.contains_key(retired),
-        out matches Ok(Some(id)) ==> id != retired && final(live)@.get(id) == Some(allocation)
+    ensures out matches Ok(RestartReservation::Retry(sequence)) ==> current.0 == boot.0 && sequence == current.1 && sequence >= boot.1,
+        hash_map_inv(final(live)), !final(live)@.contains_key(retired),
+        out matches Ok(RestartReservation::Published(id)) ==> id != retired && final(live)@.get(id) == Some(allocation)
             && current.0 == boot.0 && current.1 >= boot.1 && current.1 < u64::MAX
             && exists|rows: Vec<crate::kv_replacement::Replacement>|
                 #[trigger] publish.ensures((root,rows),Ok(true))
@@ -139,14 +147,14 @@ fn publish_acknowledged_restart_reservation<E: Copy, Publish>(
                 && (rows@[0].fields().1 matches Some(bytes)
                     && crate::mount_watermark_codec::decoded_mount_watermark(bytes)
                         == Some((current.0,(current.1 + 1) as u64))),
-        (out.is_err() || out == Ok(None)) ==> final(live)@ == old(live)@,
+        !(out matches Ok(RestartReservation::Published(_))) ==> final(live)@ == old(live)@,
 {
     crate::mount_watermark_codec::advance_mount_floor(boot,current).ok_or(refused)?;
     let ack = crate::hosted_mount_generation::acknowledge_native_watermark_cas(
         root,current.0,current.1,row,exhausted,publish,
     )?;
     if ack != Some(true) {
-        return Ok(None);
+        return Ok(RestartReservation::Retry(current.1));
     }
     let (namespace, next) = crate::mount_watermark_codec::next_mount_watermark(
         current.0,current.1,
@@ -155,9 +163,9 @@ fn publish_acknowledged_restart_reservation<E: Copy, Publish>(
     if crate::hosted_mount_id_history::publish_after_recovering_mount_sequence(
         live,retired,retired_sequence,boot.1,next,id,allocation,pending,
     ) {
-        Ok(Some(id))
+        Ok(RestartReservation::Published(id))
     } else {
-        Ok(None)
+        Ok(RestartReservation::Unpublished)
     }
 }
 
@@ -167,7 +175,7 @@ fn publish_restart_reservation_from_captured_point<E: Copy, Publish>(
     boot: (u64,u64), point: Result<(Option<crate::RootState>,Option<Vec<u8>>),E>,
     missing: E, malformed: E, refused: E, exhausted: E, publish: Publish,
     allocation: u64, pending: bool,
-) -> (out: Result<Option<u128>,E>)
+) -> (out: Result<RestartReservation,E>)
     where Publish: FnOnce(crate::RootState, Vec<crate::kv_replacement::Replacement>) -> Result<bool,E>,
     requires hash_map_inv(old(live)), !old(live)@.contains_key(retired),
         retired_sequence <= boot.1,
@@ -175,8 +183,12 @@ fn publish_restart_reservation_from_captured_point<E: Copy, Publish>(
         forall|root: crate::RootState, rows: Vec<crate::kv_replacement::Replacement>|
             rows.len() == 1 && rows@[0].fields().0 == crate::hosted_mount_generation::mount_watermark_address()
             ==> #[trigger] publish.requires((root,rows)),
-    ensures hash_map_inv(final(live)), !final(live)@.contains_key(retired),
-        out matches Ok(Some(id)) ==> id != retired && final(live)@.get(id) == Some(allocation)
+    ensures out matches Ok(RestartReservation::Retry(floor)) ==>
+            (point matches Ok((Some(_),Some(bytes)))
+                && (crate::mount_watermark_codec::decoded_mount_watermark(bytes@) matches Some((ns,sequence))
+                    && ns == boot.0 && sequence == floor && sequence >= boot.1)),
+        hash_map_inv(final(live)), !final(live)@.contains_key(retired),
+        out matches Ok(RestartReservation::Published(id)) ==> id != retired && final(live)@.get(id) == Some(allocation)
             && (point matches Ok((Some(root),Some(bytes)))
                 && (crate::mount_watermark_codec::decoded_mount_watermark(bytes@) matches Some((namespace,sequence))
                     && namespace == boot.0 && sequence >= boot.1 && sequence < u64::MAX
@@ -187,7 +199,7 @@ fn publish_restart_reservation_from_captured_point<E: Copy, Publish>(
                         && (rows@[0].fields().1 matches Some(next)
                             && crate::mount_watermark_codec::decoded_mount_watermark(next)
                                 == Some((namespace,(sequence + 1) as u64))))),
-        (out.is_err() || out == Ok(None)) ==> final(live)@ == old(live)@,
+        !(out matches Ok(RestartReservation::Published(_))) ==> final(live)@ == old(live)@,
 {
     let (root,row) = point?;
     let root = root.ok_or(missing)?;
@@ -201,5 +213,53 @@ fn publish_restart_reservation_from_captured_point<E: Copy, Publish>(
     publish_acknowledged_restart_reservation(
         live,retired,retired_sequence,boot,current,root,Ok(Some(bytes)),refused,exhausted,publish,allocation,pending,
     )
+}
+
+/// Each conflict requires a fresh point and raises the minimum sequence for the next try.
+fn publish_from_restart_retry_history(
+    live: &mut HashMap<u128,u64>, retired: u128, retired_sequence: u64, boot: (u64,u64),
+    attempts: &[(crate::RootState,(u64,u64),bool)], allocation: u64, pending: bool,
+) -> (out: Result<RestartReservation,u8>)
+    requires hash_map_inv(old(live)), !old(live)@.contains_key(retired),
+        retired_sequence <= boot.1,
+        (retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62) == retired_sequence as u128,
+        forall|i: int| 0 <= i < attempts.len() ==> #[trigger] attempts@[i].1.0 < (1u64 << 58),
+    ensures hash_map_inv(final(live)), !final(live)@.contains_key(retired),
+        out matches Ok(RestartReservation::Published(id)) ==> id != retired && final(live)@.get(id) == Some(allocation),
+        !(out matches Ok(RestartReservation::Published(_))) ==> final(live)@ == old(live)@,
+{
+    let ghost initial = live@;
+    let mut floor = boot.1;
+    let mut i = 0;
+    while i < attempts.len()
+        invariant i <= attempts.len(), live@ == initial, initial == old(live)@, hash_map_inv(live),
+            !initial.contains_key(retired), retired_sequence <= boot.1 <= floor,
+            (retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62) == retired_sequence as u128,
+            forall|j: int| 0 <= j < attempts.len() ==> #[trigger] attempts@[j].1.0 < (1u64 << 58),
+        decreases attempts.len() - i,
+    {
+        let (root,(namespace,sequence),committed) = attempts[i];
+        let row = crate::mount_watermark_codec::encode_mount_watermark_bytes(namespace,sequence);
+        let result = publish_restart_reservation_from_captured_point(
+            live,retired,retired_sequence,(boot.0,floor),Ok((Some(root),Some(row))),
+            1u8,2u8,3u8,4u8,
+            |_: crate::RootState, _: Vec<crate::kv_replacement::Replacement>|
+                -> (ack: Result<bool,u8>) ensures ack == Ok(committed), { Ok(committed) },
+            allocation,pending,
+        );
+        match result {
+            Ok(RestartReservation::Retry(observed)) => {
+                assert(live@ == initial);
+                floor = observed;
+            },
+            terminal => {
+                assert(!(terminal matches Ok(RestartReservation::Published(_))) ==> live@ == initial);
+                assert(initial == old(live)@);
+                return terminal;
+            },
+        }
+        i += 1;
+    }
+    Ok(RestartReservation::Retry(floor))
 }
 }
