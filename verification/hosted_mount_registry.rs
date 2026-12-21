@@ -121,20 +121,20 @@ fn first_lookup_after_confirmed_retirement(
     resolved.unwrap()
 }
 
-/// Send the first lookup of the retired mount through native status and sync admission.
+/// Send the first lookup of the retired mount through native status, sync, and revoke admission.
 fn refused_management_after_retirement_and_boot(
     entries:std::collections::BTreeMap<u128,u64>,registry:&u64,guard:&u64,
     retired:&u128,selected:&u64,recovered:Result<u64,u8>,inspected:Result<(),u8>,
     missing:u8,
-) -> (out:(Result<u64,u8>,Result<(u64,()),u8>))
+) -> (out:(Result<u64,u8>,Result<(u64,()),u8>,Result<crate::mount_retirement::SealedLease<u64>,u8>))
     requires vstd::std_specs::btree::btree_map_inv(&entries),
         vstd::laws_cmp::obeys_cmp::<u128>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u128>(),
         *registry == *guard, entries@.get(*retired) == Some(*selected),
     ensures out == match recovered {
-        Err(error) => (Err(error),Err(error)),
+        Err(error) => (Err(error),Err(error),Err(error)),
         Ok(_) => match inspected {
-            Err(error) => (Err(error),Err(error)),
-            Ok(()) => (Err(missing),Err(missing)),
+            Err(error) => (Err(error),Err(error),Err(error)),
+            Ok(()) => (Err(missing),Err(missing),Err(missing)),
         },
     },
 {
@@ -151,7 +151,11 @@ fn refused_management_after_retirement_and_boot(
         |_:&u64| -> (out:Option<()>) requires false, {None},
         || -> (out:u8) requires false, {missing},
     );
-    (status,sync)
+    let revoke = crate::mount_retirement::seal_retirement_target(
+        lookup,|| -> (out:u8) ensures out == missing, {missing},
+        |_:&u64| requires false, {},
+    );
+    (status,sync,revoke)
 }
 
 }
