@@ -224,7 +224,7 @@ pub(super) fn replay_cold_mount_projection<F,Chunk,Load>(
             && (forall|key: Seq<u8>| #[trigger] overlay.presence(key) ==
                 crate::overlay_batch::after_rows(rows@,rows@.len() as nat,key,state.1.presence(key))),
     {
-        crate::projection_recovery::apply_recovered_batch(state,tree,id,rows,totals,lookup,value,
+        crate::projection_recovery::apply_recovered_batch(state,tree,id,rows,totals,(lookup,value),
             &|_: crate::ObjectId, _: crate::delta_totals::ApplyError<()>| ())
     };
     let measure = |_: &u64, tree: Option<crate::ObjectId>|

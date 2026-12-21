@@ -1,4 +1,6 @@
 //! Bind the cold projection to the owner-addressed chain and the completed replay.
+#[cfg(verus_keep_ghost)]
+use super::delta_replay::{self, Cursor};
 use super::{
     ObjectId, checkpoint_replay,
     checkpoint_totals::NodeTotals,
@@ -9,8 +11,6 @@ use super::{
     memo_projection::Projection,
     overlay::OverlayMap,
 };
-#[cfg(verus_keep_ghost)]
-use super::delta_replay::{self, Cursor};
 #[cfg(verus_keep_ghost)]
 use vstd::laws_cmp::{obeys_cmp, obeys_cmp_concrete_eq};
 use vstd::prelude::*;
@@ -326,20 +326,20 @@ proof fn retain_replay_batches<'a,P,S,B,V,E,L,M,I,K,W,F>(
 /// Apply one recovered batch and translate its error at the failing object address.
 pub(super) fn apply_recovered_batch<S,E,K,W,A>(
     state:(S,OverlayMap),tree:Option<ObjectId>,id:ObjectId,rows:&Vec<Mutation>,totals:NodeTotals,
-    lookup:K,value:W,translate:&A,
+    read_values:(K,W),translate:&A,
 ) -> (out:Result<((S,OverlayMap),NodeTotals),E>)
     where K:Fn(S,Option<ObjectId>,&Vec<u8>)->Result<(S,Option<Vec<u8>>),E>+Copy,
         W:Fn(S,&ValueSlot)->Result<(S,Vec<u8>),E>+Copy,A:Fn(ObjectId,ApplyError<E>)->E,
     requires state.1.ordered_snapshot(),
-        forall|s:S,t:Option<ObjectId>,key:&Vec<u8>| #[trigger] lookup.requires((s,t,key)),
-        forall|s:S,v:&ValueSlot| #[trigger] value.requires((s,v)),
+        forall|s:S,t:Option<ObjectId>,key:&Vec<u8>| #[trigger] read_values.0.requires((s,t,key)),
+        forall|s:S,v:&ValueSlot| #[trigger] read_values.1.requires((s,v)),
         forall|address:ObjectId,error:ApplyError<E>| #[trigger] translate.requires((address,error)),
     ensures out matches Ok(((c,o),m)) ==> o.ordered_snapshot()
-        && state.1.recovered_batch((state.0,totals),tree,id,rows@,lookup,value,(c,o,m))
+        && state.1.recovered_batch((state.0,totals),tree,id,rows@,read_values.0,read_values.1,(c,o,m))
         && (forall|k:Seq<u8>| #[trigger] o.presence(k) ==
             super::overlay_batch::after_rows(rows@,rows.len() as nat,k,state.1.presence(k))),
 {
-    match state.1.recover((state.0,totals),tree,id,rows.as_slice(),lookup,value) {
+    match state.1.recover((state.0,totals),tree,id,rows.as_slice(),read_values.0,read_values.1) {
         Ok((c,o,m)) => Ok(((c,o),m)),
         Err((_,(address,e))) => Err(translate(address,e)),
     }
@@ -370,7 +370,7 @@ pub(super) fn read<'a,P,S,B,V,E,L,M,I,K,W,A>(owner:&'a P,head:ObjectId,load:L,me
             && (forall|k:Seq<u8>| #[trigger] o.presence(k) ==
                 super::overlay_batch::after_rows(rows@,rows.len() as nat,k,s.1.presence(k))),
     {
-        apply_recovered_batch(s,t,id,rows,n,lookup,value,&translate)
+        apply_recovered_batch(s,t,id,rows,n,(lookup,value),&translate)
     };
     let out=decode(owner,head,load,measure,start,apply);
     let ghost result=out;

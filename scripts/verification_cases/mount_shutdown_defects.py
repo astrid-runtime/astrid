@@ -81,8 +81,8 @@ def defects():
             Path("crates/astrid-storage/src/kv/tree/composite_validation.rs"),
             lambda text: replace_once(
                 text,
-                "if at == 0 || at + 1 == bytes.len() {",
-                "if at + 1 == bytes.len() {",
+                "if at == 0 || at.saturating_add(1) == bytes.len() {",
+                "if at.saturating_add(1) == bytes.len() {",
             ),
         ),
         (

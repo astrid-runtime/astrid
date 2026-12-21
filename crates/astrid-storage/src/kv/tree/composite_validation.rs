@@ -37,13 +37,13 @@ pub(super) fn validate(bytes: &[u8]) -> (result: Result<(), Error>)
             }
             separator = Some(cursor);
         }
-        cursor += 1;
+        cursor = cursor.saturating_add(1);
     }
     let Some(at) = separator else {
         assert(!canonical(bytes@));
         return Err(Error::Separator);
     };
-    if at == 0 || at + 1 == bytes.len() {
+    if at == 0 || at.saturating_add(1) == bytes.len() {
         assert(!canonical(bytes@));
         return Err(Error::NonCanonical);
     }

@@ -416,7 +416,11 @@ mod tests {
             (&b"namespace\0\xed\xa0\x80"[..], false),
             (&b"namespace\0\xf4\x90\x80\x80"[..], false),
         ] {
-            assert_eq!(super::validate_composite_key(object, bytes).is_ok(), expected, "{bytes:?}");
+            assert_eq!(
+                super::validate_composite_key(object, bytes).is_ok(),
+                expected,
+                "{bytes:?}"
+            );
         }
     }
 
