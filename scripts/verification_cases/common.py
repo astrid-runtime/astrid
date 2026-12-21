@@ -389,6 +389,7 @@ INPUTS = [
     Path("crates/astrid-daemon/src/native_ingress.rs"),
     Path("verification/hosted_mount_boot_recovery.rs"),
     Path("verification/hosted_mount_ingress_cursor.rs"),
+    Path("verification/hosted_mount_cold_header.rs"),
     Path("verification/hosted_mount_id_history.rs"),
     Path("verification/hosted_retained_mount_launch.rs"),
     Path("verification/hosted_mount_generation.rs"),

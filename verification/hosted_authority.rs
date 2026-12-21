@@ -822,6 +822,7 @@ mod native_recovered_store;
 #[path = "../crates/astrid-storage/src/engine/durable/lifecycle/flush.rs"]
 mod durable_explicit_flush;
 mod hosted_mount_boot_recovery;
+mod hosted_mount_cold_header;
 mod hosted_mount_id_history;
 mod hosted_retained_mount_launch;
 #[path = "../crates/astrid-storage/src/engine/durable/compaction/pair_selection.rs"]
@@ -989,7 +990,6 @@ mod install_transaction_owner;
 
 include!("hosted_profile_modules.rs");
 include!("hosted_process_modules.rs");
-
 #[path = "../crates/astrid-kernel/src/audit_sink/admission_state.rs"]
 mod audit_admission_state;
 

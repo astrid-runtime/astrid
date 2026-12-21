@@ -41,6 +41,15 @@ def defects():
             ),
         ),
         (
+            "cold header decoder uses an unrelated projection root label",
+            Path("verification/hosted_mount_cold_header.rs"),
+            lambda text: replace_once(
+                text,
+                "        record, version, crate::projection_record::ROOT_LABEL,",
+                '        record, version, b"other",',
+            ),
+        ),
+        (
             "cold header decoder receives a record other than the retained component",
             Path("verification/hosted_mount_id_history.rs"),
             lambda text: replace_once(
@@ -51,25 +60,25 @@ def defects():
         ),
         (
             "cold management discards a header capture error",
-            Path("verification/hosted_mount_id_history.rs"),
+            Path("verification/hosted_mount_cold_header.rs"),
             lambda text: replace_once(
                 text,
-                "    capture(root, component, record)\n}",
-                "    match capture(root, component, record) { Ok(header) => Ok(header), Err(_) => panic!(\"lost capture error\") }\n}",
+                "    capture(root, component, record, head)\n}",
+                "    match capture(root, component, record, head) { Ok(header) => Ok(header), Err(_) => panic!(\"lost capture error\") }\n}",
             ),
         ),
         (
             "cold management skips capturing the recovered component header",
-            Path("verification/hosted_mount_id_history.rs"),
+            Path("verification/hosted_mount_cold_header.rs"),
             lambda text: replace_once(
                 text,
-                "    capture(root, component, record)\n}",
-                "    capture(root, root.commit, record)\n}",
+                "    capture(root, component, record, head)\n}",
+                "    capture(root, root.commit, record, head)\n}",
             ),
         ),
         (
             "cold management ignores a recovered overlay watermark",
-            Path("verification/hosted_mount_id_history.rs"),
+            Path("verification/hosted_mount_cold_header.rs"),
             lambda text: replace_once(
                 text,
                 "    let observed = crate::related_selection::read_captured_projection(\n"
@@ -80,7 +89,7 @@ def defects():
         ),
         (
             "cold management reads the watermark from an unrelated component",
-            Path("verification/hosted_mount_id_history.rs"),
+            Path("verification/hosted_mount_cold_header.rs"),
             lambda text: replace_once(
                 text,
                 "    { read(captured.root, captured.component, address) };",
