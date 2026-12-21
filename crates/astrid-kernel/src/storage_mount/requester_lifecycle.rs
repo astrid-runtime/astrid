@@ -336,7 +336,7 @@ async fn retire_matching(
         let snapshot = kernel.storage_mounts.snapshot(&pending).ok_or_else(|| {
             "mount requester retirement received a foreign reservation guard".to_owned()
         })?;
-        for lease in snapshot {
+        for (_, lease) in snapshot {
             if lease.issued.scope.requester.key().retires(
                 alias.as_str(),
                 uid.map(|id| *id.as_bytes()),

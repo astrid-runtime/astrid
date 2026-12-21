@@ -47,7 +47,10 @@ impl LiveMounts {
         )
     }
 
-    pub(super) fn snapshot(&self, guard: &ReservationGuard<'_>) -> Option<Vec<Lease>> {
+    pub(super) fn snapshot(
+        &self,
+        guard: &ReservationGuard<'_>,
+    ) -> Option<Vec<(StorageMountId, Lease)>> {
         super::lease_authority::reservation::bind_registry_writer(
             self,
             guard,
@@ -56,7 +59,7 @@ impl LiveMounts {
                 table
                     .entries
                     .iter()
-                    .map(|entry| Arc::clone(entry.value()))
+                    .map(|entry| (*entry.key(), Arc::clone(entry.value())))
                     .collect()
             },
         )
@@ -230,12 +233,14 @@ mod tests {
             let guard = kernel.pending_mount_issues.lock();
             let snapshot = table.snapshot(&guard).unwrap();
             assert_eq!(snapshot.len(), 2);
-            assert!(snapshot.iter().any(|lease| Arc::ptr_eq(lease, &observed)));
             assert!(
                 snapshot
                     .iter()
-                    .any(|lease| Arc::ptr_eq(lease, &neighbor_state))
+                    .any(|(key, lease)| *key == id && Arc::ptr_eq(lease, &observed))
             );
+            assert!(snapshot.iter().any(
+                |(key, lease)| *key == neighbor.mount_id && Arc::ptr_eq(lease, &neighbor_state)
+            ));
         }
 
         let production = table.observe(&id).expect("live row is observable");

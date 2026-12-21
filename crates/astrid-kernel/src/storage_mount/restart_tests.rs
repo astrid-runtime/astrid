@@ -436,13 +436,10 @@ async fn assert_mount_sync_through_router(kernel: &Kernel, id: StorageMountId) {
 
 pub(super) async fn assert_stale_mount_management(kernel: &Arc<Kernel>, old_id: StorageMountId) {
     let missing = format!("storage mount lease {old_id} was not found");
-    let live_before: Vec<_> = kernel
+    let live_before = kernel
         .storage_mounts
         .snapshot(&kernel.pending_mount_issues.lock())
-        .unwrap()
-        .into_iter()
-        .map(|lease| (lease.issued.scope.id, lease))
-        .collect();
+        .unwrap();
     let pending_count = kernel.pending_mount_issues.lock().len();
     for request in [
         AdminRequestKind::StorageMountStatus { mount_id: old_id },
