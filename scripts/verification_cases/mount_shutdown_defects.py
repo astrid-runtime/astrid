@@ -51,12 +51,12 @@ def defects():
             ),
         ),
         (
-            "cold projection walk starts at the System commit instead of the selected component",
+            "cold projection walk starts at an unrelated address",
             Path("verification/hosted_mount_cold_header.rs"),
             lambda text: replace_once(
                 text,
                 "    let chain = match crate::delta_chain::walk(owner, component, load) {",
-                "    let chain = match crate::delta_chain::walk(owner, root.commit, load) {",
+                "    let chain = match crate::delta_chain::walk(owner, crate::ObjectId::new([0; 32]), load) {",
             ),
         ),
         (
@@ -69,30 +69,22 @@ def defects():
             ),
         ),
         (
-            "cold header decoder receives a record other than the retained component",
+            "cold management panics on a recovered projection replay error",
             Path("verification/hosted_mount_id_history.rs"),
             lambda text: replace_once(
                 text,
-                "    let record = roots.records.get(&component).ok_or_else(String::new)?;",
-                "    let record = roots.records.get(&selected_root.commit).ok_or_else(String::new)?;",
+                "        Err(_) => return Err(replay_error),",
+                '        Err(_) => panic!("lost replay error"),',
             ),
         ),
         (
-            "cold management discards a header capture error",
-            Path("verification/hosted_mount_cold_header.rs"),
+            "cold management replaces the replayed overlay with an empty overlay",
+            Path("verification/hosted_mount_id_history.rs"),
             lambda text: replace_once(
                 text,
-                "    capture(root, component, record, chain)\n}",
-                "    match capture(root, component, record, chain) { Ok(header) => Ok(header), Err(_) => panic!(\"lost capture error\") }\n}",
-            ),
-        ),
-        (
-            "cold management skips capturing the recovered component header",
-            Path("verification/hosted_mount_cold_header.rs"),
-            lambda text: replace_once(
-                text,
-                "    capture(root, component, record, chain)\n}",
-                "    capture(root, root.commit, record, chain)\n}",
+                "    let captured = ColdMountHeader { root: selected_root, component, overlay: &projection.overlay };",
+                "    let empty = crate::overlay::OverlayMap::empty();\n"
+                "    let captured = ColdMountHeader { root: selected_root, component, overlay: &empty };",
             ),
         ),
         (
