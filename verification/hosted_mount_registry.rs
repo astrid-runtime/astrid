@@ -62,4 +62,25 @@ fn remove_selected_registry_map(
     remove
 }
 
+/// Confirm absence by looking up the same key in the returned map state.
+fn remove_and_confirm_registry_map(
+    entries:std::collections::BTreeMap<u128,u64>,registry:&u64,guard:&u64,
+    id:&u128,selected:&u64,
+) -> (out:(std::collections::BTreeMap<u128,u64>,bool))
+    requires vstd::std_specs::btree::btree_map_inv(&entries),
+        vstd::laws_cmp::obeys_cmp::<u128>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u128>(),
+    ensures vstd::std_specs::btree::btree_map_inv(&out.0),
+        out.1 == (*registry == *guard && entries@.get(*id) == Some(*selected)),
+        out.0@ == if out.1 {entries@.remove(*id)} else {entries@},
+        out.1 ==> !out.0@.contains_key(*id),
+{
+    let mut table = entries;
+    let removed = remove_selected_registry_map(&mut table,registry,guard,id,selected);
+    if !removed {
+        return (table,false);
+    }
+    let absent = !table.contains_key(id);
+    (table,absent)
+}
+
 }
