@@ -613,36 +613,28 @@ pub(super) fn resolve_retained_checkpoint_slot<Chunk,Provider>(
 }
 
 pub(super) open spec fn retained_checkpoint_bytes<F,Chunk>(
-    recovered: &crate::hosted_recovered_roots::Loaded<u64>, key: Seq<u8>,
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>, root: crate::ObjectId, key: Seq<u8>,
     version: crate::ObjectFormatVersion, chunked: crate::ObjectFormatVersion,
     validate: F, chunk: Chunk, bytes: Vec<u8>,
 ) -> bool
     where F: Fn(&[u8]) -> Result<(), ()> + Copy,
         Chunk: FnOnce(crate::ObjectId,u64,&crate::ObjectRecord) -> Result<Vec<u8>, ()>,
 {
-    exists|id: crate::ObjectId, page: crate::checkpoint_descent::Loaded,
-        rows: Vec<crate::checkpoint_entries::Row>, slot: crate::checkpoint_value::ValueSlot|
-        #[trigger] crate::checkpoint_descent::slot(rows@,key,Some(slot))
-        && recovered.records@.contains_key(id) && page.object == id
-        && #[trigger] retained_page_decode(recovered,id,page.node,validate)
-        && page.node.contents() == crate::checkpoint_walk::Contents::Leaf(rows)
+    exists|slot: crate::checkpoint_value::ValueSlot|
+        #[trigger] retained_slot_path(recovered,root,key,Some(slot),validate)
         && retained_slot_bytes(recovered,slot,version,chunked,chunk,bytes)
 }
 
 /// Retained leaf and value provenance independent of the decoder closure type.
 pub(super) open spec fn retained_checkpoint_value<F>(
-    recovered: &crate::hosted_recovered_roots::Loaded<u64>, key: Seq<u8>,
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>, root: crate::ObjectId, key: Seq<u8>,
     version: crate::ObjectFormatVersion, chunked: crate::ObjectFormatVersion,
     validate: F, maximum: u32, bytes: Vec<u8>,
 ) -> bool
     where F: Fn(&[u8]) -> Result<(), ()> + Copy,
 {
-    exists|id: crate::ObjectId, page: crate::checkpoint_descent::Loaded,
-        rows: Vec<crate::checkpoint_entries::Row>, slot: crate::checkpoint_value::ValueSlot|
-        #[trigger] crate::checkpoint_descent::slot(rows@,key,Some(slot))
-        && recovered.records@.contains_key(id) && page.object == id
-        && #[trigger] retained_page_decode(recovered,id,page.node,validate)
-        && page.node.contents() == crate::checkpoint_walk::Contents::Leaf(rows)
+    exists|slot: crate::checkpoint_value::ValueSlot|
+        #[trigger] retained_slot_path(recovered,root,key,Some(slot),validate)
         && match slot {
             crate::checkpoint_value::ValueSlot::Inline(data) => bytes@ == data@,
             crate::checkpoint_value::ValueSlot::Spilled { object, length } => {
@@ -660,17 +652,17 @@ pub(super) open spec fn retained_checkpoint_value<F>(
 }
 
 pub(super) proof fn forget_chunk_adapter<F,Chunk>(
-    recovered: &crate::hosted_recovered_roots::Loaded<u64>, key: Seq<u8>,
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>, root: crate::ObjectId, key: Seq<u8>,
     version: crate::ObjectFormatVersion, chunked: crate::ObjectFormatVersion,
     validate: F, chunk: Chunk, maximum: u32, bytes: Vec<u8>,
 )
     where F: Fn(&[u8]) -> Result<(), ()> + Copy,
         Chunk: FnOnce(crate::ObjectId,u64,&crate::ObjectRecord) -> Result<Vec<u8>, ()>,
-    requires retained_checkpoint_bytes(recovered,key,version,chunked,validate,chunk,bytes),
+    requires retained_checkpoint_bytes(recovered,root,key,version,chunked,validate,chunk,bytes),
         forall|id: crate::ObjectId,length: u64,record: &crate::ObjectRecord,value: Vec<u8>|
             #[trigger] chunk.ensures((id,length,record),Ok(value)) ==>
                 retained_chunk_bytes(recovered,record,length,maximum,value),
-    ensures retained_checkpoint_value(recovered,key,version,chunked,validate,maximum,bytes),
+    ensures retained_checkpoint_value(recovered,root,key,version,chunked,validate,maximum,bytes),
 {
 }
 
@@ -692,14 +684,14 @@ pub(super) fn read_retained_checkpoint_bytes<F,Chunk,Load>(
                 && record.same_contents(&recovered.records@[id]),
     ensures tree.is_none() ==> out == Ok(None),
         out matches Ok(Some(bytes)) ==> tree.is_some()
-            && retained_checkpoint_bytes(recovered,key@,version,chunked,validate,chunk,bytes),
+            && retained_checkpoint_bytes(recovered,tree->Some_0,key@,version,chunked,validate,chunk,bytes),
 {
     let slot = read_retained_checkpoint_slot(recovered,tree,key,version,validate,load)?;
     let Some(value) = slot else { return Ok(None); };
     let bytes = resolve_retained_checkpoint_slot(recovered,&value,version,chunked,chunk,load)?;
     proof {
         assert(tree.is_some());
-        assert(retained_checkpoint_bytes(recovered,key@,version,chunked,validate,chunk,bytes));
+        assert(retained_checkpoint_bytes(recovered,tree->Some_0,key@,version,chunked,validate,chunk,bytes));
     }
     Ok(Some(bytes))
 }
@@ -764,7 +756,7 @@ pub(super) fn read_cold_projected_watermark<'a,F,Chunk,Load>(
         None => {
             &&& (header.tree.is_none() ==> out == Ok(None))
             &&& (out matches Ok(Some(bytes)) ==> header.tree.is_some()
-                && retained_checkpoint_bytes(recovered,key@,version,chunked,validate,chunk,bytes))
+                && retained_checkpoint_bytes(recovered,header.tree->Some_0,key@,version,chunked,validate,chunk,bytes))
         },
     },
 {
@@ -785,14 +777,14 @@ pub(super) fn read_cold_projected_watermark<'a,F,Chunk,Load>(
             forall|id: crate::ObjectId,n: u64,r: &crate::ObjectRecord| #[trigger] chunk.requires((id,n,r)),
         ensures captured.tree.is_none() ==> out == Ok(None),
             out matches Ok(Some(bytes)) ==> captured.tree.is_some()
-                && retained_checkpoint_bytes(recovered,address@,version,chunked,validate,chunk,bytes),
+                && retained_checkpoint_bytes(recovered,captured.tree->Some_0,address@,version,chunked,validate,chunk,bytes),
     {
         let read = |tree: Option<crate::ObjectId>, key: &[u8]|
             -> (out: Result<Option<Vec<u8>>, String>)
             requires tree == captured.tree,
             ensures tree.is_none() ==> out == Ok(None),
                 out matches Ok(Some(bytes)) ==> tree.is_some()
-                    && retained_checkpoint_bytes(recovered,key@,version,chunked,validate,chunk,bytes),
+                    && retained_checkpoint_bytes(recovered,tree->Some_0,key@,version,chunked,validate,chunk,bytes),
         {
             match read_retained_checkpoint_bytes(recovered, tree, key, version, chunked, validate, chunk, load) {
                 Ok(row) => Ok(row),
@@ -847,7 +839,7 @@ pub(super) fn read_captured_cold_mount_watermark<'a,F,Chunk,Load>(
             Some(Some(value)) => row matches Some(bytes) && bytes@ == value@,
             None => (header.tree.is_none() ==> row.is_none())
                 && (row matches Some(bytes) ==> header.tree.is_some()
-                    && retained_checkpoint_bytes(recovered,key@,version,chunked,validate,chunk,bytes)),
+                    && retained_checkpoint_bytes(recovered,header.tree->Some_0,key@,version,chunked,validate,chunk,bytes)),
         },
 {
     let capture = |owner: u64| -> (out: Result<&'a ColdMountHeader<'a>,String>)
@@ -879,7 +871,7 @@ pub(super) fn read_captured_cold_mount_watermark<'a,F,Chunk,Load>(
             Some(Some(value)) => row matches Some(bytes) && bytes@ == value@,
             None => (captured.tree.is_none() ==> row.is_none())
                 && (row matches Some(bytes) ==> captured.tree.is_some()
-                    && retained_checkpoint_bytes(recovered,address@,version,chunked,validate,chunk,bytes)),
+                    && retained_checkpoint_bytes(recovered,captured.tree->Some_0,address@,version,chunked,validate,chunk,bytes)),
         },
     {
         read_cold_projected_watermark(*captured,address,recovered,version,chunked,validate,chunk,load,checkpoint_error)

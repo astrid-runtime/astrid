@@ -647,7 +647,7 @@ pub(super) open spec fn recovered_management_result(
                 Some(Some(value)) => bytes@ == value@,
                 Some(None) => false,
                 None => chain.tree.is_some()
-                    && crate::hosted_mount_cold_header::retained_checkpoint_value(roots,
+                    && crate::hosted_mount_cold_header::retained_checkpoint_value(roots,chain.tree->Some_0,
                         crate::hosted_mount_generation::mount_watermark_address(),version,chunked,crate::composite_validation::check,maximum,bytes),
             })
             && out == Ok((Err(missing),Err(revoke_missing)))
@@ -855,7 +855,7 @@ fn recovered_management_lookup<M,H,I>(
             let bytes = point->Ok_0.1->Some_0;
             if projection.overlay.value_at(key@).is_none() {
                 crate::hosted_mount_cold_header::forget_chunk_adapter(
-                    roots,key@,version,chunked,crate::composite_validation::check,chunk,maximum,bytes,
+                    roots,projection.tree->Some_0,key@,version,chunked,crate::composite_validation::check,chunk,maximum,bytes,
                 );
             }
             assert(crate::hosted_mount_cold_header::retained_projection_chain(roots,version,crate::composite_validation::refusal,chain,end));
