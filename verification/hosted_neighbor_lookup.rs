@@ -163,6 +163,26 @@ fn publish_checked_window<S,D,E,First,Last,Reject,Publish>(
     out
 }
 
+/// Successful certified and validating publication release the same filled buffer.
+fn publish_same_range_in_both_modes(
+    bytes: &mut Vec<u8>, expected: usize, validate_ok: bool,
+) -> (out: (Result<(),u8>,Result<(),u8>))
+    ensures final(bytes)@ == old(bytes)@,
+        out.0 == if old(bytes)@.len() == expected { Ok(()) } else { Err(1u8) },
+        out.1 == if !validate_ok { Err(2u8) }
+            else if old(bytes)@.len() == expected { Ok(()) } else { Err(1u8) },
+{
+    use crate::chunk_range::RangeOutput;
+    let output = RangeOutput::Buffer(bytes);
+    let validate = |(): ()| -> (out: Result<(),u8>)
+        ensures out == if validate_ok { Ok(()) } else { Err(2u8) },
+    { if validate_ok { Ok(()) } else { Err(2u8) } };
+    let mismatch = || -> (error: u8) ensures error == 1u8, { 1u8 };
+    let certified = RangeOutput::validate_and_complete(&output,expected,None,validate,mismatch).map(|_| ());
+    let ordinary = RangeOutput::validate_and_complete(&output,expected,Some(()),validate,mismatch).map(|_| ());
+    (certified,ordinary)
+}
+
 /// Start-of-file needs no predecessor; otherwise use the retained prefix at its exact offset.
 fn check_first_observation<E,Check>(
     first:&crate::chunk_range::FirstChunk,check:Check,

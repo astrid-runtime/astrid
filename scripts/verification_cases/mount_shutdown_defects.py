@@ -41,6 +41,15 @@ def defects():
             ),
         ),
         (
+            "certified range release replaces validated output bytes",
+            Path("verification/hosted_neighbor_lookup.rs"),
+            lambda text: replace_once(
+                text,
+                "    (certified,ordinary)",
+                "    bytes.clear();\n    (certified,ordinary)",
+            ),
+        ),
+        (
             "certified spill reconstruction changes the declared extent",
             Path("verification/hosted_checkpoint_membership.rs"),
             lambda text: replace_once(
