@@ -952,6 +952,7 @@ pub(super) fn publish_after_recovering_mount_sequence(
         published == (!pending && !old(live)@.contains_key(issued)),
         published ==> issued != retired && final(live)@.contains_key(issued)
             && final(live)@[issued] == allocation,
+        published ==> final(live)@ == old(live)@.insert(issued,allocation),
         !published ==> final(live)@ == old(live)@,
 {
     assert(issued != retired);

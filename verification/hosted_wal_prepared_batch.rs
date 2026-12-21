@@ -582,12 +582,17 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, S: crate::g
     stable_readback: &mut Option<SyncedWal<M>>,
     predecessor: &crate::delta_writer::DeltaPredecessor, totals: crate::checkpoint_totals::NodeTotals,
     version: crate::ObjectFormatVersion, Ghost(rows): Ghost<Seq<crate::delta_mutation::Mutation>>,
+    live: &mut std::collections::HashMap<u128,u64>, retired: u128,
+    retired_sequence: u64, boot_floor: u64, allocation: u64, pending_id: bool,
 ) -> (out: Result<Option<u64>, u8>)
     where Check: Fn(&[u8]) -> Option<K>, Validate: Fn(&[u8]) -> Result<(), V> + Copy,
         C: Fn(&[u8]) -> Vec<u8>, H: Fn([u8; 8], u64, &[u8]) -> [u8; 32] + Copy,
         F: Fn(&[u8]) -> [u8; 32] + Copy, Open: FnOnce(&S) -> M,
     requires
         btree_map_inv(pending), old(stable_readback).is_none(),
+        vstd::std_specs::hash::hash_map_inv(old(live)), !old(live)@.contains_key(retired),
+        retired_sequence <= boot_floor <= sequence,
+        (retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62) == retired_sequence as u128,
         wal_sequence!=0,sink.at_end(),sink.buffered_image().len()==base,wal_graph.selected.binding().0@==owner.bytes(),
         wal_graph.links(wal_graph.selected.binding().0,prepared.binding().1,wal_graph.records@[wal_graph.component],version),
         (owner_name@)(prepared.binding().0)==owner.bytes(),
@@ -666,6 +671,14 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, S: crate::g
                 == Some((namespace, (sequence + 1) as u64)),
     ensures
         btree_map_inv(final(writer)),
+        vstd::std_specs::hash::hash_map_inv(final(live)), !final(live)@.contains_key(retired),
+        !(out matches Ok(Some(_))) ==> final(live)@ == old(live)@,
+        out matches Ok(Some(next)) ==> final(live)@ == old(live)@
+            || exists|id: u128| #[trigger] final(live)@.contains_key(id)
+                && !pending_id && !old(live)@.contains_key(id)
+                && final(live)@ == old(live)@.insert(id,allocation)
+                && (id & 0x3fff_ffff_ffff_ffff) | (((id >> 64) & 3) << 62) == next as u128
+                && (((id >> 80) << 10) | ((id >> 66) & 0x3ff)) == namespace as u128,
         final(stable_readback).is_some() == (out == Err(7)),
         *final(stable_readback) matches Some(stable) ==>
             (target@)(stable.media) == sink.wal_target()
@@ -853,10 +866,20 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, S: crate::g
     let peer = if selected.receipt == 0 { 1 } else { 0 };
     let Some(received) = deliver_mount_ack_with_peers(selected.receipt, peer, peer, ack, delivered)
     else { return Ok(None); };
-    crate::hosted_kv_root_publication::finish_watermark_from_durable_ack(
+    let reserved = crate::hosted_kv_root_publication::finish_watermark_from_durable_ack(
         graph, &system, previous, namespace, sequence, received, descriptor,
         true, observed,
         predecessor, totals, version, Ghost(rows),
-    )
+    )?;
+    if let Some(next) = reserved {
+        let id = crate::mount_watermark_codec::mount_namespaced_uuid(next,namespace);
+        let published = crate::hosted_mount_id_history::publish_after_recovering_mount_sequence(
+            live,retired,retired_sequence,boot_floor,next,id,allocation,pending_id,
+        );
+        if published {
+            assert(live@ == old(live)@.insert(id,allocation));
+        }
+    }
+    Ok(reserved)
 }
 }
