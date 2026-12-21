@@ -224,8 +224,8 @@ def consumer_defects():
         Path("verification/hosted_mount_reply.rs"),
         lambda source: replace_once(
             source,
-            "    let observed = gate.while_open(|| -> (out:Option<(Option<Result<T,u8>>,",
-            "    let observed = crate::runtime_work_state::State::new().while_open(|| -> (out:Option<(Option<Result<T,u8>>,",
+            "    let observed = gate.while_open(|| -> (out:Option<Option<(Option<Result<T,u8>>,",
+            "    let observed = crate::runtime_work_state::State::new().while_open(|| -> (out:Option<Option<(Option<Result<T,u8>>,",
         ),
     )
     yield (

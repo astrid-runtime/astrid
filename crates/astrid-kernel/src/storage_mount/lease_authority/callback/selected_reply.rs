@@ -4,17 +4,17 @@ use super::{
     BoundReply, EncodeReplyError, EncodedReply, StorageFilesystemReply,
     StorageFilesystemResponseV1, StorageFilesystemResponseV2, encode_reply_frame,
 };
-#[cfg(any(unix, windows, verus_keep_ghost))]
 use vstd::prelude::*;
 
-#[cfg(any(unix, windows, verus_keep_ghost))]
 verus! {
 
+#[cfg(any(unix, windows, verus_keep_ghost))]
 pub(crate) struct SelectedConnectionReply<S, L, R> {
     stream: S,
     reply: BoundReply<L, R>,
 }
 
+#[cfg(any(unix, windows, verus_keep_ghost))]
 impl<S, L, R> SelectedConnectionReply<S, L, R> {
     pub(crate) closed spec fn selection(self) -> (S, BoundReply<L, R>) {
         (self.stream, self.reply)
@@ -34,11 +34,13 @@ impl<S, L, R> SelectedConnectionReply<S, L, R> {
 }
 
 /// An encoded frame may be written only through its selected transport.
+#[cfg(any(unix, windows, verus_keep_ghost))]
 pub(crate) struct SelectedConnectionFrame<S, L> {
     stream: S,
     frame: EncodedReply<L>,
 }
 
+#[cfg(any(unix, windows, verus_keep_ghost))]
 impl<S, L> SelectedConnectionFrame<S, L> {
     pub(crate) closed spec fn selection(self) -> (S, EncodedReply<L>) {
         (self.stream, self.frame)
@@ -56,6 +58,7 @@ impl<S, L> SelectedConnectionFrame<S, L> {
     }
 }
 
+#[cfg(any(unix, windows, verus_keep_ghost))]
 impl<S, L> SelectedConnectionReply<S, L, StorageFilesystemReply> {
     pub(crate) fn encode<E, V1, V2>(
         self, stale: &str, v1: V1, v2: V2, limit: usize,
@@ -87,5 +90,24 @@ impl<S, L> SelectedConnectionReply<S, L, StorageFilesystemReply> {
         Ok(SelectedConnectionFrame { stream, frame })
     }
 }
+
+/// Return the native poll result unchanged or produce the terminal denial.
+/// The outer option records the work gate and the inner option the deadline.
+#[allow(clippy::option_option)]
+pub(crate) fn complete_selected_reply_poll<T, Deny>(
+    observed: Option<Option<T>>, deny: Deny,
+) -> (result: T)
+    where Deny: FnOnce() -> T,
+    requires
+        (observed.is_none() || observed == Some(None)) ==> deny.requires(()),
+    ensures match observed {
+        Some(Some(value)) => result == value,
+        _ => deny.ensures((), result),
+    },
+{
+    let allowed = super::finish_reply_poll(observed);
+    super::transport_poll_result(allowed, deny)
+}
+
 
 }

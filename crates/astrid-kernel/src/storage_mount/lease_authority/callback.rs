@@ -14,6 +14,7 @@ use astrid_core::storage_filesystem::{
 mod deadline_sample;
 #[path = "callback/selected_reply.rs"]
 mod selected_reply;
+pub(crate) use selected_reply::complete_selected_reply_poll;
 #[cfg(any(unix, windows, verus_keep_ghost))]
 pub(crate) use selected_reply::{SelectedConnectionFrame, SelectedConnectionReply};
 verus! {
