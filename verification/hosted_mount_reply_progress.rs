@@ -180,4 +180,51 @@ fn close_mount_reply_after_accounting<'a, Write, Close>(
 }
 
 
+// Close the selected stream after a sequence of guarded writes and flush
+// observations. Accepted progress survives the terminal transition.
+fn close_live_mount_reply_trace<Close>(
+    callbacks: &mut State, connections: &mut State,
+    accepted: crate::hosted_mount_listener::AcceptedMountStream,
+    deadline: crate::storage_callback::IdleDeadline<u64>,
+    frame: &crate::storage_callback::EncodedReply<u64>,
+    writes: &[crate::hosted_mount_reply::MountReplyWake<usize>],
+    flushes: &[crate::hosted_mount_reply::MountReplyWake<()>],
+    close: Close,
+) -> (out: (Result<bool, u8>, Ghost<Seq<u8>>, Ghost<nat>, Option<u64>))
+    where Close: FnOnce(u64) -> u64,
+    requires
+        !old(connections).parts().0,
+        old(connections).parts().1 > 0,
+        frame.requires_live,
+        frame.lease == accepted.binding().1,
+        close.requires((accepted.binding().0,)),
+        forall|closed: u64| #[trigger] close.ensures((accepted.binding().0,), closed)
+            ==> closed == accepted.binding().0,
+    ensures
+        final(callbacks).parts().0,
+        final(connections).parts().0,
+        final(connections).parts().1 as int == old(connections).parts().1 as int - 1,
+        out.3.is_some() == (final(callbacks).parts().1 == 0 && old(connections).parts().1 == 1),
+        out.3 matches Some(closed) ==> closed == accepted.binding().0
+            && close.ensures((accepted.binding().0,), closed),
+        out.1@ == (frame.prefix@ + frame.body@).take(out.1@.len() as int),
+        out.2@ <= writes@.len(),
+        out.1@.len() == crate::hosted_mount_reply::reply_progress(writes@, out.2@),
+        forall|i: int| 0 <= i < out.2@ ==> (#[trigger] writes@[i]).permits(),
+        out.0 == Ok(true) ==> out.1@ == frame.prefix@ + frame.body@
+            && out.2@ == writes@.len(),
+{
+    let (stream, _) = accepted.into_parts();
+    let (flushed, bytes, consumed) = crate::hosted_mount_reply::flush_mount_reply_wakes(
+        callbacks, deadline, &frame.prefix, frame.body.as_slice(), writes, flushes,
+    );
+    callbacks.close();
+    connections.close();
+    let drained = crate::hosted_mount_listener::close_sealed_mount_reply_connection(
+        callbacks, connections, stream, close,
+    );
+    (flushed, bytes, consumed, drained)
+}
+
+
 }
