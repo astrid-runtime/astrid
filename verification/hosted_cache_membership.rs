@@ -191,6 +191,41 @@ fn attach_symmetric<V>(
     out
 }
 
+/// Attach an owner to a resident that already uses the shared representation.
+fn attach_shared_symmetric<V>(
+    partitions:&mut BTreeMap<Arc<u64>,crate::resident::Partition<V>>,
+    shared:&mut std::collections::BTreeSet<Arc<u64>>,owner:Arc<u64>,
+    id:ObjectId,weight:u64,tick:u64,projections:V,
+)
+    requires btree_map_inv(old(partitions)),btree_set_inv(old(shared)),
+        obeys_cmp::<Arc<u64>>(),obeys_cmp_concrete_eq::<Arc<u64>>(),
+        obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
+        old(partitions)@.contains_key(owner),btree_map_inv(&old(partitions)@[owner].entries),
+        !old(partitions)@[owner].entries@.contains_key(id),
+        synchronized(old(partitions)@,id,|p:Arc<u64>| old(shared)@.contains(p)),
+    ensures btree_map_inv(final(partitions)),btree_set_inv(final(shared)),
+        final(shared)@ == old(shared)@.insert(owner),
+        synchronized(final(partitions)@,id,|p:Arc<u64>| final(shared)@.contains(p)),
+        final(partitions)@.contains_key(owner) && final(partitions)@[owner].entries@.contains_key(id),
+        final(partitions)@[owner].charged_bytes ==
+            crate::resident::saturating_bytes(old(partitions)@[owner].charged_bytes as int+weight as int),
+        forall|peer:Arc<u64>| #[trigger] old(partitions)@.contains_key(peer) && peer != owner ==>
+            final(partitions)@.contains_key(peer) && final(partitions)@[peer] == old(partitions)@[peer],
+{
+    let ghost before = partitions@;
+    let ghost members = shared@;
+    let mut part = partitions.remove(&owner).unwrap();
+    crate::resident::charge_attachment(&mut part,id,weight,tick,projections);
+    partitions.insert(Arc::clone(&owner),part);
+    crate::resident::insert_shared_member(shared,owner);
+    assert forall|p:Arc<u64>| #[trigger] shared@.contains(p) ==
+        (partitions@.contains_key(p) && partitions@[p].entries@.contains_key(id)) by {
+        if p != owner {
+            linked_row(before,id,|key:Arc<u64>| members.contains(key),p);
+        }
+    }
+}
+
 /// An occupied offer reuses the resident allocation only after the selected
 /// owner already has, or is allowed to add, its matching forward membership.
 fn offer_occupied<V>(
@@ -206,7 +241,8 @@ fn offer_occupied<V>(
         obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
         old(partitions)@.contains_key(owner),btree_map_inv(&old(partitions)@[owner].entries),
         old(physical)@.contains_key(id),
-        old(physical)@[id].principals matches crate::resident::InlineMembership::Inline(_),
+        old(physical)@[id].principals matches crate::resident::InlineMembership::Shared(shared) ==>
+            btree_set_inv(&shared),
         synchronized(old(partitions)@,id,|p:Arc<u64>| old(physical)@[id].principals.contains(p)),
         crate::resident::agrees_with(old(physical)@,catalog@),
         catalog@.contains_key(id) ==> fetched.same_contents(&catalog@[id]),
@@ -241,29 +277,45 @@ fn offer_occupied<V>(
     }
     let ghost prior = physical@;
     let (tick,members) = crate::resident::membership_mut(physical,id).unwrap();
-    let crate::resident::InlineMembership::Inline(slots) = members else {
-        proof { assert(false); }
-        return (Arc::clone(fetched),false,(charged.1,associations));
+    let Ghost(inverse) = match members {
+        crate::resident::InlineMembership::Inline(slots) => {
+            let clone_slot = |slot:&Option<Arc<u64>>| -> (out:Option<Arc<u64>>)
+                ensures out == *slot,
+            {
+                if let Some(owner) = slot { Some(Arc::clone(owner)) } else { None }
+            };
+            let inline = [clone_slot(&slots[0]),clone_slot(&slots[1]),clone_slot(&slots[2])];
+            assert(inline@ =~= slots@);
+            assert(prior[id].principals == crate::resident::InlineMembership::Inline(*slots));
+            assert forall|p:Arc<u64>| #[trigger] crate::resident::inline_contains(inline@,p) ==
+                (partitions@.contains_key(p) && partitions@[p].entries@.contains_key(id)) by {
+                linked_row(partitions@,id,|owner:Arc<u64>| prior[id].principals.contains(owner),p);
+            }
+            let updated = attach_symmetric(partitions,inline,Arc::clone(&owner),id,weight,tick,projections);
+            let ghost saved = updated;
+            *members = updated;
+            Ghost(saved)
+        },
+        crate::resident::InlineMembership::Shared(shared) => {
+            assert(prior[id].principals == crate::resident::InlineMembership::Shared(*shared));
+            assert forall|p:Arc<u64>| #[trigger] shared@.contains(p) ==
+                (partitions@.contains_key(p) && partitions@[p].entries@.contains_key(id)) by {
+                linked_row(partitions@,id,|owner:Arc<u64>| prior[id].principals.contains(owner),p);
+            }
+            attach_shared_symmetric(partitions,shared,Arc::clone(&owner),id,weight,tick,projections);
+            let ghost saved = crate::resident::InlineMembership::Shared(*shared);
+            assert forall|p:Arc<u64>| #[trigger] saved.contains(p) ==
+                (partitions@.contains_key(p) && partitions@[p].entries@.contains_key(id)) by {
+                linked_row(partitions@,id,|key:Arc<u64>| shared@.contains(key),p);
+            }
+            Ghost(saved)
+        },
     };
-    let clone_slot = |slot:&Option<Arc<u64>>| -> (out:Option<Arc<u64>>)
-        ensures out == *slot,
-    {
-        if let Some(owner) = slot { Some(Arc::clone(owner)) } else { None }
-    };
-    let inline = [clone_slot(&slots[0]),clone_slot(&slots[1]),clone_slot(&slots[2])];
-    assert(inline@ =~= slots@);
-    assert(prior[id].principals == crate::resident::InlineMembership::Inline(*slots));
-    assert forall|p:Arc<u64>| #[trigger] crate::resident::inline_contains(inline@,p) ==
-        (partitions@.contains_key(p) && partitions@[p].entries@.contains_key(id)) by {
-        linked_row(partitions@,id,|owner:Arc<u64>| prior[id].principals.contains(owner),p);
-    }
-    let updated = attach_symmetric(partitions,inline,Arc::clone(&owner),id,weight,tick,projections);
-    let ghost installed = updated;
-    *members = updated;
-    assert(physical@[id].principals == installed);
+    assert(physical@[id].principals == inverse);
+    assert(synchronized(partitions@,id,|p:Arc<u64>| inverse.contains(p)));
     proof { crate::resident::preserve_surviving_contents(prior,physical@,catalog@); }
     let resident = Arc::clone(&physical.get(&id).unwrap().record);
-    proof { linked_row(partitions@,id,|p:Arc<u64>| installed.contains(p),owner); }
+    proof { linked_row(partitions@,id,|p:Arc<u64>| physical@[id].principals.contains(p),owner); }
     let charges = crate::resident::charge_association(charged.1,associations,association_weight);
     (crate::resident::reuse_or_fetched(Some(resident),fetched),true,charges)
 }
