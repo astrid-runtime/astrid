@@ -3,6 +3,61 @@ use super::super::test_support::mounts::{PreparedIssue, issue};
 use super::super::{admin_request_method, request_authorization};
 use super::*;
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_restart_routes_retired_mount_management_to_the_fresh_registry() {
+    let (dir, kernel) = fixture().await;
+    let caller = PrincipalId::default();
+    let mountpoint = dir.path().join("mount");
+    let lease = issue(&kernel, &caller, &mountpoint).await.unwrap();
+    let revoke = super::super::test_support::dispatch_as_operator(
+        &kernel,
+        &caller,
+        AdminRequestKind::StorageMountRevoke {
+            mount_id: lease.mount_id,
+        },
+    )
+    .await;
+    assert_success(&revoke);
+    assert!(!kernel.storage_mounts.contains_key(&lease.mount_id));
+    let home = kernel.astrid_home.clone();
+    kernel.shutdown(None).await;
+    drop(kernel);
+
+    let workspace = dir.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let (reopened, _) = Kernel::boot_configured_in_home(
+        home,
+        astrid_core::SessionId::new(),
+        workspace,
+        std::collections::HashMap::new(),
+        astrid_core::dirs::WorkspaceLayout::default(),
+        |_| Ok(Default::default()),
+    )
+    .await
+    .unwrap();
+    let missing = format!("storage mount lease {} was not found", lease.mount_id);
+    for request in [
+        AdminRequestKind::StorageMountStatus {
+            mount_id: lease.mount_id,
+        },
+        AdminRequestKind::StorageMountSync {
+            mount_id: lease.mount_id,
+        },
+        AdminRequestKind::StorageMountRevoke {
+            mount_id: lease.mount_id,
+        },
+    ] {
+        let response =
+            super::super::test_support::dispatch_as_operator(&reopened, &caller, request).await;
+        assert!(
+            matches!(response,AdminResponseBody::Error(ref error) if error == &missing),
+            "{response:?}"
+        );
+    }
+    reopened.shutdown(None).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn disabling_and_deleting_a_requester_permanently_close_its_old_leases() {
     let (dir, kernel) = fixture().await;

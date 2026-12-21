@@ -96,7 +96,10 @@ pub(crate) async fn dispatch_as_operator(
         .auth
         .device_by_pubkey(&"ab".repeat(32))
         .expect("operator device must remain registered");
-    if matches!(&request, AdminRequestKind::StorageMountRevoke { .. }) {
+    if matches!(
+        &request,
+        AdminRequestKind::StorageMountSync { .. } | AdminRequestKind::StorageMountRevoke { .. }
+    ) {
         let context = super::request_authorization::AdminAuthorizationContext {
             caller,
             expected_uid: kernel.principal_directory.uid_for(caller).ok(),
