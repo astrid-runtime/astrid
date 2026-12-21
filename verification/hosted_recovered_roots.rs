@@ -39,6 +39,24 @@ pub(crate) open spec fn retained<P:Ord>(v:&Loaded<P>,image:Seq<u8>,index:Map<Obj
     &&& forall|k:ObjectId| #[trigger] v.known@.contains(k) ==> exists|p:P,s:Set<ObjectId>| h.contains_key(p) && #[trigger] journal_closure::admitted(&v.records,h[p].0.commit,s) && s.contains(k)
 }
 
+/// Sample the installed cold root through the production guarded root reader.
+pub(super) fn sample_cold_root<P: Ord,E>(
+    recovered: &Loaded<P>, owner: &P, acquired: Result<&BTreeMap<P,RootState>,E>,
+) -> (out: Result<Option<RootState>,E>)
+    requires obeys_cmp::<P>(), obeys_cmp_concrete_eq::<P>(),
+        acquired matches Ok(map) ==> btree_map_inv(map) && map@ == recovered.roots@,
+    ensures out == match acquired {
+        Err(error) => Err(error),
+        Ok(_) => Ok(recovered.roots@.get(*owner)),
+    },
+{
+    let read = |roots: &BTreeMap<P,RootState>, selected: &P| -> (out: Option<RootState>)
+        requires btree_map_inv(roots),
+        ensures out == roots@.get(*selected),
+    { crate::root_transition::published(roots,selected) };
+    crate::root_transition::read_guarded(owner,acquired,read)
+}
+
 /// Follow the recovered owner's exact commit through its owning state
 /// and KV links. The selected records all belong to the retained arena.
 pub(super) proof fn retained_system_kv_chain<P:Ord>(

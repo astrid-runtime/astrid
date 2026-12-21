@@ -146,8 +146,10 @@ def defects():
             Path("verification/hosted_mount_id_history.rs"),
             lambda text: replace_once(
                 text,
-                "    let selected_root = *roots.roots.get(&system).ok_or_else(|| missing_root.clone())?;",
-                "    let selected_root = recovered_root;",
+                "    crate::hosted_recovered_roots::sample_cold_root(\n"
+                "        roots, &system, Ok::<_, String>(&roots.roots),\n"
+                "    )?.ok_or(missing)",
+                "    Ok(expected)",
             ),
         ),
         (

@@ -724,12 +724,30 @@ fn retirement_receipt_binds_cold_management_lookup<M,H,I>(
     });
     let retired = receipt.mount_id();
     assert(retired == id);
+    let selected_root = require_cold_system_root(roots, system, recovered_root, missing_root.clone())?;
+    assert(selected_root == recovered_root);
     recovered_management_lookup(
-        retired, retired_sequence, namespace, recovered, roots, system, recovered_root,
+        retired, retired_sequence, namespace, recovered, roots, system, selected_root,
         missing_root, version, malformed_header, replay_error, chunked, file_version, maximum,
         checkpoint_error, reader, index, format, hash, identify, missing_row, malformed_row, inconsistent_row,
         admissions, missing, revoke_missing, stale,
     )
+}
+
+/// Require that the sampled System root is present before decoding its header.
+fn require_cold_system_root(
+    roots: &crate::hosted_recovered_roots::Loaded<u64>, system: u64,
+    expected: crate::RootState, missing: String,
+) -> (out: Result<crate::RootState,String>)
+    requires vstd::std_specs::btree::btree_map_inv(&roots.roots),
+        vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+        roots.roots@.contains_key(system) ==> roots.roots@[system] == expected,
+    ensures out == if roots.roots@.contains_key(system) { Ok(expected) } else { Err(missing) },
+        out matches Ok(root) ==> roots.roots@.contains_key(system) && root == roots.roots@[system],
+{
+    crate::hosted_recovered_roots::sample_cold_root(
+        roots, &system, Ok::<_, String>(&roots.roots),
+    )?.ok_or(missing)
 }
 
 // Verify recovered lookup independently of the checked retirement receipt.
