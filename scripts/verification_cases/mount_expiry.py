@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, LEASE_DEADLINE_SAMPLE, replace_once
 
 def consumer_defects():
     yield (
+        "mount reply encoding treats another connection as the issuer",
+        Path("verification/hosted_mount_refusal.rs"),
+        lambda source: replace_once(
+            source,
+            "    let (selected,bound) = mount_connection_reply_uses_exact_lease(connection,stream,issuing,reply)?;",
+            "    let (selected,bound) = mount_connection_reply_uses_exact_lease(issuing,stream,issuing,reply)?;",
+        ),
+    )
+    yield (
         "native mount connection accepts a reply issued to another lease",
         LEASE_CALLBACK,
         lambda source: replace_once(

@@ -422,4 +422,37 @@ fn mount_connection_reply_uses_exact_lease<R,S>(
 }
 
 
+// Serialization can only follow selection of the accepted stream.
+// Success keeps that stream paired with the frame for the issuing lease.
+fn encode_selected_mount_connection_reply<S,V1,V2>(
+    connection:u64, stream:S, issuing:u64,
+    reply:crate::mount_wire_reply::StorageFilesystemReply, stale:&str,
+    limit:usize, v1:V1, v2:V2,
+) -> (out:Option<Result<(S,crate::storage_callback::EncodedReply<u64>),crate::storage_callback::EncodeReplyError<u8>>>)
+    where V1:FnOnce(crate::mount_wire_reply::StorageFilesystemResponseV1)->Result<Vec<u8>,u8>,
+        V2:FnOnce(crate::mount_wire_reply::StorageFilesystemResponseV2)->Result<Vec<u8>,u8>,
+    requires connection == issuing ==> match reply {
+        crate::mount_wire_reply::StorageFilesystemReply::V1(frame) => v1.requires((frame,)),
+        crate::mount_wire_reply::StorageFilesystemReply::V2(frame) => v2.requires((frame,)),
+    },
+    ensures
+        out.is_some() == (connection == issuing),
+        out matches Some(Ok((chosen,encoded))) ==> chosen == stream
+            && encoded.lease == issuing
+            && encoded.requires_live == reply.needs_live_lease(stale)
+            && encoded.prefix@ == crate::storage_callback::frame_prefix(encoded.body@.len() as u32)
+            && match reply {
+                crate::mount_wire_reply::StorageFilesystemReply::V1(frame) => v1.ensures((frame,),Ok(encoded.body)),
+                crate::mount_wire_reply::StorageFilesystemReply::V2(frame) => v2.ensures((frame,),Ok(encoded.body)),
+            },
+{
+    let (selected,bound) = mount_connection_reply_uses_exact_lease(connection,stream,issuing,reply)?;
+    let encoded = crate::storage_callback::encode_reply_frame(bound,stale,v1,v2,limit);
+    Some(match encoded {
+        Ok(frame) => Ok((selected,frame)),
+        Err(error) => Err(error),
+    })
+}
+
+
 }
