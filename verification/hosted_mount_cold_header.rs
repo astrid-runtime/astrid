@@ -131,20 +131,61 @@ pub(super) fn walk_retained_projection<Check>(
     Ok((chain,Ghost(end)))
 }
 
-/// Build the cold projection with the storage replay engine and the same batch
-/// applicator used by native header recovery.
-pub(super) fn replay_cold_mount_projection<B,V,M,F,Chunk>(
-    owner: &u64, component: crate::ObjectId, chain: crate::delta_chain::Chain,
-    measure: M, recovered: &crate::hosted_recovered_roots::Loaded<u64>,
+/// Recompute checkpoint totals from retained pages before admitting replay.
+pub(super) fn measure_retained_checkpoint<F,Chunk>(
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>, tree: Option<crate::ObjectId>,
     version: crate::ObjectFormatVersion, chunked: crate::ObjectFormatVersion,
     validate: F, chunk: Chunk,
-) -> (out: Result<(crate::memo_projection::Projection<B>,V),crate::projection_recovery::Error<()>>)
+) -> (out: Result<crate::projection_recovery::Measured<(),()>, ()>)
+    where F: Fn(&[u8]) -> Result<(), ()> + Copy,
+        Chunk: Fn(crate::ObjectId,u64,&crate::ObjectRecord) -> Result<Vec<u8>, ()> + Copy,
+    requires vstd::std_specs::btree::btree_map_inv(&recovered.records),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        forall|address: &[u8]| #[trigger] validate.requires((address,)),
+        forall|id: crate::ObjectId,n: u64,r: &crate::ObjectRecord| #[trigger] chunk.requires((id,n,r)),
+    ensures out matches Ok(measured) ==> measured.root == tree
+        && (tree.is_none() ==> crate::delta_chain::zero(measured.totals)),
+{
+    use crate::{checkpoint_descent, checkpoint_summary, checkpoint_totals::NodeTotals};
+    let page = |_: (), id: crate::ObjectId|
+        -> (out: Result<((),checkpoint_descent::Loaded), ()>)
+        requires vstd::std_specs::btree::btree_map_inv(&recovered.records),
+            vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+            forall|address: &[u8]| #[trigger] validate.requires((address,)),
+    {
+        Ok(((),read_retained_checkpoint_page(recovered,id,version,validate)?))
+    };
+    let check = |slot: &crate::checkpoint_value::ValueSlot| -> (out: Result<(), ()>)
+        requires vstd::std_specs::btree::btree_map_inv(&recovered.records),
+            vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+            forall|id: crate::ObjectId,n: u64,r: &crate::ObjectRecord| #[trigger] chunk.requires((id,n,r)),
+    {
+        resolve_retained_checkpoint_slot(recovered,slot,version,chunked,chunk)?;
+        Ok(())
+    };
+    let totals = if let Some(root) = tree {
+        let summary = checkpoint_summary::validate_checkpoint((),root,page,check,
+            |_: crate::ObjectId, _: checkpoint_summary::PageValidationError<()>| ())
+            .map_err(|_| ())?;
+        summary.totals
+    } else {
+        NodeTotals { entries: 0, logical_bytes: 0, quota_bytes: 0 }
+    };
+    Ok(crate::projection_recovery::Measured { root: tree, totals, boundary: (), validation: () })
+}
+
+/// Build the cold projection with the storage replay engine and the same batch
+/// applicator used by native header recovery.
+pub(super) fn replay_cold_mount_projection<F,Chunk>(
+    owner: &u64, component: crate::ObjectId, chain: crate::delta_chain::Chain,
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>,
+    version: crate::ObjectFormatVersion, chunked: crate::ObjectFormatVersion,
+    validate: F, chunk: Chunk,
+) -> (out: Result<(crate::memo_projection::Projection<()>,()),crate::projection_recovery::Error<()>>)
     where
-        M: FnOnce(&u64,Option<crate::ObjectId>) -> Result<crate::projection_recovery::Measured<B,V>,()>,
         F: Fn(&[u8]) -> Result<(), ()> + Copy,
         Chunk: Fn(crate::ObjectId,u64,&crate::ObjectRecord) -> Result<Vec<u8>, ()> + Copy,
     requires
-        forall|tree: Option<crate::ObjectId>| #[trigger] measure.requires((owner,tree)),
         vstd::std_specs::btree::btree_map_inv(&recovered.records),
         vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
         forall|address: &[u8]| #[trigger] validate.requires((address,)),
@@ -189,6 +230,15 @@ pub(super) fn replay_cold_mount_projection<B,V,M,F,Chunk>(
     {
         crate::projection_recovery::apply_recovered_batch(state,tree,id,rows,totals,lookup,value,
             &|_: crate::ObjectId, _: crate::delta_totals::ApplyError<()>| ())
+    };
+    let measure = |_: &u64, tree: Option<crate::ObjectId>|
+        -> (out: Result<crate::projection_recovery::Measured<(),()>, ()>)
+        requires vstd::std_specs::btree::btree_map_inv(&recovered.records),
+            vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+            forall|address: &[u8]| #[trigger] validate.requires((address,)),
+            forall|id: crate::ObjectId,n: u64,r: &crate::ObjectRecord| #[trigger] chunk.requires((id,n,r)),
+    {
+        measure_retained_checkpoint(recovered,tree,version,chunked,validate,chunk)
     };
     crate::projection_recovery::replay_chain(owner,component,chain,measure,|_: &u64| (),apply)
 }

@@ -69,6 +69,15 @@ def defects():
             ),
         ),
         (
+            "cold checkpoint measurement returns an unrelated tree",
+            Path("verification/hosted_mount_cold_header.rs"),
+            lambda text: replace_once(
+                text,
+                "Measured { root: tree, totals, boundary: (), validation: () }",
+                "Measured { root: None, totals, boundary: (), validation: () }",
+            ),
+        ),
+        (
             "cold management panics on a recovered projection replay error",
             Path("verification/hosted_mount_cold_header.rs"),
             lambda text: replace_once(
