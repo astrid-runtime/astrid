@@ -606,11 +606,20 @@ fn restart_profile_allows(
     }
 }
 
+/// The observations for one cold-cache attempt, after taking the write guard.
+pub(super) struct RestartProfileLoad<'a> {
+    pub(super) profiles: std::collections::BTreeMap<u64,&'a RestartProfile<'a>>,
+    pub(super) loads: std::collections::BTreeMap<u64,u64>,
+    pub(super) ticket: u64,
+    pub(super) loaded: &'a RestartProfile<'a>,
+}
+
 /// Separate directory views for capture and the checks around policy.
 pub(super) struct RestartMountAdmission<'a> {
     pub(super) capture: RestartDirectory,
     pub(super) before_policy: RestartDirectory,
     pub(super) profiles: std::collections::BTreeMap<u64,&'a RestartProfile<'a>>,
+    pub(super) cache_miss: Option<RestartProfileLoad<'a>>,
     pub(super) retiring: bool,
     pub(super) after_policy: RestartDirectory,
     pub(super) denied: u8,
@@ -624,12 +633,30 @@ impl RestartMountAdmission<'_> {
             && vstd::std_specs::btree::btree_map_inv(&self.profiles)
             && (forall|caller:u64| #[trigger] self.profiles@.contains_key(caller)
                 ==> self.profiles@[caller].groups.ready())
+            && (self.cache_miss matches Some(miss) ==>
+                vstd::std_specs::btree::btree_map_inv(&miss.profiles)
+                && vstd::std_specs::btree::btree_map_inv(&miss.loads)
+                && miss.loaded.groups.ready()
+                && (forall|caller:u64| #[trigger] miss.profiles@.contains_key(caller)
+                    ==> miss.profiles@[caller].groups.ready()))
+    }
+
+    pub(super) open spec fn selected_profile(&self, caller: u64) -> Option<&RestartProfile<'_>> {
+        if self.profiles@.contains_key(caller) {
+            self.profiles@.get(caller)
+        } else {
+            match self.cache_miss {
+                Some(miss) if miss.loads@.get(caller) == Some(miss.ticket) =>
+                    Some(miss.profiles@.get(caller).unwrap_or(miss.loaded)),
+                _ => None,
+            }
+        }
     }
 
     pub(super) open spec fn permits(&self, session: RestartSession<'_>) -> bool {
         let (caller,transport_uid,device,generation) = session;
         let uid = if transport_uid.is_some() { transport_uid } else { self.capture@.get(caller) };
-        (self.profiles@.get(caller) matches Some(profile)
+        (self.selected_profile(caller) matches Some(profile)
             && profile.permits(device,generation))
             && !self.retiring && match uid {
             None => true,
@@ -673,11 +700,11 @@ fn restart_uid_is_bound(
 
 /// A fresh load keeps the first profile published for this caller. A retired
 /// load cannot contribute a profile even if the same caller has a new ticket.
-fn restart_publish_loaded_profile(
-    profiles: &std::collections::BTreeMap<u64,u64>,
+fn restart_publish_loaded_profile<P: Copy>(
+    profiles: &std::collections::BTreeMap<u64,P>,
     loads: &std::collections::BTreeMap<u64,u64>,
-    caller: u64, ticket: u64, loaded: u64,
-) -> (out: Option<u64>)
+    caller: u64, ticket: u64, loaded: P,
+) -> (out: Option<P>)
     requires
         vstd::std_specs::btree::btree_map_inv(profiles),
         vstd::std_specs::btree::btree_map_inv(loads),
@@ -688,7 +715,7 @@ fn restart_publish_loaded_profile(
 {
     profile_policy_snapshot::publish_current_profile(
         (profiles,loads),(caller,ticket),loaded,
-        |held: &(&std::collections::BTreeMap<u64,u64>,&std::collections::BTreeMap<u64,u64>),
+        |held: &(&std::collections::BTreeMap<u64,P>,&std::collections::BTreeMap<u64,u64>),
             load: &(u64,u64)| -> (current: bool)
             requires *held == (profiles,loads), *load == (caller,ticket),
             ensures current == (held.1@.get(load.0) == Some(load.1)),
@@ -705,8 +732,8 @@ fn restart_publish_loaded_profile(
                 Ghost(held.1@.get(load.0) == Some(load.1)),
             )
         },
-        |held: (&std::collections::BTreeMap<u64,u64>,&std::collections::BTreeMap<u64,u64>),
-            load: (u64,u64), candidate: u64| -> (selected: u64)
+        |held: (&std::collections::BTreeMap<u64,P>,&std::collections::BTreeMap<u64,u64>),
+            load: (u64,u64), candidate: P| -> (selected: P)
             requires held == (profiles,loads), load == (caller,ticket),
             ensures selected == held.0@.get(load.0).unwrap_or(candidate),
         {
@@ -716,7 +743,7 @@ fn restart_publish_loaded_profile(
             }
         },
         Ghost(loads@.get(caller) == Some(ticket)),
-        Ghost(|selected: u64| selected == profiles@.get(caller).unwrap_or(loaded)),
+        Ghost(|selected: P| selected == profiles@.get(caller).unwrap_or(loaded)),
     )
 }
 
@@ -745,7 +772,7 @@ fn admit_restart_mount(
             ensures valid == restart_binding_matches(expected,admission.before_policy@.get(*alias)),
         { restart_uid_is_bound(&admission.before_policy,alias,expected) },
     ) { return Err(admission.denied); }
-    let Some(profile) = profile_policy_snapshot::snapshot_cached_profile(
+    let hit = profile_policy_snapshot::snapshot_cached_profile(
         &admission.profiles,&caller,
         |held: &std::collections::BTreeMap<u64,&RestartProfile<'_>>, alias: &u64|
             -> (out: Option<&&RestartProfile<'_>>)
@@ -757,7 +784,17 @@ fn admit_restart_mount(
         { *found },
         Ghost(admission.profiles@.get(caller)),
         Ghost(|selected: &RestartProfile<'_>,retained: &RestartProfile<'_>| selected == retained),
-    ) else { return Err(admission.denied); };
+    );
+    let selected = match hit {
+        Some(profile) => Some(profile),
+        None => match &admission.cache_miss {
+            Some(miss) => restart_publish_loaded_profile(
+                &miss.profiles,&miss.loads,caller,miss.ticket,miss.loaded,
+            ),
+            None => None,
+        },
+    };
+    let Some(profile) = selected else { return Err(admission.denied); };
     let (profile,groups) = profile_policy_snapshot::bind_profile_groups(
         &profile,
         |resolved: &&RestartProfile<'_>| -> (retained: &RestartProfile<'_>)

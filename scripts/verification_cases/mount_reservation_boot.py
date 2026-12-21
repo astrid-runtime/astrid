@@ -8,6 +8,17 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart admission discards the cold-cache publication result",
+            Path("verification/hosted_mount_registry.rs"),
+            lambda text: replace_once(
+                text,
+                "            Some(miss) => restart_publish_loaded_profile(\n"
+                "                &miss.profiles,&miss.loads,caller,miss.ticket,miss.loaded,\n"
+                "            ),",
+                "            Some(_miss) => None,",
+            ),
+        ),
+        (
             "restart cache token match loses its checked identity result",
             Path("crates/astrid-capsule/src/profile_cache/policy_snapshot.rs"),
             lambda text: replace_once(
