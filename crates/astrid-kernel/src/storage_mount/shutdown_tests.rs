@@ -94,6 +94,61 @@ async fn listener_exit_waiter_ignores_values_until_sender_closure() {
 }
 
 #[tokio::test]
+async fn dropping_an_unpolled_listener_closes_its_own_exit_channel() {
+    let temporary = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let kernel = crate::test_kernel_with_home(home).await;
+    let caller = PrincipalId::default();
+    let lease = issue_lease(
+        &kernel,
+        caller.clone(),
+        true,
+        StorageProviderViewV1::Admin,
+        StorageFilesystemTargetV1::OwnerRoot,
+        StorageProviderAccessV1::ReadWrite,
+        "test-provider".to_owned(),
+        temporary.path().join("mount"),
+    )
+    .await
+    .unwrap();
+    let state = kernel.storage_mounts.observe(&lease.mount_id).unwrap();
+    let directory = temporary.path().join("unpolled");
+    astrid_core::platform_fs::ensure_private_directory(&directory).unwrap();
+    let path = directory.join("control.sock");
+    let socket = bind_private_listener(&directory, &path).unwrap();
+    let (exit, receiver) = watch::channel(());
+    let (peer_exit, peer_receiver) = watch::channel(());
+    let shutdown = state.shutdown_tx.subscribe();
+    let listener = serve_listener(
+        Arc::downgrade(&kernel),
+        MountedListener::new(Arc::clone(&state), socket, exit),
+        shutdown,
+    );
+    let mut wait = std::pin::pin!(observe_mount_listener_exit(Arc::clone(&state), receiver));
+    let mut peer_wait = std::pin::pin!(observe_mount_listener_exit((), peer_receiver));
+    std::future::poll_fn(|cx| {
+        assert!(wait.as_mut().poll(cx).is_pending());
+        assert!(peer_wait.as_mut().poll(cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    drop(listener);
+    let observed = tokio::time::timeout(std::time::Duration::from_secs(5), wait)
+        .await
+        .unwrap();
+    assert!(Arc::ptr_eq(&observed.into_lease(), &state));
+    std::future::poll_fn(|cx| {
+        assert!(peer_wait.as_mut().poll(cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    drop(peer_exit);
+    revoke_lease(&kernel, &caller, true, lease.mount_id)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn cancelled_mount_listener_drains_its_admitted_worker() {
     let temporary = tempfile::tempdir().unwrap();
     let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
