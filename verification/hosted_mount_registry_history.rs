@@ -697,8 +697,31 @@ fn registry_remove_under_owning_guard(
 ) -> (removed: bool)
     ensures removed == (registry == held_registry && *key == *observed_key && *selected == *observed),
 {
-    crate::mount_reservation::admits_registry_guard(registry == held_registry)
-        && registry_removal_checks_the_exact_key_and_allocation(key, observed_key, selected, observed)
+    let Some((table, guard)) = crate::mount_reservation::bind_registry_writer(
+        registry, held_registry,
+        |table: &u64, guard: &u64| -> (matches: bool) ensures matches == (*table == *guard)
+        { *table == *guard },
+        |table: u64, guard: u64| -> (binding: (u64, u64)) ensures binding == (table, guard)
+        { (table, guard) },
+    ) else {
+        return false;
+    };
+    crate::mount_retirement::remove_from_live_table(
+        &table, &guard, key, selected,
+        |checked_table: &u64, checked_guard: &u64, requested: &u128, lease: &u64| -> (removed: Option<u64>)
+            requires *checked_table == registry, *checked_guard == held_registry,
+                *requested == *key, *lease == *selected,
+            ensures removed == if *requested == *observed_key && *lease == *observed {
+                Some(*lease)
+            } else { None },
+        {
+            if registry_removal_checks_the_exact_key_and_allocation(requested, observed_key, lease, observed) {
+                Some(*lease)
+            } else {
+                None
+            }
+        },
+    )
 }
 
 // The production remove_if predicate admits precisely a same-key hit on the

@@ -75,11 +75,16 @@ impl LiveMounts {
         id: &StorageMountId,
         selected: &Lease,
     ) -> bool {
-        if !self.owns_guard(reservations) {
-            return false;
-        }
-        super::lease_authority::retirement::remove_from_live_table(
+        let Some((table, reservations)) = super::lease_authority::reservation::bind_registry_writer(
             self,
+            reservations,
+            |table, guard| guard.belongs_to(&table.reservations),
+            |table, guard| (table, guard),
+        ) else {
+            return false;
+        };
+        super::lease_authority::retirement::remove_from_live_table(
+            table,
             reservations,
             id,
             selected,
