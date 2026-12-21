@@ -474,6 +474,53 @@ fn route_retired_mount_event<'a, Stamp: Copy>(
     Ok(routed)
 }
 
+/// Admission samples supplied by the native management boundary.
+pub(super) struct RestartMountAdmission {
+    pub(super) directory_uid: Option<u64>,
+    pub(super) before_policy: bool,
+    pub(super) policy: Result<(),u8>,
+    pub(super) retiring: bool,
+    pub(super) after_policy: bool,
+    pub(super) denied: u8,
+}
+
+impl RestartMountAdmission {
+    pub(super) open spec fn permits(&self, transport_uid: Option<u64>) -> bool {
+        let uid = if transport_uid.is_some() { transport_uid } else { self.directory_uid };
+        (uid.is_none() || self.before_policy) && self.policy.is_ok()
+            && !self.retiring && (uid.is_none() || self.after_policy)
+    }
+}
+
+fn admit_restart_mount(
+    caller: u64, transport_uid: Option<u64>, admission: &RestartMountAdmission,
+) -> (out: Result<Option<u64>,u8>)
+    ensures out.is_ok() == admission.permits(transport_uid),
+        out matches Ok(uid) ==> uid == if transport_uid.is_some() {
+            transport_uid
+        } else { admission.directory_uid },
+{
+    use crate::management_caller_uid::{capture_mount,check,finish_management,mount_admission_uid};
+    let captured = capture_mount(true,&caller,transport_uid,
+        |alias: &u64| -> (out: Option<u64>)
+            requires *alias == caller,
+            ensures out == admission.directory_uid,
+        { admission.directory_uid },
+    );
+    let uid = mount_admission_uid(captured,transport_uid);
+    if !check(&caller,uid,
+        |_: &u64, _: u64| -> (valid: bool) ensures valid == admission.before_policy,
+        { admission.before_policy },
+    ) { return Err(admission.denied); }
+    admission.policy?;
+    let live = finish_management(&caller,uid,admission.retiring,
+        |_: &u64, _: u64| -> (valid: bool) ensures valid == admission.after_policy,
+        { admission.after_policy },
+    );
+    if live.is_err() { return Err(admission.denied); }
+    Ok(uid)
+}
+
 /// Read the watermark under inspected custody and pass it to the installed authority.
 pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
     system: u64,
@@ -482,7 +529,8 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
     claimed: bool, configured: Result<(),u8>, no_listener: u8,
     capture: Capture, root: Root, read: Read, old_id: &u128,
     actual_topic: &str, expected_topic: &str, requested: u128, wrong_route: u8,
-    session: (u64,u64), sequence: u64, subscribed: bool,
+    session: (u64,Option<u64>), sequence: u64, subscribed: bool,
+    admission: &RestartMountAdmission,
 ) -> (out: Result<(Option<(crate::RootState,(u64,u64))>,Option<u64>),u8>)
     where Capture: FnOnce(u64) -> Result<H,u8>,
         Root: FnOnce(&H) -> Option<crate::RootState>,
@@ -503,6 +551,7 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
         out matches Ok((watermark,row)) ==> row.is_none() && inspection.is_ok() && listener.is_ok()
             && claimed && configured.is_ok()
             && subscribed && actual_topic@ == expected_topic@ && requested == *old_id
+            && admission.permits(session.1)
             && (recovery matches Ok(store) && store.roots@.contains_key(system)
             && (watermark matches Some((selected,floor)) ==> store.history@.contains_key(system)
             && selected == store.history@[system].0
@@ -539,15 +588,16 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
         |selected: RecoveredAuthority, _: u64, _: (), _: ()|
             -> (out: Result<(RecoveredWatermark,Option<u64>),u8>)
             requires selected == installed,
-            ensures out == if subscribed && actual_topic@ == expected_topic@ && requested == *old_id {
-                Ok((selected.2,None))
-            } else { Err(wrong_route) },
+            ensures out.is_ok() == (subscribed && actual_topic@ == expected_topic@
+                && requested == *old_id && admission.permits(session.1)),
+                out.is_ok() ==> out == Ok((selected.2,None)),
         {
             let Ok((mount_id,stamp,delivered)) = route_retired_mount_event(
                 actual_topic,expected_topic,requested,&session,sequence,subscribed,wrong_route,
             ) else { return Err(wrong_route); };
             assert(stamp == session && delivered == sequence);
             if mount_id != *old_id { return Err(wrong_route); }
+            admit_restart_mount(stamp.0,stamp.1,admission)?;
             first_lookup_on_fresh_authority(selected,&mount_id)
         },
     );

@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "retired mount request skips authenticated caller admission",
+            Path("verification/hosted_mount_registry.rs"),
+            lambda text: replace_once(
+                text,
+                "            admit_restart_mount(stamp.0,stamp.1,admission)?;\n",
+                "",
+            ),
+        ),
+        (
             "retired mount request ignores subscription selection",
             Path("verification/hosted_mount_registry.rs"),
             lambda text: replace_once(
