@@ -34,21 +34,17 @@ pub(crate) fn remove_from_live_table<Table, G, I, L, Remove, SameKey, SameLease>
 
 /// Check and consume one occupied entry while its shard remains exclusively held.
 pub(crate) fn remove_occupied_registry_entry<Entry, Row, Inspect, Remove>(
-    occupied: Option<Entry>, inspect: Inspect, remove: Remove,
-) -> (out: Option<Row>)
+    occupied: Entry, inspect: Inspect, remove: Remove,
+) -> (out: Result<Row,Entry>)
     where Inspect: FnOnce(&Entry) -> bool, Remove: FnOnce(Entry) -> Row,
-    requires occupied matches Some(entry) ==> inspect.requires((&entry,))
-        && (inspect.ensures((&entry,), true) ==> remove.requires((entry,))),
-    ensures match occupied {
-        None => out.is_none(),
-        Some(entry) => match out {
-            Some(row) => inspect.ensures((&entry,), true) && remove.ensures((entry,), row),
-            None => inspect.ensures((&entry,), false),
-        },
+    requires inspect.requires((&occupied,)),
+        inspect.ensures((&occupied,), true) ==> remove.requires((occupied,)),
+    ensures match out {
+        Ok(row) => inspect.ensures((&occupied,), true) && remove.ensures((occupied,), row),
+        Err(entry) => entry == occupied && inspect.ensures((&occupied,), false),
     },
 {
-    let entry = occupied?;
-    if inspect(&entry) { Some(remove(entry)) } else { None }
+    if inspect(&occupied) { Ok(remove(occupied)) } else { Err(occupied) }
 }
 
 /// Authorize removal only for the requested key and selected allocation.

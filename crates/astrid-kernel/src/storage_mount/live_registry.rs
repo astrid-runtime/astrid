@@ -120,9 +120,8 @@ impl LiveMounts {
                 use super::lease_authority::retirement::{
                     matches_registry_removal, remove_occupied_registry_entry,
                 };
-                let occupied = match table.entries.entry(*key) {
-                    Entry::Occupied(entry) => Some(entry),
-                    Entry::Vacant(_) => None,
+                let Entry::Occupied(occupied) = table.entries.entry(*key) else {
+                    return None;
                 };
                 remove_occupied_registry_entry(
                     occupied,
@@ -138,6 +137,7 @@ impl LiveMounts {
                     },
                     dashmap::mapref::entry::OccupiedEntry::remove_entry,
                 )
+                .ok()
             },
             PartialEq::eq,
             Arc::ptr_eq,

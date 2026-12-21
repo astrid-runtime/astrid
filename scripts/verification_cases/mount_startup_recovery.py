@@ -591,8 +591,8 @@ def defects():
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement_row.rs"),
         lambda text: replace_once(
             text,
-            "    if inspect(&entry) { Some(remove(entry)) } else { None }",
-            "    Some(remove(entry))",
+            "    if inspect(&occupied) { Ok(remove(occupied)) } else { Err(occupied) }",
+            "    Ok(remove(occupied))",
         ),
     )
     yield (

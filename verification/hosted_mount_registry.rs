@@ -3,51 +3,6 @@ use vstd::prelude::*;
 
 verus! {
 
-/// Model the native conditional removal while the owning writer is borrowed.
-fn remove_selected_registry_slot(
-    registry:&u64,guard:&u64,id:&u128,selected:&u64,observed:Option<(&u128,u64)>,
-) -> (out:bool)
-    ensures out == (*registry == *guard && (observed matches Some((key,row)) && *key == *id && row == *selected)),
-{
-    use crate::mount_reservation::bind_registry_writer;
-    use crate::mount_retirement::{matches_registry_removal,remove_from_live_table};
-    let Some((table,locked)) = bind_registry_writer(
-        registry,guard,
-        |table:&&u64,held:&&u64| -> (same:bool) ensures same == (**table == **held),
-        {**table == **held},
-        |table:&u64,held:&u64| -> (bound:(&u64,&u64)) ensures bound == (table,held),
-        {(table,held)},
-    ) else {return false;};
-    remove_from_live_table(table,locked,id,selected,
-        |table:&u64,held:&u64,key:&u128,lease:&u64| -> (row:Option<(u128,u64)>)
-            requires (*table,*held) == (*registry,*guard),*key == *id,*lease == *selected,
-            ensures row == if observed matches Some((actual,row)) && *actual == *key && row == *lease
-                {Some((*key,*lease))} else {None},
-        {
-            crate::mount_retirement::remove_occupied_registry_entry(
-                observed,
-                |entry: &(&u128,u64)| -> (matched: bool)
-                    ensures matched == (*entry.0 == *key && entry.1 == *lease),
-                {
-                    matches_registry_removal(key,entry.0,lease,&entry.1,
-                        |wanted:&u128,actual:&u128| -> (same:bool) ensures same == (*wanted == *actual),
-                        { *wanted == *actual },
-                        |wanted:&u64,actual:&u64| -> (same:bool) ensures same == (*wanted == *actual),
-                        { *wanted == *actual },
-                    )
-                },
-                |entry: (&u128,u64)| -> (removed: (u128,u64))
-                    ensures removed == (*entry.0,entry.1),
-                { (*entry.0,entry.1) },
-            )
-        },
-        |wanted:&u128, actual:&u128| -> (same:bool) ensures same == (*wanted == *actual),
-        { *wanted == *actual },
-        |wanted:&u64, actual:&u64| -> (same:bool) ensures same == (*wanted == *actual),
-        { *wanted == *actual },
-    )
-}
-
 /// A returned row confirms removal only for the requested key and allocation.
 fn confirm_removed_registry_row(
     key: u128, lease: u64, returned: Option<(u128,u64)>,
@@ -66,30 +21,66 @@ fn confirm_removed_registry_row(
     )
 }
 
-/// Reflect the exact conditional removal into the ordered map model.
+/// Carry the table and the returned row through the same checked entry consumption.
 fn remove_selected_registry_map(
-    entries:&mut std::collections::BTreeMap<u128,u64>,registry:&u64,guard:&u64,
-    id:&u128,selected:&u64,
-) -> (removed:bool)
-    requires vstd::std_specs::btree::btree_map_inv(old(entries)),
+    entries: std::collections::BTreeMap<u128,u64>, registry: &u64, guard: &u64,
+    id: &u128, selected: &u64,
+) -> (out: (std::collections::BTreeMap<u128,u64>,bool))
+    requires vstd::std_specs::btree::btree_map_inv(&entries),
         vstd::laws_cmp::obeys_cmp::<u128>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u128>(),
-    ensures vstd::std_specs::btree::btree_map_inv(final(entries)),
-        removed == (*registry == *guard && old(entries)@.get(*id) == Some(*selected)),
-        final(entries)@ == if removed {old(entries)@.remove(*id)} else {old(entries)@},
-        forall|key:u128| key != *id ==> #[trigger] final(entries)@.get(key) == old(entries)@.get(key),
+    ensures vstd::std_specs::btree::btree_map_inv(&out.0),
+        out.1 == (*registry == *guard && entries@.get(*id) == Some(*selected)),
+        out.0@ == if out.1 {entries@.remove(*id)} else {entries@},
+        forall|key:u128| key != *id ==> #[trigger] out.0@.get(key) == entries@.get(key),
 {
-    let row = match entries.get(id) {Some(row) => Some(*row),None => None};
-    assert(row == old(entries)@.get(*id));
-    let remove = remove_selected_registry_slot(registry,guard,id,selected,
-        if let Some(row) = row {Some((id,row))} else {None});
-    if remove {
-        let _removed = entries.remove(id);
-    }
+    use std::collections::BTreeMap;
+    use crate::mount_retirement::{matches_registry_removal,remove_occupied_registry_entry};
+    use vstd::std_specs::btree::btree_map_inv;
+    let owns = crate::mount_reservation::owns_registry_guard(
+        registry, guard,
+        |table: &u64, held: &u64| -> (same: bool) ensures same == (*table == *held),
+        { *table == *held },
+    );
+    if !owns { return (entries,false); }
+    let Some(row) = entries.get(id).copied() else {
+        return (entries,false);
+    };
+    let ghost before = entries@;
+    assert(before.get(*id) == Some(row));
+    let occupied = (entries,*id,row);
+    let removal = remove_occupied_registry_entry(
+        occupied,
+        |entry: &(BTreeMap<u128,u64>,u128,u64)| -> (matched: bool)
+            ensures matched == (entry.1 == *id && entry.2 == *selected),
+        {
+            matches_registry_removal(id,&entry.1,selected,&entry.2,
+                |wanted:&u128,actual:&u128| -> (same:bool) ensures same == (*wanted == *actual),
+                { *wanted == *actual },
+                |wanted:&u64,actual:&u64| -> (same:bool) ensures same == (*wanted == *actual),
+                { *wanted == *actual },
+            )
+        },
+        |entry: (BTreeMap<u128,u64>,u128,u64)|
+            -> (removed: (BTreeMap<u128,u64>,(u128,u64)))
+            requires btree_map_inv(&entry.0), entry.0@ == before, before.get(entry.1) == Some(entry.2),
+            ensures btree_map_inv(&removed.0), removed.0@ == before.remove(entry.1),
+                removed.1 == (entry.1,entry.2),
+        {
+            let (mut table,key,_) = entry;
+            let row = table.remove(&key).unwrap();
+            (table,(key,row))
+        },
+    );
+    let (table, returned) = match removal {
+        Ok((table,row)) => (table,Some(row)),
+        Err((table,_,_)) => (table,None),
+    };
+    let confirmed = confirm_removed_registry_row(*id,*selected,returned);
     proof {
         assert forall|key:u128| key != *id implies
-            #[trigger] final(entries)@.get(key) == old(entries)@.get(key) by {}
+            #[trigger] table@.get(key) == before.get(key) by {}
     }
-    remove
+    (table,confirmed)
 }
 
 /// Confirm absence by looking up the same key in the returned map state.
@@ -108,15 +99,14 @@ pub(super) fn remove_and_confirm_registry_map(
     use vstd::std_specs::btree::btree_map_inv;
     let (table, confirmation) = crate::mount_retirement::confirm_registry_transition(
         entries, guard, id, selected,
-        |mut current: BTreeMap<u128,u64>, held: &u64, key: &u128, lease: &u64|
+        |current: BTreeMap<u128,u64>, held: &u64, key: &u128, lease: &u64|
             -> (step: (BTreeMap<u128,u64>,bool))
             requires current == entries, held == guard, key == id, lease == selected,
             ensures btree_map_inv(&step.0),
                 step.1 == (*registry == *held && current@.get(*key) == Some(*lease)),
                 step.0@ == if step.1 {current@.remove(*key)} else {current@},
         {
-            let removed = remove_selected_registry_map(&mut current, registry, held, key, lease);
-            (current, removed)
+            remove_selected_registry_map(current, registry, held, key, lease)
         },
         |next: &BTreeMap<u128,u64>, held: &u64, key: &u128| -> (absent: bool)
             requires btree_map_inv(next),
