@@ -184,6 +184,31 @@ proof fn mount_shards_cover_live_registry<L>(
     assert(mount_shard_keys(shards) =~= live.dom());
 }
 
+// The same collector used by LiveMounts retains the first allocation
+// and rejects an inconsistent or repeated row before cloning its lease.
+fn checked_mount_snapshot_retains_only_the_first_row<L: Copy>(
+    key: u128, issuing_key: u128, lease: L, repeated: L,
+) -> (out: Option<Vec<(u128, L)>>)
+    ensures if issuing_key == key {
+        out matches Some(rows) && rows@ == seq![(key, lease)]
+    } else {
+        out.is_none()
+    },
+{
+    let mut rows = crate::mount_shutdown::SnapshotRows::new(1);
+    let accepted = rows.retain(key, key, issuing_key, || -> (out: L)
+        ensures out == lease { lease });
+    if accepted {
+        assert(rows.rows() =~= seq![(key, lease)]);
+        assert(rows.keys().contains(key));
+        let duplicate = rows.retain(key, key, key, || -> (out: L)
+            requires false,
+            ensures out == repeated { repeated });
+        assert(!duplicate);
+    }
+    rows.finish()
+}
+
 // Snapshot collection is allowed only after the same lifecycle has
 // drained and the snapshot adapter accepts its table's reservation guard.
 fn select_guarded_shutdown_mounts<L: Copy, Seal: Fn(&L)>(

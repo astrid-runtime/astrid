@@ -1,5 +1,9 @@
 //! Seal the complete mount snapshot before handing it to async retirement.
+#[cfg(any(not(target_family = "wasm"), verus_keep_ghost))]
+use std::collections::HashSet;
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::hash::{group_hash_axioms, hash_set_inv};
 
 verus! {
 
@@ -335,7 +339,70 @@ pub(crate) fn prepare_retirement<L, Seal: Fn(&L)>(
     SealedSnapshot { leases: seal_snapshot(leases, seal) }
 }
 
+/// Collect unique keyed allocations from one guarded registry traversal.
+#[cfg(any(not(target_family = "wasm"), verus_keep_ghost))]
+pub(crate) struct SnapshotRows<K, L> {
+    keys: HashSet<u128>,
+    rows: Vec<(K, L)>,
+    expected: usize,
+}
+
+#[cfg(any(not(target_family = "wasm"), verus_keep_ghost))]
+impl<K, L> SnapshotRows<K, L> {
+    pub(crate) closed spec fn rows(&self) -> Seq<(K, L)> { self.rows@ }
+
+    pub(crate) closed spec fn keys(&self) -> Set<u128> { self.keys@ }
+
+    pub(crate) closed spec fn expected(&self) -> usize { self.expected }
+
+    pub(crate) closed spec fn valid(&self) -> bool {
+        hash_set_inv(&self.keys) && self.rows@.len() == self.keys@.len()
+    }
+
+    pub(crate) fn new(expected: usize) -> (out: Self)
+        ensures out.valid(), out.rows().len() == 0, out.keys().is_empty(), out.expected() == expected,
+    {
+        Self { keys: HashSet::with_capacity(expected), rows: Vec::with_capacity(expected), expected }
+    }
+
+    /// Reject a mismatched issuing key or duplicate before retaining the lease.
+    pub(crate) fn retain<Keep: FnOnce() -> L>(
+        &mut self, key: K, identity: u128, issuing_identity: u128, keep: Keep,
+    ) -> (accepted: bool)
+        requires old(self).valid(), identity == issuing_identity && !old(self).keys().contains(identity)
+            ==> keep.requires(()),
+        ensures
+            final(self).valid(), final(self).expected() == old(self).expected(),
+            accepted == (identity == issuing_identity && !old(self).keys().contains(identity)),
+            !accepted ==> final(self).rows() == old(self).rows() && final(self).keys() == old(self).keys(),
+            accepted ==> final(self).keys() == old(self).keys().insert(identity)
+                && final(self).rows().len() == old(self).rows().len() + 1
+                && final(self).rows().drop_last() == old(self).rows()
+                && final(self).rows().last().0 == key
+                && keep.ensures((), final(self).rows().last().1),
+    {
+        broadcast use group_hash_axioms;
+        if identity != issuing_identity || !self.keys.insert(identity) {
+            return false;
+        }
+        let value = keep();
+        assert(keep.ensures((), value));
+        self.rows.push((key, value));
+        assert(self.rows@.last() == (key, value));
+        assert(self.rows@.drop_last() =~= old(self).rows());
+        true
+    }
+
+    pub(crate) fn finish(self) -> (out: Option<Vec<(K, L)>>)
+        ensures out.is_some() == (self.rows().len() == self.expected()),
+            out matches Some(rows) ==> rows@ == self.rows(),
+    {
+        finish_snapshot_rows(self.rows, self.expected)
+    }
+}
+
 /// A guarded snapshot is usable only when its count matches the table count.
+#[cfg(any(not(target_family = "wasm"), verus_keep_ghost))]
 pub(crate) fn finish_snapshot_rows<Row>(rows: Vec<Row>, expected: usize) -> (out: Option<Vec<Row>>)
     ensures out == if rows@.len() == expected { Some(rows) } else { None },
 {

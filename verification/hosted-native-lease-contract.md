@@ -89,8 +89,11 @@ kernel gate before collecting the live lease snapshot. The native registry
 uses the reservation lock for publication, removal and snapshot iteration.
 The snapshot adapter requires a guard from that table's reservation lock.
 Shutdown and requester retirement refuse a foreign guard before using
-a snapshot. Under the owning guard, the adapter retains each observed
-allocation before releasing the table iteration.
+a snapshot. Under the owning guard, the native traversal passes the row's
+key and its lease's issuing identity to the checked collector. That
+collector rejects a mismatch or repeated identity before cloning the
+allocation, preserves the exact retained row, and refuses a final count
+mismatch.
 DashMap computes its length by summing the lengths read from each shard.
 The reservation guard excludes both registry mutation sites during those
 reads and the subsequent iteration. The shutdown theorem projects the

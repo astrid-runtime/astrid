@@ -56,18 +56,21 @@ impl LiveMounts {
             guard,
             |table, guard| guard.belongs_to(&table.reservations),
             |table, _guard| {
-                let expected = table.entries.len();
-                let mut keys = std::collections::HashSet::with_capacity(expected);
-                let mut rows = Vec::with_capacity(expected);
+                let mut rows =
+                    super::lease_authority::shutdown::SnapshotRows::new(table.entries.len());
                 for entry in &table.entries {
                     let key = *entry.key();
                     let lease = entry.value();
-                    if key != lease.issued.scope.id || !keys.insert(key) {
+                    if !rows.retain(
+                        key,
+                        key.as_uuid().as_u128(),
+                        lease.issued.scope.id.as_uuid().as_u128(),
+                        || Arc::clone(lease),
+                    ) {
                         return None;
                     }
-                    rows.push((key, Arc::clone(lease)));
                 }
-                super::lease_authority::shutdown::finish_snapshot_rows(rows, expected)
+                rows.finish()
             },
         )
         .flatten()
