@@ -242,17 +242,26 @@ fn recovered_mount_authority_keeps_the_inspected_store(
         |run:&u64| -> (out:Result<u64,u8>)
             requires *run == home, ensures out == listener, {listener},
     )?;
-    let tables = crate::storage_lease_requester::initialize_fresh_tables(
-        || -> (out:()) ensures out == (), {()},
-        || -> (out:std::collections::BTreeMap<u128,u64>)
-            ensures vstd::std_specs::btree::btree_map_inv(&out),out@ == Map::empty(),
-        {std::collections::BTreeMap::new()},
-        |_:&()| -> (out:bool) ensures out, {true},
-        |table:&std::collections::BTreeMap<u128,u64>| -> (out:bool)
-            requires vstd::std_specs::btree::btree_map_inv(table), ensures out == table@.is_empty(),
-        {table.is_empty()},
+    let (published,first) = first_lookup_on_fresh_authority(watermark,first_key)?;
+    Ok((store,held,endpoint,published,first))
+}
+
+fn first_lookup_on_fresh_authority<W>(
+    watermark: W, first_key: &u128,
+) -> (out: Result<(W,Option<u64>),u8>)
+    requires vstd::laws_cmp::obeys_cmp::<u128>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u128>(),
+    ensures out == Ok((watermark,None)),
+{
+    let empty_live = std::collections::BTreeMap::<u128,u64>::new();
+    let pending_empty = |_:&()| -> (out:bool) ensures out, {true};
+    let live_empty = |table:&std::collections::BTreeMap<u128,u64>| -> (out:bool)
+        requires vstd::std_specs::btree::btree_map_inv(table), ensures out == table@.is_empty(),
+    {table.is_empty()};
+    let ghost initial_live = empty_live;
+    let tables = crate::storage_lease_requester::confirm_fresh_tables(
+        (),empty_live,pending_empty,live_empty,
     );
-    assert(tables.is_some());
+    assert(tables == Some(((),initial_live)));
     let (_,live,published) = crate::storage_lease_requester::bind_fresh_mount_authority(
         tables.ok_or(255u8),watermark,
     )?;
@@ -265,7 +274,7 @@ fn recovered_mount_authority_keeps_the_inspected_store(
         {match table.get(key) {Some(row) => Some(*row),None => None}},
         |_:u64| -> (out:Result<u64,u8>) requires false, {Err(255u8)},
     )?;
-    Ok((store,held,endpoint,published,first))
+    Ok((published,first))
 }
 
 /// Admit no management effect from the first lookup on the installed boot registry.
@@ -365,6 +374,55 @@ fn boot_watermark_from_captured_owner_point<H,Capture,Root,Read>(
             && crate::mount_watermark_codec::decoded_mount_watermark(bytes@) == Some(floor));
     }
     Ok(Some((installed,floor)))
+}
+
+/// Read the watermark under inspected custody and pass it to the installed authority.
+fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
+    system: u64,
+    recovery: Result<&crate::hosted_recovered_roots::Loaded<u64>,u8>,
+    custody: u64, home: u64, inspection: Result<(),u8>, listener: Result<u64,u8>,
+    capture: Capture, root: Root, read: Read, old_id: &u128,
+) -> (out: Result<(Option<(crate::RootState,(u64,u64))>,Option<u64>),u8>)
+    where Capture: FnOnce(u64) -> Result<H,u8>,
+        Root: FnOnce(&H) -> Option<crate::RootState>,
+        Read: FnOnce(&H,&[u8]) -> Result<Option<Vec<u8>>,u8>,
+    requires vstd::laws_cmp::obeys_cmp::<u64>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+        vstd::laws_cmp::obeys_cmp::<u128>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u128>(),
+        recovery matches Ok(store) ==> vstd::std_specs::btree::btree_map_inv(&store.roots),
+        recovery matches Ok(store) ==> (forall|owner:u64| #[trigger] store.roots@.contains_key(owner)
+            ==> store.history@.contains_key(owner) && store.roots@[owner] == store.history@[owner].0),
+        capture.requires((system,)),
+        forall|h:&H| #[trigger] capture.ensures((system,),Ok(*h)) ==> root.requires((h,)),
+        forall|h:&H,k:&[u8]| k@ == crate::hosted_mount_generation::mount_watermark_address()
+            ==> #[trigger] read.requires((h,k)),
+    ensures recovery matches Err(error) ==> out == Err(error),
+        recovery.is_ok() && (inspection is Err) ==> out == Err(inspection->Err_0),
+        recovery matches Ok(store) && inspection.is_ok() && !store.roots@.contains_key(system)
+            ==> out == Err(252u8),
+        out matches Ok((watermark,row)) ==> row.is_none() && inspection.is_ok() && listener.is_ok()
+            && (recovery matches Ok(store) && store.roots@.contains_key(system)
+            && (watermark matches Some((selected,floor)) ==> store.history@.contains_key(system)
+            && selected == store.history@[system].0
+            && exists|h:&H,k:&[u8],bytes:Vec<u8>|
+                #[trigger] capture.ensures((system,),Ok(*h))
+                && root.ensures((h,),Some(selected))
+                && k@ == crate::hosted_mount_generation::mount_watermark_address()
+                && #[trigger] read.ensures((h,k),Ok(Some(bytes)))
+                && crate::mount_watermark_codec::decoded_mount_watermark(bytes@) == Some(floor))),
+{
+    let inspected = crate::native_recovered_store::recover_for_listener(
+        recovery, custody, home,
+        |_: &u64, _: &u64| -> (out: Result<(),u8>) ensures out == inspection, {inspection},
+    )?;
+    let store = *inspected.store();
+    assert(recovery == Ok(store));
+    assert forall|owner:u64| #[trigger] store.roots@.contains_key(owner)
+        implies store.history@.contains_key(owner) && store.roots@[owner] == store.history@[owner].0 by {};
+    let sample = boot_watermark_from_captured_owner_point(system,store,capture,root,read);
+    let (_,_,_,watermark) = inspected.with_observation(sample)?.bind(
+        |_: &u64| -> (out: Result<u64,u8>) ensures out == listener, {listener},
+    )?;
+    first_lookup_on_fresh_authority(watermark,old_id)
 }
 
 }
