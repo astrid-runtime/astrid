@@ -45,8 +45,8 @@ def defects():
             Path("verification/hosted_mount_id_history.rs"),
             lambda text: replace_once(
                 text,
-                "    let captured = capture(selected_root, component);",
-                "    let captured = capture(selected_root, selected_root.commit);",
+                "    capture(root, component)\n}",
+                "    capture(root, root.commit)\n}",
             ),
         ),
         (
@@ -91,7 +91,7 @@ def defects():
         ),
         (
             "cold management accepts the wrong recovered mount namespace",
-            Path("verification/hosted_mount_id_history.rs"),
+            Path("verification/hosted_mount_boot_recovery.rs"),
             lambda text: replace_once(
                 text,
                 "    if observed_namespace != namespace || observed_sequence != recovered {",

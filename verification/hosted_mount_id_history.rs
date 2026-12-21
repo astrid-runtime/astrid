@@ -552,7 +552,7 @@ pub(super) fn publish_mount_history_without_reviving_retired_id(
 
 // Use the live-table lookup and management selectors after arbitrary
 // replacement publications beyond the recovered mount watermark.
-fn cold_mount_publications_refuse_retired_management(
+pub(super) fn cold_mount_publications_refuse_retired_management(
     retired: u128, retired_sequence: u64, recovered: u64,
     admissions: &[(u64, u128, u64, bool)],
     missing: String, revoke_missing: String, stale: String,
@@ -594,7 +594,7 @@ spec fn projected_restart_row(
     }
 }
 
-spec fn restart_row_bytes(row: Result<Option<Vec<u8>>, String>) -> Result<Option<Seq<u8>>, String> {
+pub(super) open spec fn restart_row_bytes(row: Result<Option<Vec<u8>>, String>) -> Result<Option<Seq<u8>>, String> {
     match row {
         Err(error) => Err(error),
         Ok(None) => Ok(None),
@@ -602,7 +602,7 @@ spec fn restart_row_bytes(row: Result<Option<Vec<u8>>, String>) -> Result<Option
     }
 }
 
-spec fn restart_lookup_outcome(
+pub(super) open spec fn restart_lookup_outcome(
     row: Result<Option<Seq<u8>>, String>, namespace: u64, recovered: u64,
     missing_row: String, malformed_row: String, inconsistent_row: String,
     missing: String, revoke_missing: String,
@@ -625,6 +625,20 @@ struct ColdMountHeader<'a> {
     root: crate::RootState,
     component: crate::ObjectId,
     overlay: &'a crate::overlay::OverlayMap,
+}
+
+fn capture_cold_mount_header<'a, Capture>(
+    root: crate::RootState, component: crate::ObjectId, capture: Capture,
+    Ghost(overlay): Ghost<&'a crate::overlay::OverlayMap>,
+) -> (header: ColdMountHeader<'a>)
+    where Capture: FnOnce(crate::RootState, crate::ObjectId) -> ColdMountHeader<'a>,
+    requires capture.requires((root, component)),
+        forall|value: ColdMountHeader<'a>| #[trigger] capture.ensures((root, component), value)
+            ==> value.root == root && value.component == component && value.overlay == overlay,
+    ensures capture.ensures((root, component), header),
+        header.root == root, header.component == component, header.overlay == overlay,
+{
+    capture(root, component)
 }
 
 fn read_cold_projected_watermark<'a, Read>(
@@ -771,47 +785,17 @@ fn retirement_receipt_binds_cold_management_lookup<'a, Capture, Read>(
     }
     let key = crate::encoding::composite(b"system:control:mount-watermark", b"sequence-v1");
     assert(key@ == crate::hosted_mount_generation::mount_watermark_address());
-    let captured = capture(selected_root, component);
+    let captured = capture_cold_mount_header(selected_root, component, capture, Ghost(overlay));
     assert(capture.ensures((recovered_root, component), captured));
     assert(captured.overlay == overlay);
     let observed = read_cold_projected_watermark(
         &captured, key.as_slice(), read, Ghost(checkpoint_row),
     );
     assert(restart_row_bytes(observed) == projected_restart_row(overlay, checkpoint_row));
-    cold_lookup_from_projected_row(
+    crate::hosted_mount_boot_recovery::cold_lookup_from_projected_row(
         observed, retired, retired_sequence, namespace, recovered, admissions,
         missing_row, malformed_row, inconsistent_row, missing, revoke_missing, stale,
     )
-}
-
-fn cold_lookup_from_projected_row(
-    observed: Result<Option<Vec<u8>>, String>,
-    retired: u128, retired_sequence: u64, namespace: u64, recovered: u64,
-    admissions: &[(u64, u128, u64, bool)],
-    missing_row: String, malformed_row: String, inconsistent_row: String,
-    missing: String, revoke_missing: String, stale: String,
-) -> (out: Result<(Result<u64, String>, Result<u64, String>), String>)
-    requires
-        retired_sequence <= recovered,
-        (retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62) == retired_sequence as u128,
-        forall|i: int| 0 <= i < admissions.len() ==>
-            recovered < admissions@[i].0
-            && ((admissions@[i].1 & 0x3fff_ffff_ffff_ffff)
-                | (((admissions@[i].1 >> 64) & 3) << 62)) == admissions@[i].0 as u128,
-    ensures out == restart_lookup_outcome(
-        restart_row_bytes(observed), namespace, recovered, missing_row, malformed_row,
-        inconsistent_row, missing, revoke_missing,
-    ),
-{
-    let (observed_namespace, observed_sequence) =
-        crate::mount_watermark_codec::decode_mount_watermark_observation(observed, malformed_row)?
-            .ok_or(missing_row)?;
-    if observed_namespace != namespace || observed_sequence != recovered {
-        return Err(inconsistent_row);
-    }
-    Ok(cold_mount_publications_refuse_retired_management(
-        retired, retired_sequence, observed_sequence, admissions, missing, revoke_missing, stale,
-    ))
 }
 
 // A recovered allocator advances past the retired sequence on every

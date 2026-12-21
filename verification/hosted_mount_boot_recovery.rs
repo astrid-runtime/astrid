@@ -962,4 +962,34 @@ pub(crate) fn fresh_mount_ingress_denies_retired_sync(
     )
 }
 
+pub(super) fn cold_lookup_from_projected_row(
+    observed: Result<Option<Vec<u8>>, String>,
+    retired: u128, retired_sequence: u64, namespace: u64, recovered: u64,
+    admissions: &[(u64, u128, u64, bool)],
+    missing_row: String, malformed_row: String, inconsistent_row: String,
+    missing: String, revoke_missing: String, stale: String,
+) -> (out: Result<(Result<u64, String>, Result<u64, String>), String>)
+    requires
+        retired_sequence <= recovered,
+        (retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62) == retired_sequence as u128,
+        forall|i: int| 0 <= i < admissions.len() ==>
+            recovered < admissions@[i].0
+            && ((admissions@[i].1 & 0x3fff_ffff_ffff_ffff)
+                | (((admissions@[i].1 >> 64) & 3) << 62)) == admissions@[i].0 as u128,
+    ensures out == crate::hosted_mount_id_history::restart_lookup_outcome(
+        crate::hosted_mount_id_history::restart_row_bytes(observed), namespace, recovered, missing_row, malformed_row,
+        inconsistent_row, missing, revoke_missing,
+    ),
+{
+    let (observed_namespace, observed_sequence) =
+        crate::mount_watermark_codec::decode_mount_watermark_observation(observed, malformed_row)?
+            .ok_or(missing_row)?;
+    if observed_namespace != namespace || observed_sequence != recovered {
+        return Err(inconsistent_row);
+    }
+    Ok(crate::hosted_mount_id_history::cold_mount_publications_refuse_retired_management(
+        retired, retired_sequence, observed_sequence, admissions, missing, revoke_missing, stale,
+    ))
+}
+
 }
