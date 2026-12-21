@@ -121,6 +121,32 @@ fn first_lookup_after_confirmed_retirement(
     resolved.unwrap()
 }
 
+/// Use the native management selectors without allowing an absent lease to enter work.
+fn refuse_absent_boot_management(lookup:Result<Option<u64>,u8>,missing:u8)
+    -> (out:(Result<u64,u8>,Result<(u64,()),u8>,Result<crate::mount_retirement::SealedLease<u64>,u8>))
+    requires lookup.is_err() || lookup == Ok(None),
+    ensures out == match lookup {
+        Err(error) => (Err(error),Err(error),Err(error)),
+        Ok(_) => (Err(missing),Err(missing),Err(missing)),
+    },
+{
+    let status = crate::storage_lease_requester::require_live_entry(
+        lookup,|| -> (out:u8) ensures out == missing, {missing},missing,
+        |_:&u64| -> (out:bool) requires false, {false},
+    );
+    let sync = crate::storage_lease_requester::begin_sync(
+        lookup,|| -> (out:u8) ensures out == missing, {missing},missing,
+        |_:&u64| -> (out:bool) requires false, {false},
+        |_:&u64| -> (out:Option<()>) requires false, {None},
+        || -> (out:u8) requires false, {missing},
+    );
+    let revoke = crate::mount_retirement::seal_retirement_target(
+        lookup,|| -> (out:u8) ensures out == missing, {missing},
+        |_:&u64| requires false, {},
+    );
+    (status,sync,revoke)
+}
+
 /// Send the first lookup of the retired mount through native status, sync, and revoke admission.
 fn refused_management_after_retirement_and_boot(
     entries:std::collections::BTreeMap<u128,u64>,registry:&u64,guard:&u64,
@@ -141,21 +167,7 @@ fn refused_management_after_retirement_and_boot(
     let lookup = first_lookup_after_confirmed_retirement(
         entries,registry,guard,retired,selected,recovered,inspected,
     );
-    let status = crate::storage_lease_requester::require_live_entry(
-        lookup,|| -> (out:u8) ensures out == missing, {missing},missing,
-        |_:&u64| -> (out:bool) requires false, {false},
-    );
-    let sync = crate::storage_lease_requester::begin_sync(
-        lookup,|| -> (out:u8) ensures out == missing, {missing},missing,
-        |_:&u64| -> (out:bool) requires false, {false},
-        |_:&u64| -> (out:Option<()>) requires false, {None},
-        || -> (out:u8) requires false, {missing},
-    );
-    let revoke = crate::mount_retirement::seal_retirement_target(
-        lookup,|| -> (out:u8) ensures out == missing, {missing},
-        |_:&u64| requires false, {},
-    );
-    (status,sync,revoke)
+    refuse_absent_boot_management(lookup,missing)
 }
 
 /// Bind a startup observation of the inspected store before installing fresh authority.
@@ -212,6 +224,36 @@ fn recovered_mount_authority_keeps_the_inspected_store(
         |_:u64| -> (out:Result<u64,u8>) requires false, {Err(255u8)},
     )?;
     Ok((store,held,endpoint,published,first))
+}
+
+/// Admit no management effect from the first lookup on the installed boot registry.
+fn installed_boot_registry_refuses_old_mount_management(
+    recovered:Result<u64,u8>,custody:u64,home:u64,inspection:Result<(),u8>,
+    sample_error:Option<u8>,listener:Result<u64,u8>,old_id:&u128,missing:u8,
+) -> (out:(Result<u64,u8>,Result<(u64,()),u8>,Result<crate::mount_retirement::SealedLease<u64>,u8>))
+    requires vstd::laws_cmp::obeys_cmp::<u128>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u128>(),
+    ensures out == match recovered {
+        Err(error) => (Err(error),Err(error),Err(error)),
+        Ok(_) => match inspection {
+            Err(error) => (Err(error),Err(error),Err(error)),
+            Ok(()) => match sample_error {
+                Some(error) => (Err(error),Err(error),Err(error)),
+                None => match listener {
+                    Err(error) => (Err(error),Err(error),Err(error)),
+                    Ok(_) => (Err(missing),Err(missing),Err(missing)),
+                },
+            },
+        },
+    },
+{
+    let boot = recovered_mount_authority_keeps_the_inspected_store(
+        recovered,custody,home,inspection,sample_error,listener,old_id,
+    );
+    let lookup = match boot {
+        Ok((_,_,_,_,lookup)) => Ok(lookup),
+        Err(error) => Err(error),
+    };
+    refuse_absent_boot_management(lookup,missing)
 }
 
 }
