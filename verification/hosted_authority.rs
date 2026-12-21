@@ -185,6 +185,8 @@ mod ready_signal;
 mod worker_join;
 #[path = "../crates/astrid-capsule/src/profile_cache/command.rs"]
 mod profile_command;
+#[path = "../crates/astrid-capsule/src/profile_cache/policy_snapshot.rs"]
+mod profile_policy_snapshot;
 mod hosted_process_command;
 #[path = "../crates/astrid-capsule/src/engine/wasm/guest_kv.rs"]
 mod guest_kv_dispatch;

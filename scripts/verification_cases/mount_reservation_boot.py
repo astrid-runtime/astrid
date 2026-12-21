@@ -8,6 +8,16 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart policy snapshot loses the group observation from the cache callback",
+            Path("crates/astrid-capsule/src/profile_cache/policy_snapshot.rs"),
+            lambda text: replace_once(
+                text,
+                "        read_groups.ensures((),snapshot.1),",
+                "        true,",
+            ),
+            Path("verification/hosted_mount_registry.rs"),
+        ),
+        (
             "restart mount group resolution discards a matching membership",
             Path("verification/hosted_mount_restart_policy.rs"),
             lambda text: replace_once(
@@ -48,7 +58,7 @@ def defects():
             Path("verification/hosted_mount_registry.rs"),
             lambda text: replace_once(
                 text,
-                '    if !restart_profile_allows(profile,device,generation) { return Err(admission.denied); }',
+                '    if !restart_profile_allows(profile,groups,device,generation) { return Err(admission.denied); }',
                 "",
             ),
         ),

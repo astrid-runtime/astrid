@@ -23,6 +23,7 @@ use std::sync::{Arc, RwLock, Weak};
 
 mod command;
 mod load;
+mod policy_snapshot;
 mod published_removal;
 use load::{ProfileLoad, ProfileLoadToken};
 pub use published_removal::{PublishedRemoval, RemovalConfirmationError};
@@ -317,7 +318,7 @@ impl PrincipalProfileCache {
         groups: &arc_swap::ArcSwap<astrid_core::GroupConfig>,
     ) -> ProfileResult<(Arc<PrincipalProfile>, Arc<astrid_core::GroupConfig>)> {
         self.resolve_snapshot(principal, |profile| {
-            (Arc::clone(profile), groups.load_full())
+            policy_snapshot::bind_profile_groups(profile, Arc::clone, || groups.load_full())
         })
     }
 

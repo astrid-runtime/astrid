@@ -541,18 +541,18 @@ fn restart_device_generation(row: &RestartDevice<'_>) -> (out: Option<u128>)
 
 /// Consult the capability view attached to the exact admitted device record.
 fn restart_profile_allows(
-    profile: &RestartProfile<'_>, device: Option<&str>, generation: Option<u128>,
+    profile: &RestartProfile<'_>, groups: RestartGroupView<'_>, device: Option<&str>, generation: Option<u128>,
 ) -> (allowed: bool)
-    requires profile.groups.ready(), vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+    requires groups == profile.groups, groups.ready(), vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
     ensures allowed == profile.permits(device,generation),
 {
     use crate::device_registration::{active,observed,unique_at};
     let Some(key) = device else {
         return profile.enabled && generation.is_none() && profile.principal.allows_with_inherited(
             "self:storage:mount".as_bytes(),
-            |name: &[u8]| -> (allowed: bool) ensures allowed == profile.groups.permits(name@),
-            { profile.groups.allows(name) },
-            Ghost(profile.groups.permits("self:storage:mount".spec_bytes())),
+            |name: &[u8]| -> (allowed: bool) ensures allowed == groups.permits(name@),
+            { groups.allows(name) },
+            Ghost(groups.permits("self:storage:mount".spec_bytes())),
         );
     };
     let rows = profile.devices;
@@ -570,9 +570,9 @@ fn restart_profile_allows(
         );
         let allowed = policy.allows_with_inherited(
             "self:storage:mount".as_bytes(),
-            |name: &[u8]| -> (allowed: bool) ensures allowed == profile.groups.permits(name@),
-            { profile.groups.allows(name) },
-            Ghost(profile.groups.permits("self:storage:mount".spec_bytes())),
+            |name: &[u8]| -> (allowed: bool) ensures allowed == groups.permits(name@),
+            { groups.allows(name) },
+            Ghost(groups.permits("self:storage:mount".spec_bytes())),
         );
         assert(allowed == profile.device_permits(record,"self:storage:mount".spec_bytes()));
         if !allowed {
@@ -607,7 +607,7 @@ fn restart_profile_allows(
 pub(super) struct RestartMountAdmission<'a> {
     pub(super) capture: RestartDirectory,
     pub(super) before_policy: RestartDirectory,
-    pub(super) profiles: std::collections::BTreeMap<u64,RestartProfile<'a>>,
+    pub(super) profiles: std::collections::BTreeMap<u64,&'a RestartProfile<'a>>,
     pub(super) retiring: bool,
     pub(super) after_policy: RestartDirectory,
     pub(super) denied: u8,
@@ -694,7 +694,15 @@ fn admit_restart_mount(
         { restart_uid_is_bound(&admission.before_policy,alias,expected) },
     ) { return Err(admission.denied); }
     let Some(profile) = admission.profiles.get(&caller) else { return Err(admission.denied); };
-    if !restart_profile_allows(profile,device,generation) { return Err(admission.denied); }
+    let (profile,groups) = crate::profile_policy_snapshot::bind_profile_groups(
+        profile,
+        |resolved: &&RestartProfile<'_>| -> (retained: &RestartProfile<'_>)
+            ensures retained == *resolved,
+        { *resolved },
+        || -> (groups: RestartGroupView<'_>) ensures groups == profile.groups,
+        { profile.groups },
+    );
+    if !restart_profile_allows(profile,groups,device,generation) { return Err(admission.denied); }
     let live = finish_management(&caller,uid,admission.retiring,
         |alias: &u64, expected: [u8;32]| -> (valid: bool)
             ensures valid == restart_binding_matches(expected,admission.after_policy@.get(*alias)),

@@ -332,6 +332,7 @@ INPUTS = [
     Path("crates/astrid-capsule/src/security/endpoint_match.rs"),
     Path("crates/astrid-capsule/src/engine/wasm/host/egress_reply.rs"),
     Path("crates/astrid-capsule/src/profile_cache/command.rs"),
+    Path("crates/astrid-capsule/src/profile_cache/policy_snapshot.rs"),
     Path("verification/hosted_process_command.rs"),
     Path("crates/astrid-capsule/src/engine/wasm/host/process/command.rs"),
     Path("crates/astrid-capsule/src/engine/wasm/one_shot_process.rs"),
