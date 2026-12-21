@@ -4,7 +4,7 @@ use vstd::prelude::*;
 use vstd::std_specs::hash::hash_map_inv;
 
 use crate::hosted_mount_cold_header::{
-    capture_replayed_mount_header, observe_cold_mount_watermark, replay_cold_mount_projection,
+    capture_replayed_mount_header, read_captured_cold_mount_watermark, replay_cold_mount_projection,
     read_retained_mount_component, retain_replayed_projection, walk_retained_projection,
 };
 
@@ -616,6 +616,40 @@ pub(super) open spec fn restart_lookup_outcome(
     }
 }
 
+#[verifier::opaque]
+pub(super) open spec fn recovered_management_result(
+    roots: &crate::hosted_recovered_roots::Loaded<u64>, system: u64, recovered_root: crate::RootState,
+    index: Map<crate::ObjectId, crate::ArenaLocation>, version: crate::ObjectFormatVersion,
+    chunked: crate::ObjectFormatVersion, maximum: u32, namespace: u64, recovered: u64,
+    out: Result<(Result<u64, String>, Result<u64, String>), String>, missing: String, revoke_missing: String,
+) -> bool {
+        &&& (roots.history@.get(system) matches Some(entry) && entry.0 == recovered_root)
+        &&& exists|state: crate::ObjectId, component: crate::ObjectId, chain: crate::delta_chain::Chain, end: Option<crate::ObjectId>, overlay: crate::overlay::OverlayMap,
+            bytes: Vec<u8>|
+            #[trigger] crate::hosted_mount_cold_header::retained_projection_chain(roots,version,crate::composite_validation::refusal,chain,end)
+            && #[trigger] index.contains_key(component)
+            && (crate::header_graph::state_edge(roots.records@[recovered_root.commit]) matches Some(edge)
+                && edge.fields() == (b"state"@,state,crate::ReferenceKind::Owns))
+            && (#[trigger] crate::header_graph::kv_edge(roots.records@[state]) matches Some(edge)
+                && edge.fields() == (b"kv"@,component,crate::ReferenceKind::Owns))
+            && (if chain.newest_first@.len() > 0 {
+                chain.newest_first@[0].object == component
+            } else { end == Some(component) })
+            && overlay.ordered_snapshot()
+            && #[trigger] overlay.presence(crate::hosted_mount_generation::mount_watermark_address()) ==
+                crate::projection_recovery::after_chain(chain.newest_first@,chain.newest_first@.len() as nat,
+                    crate::hosted_mount_generation::mount_watermark_address())
+            && #[trigger] decoded_mount_watermark(bytes@) == Some((namespace,recovered))
+            && (match overlay.value_at(crate::hosted_mount_generation::mount_watermark_address()) {
+                Some(Some(value)) => bytes@ == value@,
+                Some(None) => false,
+                None => chain.tree.is_some()
+                    && crate::hosted_mount_cold_header::retained_checkpoint_value(roots,
+                        crate::hosted_mount_generation::mount_watermark_address(),version,chunked,crate::composite_validation::check,maximum,bytes),
+            })
+            && out == Ok((Err(missing),Err(revoke_missing)))
+}
+
 // Carry the exact identity from checked retirement into the cold
 // registry, including the first management requests after publication.
 #[verifier::rlimit(45)]
@@ -657,31 +691,9 @@ fn retirement_receipt_binds_cold_management_lookup(
             None => true,
             Some(allocation) => allocation == lease && cleanup.is_ok() && removed && absent,
         }
-        &&& (roots.history@.get(system) matches Some(entry) && entry.0 == recovered_root)
-        &&& exists|state: crate::ObjectId, component: crate::ObjectId, chain: crate::delta_chain::Chain, end: Option<crate::ObjectId>, overlay: crate::overlay::OverlayMap,
-            bytes: Vec<u8>|
-            #[trigger] crate::hosted_mount_cold_header::retained_projection_chain(roots,version,crate::composite_validation::refusal,chain,end)
-            && #[trigger] arena.1.contains_key(component)
-            && (crate::header_graph::state_edge(roots.records@[recovered_root.commit]) matches Some(edge)
-                && edge.fields() == (b"state"@,state,crate::ReferenceKind::Owns))
-            && (#[trigger] crate::header_graph::kv_edge(roots.records@[state]) matches Some(edge)
-                && edge.fields() == (b"kv"@,component,crate::ReferenceKind::Owns))
-            && (if chain.newest_first@.len() > 0 {
-                chain.newest_first@[0].object == component
-            } else { end == Some(component) })
-            && overlay.ordered_snapshot()
-            && #[trigger] overlay.presence(crate::hosted_mount_generation::mount_watermark_address()) ==
-                crate::projection_recovery::after_chain(chain.newest_first@,chain.newest_first@.len() as nat,
-                    crate::hosted_mount_generation::mount_watermark_address())
-            && #[trigger] decoded_mount_watermark(bytes@) == Some((namespace,recovered))
-            && (match overlay.value_at(crate::hosted_mount_generation::mount_watermark_address()) {
-                Some(Some(value)) => bytes@ == value@,
-                Some(None) => false,
-                None => chain.tree.is_some()
-                    && crate::hosted_mount_cold_header::retained_checkpoint_value(roots,
-                        crate::hosted_mount_generation::mount_watermark_address(),version,chunked,crate::composite_validation::check,maximum,bytes),
-            })
-            && out == Ok((Err(missing),Err(revoke_missing)))
+        &&& recovered_management_result(
+            roots,system,recovered_root,arena.1,version,chunked,maximum,namespace,recovered,out,missing,revoke_missing,
+        )
     },
 {
     hide(crate::hosted_mount_cold_header::retained_projection_chain);
@@ -703,6 +715,52 @@ fn retirement_receipt_binds_cold_management_lookup(
     });
     let retired = receipt.mount_id();
     assert(retired == id);
+    recovered_management_lookup(
+        retired, retired_sequence, namespace, recovered, roots, system, recovered_root,
+        missing_root, version, malformed_header, replay_error, chunked, file_version, maximum,
+        checkpoint_error, Ghost(arena), missing_row, malformed_row, inconsistent_row,
+        admissions, missing, revoke_missing, stale,
+    )
+}
+
+// Verify recovered lookup independently of the checked retirement receipt.
+#[verifier::rlimit(45)]
+fn recovered_management_lookup(
+    retired: u128,
+    retired_sequence: u64, namespace: u64, recovered: u64,
+    roots: &crate::hosted_recovered_roots::Loaded<u64>, system: u64,
+    recovered_root: crate::RootState, missing_root: String, version: crate::ObjectFormatVersion, malformed_header: String, replay_error: String,
+    chunked: crate::ObjectFormatVersion, file_version: crate::ObjectFormatVersion, maximum: u32,
+    checkpoint_error: String,
+    Ghost(arena): Ghost<(
+        Seq<u8>, Map<crate::ObjectId, crate::ArenaLocation>, crate::root_wire::Scheme,
+    )>,
+    missing_row: String, malformed_row: String, inconsistent_row: String,
+    admissions: &[(u64, u128, u64, bool)],
+    missing: String, revoke_missing: String, stale: String,
+) -> (out: Result<(Result<u64, String>, Result<u64, String>), String>)
+    requires
+        crate::hosted_recovered_roots::retained(roots, arena.0, arena.1, arena.2),
+        vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        roots.history@.contains_key(system) ==> roots.history@[system].0 == recovered_root,
+        retired_sequence <= recovered,
+        (retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62) == retired_sequence as u128,
+        forall|i: int| 0 <= i < admissions.len() ==>
+            recovered < admissions@[i].0
+            && ((admissions@[i].1 & 0x3fff_ffff_ffff_ffff)
+                | (((admissions@[i].1 >> 64) & 3) << 62)) == admissions@[i].0 as u128,
+    ensures out.is_ok() ==> {
+        &&& recovered_management_result(
+            roots,system,recovered_root,arena.1,version,chunked,maximum,namespace,recovered,out,missing,revoke_missing,
+        )
+    },
+{
+    hide(crate::hosted_mount_cold_header::retained_projection_chain);
+    hide(crate::composite_validation::canonical);
+    hide(crate::hosted_mount_cold_header::retained_checkpoint_value);
+    hide(crate::hosted_mount_cold_header::retained_checkpoint_bytes);
+    hide(crate::hosted_mount_cold_header::retained_chunk_bytes);
     let selected_root = *roots.roots.get(&system).ok_or_else(|| missing_root.clone())?;
     assert(selected_root == recovered_root);
     let (state, component) =
@@ -731,15 +789,18 @@ fn retirement_receipt_binds_cold_management_lookup(
     );
     let (projection, _) = retain_replayed_projection(replayed, replay_error)?;
     let captured = capture_replayed_mount_header(selected_root, component, &projection);
-    let point = observe_cold_mount_watermark(
-        &captured, key.as_slice(), roots, version, chunked, crate::composite_validation::check, chunk, checkpoint_error,
+    let point = read_captured_cold_mount_watermark(
+        system, &captured, key.as_slice(), roots, version, chunked, crate::composite_validation::check,
+        chunk, checkpoint_error, missing_root.clone(),
     );
+    assert(point matches Ok((root,_)) ==> root == Some(recovered_root));
     let result = crate::hosted_mount_boot_recovery::cold_lookup_from_projected_row(
         point, recovered_root, missing_root, retired, retired_sequence, namespace, recovered, admissions,
         missing_row, malformed_row, inconsistent_row, missing, revoke_missing, stale,
     );
     proof {
         if result.is_ok() {
+            reveal(recovered_management_result);
             assert(point matches Ok((_,Some(bytes))) && decoded_mount_watermark(bytes@) == Some((namespace,recovered)));
             let bytes = point->Ok_0.1->Some_0;
             if projection.overlay.value_at(key@).is_none() {
