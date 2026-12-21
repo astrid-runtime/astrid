@@ -217,6 +217,106 @@ pub(super) fn inline_after_removal<P:Ord>(shared:&BTreeSet<Arc<P>>)
     Some([slot,None,None])
 }
 
+/// Apply one release step for each occupied inline slot.
+pub(super) fn release_inline_members<P,S,F>(slots:&[Option<Arc<P>>;3],state:S,release:F)
+    -> (out:S)
+    where F:Fn(S,&P)->S,
+    requires forall|s:S,p:&P| #[trigger] release.requires((s,p)),
+    ensures exists|trace:Seq<S>| #[trigger] trace.len() == 4
+        && trace[0] == state && trace[3] == out
+        && (forall|i:int| 0 <= i < 3 ==> match #[trigger] slots@[i] {
+            Some(member) => exists|key:&P| *key == *member &&
+                #[trigger] release.ensures((trace[i],key),trace[i+1]),
+            None => trace[i+1] == trace[i],
+        }),
+{
+    let mut current = state;
+    let mut index = 0usize;
+    let ghost mut trace = seq![state];
+    while index < 3
+        invariant index <= 3,trace.len() == index+1,trace[0] == state,trace[index as int] == current,
+            forall|s:S,p:&P| #[trigger] release.requires((s,p)),
+            forall|i:int| 0 <= i < index ==> match #[trigger] slots@[i] {
+                Some(member) => exists|key:&P| *key == *member &&
+                    #[trigger] release.ensures((trace[i],key),trace[i+1]),
+                None => trace[i+1] == trace[i],
+            },
+        decreases 3-index,
+    {
+        let ghost slot = slots@[index as int];
+        let step = match &slots[index] {
+            Some(member) => {
+                let key = &**member;
+                let after = release(current,key);
+                assert(slot == Some(*member));
+                assert(exists|p:&P| *p == **member && #[trigger] release.ensures((current,p),after));
+                after
+            },
+            None => current,
+        };
+        proof {
+            let next = trace.push(step);
+            assert forall|i:int| 0 <= i <= index implies match #[trigger] slots@[i] {
+                Some(member) => exists|key:&P| *key == *member &&
+                    #[trigger] release.ensures((next[i],key),next[i+1]),
+                None => next[i+1] == next[i],
+            } by {
+                if i == index {
+                    assert(next[i] == current && next[i+1] == step);
+                } else {
+                    assert(next[i] == trace[i] && next[i+1] == trace[i+1]);
+                }
+            }
+            trace = next;
+        };
+        current = step;
+        index = index.saturating_add(1);
+    }
+    current
+}
+
+/// Apply one release step for every distinct key in the shared membership set.
+pub(super) fn release_shared_members<P:Ord,S,F>(members:&BTreeSet<Arc<P>>,state:S,release:F)
+    -> (out:S)
+    where F:Fn(S,&P)->S,
+    requires btree_set_inv(members),obeys_cmp::<Arc<P>>(),
+        forall|s:S,p:&P| #[trigger] release.requires((s,p)),
+    ensures exists|keys:Seq<&Arc<P>>,trace:Seq<S>| #![trigger keys.len(),trace.len()]
+        keys.unref().to_set() == members@ && keys.no_duplicates()
+        && trace.len() == keys.len()+1 && trace[0] == state && trace.last() == out
+        && (forall|i:int| 0 <= i < keys.len() ==>
+            #[trigger] release.ensures((trace[i],&**keys[i]),trace[i+1])),
+{
+    let mut entries = members.iter();
+    let ghost keys = entries.remaining();
+    let mut current = state;
+    let ghost mut trace = seq![state];
+    loop
+        invariant keys.len() == members.len(),keys.unref().to_set() == members@,keys.no_duplicates(),
+            1 <= trace.len() <= keys.len()+1,trace[0] == state,trace.last() == current,
+            entries.remaining() == keys.skip(trace.len() as int-1),
+            forall|s:S,p:&P| #[trigger] release.requires((s,p)),
+            forall|i:int| 0 <= i < trace.len()-1 ==>
+                #[trigger] release.ensures((trace[i],&**keys[i]),trace[i+1]),
+        decreases members.len() as int+1-trace.len(),
+    {
+        let Some(member) = entries.next() else {
+            assert(trace.len() == keys.len()+1);
+            return current;
+        };
+        let ghost n = trace.len() as int-1;
+        assert(member == keys[n]);
+        let step = release(current,&**member);
+        proof {
+            let next = trace.push(step);
+            assert forall|i:int| 0 <= i < next.len()-1 implies
+                #[trigger] release.ensures((next[i],&**keys[i]),next[i+1]) by {};
+            trace = next;
+        };
+        current = step;
+    }
+}
+
 /// Check the post-eviction charge without accepting arithmetic overflow.
 pub(super) fn fits_charge(charged:u64, added:u64, limit:Option<u64>) -> (out:bool)
     ensures out == match limit {None => true, Some(limit) => charged as int + added as int <= limit},

@@ -68,6 +68,7 @@ impl<P: Ord> CachedPrincipals<P> {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn into_iter(self) -> impl Iterator<Item = Arc<P>> {
         let (inline, shared) = match self {
             Self::Inline(inline) => (inline, None),

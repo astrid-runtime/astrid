@@ -854,34 +854,48 @@ where
         else {
             return;
         };
-        for membership in entry.principals.into_iter() {
-            let principal = membership.as_ref();
-            if let Some(partition) = self.principals.get_mut(principal)
-                && let Some(principal_entry) = resident::remove_attachment(partition, object)
-            {
-                let projection = projection_weight(&principal_entry);
-                partition.lru.remove(&(principal_entry.last_access, object));
-                partition.charged_bytes = resident::release_principal_bytes(
-                    partition.charged_bytes,
-                    entry.weight,
-                    projection,
-                );
-                let projection_count =
-                    u64::try_from(principal_entry.projections.len()).unwrap_or(u64::MAX);
-                self.release_association(projection, projection_count);
-                self.projection_evictions =
-                    self.projection_evictions.saturating_add(projection_count);
-            }
-            if self
-                .principals
-                .get(principal)
-                .is_some_and(|partition| partition.entries.is_empty())
-            {
-                self.principals.remove(principal);
-            }
-        }
+        let release = |state, principal: &P| {
+            Self::release_evicted_member(state, principal, object, entry.weight)
+        };
+        match entry.principals {
+            CachedPrincipals::Inline(members) => {
+                resident::release_inline_members(&members, &mut *self, release)
+            },
+            CachedPrincipals::Shared(members) => {
+                resident::release_shared_members(&members, &mut *self, release)
+            },
+        };
         self.resident_record_bytes = self.resident_record_bytes.saturating_sub(entry.weight);
         self.evictions = self.evictions.saturating_add(1);
+    }
+
+    fn release_evicted_member<'a>(
+        state: &'a mut Self,
+        principal: &P,
+        object: ObjectId,
+        weight: u64,
+    ) -> &'a mut Self {
+        if let Some(partition) = state.principals.get_mut(principal)
+            && let Some(principal_entry) = resident::remove_attachment(partition, object)
+        {
+            let projection = projection_weight(&principal_entry);
+            partition.lru.remove(&(principal_entry.last_access, object));
+            partition.charged_bytes =
+                resident::release_principal_bytes(partition.charged_bytes, weight, projection);
+            let projection_count =
+                u64::try_from(principal_entry.projections.len()).unwrap_or(u64::MAX);
+            state.release_association(projection, projection_count);
+            state.projection_evictions =
+                state.projection_evictions.saturating_add(projection_count);
+        }
+        if state
+            .principals
+            .get(principal)
+            .is_some_and(|partition| partition.entries.is_empty())
+        {
+            state.principals.remove(principal);
+        }
+        state
     }
 
     fn release_association(&mut self, projection: u64, projection_count: u64) {
