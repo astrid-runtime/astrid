@@ -503,13 +503,35 @@ pub(super) fn append_sourced_range<E,B>(node:ProofRangeNode,initial:Vec<u8>,vers
         + sourced_range(node.shape.tree_depth as nat,node.path,node.record,range,source@),
     decreases node.shape.tree_depth,
 {
+    append_sourced_range_observed(node,initial,version,limits,range,read,
+        |_: child_range::Visit| -> (out: bool) ensures out, { true },source)
+}
+
+/// Reconstruct the selected records with a checked recursive call at each child.
+fn append_sourced_range_observed<E,B,O>(node:ProofRangeNode,initial:Vec<u8>,version:ObjectFormatVersion,
+    limits:(usize,u64,(u32,u32)),range:(u64,u64),read:B,observe:O,source:Ghost<spec_fn(ObjectId)->ObjectRecord>)
+    -> (out:Result<Vec<u8>,chunk_range::Error>)
+    where B:Fn(Vec<ObjectId>)->Result<Vec<Option<ObjectRecord>>,E>+Copy,
+        O:Fn(child_range::Visit)->bool+Copy,
+    requires node.shape.logical_bytes == node.path.length, node.base_offset == node.path.base,
+        child_range::intersects(node.path,range.0,range.1), range.0 <= range.1,
+        forall|ids:Vec<ObjectId>| #[trigger] read.requires((ids,)),
+        forall|visit:child_range::Visit| #[trigger] observe.requires((visit,)),
+        forall|ids:Vec<ObjectId>,rows:Vec<Option<ObjectRecord>>,i:int|
+            #[trigger] read.ensures((ids,),Ok(rows)) && 0 <= i < ids.len() && i < rows.len()
+            && (#[trigger] rows@[i]).is_some() ==> rows@[i].unwrap().same_contents(&(source@)(ids@[i])),
+    ensures out matches Ok(bytes) ==> bytes@ == initial@
+        + sourced_range(node.shape.tree_depth as nat,node.path,node.record,range,source@),
+    decreases node.shape.tree_depth,
+{
     let kind = child_range::range_kind(&node.record,node.shape.tree_depth);
     match kind {
         child_range::RangeKind::Leaf => {
             if node.shape.tree_depth != 0 || node.shape.chunk_count != 1 {
                 return Err(chunk_range::Error::Outside);
             }
-            let bytes = append_terminal_node(initial,node,version,limits.2,range,true)?;
+            let allowed = observe(node.path);
+            let bytes = append_terminal_node(initial,node,version,limits.2,range,allowed)?;
             proof { reveal_with_fuel(reconstructed_bytes,2); }
             Ok(bytes)
         },
@@ -562,7 +584,7 @@ pub(super) fn append_sourced_range<E,B>(node:ProofRangeNode,initial:Vec<u8>,vers
                     ensures out matches Ok(result) ==> result@ == state@
                         + sourced_range(below,visit,record,range,source@),
                 {
-                    append_sourced_range(next,state,version,limits,range,read,source)
+                    append_sourced_range_observed(next,state,version,limits,range,read,observe,source)
                 };
                 let out = child_range::append_child(
                     (visit,record),bytes,context,(),visit,
@@ -599,6 +621,48 @@ pub(super) fn append_sourced_range<E,B>(node:ProofRangeNode,initial:Vec<u8>,vers
         },
         _ => Err(chunk_range::Error::Outside),
     }
+}
+
+/// Boundary observation can refuse a read. Both successful modes append
+/// the same sourced range to an identical prefix.
+fn compare_sourced_range_modes<E,B,O>(
+    node: ProofRangeNode, initial: Vec<u8>, version: ObjectFormatVersion,
+    limits: (usize,u64,(u32,u32)), range: (u64,u64), read: B, observe: O,
+    source: Ghost<spec_fn(ObjectId)->ObjectRecord>,
+) -> (out: (Result<Vec<u8>,chunk_range::Error>,Result<Vec<u8>,chunk_range::Error>))
+    where B:Fn(Vec<ObjectId>)->Result<Vec<Option<ObjectRecord>>,E>+Copy,
+        O:Fn(child_range::Visit)->bool+Copy,
+    requires node.shape.logical_bytes == node.path.length, node.base_offset == node.path.base,
+        child_range::intersects(node.path,range.0,range.1), range.0 <= range.1,
+        forall|ids:Vec<ObjectId>| #[trigger] read.requires((ids,)),
+        forall|visit:child_range::Visit| #[trigger] observe.requires((visit,)),
+        forall|ids:Vec<ObjectId>,rows:Vec<Option<ObjectRecord>>,i:int|
+            #[trigger] read.ensures((ids,),Ok(rows)) && 0 <= i < ids.len() && i < rows.len()
+            && (#[trigger] rows@[i]).is_some() ==> rows@[i].unwrap().same_contents(&(source@)(ids@[i])),
+    ensures match out {
+        (Ok(certified),Ok(ordinary)) => certified@ == ordinary@,
+        _ => true,
+    },
+{
+    let certified_node = child_range::RangeNode {
+        object: node.object, record: node.record.owned_record(),
+        shape: node.shape, base_offset: node.base_offset, path: node.path,
+    };
+    let prefix = initial.clone();
+    assert(prefix@ =~= initial@);
+    let certified = append_sourced_range(certified_node,prefix,version,limits,range,read,source);
+    let ordinary = append_sourced_range_observed(node,initial,version,limits,range,read,observe,source);
+    let out = (certified,ordinary);
+    proof {
+        if let (Ok(certified),Ok(ordinary)) = &out {
+            let depth = node.shape.tree_depth as nat;
+            same_sourced_range(depth,node.path,certified_node.record,node.record,range,source@);
+            assert(certified@ == prefix@ + sourced_range(depth,node.path,certified_node.record,range,source@));
+            assert(ordinary@ == initial@ + sourced_range(depth,node.path,node.record,range,source@));
+            assert(certified@ == ordinary@);
+        }
+    }
+    out
 }
 
 /// The production output gate releases its result only for the actual buffer

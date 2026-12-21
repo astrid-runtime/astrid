@@ -110,7 +110,7 @@ def audit_projection_cases():
         Path("verification/hosted_chunk_range_append.rs"),
         lambda text: replace_once(
             text,
-            "                    append_sourced_range(next,state,version,limits,range,read,source)",
+            "                    append_sourced_range_observed(next,state,version,limits,range,read,observe,source)",
             "                    Ok(state)",
         ),
     )

@@ -41,6 +41,15 @@ def defects():
             ),
         ),
         (
+            "ordinary recursive read drops the existing output prefix",
+            Path("verification/hosted_chunk_range_append.rs"),
+            lambda text: replace_once(
+                text,
+                "    let ordinary = append_sourced_range_observed(node,initial,version,limits,range,read,observe,source);",
+                "    let ordinary = append_sourced_range_observed(node,Vec::new(),version,limits,range,read,observe,source);",
+            ),
+        ),
+        (
             "certified range release replaces validated output bytes",
             Path("verification/hosted_neighbor_lookup.rs"),
             lambda text: replace_once(
