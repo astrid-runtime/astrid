@@ -56,13 +56,21 @@ impl LiveMounts {
             guard,
             |table, guard| guard.belongs_to(&table.reservations),
             |table, _guard| {
-                table
-                    .entries
-                    .iter()
-                    .map(|entry| (*entry.key(), Arc::clone(entry.value())))
-                    .collect()
+                let expected = table.entries.len();
+                let mut keys = std::collections::HashSet::with_capacity(expected);
+                let mut rows = Vec::with_capacity(expected);
+                for entry in &table.entries {
+                    let key = *entry.key();
+                    let lease = entry.value();
+                    if key != lease.issued.scope.id || !keys.insert(key) {
+                        return None;
+                    }
+                    rows.push((key, Arc::clone(lease)));
+                }
+                (rows.len() == expected).then_some(rows)
             },
         )
+        .flatten()
     }
 
     pub(super) fn owns_guard(&self, guard: &ReservationGuard<'_>) -> bool {
@@ -227,6 +235,18 @@ mod tests {
         })
     }
 
+    fn verify_snapshot_refuses_wrong_key(
+        table: &LiveMounts,
+        kernel: &crate::Kernel,
+        id: StorageMountId,
+        wrong: &Lease,
+    ) {
+        let guard = kernel.pending_mount_issues.lock();
+        let previous = table.insert(id, Arc::clone(wrong)).unwrap();
+        assert!(table.snapshot(&guard).is_none());
+        table.insert(id, previous).unwrap();
+    }
+
     #[tokio::test]
     async fn guarded_read_orders_removal_and_retains_its_selected_lease() {
         let temporary = tempfile::tempdir().unwrap();
@@ -275,6 +295,7 @@ mod tests {
             ));
         }
 
+        verify_snapshot_refuses_wrong_key(table, &kernel, id, &neighbor_state);
         let production = table.observe(&id).expect("live row is observable");
         assert!(Arc::ptr_eq(&production, &observed));
         let foreign = super::super::requester_lifecycle::PendingMountIssues::default();

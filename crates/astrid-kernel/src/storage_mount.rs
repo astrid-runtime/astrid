@@ -843,7 +843,7 @@ pub(crate) async fn drain_shutdown_mounts(
         })?;
     let snapshot = snapshot.ok_or_else(|| {
         astrid_storage::StorageError::Internal(
-            "mount shutdown received a foreign reservation guard".into(),
+            "mount shutdown could not validate the live registry snapshot".into(),
         )
     })?;
     let leases = lease_authority::shutdown::snapshot_allocations(&snapshot, Arc::clone);

@@ -171,6 +171,24 @@ fn select_shutdown_mounts<K, L, Snapshot: FnOnce(K) -> Vec<L>, Seal: Fn(&L)>(
     drained.select_matching(true, kernel, select)
 }
 
+// A locked traversal need not assume it visited every key. Distinct
+// observed keys, membership and a matching table count suffice.
+proof fn complete_mount_snapshot_keys<L>(live: Map<u128, L>, keys: Seq<u128>)
+    requires
+        keys.no_duplicates(),
+        keys.len() == live.dom().len(),
+        forall|i: int| 0 <= i < keys.len() ==> live.contains_key(#[trigger] keys[i]),
+    ensures keys.to_set() == live.dom(),
+{
+    keys.unique_seq_to_set();
+    assert forall|key: u128| #[trigger] keys.to_set().contains(key) implies
+        live.dom().contains(key) by {
+        let i = choose|i: int| 0 <= i < keys.len() && keys[i] == key;
+        assert(live.contains_key(keys[i]));
+    };
+    vstd::set_lib::lemma_subset_equality(keys.to_set(), live.dom());
+}
+
 // Snapshot collection is allowed only after the same lifecycle has
 // drained and the snapshot adapter accepts its table's reservation guard.
 fn select_guarded_shutdown_mounts<L: Copy, Seal: Fn(&L)>(
@@ -184,9 +202,8 @@ fn select_guarded_shutdown_mounts<L: Copy, Seal: Fn(&L)>(
         forall|i: int| 0 <= i < rows@.len() ==>
             mount_registry_after(initial, published)
                 .get(#[trigger] rows@[i].0) == Some(rows@[i].1),
-        forall|id: u128| #[trigger]
-            mount_registry_after(initial, published).contains_key(id)
-            ==> exists|i: int| 0 <= i < rows@.len() && #[trigger] rows@[i].0 == id,
+        rows@.len() == mount_registry_after(initial, published).dom().len(),
+        rows@.map_values(|row: (u128, L)| row.0).no_duplicates(),
     ensures
         out.is_some() == (lifecycle.parts() == (true, 0usize) && guard == owner),
         out matches Some(sealed) ==> sealed.entries().len() == rows@.len()
@@ -236,11 +253,18 @@ fn select_guarded_shutdown_mounts<L: Copy, Seal: Fn(&L)>(
             assert(seal.ensures((&sealed.entries()[i],), ()));
         };
         let ghost live = mount_registry_after(initial, published);
+        let ghost keys = rows@.map_values(|row: (u128, L)| row.0);
+        assert forall|i: int| 0 <= i < keys.len() implies live.contains_key(#[trigger] keys[i]) by {
+            assert(keys[i] == rows@[i].0);
+        };
+        complete_mount_snapshot_keys(live, keys);
         assert forall|id: u128| #[trigger] live.contains_key(id) implies
             exists|i: int| 0 <= i < sealed.entries().len() && #[trigger] rows@[i].0 == id
                 && live.get(id) == Some(sealed.entries()[i])
                 && seal.ensures((&sealed.entries()[i],), ()) by {
-            let i = choose|i: int| 0 <= i < rows@.len() && rows@[i].0 == id;
+            assert(keys.to_set().contains(id));
+            let i = choose|i: int| 0 <= i < keys.len() && keys[i] == id;
+            assert(keys[i] == rows@[i].0);
             assert(live.get(rows@[i].0) == Some(rows@[i].1));
         };
     }
