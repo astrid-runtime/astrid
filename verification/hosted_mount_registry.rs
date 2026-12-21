@@ -507,6 +507,21 @@ pub(super) open spec fn restart_binding_matches(expected: [u8;32], observed: Opt
     observed matches Some(uid) && uid@ == expected@
 }
 
+fn observe_restart_directory<'a>(directory: &'a RestartDirectory, caller: &u64)
+    -> (out: Option<[u8;32]>)
+    requires vstd::std_specs::hash::hash_map_inv(directory),
+        vstd::std_specs::hash::obeys_key_model::<u64>(), vstd::laws_eq::obeys_concrete_eq::<u64>(),
+    ensures out == directory@.get(*caller),
+{
+    crate::principal_binding::observe_alias_uid(directory,caller,
+        |view: &'a RestartDirectory| -> (aliases: &'a RestartDirectory)
+            requires view == directory,
+            ensures aliases == view,
+        { view },
+        Ghost(|view: RestartDirectory| view@),
+    )
+}
+
 /// Model bound_uid from a directory view using the production read and comparison.
 fn restart_uid_is_bound(
     directory: &RestartDirectory, caller: &u64, expected: [u8;32],
@@ -515,7 +530,7 @@ fn restart_uid_is_bound(
         vstd::std_specs::hash::obeys_key_model::<u64>(), vstd::laws_eq::obeys_concrete_eq::<u64>(),
     ensures bound == restart_binding_matches(expected,directory@.get(*caller)),
 {
-    let Some(current) = crate::principal_binding::observe_alias_uid(directory,caller)
+    let Some(current) = observe_restart_directory(directory,caller)
         else { return false; };
     crate::principal_binding::select(Some(expected),current).is_some()
 }
@@ -535,7 +550,7 @@ fn admit_restart_mount(
         |alias: &u64| -> (out: Option<[u8;32]>)
             requires *alias == caller,
             ensures out == admission.capture@.get(*alias),
-        { crate::principal_binding::observe_alias_uid(&admission.capture,alias) },
+        { observe_restart_directory(&admission.capture,alias) },
     );
     let uid = mount_admission_uid(captured,transport_uid);
     if !check(&caller,uid,

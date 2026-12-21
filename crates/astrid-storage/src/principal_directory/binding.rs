@@ -12,14 +12,19 @@ use vstd::prelude::*;
 
 verus! {
 
-/// Read the UID for the requested alias from the current directory view.
-pub(super) fn observe_alias_uid<A:Eq+Hash,U:Copy>(
-    aliases: &HashMap<A,U>, alias: &A,
+/// Read the requested alias while the selected directory guard is held.
+pub(super) fn observe_alias_uid<'a,A:Eq+Hash+'a,U:Copy+'a,Guard,Aliases>(
+    held: &'a Guard, alias: &A, aliases: Aliases,
+    Ghost(view): Ghost<spec_fn(Guard)->Map<A,U>>,
 ) -> (out: Option<U>)
-    requires hash_map_inv(aliases), obeys_key_model::<A>(), obeys_concrete_eq::<A>(),
-    ensures out == aliases@.get(*alias),
+    where Aliases: FnOnce(&'a Guard) -> &'a HashMap<A,U>,
+    requires aliases.requires((held,)), obeys_key_model::<A>(), obeys_concrete_eq::<A>(),
+        forall|observed: &'a HashMap<A,U>| #[trigger] aliases.ensures((held,),observed)
+            ==> hash_map_inv(observed) && observed@ == view(*held),
+    ensures out == view(*held).get(*alias),
 {
-    aliases.get(alias).copied()
+    let observed = aliases(held);
+    observed.get(alias).copied()
 }
 
 pub(super) fn select(expected: Option<[u8; 32]>, observed: [u8; 32]) -> (owner: Option<[u8; 32]>)

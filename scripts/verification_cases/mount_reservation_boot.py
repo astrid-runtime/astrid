@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "directory guard discards an existing mount requester binding",
+            Path("crates/astrid-storage/src/principal_directory/binding.rs"),
+            lambda text: replace_once(
+                text,
+                "    observed.get(alias).copied()",
+                "    None",
+            ),
+        ),
+        (
             "restart mount caller binding reuses the pre-policy directory observation",
             Path("verification/hosted_mount_registry.rs"),
             lambda text: replace_once(
