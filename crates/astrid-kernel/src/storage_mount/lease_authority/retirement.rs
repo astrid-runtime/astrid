@@ -887,6 +887,7 @@ pub(crate) fn start_connection<K, L, S, P, T, Match, Start, Refuse>(
         refuse.requires((admitted.1, admitted.2)),
     ensures matches.ensures((&admitted.2, &lease), task.is_some()),
         task matches Some(value) ==> start.ensures((admitted.0, lease, admitted.1, admitted.2), value),
+        task.is_none() ==> refuse.ensures((admitted.1,admitted.2),()),
 {
     let (kernel, stream, permit) = admitted;
     if matches(&permit, &lease) {
@@ -970,7 +971,6 @@ pub(crate) fn close_transport_once<L, E, Receipt, R, Close, Signal>(
     let (socket, exit) = transport.take()?;
     Some(close_before_release(socket, exit, close, signal))
 }
-
 
 /// Return the issuing lease only when its transport has been closed and
 /// the corresponding completion sender has been released.

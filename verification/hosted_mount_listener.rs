@@ -492,6 +492,28 @@ pub(super) fn bind_accepted_mount_stream(
     )
 }
 
+/// A refused connection destroys its exact socket before the counted permit.
+fn refused_connection_closes_selected_transport<Close,Release>(
+    kernel:u64,stream:u64,permit:u64,lease:u64,close:Close,release:Release,
+) -> (out:Option<()>)
+    where Close:FnOnce(u64)->u64,Release:FnOnce(u64,u64),
+    requires permit != lease,close.requires((stream,)),
+        forall|closed:u64| #[trigger] close.ensures((stream,),closed) ==> release.requires((permit,closed)),
+    ensures out.is_none(),exists|closed:u64| #[trigger] close.ensures((stream,),closed)
+        && release.ensures((permit,closed),()),
+{
+    crate::mount_retirement::start_connection(
+        (kernel,stream,permit),lease,
+        |held:&u64,selected:&u64| -> (matched:bool) ensures matched == (*held == *selected),
+        {*held == *selected}, |_,_,_,_| (),
+        |socket:u64,held:u64|
+            requires socket == stream,held == permit,
+            ensures exists|closed:u64| #[trigger] close.ensures((socket,),closed)
+                && release.ensures((held,closed),()),
+        { crate::mount_retirement::close_before_release(socket,held,close,release) },
+    )
+}
+
 // Both normal return and task destruction consume the pair from the
 // accepted actor. An explicit close followed by Drop cannot release again.
 fn admitted_connection_closes_its_stream_before_releasing_its_permit(

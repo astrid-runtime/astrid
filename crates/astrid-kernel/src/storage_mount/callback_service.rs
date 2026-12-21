@@ -131,7 +131,11 @@ pub(super) async fn serve_listener(
                             |kernel, state, stream, permit| connections.spawn(handle_connection(
                                 kernel, MountedConnection { transport: Some((stream, permit)), state },
                             )),
-                            |stream, permit| drop((stream, permit)),
+                            |stream, permit| {
+                                lease_authority::retirement::close_before_release(
+                                    stream, permit, drop, |permit, ()| drop(permit),
+                                );
+                            },
                         ).is_none() { break }
                     },
                     ListenerPoll::Retry => {},
