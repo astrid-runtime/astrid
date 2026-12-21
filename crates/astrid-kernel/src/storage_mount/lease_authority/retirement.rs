@@ -45,7 +45,6 @@ pub(crate) fn select_drain_gates<'a,L,C,D,Callbacks,Connections>(
 {
     (callbacks(lease),connections(lease))
 }
-
 /// Observe only the receiver selected for the lease carried into the wait.
 #[cfg(any(unix, windows, verus_keep_ghost))]
 pub(crate) fn select_listener_exit<L, R, Select>(lease: &L, select: Select)
@@ -132,6 +131,32 @@ pub(crate) fn acknowledge_observed_listener<L,T,Match,Drain>(
     acknowledge_listener_drain(same_lease,endpoint_matches,subject,drain)
 }
 
+/// Check listener, endpoint, and both work drains before entering cleanup.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn retire_observed_drain<L,T,R,E,Match,Drain,Reject,Retire>(
+    listener:Option<ListenerExited<L>>,expected:(&L,bool),matches:Match,
+    subject:T,drain:Drain,reject:Reject,retire:Retire,
+) -> (out:Result<R,E>)
+    where Match:FnOnce(L,&L)->bool,Drain:FnOnce(T)->Option<T>,Reject:FnOnce()->E,
+        Retire:FnOnce(T)->Result<R,E>,
+    requires listener matches Some(exit) ==> matches.requires((exit.subject(),expected.0)),
+        expected.1 && (exists|exit:ListenerExited<L>| listener==Some(exit)
+            && #[trigger] matches.ensures((exit.subject(),expected.0),true)) ==> drain.requires((subject,)),
+        reject.requires(()),
+        forall|selected:T| #[trigger] drain.ensures((subject,),Some(selected)) ==> retire.requires((selected,)),
+    ensures (listener.is_none() || !expected.1) ==> (out matches Err(error) && reject.ensures((),error)),
+        listener matches Some(exit) ==> exists|matched:bool|
+            #[trigger] matches.ensures((exit.subject(),expected.0),matched)
+            && (!matched || !expected.1 ==> (out matches Err(error) && reject.ensures((),error)))
+            && (matched && expected.1 ==> (
+                (drain.ensures((subject,),None) && (out matches Err(error) && reject.ensures((),error)))
+                || exists|selected:T| #[trigger] drain.ensures((subject,),Some(selected))
+                    && retire.ensures((selected,),out)
+            )),
+{
+    let confirmed = acknowledge_observed_listener(listener,expected.0,matches,expected.1,subject,drain);
+    retire_after_drain(confirmed,reject,retire)
+}
 /// Continue retirement only with drain evidence bound to the lease.
 pub(crate) fn retire_after_drain<T, R, E, Reject, Retire>(
     drained: Option<T>, reject: Reject, retire: Retire,

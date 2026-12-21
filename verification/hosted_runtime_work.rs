@@ -384,17 +384,18 @@ pub(super) fn native_mount_revocation_receipt<I, V>(
 {
     use crate::mount_retirement::{
         ListenerExited, RegistryObservation, observe_locked_cleanup_and_acknowledge, confirm_locked_registry_retirement,
-        retire_after_drain, select_listener_exit,
+        retire_observed_drain, select_listener_exit,
     };
     let (listener, observed) = select_listener_exit(&listener,
         |_: &u64| -> (observed: &Result<V, ()>) ensures observed == exit { exit });
     let evidence = ListenerExited::observe(*listener, observed);
-    let drained = crate::mount_retirement::acknowledge_observed_listener(
-        evidence, &lease,
+    let ghost expected_drain_error = drain_error;
+    retire_observed_drain(
+        evidence, (&lease,endpoint_matches),
         |observed:u64, expected:&u64| -> (matched:bool) ensures matched == (observed == *expected) {
             observed == *expected
         },
-        endpoint_matches, (id, lease),
+        (id, lease),
         |subject: (I, u64)| -> (result: Option<(I, u64)>)
             requires subject == (id, lease),
             ensures result == if callbacks.parts() == (true, 0usize) && connections.parts() == (true, 0usize)
@@ -404,10 +405,6 @@ pub(super) fn native_mount_revocation_receipt<I, V>(
                 callbacks, connections, callback_matches, connection_matches, subject,
             )
         },
-    );
-    let ghost expected_drain_error = drain_error;
-    retire_after_drain(
-        drained,
         || -> (error: String) ensures error == expected_drain_error { drain_error },
         |selected: (I, u64)| -> (out: Result<I, String>)
             requires selected == (id, lease),

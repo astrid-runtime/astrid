@@ -108,48 +108,42 @@ pub(super) struct MountDrain<'a> {
     pub(super) connections: crate::runtime_work::DrainedWork<'a>,
 }
 
-impl MountDrain<'_> {
-    fn acknowledge(
-        self,
-        state: &Arc<StorageMountLeaseState>,
-    ) -> Option<(StorageMountId, &Arc<StorageMountLeaseState>)> {
-        let subject = (state.issued.scope.id, state);
-        #[cfg(any(unix, windows))]
-        {
-            #[cfg(windows)]
-            let endpoint_matches = std::ptr::eq(self.endpoint.into_lease(), state.as_ref());
-            #[cfg(unix)]
-            let endpoint_matches = true;
-            lease_authority::retirement::acknowledge_observed_listener(
-                Some(self.listener),
-                &state.as_ref(),
-                |observed, expected| std::ptr::eq(observed, *expected),
-                endpoint_matches,
-                subject,
-                |subject| {
-                    self.connections.acknowledge_matching(
-                        &state.connections,
-                        self.callbacks,
-                        &state.callbacks,
-                        subject,
-                    )
-                },
-            )
-        }
-        #[cfg(not(any(unix, windows)))]
-        Some(self.callbacks.acknowledge(&state.callbacks, subject))
-    }
-}
-
 pub(super) fn remove_retired_lease(
     kernel: Option<&Kernel>,
     state: &Arc<StorageMountLeaseState>,
     drained: MountDrain<'_>,
 ) -> Result<MountRevocation, String> {
+    let subject = (state.issued.scope.id, state);
+    let reject = || "mount retirement received drain evidence for another lease".to_owned();
+    let retire = |(id, selected)| remove_drained_lease(kernel, id, selected);
+    #[cfg(any(unix, windows))]
+    {
+        #[cfg(windows)]
+        let endpoint_matches = std::ptr::eq(drained.endpoint.into_lease(), state.as_ref());
+        #[cfg(unix)]
+        let endpoint_matches = true;
+        lease_authority::retirement::retire_observed_drain(
+            Some(drained.listener),
+            (&state.as_ref(), endpoint_matches),
+            |observed, expected| std::ptr::eq(observed, *expected),
+            subject,
+            |subject| {
+                drained.connections.acknowledge_matching(
+                    &state.connections,
+                    drained.callbacks,
+                    &state.callbacks,
+                    subject,
+                )
+            },
+            reject,
+            retire,
+        )
+    }
+    #[cfg(not(any(unix, windows)))]
     lease_authority::retirement::retire_after_drain(
-        drained.acknowledge(state),
-        || "mount retirement received drain evidence for another lease".to_owned(),
-        |(id, selected)| remove_drained_lease(kernel, id, selected),
+        Some(drained.callbacks.acknowledge(&state.callbacks, subject)),
+        reject,
+        retire,
     )
 }
 
