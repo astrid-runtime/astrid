@@ -440,6 +440,8 @@ fn encode_selected_mount_connection_reply<S,V1,V2>(
         out matches Some(Ok((chosen,encoded))) ==> chosen == stream
             && encoded.lease == issuing
             && encoded.requires_live == reply.needs_live_lease(stale)
+            && encoded.body@.len() <= limit
+            && encoded.body@.len() <= u32::MAX as int
             && encoded.prefix@ == crate::storage_callback::frame_prefix(encoded.body@.len() as u32)
             && match reply {
                 crate::mount_wire_reply::StorageFilesystemReply::V1(frame) => v1.ensures((frame,),Ok(encoded.body)),
@@ -452,6 +454,57 @@ fn encode_selected_mount_connection_reply<S,V1,V2>(
         Ok(frame) => Ok((selected,frame)),
         Err(error) => Err(error),
     })
+}
+
+
+// A live reply receipt identifies the same stream selected before encoding.
+// A foreign issuer or failed encoder accounts for no transport observations.
+fn finish_selected_live_mount_reply<S,V1,V2>(
+    gate:&mut State, deadline:crate::storage_callback::IdleDeadline<u64>,
+    connection:u64, stream:S, issuing:u64,
+    reply:crate::mount_wire_reply::StorageFilesystemReply, stale:&str,
+    limit:usize, v1:V1, v2:V2,
+    writes:&[crate::hosted_mount_reply::MountReplyWake<usize>],
+    flushes:&[crate::hosted_mount_reply::MountReplyWake<()>],
+) -> (out:(Result<Option<(S,u64)>,Result<crate::storage_callback::EncodeReplyError<u8>,u8>>,
+    Ghost<Seq<u8>>, Ghost<nat>))
+    where V1:FnOnce(crate::mount_wire_reply::StorageFilesystemResponseV1)->Result<Vec<u8>,u8>,
+        V2:FnOnce(crate::mount_wire_reply::StorageFilesystemResponseV2)->Result<Vec<u8>,u8>,
+    requires
+        reply.needs_live_lease(stale),
+        connection == issuing ==> match reply {
+            crate::mount_wire_reply::StorageFilesystemReply::V1(frame) => v1.requires((frame,)),
+            crate::mount_wire_reply::StorageFilesystemReply::V2(frame) => v2.requires((frame,)),
+        },
+    ensures
+        connection != issuing ==> (out.0 matches Ok(None))
+            && out.1@ == Seq::<u8>::empty() && out.2@ == 0,
+        out.0 matches Err(Ok(_)) ==> out.1@ == Seq::<u8>::empty() && out.2@ == 0,
+        out.2@ <= writes@.len(),
+        out.1@.len() == crate::hosted_mount_reply::reply_progress(writes@,out.2@),
+        forall|i:int| 0 <= i < out.2@ ==> (#[trigger] writes@[i]).permits(),
+        out.0 matches Ok(Some((selected,lease))) ==> selected == stream
+            && lease == issuing && connection == issuing
+            && out.2@ == writes@.len() && !old(gate).parts().0 && !final(gate).parts().0
+            && flushes@.len() > 0
+            && (forall|i:int| 0 <= i < flushes@.len() ==> (#[trigger] flushes@[i]).permits()),
+{
+    proof { crate::hosted_mount_reply::empty_reply_progress(writes@); }
+    let (selected,frame) = match encode_selected_mount_connection_reply(
+        connection,stream,issuing,reply,stale,limit,v1,v2,
+    ) {
+        None => return (Ok(None),Ghost(Seq::empty()),Ghost(0nat)),
+        Some(Err(error)) => return (Err(Ok(error)),Ghost(Seq::empty()),Ghost(0nat)),
+        Some(Ok(selection)) => selection,
+    };
+    let (outcome,bytes,consumed) = flush_live_refusal_after_gated_writes(
+        gate,deadline,&frame,writes,flushes,
+    );
+    match outcome {
+        Ok(Some(receipt)) => (Ok(Some((selected,receipt))),bytes,consumed),
+        Ok(None) => (Ok(None),bytes,consumed),
+        Err(transport_error) => (Err(Err(transport_error)),bytes,consumed),
+    }
 }
 
 

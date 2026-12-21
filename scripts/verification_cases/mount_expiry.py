@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, LEASE_DEADLINE_SAMPLE, replace_once
 
 def consumer_defects():
     yield (
+        "mount reply receipt drops the checked issuing lease",
+        Path("verification/hosted_mount_refusal.rs"),
+        lambda source: replace_once(
+            source,
+            "        Ok(Some(receipt)) => (Ok(Some((selected,receipt))),bytes,consumed),",
+            "        Ok(Some(_receipt)) => (Ok(Some((selected,0))),bytes,consumed),",
+        ),
+    )
+    yield (
         "mount reply encoding treats another connection as the issuer",
         Path("verification/hosted_mount_refusal.rs"),
         lambda source: replace_once(
