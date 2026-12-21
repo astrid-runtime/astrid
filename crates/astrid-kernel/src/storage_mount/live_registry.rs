@@ -144,6 +144,35 @@ mod tests {
     };
     use dashmap::try_result::TryResult;
 
+    fn observe_during_retirement_attempt(
+        table: &LiveMounts,
+        kernel: &crate::Kernel,
+        id: StorageMountId,
+    ) -> Lease {
+        crate::storage_mount::lease_authority::observe_row(
+            table,
+            &id,
+            LiveMounts::get,
+            |entry| {
+                std::thread::scope(|scope| {
+                    scope
+                        .spawn(|| {
+                            let reservations = kernel.pending_mount_issues.lock();
+                            assert!(table.owns_guard(&reservations));
+                            // The writer holds the registry reservation lock but
+                            // cannot acquire this shard until the read releases it.
+                            assert!(matches!(table.entries.try_get_mut(&id), TryResult::Locked));
+                        })
+                        .join()
+                        .unwrap();
+                });
+                Arc::clone(entry.value())
+            },
+            vstd::prelude::Ghost::assume_new(),
+        )
+        .unwrap()
+    }
+
     #[tokio::test]
     async fn guarded_read_orders_removal_and_retains_its_selected_lease() {
         let temporary = tempfile::tempdir().unwrap();
@@ -176,17 +205,7 @@ mod tests {
         .unwrap();
         let table = &kernel.storage_mounts;
         let id = lease.mount_id;
-        let observed = crate::storage_mount::lease_authority::observe_row(
-            table,
-            &id,
-            LiveMounts::get,
-            |entry| {
-                assert!(matches!(table.entries.try_get_mut(&id), TryResult::Locked));
-                Arc::clone(entry.value())
-            },
-            vstd::prelude::Ghost::assume_new(),
-        )
-        .unwrap();
+        let observed = observe_during_retirement_attempt(table, &kernel, id);
 
         let production = table.observe(&id).expect("live row is observable");
         assert!(Arc::ptr_eq(&production, &observed));
