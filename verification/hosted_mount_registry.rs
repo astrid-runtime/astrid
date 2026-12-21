@@ -19,10 +19,10 @@ fn remove_selected_registry_slot(
         {(table,held)},
     ) else {return false;};
     remove_from_live_table(table,locked,id,selected,
-        |table:&u64,held:&u64,key:&u128,lease:&u64| -> (row:Option<u64>)
+        |table:&u64,held:&u64,key:&u128,lease:&u64| -> (row:Option<(u128,u64)>)
             requires (*table,*held) == (*registry,*guard),*key == *id,*lease == *selected,
             ensures row == if observed matches Some((actual,row)) && *actual == *key && row == *lease
-                {Some(*lease)} else {None},
+                {Some((*key,*lease))} else {None},
         {
             let Some((actual,row)) = observed else {return None;};
             let matched = matches_registry_removal(key,actual,lease,&row,
@@ -31,8 +31,30 @@ fn remove_selected_registry_slot(
                 |wanted:&u64,actual:&u64| -> (same:bool) ensures same == (*wanted == *actual),
                 { *wanted == *actual },
             );
-            if matched {Some(row)} else {None}
+            if matched {Some((*actual,row))} else {None}
         },
+        |wanted:&u128, actual:&u128| -> (same:bool) ensures same == (*wanted == *actual),
+        { *wanted == *actual },
+        |wanted:&u64, actual:&u64| -> (same:bool) ensures same == (*wanted == *actual),
+        { *wanted == *actual },
+    )
+}
+
+/// A returned row confirms removal only for the requested key and allocation.
+fn confirm_removed_registry_row(
+    key: u128, lease: u64, returned: Option<(u128,u64)>,
+) -> (confirmed: bool)
+    ensures confirmed == (returned == Some((key,lease))),
+{
+    crate::mount_retirement::remove_from_live_table(
+        &(), &(), &key, &lease,
+        |_: &(), _: &(), _: &u128, _: &u64| -> (row: Option<(u128,u64)>)
+            ensures row == returned,
+        { returned },
+        |expected: &u128, actual: &u128| -> (same: bool) ensures same == (*expected == *actual),
+        { *expected == *actual },
+        |expected: &u64, actual: &u64| -> (same: bool) ensures same == (*expected == *actual),
+        { *expected == *actual },
     )
 }
 

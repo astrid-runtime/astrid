@@ -266,7 +266,7 @@ def defects():
     )
     yield (
         "mount registry removal ignores its selected allocation",
-        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement_row.rs"),
         lambda text: replace_once(
             text,
             "    same_key(key, observed_key) && same_lease(selected, observed)",
@@ -579,11 +579,11 @@ def defects():
     )
     yield (
         "conditional mount removal acknowledges an absent row",
-        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement_row.rs"),
         lambda text: replace_once(
             text,
-            "    let Some(_row) = remove(guard, id, selected) else {\n        return false;",
-            "    let Some(_row) = remove(guard, id, selected) else {\n        return true;",
+            "    let Some((key, row)) = remove(table, guard, id, selected) else {\n        return false;",
+            "    let Some((key, row)) = remove(table, guard, id, selected) else {\n        return true;",
         ),
     )
     yield (

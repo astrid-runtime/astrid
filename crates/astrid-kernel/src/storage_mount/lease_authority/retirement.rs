@@ -7,6 +7,10 @@ mod transport;
 #[cfg(any(unix, windows, verus_keep_ghost))]
 pub(crate) use transport::{close_before_release, close_bound_listener, close_transport_once};
 
+#[path = "retirement_row.rs"]
+mod row;
+pub(crate) use row::{matches_registry_removal, remove_from_live_table};
+
 verus! {
 
 #[cfg(any(unix, windows, verus_keep_ghost))]
@@ -503,65 +507,6 @@ pub(crate) fn confirm_registry_absence<I, E, IsAbsent, Present>(
         result matches Err(error) ==> present.ensures((), error),
 {
     if is_absent(id) { Ok(()) } else { Err(present()) }
-}
-
-/// Keep the result of conditional removal tied to the allocation returned by the table.
-pub(crate) fn removed_selected_row<G, I, L, Remove>(
-    guard: &G, id: &I, selected: &L, remove: Remove,
-) -> (removed: bool)
-    where Remove: FnOnce(&G, &I, &L) -> Option<L>,
-    requires remove.requires((guard, id, selected)),
-        forall|row: L| #[trigger] remove.ensures((guard, id, selected), Some(row))
-            ==> row == *selected,
-    ensures removed ==> remove.ensures((guard, id, selected), Some(*selected)),
-        !removed ==> remove.ensures((guard, id, selected), None),
-{
-    let Some(_row) = remove(guard, id, selected) else {
-        return false;
-    };
-    assert(remove.ensures((guard, id, selected), Some(_row)));
-    assert(_row == *selected);
-    assert(remove.ensures((guard, id, selected), Some(*selected)));
-    true
-}
-
-/// Remove from the table selected by the caller while borrowing its write guard.
-pub(crate) fn remove_from_live_table<Table, G, I, L, Remove>(
-    table: &Table, guard: &G, id: &I, selected: &L, remove: Remove,
-) -> (removed: bool)
-    where Remove: FnOnce(&Table, &G, &I, &L) -> Option<L>,
-    requires remove.requires((table, guard, id, selected)),
-        forall|row: L| #[trigger] remove.ensures((table, guard, id, selected), Some(row))
-            ==> row == *selected,
-    ensures removed ==> remove.ensures((table, guard, id, selected), Some(*selected)),
-        !removed ==> remove.ensures((table, guard, id, selected), None),
-{
-    removed_selected_row(
-        guard, id, selected,
-        |locked: &G, key: &I, lease: &L| -> (row: Option<L>)
-            requires *locked == *guard, *key == *id, *lease == *selected,
-            ensures remove.ensures((table, locked, key, lease), row),
-        { remove(table, locked, key, lease) },
-    )
-}
-
-/// Authorize removal only for the requested key and selected allocation.
-pub(crate) fn matches_registry_removal<K, L, SameKey, SameLease>(
-    key: &K, observed_key: &K, selected: &L, observed: &L,
-    same_key: SameKey, same_lease: SameLease,
-) -> (matches: bool)
-    where SameKey: FnOnce(&K, &K) -> bool, SameLease: FnOnce(&L, &L) -> bool,
-    requires
-        same_key.requires((key, observed_key)),
-        same_key.ensures((key, observed_key), true) ==> same_lease.requires((selected, observed)),
-    ensures
-        matches ==> same_key.ensures((key, observed_key), true)
-            && same_lease.ensures((selected, observed), true),
-        !matches ==> same_key.ensures((key, observed_key), false)
-            || (same_key.ensures((key, observed_key), true)
-                && same_lease.ensures((selected, observed), false)),
-{
-    same_key(key, observed_key) && same_lease(selected, observed)
 }
 
 /// Confirm removal and absence while retaining the same publication guard.

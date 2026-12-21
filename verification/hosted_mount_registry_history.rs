@@ -751,15 +751,15 @@ fn registry_remove_under_owning_guard(
     };
     record_selected_mount_removal(
         &table, &guard, key, selected,
-        |checked_table: &u64, checked_guard: &u64, requested: &u128, lease: &u64| -> (removed: Option<u64>)
+        |checked_table: &u64, checked_guard: &u64, requested: &u128, lease: &u64| -> (removed: Option<(u128,u64)>)
             requires *checked_table == registry, *checked_guard == held_registry,
                 *requested == *key, *lease == *selected,
             ensures removed == if *requested == *observed_key && *lease == *observed {
-                Some(*lease)
+                Some((*requested,*lease))
             } else { None },
         {
             if registry_removal_checks_the_exact_key_and_allocation(requested, observed_key, lease, observed) {
-                Some(*lease)
+                Some((*requested,*lease))
             } else {
                 None
             }
@@ -816,18 +816,25 @@ fn record_selected_mount_removal<Table, G, L, Remove>(
     table: &Table, guard: &G, key: &u128, selected: &L, remove: Remove,
     Ghost(before): Ghost<Map<u128, L>>,
 ) -> (out: (bool, Ghost<Map<u128, L>>))
-    where Remove: FnOnce(&Table, &G, &u128, &L) -> Option<L>,
+    where Remove: FnOnce(&Table, &G, &u128, &L) -> Option<(u128,L)>,
     requires remove.requires((table, guard, key, selected)),
-        forall|row: L| #[trigger] remove.ensures((table, guard, key, selected), Some(row))
-            ==> row == *selected && before.get(*key) == Some(row),
+        forall|observed: u128, row: L| #[trigger] remove.ensures((table, guard, key, selected), Some((observed,row)))
+            ==> observed == *key && row == *selected && before.get(*key) == Some(row),
         remove.ensures((table, guard, key, selected), None) ==> before.get(*key) != Some(*selected),
     ensures
         out.1@ == mount_registry_after(before, seq![MountRegistryChange::RemoveObserved(*key, *selected)]),
         out.0 ==> out.1@ == before.remove(*key)
-            && remove.ensures((table, guard, key, selected), Some(*selected)),
+            && remove.ensures((table, guard, key, selected), Some((*key,*selected))),
         !out.0 ==> out.1@ == before && remove.ensures((table, guard, key, selected), None),
 {
-    let removed = crate::mount_retirement::remove_from_live_table(table, guard, key, selected, remove);
+    let removed = crate::mount_retirement::remove_from_live_table(table, guard, key, selected, remove,
+        |expected:&u128, observed:&u128| -> (same:bool) ensures same == (*expected == *observed),
+        { *expected == *observed },
+        |expected:&L, observed:&L| -> (same:bool)
+            requires *expected == *observed,
+            ensures same,
+        { true },
+    );
     let ghost after = if removed { before.remove(*key) } else { before };
     proof {
         reveal_with_fuel(mount_registry_after, 2);

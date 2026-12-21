@@ -114,20 +114,19 @@ impl LiveMounts {
             id,
             selected,
             |table, _, key, lease| {
-                table
-                    .entries
-                    .remove_if(key, |actual, current| {
-                        super::lease_authority::retirement::matches_registry_removal(
-                            key,
-                            actual,
-                            lease,
-                            current,
-                            PartialEq::eq,
-                            Arc::ptr_eq,
-                        )
-                    })
-                    .map(|(_, removed)| removed)
+                table.entries.remove_if(key, |actual, current| {
+                    super::lease_authority::retirement::matches_registry_removal(
+                        key,
+                        actual,
+                        lease,
+                        current,
+                        PartialEq::eq,
+                        Arc::ptr_eq,
+                    )
+                })
             },
+            PartialEq::eq,
+            Arc::ptr_eq,
         )
     }
 
