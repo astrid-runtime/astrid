@@ -228,6 +228,46 @@ fn close_live_mount_reply_trace<Close>(
 }
 
 
+spec fn mount_peer_bytes(chunks: Seq<Seq<u8>>, count: nat) -> Seq<u8>
+    recommends count <= chunks.len(),
+    decreases count,
+{
+    if count == 0 {
+        Seq::empty()
+    } else {
+        mount_peer_bytes(chunks, (count - 1) as nat) + chunks[(count - 1) as int]
+    }
+}
+
+proof fn concatenate_mount_peer_reads(
+    frame: Seq<u8>, chunks: Seq<Seq<u8>>, offsets: Seq<int>, count: nat,
+)
+    requires
+        count <= chunks.len(),
+        offsets.len() == chunks.len() + 1,
+        offsets[0] == 0,
+        forall|i: int| 0 <= i < offsets.len() ==> 0 <= #[trigger] offsets[i] <= frame.len(),
+        forall|i: int| 0 <= i < chunks.len() ==> {
+            let chunk = #[trigger] chunks[i];
+            &&& chunk == frame.subrange(offsets[i], offsets[i + 1])
+            &&& offsets[i + 1] == offsets[i] + chunk.len()
+        },
+    ensures
+        mount_peer_bytes(chunks, count) == frame.take(offsets[count as int]),
+    decreases count,
+{
+    broadcast use vstd::seq::group_seq_lemmas;
+    if count == 0 {
+        assert(frame.take(0) =~= Seq::<u8>::empty());
+    } else {
+        let last = (count - 1) as nat;
+        concatenate_mount_peer_reads(frame, chunks, offsets, last);
+        assert(chunks[last as int] == frame.subrange(offsets[last as int], offsets[count as int]));
+        assert(frame.take(offsets[last as int]) + chunks[last as int]
+            =~= frame.take(offsets[count as int]));
+    }
+}
+
 // Compose arbitrary peer read fragmentation with the admitted frame prefix.
 // The native adapter supplies the successful reads and terminal EOF offset.
 proof fn closed_mount_peer_reads_prefix_then_eof(
@@ -309,6 +349,7 @@ fn close_mount_reply_with_peer_eof<Close>(
                 let wire = frame.prefix@ + frame.body@;
                 &&& close.ensures((accepted.binding().0,), peer)
                 &&& wire.take(offsets[chunks.len() as int]) == out.1@
+                &&& mount_peer_bytes(chunks, chunks.len()) == out.1@
                 &&& forall|i: int| 0 <= i < chunks.len() ==>
                     #[trigger] chunks[i] == wire.subrange(offsets[i], offsets[i + 1])
             },
@@ -323,6 +364,18 @@ fn close_mount_reply_with_peer_eof<Close>(
             let wire = frame.prefix@ + frame.body@;
             assert(result.1@.len() <= wire.len());
             closed_mount_peer_reads_prefix_then_eof(result.1@, wire, chunks, offsets, true);
+            assert forall|i: int| 0 <= i < offsets.len() implies
+                0 <= #[trigger] offsets[i] <= wire.len() by {
+                assert(0 <= offsets[i] <= result.1@.len());
+            }
+            assert forall|i: int| 0 <= i < chunks.len() implies {
+                let chunk = #[trigger] chunks[i];
+                &&& chunk == wire.subrange(offsets[i], offsets[i + 1])
+                &&& offsets[i + 1] == offsets[i] + chunk.len()
+            } by {
+                assert(offsets[i + 1] == offsets[i] + chunks[i].len());
+            }
+            concatenate_mount_peer_reads(wire, chunks, offsets, chunks.len());
         }
     }
     result
