@@ -575,9 +575,22 @@ pub(super) fn cold_mount_publications_refuse_retired_management(
                 | (((admissions@[i].1 >> 64) & 3) << 62)) == admissions@[i].0 as u128,
     ensures out == (Err(missing), Err(revoke_missing)),
 {
-    let mut live = HashMap::<u128, u64>::new();
+    let live = HashMap::<u128, u64>::new();
+    let ghost fresh_live = live;
+    let tables = crate::storage_lease_requester::confirm_fresh_tables(
+        (), live,
+        |_: &()| -> (empty: bool) ensures empty, { true },
+        |table: &HashMap<u128, u64>| -> (empty: bool)
+            requires hash_map_inv(table),
+            ensures empty == table@.is_empty(),
+        { table.is_empty() },
+    );
+    assert(tables == Some(((), fresh_live)));
+    let tables = tables.ok_or(());
+    let installed = crate::storage_lease_requester::bind_fresh_mount_authority(tables, recovered);
+    let (_, mut live, installed_watermark) = installed.unwrap();
     publish_mount_history_without_reviving_retired_id(
-        &mut live, retired, retired_sequence, recovered, admissions,
+        &mut live, retired, retired_sequence, installed_watermark, admissions,
     );
     let selected = crate::storage_lease_requester::resolve_from_live_table(
         &live, &retired,
@@ -619,6 +632,38 @@ pub(super) open spec fn restart_lookup_outcome(
     }
 }
 
+/// The exact root, projection, and bytes used by the cold startup reader.
+pub(super) open spec fn recovered_mount_projection(
+    roots: &crate::hosted_recovered_roots::Loaded<u64>, recovered_root: crate::RootState,
+    index: Map<crate::ObjectId, crate::ArenaLocation>, version: crate::ObjectFormatVersion,
+    chunked: crate::ObjectFormatVersion, maximum: u32, namespace: u64, recovered: u64,
+    state: crate::ObjectId, component: crate::ObjectId, chain: crate::delta_chain::Chain,
+    end: Option<crate::ObjectId>, overlay: crate::overlay::OverlayMap, bytes: Vec<u8>,
+) -> bool {
+    let key = crate::hosted_mount_generation::mount_watermark_address();
+    crate::hosted_mount_cold_header::retained_projection_chain(roots,version,crate::composite_validation::refusal,chain,end)
+            && index.contains_key(component)
+            && (crate::header_graph::state_edge(roots.records@[recovered_root.commit]) matches Some(edge)
+                && edge.fields() == (b"state"@,state,crate::ReferenceKind::Owns))
+            && (crate::header_graph::kv_edge(roots.records@[state]) matches Some(edge)
+                && edge.fields() == (b"kv"@,component,crate::ReferenceKind::Owns))
+            && (if chain.newest_first@.len() > 0 {
+                chain.newest_first@[0].object == component
+            } else { end == Some(component) })
+            && overlay.ordered_snapshot()
+            && overlay.presence(key) ==
+                crate::projection_recovery::after_chain(chain.newest_first@,chain.newest_first@.len() as nat,
+                    key)
+            && decoded_mount_watermark(bytes@) == Some((namespace,recovered))
+            && (match overlay.value_at(key) {
+                Some(Some(value)) => bytes@ == value@,
+                Some(None) => false,
+                None => chain.tree.is_some()
+                    && crate::hosted_mount_cold_header::retained_checkpoint_value(roots,chain.tree->Some_0,
+                        key,version,chunked,crate::composite_validation::check,maximum,bytes),
+            })
+}
+
 #[verifier::opaque]
 pub(super) open spec fn recovered_management_result(
     roots: &crate::hosted_recovered_roots::Loaded<u64>, system: u64, recovered_root: crate::RootState,
@@ -629,28 +674,32 @@ pub(super) open spec fn recovered_management_result(
         &&& (roots.history@.get(system) matches Some(entry) && entry.0 == recovered_root)
         &&& exists|state: crate::ObjectId, component: crate::ObjectId, chain: crate::delta_chain::Chain, end: Option<crate::ObjectId>, overlay: crate::overlay::OverlayMap,
             bytes: Vec<u8>|
-            #[trigger] crate::hosted_mount_cold_header::retained_projection_chain(roots,version,crate::composite_validation::refusal,chain,end)
-            && #[trigger] index.contains_key(component)
-            && (crate::header_graph::state_edge(roots.records@[recovered_root.commit]) matches Some(edge)
-                && edge.fields() == (b"state"@,state,crate::ReferenceKind::Owns))
-            && (#[trigger] crate::header_graph::kv_edge(roots.records@[state]) matches Some(edge)
-                && edge.fields() == (b"kv"@,component,crate::ReferenceKind::Owns))
-            && (if chain.newest_first@.len() > 0 {
-                chain.newest_first@[0].object == component
-            } else { end == Some(component) })
-            && overlay.ordered_snapshot()
-            && #[trigger] overlay.presence(crate::hosted_mount_generation::mount_watermark_address()) ==
-                crate::projection_recovery::after_chain(chain.newest_first@,chain.newest_first@.len() as nat,
-                    crate::hosted_mount_generation::mount_watermark_address())
-            && #[trigger] decoded_mount_watermark(bytes@) == Some((namespace,recovered))
-            && (match overlay.value_at(crate::hosted_mount_generation::mount_watermark_address()) {
-                Some(Some(value)) => bytes@ == value@,
-                Some(None) => false,
-                None => chain.tree.is_some()
-                    && crate::hosted_mount_cold_header::retained_checkpoint_value(roots,chain.tree->Some_0,
-                        crate::hosted_mount_generation::mount_watermark_address(),version,chunked,crate::composite_validation::check,maximum,bytes),
-            })
+            #[trigger] recovered_mount_projection(
+                roots,recovered_root,index,version,chunked,maximum,namespace,recovered,
+                state,component,chain,end,overlay,bytes,
+            )
             && out == Ok((Err(missing),Err(revoke_missing)))
+}
+
+proof fn record_recovered_management_witness(
+    roots: &crate::hosted_recovered_roots::Loaded<u64>, system: u64, recovered_root: crate::RootState,
+    index: Map<crate::ObjectId, crate::ArenaLocation>, version: crate::ObjectFormatVersion,
+    chunked: crate::ObjectFormatVersion, maximum: u32, namespace: u64, recovered: u64,
+    state: crate::ObjectId, component: crate::ObjectId, chain: crate::delta_chain::Chain,
+    end: Option<crate::ObjectId>, overlay: crate::overlay::OverlayMap, bytes: Vec<u8>,
+    out: Result<(Result<u64, String>, Result<u64, String>), String>, missing: String, revoke_missing: String,
+)
+    requires (roots.history@.get(system) matches Some(entry) && entry.0 == recovered_root),
+        recovered_mount_projection(
+            roots,recovered_root,index,version,chunked,maximum,namespace,recovered,
+            state,component,chain,end,overlay,bytes,
+        ),
+        out == Ok((Err(missing),Err(revoke_missing))),
+    ensures recovered_management_result(
+        roots,system,recovered_root,index,version,chunked,maximum,namespace,recovered,out,missing,revoke_missing,
+    ),
+{
+    reveal(recovered_management_result);
 }
 
 // Carry the exact identity from checked retirement into the cold
@@ -850,7 +899,6 @@ fn recovered_management_lookup<M,H,I>(
     );
     proof {
         if result.is_ok() {
-            reveal(recovered_management_result);
             assert(point matches Ok((_,Some(bytes))) && decoded_mount_watermark(bytes@) == Some((namespace,recovered)));
             let bytes = point->Ok_0.1->Some_0;
             if projection.overlay.value_at(key@).is_none() {
@@ -861,6 +909,10 @@ fn recovered_management_lookup<M,H,I>(
             assert(crate::hosted_mount_cold_header::retained_projection_chain(roots,version,crate::composite_validation::refusal,chain,end));
             assert(projection.overlay.presence(key@) ==
                 crate::projection_recovery::after_chain(chain.newest_first@,chain.newest_first@.len() as nat,key@));
+            record_recovered_management_witness(
+                roots,system,recovered_root,index@,version,chunked,maximum,namespace,recovered,
+                state,component,chain,end,projection.overlay,bytes,result,missing,revoke_missing,
+            );
         }
     }
     result
