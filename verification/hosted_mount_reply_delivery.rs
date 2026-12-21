@@ -2,7 +2,7 @@
 use super::{
     MountRegistryChange, mount_registry_after, mount_registry_changes_for_key, mount_registry_commit_prefix,
     mount_registry_commit_prefix_cuts_at_read, mount_registry_key_after,
-    mount_registry_suffix_after_selected_removal, observe_registry_at_read,
+    mount_registry_suffix_after_selected_removal, resolve_management_at_registry_read,
     refuse_missing_mount_management,
 };
 use vstd::prelude::*;
@@ -721,14 +721,10 @@ fn live_retirement_refuses_later_registry_lookup<'a, Table, Guard, Row, Lookup, 
         assert(!mount_registry_after(after,
             changes.take(mount_registry_commit_prefix(commits, read_point))).contains_key(retired));
     }
-    let lookup = |installed: &Table, key: &u128| -> (entry: Option<u64>)
-        requires *installed == *table, *key == retired,
-        ensures entry.is_none(), get.ensures((installed, key), None),
-    {
-        observe_registry_at_read(installed, key, get, copy_lease,
-            Ghost(after), Ghost(changes), Ghost(commits), Ghost(read_point), Ghost(value))
-    };
-    let result = crate::storage_lease_requester::resolve_from_live_table(table, &retired, lookup, authorize);
+    let result = resolve_management_at_registry_read(
+        table, &retired, get, copy_lease, authorize,
+        Ghost(after), Ghost(changes), Ghost(commits), Ghost(read_point), Ghost(value),
+    );
     assert(get.ensures((table, &retired), None));
     let (status, revoke) =
         refuse_missing_mount_management(result, missing_mount, missing_revoke, stale);

@@ -611,8 +611,8 @@ def defects():
             Path("verification/hosted_mount_reply_delivery.rs"),
             lambda text: replace_once(
                 text,
-                "    let result = crate::storage_lease_requester::resolve_from_live_table(table, &retired, lookup, authorize);",
-                "    let result = crate::storage_lease_requester::resolve_from_live_table(table, &(retired ^ 1), lookup, authorize);",
+                "        table, &retired, get, copy_lease, authorize,",
+                "        table, &(retired ^ 1), get, copy_lease, authorize,",
             ),
         ),
         (

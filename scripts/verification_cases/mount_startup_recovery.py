@@ -504,7 +504,10 @@ def defects():
         Path("verification/hosted_mount_reply_delivery.rs"),
         lambda text: replace_once(
             text,
-            "    let result = crate::storage_lease_requester::resolve_from_live_table(table, &retired, lookup, authorize);",
+            "    let result = resolve_management_at_registry_read(\n"
+            "        table, &retired, get, copy_lease, authorize,\n"
+            "        Ghost(after), Ghost(changes), Ghost(commits), Ghost(read_point), Ghost(value),\n"
+            "    );",
             "    let result: Result<Option<u64>, String> = Ok(None);",
         ),
     )
@@ -560,15 +563,6 @@ def defects():
             text,
             "    crate::mount_reservation::publish_live_row(table, key, lease, insert);",
             "",
-        ),
-    )
-    yield (
-        "live mount retirement reports a miss without reading the shard",
-        Path("verification/hosted_mount_reply_delivery.rs"),
-        lambda text: replace_once(
-            text,
-            "        observe_registry_at_read(installed, key, get, copy_lease,\n            Ghost(after), Ghost(changes), Ghost(commits), Ghost(read_point), Ghost(value))",
-            "        None",
         ),
     )
     yield (

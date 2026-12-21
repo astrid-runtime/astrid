@@ -449,7 +449,7 @@ pub(super) fn observe_registry_at_read<L, Table, Guard, Get, CopyLease>(
 
 // Authorize the row retained at the guarded read, even if later commits
 // change the live table. A miss at that read cannot reach authorization.
-fn resolve_management_at_registry_read<L, Table, Guard, E, Get, CopyLease, Authorize>(
+pub(super) fn resolve_management_at_registry_read<L, Table, Guard, E, Get, CopyLease, Authorize>(
     table: &Table, key: &u128, get: Get, copy: CopyLease, authorize: Authorize,
     Ghost(initial): Ghost<Map<u128, L>>, Ghost(changes): Ghost<Seq<MountRegistryChange<L>>>,
     Ghost(commits): Ghost<Seq<int>>, Ghost(read_point): Ghost<int>,
