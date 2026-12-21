@@ -8,6 +8,24 @@ from .common import replace_once
 def defects():
     return [
         (
+            "first mount lookup substitutes a different boot authority watermark",
+            Path("verification/hosted_mount_registry.rs"),
+            lambda text: replace_once(
+                text,
+                "            first_lookup_on_fresh_authority(selected,old_id)",
+                "            first_lookup_on_fresh_authority((selected.0,selected.1,None),old_id)",
+            ),
+        ),
+        (
+            "boot publishes shared-source mount tables without checking emptiness",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/requester.rs"),
+            lambda text: replace_once(
+                text,
+                "let out = confirm_fresh_tables(pending,live,pending_empty,live_empty);",
+                "let out = Some((pending,live));",
+            ),
+        ),
+        (
             "retained projection replay bypasses the observed mount boundary",
             Path("verification/hosted_retained_mount_launch.rs"),
             lambda text: replace_once(
