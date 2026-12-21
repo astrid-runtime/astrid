@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart mount admission skips the resolved capability check",
+            Path("verification/hosted_mount_registry.rs"),
+            lambda text: replace_once(
+                text,
+                '    if !policy.allows("self:storage:mount".as_bytes()) { return Err(admission.denied); }',
+                "",
+            ),
+        ),
+        (
             "directory guard discards an existing mount requester binding",
             Path("crates/astrid-storage/src/principal_directory/binding.rs"),
             lambda text: replace_once(

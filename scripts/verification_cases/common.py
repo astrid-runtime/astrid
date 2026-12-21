@@ -385,6 +385,7 @@ INPUTS = [
     Path("verification/hosted_wal_prepared_batch.rs"),
     Path("verification/hosted_wal_mount_restart.rs"),
     Path("verification/hosted_wal_mount_startup.rs"),
+    Path("verification/hosted_mount_restart_policy.rs"),
     Path("verification/hosted_wal_recovered_arena.rs"),
     Path("verification/hosted_wal_arena_reopen.rs"),
     Path("verification/hosted_cold_journal.rs"),

@@ -279,7 +279,7 @@ fn refuse_confirmed_mount_after_joined_restart<T,H,Select,Wait,Capture,Root,Read
     claimed: bool, configured: Result<(),u8>, no_listener: u8,
     actual_topic: &str, expected_topic: &str, requested: u128, wrong_route: u8,
     session: (u64,Option<[u8;32]>), sequence: u64, subscribed: bool,
-    admission: &crate::hosted_mount_registry::RestartMountAdmission,
+    admission: &crate::hosted_mount_registry::RestartMountAdmission<'_>,
 ) -> (out: Result<(Option<(crate::RootState,(u64,u64))>,
     (Result<u64,u8>,Result<(u64,()),u8>,Result<crate::mount_retirement::SealedLease<u64>,u8>)),u8>)
     where Select: FnOnce(&u64) -> u64, Wait: FnOnce(u64) -> Result<(),()>,

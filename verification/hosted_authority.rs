@@ -825,6 +825,7 @@ mod native_recovered_store;
 mod durable_explicit_flush;
 mod hosted_mount_boot_recovery;
 mod hosted_mount_restart_lookup;
+mod hosted_mount_restart_policy;
 mod hosted_mount_cold_header;
 mod hosted_mount_indexed_header;
 mod hosted_mount_id_history;

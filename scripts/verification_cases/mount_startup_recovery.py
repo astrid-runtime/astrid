@@ -663,7 +663,7 @@ def defects():
     )
     yield (
         "restarted mount checks the device allow list for a deny",
-        Path("verification/hosted_wal_mount_startup.rs"),
+        Path("verification/hosted_mount_restart_policy.rs"),
         lambda text: replace_once(
             text,
             "{match_recovered_capability(self.deny,name)}",

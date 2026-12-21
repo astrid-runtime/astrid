@@ -1,5 +1,7 @@
 //! Native registry row selection and conditional retirement.
 use vstd::prelude::*;
+use vstd::string::StringSliceAdditionalSpecFns;
+use crate::hosted_mount_restart_policy::RestartMountPolicy;
 
 verus! {
 
@@ -477,16 +479,16 @@ fn route_retired_mount_event<'a, Stamp: Copy>(
 type RestartDirectory = std::collections::HashMap<u64,[u8;32]>;
 
 /// Separate directory views for capture and the checks around policy.
-pub(super) struct RestartMountAdmission {
+pub(super) struct RestartMountAdmission<'a> {
     pub(super) capture: RestartDirectory,
     pub(super) before_policy: RestartDirectory,
-    pub(super) policy: Result<(),u8>,
+    pub(super) policy: Result<RestartMountPolicy<'a>,u8>,
     pub(super) retiring: bool,
     pub(super) after_policy: RestartDirectory,
     pub(super) denied: u8,
 }
 
-impl RestartMountAdmission {
+impl RestartMountAdmission<'_> {
     pub(super) open spec fn directory_views_valid(&self) -> bool {
         vstd::std_specs::hash::hash_map_inv(&self.capture)
             && vstd::std_specs::hash::hash_map_inv(&self.before_policy)
@@ -495,7 +497,8 @@ impl RestartMountAdmission {
 
     pub(super) open spec fn permits(&self, caller: u64, transport_uid: Option<[u8;32]>) -> bool {
         let uid = if transport_uid.is_some() { transport_uid } else { self.capture@.get(caller) };
-        self.policy.is_ok() && !self.retiring && match uid {
+        (self.policy matches Ok(policy) && policy.permits("self:storage:mount".spec_bytes()))
+            && !self.retiring && match uid {
             None => true,
             Some(expected) => restart_binding_matches(expected,self.before_policy@.get(caller))
                 && restart_binding_matches(expected,self.after_policy@.get(caller)),
@@ -536,7 +539,7 @@ fn restart_uid_is_bound(
 }
 
 fn admit_restart_mount(
-    caller: u64, transport_uid: Option<[u8;32]>, admission: &RestartMountAdmission,
+    caller: u64, transport_uid: Option<[u8;32]>, admission: &RestartMountAdmission<'_>,
 ) -> (out: Result<Option<[u8;32]>,u8>)
     requires admission.directory_views_valid(),
         vstd::std_specs::hash::obeys_key_model::<u64>(), vstd::laws_eq::obeys_concrete_eq::<u64>(),
@@ -558,7 +561,11 @@ fn admit_restart_mount(
             ensures valid == restart_binding_matches(expected,admission.before_policy@.get(*alias)),
         { restart_uid_is_bound(&admission.before_policy,alias,expected) },
     ) { return Err(admission.denied); }
-    admission.policy?;
+    let policy = match &admission.policy {
+        Ok(policy) => policy,
+        Err(error) => return Err(*error),
+    };
+    if !policy.allows("self:storage:mount".as_bytes()) { return Err(admission.denied); }
     let live = finish_management(&caller,uid,admission.retiring,
         |alias: &u64, expected: [u8;32]| -> (valid: bool)
             ensures valid == restart_binding_matches(expected,admission.after_policy@.get(*alias)),
@@ -577,7 +584,7 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
     capture: Capture, root: Root, read: Read, old_id: &u128,
     actual_topic: &str, expected_topic: &str, requested: u128, wrong_route: u8,
     session: (u64,Option<[u8;32]>), sequence: u64, subscribed: bool,
-    admission: &RestartMountAdmission,
+    admission: &RestartMountAdmission<'_>,
 ) -> (out: Result<(Option<(crate::RootState,(u64,u64))>,Option<u64>),u8>)
     where Capture: FnOnce(u64) -> Result<H,u8>,
         Root: FnOnce(&H) -> Option<crate::RootState>,
