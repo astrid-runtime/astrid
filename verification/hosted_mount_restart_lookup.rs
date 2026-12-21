@@ -123,6 +123,41 @@ enum RestartReservation {
     Published(u128),
 }
 
+/// Take the exact reserved ID through the live registry's scoped installation gate.
+fn install_restart_mount<Insert,Start>(
+    reserved: Result<Option<u128>,u8>, request_id: u128, requester: u64,
+    candidate: (u128,u64,u64), pending: Option<&mut crate::mount_reservation::Reservation<u64>>,
+    same_registry: bool, insert: Insert, start: Start,
+) -> (out: Result<(),u8>)
+    where Insert: FnOnce(&(u128,u64,u64)), Start: FnOnce((u128,u64,u64)),
+    requires insert.requires((&candidate,)),
+        insert.ensures((&candidate,),()) ==> start.requires((candidate,)),
+    ensures out.is_ok() ==> reserved == Ok(Some(request_id))
+            && candidate.0 == request_id && candidate.1 == requester && same_registry
+            && (pending matches Some(entry) && *entry == crate::mount_reservation::Reservation::Preparing(requester))
+            && insert.ensures((&candidate,),()) && start.ensures((candidate,),()),
+        reserved matches Err(error) ==> out == Err(error),
+        match pending {
+            Some(entry) => *final(entry) == if out.is_ok() { crate::mount_reservation::Reservation::Closed } else { *entry },
+            None => true,
+        },
+{
+    let Some(id) = reserved? else { return Err(1); };
+    if id != request_id || candidate.1 != requester {
+        return Err(2);
+    }
+    let out = crate::mount_reservation::publish_scoped(
+        pending,id == candidate.0,same_registry,candidate,
+        |source: &u64| -> (matched: bool) ensures matched == (*source == requester),
+        { *source == requester },
+        insert,start,
+    );
+    match out {
+        Ok(()) => Ok(()),
+        Err(_) => Err(2),
+    }
+}
+
 /// Feed a rooted advancing CAS into publication using the exact accepted successor.
 fn publish_acknowledged_restart_reservation<E: Copy, Publish>(
     live: &mut HashMap<u128, u64>, retired: u128, retired_sequence: u64,
