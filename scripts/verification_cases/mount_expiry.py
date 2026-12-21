@@ -311,8 +311,8 @@ def consumer_defects():
         Path("verification/hosted_mount_reply.rs"),
         lambda source: replace_once(
             source,
-            "            { (wake.within_idle,wake.now) },",
-            "            { (true,wake.now) },",
+            "            wake.within_idle, wake.now,",
+            "            true, wake.now,",
         ),
     )
     yield (

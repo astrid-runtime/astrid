@@ -202,6 +202,41 @@ fn renew_mount_reply_deadline(
     }
 }
 
+// Use the production live-reply policy with the same deadline sampler as
+// the native mutex adapter. The caller supplies the clock and I/O observations.
+fn route_live_mount_reply_poll<T, Poll: FnOnce() -> T>(
+    deadline: storage_callback::IdleDeadline<u64>,
+    within_idle: bool, now: Option<u64>, poll: Poll,
+) -> (out: Option<T>)
+    requires poll.requires(()),
+    ensures
+        out.is_some() == (deadline.monotonic.is_some() && (storage_callback::ClockObservation {
+            within_idle, now, expires: deadline.epoch_secs,
+        }).valid()),
+        out matches Some(value) ==> poll.ensures((), value),
+{
+    storage_callback::poll_reply(
+        true,
+        poll,
+        |selected: Poll| -> (out: Option<T>)
+            requires selected.requires(()),
+            ensures
+                out.is_some() == (deadline.monotonic.is_some() && (storage_callback::ClockObservation {
+                    within_idle, now, expires: deadline.epoch_secs,
+                }).valid()),
+                out matches Some(value) ==> selected.ensures((), value),
+        {
+            let mut deadline = deadline;
+            deadline.sample_then_poll(
+                |_: Option<u64>| -> (reading: (bool, Option<u64>))
+                    ensures reading == (within_idle, now),
+                { (within_idle, now) },
+                selected,
+            )
+        },
+    )
+}
+
 // The work fence wraps the sample and synchronous transport operation.
 fn poll_mount_reply_wake<T:Copy>(
     gate:&crate::runtime_work_state::State,
@@ -221,14 +256,15 @@ fn poll_mount_reply_wake<T:Copy>(
             && deadline.monotonic.is_some() && held.monotonic == deadline.monotonic
             && held.epoch_secs == deadline.epoch_secs && ready == wake.ready,
     {
-        let mut held = deadline;
-        let observed = held.sample_then_poll(
-            |_:Option<u64>| -> (reading:(bool,Option<u64>))
-                ensures reading == (wake.within_idle,wake.now),
-            { (wake.within_idle,wake.now) },
+        let observed = route_live_mount_reply_poll(
+            storage_callback::IdleDeadline {
+                monotonic: deadline.monotonic, epoch_secs: deadline.epoch_secs,
+            },
+            wake.within_idle, wake.now,
             || -> (observed:Option<Result<T,u8>>) ensures observed == wake.ready { wake.ready },
         )?;
-        Some(Some((observed,held)))
+        // A successful sample preserves both deadline fields.
+        Some(Some((observed,deadline)))
     });
     storage_callback::complete_selected_reply_poll(
         observed,
