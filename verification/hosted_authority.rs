@@ -89,12 +89,7 @@ mod child_range;
 mod batch_slots;
 #[path = "../crates/astrid-storage/src/engine/durable/read_admission.rs"]
 mod read_admission;
-#[path = "../crates/astrid-storage/src/engine/durable_cache/policy.rs"]
-mod cache_policy;
-#[path = "../crates/astrid-storage/src/engine/durable_cache/resident.rs"]
-mod resident;
-#[path = "../crates/astrid-storage/src/engine/durable_cache/trim.rs"]
-mod cache_trim;
+include!("hosted_cache_modules.rs");
 #[path = "../crates/astrid-storage/src/engine/kv/ready_root.rs"]
 mod ready_root;
 #[path = "../crates/astrid-storage/src/kv/tree/hot_snapshot.rs"]

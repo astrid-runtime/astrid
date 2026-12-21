@@ -55,7 +55,7 @@ impl<P: Clone + Ord> CacheState<P> {
         let membership = Arc::clone(self.principals.get_key_value(principal)?.0);
         // Resolve both directions before mutating either LRU. Admission owns
         // membership registration; hits only update these existing entries.
-        resident::visit(
+        trim::visit_indexed(
             principal,
             object,
             &mut self.principals,

@@ -1,7 +1,13 @@
 //! Select and remove a physical cache victim before releasing its memberships.
 
-use super::{ObjectId, resident::CachedObject};
-use std::collections::{BTreeMap, BTreeSet};
+use super::{
+    ObjectId, ObjectRecord,
+    resident::{CachedObject, Partition},
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 use vstd::{
@@ -51,6 +57,53 @@ pub(super) fn install_vacant<M>(
             assert(old(objects)@.contains_key(key));
         }
     };
+}
+
+/// A hit rewrites only the resident's recency row and preserves the index.
+pub(super) fn visit_indexed<P:Ord,M,V,F>(
+    owner:&P,id:ObjectId,partitions:&mut BTreeMap<Arc<P>,Partition<V>>,
+    objects:&mut BTreeMap<ObjectId,CachedObject<M>>,clock:&mut u64,
+    recency:&mut BTreeSet<(u64,ObjectId)>,check:F,
+) -> (out:Option<Arc<ObjectRecord>>)
+    where F:FnOnce(&M),
+    requires btree_map_inv(old(partitions)),btree_map_inv(old(objects)),btree_set_inv(old(recency)),
+        indexed(old(objects)@,old(recency)@),
+        obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),obeys_cmp::<(u64,ObjectId)>(),
+        obeys_cmp_concrete_eq::<(u64,ObjectId)>(),obeys_cmp::<Arc<P>>(),obeys_cmp::<&P>(),obeys_cmp_concrete_eq::<&P>(),
+        obeys_cmp_concrete_eq::<P>(),vstd::std_specs::cmp::borrowed_key_ordering_matches::<Arc<P>,P>(),
+        forall|key:Arc<P>| #[trigger] old(partitions)@.contains_key(key) && *key == *owner ==>
+            btree_map_inv(&old(partitions)@[key].entries) && btree_set_inv(&old(partitions)@[key].lru),
+        old(objects)@.contains_key(id) && super::resident::member(old(partitions)@,*owner,id)
+            ==> check.requires((&old(objects)@[id].principals,)),
+    ensures btree_map_inv(final(partitions)),btree_map_inv(final(objects)),btree_set_inv(final(recency)),
+        indexed(final(objects)@,final(recency)@),
+        out == if old(objects)@.contains_key(id) && super::resident::member(old(partitions)@,*owner,id) {
+            Some(old(objects)@[id].record)
+        } else {None},
+{
+    let out = super::resident::visit(owner,id,partitions,objects,clock,recency,check);
+    proof {
+        if out.is_some() {
+            let old_tick = old(objects)@[id].last_access;
+            let tick = *clock;
+            assert forall|row:(u64,ObjectId)| #[trigger] final(recency)@.contains(row) implies
+                final(objects)@.contains_key(row.1) && final(objects)@[row.1].last_access == row.0 by {
+                if row != (tick,id) {
+                    assert(old(recency)@.contains(row));
+                    assert(row.1 != id);
+                }
+            }
+            assert forall|key:ObjectId| #[trigger] final(objects)@.contains_key(key) implies
+                final(recency)@.contains((final(objects)@[key].last_access,key)) by {
+                if key != id {
+                    assert(old(objects)@.contains_key(key));
+                    assert(old(recency)@.contains((old(objects)@[key].last_access,key)));
+                    assert((old(objects)@[key].last_access,key) != (old_tick,id));
+                }
+            }
+        }
+    }
+    out
 }
 
 pub(super) fn take_victim<M>(

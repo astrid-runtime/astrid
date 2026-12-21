@@ -559,6 +559,7 @@ INPUTS = [
     Path("verification/hosted_kv_root_publication.rs"),
     Path("verification/hosted_kv_publication_rows.rs"),
     Path("verification/hosted_retired_watermark.rs"),
+    Path("verification/hosted_cache_modules.rs"),
     Path("verification/hosted_checkpoint_modules.rs"),
     Path("verification/hosted_audit_modules.rs"),
     Path("verification/hosted_checkpoint_compaction.rs"),
