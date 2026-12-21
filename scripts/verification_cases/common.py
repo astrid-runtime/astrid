@@ -265,6 +265,7 @@ INPUTS = [
     Path("crates/astrid-capsule/src/engine/mcp_registration.rs"),
     Path("verification/hosted_batch_slots.rs"),
     Path("verification/hosted_cache_reads.rs"),
+    Path("verification/hosted_cache_membership.rs"),
     Path("verification/hosted_journal_history.rs"),
     Path("verification/hosted_journal_preload.rs"),
     Path("verification/hosted_recovered_header.rs"),

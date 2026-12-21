@@ -132,7 +132,7 @@ fn promoted_members_preserve_existing_principals(
 }
 
 /// Inline retirement removes the requested key and retains all peers.
-fn inline_retirement_preserves_unrelated_slots(slots:[Option<Arc<u64>>;3],retired:&u64)
+pub(super) fn inline_retirement_preserves_unrelated_slots(slots:[Option<Arc<u64>>;3],retired:&u64)
     -> (out:[Option<Arc<u64>>;3])
     requires forall|i:int,j:int| 0 <= i < j < 3 && (#[trigger] slots@[i]).is_some()
         && (#[trigger] slots@[j]).is_some() ==> slots@[i] != slots@[j],
@@ -260,14 +260,15 @@ fn attachment_keeps_both_principal_keys(
 }
 
 /// Publish one key into the principal partition and inverse membership together.
-fn attach_compact_member<V>(
+pub(super) fn attach_compact_member<V>(
     slots:[Option<Arc<u64>>;3],principal:Arc<u64>,id:ObjectId,weight:u64,tick:u64,projections:V,
     partition:crate::resident::Partition<V>,
 ) -> (out:(crate::resident::Partition<V>,crate::resident::InlineMembership<u64>))
     requires vstd::std_specs::btree::btree_map_inv(&partition.entries),
         vstd::laws_cmp::obeys_cmp::<Arc<u64>>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<Arc<u64>>(),
         vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
-    ensures out.0.entries@ == partition.entries@.insert(id,
+    ensures vstd::std_specs::btree::btree_map_inv(&out.0.entries),
+        out.0.entries@ == partition.entries@.insert(id,
             crate::resident::PrincipalEntry { last_access:tick,projections }),
         out.0.charged_bytes == crate::resident::saturating_bytes(partition.charged_bytes as int+weight as int),
         out.0.lru == partition.lru,
@@ -278,7 +279,8 @@ fn attach_compact_member<V>(
     let forward = |_owner:Arc<u64>,key:ObjectId,bytes:u64,used:u64,projection:V|
         -> (out:crate::resident::Partition<V>)
         requires key == id,
-        ensures out.entries@ == partition.entries@.insert(key,
+        ensures vstd::std_specs::btree::btree_map_inv(&out.entries),
+            out.entries@ == partition.entries@.insert(key,
                 crate::resident::PrincipalEntry { last_access:used,projections:projection }),
             out.charged_bytes == crate::resident::saturating_bytes(partition.charged_bytes as int+bytes as int),
             out.lru == partition.lru,
@@ -718,7 +720,7 @@ fn replace_and_read_projection<V:Copy>(
 }
 
 /// Retire the selected partition row and apply its measured global debit.
-fn evicted_projection_table(
+pub(super) fn evicted_projection_table(
     partition:&mut crate::resident::Partition<(u64,u64)>,id:ObjectId,record:u64,
     counters:(u64,u64,u64,u64),association:u64,
 ) -> (out:(u64,u64,u64,u64))
