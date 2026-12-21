@@ -7,8 +7,7 @@ use vstd::prelude::*;
 mod tests;
 
 #[cfg(not(target_family = "wasm"))]
-#[path = "region_key/utf8.rs"]
-mod utf8;
+use crate::storage_utf8 as utf8;
 
 verus! {
 

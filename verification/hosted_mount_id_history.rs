@@ -619,7 +619,7 @@ pub(super) open spec fn restart_lookup_outcome(
 // Carry the exact identity from checked retirement into the cold
 // registry, including the first management requests after publication.
 #[verifier::rlimit(45)]
-fn retirement_receipt_binds_cold_management_lookup<Validate,Check>(
+fn retirement_receipt_binds_cold_management_lookup(
     callbacks: &crate::runtime_work_state::State, connections: &crate::runtime_work_state::State,
     callback_matches: bool, connection_matches: bool, endpoint_matches: bool,
     id: u128, lease: u64, listener: u64, exit: &Result<(), ()>, current: Option<u64>,
@@ -627,9 +627,9 @@ fn retirement_receipt_binds_cold_management_lookup<Validate,Check>(
     removed: bool, absent: bool, removal_error: String,
     retired_sequence: u64, namespace: u64, recovered: u64,
     roots: &crate::hosted_recovered_roots::Loaded<u64>, system: u64,
-    recovered_root: crate::RootState, component: crate::ObjectId, missing_root: String, version: crate::ObjectFormatVersion, malformed_header: String, replay_error: String, check: Check,
+    recovered_root: crate::RootState, component: crate::ObjectId, missing_root: String, version: crate::ObjectFormatVersion, malformed_header: String, replay_error: String,
     chunked: crate::ObjectFormatVersion, file_version: crate::ObjectFormatVersion, maximum: u32,
-    validate: Validate, checkpoint_error: String,
+    checkpoint_error: String,
     Ghost(arena): Ghost<(
         Seq<u8>, Map<crate::ObjectId, crate::ArenaLocation>, crate::root_wire::Scheme,
         crate::ObjectId, crate::ObjectId,
@@ -638,11 +638,7 @@ fn retirement_receipt_binds_cold_management_lookup<Validate,Check>(
     admissions: &[(u64, u128, u64, bool)],
     missing: String, revoke_missing: String, stale: String,
 ) -> (out: Result<(Result<u64, String>, Result<u64, String>), String>)
-    where
-        Validate: Fn(&[u8]) -> Result<(), ()> + Copy,
-        Check: Fn(&[u8]) -> Option<()> + Copy,
     requires
-        forall|key: &[u8]| #[trigger] check.requires((key,)),
         crate::hosted_recovered_roots::retained(roots, arena.0, arena.1, arena.2),
         vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
         vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
@@ -654,7 +650,6 @@ fn retirement_receipt_binds_cold_management_lookup<Validate,Check>(
                 matches Some(edge) && edge.fields() == (b"kv"@, arena.4, crate::ReferenceKind::Owns))
         },
         component == arena.4,
-        forall|address: &[u8]| #[trigger] validate.requires((address,)),
         retired_sequence <= recovered,
         (id & 0x3fff_ffff_ffff_ffff) | (((id >> 64) & 3) << 62) == retired_sequence as u128,
         forall|i: int| 0 <= i < admissions.len() ==>
@@ -665,7 +660,7 @@ fn retirement_receipt_binds_cold_management_lookup<Validate,Check>(
         && (roots.history@.get(system) matches Some(entry) && entry.0 == recovered_root)
         && exists|chain: crate::delta_chain::Chain, end: Option<crate::ObjectId>, overlay: crate::overlay::OverlayMap,
             bytes: Vec<u8>|
-            #[trigger] crate::hosted_mount_cold_header::retained_projection_chain(roots,version,check,chain,end)
+            #[trigger] crate::hosted_mount_cold_header::retained_projection_chain(roots,version,crate::composite_validation::refusal,chain,end)
             && (if chain.newest_first@.len() > 0 {
                 chain.newest_first@[0].object == component
             } else { end == Some(component) })
@@ -679,13 +674,17 @@ fn retirement_receipt_binds_cold_management_lookup<Validate,Check>(
                 Some(None) => false,
                 None => chain.tree.is_some()
                     && crate::hosted_mount_cold_header::retained_checkpoint_value(roots,
-                        crate::hosted_mount_generation::mount_watermark_address(),version,chunked,validate,maximum,bytes),
+                        crate::hosted_mount_generation::mount_watermark_address(),version,chunked,crate::composite_validation::check,maximum,bytes),
             })
             && out == Ok((Err(missing),Err(revoke_missing))),
 
 
 {
     hide(crate::hosted_mount_cold_header::retained_projection_chain);
+    hide(crate::composite_validation::canonical);
+    hide(crate::hosted_mount_cold_header::retained_checkpoint_value);
+    hide(crate::hosted_mount_cold_header::retained_checkpoint_bytes);
+    hide(crate::hosted_mount_cold_header::retained_chunk_bytes);
     let retired = crate::hosted_runtime_work::native_mount_revocation_receipt(
         callbacks, connections, callback_matches, connection_matches, endpoint_matches,
         id, lease, listener, exit, current, drain_error, replaced, cleanup,
@@ -704,7 +703,7 @@ fn retirement_receipt_binds_cold_management_lookup<Validate,Check>(
     let key = crate::encoding::composite(b"system:control:mount-watermark", b"sequence-v1");
     assert(key@ == crate::hosted_mount_generation::mount_watermark_address());
     let (chain,Ghost(end)) =
-        walk_retained_projection(component,&system,version,malformed_header,check,roots)?;
+        walk_retained_projection(component,&system,version,malformed_header,crate::composite_validation::refusal,roots)?;
     let chunk = |_: crate::ObjectId, length: u64, record: &crate::ObjectRecord|
         -> (out: Result<Vec<u8>, ()>)
         requires vstd::std_specs::btree::btree_map_inv(&roots.records),
@@ -715,12 +714,12 @@ fn retirement_receipt_binds_cold_management_lookup<Validate,Check>(
         crate::hosted_mount_cold_header::read_retained_chunked_value(roots,record,length,maximum,file_version)
     };
     let replayed = replay_cold_mount_projection(
-        &system, component, chain, roots, version, chunked, validate, chunk,
+        &system, component, chain, roots, version, chunked, crate::composite_validation::check, chunk,
     );
     let (projection, _) = retain_replayed_projection(replayed, replay_error)?;
     let captured = capture_replayed_mount_header(selected_root, component, &projection);
     let observed = read_cold_projected_watermark(
-        &captured, key.as_slice(), roots, version, chunked, validate, chunk, checkpoint_error,
+        &captured, key.as_slice(), roots, version, chunked, crate::composite_validation::check, chunk, checkpoint_error,
     );
     let result = crate::hosted_mount_boot_recovery::cold_lookup_from_projected_row(
         observed, retired, retired_sequence, namespace, recovered, admissions,
@@ -732,10 +731,10 @@ fn retirement_receipt_binds_cold_management_lookup<Validate,Check>(
             let bytes = observed->Ok_0->Some_0;
             if projection.overlay.value_at(key@).is_none() {
                 crate::hosted_mount_cold_header::forget_chunk_adapter(
-                    roots,key@,version,chunked,validate,chunk,maximum,bytes,
+                    roots,key@,version,chunked,crate::composite_validation::check,chunk,maximum,bytes,
                 );
             }
-            assert(crate::hosted_mount_cold_header::retained_projection_chain(roots,version,check,chain,end));
+            assert(crate::hosted_mount_cold_header::retained_projection_chain(roots,version,crate::composite_validation::refusal,chain,end));
             assert(projection.overlay.presence(key@) ==
                 crate::projection_recovery::after_chain(chain.newest_first@,chain.newest_first@.len() as nat,key@));
         }

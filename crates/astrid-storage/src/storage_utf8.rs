@@ -1,4 +1,4 @@
-//! UTF-8 validation for region names read from durable storage.
+//! UTF-8 validation for bytes read from durable storage.
 
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
@@ -50,7 +50,7 @@ fn scalar_width(bytes:&[u8]) -> (out:Option<usize>)
 
 /// Check the entire byte sequence before borrowing it as text.
 #[allow(unsafe_code)]
-pub(super) fn read_text(bytes:&[u8]) -> (out:Option<&str>)
+pub(crate) fn read_text(bytes:&[u8]) -> (out:Option<&str>)
     ensures out.is_some()==utf8::valid_utf8(bytes@),
         out matches Some(text) ==> utf8::encode_utf8(text@)==bytes@,
 {

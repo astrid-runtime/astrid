@@ -66,6 +66,7 @@ mod resident_cache;
 pub mod resources;
 pub mod secret;
 mod storage_fields;
+mod storage_utf8;
 /// Portable executable model for principal state.
 pub mod storage_model;
 mod storage_words;

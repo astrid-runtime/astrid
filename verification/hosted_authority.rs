@@ -559,6 +559,10 @@ mod checkpoint_record;
 mod checkpoint_reference;
 #[path = "../crates/astrid-storage/src/kv/tree/checkpoint_totals.rs"]
 mod checkpoint_totals;
+#[path = "../crates/astrid-storage/src/storage_utf8.rs"]
+mod storage_utf8;
+#[path = "../crates/astrid-storage/src/kv/tree/composite_validation.rs"]
+mod composite_validation;
 #[path = "../crates/astrid-storage/src/kv/tree/checkpoint_key_field.rs"]
 mod checkpoint_key_field;
 #[path = "../crates/astrid-storage/src/kv/tree/checkpoint_child.rs"]

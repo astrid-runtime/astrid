@@ -260,7 +260,7 @@ def consumer_defects():
     )
     yield (
         "volume recovery accepts an overlong two-byte UTF-8 scalar",
-        Path("crates/astrid-storage/src/volume/region_key/utf8.rs"),
+        Path("crates/astrid-storage/src/storage_utf8.rs"),
         lambda s: replace_once(s, "if code<0x80 { return None; }", "if code<0x7f { return None; }"),
     )
     yield (

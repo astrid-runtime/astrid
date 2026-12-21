@@ -21,7 +21,7 @@ fn region_name_preserves_unicode_control_classification() {
             let mut encoded = [0; 4];
             let name = character.encode_utf8(&mut encoded);
             #[cfg(not(target_family = "wasm"))]
-            assert_eq!(super::utf8::read_text(name.as_bytes()), Some(&*name));
+            assert_eq!(crate::storage_utf8::read_text(name.as_bytes()), Some(&*name));
             assert_eq!(
                 VolumeRegion::new(&*name).is_ok(),
                 previously_accepted(name),
@@ -48,7 +48,7 @@ fn journal_utf8_agrees_with_std_on_malformed_boundaries() {
         b"a/\xf0\x90\x80/",
         b"a/\xf4\x8f\xbf\xbf",
     ] {
-        assert_eq!(super::utf8::read_text(bytes), str::from_utf8(bytes).ok());
+        assert_eq!(crate::storage_utf8::read_text(bytes), str::from_utf8(bytes).ok());
     }
 }
 
