@@ -832,16 +832,21 @@ where
     }
 
     fn trim_global(&mut self, capacity: ObjectCacheCapacity) {
-        while capacity
-            .limit()
-            .is_some_and(|limit| self.resident_bytes() > limit)
-        {
-            let victim = self.lru.first().map(|(_, object)| *object);
-            let Some(victim) = victim else {
-                break;
-            };
-            self.remove_physical(victim);
-        }
+        policy::trim_resident(
+            self,
+            capacity,
+            |state| state.resident_bytes(),
+            |state| {
+                let Some(victim) = resident::unprotected_victim(&state.lru, None) else {
+                    return (state, false);
+                };
+                state.remove_physical(victim);
+                (state, true)
+            },
+            vstd::prelude::Ghost::assume_new(),
+            vstd::prelude::Ghost::assume_new(),
+            vstd::prelude::Ghost::assume_new(),
+        );
     }
 
     fn detach_principal(&mut self, principal: &P, object: ObjectId) {

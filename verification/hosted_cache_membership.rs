@@ -167,6 +167,31 @@ fn prepare_sampled_capacity(
     crate::cache_policy::prepare_capacity(initial,owner,reserved,global,user,trim_global,trim_user)
 }
 
+/// Positive record weights and zero charges without a resident yield a
+/// bounded exit. The concrete eviction callback must maintain that invariant.
+fn trim_modeled_residency(
+    records:u64,capacity:crate::cache_policy::ObjectCacheCapacity,
+) -> (out:u64)
+    ensures out <= records,
+        match capacity.ceiling() {
+            None => out == records,
+            Some(limit) => out <= limit,
+        },
+{
+    let measure = |state:&u64| -> (out:u64) ensures out == *state, { *state };
+    let evict = |state:u64| -> (out:(u64,bool))
+        ensures if out.1 {out.0 < state} else {out.0 == state && out.0 == 0},
+    {
+        if state == 0 {
+            (state,false)
+        } else {
+            (state-1,true)
+        }
+    };
+    crate::cache_policy::trim_resident(records,capacity,measure,evict,
+        Ghost(|state:u64| state),Ghost(|state:u64| state as nat),Ghost(|_:u64| true))
+}
+
 /// A vacant offer fits both budgets sampled after eviction, or returns the
 /// fetched allocation without publishing a membership or changing either charge.
 fn offer_vacant<V>(

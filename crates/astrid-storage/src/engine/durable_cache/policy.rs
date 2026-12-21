@@ -197,6 +197,60 @@ pub(super) fn prepare_capacity<G,P,L,U,T,V>(
     (result,global,user)
 }
 
+/// Trim while the sampled resident charge exceeds the selected ceiling.
+/// A step can stop without reaching the ceiling only after exhausting victims.
+pub(super) fn trim_resident<S,M,E>(
+    state:S,capacity:ObjectCacheCapacity,measure:M,evict:E,
+    Ghost(charge):Ghost<spec_fn(S)->u64>,Ghost(remaining):Ghost<spec_fn(S)->nat>,
+    Ghost(valid):Ghost<spec_fn(S)->bool>,
+) -> (out:S)
+    where M:Fn(&S)->u64,E:Fn(S)->(S,bool),
+    requires valid(state),
+        forall|s:&S| valid(*s) ==> #[trigger] measure.requires((s,)),
+        forall|s:&S,b:u64| #[trigger] measure.ensures((s,),b) ==> b == charge(*s),
+        forall|s:S| valid(s) ==> #[trigger] evict.requires((s,)),
+        forall|s:S,next:S,removed:bool| valid(s) && #[trigger] evict.ensures((s,),(next,removed)) ==>
+            valid(next) && if removed {
+                remaining(next) < remaining(s) && charge(next) <= charge(s)
+            } else {
+                next == s && remaining(next) == 0
+            },
+    ensures valid(out),remaining(out) <= remaining(state),charge(out) <= charge(state),
+        match capacity.ceiling() {
+            None => out == state,
+            Some(limit) => charge(out) <= limit || remaining(out) == 0,
+        },
+{
+    let Some(limit) = capacity.limit() else {
+        return state;
+    };
+    let mut current = state;
+    loop
+        invariant valid(current),remaining(current) <= remaining(state),charge(current) <= charge(state),
+            capacity.ceiling() == Some(limit),
+            forall|s:&S| valid(*s) ==> #[trigger] measure.requires((s,)),
+            forall|s:&S,b:u64| #[trigger] measure.ensures((s,),b) ==> b == charge(*s),
+            forall|s:S| valid(s) ==> #[trigger] evict.requires((s,)),
+            forall|s:S,next:S,removed:bool| valid(s) && #[trigger] evict.ensures((s,),(next,removed)) ==>
+                valid(next) && if removed {
+                    remaining(next) < remaining(s) && charge(next) <= charge(s)
+                } else {
+                    next == s && remaining(next) == 0
+                },
+        decreases remaining(current),
+    {
+        let bytes = measure(&current);
+        if bytes <= limit {
+            return current;
+        }
+        let (next,removed) = evict(current);
+        if !removed {
+            return next;
+        }
+        current = next;
+    }
+}
+
 }
 
 /// External physical-memory lease behind the decoded-object cache.
