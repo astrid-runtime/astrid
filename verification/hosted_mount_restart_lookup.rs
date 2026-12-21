@@ -189,6 +189,34 @@ fn install_restart_mount_with_writer<Insert,Start>(
     )
 }
 
+/// Select the exact pending reservation from the table held by the owning writer.
+fn install_restart_mount_from_pending_map<Insert,Start>(
+    reserved: Result<Option<u128>,u8>, request_id: u128, requester: u64,
+    candidate: (u128,u64,u64),
+    pending: &mut std::collections::BTreeMap<u128,crate::mount_reservation::Reservation<u64>>,
+    live_registry: u64, guard_registry: u64, request_registry: u64,
+    insert: Insert, start: Start,
+) -> (out: Result<(),u8>)
+    where Insert: FnOnce(&(u128,u64,u64)), Start: FnOnce((u128,u64,u64)),
+    requires vstd::std_specs::btree::btree_map_inv(old(pending)),
+        vstd::laws_cmp::obeys_cmp::<u128>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u128>(),
+        insert.requires((&candidate,)),
+        insert.ensures((&candidate,),()) ==> start.requires((candidate,)),
+    ensures vstd::std_specs::btree::btree_map_inv(final(pending)),
+        out.is_ok() ==> live_registry == guard_registry && guard_registry == request_registry
+            && reserved == Ok(Some(request_id)) && candidate.0 == request_id && candidate.1 == requester
+            && old(pending)@.get(request_id) == Some(crate::mount_reservation::Reservation::Preparing(requester))
+            && insert.ensures((&candidate,),()) && start.ensures((candidate,),()),
+        final(pending)@ == if out.is_ok() {
+            old(pending)@.insert(request_id,crate::mount_reservation::Reservation::Closed)
+        } else { old(pending)@ },
+{
+    let Some(entry) = pending.get_mut(&request_id) else { return Err(1); };
+    install_restart_mount_with_writer(
+        reserved,request_id,requester,candidate,entry,live_registry,guard_registry,request_registry,insert,start,
+    )
+}
+
 /// Feed a rooted advancing CAS into publication using the exact accepted successor.
 fn publish_acknowledged_restart_reservation<E: Copy, Publish>(
     live: &mut HashMap<u128, u64>, retired: u128, retired_sequence: u64,
