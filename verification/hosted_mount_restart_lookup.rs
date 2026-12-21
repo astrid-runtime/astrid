@@ -274,13 +274,13 @@ pub(super) fn publish_durably_acknowledged_restart<P,Publication>(
 }
 
 /// The journal branch binds the replacement to the descriptor for its actual durable bytes.
-fn publish_after_journal_watermark_flush<P,H>(
+fn publish_after_journal_watermark_flush<H>(
     live: &mut HashMap<u128,u64>, retired: u128, retired_sequence: u64, boot: (u64,u64),
-    graph: &crate::hosted_kv_root_publication::Graph<P>, system: &P, previous: crate::RootState,
+    graph: &crate::hosted_kv_root_publication::Graph<crate::owner_codec::Owner>, previous: crate::RootState,
     current: (u64,u64), observed: Option<Vec<u8>>,
     ack: crate::commit_outcome::Acknowledged<crate::group_receipt::Publication<crate::ArenaLocation,()>>,
     frame: crate::ArenaLocation, delivered: bool,
-    Ghost(durable): Ghost<Seq<u8>>, Ghost(owner): Ghost<Seq<u8>>, Ghost(hash): Ghost<H>,
+    Ghost(durable): Ghost<Seq<u8>>, Ghost(hash): Ghost<H>,
     scheme: crate::root_wire::Scheme, limit: u64,
     predecessor: &crate::delta_writer::DeltaPredecessor, totals: crate::checkpoint_totals::NodeTotals,
     version: crate::ObjectFormatVersion, Ghost(rows): Ghost<Seq<crate::delta_mutation::Mutation>>,
@@ -291,16 +291,20 @@ fn publish_after_journal_watermark_flush<P,H>(
         retired_sequence <= boot.1, current.1 < u64::MAX, current.0 < (1u64 << 58),
         (retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62) == retired_sequence as u128,
         graph.records@.contains_key(graph.component),
-        graph.links(*system,Some(previous),graph.records@[graph.component],version),
+        graph.links(crate::owner_codec::Owner::System,Some(previous),graph.records@[graph.component],version),
         ack.binding().1 == Some(crate::group_receipt::Publication::Journal(frame)),
-        frame.payload_len == crate::journal_transition::wire(owner,scheme,Some(previous),ack.binding().0.binding().0).len(),
+        frame.payload_len == crate::journal_transition::wire(
+            crate::owner_codec::Owner::System.bytes(),scheme,Some(previous),ack.binding().0.binding().0,
+        ).len(),
         frame.offset as int + 52 + frame.payload_len <= durable.len(),
         durable.subrange(frame.offset as int,frame.offset as int + 52 + frame.payload_len)
             == crate::arena_frame::header_bytes(crate::arena_frame::ROOT_MAGIC,crate::arena_frame::FRAME_VERSION,
                 frame.payload_len,frame.checksum)
-                + crate::journal_transition::wire(owner,scheme,Some(previous),ack.binding().0.binding().0),
+                + crate::journal_transition::wire(
+                    crate::owner_codec::Owner::System.bytes(),scheme,Some(previous),ack.binding().0.binding().0),
         crate::frame_scan::authentic(durable,frame.offset,
-            crate::journal_transition::wire(owner,scheme,Some(previous),ack.binding().0.binding().0),
+            crate::journal_transition::wire(
+                crate::owner_codec::Owner::System.bytes(),scheme,Some(previous),ack.binding().0.binding().0),
             crate::arena_frame::ROOT_MAGIC,crate::arena_frame::FRAME_VERSION,limit,hash),
         crate::delta_writer::encodes(graph.records@[graph.component],version,
             predecessor.head,predecessor.depth,predecessor.bytes,rows,totals),
@@ -311,14 +315,16 @@ fn publish_after_journal_watermark_flush<P,H>(
     ensures hash_map_inv(final(live)), !final(live)@.contains_key(retired),
         out matches Ok(Some(id)) ==> id != retired && final(live)@.get(id) == Some(allocation) && delivered
             && crate::frame_scan::authentic(durable,frame.offset,
-                crate::journal_transition::wire(owner,scheme,Some(previous),graph.selected.binding().2),
+                crate::journal_transition::wire(
+                    crate::owner_codec::Owner::System.bytes(),scheme,Some(previous),graph.selected.binding().2),
                 crate::arena_frame::ROOT_MAGIC,crate::arena_frame::FRAME_VERSION,limit,hash)
             && durable.subrange(frame.offset as int + 52,frame.offset as int + 52 + frame.payload_len)
-                == crate::journal_transition::wire(owner,scheme,Some(previous),graph.selected.binding().2),
+                == crate::journal_transition::wire(
+                    crate::owner_codec::Owner::System.bytes(),scheme,Some(previous),graph.selected.binding().2),
         !(out matches Ok(Some(_))) ==> final(live)@ == old(live)@,
 {
     let result = publish_durably_acknowledged_restart(
-        live,retired,retired_sequence,boot,graph,system,previous,current,observed,ack,
+        live,retired,retired_sequence,boot,graph,&crate::owner_codec::Owner::System,previous,current,observed,ack,
         crate::group_receipt::Publication::Journal(frame),delivered,predecessor,totals,version,Ghost(rows),
         allocation,pending,
     );
@@ -327,7 +333,9 @@ fn publish_after_journal_watermark_flush<P,H>(
             vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
             let start = frame.offset as int;
             let end = start + 52 + frame.payload_len;
-            let body = crate::journal_transition::wire(owner,scheme,Some(previous),graph.selected.binding().2);
+            let body = crate::journal_transition::wire(
+                crate::owner_codec::Owner::System.bytes(),scheme,Some(previous),graph.selected.binding().2,
+            );
             assert(crate::arena_frame::header_bytes(crate::arena_frame::ROOT_MAGIC,
                 crate::arena_frame::FRAME_VERSION,frame.payload_len,frame.checksum).len() == 52);
             assert(durable.subrange(start + 52,end) =~= durable.subrange(start,end).skip(52));
