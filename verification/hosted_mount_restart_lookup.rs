@@ -224,7 +224,7 @@ fn install_restart_mount_from_pending_map<Insert,Start>(
     );
     let Some((table,_)) = selected else { return Err(3); };
     match crate::mount_reservation::publish_from_pending(
-        pending,&request_id,candidate.0 == request_id,table == request_registry,candidate,
+        pending,&request_id,(candidate.0 == request_id,table == request_registry),candidate,
         |source: &u64| -> (same: bool) ensures same == (*source == requester),
         { *source == requester },
         insert,start,

@@ -161,6 +161,18 @@ pub(crate) fn bind_listener_transport<S,L,X>(state: S, listener: L, exit: X)
     (state,Some((listener,exit)))
 }
 
+/// Pass the published lease and its exact listener channels to the runtime.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn start_published_listener<S,L,X,D,Start>(
+    state: S, listener: L, exit: X, shutdown: D, start: Start,
+)
+    where Start: FnOnce(S,L,X,D),
+    requires start.requires((state,listener,exit,shutdown)),
+    ensures start.ensures((state,listener,exit,shutdown),()),
+{
+    start(state,listener,exit,shutdown);
+}
+
 /// Install the selected allocation in the live registry before handing the
 /// same allocation to the listener startup adapter.
 pub(crate) fn install_before_start<L, Insert, Start>(
@@ -243,7 +255,7 @@ pub(crate) fn publish_scoped<R, L, Requester, Insert, Start>(
 /// Select and consume a single pending entry while the registry writer is held.
 pub(crate) fn publish_from_pending<K: Ord,R,L,Requester,Insert,Start>(
     pending: &mut std::collections::BTreeMap<K,Reservation<R>>, id: &K,
-    same_mount: bool, same_registry: bool, candidate: L, same_requester: Requester,
+    (same_mount,same_registry): (bool,bool), candidate: L, same_requester: Requester,
     insert: Insert, start: Start,
 ) -> (out: Result<(),L>)
     where Requester: FnOnce(&R) -> bool, Insert: FnOnce(&L), Start: FnOnce(L),

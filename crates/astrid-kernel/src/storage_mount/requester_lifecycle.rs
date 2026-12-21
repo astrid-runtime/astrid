@@ -233,8 +233,7 @@ impl<'a> Issue<'a> {
         super::lease_authority::reservation::publish_from_pending(
             reservations,
             &self.id,
-            same_mount,
-            same_registry,
+            (same_mount, same_registry),
             (Arc::clone(state), listener),
             |requester| requester == &scope.requester,
             |(selected, _)| {

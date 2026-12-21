@@ -478,11 +478,19 @@ fn publish_mount(
                 shutdown_matches,
                 |listener| {
                     issue.install(kernel, state, listener, |published, listener| {
-                        astrid_runtime::spawn(serve_listener(
-                            Arc::downgrade(kernel),
-                            MountedListener::new(published, listener, listener_exit),
+                        lease_authority::reservation::start_published_listener(
+                            published,
+                            listener,
+                            listener_exit,
                             shutdown_rx,
-                        ));
+                            |lease, socket, exit, shutdown| {
+                                astrid_runtime::spawn(serve_listener(
+                                    Arc::downgrade(kernel),
+                                    MountedListener::new(lease, socket, exit),
+                                    shutdown,
+                                ));
+                            },
+                        );
                     })
                 },
             )

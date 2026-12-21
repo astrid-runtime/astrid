@@ -21,10 +21,16 @@ fn start_bound_mount_transport<S,L,X,D,Insert,Launch>(
                 insert.ensures((&selected,),()),
             ensures launch.ensures((state,Some((listener,exit)),shutdown),()),
         {
-            let (lease,transport) = crate::mount_reservation::bind_listener_transport(
-                selected.0,selected.1,selected.2,
+            crate::mount_reservation::start_published_listener(
+                selected.0,selected.1,selected.2,shutdown,
+                |lease: S, socket: L, signal: X, stop: D|
+                    requires (lease,socket,signal,stop) == (state,listener,exit,shutdown),
+                    ensures launch.ensures((state,Some((listener,exit)),shutdown),()),
+                {
+                    let (lease,transport) = crate::mount_reservation::bind_listener_transport(lease,socket,signal);
+                    launch(lease,transport,stop);
+                },
             );
-            launch(lease,transport,shutdown);
         },
     );
 }
