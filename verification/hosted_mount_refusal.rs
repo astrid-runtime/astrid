@@ -508,4 +508,43 @@ fn finish_selected_live_mount_reply<S,V1,V2>(
 }
 
 
+
+// The replacement can emit a freshly framed refusal to its own stream.
+// It cannot use the retired connection to finish this reply.
+fn replacement_mount_refusal_uses_only_its_fresh_stream<V1,V2>(
+    gate:&mut State, deadline:crate::storage_callback::IdleDeadline<u64>,
+    connection:u64, stream:u64, retired:u64, replacement:u64,
+    request:String, operation:crate::storage_filesystem::StorageFilesystemOperationV1,
+    credential:u64, digest:[u8; 32], previous:u64, previous_digest:[u8; 32],
+    version:crate::mount_wire_reply::StorageFilesystemReplyVersion,
+    stale:&str, limit:usize, v1:V1, v2:V2,
+    writes:&[crate::hosted_mount_reply::MountReplyWake<usize>],
+    flushes:&[crate::hosted_mount_reply::MountReplyWake<()>],
+) -> (out:(Result<Option<(u64,u64)>,Result<crate::storage_callback::EncodeReplyError<u8>,u8>>,
+    Ghost<Seq<u8>>, Ghost<nat>))
+    where V1:FnOnce(crate::mount_wire_reply::StorageFilesystemResponseV1)->Result<Vec<u8>,u8>,
+        V2:FnOnce(crate::mount_wire_reply::StorageFilesystemResponseV2)->Result<Vec<u8>,u8>,
+    requires
+        retired != replacement,
+        digest@ != previous_digest@,
+        forall|frame:crate::mount_wire_reply::StorageFilesystemResponseV1| #[trigger] v1.requires((frame,)),
+        forall|frame:crate::mount_wire_reply::StorageFilesystemResponseV2| #[trigger] v2.requires((frame,)),
+    ensures
+        connection == retired ==> (out.0 matches Ok(None))
+            && out.1@ == Seq::<u8>::empty() && out.2@ == 0,
+        out.0 matches Ok(Some((selected,lease))) ==> selected == stream
+            && lease == replacement && connection == replacement,
+        out.1@.len() == crate::hosted_mount_reply::reply_progress(writes@,out.2@),
+{
+    let (issuing, reply) = crate::lease_model::replacement_mount_replies_to_old_credential_with_exact_refusal(
+        request,replacement,operation,credential,digest,previous,previous_digest,version,
+    );
+    assert(crate::lease_model::exact_credential_refusal(reply,version,request));
+    assert(reply.needs_live_lease(stale));
+    finish_selected_live_mount_reply(
+        gate,deadline,connection,stream,issuing,reply,stale,limit,v1,v2,writes,flushes,
+    )
+}
+
+
 }

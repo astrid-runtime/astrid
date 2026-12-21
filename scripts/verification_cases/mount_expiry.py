@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, LEASE_DEADLINE_SAMPLE, replace_once
 
 def consumer_defects():
     yield (
+        "replacement mount refusal uses the retired connection issuer",
+        Path("verification/hosted_mount_refusal.rs"),
+        lambda source: replace_once(
+            source,
+            "        gate,deadline,connection,stream,issuing,reply,stale,limit,v1,v2,writes,flushes,",
+            "        gate,deadline,connection,stream,retired,reply,stale,limit,v1,v2,writes,flushes,",
+        ),
+    )
+    yield (
         "mount connection acknowledges while another actor still holds its permit",
         Path("verification/hosted_mount_listener.rs"),
         lambda source: replace_once(
