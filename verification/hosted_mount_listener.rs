@@ -285,7 +285,9 @@ fn refuse_confirmed_mount_after_joined_restart<T,H,Select,Wait,Capture,Root,Read
     where Select: FnOnce(&u64) -> u64, Wait: FnOnce(u64) -> Result<(),()>,
         Capture: FnOnce(u64) -> Result<H,u8>, Root: FnOnce(&H) -> Option<crate::RootState>,
         Read: FnOnce(&H,&[u8]) -> Result<Option<Vec<u8>>,u8>,
-    requires vstd::std_specs::btree::btree_map_inv(&entries),
+    requires admission.directory_views_valid(),
+        vstd::std_specs::hash::obeys_key_model::<u64>(), vstd::laws_eq::obeys_concrete_eq::<u64>(),
+        vstd::std_specs::btree::btree_map_inv(&entries),
         vstd::laws_cmp::obeys_cmp::<u128>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u128>(),
         select.requires((lease,)),
         forall|channel: u64| #[trigger] select.ensures((lease,),channel)
@@ -306,7 +308,7 @@ fn refuse_confirmed_mount_after_joined_restart<T,H,Select,Wait,Capture,Root,Read
             && entries@.get(id) == Some(*lease) && registry == guard
             && inspection.is_ok() && listener.is_ok() && claimed && configured.is_ok()
             && subscribed && actual_topic@ == expected_topic@ && requested == id
-            && admission.permits(session.1)
+            && admission.permits(session.0,session.1)
             && (recovery matches Ok(store) && store.roots@.contains_key(system)
                 && (watermark matches Some((selected,floor)) ==> store.history@.contains_key(system)
                     && selected == store.history@[system].0

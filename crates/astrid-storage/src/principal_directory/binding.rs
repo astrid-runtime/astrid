@@ -12,6 +12,16 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Read the UID for the requested alias from the current directory view.
+pub(super) fn observe_alias_uid<A:Eq+Hash,U:Copy>(
+    aliases: &HashMap<A,U>, alias: &A,
+) -> (out: Option<U>)
+    requires hash_map_inv(aliases), obeys_key_model::<A>(), obeys_concrete_eq::<A>(),
+    ensures out == aliases@.get(*alias),
+{
+    aliases.get(alias).copied()
+}
+
 pub(super) fn select(expected: Option<[u8; 32]>, observed: [u8; 32]) -> (owner: Option<[u8; 32]>)
     ensures
         owner.is_some() == (match expected { None => true, Some(uid) => uid@ == observed@ }),

@@ -138,16 +138,11 @@ impl PrincipalDirectory {
     ///
     /// Returns an error when the alias has no admitted durable identity.
     pub fn uid_for(&self, alias: &PrincipalId) -> StorageResult<PrincipalUid> {
-        self.inner
-            .read()
-            .aliases
-            .get(alias)
-            .copied()
-            .ok_or_else(|| {
-                StorageError::InvalidKey(format!(
-                    "principal alias {alias} has no registered durable identity"
-                ))
-            })
+        binding::observe_alias_uid(&self.inner.read().aliases, alias).ok_or_else(|| {
+            StorageError::InvalidKey(format!(
+                "principal alias {alias} has no registered durable identity"
+            ))
+        })
     }
 
     /// Resolve the alias and keep a previously admitted owner when supplied.

@@ -12,8 +12,8 @@ def defects():
             Path("verification/hosted_mount_registry.rs"),
             lambda text: replace_once(
                 text,
-                "{ restart_uid_is_bound(expected,admission.after_policy) },",
-                "{ restart_uid_is_bound(expected,admission.before_policy) },",
+                "{ restart_uid_is_bound(&admission.after_policy,alias,expected) },",
+                "{ restart_uid_is_bound(&admission.before_policy,alias,expected) },",
             ),
         ),
         (

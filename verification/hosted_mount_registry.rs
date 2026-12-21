@@ -474,23 +474,31 @@ fn route_retired_mount_event<'a, Stamp: Copy>(
     Ok(routed)
 }
 
-/// Directory observations sampled before and after the management policy check.
+type RestartDirectory = std::collections::HashMap<u64,[u8;32]>;
+
+/// Separate directory views for capture and the checks around policy.
 pub(super) struct RestartMountAdmission {
-    pub(super) directory_uid: Option<[u8;32]>,
-    pub(super) before_policy: Option<[u8;32]>,
+    pub(super) capture: RestartDirectory,
+    pub(super) before_policy: RestartDirectory,
     pub(super) policy: Result<(),u8>,
     pub(super) retiring: bool,
-    pub(super) after_policy: Option<[u8;32]>,
+    pub(super) after_policy: RestartDirectory,
     pub(super) denied: u8,
 }
 
 impl RestartMountAdmission {
-    pub(super) open spec fn permits(&self, transport_uid: Option<[u8;32]>) -> bool {
-        let uid = if transport_uid.is_some() { transport_uid } else { self.directory_uid };
+    pub(super) open spec fn directory_views_valid(&self) -> bool {
+        vstd::std_specs::hash::hash_map_inv(&self.capture)
+            && vstd::std_specs::hash::hash_map_inv(&self.before_policy)
+            && vstd::std_specs::hash::hash_map_inv(&self.after_policy)
+    }
+
+    pub(super) open spec fn permits(&self, caller: u64, transport_uid: Option<[u8;32]>) -> bool {
+        let uid = if transport_uid.is_some() { transport_uid } else { self.capture@.get(caller) };
         self.policy.is_ok() && !self.retiring && match uid {
             None => true,
-            Some(expected) => restart_binding_matches(expected,self.before_policy)
-                && restart_binding_matches(expected,self.after_policy),
+            Some(expected) => restart_binding_matches(expected,self.before_policy@.get(caller))
+                && restart_binding_matches(expected,self.after_policy@.get(caller)),
         }
     }
 }
@@ -499,40 +507,47 @@ pub(super) open spec fn restart_binding_matches(expected: [u8;32], observed: Opt
     observed matches Some(uid) && uid@ == expected@
 }
 
-/// Model bound_uid using the same UID comparison as the principal directory.
-fn restart_uid_is_bound(expected: [u8;32], observed: Option<[u8;32]>) -> (bound: bool)
-    ensures bound == restart_binding_matches(expected,observed),
+/// Model bound_uid from a directory view using the production read and comparison.
+fn restart_uid_is_bound(
+    directory: &RestartDirectory, caller: &u64, expected: [u8;32],
+) -> (bound: bool)
+    requires vstd::std_specs::hash::hash_map_inv(directory),
+        vstd::std_specs::hash::obeys_key_model::<u64>(), vstd::laws_eq::obeys_concrete_eq::<u64>(),
+    ensures bound == restart_binding_matches(expected,directory@.get(*caller)),
 {
-    let Some(current) = observed else { return false; };
+    let Some(current) = crate::principal_binding::observe_alias_uid(directory,caller)
+        else { return false; };
     crate::principal_binding::select(Some(expected),current).is_some()
 }
 
 fn admit_restart_mount(
     caller: u64, transport_uid: Option<[u8;32]>, admission: &RestartMountAdmission,
 ) -> (out: Result<Option<[u8;32]>,u8>)
-    ensures out.is_ok() == admission.permits(transport_uid),
+    requires admission.directory_views_valid(),
+        vstd::std_specs::hash::obeys_key_model::<u64>(), vstd::laws_eq::obeys_concrete_eq::<u64>(),
+    ensures out.is_ok() == admission.permits(caller,transport_uid),
         out matches Ok(uid) ==> uid == if transport_uid.is_some() {
             transport_uid
-        } else { admission.directory_uid },
+        } else { admission.capture@.get(caller) },
 {
     use crate::management_caller_uid::{capture_mount,check,finish_management,mount_admission_uid};
     let captured = capture_mount(true,&caller,transport_uid,
         |alias: &u64| -> (out: Option<[u8;32]>)
             requires *alias == caller,
-            ensures out == admission.directory_uid,
-        { admission.directory_uid },
+            ensures out == admission.capture@.get(*alias),
+        { crate::principal_binding::observe_alias_uid(&admission.capture,alias) },
     );
     let uid = mount_admission_uid(captured,transport_uid);
     if !check(&caller,uid,
-        |_: &u64, expected: [u8;32]| -> (valid: bool)
-            ensures valid == restart_binding_matches(expected,admission.before_policy),
-        { restart_uid_is_bound(expected,admission.before_policy) },
+        |alias: &u64, expected: [u8;32]| -> (valid: bool)
+            ensures valid == restart_binding_matches(expected,admission.before_policy@.get(*alias)),
+        { restart_uid_is_bound(&admission.before_policy,alias,expected) },
     ) { return Err(admission.denied); }
     admission.policy?;
     let live = finish_management(&caller,uid,admission.retiring,
-        |_: &u64, expected: [u8;32]| -> (valid: bool)
-            ensures valid == restart_binding_matches(expected,admission.after_policy),
-        { restart_uid_is_bound(expected,admission.after_policy) },
+        |alias: &u64, expected: [u8;32]| -> (valid: bool)
+            ensures valid == restart_binding_matches(expected,admission.after_policy@.get(*alias)),
+        { restart_uid_is_bound(&admission.after_policy,alias,expected) },
     );
     if live.is_err() { return Err(admission.denied); }
     Ok(uid)
@@ -552,7 +567,9 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
     where Capture: FnOnce(u64) -> Result<H,u8>,
         Root: FnOnce(&H) -> Option<crate::RootState>,
         Read: FnOnce(&H,&[u8]) -> Result<Option<Vec<u8>>,u8>,
-    requires vstd::laws_cmp::obeys_cmp::<u64>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+    requires admission.directory_views_valid(),
+        vstd::std_specs::hash::obeys_key_model::<u64>(), vstd::laws_eq::obeys_concrete_eq::<u64>(),
+        vstd::laws_cmp::obeys_cmp::<u64>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
         vstd::laws_cmp::obeys_cmp::<u128>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u128>(),
         recovery matches Ok(store) ==> vstd::std_specs::btree::btree_map_inv(&store.roots),
         recovery matches Ok(store) ==> (forall|owner:u64| #[trigger] store.roots@.contains_key(owner)
@@ -568,7 +585,7 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
         out matches Ok((watermark,row)) ==> row.is_none() && inspection.is_ok() && listener.is_ok()
             && claimed && configured.is_ok()
             && subscribed && actual_topic@ == expected_topic@ && requested == *old_id
-            && admission.permits(session.1)
+            && admission.permits(session.0,session.1)
             && (recovery matches Ok(store) && store.roots@.contains_key(system)
             && (watermark matches Some((selected,floor)) ==> store.history@.contains_key(system)
             && selected == store.history@[system].0
@@ -606,7 +623,7 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
             -> (out: Result<(RecoveredWatermark,Option<u64>),u8>)
             requires selected == installed,
             ensures out.is_ok() == (subscribed && actual_topic@ == expected_topic@
-                && requested == *old_id && admission.permits(session.1)),
+                && requested == *old_id && admission.permits(session.0,session.1)),
                 out.is_ok() ==> out == Ok((selected.2,None)),
         {
             let Ok((mount_id,stamp,delivered)) = route_retired_mount_event(
