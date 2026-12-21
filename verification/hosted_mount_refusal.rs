@@ -518,11 +518,12 @@ fn finish_selected_live_mount_reply<S,V1,V2>(
 
 
 // The replacement can emit a freshly framed refusal to its own stream.
-// It cannot use the retired connection to finish this reply.
+// The native accept adapter supplies distinct stream instances across boot.
+// Those identities are independent of reusable OS descriptor numbers.
 fn replacement_mount_refusal_uses_only_its_fresh_stream<V1,V2>(
     gate:&mut State, deadline:crate::storage_callback::IdleDeadline<u64>,
     kernel:Option<u64>, stream:u64, connection:u64, permit:Option<u64>,
-    retired:u64, replacement:u64,
+    retired:u64, retired_stream:u64, replacement:u64,
     request:String, operation:crate::storage_filesystem::StorageFilesystemOperationV1,
     credential:u64, digest:[u8; 32], previous:u64, previous_digest:[u8; 32],
     version:crate::mount_wire_reply::StorageFilesystemReplyVersion,
@@ -535,6 +536,7 @@ fn replacement_mount_refusal_uses_only_its_fresh_stream<V1,V2>(
         V2:FnOnce(crate::mount_wire_reply::StorageFilesystemResponseV2)->Result<Vec<u8>,u8>,
     requires
         retired != replacement,
+        stream != retired_stream,
         digest@ != previous_digest@,
         forall|frame:crate::mount_wire_reply::StorageFilesystemResponseV1| #[trigger] v1.requires((frame,)),
         forall|frame:crate::mount_wire_reply::StorageFilesystemResponseV2| #[trigger] v2.requires((frame,)),
@@ -543,6 +545,7 @@ fn replacement_mount_refusal_uses_only_its_fresh_stream<V1,V2>(
             ==> (out.0 matches Ok(None))
             && out.1@ == Seq::<u8>::empty() && out.2@ == 0,
         out.0 matches Ok(Some((selected,lease))) ==> selected == stream
+            && selected != retired_stream
             && lease == replacement && connection == replacement
             && kernel.is_some() && permit == Some(replacement),
         out.1@.len() == crate::hosted_mount_reply::reply_progress(writes@,out.2@),
