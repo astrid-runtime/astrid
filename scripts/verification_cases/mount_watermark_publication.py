@@ -385,6 +385,15 @@ def defects():
             ),
         ),
         (
+            "memo publication discards the selected owner projection",
+            Path("crates/astrid-storage/src/kv/tree/memo_projection.rs"),
+            lambda text: replace_once(
+                text,
+                "    map.insert(owner,projection);",
+                "    let _ = (owner,projection);",
+            ),
+        ),
+        (
             "a captured point header retains a certificate for another tree",
             Path("crates/astrid-storage/src/kv/tree/memo_projection.rs"),
             lambda text: replace_once(

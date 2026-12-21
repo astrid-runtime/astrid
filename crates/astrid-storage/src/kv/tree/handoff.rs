@@ -68,7 +68,7 @@ impl<P: Clone + Ord> KvValidationCache<P> {
             return false;
         }
         self.trees.lock().insert(owner.clone(), tree);
-        projections.insert(owner, projection);
+        super::memo_projection::install(&mut projections, owner, projection);
         true
     }
 

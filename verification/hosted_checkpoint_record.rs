@@ -159,6 +159,38 @@ fn projection_for_root(
     )
 }
 
+/// On an unchanged root and component, a published memo yields the exact
+/// immutable projection produced by the earlier decode.
+fn select_published_owner_projection(
+    memos: &mut std::collections::BTreeMap<u64,crate::memo_projection::Projection<u64>>,
+    owner: u64, root: crate::RootState, component: ObjectId,
+    decoded: crate::memo_projection::Projection<u64>,
+    start: crate::memo_admission::MemoEpoch, current: crate::memo_admission::MemoEpoch,
+    observed: Result<Option<crate::RootState>,u8>,
+) -> (out: Option<crate::memo_projection::Projection<u64>>)
+    requires vstd::std_specs::btree::btree_map_inv(old(memos)), decoded.head == Some(component),
+    ensures vstd::std_specs::btree::btree_map_inv(final(memos)),
+        if start.value() < u64::MAX && start.value() == current.value() && observed == Ok(Some(root)) {
+            final(memos)@ == old(memos)@.insert(owner,decoded) && out == Some(decoded)
+        } else {
+            final(memos)@ == old(memos)@ && out.is_none()
+        },
+{
+    use crate::memo_projection;
+    let sample = |selected: &u64| -> (out: Result<Option<crate::RootState>,u8>)
+        requires *selected == owner,
+        ensures out == observed,
+    { observed };
+    if !start.admits_root(current,&owner,Some(root),sample) {
+        assert(sample.requires((&owner,)));
+        return None;
+    }
+    memo_projection::install(memos,owner,decoded);
+    let selected = memo_projection::current(memos,&owner,component);
+    assert(selected == Some(decoded));
+    selected
+}
+
 /// A recovered header reconciles the exact graph component with the pinned owner memo.
 fn header_uses_pinned_projection(
     owner:u64,root:crate::RootState,component:Option<ObjectId>,

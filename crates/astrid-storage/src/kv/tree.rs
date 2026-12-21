@@ -180,7 +180,7 @@ impl<P: Clone + Ord> KvValidationCache<P> {
         if let Some(checkpoint) = checkpoint {
             self.trees.lock().insert(owner.clone(), checkpoint);
         }
-        projections.insert(owner, projection);
+        memo_projection::install(&mut projections, owner, projection);
     }
 }
 

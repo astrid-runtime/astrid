@@ -67,6 +67,17 @@ impl<B:Copy> Clone for Projection<B> {
     fn clone(&self) -> Self {self.snapshot()}
 }
 
+/// Install the projection under the owner selected by the publisher.
+pub(super) fn install<P:Ord,B>(
+    map: &mut BTreeMap<P,Projection<B>>, owner: P, projection: Projection<B>,
+)
+    requires btree_map_inv(old(map)), obeys_cmp::<P>(), obeys_cmp_concrete_eq::<P>(),
+    ensures btree_map_inv(final(map)),
+        final(map)@ == old(map)@.insert(owner,projection),
+{
+    map.insert(owner,projection);
+}
+
 pub(super) fn capture<P:Ord,B:Copy>(map:&BTreeMap<P,Projection<B>>,owner:&P) -> (out:Option<Projection<B>>)
     requires btree_map_inv(map),obeys_cmp::<P>(),obeys_cmp_concrete_eq::<P>(),
     ensures out == map@.get(*owner),
