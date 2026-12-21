@@ -3,6 +3,56 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Profile memberships and the group definitions sampled for the policy check.
+#[derive(Clone, Copy)]
+pub(crate) struct RestartGroupView<'a> {
+    pub(crate) memberships: &'a [u64],
+    pub(crate) definitions: Option<&'a std::collections::BTreeMap<u64,&'a [&'a [u8]]>>,
+}
+
+impl RestartGroupView<'_> {
+    pub(crate) open spec fn ready(&self) -> bool {
+        self.definitions matches Some(groups) ==> vstd::std_specs::btree::btree_map_inv(groups)
+    }
+
+    pub(crate) open spec fn permits(&self,cap: Seq<u8>) -> bool {
+        self.definitions matches Some(groups) && exists|i:int|
+            0 <= i < self.memberships.len()
+            && (groups@.get(#[trigger] self.memberships@[i]) matches Some(patterns)
+                && matches_recovered_list(patterns,cap))
+    }
+
+    pub(crate) fn allows(&self,cap: &[u8]) -> (allowed: bool)
+        requires self.ready(), vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+        ensures allowed == self.permits(cap@),
+    {
+        let Some(groups) = self.definitions else { return false; };
+        let members = self.memberships;
+        let matched = |name: &u64, cap: &[u8]| -> (held: bool)
+            ensures held == (groups@.get(*name) matches Some(patterns)
+                && matches_recovered_list(patterns,cap@)),
+        {
+            match groups.get(name) {
+                Some(patterns) => match_recovered_capability(patterns,cap),
+                None => false,
+            }
+        };
+        let allowed = crate::management_attenuation::any_match(members,cap,matched);
+        if allowed {
+            let ghost i = choose|i:int| 0 <= i < members.len()
+                && #[trigger] matched.ensures((&members@[i],cap),true);
+            assert(groups@.get(members@[i]) matches Some(patterns) && matches_recovered_list(patterns,cap@));
+        } else {
+            assert forall|i:int| 0 <= i < members.len() implies
+                !(groups@.get(#[trigger] members@[i]) matches Some(patterns)
+                    && matches_recovered_list(patterns,cap@)) by {
+                assert(matched.ensures((&members@[i],cap),false));
+            };
+        }
+        allowed
+    }
+}
+
 /// Immutable selections from a single admitted profile and device scope.
 #[derive(Clone, Copy)]
 pub(crate) struct RestartMountPolicy<'a> {
@@ -43,12 +93,29 @@ impl RestartMountPolicy<'_> {
     pub(crate) fn allows(&self,cap:&[u8]) -> (allowed:bool)
         ensures allowed==self.permits(cap@),
     {
+        let decision = |name: &[u8]| -> (allowed: bool)
+            ensures allowed == matches_recovered_list(self.inherited,name@),
+        { match_recovered_capability(self.inherited,name) };
+        self.allows_with_inherited(cap,decision,Ghost(matches_recovered_list(self.inherited,cap@)))
+    }
+
+    pub(crate) fn allows_with_inherited<Inherited>(
+        &self,cap:&[u8], inherited:Inherited, Ghost(held_by_group):Ghost<bool>,
+    ) -> (allowed:bool)
+        where Inherited:FnOnce(&[u8])->bool,
+        requires inherited.requires((cap,)),
+            forall|out:bool| #[trigger] inherited.ensures((cap,),out) ==> out == held_by_group,
+        ensures allowed == (!matches_recovered_list(self.revoked,cap@)
+            && (matches_recovered_list(self.direct,cap@) || held_by_group)
+            && (!self.scoped || (matches_recovered_list(self.allow,cap@)
+                && !matches_recovered_list(self.deny,cap@)))),
+    {
         crate::management_attenuation::intersect(
             cap,
             |key:&[u8]| -> (held:bool)
                 requires key==cap,
                 ensures held==(!matches_recovered_list(self.revoked,key@)
-                    && (matches_recovered_list(self.direct,key@) || matches_recovered_list(self.inherited,key@))),
+                    && (matches_recovered_list(self.direct,key@) || held_by_group)),
             {
                 crate::management_attenuation::principal_allows(
                     key,
@@ -59,8 +126,8 @@ impl RestartMountPolicy<'_> {
                         ensures out==matches_recovered_list(self.direct,name@),
                     {match_recovered_capability(self.direct,name)},
                     |name:&[u8]| -> (out:bool) requires name==key
-                        ensures out==matches_recovered_list(self.inherited,name@),
-                    {match_recovered_capability(self.inherited,name)},
+                        ensures out == held_by_group,
+                    {inherited(name)},
                 )
             },
             |key:&[u8]| -> (held:bool)

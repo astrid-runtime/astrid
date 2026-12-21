@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart mount group resolution discards a matching membership",
+            Path("verification/hosted_mount_restart_policy.rs"),
+            lambda text: replace_once(
+                text,
+                "let allowed = crate::management_attenuation::any_match(members,cap,matched);",
+                "let allowed = false;",
+            ),
+        ),
+        (
             "restart device scope drops the routed principal revocations",
             Path("verification/hosted_mount_restart_policy.rs"),
             lambda text: replace_once(
@@ -30,8 +39,8 @@ def defects():
             Path("verification/hosted_mount_registry.rs"),
             lambda text: replace_once(
                 text,
-                "return profile.enabled && generation.is_none() && profile.principal.allows",
-                "return generation.is_none() && profile.principal.allows",
+                "return profile.enabled && generation.is_none() && profile.principal.allows_with_inherited",
+                "return generation.is_none() && profile.principal.allows_with_inherited",
             ),
         ),
         (

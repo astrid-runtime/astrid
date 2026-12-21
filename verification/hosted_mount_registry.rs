@@ -1,7 +1,7 @@
 //! Native registry row selection and conditional retirement.
 use vstd::prelude::*;
 use vstd::string::StringSliceAdditionalSpecFns;
-use crate::hosted_mount_restart_policy::RestartMountPolicy;
+use crate::hosted_mount_restart_policy::{RestartGroupView,RestartMountPolicy};
 
 verus! {
 
@@ -494,6 +494,7 @@ pub(super) struct RestartProfile<'a> {
     pub(super) enabled: bool,
     pub(super) keypair: bool,
     pub(super) principal: RestartMountPolicy<'a>,
+    pub(super) groups: RestartGroupView<'a>,
     pub(super) devices: &'a [RestartDevice<'a>],
 }
 
@@ -508,13 +509,21 @@ impl RestartProfile<'_> {
     pub(super) open spec fn device_permits(&self,device: &RestartDevice<'_>,cap: Seq<u8>) -> bool {
         use crate::hosted_mount_restart_policy::matches_recovered_list;
         !matches_recovered_list(self.principal.revoked,cap)
-            && (matches_recovered_list(self.principal.direct,cap) || matches_recovered_list(self.principal.inherited,cap))
+            && (matches_recovered_list(self.principal.direct,cap) || self.groups.permits(cap))
             && (!device.scoped || (matches_recovered_list(device.allow,cap) && !matches_recovered_list(device.deny,cap)))
+    }
+
+    pub(super) open spec fn principal_permits(&self,cap: Seq<u8>) -> bool {
+        use crate::hosted_mount_restart_policy::matches_recovered_list;
+        !matches_recovered_list(self.principal.revoked,cap)
+            && (matches_recovered_list(self.principal.direct,cap) || self.groups.permits(cap))
+            && (!self.principal.scoped || (matches_recovered_list(self.principal.allow,cap)
+                && !matches_recovered_list(self.principal.deny,cap)))
     }
 
     pub(super) open spec fn permits(&self,device: Option<&str>,generation: Option<u128>) -> bool {
         self.enabled && match device {
-            None => generation.is_none() && self.principal.permits("self:storage:mount".spec_bytes()),
+            None => generation.is_none() && self.principal_permits("self:storage:mount".spec_bytes()),
             Some(key) => self.keypair && exists|i:int|
                 self.device_at(key,generation,i)
                 && self.device_permits(&(#[trigger] self.devices@[i]),"self:storage:mount".spec_bytes()),
@@ -534,11 +543,17 @@ fn restart_device_generation(row: &RestartDevice<'_>) -> (out: Option<u128>)
 fn restart_profile_allows(
     profile: &RestartProfile<'_>, device: Option<&str>, generation: Option<u128>,
 ) -> (allowed: bool)
+    requires profile.groups.ready(), vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
     ensures allowed == profile.permits(device,generation),
 {
     use crate::device_registration::{active,observed,unique_at};
     let Some(key) = device else {
-        return profile.enabled && generation.is_none() && profile.principal.allows("self:storage:mount".as_bytes());
+        return profile.enabled && generation.is_none() && profile.principal.allows_with_inherited(
+            "self:storage:mount".as_bytes(),
+            |name: &[u8]| -> (allowed: bool) ensures allowed == profile.groups.permits(name@),
+            { profile.groups.allows(name) },
+            Ghost(profile.groups.permits("self:storage:mount".spec_bytes())),
+        );
     };
     let rows = profile.devices;
     let selected = active(profile.enabled,profile.keypair,rows,key,generation,
@@ -553,7 +568,12 @@ fn restart_profile_allows(
         let policy = RestartMountPolicy::with_device_scope(
             profile.principal,record.scoped,record.allow,record.deny,
         );
-        let allowed = policy.allows("self:storage:mount".as_bytes());
+        let allowed = policy.allows_with_inherited(
+            "self:storage:mount".as_bytes(),
+            |name: &[u8]| -> (allowed: bool) ensures allowed == profile.groups.permits(name@),
+            { profile.groups.allows(name) },
+            Ghost(profile.groups.permits("self:storage:mount".spec_bytes())),
+        );
         assert(allowed == profile.device_permits(record,"self:storage:mount".spec_bytes()));
         if !allowed {
             assert forall|j:int| 0 <= j < rows.len() && #[trigger] profile.device_at(key,generation,j)
@@ -599,6 +619,8 @@ impl RestartMountAdmission<'_> {
             && vstd::std_specs::hash::hash_map_inv(&self.before_policy)
             && vstd::std_specs::hash::hash_map_inv(&self.after_policy)
             && vstd::std_specs::btree::btree_map_inv(&self.profiles)
+            && (forall|caller:u64| #[trigger] self.profiles@.contains_key(caller)
+                ==> self.profiles@[caller].groups.ready())
     }
 
     pub(super) open spec fn permits(&self, session: RestartSession<'_>) -> bool {
