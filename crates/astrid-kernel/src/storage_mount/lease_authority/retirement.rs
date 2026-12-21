@@ -1,7 +1,6 @@
 //! Bind registry removal and cleanup to the drained lease.
 
 use vstd::prelude::*;
-
 #[cfg(any(unix, windows, verus_keep_ghost))]
 #[path = "retirement_transport.rs"]
 mod transport;
@@ -479,7 +478,8 @@ impl RegistryObservation {
     }
 }
 
-/// Confirm that the registry removed the selected mount key and allocation.
+/// Confirm an exact removal in the standalone proof consumers.
+#[cfg(verus_keep_ghost)]
 pub(crate) fn confirm_registry_removal<I, L, E, Remove, Missing>(
     id: &I, lease: &L, remove: Remove, missing: Missing,
 ) -> (result: Result<(), E>)
@@ -566,8 +566,8 @@ pub(crate) fn matches_registry_removal<K, L, SameKey, SameLease>(
 
 /// Confirm removal and absence while retaining the same publication guard.
 #[expect(clippy::too_many_arguments, reason = "name each verified observation and error while retaining the same registry guard")]
-pub(crate) fn confirm_locked_registry_retirement<Table, G, I, L, E, Remove, IsAbsent, Missing, Present>(
-    table: &Table, guard: &G, id: &I, lease: &L, remove: Remove, is_absent: IsAbsent, missing: Missing, present: Present,
+pub(crate) fn confirm_locked_registry_retirement<'a, Table, G, I, L, E, Remove, IsAbsent, Missing, Present>(
+    table: &'a Table, guard: &G, id: &I, lease: &L, remove: Remove, is_absent: IsAbsent, missing: Missing, present: Present,
 ) -> (result: Result<(), E>)
     where Remove: FnOnce(&Table, &G, &I, &L) -> bool, IsAbsent: FnOnce(&Table, &G, &I) -> bool,
         Missing: FnOnce() -> E, Present: FnOnce() -> E,
@@ -584,22 +584,56 @@ pub(crate) fn confirm_locked_registry_retirement<Table, G, I, L, E, Remove, IsAb
             && missing.ensures((), error)) || (remove.ensures((table, guard, id, lease), true)
             && is_absent.ensures((table, guard, id), false) && present.ensures((), error)),
 {
-    confirm_registry_removal(
-        id, lease,
-        |key: &I, selected: &L| -> (observed: bool)
-            requires key == id, selected == lease,
-            ensures remove.ensures((table, guard, key, selected), observed),
-        { remove(table, guard, key, selected) },
-        missing,
-    )?;
-    confirm_registry_absence(
-        id,
+    confirm_registry_transition(
+        table, guard, id, lease,
+        |live: &'a Table, held: &G, key: &I, selected: &L| -> (step: (&'a Table, bool))
+            requires live == table, held == guard, key == id, selected == lease,
+                remove.requires((live, held, key, selected)),
+            ensures step.0 == live && remove.ensures((live, held, key, selected), step.1),
+        { (table, remove(live, held, key, selected)) },
+        |live: &&Table, held: &G, key: &I| -> (absent: bool)
+            requires *live == table, held == guard, key == id,
+                is_absent.requires((*live, held, key)),
+            ensures is_absent.ensures((*live, held, key), absent),
+        { is_absent(*live, held, key) },
+        missing, present,
+    ).1
+}
+
+/// Carry the table returned by removal into the guarded absence check.
+#[expect(clippy::too_many_arguments, reason = "name each guarded operation and refusal")]
+pub(crate) fn confirm_registry_transition<Table, G, I, L, E, Remove, IsAbsent, Missing, Present>(
+    table: Table, guard: &G, id: &I, lease: &L, remove: Remove, is_absent: IsAbsent,
+    missing: Missing, present: Present,
+) -> (out: (Table, Result<(), E>))
+    where Remove: FnOnce(Table, &G, &I, &L) -> (Table, bool),
+        IsAbsent: FnOnce(&Table, &G, &I) -> bool, Missing: FnOnce() -> E, Present: FnOnce() -> E,
+    requires
+        remove.requires((table, guard, id, lease)),
+        forall|next: Table| #[trigger] remove.ensures((table, guard, id, lease), (next, false))
+            ==> missing.requires(()),
+        forall|next: &Table| #[trigger] remove.ensures((table, guard, id, lease), (*next, true))
+            ==> is_absent.requires((next, guard, id))
+                && (is_absent.ensures((next, guard, id), false) ==> present.requires(())),
+    ensures
+        out.1.is_ok() ==> remove.ensures((table, guard, id, lease), (out.0, true))
+            && is_absent.ensures((&out.0, guard, id), true),
+        out.1 matches Err(error) ==> (remove.ensures((table, guard, id, lease), (out.0, false))
+            && missing.ensures((), error))
+            || (remove.ensures((table, guard, id, lease), (out.0, true))
+                && is_absent.ensures((&out.0, guard, id), false) && present.ensures((), error)),
+{
+    let (next, removed) = remove(table, guard, id, lease);
+    if !removed {
+        return (next, Err(missing()));
+    }
+    let confirmed = confirm_registry_absence(id,
         |key: &I| -> (observed: bool)
             requires key == id,
-            ensures is_absent.ensures((table, guard, key), observed),
-        { is_absent(table, guard, key) },
-        present,
-    )
+            ensures is_absent.ensures((&next, guard, key), observed),
+        { is_absent(&next, guard, key) },
+        present);
+    (next, confirmed)
 }
 
 /// Clean the selected lease before releasing its registry slot. A failed

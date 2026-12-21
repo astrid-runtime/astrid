@@ -74,13 +74,28 @@ pub(super) fn remove_and_confirm_registry_map(
         out.0@ == if out.1 {entries@.remove(*id)} else {entries@},
         out.1 ==> !out.0@.contains_key(*id),
 {
-    let mut table = entries;
-    let removed = remove_selected_registry_map(&mut table,registry,guard,id,selected);
-    if !removed {
-        return (table,false);
-    }
-    let absent = !table.contains_key(id);
-    (table,absent)
+    use std::collections::BTreeMap;
+    use vstd::std_specs::btree::btree_map_inv;
+    let (table, confirmation) = crate::mount_retirement::confirm_registry_transition(
+        entries, guard, id, selected,
+        |mut current: BTreeMap<u128,u64>, held: &u64, key: &u128, lease: &u64|
+            -> (step: (BTreeMap<u128,u64>,bool))
+            requires current == entries, held == guard, key == id, lease == selected,
+            ensures btree_map_inv(&step.0),
+                step.1 == (*registry == *held && current@.get(*key) == Some(*lease)),
+                step.0@ == if step.1 {current@.remove(*key)} else {current@},
+        {
+            let removed = remove_selected_registry_map(&mut current, registry, held, key, lease);
+            (current, removed)
+        },
+        |next: &BTreeMap<u128,u64>, held: &u64, key: &u128| -> (absent: bool)
+            requires btree_map_inv(next),
+            ensures absent == !next@.contains_key(*key),
+        { !next.contains_key(key) },
+        || -> (error: ()) ensures error == () { () },
+        || -> (error: ()) ensures error == () { () },
+    );
+    (table, confirmation.is_ok())
 }
 
 /// Use the confirmed retired key for the first lookup after a successful boot.

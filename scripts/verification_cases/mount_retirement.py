@@ -170,15 +170,13 @@ def defects():
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
             lambda text: replace_once(
                 text,
-                "    confirm_registry_absence(\n"
-                "        id,\n"
+                "    let confirmed = confirm_registry_absence(id,\n"
                 "        |key: &I| -> (observed: bool)\n"
                 "            requires key == id,\n"
-                "            ensures is_absent.ensures((table, guard, key), observed),\n"
-                "        { is_absent(table, guard, key) },\n"
-                "        present,\n"
-                "    )",
-                "    Ok(())",
+                "            ensures is_absent.ensures((&next, guard, key), observed),\n"
+                "        { is_absent(&next, guard, key) },\n"
+                "        present);",
+                "    let confirmed = Ok(());",
             ),
         ),
         (
