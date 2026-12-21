@@ -438,8 +438,10 @@ pub(super) async fn assert_stale_mount_management(kernel: &Arc<Kernel>, old_id: 
     let missing = format!("storage mount lease {old_id} was not found");
     let live_before: Vec<_> = kernel
         .storage_mounts
-        .iter()
-        .map(|entry| (*entry.key(), Arc::clone(entry.value())))
+        .snapshot(&kernel.pending_mount_issues.lock())
+        .unwrap()
+        .into_iter()
+        .map(|lease| (lease.issued.scope.id, lease))
         .collect();
     let pending_count = kernel.pending_mount_issues.lock().len();
     for request in [

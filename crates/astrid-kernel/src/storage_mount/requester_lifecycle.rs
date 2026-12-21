@@ -333,13 +333,16 @@ async fn retire_matching(
             reservation.retire(affected);
         }
         let mut retired = Vec::new();
-        for lease in kernel.storage_mounts.iter() {
+        let snapshot = kernel.storage_mounts.snapshot(&pending).ok_or_else(|| {
+            "mount requester retirement received a foreign reservation guard".to_owned()
+        })?;
+        for lease in snapshot {
             if lease.issued.scope.requester.key().retires(
                 alias.as_str(),
                 uid.map(|id| *id.as_bytes()),
                 scope,
             ) {
-                retired.push(Arc::clone(lease.value()));
+                retired.push(lease);
             }
         }
         super::lease_authority::shutdown::prepare_retirement(retired, |lease| {

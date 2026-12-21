@@ -47,8 +47,19 @@ impl LiveMounts {
         )
     }
 
-    pub(super) fn iter(&self) -> dashmap::iter::Iter<'_, StorageMountId, Lease> {
-        self.entries.iter()
+    pub(super) fn snapshot(&self, guard: &ReservationGuard<'_>) -> Option<Vec<Lease>> {
+        super::lease_authority::reservation::bind_registry_writer(
+            self,
+            guard,
+            |table, guard| guard.belongs_to(&table.reservations),
+            |table, _guard| {
+                table
+                    .entries
+                    .iter()
+                    .map(|entry| Arc::clone(entry.value()))
+                    .collect()
+            },
+        )
     }
 
     pub(super) fn owns_guard(&self, guard: &ReservationGuard<'_>) -> bool {
@@ -215,6 +226,17 @@ mod tests {
         let id = lease.mount_id;
         let neighbor_state = table.observe(&neighbor.mount_id).unwrap();
         let observed = observe_during_stale_removal(table, &kernel, id, &neighbor_state);
+        {
+            let guard = kernel.pending_mount_issues.lock();
+            let snapshot = table.snapshot(&guard).unwrap();
+            assert_eq!(snapshot.len(), 2);
+            assert!(snapshot.iter().any(|lease| Arc::ptr_eq(lease, &observed)));
+            assert!(
+                snapshot
+                    .iter()
+                    .any(|lease| Arc::ptr_eq(lease, &neighbor_state))
+            );
+        }
 
         let production = table.observe(&id).expect("live row is observable");
         assert!(Arc::ptr_eq(&production, &observed));
@@ -222,6 +244,7 @@ mod tests {
         {
             let mut guard = foreign.lock();
             assert!(table.bind_writer(&mut guard).is_none());
+            assert!(table.snapshot(&guard).is_none());
             assert!(!table.remove_selected(&guard, &id, &observed));
             let result = super::super::drain::remove_drained_lease_with_registry(
                 &super::super::drain::RetirementRegistry::Hosted(table, &guard),

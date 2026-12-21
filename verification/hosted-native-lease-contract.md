@@ -87,6 +87,10 @@ runtime makes the mount reservation own its lifecycle work permit through
 publication or rollback. Shutdown requires drain evidence from the same
 kernel gate before collecting the live lease snapshot. The native registry
 uses the reservation lock for publication, removal and snapshot iteration.
+The snapshot adapter requires a guard from that table's reservation lock.
+Shutdown and requester retirement refuse a foreign guard before using
+a snapshot. Under the owning guard, the adapter retains each observed
+allocation before releasing the table iteration.
 A lease removed before the snapshot has already drained, and no new
 reservation can enter after shutdown seals admission. Verus checks that
 the selection callback receives the kernel carried by the drain consumer.

@@ -831,25 +831,25 @@ pub(crate) async fn drain_shutdown_mounts(
     kernel: &Kernel,
     drained: crate::runtime_work::DrainedWork<'_>,
 ) -> astrid_storage::StorageResult<()> {
-    let sealed = drained.select(&kernel.runtime_work, kernel, |kernel| {
-        lease_authority::shutdown::select_and_seal(
-            kernel,
-            |kernel| {
-                let _issues = kernel.pending_mount_issues.lock();
-                kernel
-                    .storage_mounts
-                    .iter()
-                    .map(|entry| Arc::clone(entry.value()))
-                    .collect()
-            },
-            |lease| StorageMountLeaseState::seal_callbacks(lease),
-        )
-    });
-    let sealed = sealed.ok_or_else(|| {
+    let snapshot = drained
+        .select(&kernel.runtime_work, kernel, |kernel| {
+            let issues = kernel.pending_mount_issues.lock();
+            kernel.storage_mounts.snapshot(&issues)
+        })
+        .ok_or_else(|| {
+            astrid_storage::StorageError::Internal(
+                "mount shutdown received a foreign lifecycle drain".into(),
+            )
+        })?;
+    let snapshot = snapshot.ok_or_else(|| {
         astrid_storage::StorageError::Internal(
-            "mount shutdown received a foreign lifecycle drain".into(),
+            "mount shutdown received a foreign reservation guard".into(),
         )
     })?;
+    let sealed =
+        lease_authority::shutdown::select_and_seal(snapshot, std::convert::identity, |lease| {
+            StorageMountLeaseState::seal_callbacks(lease);
+        });
     retire_mount_snapshot(kernel, sealed)
         .await
         .map_err(astrid_storage::StorageError::Internal)
