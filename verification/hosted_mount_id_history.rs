@@ -700,7 +700,8 @@ fn retirement_receipt_binds_cold_management_lookup(
             roots, arena.0, arena.1, arena.2, system, arena.3, arena.4,
         );
     }
-    let key = crate::encoding::composite(b"system:control:mount-watermark", b"sequence-v1");
+    let (namespace_bytes, key_bytes) = crate::mount_watermark_codec::mount_watermark_location();
+    let key = crate::encoding::composite(namespace_bytes, key_bytes);
     assert(key@ == crate::hosted_mount_generation::mount_watermark_address());
     let (chain,Ghost(end)) =
         walk_retained_projection(component,&system,version,malformed_header,crate::composite_validation::refusal,roots)?;

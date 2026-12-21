@@ -138,9 +138,9 @@ def defects():
             Path("verification/hosted_mount_id_history.rs"),
             lambda text: replace_once(
                 text,
-                '    let key = crate::encoding::composite(b"system:control:mount-watermark", b"sequence-v1");\n'
+                '    let key = crate::encoding::composite(namespace_bytes, key_bytes);\n'
                 "    assert(key@ == crate::hosted_mount_generation::mount_watermark_address());",
-                '    let key = crate::encoding::composite(b"system:control:mount-watermark", b"other");\n'
+                '    let key = crate::encoding::composite(namespace_bytes, b"other");\n'
                 "    assert(key@ == crate::hosted_mount_generation::mount_watermark_address());",
             ),
         ),
