@@ -41,8 +41,6 @@ struct CacheAdmission {
     principal: ObjectCacheCapacity,
 }
 
-type PrincipalEntry = resident::PrincipalEntry<BTreeMap<ProjectionCacheKey, CachedProjection>>;
-
 type PrincipalPartition = resident::Partition<BTreeMap<ProjectionCacheKey, CachedProjection>>;
 
 struct CacheState<P: Ord> {

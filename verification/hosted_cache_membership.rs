@@ -27,6 +27,67 @@ proof fn linked_row<V>(
     assert(inverse(owner) == (partitions.contains_key(owner) && partitions[owner].entries@.contains_key(id)));
 }
 
+/// Vacant admission publishes physical custody and the same owner's forward row.
+fn admit_vacant_symmetric<V>(
+    partitions:&mut BTreeMap<Arc<u64>,crate::resident::Partition<V>>,
+    physical:&mut BTreeMap<ObjectId,crate::resident::CachedObject<[Option<Arc<u64>>;3]>>,
+    recency:&mut std::collections::BTreeSet<(u64,ObjectId)>,
+    owner:Arc<u64>,id:ObjectId,record:Arc<ObjectRecord>,weight:u64,tick:u64,projections:V,
+    catalog:Ghost<Map<ObjectId,ObjectRecord>>,association_bytes:u64,associations:u64,association_weight:u64,
+) -> (out:(u64,u64))
+    requires btree_map_inv(old(partitions)),btree_map_inv(old(physical)),btree_set_inv(old(recency)),
+        obeys_cmp::<Arc<u64>>(),obeys_cmp_concrete_eq::<Arc<u64>>(),
+        obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
+        obeys_cmp::<(u64,ObjectId)>(),obeys_cmp_concrete_eq::<(u64,ObjectId)>(),
+        !old(physical)@.contains_key(id),
+        old(partitions)@.contains_key(owner) ==>
+            btree_map_inv(&old(partitions)@[owner].entries) && btree_set_inv(&old(partitions)@[owner].lru),
+        synchronized(old(partitions)@,id,|_:Arc<u64>| false),
+        crate::resident::agrees_with(old(physical)@,catalog@),
+        catalog@.contains_key(id) ==> record.same_contents(&catalog@[id]),
+    ensures btree_map_inv(final(partitions)),btree_map_inv(final(physical)),btree_set_inv(final(recency)),
+        final(physical)@ == old(physical)@.insert(id,crate::resident::CachedObject {
+            record,weight,last_access:tick,principals:[Some(owner),None,None],
+        }),
+        final(recency)@ == old(recency)@.insert((tick,id)),
+        synchronized(final(partitions)@,id,
+            |p:Arc<u64>| crate::resident::inline_contains(final(physical)@[id].principals@,p)),
+        final(partitions)@[owner].lru@.contains((tick,id)),
+        final(partitions)@[owner].charged_bytes == crate::resident::saturating_bytes(
+            (if old(partitions)@.contains_key(owner) {old(partitions)@[owner].charged_bytes as int} else {0int})
+            +weight as int),
+        forall|peer:Arc<u64>| #[trigger] old(partitions)@.contains_key(peer) && peer != owner ==>
+            final(partitions)@.contains_key(peer) && final(partitions)@[peer] == old(partitions)@[peer],
+        crate::resident::agrees_with(final(physical)@,catalog@),
+        out.0 == crate::resident::saturating_bytes(association_bytes as int+association_weight as int),
+        out.1 == crate::resident::saturating_bytes(associations as int+1),
+{
+    let ghost prior = partitions@;
+    let ghost resident_before = physical@;
+    let membership = [Some(Arc::clone(&owner)),None,None];
+    crate::resident::install(physical,id,record,weight,tick,membership);
+    recency.insert((tick,id));
+    let mut partition = match partitions.remove(&owner) {
+        Some(partition) => partition,
+        None => crate::resident::Partition {
+            entries:BTreeMap::new(),lru:std::collections::BTreeSet::new(),charged_bytes:0,
+        },
+    };
+    crate::resident::charge_attachment(&mut partition,id,weight,tick,projections);
+    partition.lru.insert((tick,id));
+    partitions.insert(owner,partition);
+    proof {
+        crate::resident::install_preserves_contents(resident_before,id,physical@[id],catalog@);
+        assert forall|peer:Arc<u64>| #[trigger] crate::resident::inline_contains(physical@[id].principals@,peer) ==
+            (partitions@.contains_key(peer) && partitions@[peer].entries@.contains_key(id)) by {
+            if peer != owner {
+                linked_row(prior,id,|_:Arc<u64>| false,peer);
+            }
+        }
+    }
+    crate::resident::charge_association(association_bytes,associations,association_weight)
+}
+
 /// Adding the selected forward row preserves symmetry for all owners.
 fn attach_symmetric<V>(
     partitions:&mut BTreeMap<Arc<u64>,crate::resident::Partition<V>>,
