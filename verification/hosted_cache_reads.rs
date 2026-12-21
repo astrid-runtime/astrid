@@ -753,11 +753,11 @@ pub(super) fn evicted_projection_table(
     crate::resident::release_association(counters.0,counters.1,counters.2,counters.3,association,bytes,count)
 }
 
-type ReleasePartition = crate::resident::Partition<(u64,u64)>;
-type ReleaseCounters = (u64,u64,u64,u64);
-type ReleaseState = (std::collections::BTreeMap<u64,ReleasePartition>,ReleaseCounters);
+pub(super) type ReleasePartition = crate::resident::Partition<(u64,u64)>;
+pub(super) type ReleaseCounters = (u64,u64,u64,u64);
+pub(super) type ReleaseState = (std::collections::BTreeMap<u64,ReleasePartition>,ReleaseCounters);
 
-spec fn valid_release_state(state:&ReleaseState) -> bool {
+pub(super) open spec fn valid_release_state(state:&ReleaseState) -> bool {
     &&& vstd::std_specs::btree::btree_map_inv(&state.0)
     &&& forall|owner:u64| #[trigger] state.0@.contains_key(owner) ==>
         vstd::std_specs::btree::btree_map_inv(&state.0@[owner].entries)
@@ -817,6 +817,8 @@ proof fn shared_release_trace<'a,F>(
                 && releases_owner(s.0@,t.0@,*p,id)
                 && t.1.0 <= s.1.0 && t.1.1 <= s.1.1 && t.1.2 <= s.1.2 && t.1.3 <= s.1.3,
     ensures valid_release_state(&trace[n as int]),
+        forall|p:u64| #[trigger] trace[n as int].0@.contains_key(p) ==>
+            trace[n as int].0@[p].entries@.contains_key(id) ==> state.0@.contains_key(p) && state.0@[p].entries@.contains_key(id),
         trace[n as int].1.0 <= state.1.0 && trace[n as int].1.1 <= state.1.1
             && trace[n as int].1.2 <= state.1.2 && trace[n as int].1.3 <= state.1.3,
         forall|j:int| 0 <= j < n ==> {
@@ -832,6 +834,13 @@ proof fn shared_release_trace<'a,F>(
         assert(0 <= prior < keys.len());
         assert(prior+1 == n as int);
         assert(release.ensures((trace[prior],&**keys[prior]),trace[n as int]));
+        assert forall|p:u64| #[trigger] trace[n as int].0@.contains_key(p)
+            && trace[n as int].0@[p].entries@.contains_key(id) implies
+            state.0@.contains_key(p) && state.0@[p].entries@.contains_key(id) by {
+            assert(p != owner);
+            assert(trace[prior].0@.contains_key(p));
+            assert(trace[prior].0@[p] == trace[n as int].0@[p]);
+        }
         assert forall|j:int| 0 <= j < n implies {
             let p = **#[trigger] keys[j];
             !trace[n as int].0@.contains_key(p) || !trace[n as int].0@[p].entries@.contains_key(id)
@@ -848,7 +857,7 @@ proof fn shared_release_trace<'a,F>(
 }
 
 /// Checked shared-membership eviction clears the forward row of every inverse member.
-fn release_shared_partitions(
+pub(super) fn release_shared_partitions(
     members:&std::collections::BTreeSet<Arc<u64>>,state:ReleaseState,
     id:ObjectId,record:u64,association:u64,
 ) -> (out:ReleaseState)
@@ -857,6 +866,8 @@ fn release_shared_partitions(
         vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
         vstd::laws_cmp::obeys_cmp::<(u64,ObjectId)>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<(u64,ObjectId)>(),
     ensures valid_release_state(&out),
+        forall|p:u64| #[trigger] out.0@.contains_key(p) ==>
+            out.0@[p].entries@.contains_key(id) ==> state.0@.contains_key(p) && state.0@[p].entries@.contains_key(id),
         forall|member:Arc<u64>| #[trigger] members@.contains(member) ==>
             !out.0@.contains_key(*member) || !out.0@[*member].entries@.contains_key(id),
         out.1.0 <= state.1.0 && out.1.1 <= state.1.1 && out.1.2 <= state.1.2 && out.1.3 <= state.1.3,
