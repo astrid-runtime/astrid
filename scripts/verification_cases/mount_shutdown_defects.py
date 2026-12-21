@@ -41,12 +41,21 @@ def defects():
             ),
         ),
         (
+            "cold management ignores a recovered overlay watermark",
+            Path("verification/hosted_mount_id_history.rs"),
+            lambda text: replace_once(
+                text,
+                "    let observed = crate::related_selection::read_projected(overlay, key, checkpoint);",
+                "    let observed = checkpoint(key);",
+            ),
+        ),
+        (
             "cold management reads the watermark from an unrelated component",
             Path("verification/hosted_mount_id_history.rs"),
             lambda text: replace_once(
                 text,
-                "    let observed = read(selected_root, component, key);",
-                "    let observed = read(selected_root, selected_root.commit, key);",
+                "    { read(root, component, address) };",
+                "    { read(root, root.commit, address) };",
             ),
         ),
         (
