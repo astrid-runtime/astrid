@@ -648,17 +648,21 @@ fn last_mount_worker_release_notifies_retirement<Notify: FnOnce()>(state: &mut S
     assert(receipt.is_some());
 }
 
-fn mount_waiter_is_registered_before_observing_drain(state: &State)
-    -> (result: (bool, Option<crate::runtime_work_state::DrainObservation>))
-    ensures result.0, result.1.is_some() == (state.parts() == (true, 0usize)),
+/// A registered observation can mint a receipt only for its selected gate.
+fn registered_mount_drain(id:u64,state:&State) -> (out:Option<u64>)
+    ensures out == if state.parts() == (true,0usize) {Some(id)} else {None},
 {
-    crate::runtime_work_state::register_then_observe(state, false,
-        |_: bool| -> (registered: bool) ensures registered { true },
-        |gate: &State, registered: &bool| -> (drained: Option<crate::runtime_work_state::DrainObservation>)
-            requires *registered
-            ensures drained.is_some() == (gate.parts() == (true, 0usize))
-        { gate.observe_drain() },
-    )
+    let selected = (id,state);
+    let evidence = crate::runtime_work_state::register_drain(
+        &selected,false,|_:bool| -> (ready:bool) ensures ready, {true},
+        |gate:&(u64,&State),ready:&bool| -> (out:Option<crate::runtime_work_state::DrainObservation>)
+            requires *ready, ensures out.is_some() == (gate.1.parts() == (true,0usize)),
+        {gate.1.observe_drain()},
+    );
+    match evidence {
+        Some(receipt) => Some(receipt.observation.acknowledge(receipt.gate.0)),
+        None => None,
+    }
 }
 
 // A permit is present, but the gate identity comparator refuses it.

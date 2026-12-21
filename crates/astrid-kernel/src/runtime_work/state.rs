@@ -3,17 +3,32 @@ use vstd::prelude::*;
 
 verus! {
 
-/// Register the waiter before observing the count for the same gate.
-pub(super) fn register_then_observe<G, W, O, Observe, Register>(gate: &G, waiter: W,
-    register: Register, observe: Observe) -> (result: (W, O))
-    where Register: FnOnce(W) -> W, Observe: FnOnce(&G, &W) -> O,
+/// A drain receipt carries the gate used for the registered observation.
+pub(super) struct ObservedDrain<'a,G> {
+    pub(super) gate:&'a G,
+    pub(super) observation:DrainObservation,
+}
+
+pub(super) fn register_drain<'a,G,W,Register,Observe>(
+    gate:&'a G,waiter:W,register:Register,observe:Observe,
+) -> (out:Option<ObservedDrain<'a,G>>)
+    where Register:FnOnce(W)->W,Observe:FnOnce(&'a G,&W)->Option<DrainObservation>,
     requires register.requires((waiter,)),
-        forall|registered: W| register.ensures((waiter,), registered) ==> observe.requires((gate, &registered)),
-    ensures register.ensures((waiter,), result.0), observe.ensures((gate, &result.0), result.1),
+        forall|registered:W| #[trigger] register.ensures((waiter,),registered) ==>
+            observe.requires((gate,&registered)),
+    ensures exists|registered:W| #[trigger] register.ensures((waiter,),registered)
+        && (match out {
+            Some(evidence) => evidence.gate == gate
+                && observe.ensures((gate,&registered),Some(evidence.observation)),
+            None => observe.ensures((gate,&registered),None),
+        }),
 {
     let registered = register(waiter);
-    let observation = observe(gate, &registered);
-    (registered, observation)
+    let observation = observe(gate,&registered);
+    match observation {
+        Some(observation) => Some(ObservedDrain {gate,observation}),
+        None => None,
+    }
 }
 
 pub(super) struct State {

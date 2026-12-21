@@ -37,10 +37,7 @@ impl OwnedWorkPermit {
 }
 
 /// Evidence that this gate is sealed and all of its permits have drained.
-pub(crate) struct DrainedWork<'a> {
-    gate: &'a RuntimeWork,
-    observation: state::DrainObservation,
-}
+pub(crate) struct DrainedWork<'a>(state::ObservedDrain<'a, RuntimeWork>);
 
 impl DrainedWork<'_> {
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -50,14 +47,15 @@ impl DrainedWork<'_> {
         subject: T,
         select: impl FnOnce(T) -> R,
     ) -> Option<R> {
-        self.observation
-            .select_matching(std::ptr::eq(self.gate, gate), subject, select)
+        self.0
+            .observation
+            .select_matching(std::ptr::eq(self.0.gate, gate), subject, select)
     }
 
     #[cfg(any(test, not(any(unix, windows))))]
     pub(crate) fn acknowledge<T>(self, gate: &RuntimeWork, identity: T) -> T {
-        assert!(std::ptr::eq(self.gate, gate));
-        self.observation.acknowledge(identity)
+        assert!(std::ptr::eq(self.0.gate, gate));
+        self.0.observation.acknowledge(identity)
     }
 
     #[cfg(any(unix, windows))]
@@ -68,10 +66,10 @@ impl DrainedWork<'_> {
         first_gate: &RuntimeWork,
         subject: T,
     ) -> Option<T> {
-        self.observation.acknowledge_matching(
-            first.observation,
-            std::ptr::eq(self.gate, gate),
-            std::ptr::eq(first.gate, first_gate),
+        self.0.observation.acknowledge_matching(
+            first.0.observation,
+            std::ptr::eq(self.0.gate, gate),
+            std::ptr::eq(first.0.gate, first_gate),
             subject,
         )
     }
@@ -140,7 +138,7 @@ impl RuntimeWork {
             // Register before testing the count so the last drop cannot be lost.
             let notified = self.drained.notified();
             tokio::pin!(notified);
-            let (_, observation) = state::register_then_observe(
+            let observation = state::register_drain(
                 self,
                 notified.as_mut(),
                 |mut waiter| {
@@ -150,10 +148,7 @@ impl RuntimeWork {
                 |gate, _registered| gate.state().observe_drain(),
             );
             if let Some(observation) = observation {
-                return DrainedWork {
-                    gate: self,
-                    observation,
-                };
+                return DrainedWork(observation);
             }
             notified.await;
         }
