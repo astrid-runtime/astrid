@@ -918,4 +918,4 @@ fn install_buffer<'a,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,I:Fn(&crate::ObjectRec
 
 #[path = "hosted_journal_preload.rs"]
 mod arena_preload;
-pub(crate) use arena_preload::{backed_by_arena, identified_by, preload_closure};
+pub(crate) use arena_preload::{backed_by_arena, identified_by, preload_closure, read_arena_batch};

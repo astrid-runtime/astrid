@@ -216,6 +216,40 @@ fn projection_batch_permit(captured:u64,reader:u64,current:u64)
     slots::BatchRead::begin(captured,reader)?.confirm(current)
 }
 
+/// Decode captured arena locations against the same physical image as the retained catalog.
+fn read_retained_batch_arena<M,H,I>(
+    locations:&[(ObjectId,crate::ArenaLocation)],media:&M,target:u64,
+    format:crate::indexed_frame::Format,hash:H,identify:I,
+    index:Ghost<Map<ObjectId,crate::ArenaLocation>>,catalog:Ghost<Map<ObjectId,ObjectRecord>>,
+) -> (out:Result<std::collections::BTreeMap<ObjectId,ObjectRecord>,()>)
+    where M:crate::positional_read::Media,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
+        I:Fn(&ObjectRecord)->[u8;32]+Copy,
+    requires locations@.map(|_,row:(ObjectId,crate::ArenaLocation)|row.0).no_duplicates(),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        forall|m:[u8;8],n:u64,p:&[u8]| #[trigger] hash.requires((m,n,p)),
+        forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
+        crate::hosted_journal_history::backed_by_arena(media.image(),index@,format.scheme,catalog@),
+        forall|i:int| 0 <= i < locations.len() ==> index@.get((#[trigger] locations@[i]).0) == Some(locations@[i].1),
+    ensures out matches Ok(rows) ==> vstd::std_specs::btree::btree_map_inv(&rows)
+        && rows@.dom() == crate::journal_preload::selected(locations@)
+        && (forall|id:ObjectId| #[trigger] rows@.contains_key(id) && catalog@.contains_key(id)
+            ==> rows@[id].same_contents(&catalog@[id])),
+{
+    let empty = std::collections::BTreeMap::new();
+    assert(empty@.dom() =~= Set::empty());
+    let (rows,_) = crate::hosted_journal_history::read_arena_batch(empty,locations,media,target,format,hash,identify)?;
+    use crate::journal_preload::selected;
+    assert(rows@.dom() =~= selected(locations@));
+    assert forall|id:ObjectId| #[trigger] rows@.contains_key(id) && catalog@.contains_key(id)
+        implies rows@[id].same_contents(&catalog@[id]) by {
+        let i = choose|i:int| 0 <= i < locations.len() && (#[trigger] locations@[i]).0 == id;
+        let at = locations@[i];
+        assert(index@.get(id) == Some(at.1));
+        crate::hosted_journal_history::same_media_record(media.image(),at,format.scheme,rows@[id],catalog@[id]);
+    }
+    Ok(rows)
+}
+
 /// Pending precedence preserves agreement for keys in the retained catalog.
 proof fn overlay_retained(
     indexed:Map<ObjectId,ObjectRecord>,pending:Seq<(ObjectId,ObjectRecord)>,
