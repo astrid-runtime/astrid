@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart mount caller binding reuses the pre-policy directory observation",
+            Path("verification/hosted_mount_registry.rs"),
+            lambda text: replace_once(
+                text,
+                "{ restart_uid_is_bound(expected,admission.after_policy) },",
+                "{ restart_uid_is_bound(expected,admission.before_policy) },",
+            ),
+        ),
+        (
             "retired mount request skips authenticated caller admission",
             Path("verification/hosted_mount_registry.rs"),
             lambda text: replace_once(

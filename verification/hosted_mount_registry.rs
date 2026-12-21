@@ -474,27 +474,42 @@ fn route_retired_mount_event<'a, Stamp: Copy>(
     Ok(routed)
 }
 
-/// Admission samples supplied by the native management boundary.
+/// Directory observations sampled before and after the management policy check.
 pub(super) struct RestartMountAdmission {
-    pub(super) directory_uid: Option<u64>,
-    pub(super) before_policy: bool,
+    pub(super) directory_uid: Option<[u8;32]>,
+    pub(super) before_policy: Option<[u8;32]>,
     pub(super) policy: Result<(),u8>,
     pub(super) retiring: bool,
-    pub(super) after_policy: bool,
+    pub(super) after_policy: Option<[u8;32]>,
     pub(super) denied: u8,
 }
 
 impl RestartMountAdmission {
-    pub(super) open spec fn permits(&self, transport_uid: Option<u64>) -> bool {
+    pub(super) open spec fn permits(&self, transport_uid: Option<[u8;32]>) -> bool {
         let uid = if transport_uid.is_some() { transport_uid } else { self.directory_uid };
-        (uid.is_none() || self.before_policy) && self.policy.is_ok()
-            && !self.retiring && (uid.is_none() || self.after_policy)
+        self.policy.is_ok() && !self.retiring && match uid {
+            None => true,
+            Some(expected) => restart_binding_matches(expected,self.before_policy)
+                && restart_binding_matches(expected,self.after_policy),
+        }
     }
 }
 
+pub(super) open spec fn restart_binding_matches(expected: [u8;32], observed: Option<[u8;32]>) -> bool {
+    observed matches Some(uid) && uid@ == expected@
+}
+
+/// Model bound_uid using the same UID comparison as the principal directory.
+fn restart_uid_is_bound(expected: [u8;32], observed: Option<[u8;32]>) -> (bound: bool)
+    ensures bound == restart_binding_matches(expected,observed),
+{
+    let Some(current) = observed else { return false; };
+    crate::principal_binding::select(Some(expected),current).is_some()
+}
+
 fn admit_restart_mount(
-    caller: u64, transport_uid: Option<u64>, admission: &RestartMountAdmission,
-) -> (out: Result<Option<u64>,u8>)
+    caller: u64, transport_uid: Option<[u8;32]>, admission: &RestartMountAdmission,
+) -> (out: Result<Option<[u8;32]>,u8>)
     ensures out.is_ok() == admission.permits(transport_uid),
         out matches Ok(uid) ==> uid == if transport_uid.is_some() {
             transport_uid
@@ -502,20 +517,22 @@ fn admit_restart_mount(
 {
     use crate::management_caller_uid::{capture_mount,check,finish_management,mount_admission_uid};
     let captured = capture_mount(true,&caller,transport_uid,
-        |alias: &u64| -> (out: Option<u64>)
+        |alias: &u64| -> (out: Option<[u8;32]>)
             requires *alias == caller,
             ensures out == admission.directory_uid,
         { admission.directory_uid },
     );
     let uid = mount_admission_uid(captured,transport_uid);
     if !check(&caller,uid,
-        |_: &u64, _: u64| -> (valid: bool) ensures valid == admission.before_policy,
-        { admission.before_policy },
+        |_: &u64, expected: [u8;32]| -> (valid: bool)
+            ensures valid == restart_binding_matches(expected,admission.before_policy),
+        { restart_uid_is_bound(expected,admission.before_policy) },
     ) { return Err(admission.denied); }
     admission.policy?;
     let live = finish_management(&caller,uid,admission.retiring,
-        |_: &u64, _: u64| -> (valid: bool) ensures valid == admission.after_policy,
-        { admission.after_policy },
+        |_: &u64, expected: [u8;32]| -> (valid: bool)
+            ensures valid == restart_binding_matches(expected,admission.after_policy),
+        { restart_uid_is_bound(expected,admission.after_policy) },
     );
     if live.is_err() { return Err(admission.denied); }
     Ok(uid)
@@ -529,7 +546,7 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
     claimed: bool, configured: Result<(),u8>, no_listener: u8,
     capture: Capture, root: Root, read: Read, old_id: &u128,
     actual_topic: &str, expected_topic: &str, requested: u128, wrong_route: u8,
-    session: (u64,Option<u64>), sequence: u64, subscribed: bool,
+    session: (u64,Option<[u8;32]>), sequence: u64, subscribed: bool,
     admission: &RestartMountAdmission,
 ) -> (out: Result<(Option<(crate::RootState,(u64,u64))>,Option<u64>),u8>)
     where Capture: FnOnce(u64) -> Result<H,u8>,
