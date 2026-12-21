@@ -170,21 +170,63 @@ fn refused_management_after_retirement_and_boot(
     refuse_absent_boot_management(lookup,missing)
 }
 
+/// The persisted point read must belong to the inspected store's System root.
+spec fn decoded_startup_mount_sample(
+    store:u64,point:Result<(Option<u64>,Option<Vec<u8>>),u8>,
+) -> Result<Option<(u64,(u64,u64))>,u8> {
+    match point {
+        Err(error) => Err(error),
+        Ok((root,row)) => if root.is_none() && row.is_some() {Err(254)} else {
+            match row {
+                None => Ok(None),
+                Some(bytes) => match crate::mount_watermark_codec::decoded_mount_watermark(bytes@) {
+                    None => Err(253),
+                    Some(watermark) => if root == Some(store) {Ok(Some((store,watermark)))} else {Err(254)},
+                },
+            }
+        },
+    }
+}
+
+fn read_startup_mount_sample(
+    store:u64,point:Result<(Option<u64>,Option<Vec<u8>>),u8>,
+) -> (out:Result<Option<(u64,(u64,u64))>,u8>)
+    ensures out == decoded_startup_mount_sample(store,point),
+{
+    let (root,watermark) = crate::mount_watermark_codec::decode_rooted_observation(
+        point,254u8,
+        |row:Option<Vec<u8>>| -> (out:Result<Option<(u64,u64)>,u8>)
+            ensures out == match row {
+                None => Ok(None),
+                Some(bytes) => match crate::mount_watermark_codec::decoded_mount_watermark(bytes@) {
+                    Some(watermark) => Ok(Some(watermark)),
+                    None => Err(253),
+                },
+            },
+        {crate::mount_watermark_codec::decode_mount_watermark_observation(Ok(row),253u8)},
+    )?;
+    match watermark {
+        None => Ok(None),
+        Some(watermark) if root == Some(store) => Ok(Some((store,watermark))),
+        Some(_) => Err(254),
+    }
+}
+
 /// Bind a startup observation of the inspected store before installing fresh authority.
 fn recovered_mount_authority_keeps_the_inspected_store(
     recovered:Result<u64,u8>,custody:u64,home:u64,inspection:Result<(),u8>,
-    sample_error:Option<u8>,listener:Result<u64,u8>,first_key:&u128,
-) -> (out:Result<(u64,u64,u64,u64,Option<u64>),u8>)
+    point:Result<(Option<u64>,Option<Vec<u8>>),u8>,listener:Result<u64,u8>,first_key:&u128,
+) -> (out:Result<(u64,u64,u64,Option<(u64,(u64,u64))>,Option<u64>),u8>)
     requires vstd::laws_cmp::obeys_cmp::<u128>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u128>(),
     ensures out == match recovered {
         Err(error) => Err(error),
         Ok(store) => match inspection {
             Err(error) => Err(error),
-            Ok(()) => match sample_error {
-                Some(error) => Err(error),
-                None => match listener {
+            Ok(()) => match decoded_startup_mount_sample(store,point) {
+                Err(error) => Err(error),
+                Ok(watermark) => match listener {
                     Err(error) => Err(error),
-                    Ok(endpoint) => Ok((store,custody,endpoint,store,None)),
+                    Ok(endpoint) => Ok((store,custody,endpoint,watermark,None)),
                 },
             },
         },
@@ -195,7 +237,7 @@ fn recovered_mount_authority_keeps_the_inspected_store(
         |held:&u64,run:&u64| -> (out:Result<(),u8>)
             requires *held == custody,*run == home, ensures out == inspection, {inspection},
     )?;
-    let sample = match sample_error {Some(error) => Err(error),None => Ok(*inspected.store())};
+    let sample = read_startup_mount_sample(*inspected.store(),point);
     let (store,held,endpoint,watermark) = inspected.with_observation(sample)?.bind(
         |run:&u64| -> (out:Result<u64,u8>)
             requires *run == home, ensures out == listener, {listener},
@@ -229,16 +271,16 @@ fn recovered_mount_authority_keeps_the_inspected_store(
 /// Admit no management effect from the first lookup on the installed boot registry.
 fn installed_boot_registry_refuses_old_mount_management(
     recovered:Result<u64,u8>,custody:u64,home:u64,inspection:Result<(),u8>,
-    sample_error:Option<u8>,listener:Result<u64,u8>,old_id:&u128,missing:u8,
+    point:Result<(Option<u64>,Option<Vec<u8>>),u8>,listener:Result<u64,u8>,old_id:&u128,missing:u8,
 ) -> (out:(Result<u64,u8>,Result<(u64,()),u8>,Result<crate::mount_retirement::SealedLease<u64>,u8>))
     requires vstd::laws_cmp::obeys_cmp::<u128>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u128>(),
     ensures out == match recovered {
         Err(error) => (Err(error),Err(error),Err(error)),
-        Ok(_) => match inspection {
+        Ok(store) => match inspection {
             Err(error) => (Err(error),Err(error),Err(error)),
-            Ok(()) => match sample_error {
-                Some(error) => (Err(error),Err(error),Err(error)),
-                None => match listener {
+            Ok(()) => match decoded_startup_mount_sample(store,point) {
+                Err(error) => (Err(error),Err(error),Err(error)),
+                Ok(_) => match listener {
                     Err(error) => (Err(error),Err(error),Err(error)),
                     Ok(_) => (Err(missing),Err(missing),Err(missing)),
                 },
@@ -247,7 +289,7 @@ fn installed_boot_registry_refuses_old_mount_management(
     },
 {
     let boot = recovered_mount_authority_keeps_the_inspected_store(
-        recovered,custody,home,inspection,sample_error,listener,old_id,
+        recovered,custody,home,inspection,point,listener,old_id,
     );
     let lookup = match boot {
         Ok((_,_,_,_,lookup)) => Ok(lookup),
