@@ -63,7 +63,7 @@ fn remove_selected_registry_map(
 }
 
 /// Confirm absence by looking up the same key in the returned map state.
-fn remove_and_confirm_registry_map(
+pub(super) fn remove_and_confirm_registry_map(
     entries:std::collections::BTreeMap<u128,u64>,registry:&u64,guard:&u64,
     id:&u128,selected:&u64,
 ) -> (out:(std::collections::BTreeMap<u128,u64>,bool))
@@ -81,6 +81,44 @@ fn remove_and_confirm_registry_map(
     }
     let absent = !table.contains_key(id);
     (table,absent)
+}
+
+/// Use the confirmed retired key for the first lookup after a successful boot.
+fn first_lookup_after_confirmed_retirement(
+    entries:std::collections::BTreeMap<u128,u64>,registry:&u64,guard:&u64,
+    retired:&u128,selected:&u64,recovered:Result<u64,u8>,inspected:Result<(),u8>,
+) -> (out:Result<Option<u64>,u8>)
+    requires vstd::std_specs::btree::btree_map_inv(&entries),
+        vstd::laws_cmp::obeys_cmp::<u128>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u128>(),
+        *registry == *guard, entries@.get(*retired) == Some(*selected),
+    ensures out == match recovered {
+        Err(error) => Err(error),
+        Ok(_) => match inspected {Err(error) => Err(error),Ok(()) => Ok(None)},
+    },
+{
+    let (_retired_table,confirmed) = remove_and_confirm_registry_map(entries,registry,guard,retired,selected);
+    assert(confirmed);
+    let recovery = crate::native_recovered_store::require_inspection_after_recovery(
+        recovered,(),&(),
+        |_:&(),_:&()| -> (out:Result<(),u8>) ensures out == inspected, {inspected},
+    )?;
+    let live = std::collections::BTreeMap::<u128,u64>::new();
+    assert(vstd::std_specs::btree::btree_map_inv(&live) && live@ == Map::empty());
+    let resolved = crate::lease_model::fresh_boot_mount_lookup(
+        (),live,retired,
+        |_:&()| -> (out:bool) ensures out, {true},
+        |table:&std::collections::BTreeMap<u128,u64>| -> (out:bool)
+            requires vstd::std_specs::btree::btree_map_inv(table),
+            ensures out == table@.is_empty(), {table.is_empty()},
+        |table:&std::collections::BTreeMap<u128,u64>,key:&u128| -> (out:Option<u64>)
+            requires vstd::std_specs::btree::btree_map_inv(table),
+            ensures out == table@.get(*key),
+        {match table.get(key) {Some(row) => Some(*row), None => None}},
+        |row:u64| -> (out:Result<u64,u8>) ensures out == Ok(row), {Ok(row)},
+    );
+    assert(resolved == Some(Ok(None)));
+    let _ = recovery;
+    resolved.unwrap()
 }
 
 }
