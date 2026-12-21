@@ -465,6 +465,16 @@ def defects():
             ),
         ),
         (
+            "accepted callback close substitutes another socket",
+            Path("verification/hosted_mount_listener.rs"),
+            lambda text: edit_function(
+                text,
+                "admitted_connection_closes_its_stream_before_releasing_its_permit",
+                "let mut transport = actor;",
+                "let mut transport = actor.map(|(socket, permit)| (socket ^ 1, permit));",
+            ),
+        ),
+        (
             "listener retirement ignores the consumed transport",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
             lambda text: replace_once(

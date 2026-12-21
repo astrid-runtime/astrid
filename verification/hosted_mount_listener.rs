@@ -492,37 +492,40 @@ pub(super) fn bind_accepted_mount_stream(
     )
 }
 
-// The transport and permit used at orderly exit come from the same admission.
+// Both normal return and task destruction consume the pair from the
+// accepted actor. An explicit close followed by Drop cannot release again.
 fn admitted_connection_closes_its_stream_before_releasing_its_permit(
     kernel: u64, stream: u64, permit: u64,
-) -> (result: bool)
-    ensures result,
+) -> (result: (Option<(u64, u64)>, Option<(u64, u64)>))
+    ensures result == (Some((stream, permit)), None),
 {
     let admitted = crate::mount_retirement::handoff_connection(
         Some(kernel), stream,
         || -> (out: Option<u64>) ensures out == Some(permit) { Some(permit) },
         |_unused: u64| {},
-    );
-    let Some((owner, socket, drain_permit)) = admitted else { return false; };
-    assert(owner == kernel);
-    let (socket, drain_permit) = crate::mount_retirement::start_connection(
-        (owner, socket, drain_permit), permit,
+    ).unwrap();
+    let actor = crate::mount_retirement::start_connection(
+        admitted, permit,
         |held: &u64, lease: &u64| -> (matches: bool) ensures matches == (*held == *lease)
         { *held == *lease },
         |_owner: u64, _lease: u64, socket: u64, permit: u64| -> (task: (u64, u64))
             ensures task == (socket, permit)
         { (socket, permit) },
         |_, _| (),
-    ).unwrap();
-    crate::mount_retirement::close_before_release(
-        socket, drain_permit,
-        |socket: u64| -> (closed: u64)
-            requires socket == stream
-            ensures closed == stream
-        { socket },
-        |released: u64, closed: u64| requires released == permit && closed == stream {},
     );
-    true
+    let mut transport = actor;
+    let close = |socket: u64| -> (closed: u64) ensures closed == socket { socket };
+    let release = |held: u64, closed: u64| -> (pair: (u64, u64))
+        ensures pair == (closed, held)
+    { (closed, held) };
+    let first = crate::mount_retirement::close_transport_once(&mut transport, close, release);
+    let second = crate::mount_retirement::close_transport_once(
+        &mut transport,
+        |socket: u64| -> (closed: u64) ensures closed == socket { socket },
+        |held: u64, closed: u64| -> (pair: (u64, u64)) ensures pair == (closed, held)
+        { (closed, held) },
+    );
+    (first, second)
 }
 
 // A sealed callback gate denies further polls while the connection remains
