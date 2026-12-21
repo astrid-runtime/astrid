@@ -45,8 +45,10 @@ def defects():
             Path("verification/hosted_mount_id_history.rs"),
             lambda text: replace_once(
                 text,
-                "    let observed = crate::related_selection::read_projected(overlay, key, checkpoint);",
-                "    let observed = checkpoint(key);",
+                "    let observed = crate::related_selection::read_captured_projection(\n"
+                "        header, key, select_overlay, checkpoint,\n"
+                "    );",
+                "    let observed = checkpoint(header, key);",
             ),
         ),
         (
@@ -54,8 +56,8 @@ def defects():
             Path("verification/hosted_mount_id_history.rs"),
             lambda text: replace_once(
                 text,
-                "    { read(root, component, address) };",
-                "    { read(root, root.commit, address) };",
+                "    { read(captured.root, captured.component, address) };",
+                "    { read(captured.root, captured.root.commit, address) };",
             ),
         ),
         (

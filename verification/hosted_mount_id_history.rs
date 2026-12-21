@@ -621,35 +621,55 @@ spec fn restart_lookup_outcome(
     }
 }
 
-fn read_cold_projected_watermark<Read>(
-    root: crate::RootState, component: crate::ObjectId, overlay: &crate::overlay::OverlayMap,
+struct ColdMountHeader<'a> {
+    root: crate::RootState,
+    component: crate::ObjectId,
+    overlay: &'a crate::overlay::OverlayMap,
+}
+
+fn read_cold_projected_watermark<'a, Read>(
+    header: &'a ColdMountHeader<'a>,
     key: &[u8], read: Read, Ghost(checkpoint_row): Ghost<Result<Option<Vec<u8>>, String>>,
 ) -> (out: Result<Option<Vec<u8>>, String>)
     where Read: FnOnce(crate::RootState, crate::ObjectId, &[u8]) -> Result<Option<Vec<u8>>, String>,
     requires
         key@ == crate::hosted_mount_generation::mount_watermark_address(),
-        forall|address: &[u8]| address@ == key@ ==> #[trigger] read.requires((root, component, address)),
+        forall|address: &[u8]| address@ == key@ ==> #[trigger] read.requires((header.root, header.component, address)),
         forall|address: &[u8], observed: Result<Option<Vec<u8>>, String>|
-            address@ == key@ && #[trigger] read.ensures((root, component, address), observed)
+            address@ == key@ && #[trigger] read.ensures((header.root, header.component, address), observed)
                 ==> observed == checkpoint_row,
     ensures
-        restart_row_bytes(out) == projected_restart_row(overlay, checkpoint_row),
-        overlay.value_at(key@).is_none() ==> exists|address: &[u8]| address@ == key@
-            && #[trigger] read.ensures((root, component, address), out),
+        restart_row_bytes(out) == projected_restart_row(header.overlay, checkpoint_row),
+        header.overlay.value_at(key@).is_none() ==> exists|address: &[u8]| address@ == key@
+            && #[trigger] read.ensures((header.root, header.component, address), out),
 {
-    let checkpoint = |address: &[u8]| -> (out: Result<Option<Vec<u8>>, String>)
-        requires address@ == crate::hosted_mount_generation::mount_watermark_address(),
-        ensures read.ensures((root, component, address), out),
-    { read(root, component, address) };
-    let observed = crate::related_selection::read_projected(overlay, key, checkpoint);
+    let select_overlay = |captured: &'a ColdMountHeader<'a>| -> (rows: &'a crate::overlay::OverlayMap)
+        requires captured == header,
+        ensures rows == header.overlay,
+    { captured.overlay };
+    let checkpoint = |captured: &'a ColdMountHeader<'a>, address: &[u8]|
+        -> (out: Result<Option<Vec<u8>>, String>)
+        requires captured == header,
+            address@ == crate::hosted_mount_generation::mount_watermark_address(),
+        ensures read.ensures((header.root, header.component, address), out),
+    { read(captured.root, captured.component, address) };
+    let observed = crate::related_selection::read_captured_projection(
+        header, key, select_overlay, checkpoint,
+    );
     proof {
-        let address = crate::hosted_mount_generation::mount_watermark_address();
-        if overlay.value_at(address).is_none() {
-            let key = choose|key: &[u8]| key@ == address && #[trigger] checkpoint.ensures((key,), observed);
-            assert(read.ensures((root, component, key), observed));
+        let rows = choose|rows: &'a crate::overlay::OverlayMap|
+            #[trigger] select_overlay.ensures((header,), rows)
+            && match rows.value_at(key@) {
+                None => checkpoint.ensures((header, key), observed),
+                Some(None) => observed == Ok(None),
+                Some(Some(value)) => observed matches Ok(Some(bytes)) && bytes@ == value@,
+            };
+        assert(rows == header.overlay);
+        if rows.value_at(key@).is_none() {
+            assert(read.ensures((header.root, header.component, key), observed));
             assert(observed == checkpoint_row);
         }
-        assert(restart_row_bytes(observed) == projected_restart_row(overlay, checkpoint_row));
+        assert(restart_row_bytes(observed) == projected_restart_row(header.overlay, checkpoint_row));
     }
     observed
 }
@@ -734,6 +754,7 @@ fn retirement_receipt_binds_cold_management_lookup<Read>(
     );
     let receipt = crate::mount_shutdown::MountRevocation::from_retirement(retired)?;
     let retired = receipt.mount_id();
+    assert(retired == id);
     let selected_root = *roots.roots.get(&system).ok_or(missing_root)?;
     assert(selected_root == recovered_root);
     proof {
@@ -743,9 +764,36 @@ fn retirement_receipt_binds_cold_management_lookup<Read>(
     }
     let key = crate::encoding::composite(b"system:control:mount-watermark", b"sequence-v1");
     assert(key@ == crate::hosted_mount_generation::mount_watermark_address());
+    let captured = ColdMountHeader { root: selected_root, component, overlay };
     let observed = read_cold_projected_watermark(
-        selected_root, component, overlay, key.as_slice(), read, Ghost(checkpoint_row),
+        &captured, key.as_slice(), read, Ghost(checkpoint_row),
     );
+    assert(restart_row_bytes(observed) == projected_restart_row(overlay, checkpoint_row));
+    cold_lookup_from_projected_row(
+        observed, retired, retired_sequence, namespace, recovered, admissions,
+        missing_row, malformed_row, inconsistent_row, missing, revoke_missing, stale,
+    )
+}
+
+fn cold_lookup_from_projected_row(
+    observed: Result<Option<Vec<u8>>, String>,
+    retired: u128, retired_sequence: u64, namespace: u64, recovered: u64,
+    admissions: &[(u64, u128, u64, bool)],
+    missing_row: String, malformed_row: String, inconsistent_row: String,
+    missing: String, revoke_missing: String, stale: String,
+) -> (out: Result<(Result<u64, String>, Result<u64, String>), String>)
+    requires
+        retired_sequence <= recovered,
+        (retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62) == retired_sequence as u128,
+        forall|i: int| 0 <= i < admissions.len() ==>
+            recovered < admissions@[i].0
+            && ((admissions@[i].1 & 0x3fff_ffff_ffff_ffff)
+                | (((admissions@[i].1 >> 64) & 3) << 62)) == admissions@[i].0 as u128,
+    ensures out == restart_lookup_outcome(
+        restart_row_bytes(observed), namespace, recovered, missing_row, malformed_row,
+        inconsistent_row, missing, revoke_missing,
+    ),
+{
     let (observed_namespace, observed_sequence) =
         crate::mount_watermark_codec::decode_mount_watermark_observation(observed, malformed_row)?
             .ok_or(missing_row)?;
