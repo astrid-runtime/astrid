@@ -823,6 +823,7 @@ mod native_recovered_store;
 mod durable_explicit_flush;
 mod hosted_mount_boot_recovery;
 mod hosted_mount_id_history;
+mod hosted_retained_mount_launch;
 #[path = "../crates/astrid-storage/src/engine/durable/compaction/pair_selection.rs"]
 mod compaction_pair_selection;
 mod hosted_mount_generation;
@@ -927,6 +928,7 @@ mod runtime_work_state;
 mod session_close;
 mod hosted_mount_retirement_receipts;
 mod hosted_runtime_work;
+mod hosted_mount_shutdown;
 mod hosted_mount_sync_worker;
 mod hosted_runtime_work_diagnostic;
 mod hosted_sync_drain_trace;
@@ -986,7 +988,6 @@ mod install_directory_source_snapshot;
 mod install_transaction_owner;
 
 include!("hosted_profile_modules.rs");
-
 include!("hosted_process_modules.rs");
 
 #[path = "../crates/astrid-kernel/src/audit_sink/admission_state.rs"]

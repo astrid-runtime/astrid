@@ -9,7 +9,7 @@ def defects():
     return [
         (
             "retained projection replay bypasses the observed mount boundary",
-            Path("verification/hosted_mount_id_history.rs"),
+            Path("verification/hosted_retained_mount_launch.rs"),
             lambda text: replace_once(
                 text,
                 "    if unmounted.is_none() { return Ok(None); }",
@@ -18,7 +18,7 @@ def defects():
         ),
         (
             "retained projection accepts stale directory identity without confirmation",
-            Path("verification/hosted_mount_id_history.rs"),
+            Path("verification/hosted_retained_mount_launch.rs"),
             lambda text: replace_once(
                 text,
                 "    if !crate::process_restart_identity::confirm_directory(matches, &held, confirm)? {",

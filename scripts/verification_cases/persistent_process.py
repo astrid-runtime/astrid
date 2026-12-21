@@ -599,7 +599,7 @@ def defects():
             source, "&& (exists|out: Result<(), E>| out.is_ok() && remove.ensures((parent, checkpoint), out))",
             "&& true",
         ),
-        Path("verification/hosted_mount_id_history.rs"),
+        Path("verification/hosted_retained_mount_launch.rs"),
     )
     yield (
         "restart checkpoint error loses the successful intent fence requirement",

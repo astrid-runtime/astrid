@@ -381,7 +381,7 @@ def consumer_defects():
     )
     yield (
         "HTTP writer shutdown may ignore the detached gate identity",
-        Path("verification/hosted_runtime_work.rs"),
+        Path("verification/hosted_mount_shutdown.rs"),
         lambda source: replace_once(source,
             "drained.select_matching(matches_gate, writer, stop)",
             "drained.select_matching(true, writer, stop)"),

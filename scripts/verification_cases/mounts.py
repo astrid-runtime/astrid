@@ -245,11 +245,11 @@ def defects():
         ),
         (
             "mount shutdown selects the snapshot before lifecycle drains",
-            Path("verification/hosted_runtime_work.rs"),
+            Path("verification/hosted_mount_shutdown.rs"),
             lambda text: replace_once(
                 text,
                 "    let Some(drained) = lifecycle.observe_drain() else { return None; };\n    let select =",
-                "    let Some(drained) = lifecycle.observe_drain() else {\n        return Some(crate::mount_shutdown::select_and_seal(kernel, snapshot, seal));\n    };\n    let select =",
+                "    let Some(drained) = lifecycle.observe_drain() else {\n        return Some(crate::mount_shutdown::select_and_seal(kernel, snapshot, seal).into_leases());\n    };\n    let select =",
             ),
         ),
         (
@@ -546,7 +546,7 @@ def defects():
         ),
         (
             "orderly shutdown skips sealing the mount gates",
-            Path("verification/hosted_runtime_work.rs"),
+            Path("verification/hosted_mount_shutdown.rs"),
             lambda text: replace_once(
                 text,
                 "        lease.0.close();\n",
@@ -555,7 +555,7 @@ def defects():
         ),
         (
             "orderly shutdown leaves mount connections undrained",
-            Path("verification/hosted_runtime_work.rs"),
+            Path("verification/hosted_mount_shutdown.rs"),
             lambda text: replace_once(
                 text,
                 "        drain_sealed_mount(&mut lease.1, connections, (), || ());\n",
