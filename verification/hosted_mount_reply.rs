@@ -207,13 +207,17 @@ fn poll_mount_reply_wake<T:Copy>(
     gate:&crate::runtime_work_state::State,
     deadline:storage_callback::IdleDeadline<u64>, wake:&MountReplyWake<T>,
 ) -> (out:Option<(Option<Result<T,u8>>,storage_callback::IdleDeadline<u64>)>)
-    ensures out matches Some((ready,held)) ==> !gate.parts().0 && wake.permits()
+    ensures out.is_some() == (!gate.parts().0 && wake.permits()
+        && wake.cutoff == deadline.epoch_secs && deadline.monotonic.is_some()),
+        out matches Some((ready,held)) ==> !gate.parts().0 && wake.permits()
         && deadline.monotonic.is_some() && held.monotonic == deadline.monotonic
         && held.epoch_secs == deadline.epoch_secs && ready == wake.ready,
 {
     if wake.cancelled || wake.sealed || wake.cutoff != deadline.epoch_secs { return None; }
     let observed = gate.while_open(|| -> (out:Option<Option<(Option<Result<T,u8>>,storage_callback::IdleDeadline<u64>)>>)
-        ensures out matches Some(Some((ready,held))) ==> wake.permits()
+        ensures (out matches Some(Some(_))) == (wake.permits()
+            && wake.cutoff == deadline.epoch_secs && deadline.monotonic.is_some()),
+            out matches Some(Some((ready,held))) ==> wake.permits()
             && deadline.monotonic.is_some() && held.monotonic == deadline.monotonic
             && held.epoch_secs == deadline.epoch_secs && ready == wake.ready,
     {
