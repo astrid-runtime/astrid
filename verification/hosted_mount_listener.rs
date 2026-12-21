@@ -101,6 +101,22 @@ fn joined_connections_close_the_listener<T>(
     )
 }
 
+/// Compose normal join exhaustion with the sender-closure observation.
+fn joined_listener_exit_binds_retirement_subject<T,Wait>(
+    next:Option<T>,transport:&mut Option<(u64,u64)>,lease:&u64,wait:Wait,
+) -> (out:Option<crate::mount_retirement::ListenerExited<u64>>)
+    where Wait:FnOnce(u64)->Result<(),()>,
+    requires next.is_none() && old(transport).is_some() ==> wait.requires((*lease,)),
+        forall|value:Result<(),()>| #[trigger] wait.ensures((*lease,),value) ==> value == Err(()),
+    ensures out.is_some() == (next.is_none() && old(transport).is_some()),
+        out matches Some(exit) ==> exit.subject() == *lease,
+        *final(transport) == if next.is_none() {None} else {*old(transport)},
+{
+    let subject = joined_connections_close_the_listener(next,transport,lease)?;
+    let observed = wait(subject);
+    crate::mount_retirement::ListenerExited::observe(subject,&observed)
+}
+
 // A client can renew before its backend operation runs. The callback
 // or read-only refusal still needs a fresh permit from the same gate.
 fn callback_renewal_requires_admission(
