@@ -478,11 +478,17 @@ fn route_retired_mount_event<'a, Stamp: Copy>(
 
 type RestartDirectory = std::collections::HashMap<u64,[u8;32]>;
 
+/// The resolved configuration for the caller, including its device scope.
+pub(super) struct RestartProfile<'a> {
+    pub(super) enabled: bool,
+    pub(super) policy: RestartMountPolicy<'a>,
+}
+
 /// Separate directory views for capture and the checks around policy.
 pub(super) struct RestartMountAdmission<'a> {
     pub(super) capture: RestartDirectory,
     pub(super) before_policy: RestartDirectory,
-    pub(super) policy: Result<RestartMountPolicy<'a>,u8>,
+    pub(super) profiles: std::collections::BTreeMap<u64,RestartProfile<'a>>,
     pub(super) retiring: bool,
     pub(super) after_policy: RestartDirectory,
     pub(super) denied: u8,
@@ -493,11 +499,13 @@ impl RestartMountAdmission<'_> {
         vstd::std_specs::hash::hash_map_inv(&self.capture)
             && vstd::std_specs::hash::hash_map_inv(&self.before_policy)
             && vstd::std_specs::hash::hash_map_inv(&self.after_policy)
+            && vstd::std_specs::btree::btree_map_inv(&self.profiles)
     }
 
     pub(super) open spec fn permits(&self, caller: u64, transport_uid: Option<[u8;32]>) -> bool {
         let uid = if transport_uid.is_some() { transport_uid } else { self.capture@.get(caller) };
-        (self.policy matches Ok(policy) && policy.permits("self:storage:mount".spec_bytes()))
+        (self.profiles@.get(caller) matches Some(profile)
+            && profile.enabled && profile.policy.permits("self:storage:mount".spec_bytes()))
             && !self.retiring && match uid {
             None => true,
             Some(expected) => restart_binding_matches(expected,self.before_policy@.get(caller))
@@ -542,6 +550,7 @@ fn admit_restart_mount(
     caller: u64, transport_uid: Option<[u8;32]>, admission: &RestartMountAdmission<'_>,
 ) -> (out: Result<Option<[u8;32]>,u8>)
     requires admission.directory_views_valid(),
+        vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
         vstd::std_specs::hash::obeys_key_model::<u64>(), vstd::laws_eq::obeys_concrete_eq::<u64>(),
     ensures out.is_ok() == admission.permits(caller,transport_uid),
         out matches Ok(uid) ==> uid == if transport_uid.is_some() {
@@ -561,11 +570,9 @@ fn admit_restart_mount(
             ensures valid == restart_binding_matches(expected,admission.before_policy@.get(*alias)),
         { restart_uid_is_bound(&admission.before_policy,alias,expected) },
     ) { return Err(admission.denied); }
-    let policy = match &admission.policy {
-        Ok(policy) => policy,
-        Err(error) => return Err(*error),
-    };
-    if !policy.allows("self:storage:mount".as_bytes()) { return Err(admission.denied); }
+    let Some(profile) = admission.profiles.get(&caller) else { return Err(admission.denied); };
+    if !profile.enabled { return Err(admission.denied); }
+    if !profile.policy.allows("self:storage:mount".as_bytes()) { return Err(admission.denied); }
     let live = finish_management(&caller,uid,admission.retiring,
         |alias: &u64, expected: [u8;32]| -> (valid: bool)
             ensures valid == restart_binding_matches(expected,admission.after_policy@.get(*alias)),

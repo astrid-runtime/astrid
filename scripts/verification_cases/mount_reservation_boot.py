@@ -8,11 +8,20 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart mount admits a disabled principal profile",
+            Path("verification/hosted_mount_registry.rs"),
+            lambda text: replace_once(
+                text,
+                "    if !profile.enabled { return Err(admission.denied); }",
+                "",
+            ),
+        ),
+        (
             "restart mount admission skips the resolved capability check",
             Path("verification/hosted_mount_registry.rs"),
             lambda text: replace_once(
                 text,
-                '    if !policy.allows("self:storage:mount".as_bytes()) { return Err(admission.denied); }',
+                '    if !profile.policy.allows("self:storage:mount".as_bytes()) { return Err(admission.denied); }',
                 "",
             ),
         ),
