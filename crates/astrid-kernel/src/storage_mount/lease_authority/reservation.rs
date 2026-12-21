@@ -289,6 +289,18 @@ pub(crate) fn mount_listener_channels_match(exit_matches: bool, shutdown_matches
     exit_matches && shutdown_matches
 }
 
+/// Match selected channels against those observed on the exact lease.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn observe_listener_channels<S,X,D,Exit,Shutdown>(
+    state: &S, exit: &X, shutdown: &D, match_exit: Exit, match_shutdown: Shutdown,
+) -> (out: (bool,bool))
+    where Exit: FnOnce(&S,&X) -> bool, Shutdown: FnOnce(&S,&D) -> bool,
+    requires match_exit.requires((state,exit)), match_shutdown.requires((state,shutdown)),
+    ensures match_exit.ensures((state,exit),out.0), match_shutdown.ensures((state,shutdown),out.1),
+{
+    (match_exit(state,exit),match_shutdown(state,shutdown))
+}
+
 #[cfg(any(unix, windows, verus_keep_ghost))]
 pub(crate) fn install_bound_listener<L, Install>(
     listener: L, exit_matches: bool, shutdown_matches: bool, install: Install,
@@ -297,6 +309,7 @@ pub(crate) fn install_bound_listener<L, Install>(
     requires exit_matches && shutdown_matches ==> install.requires((listener,)),
     ensures
         !exit_matches || !shutdown_matches ==> out == Err(listener),
+        out.is_ok() ==> exit_matches && shutdown_matches,
         exit_matches && shutdown_matches ==> install.ensures((listener,), out),
 {
     if mount_listener_channels_match(exit_matches,shutdown_matches) { install(listener) } else { Err(listener) }

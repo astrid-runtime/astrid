@@ -470,8 +470,14 @@ fn publish_mount(
     lease_authority::reservation::publish_prepared(
         prepared,
         |listener| {
-            let exit_matches = state.listener_exit.same_channel(&listener_exit.subscribe());
-            let shutdown_matches = shutdown_rx.same_channel(&state.shutdown_tx.subscribe());
+            let (exit_matches, shutdown_matches) =
+                lease_authority::reservation::observe_listener_channels(
+                    state,
+                    &listener_exit,
+                    &shutdown_rx,
+                    |lease, exit| lease.listener_exit.same_channel(&exit.subscribe()),
+                    |lease, shutdown| shutdown.same_channel(&lease.shutdown_tx.subscribe()),
+                );
             lease_authority::reservation::install_bound_listener(
                 listener,
                 exit_matches,

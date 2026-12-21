@@ -3,6 +3,27 @@ use vstd::prelude::*;
 
 verus! {
 
+/// The listener gate compares both channels against the same selected lease.
+fn authorize_selected_listener<S,X,D,L,Exit,Shutdown,Install>(
+    state: &S, exit: &X, shutdown: &D, listener: L,
+    match_exit: Exit, match_shutdown: Shutdown, install: Install,
+) -> (out: Result<(),L>)
+    where Exit: FnOnce(&S,&X) -> bool, Shutdown: FnOnce(&S,&D) -> bool,
+        Install: FnOnce(L) -> Result<(),L>,
+    requires match_exit.requires((state,exit)), match_shutdown.requires((state,shutdown)),
+        match_exit.ensures((state,exit),true) && match_shutdown.ensures((state,shutdown),true)
+            ==> install.requires((listener,)),
+    ensures out.is_ok() ==> match_exit.ensures((state,exit),true)
+        && match_shutdown.ensures((state,shutdown),true),
+        !match_exit.ensures((state,exit),true) || !match_shutdown.ensures((state,shutdown),true)
+            ==> out == Err(listener),
+{
+    let (exit_matches,shutdown_matches) = crate::mount_reservation::observe_listener_channels(
+        state,exit,shutdown,match_exit,match_shutdown,
+    );
+    crate::mount_reservation::install_bound_listener(listener,exit_matches,shutdown_matches,install)
+}
+
 /// Preserve the allocation, socket and exit signal through native startup.
 fn start_bound_mount_transport<S,L,X,D,Insert,Launch>(
     state: S, listener: L, exit: X, shutdown: D, insert: Insert, launch: Launch,
