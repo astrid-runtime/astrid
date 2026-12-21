@@ -5,7 +5,7 @@ use vstd::std_specs::hash::hash_map_inv;
 
 use crate::hosted_mount_cold_header::{
     capture_replayed_mount_header, read_cold_projected_watermark, replay_cold_mount_projection,
-    retain_replayed_projection, walk_retained_projection,
+    read_retained_mount_component, retain_replayed_projection, walk_retained_projection,
 };
 
 verus! {
@@ -627,12 +627,11 @@ fn retirement_receipt_binds_cold_management_lookup(
     removed: bool, absent: bool, removal_error: String,
     retired_sequence: u64, namespace: u64, recovered: u64,
     roots: &crate::hosted_recovered_roots::Loaded<u64>, system: u64,
-    recovered_root: crate::RootState, component: crate::ObjectId, missing_root: String, version: crate::ObjectFormatVersion, malformed_header: String, replay_error: String,
+    recovered_root: crate::RootState, missing_root: String, version: crate::ObjectFormatVersion, malformed_header: String, replay_error: String,
     chunked: crate::ObjectFormatVersion, file_version: crate::ObjectFormatVersion, maximum: u32,
     checkpoint_error: String,
     Ghost(arena): Ghost<(
         Seq<u8>, Map<crate::ObjectId, crate::ArenaLocation>, crate::root_wire::Scheme,
-        crate::ObjectId, crate::ObjectId,
     )>,
     missing_row: String, malformed_row: String, inconsistent_row: String,
     admissions: &[(u64, u128, u64, bool)],
@@ -642,25 +641,22 @@ fn retirement_receipt_binds_cold_management_lookup(
         crate::hosted_recovered_roots::retained(roots, arena.0, arena.1, arena.2),
         vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
         vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
-        roots.history@.contains_key(system) ==> {
-            &&& roots.history@[system].0 == recovered_root
-            &&& (crate::header_graph::state_edge(roots.records@[recovered_root.commit])
-                matches Some(edge) && edge.fields() == (b"state"@, arena.3, crate::ReferenceKind::Owns))
-            &&& (crate::header_graph::kv_edge(roots.records@[arena.3])
-                matches Some(edge) && edge.fields() == (b"kv"@, arena.4, crate::ReferenceKind::Owns))
-        },
-        component == arena.4,
+        roots.history@.contains_key(system) ==> roots.history@[system].0 == recovered_root,
         retired_sequence <= recovered,
         (id & 0x3fff_ffff_ffff_ffff) | (((id >> 64) & 3) << 62) == retired_sequence as u128,
         forall|i: int| 0 <= i < admissions.len() ==>
             recovered < admissions@[i].0
             && ((admissions@[i].1 & 0x3fff_ffff_ffff_ffff)
                 | (((admissions@[i].1 >> 64) & 3) << 62)) == admissions@[i].0 as u128,
-    ensures out.is_ok() ==> arena.1.contains_key(component)
-        && (roots.history@.get(system) matches Some(entry) && entry.0 == recovered_root)
-        && exists|chain: crate::delta_chain::Chain, end: Option<crate::ObjectId>, overlay: crate::overlay::OverlayMap,
+    ensures out.is_ok() ==> (roots.history@.get(system) matches Some(entry) && entry.0 == recovered_root)
+        && exists|state: crate::ObjectId, component: crate::ObjectId, chain: crate::delta_chain::Chain, end: Option<crate::ObjectId>, overlay: crate::overlay::OverlayMap,
             bytes: Vec<u8>|
             #[trigger] crate::hosted_mount_cold_header::retained_projection_chain(roots,version,crate::composite_validation::refusal,chain,end)
+            && #[trigger] arena.1.contains_key(component)
+            && (crate::header_graph::state_edge(roots.records@[recovered_root.commit]) matches Some(edge)
+                && edge.fields() == (b"state"@,state,crate::ReferenceKind::Owns))
+            && (#[trigger] crate::header_graph::kv_edge(roots.records@[state]) matches Some(edge)
+                && edge.fields() == (b"kv"@,component,crate::ReferenceKind::Owns))
             && (if chain.newest_first@.len() > 0 {
                 chain.newest_first@[0].object == component
             } else { end == Some(component) })
@@ -695,9 +691,11 @@ fn retirement_receipt_binds_cold_management_lookup(
     assert(retired == id);
     let selected_root = *roots.roots.get(&system).ok_or(missing_root)?;
     assert(selected_root == recovered_root);
+    let (state, component) =
+        read_retained_mount_component(roots,&system,selected_root,version).map_err(|_| malformed_header.clone())?;
     proof {
         crate::hosted_recovered_roots::retained_system_kv_chain(
-            roots, arena.0, arena.1, arena.2, system, arena.3, arena.4,
+            roots, arena.0, arena.1, arena.2, system, state, component,
         );
     }
     let (namespace_bytes, key_bytes) = crate::mount_watermark_codec::mount_watermark_location();

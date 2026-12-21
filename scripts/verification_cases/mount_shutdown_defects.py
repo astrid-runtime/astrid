@@ -125,6 +125,15 @@ def defects():
             ),
         ),
         (
+            "cold management replays a component other than the owned KV component",
+            Path("verification/hosted_mount_cold_header.rs"),
+            lambda text: replace_once(
+                text,
+                "    Ok((graph.state_id,component))",
+                "    Ok((graph.state_id,root.commit))",
+            ),
+        ),
+        (
             "cold management substitutes a root when recovery has no System root",
             Path("verification/hosted_mount_id_history.rs"),
             lambda text: replace_once(
