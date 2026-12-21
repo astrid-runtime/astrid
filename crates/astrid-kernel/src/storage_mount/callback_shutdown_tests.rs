@@ -228,7 +228,7 @@ async fn expiry_between_read_only_admission_and_renewal_returns_stale_notice() {
         .expire_before_read_only_renewal
         .store(true, Ordering::Relaxed);
     // Inject expiry inside the renewal callback, after fresh admission.
-    let stale = tokio::time::timeout(
+    let expired_reply = tokio::time::timeout(
         timeout,
         request_v2(
             &mut stream,
@@ -245,7 +245,7 @@ async fn expiry_between_read_only_admission_and_renewal_returns_stale_notice() {
             .load(Ordering::Relaxed)
     );
     let fixed_stale = StorageFilesystemOutcomeV1::fixed_mount_refusal("stale-lease", STALE_LEASE);
-    assert_eq!(stale, fixed_stale);
+    assert_eq!(expired_reply, fixed_stale);
 
     let later = tokio::time::timeout(
         timeout,
