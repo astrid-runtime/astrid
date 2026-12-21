@@ -826,20 +826,10 @@ where
         {
             let projection = projection_weight(&entry);
             partition.lru.remove(&(entry.last_access, object));
-            partition.charged_bytes = partition
-                .charged_bytes
-                .saturating_sub(weight)
-                .saturating_sub(projection);
-            self.resident_association_bytes = self
-                .resident_association_bytes
-                .saturating_sub(association_weight::<P>());
-            self.resident_associations = self.resident_associations.saturating_sub(1);
-            self.resident_projection_bytes =
-                self.resident_projection_bytes.saturating_sub(projection);
+            partition.charged_bytes =
+                resident::release_principal_bytes(partition.charged_bytes, weight, projection);
             let projection_count = u64::try_from(entry.projections.len()).unwrap_or(u64::MAX);
-            self.resident_projection_entries = self
-                .resident_projection_entries
-                .saturating_sub(projection_count);
+            self.release_association(projection, projection_count);
             self.projection_evictions = self.projection_evictions.saturating_add(projection_count);
         }
         if self
@@ -871,21 +861,14 @@ where
             {
                 let projection = projection_weight(&principal_entry);
                 partition.lru.remove(&(principal_entry.last_access, object));
-                partition.charged_bytes = partition
-                    .charged_bytes
-                    .saturating_sub(entry.weight)
-                    .saturating_sub(projection);
-                self.resident_association_bytes = self
-                    .resident_association_bytes
-                    .saturating_sub(association_weight::<P>());
-                self.resident_associations = self.resident_associations.saturating_sub(1);
-                self.resident_projection_bytes =
-                    self.resident_projection_bytes.saturating_sub(projection);
+                partition.charged_bytes = resident::release_principal_bytes(
+                    partition.charged_bytes,
+                    entry.weight,
+                    projection,
+                );
                 let projection_count =
                     u64::try_from(principal_entry.projections.len()).unwrap_or(u64::MAX);
-                self.resident_projection_entries = self
-                    .resident_projection_entries
-                    .saturating_sub(projection_count);
+                self.release_association(projection, projection_count);
                 self.projection_evictions =
                     self.projection_evictions.saturating_add(projection_count);
             }
@@ -901,10 +884,29 @@ where
         self.evictions = self.evictions.saturating_add(1);
     }
 
+    fn release_association(&mut self, projection: u64, projection_count: u64) {
+        (
+            self.resident_association_bytes,
+            self.resident_associations,
+            self.resident_projection_bytes,
+            self.resident_projection_entries,
+        ) = resident::release_association(
+            self.resident_association_bytes,
+            self.resident_associations,
+            self.resident_projection_bytes,
+            self.resident_projection_entries,
+            association_weight::<P>(),
+            projection,
+            projection_count,
+        );
+    }
+
     fn resident_bytes(&self) -> u64 {
-        self.resident_record_bytes
-            .saturating_add(self.resident_association_bytes)
-            .saturating_add(self.resident_projection_bytes)
+        resident::resident_bytes(
+            self.resident_record_bytes,
+            self.resident_association_bytes,
+            self.resident_projection_bytes,
+        )
     }
 }
 

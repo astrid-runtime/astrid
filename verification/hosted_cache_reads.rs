@@ -335,6 +335,25 @@ fn evict_until_attachment_fits<M,Measure>(
     }
 }
 
+/// One removed physical row and its released associations cannot increase capacity use.
+fn capacity_after_eviction(
+    records:u64,association_bytes:u64,associations:u64,projection_bytes:u64,projection_entries:u64,
+    record_weight:u64,association_weight:u64,associated_projection_weight:u64,removed_projections:u64,
+) -> (out:u64)
+    ensures out <= crate::resident::saturating_bytes(records as int+association_bytes as int+projection_bytes as int),
+        record_weight <= records && association_weight <= association_bytes
+            && associated_projection_weight <= projection_bytes ==>
+            out == crate::resident::saturating_bytes(records as int+association_bytes as int+projection_bytes as int
+                -record_weight as int-association_weight as int-associated_projection_weight as int),
+{
+    let (association_after,_,projection_after,_) = crate::resident::release_association(
+        association_bytes,associations,projection_bytes,projection_entries,
+        association_weight,associated_projection_weight,removed_projections,
+    );
+    let records_after = records.saturating_sub(record_weight);
+    crate::resident::resident_bytes(records_after,association_after,projection_after)
+}
+
 /// A new attachment must fit both live charges after the respective evictions.
 fn attachment_fits_both_charges(
     resident_bytes:u64, association_bytes:u64, global_limit:u64,

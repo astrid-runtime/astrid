@@ -248,6 +248,38 @@ pub(super) struct Partition<V> {
     pub(super) charged_bytes:u64,
 }
 
+pub(super) open spec fn saturating_bytes(bytes:int) -> u64 {
+    if bytes < 0 { 0u64 } else if bytes > u64::MAX { u64::MAX } else { bytes as u64 }
+}
+
+/// Compute the physical capacity used by records, memberships and projections.
+pub(super) fn resident_bytes(records:u64,memberships:u64,projections:u64) -> (out:u64)
+    ensures out == saturating_bytes(records as int+memberships as int+projections as int),
+{
+    records.saturating_add(memberships).saturating_add(projections)
+}
+
+/// Subtract the surviving owner's charge for the removed record and projections.
+pub(super) fn release_principal_bytes(charged:u64,record:u64,projection:u64) -> (out:u64)
+    ensures out == saturating_bytes(charged as int-record as int-projection as int),
+{
+    charged.saturating_sub(record).saturating_sub(projection)
+}
+
+/// Release the physical budget for one removed principal association.
+pub(super) fn release_association(
+    association_bytes:u64,associations:u64,projection_bytes:u64,projection_entries:u64,
+    association_weight:u64,projection_weight:u64,projections:u64,
+) -> (out:(u64,u64,u64,u64))
+    ensures out.0 == saturating_bytes(association_bytes as int-association_weight as int),
+        out.1 == saturating_bytes(associations as int-1),
+        out.2 == saturating_bytes(projection_bytes as int-projection_weight as int),
+        out.3 == saturating_bytes(projection_entries as int-projections as int),
+{
+    (association_bytes.saturating_sub(association_weight),associations.saturating_sub(1),
+     projection_bytes.saturating_sub(projection_weight),projection_entries.saturating_sub(projections))
+}
+
 /// Charge one newly published association to the global account.
 pub(super) fn charge_association(bytes:u64, count:u64, weight:u64) -> (out:(u64,u64))
     ensures out.0 == if bytes as int + weight as int > u64::MAX {u64::MAX}
