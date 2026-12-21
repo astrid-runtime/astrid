@@ -447,6 +447,60 @@ pub(super) fn observe_registry_at_read<L, Table, Guard, Get, CopyLease>(
     crate::storage_lease_requester::observe_row(table, key, get, copy, Ghost(expected))
 }
 
+// Authorize the row retained at the guarded read, even if later commits
+// change the live table. A miss at that read cannot reach authorization.
+fn resolve_management_at_registry_read<L, Table, Guard, E, Get, CopyLease, Authorize>(
+    table: &Table, key: &u128, get: Get, copy: CopyLease, authorize: Authorize,
+    Ghost(initial): Ghost<Map<u128, L>>, Ghost(changes): Ghost<Seq<MountRegistryChange<L>>>,
+    Ghost(commits): Ghost<Seq<int>>, Ghost(read_point): Ghost<int>,
+    Ghost(value): Ghost<spec_fn(Guard) -> L>,
+) -> (out: Result<Option<L>, E>)
+    where Get: FnOnce(&Table, &u128) -> Option<Guard>, CopyLease: FnOnce(&Guard) -> L,
+        Authorize: FnOnce(L) -> Result<L, E>,
+    requires
+        commits.len() == changes.len(),
+        forall|i: int, j: int| 0 <= i < j < commits.len()
+            ==> #[trigger] commits[i] < #[trigger] commits[j],
+        get.requires((table, key)),
+        get.ensures((table, key), None) ==> mount_registry_key_after(
+            initial.get(*key),
+            mount_registry_changes_for_key(changes.take(mount_registry_commit_prefix(commits, read_point)), *key),
+            *key,
+        ).is_none(),
+        forall|guard: &Guard| #[trigger] get.ensures((table, key), Some(*guard)) ==>
+            copy.requires((guard,)) && mount_registry_key_after(
+                initial.get(*key),
+            mount_registry_changes_for_key(changes.take(mount_registry_commit_prefix(commits, read_point)), *key),
+            *key,
+            ) == Some(value(*guard)),
+        forall|guard: &Guard, lease: L| #[trigger] copy.ensures((guard,), lease)
+            ==> lease == value(*guard),
+        mount_registry_after(initial, changes.take(mount_registry_commit_prefix(commits, read_point)))
+            .get(*key) matches Some(lease) ==> authorize.requires((lease,)),
+    ensures
+        match mount_registry_after(initial, changes.take(mount_registry_commit_prefix(commits, read_point)))
+            .get(*key) {
+            None => out == Ok(None) && get.ensures((table, key), None),
+            Some(row) => match out {
+                Ok(Some(lease)) => authorize.ensures((row,), Ok(lease)),
+                Err(error) => authorize.ensures((row,), Err(error)),
+                Ok(None) => false,
+            },
+        },
+{
+    let ghost expected = mount_registry_after(
+        initial, changes.take(mount_registry_commit_prefix(commits, read_point)),
+    ).get(*key);
+    let lookup = |selected: &Table, requested: &u128| -> (row: Option<L>)
+        requires *selected == *table, *requested == *key,
+        ensures row == expected, row.is_none() ==> get.ensures((selected, requested), None),
+    {
+        observe_registry_at_read(selected, requested, get, copy,
+            Ghost(initial), Ghost(changes), Ghost(commits), Ghost(read_point), Ghost(value))
+    };
+    crate::storage_lease_requester::resolve_from_live_table(table, key, lookup, authorize)
+}
+
 // A serialized mix of later publications and conditional retirements
 // preserves absence of the old ID if no publication reuses it.
 proof fn mount_registry_history_preserves_retired_absence<L>(
