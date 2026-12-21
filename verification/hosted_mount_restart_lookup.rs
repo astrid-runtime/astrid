@@ -1,5 +1,7 @@
 //! Match the recovered mount watermark to the installed System root.
 use vstd::prelude::*;
+use std::collections::HashMap;
+use vstd::std_specs::hash::hash_map_inv;
 
 verus! {
 
@@ -59,4 +61,58 @@ pub(super) fn cold_lookup_from_projected_row(
     ))
 }
 
+/// Carry the recovered floor into each new reservation on the installed table.
+pub(super) fn management_after_boot_reservations(
+    boot: (u64, u64), retired: u128, retired_sequence: u64,
+    requests: &[(&[((u64,u64),bool)],u64,bool)], missing: String, revoke_missing: String, stale: String,
+) -> (out: (Result<u64, String>, Result<u64, String>))
+    requires retired_sequence <= boot.1,
+        (retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62) == retired_sequence as u128,
+    ensures out == (Err(missing), Err(revoke_missing)),
+{
+    let (mut live, installed) = crate::hosted_mount_id_history::install_cold_mount_table(boot);
+    let mut i = 0;
+    while i < requests.len()
+        invariant i <= requests.len(), hash_map_inv(&live), !live@.contains_key(retired),
+            installed == boot, retired_sequence <= boot.1,
+            (retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62) == retired_sequence as u128,
+        decreases requests.len() - i,
+    {
+        let (attempts, allocation, pending) = requests[i];
+        let _ = publish_reservation_after_cold_restart(
+            &mut live, retired, retired_sequence, installed, attempts, allocation, pending,
+        );
+        i += 1;
+    }
+    crate::hosted_mount_id_history::refuse_retired_management(&live,&retired,missing,revoke_missing,stale)
+}
+
+/// Publish only an ID returned by the checked retry model at the recovered floor.
+fn publish_reservation_after_cold_restart(
+    live: &mut HashMap<u128, u64>, retired: u128, retired_sequence: u64,
+    boot: (u64, u64), attempts: &[((u64, u64), bool)], allocation: u64, pending: bool,
+) -> (out: Option<u128>)
+    requires hash_map_inv(old(live)), !old(live)@.contains_key(retired),
+        retired_sequence <= boot.1,
+        (retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62)
+            == retired_sequence as u128,
+    ensures hash_map_inv(final(live)), !final(live)@.contains_key(retired),
+        out matches Some(id) ==> id != retired && final(live)@.get(id) == Some(allocation),
+        out.is_none() ==> final(live)@ == old(live)@,
+{
+    let Some((issued, index)) = crate::hosted_mount_generation::reserve_mount_above_boot_floor_after_retries(
+        boot, attempts,
+    ) else {
+        return None;
+    };
+    let (namespace, observed) = attempts[index].0;
+    let (_, next) = crate::mount_watermark_codec::next_mount_watermark(namespace, observed)?;
+    if crate::hosted_mount_id_history::publish_after_recovering_mount_sequence(
+        live, retired, retired_sequence, boot.1, next, issued, allocation, pending,
+    ) {
+        Some(issued)
+    } else {
+        None
+    }
+}
 }

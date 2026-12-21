@@ -575,6 +575,16 @@ pub(super) fn cold_mount_publications_refuse_retired_management(
                 | (((admissions@[i].1 >> 64) & 3) << 62)) == admissions@[i].0 as u128,
     ensures out == (Err(missing), Err(revoke_missing)),
 {
+    let (mut live, installed_watermark) = install_cold_mount_table(recovered);
+    publish_mount_history_without_reviving_retired_id(
+        &mut live, retired, retired_sequence, installed_watermark, admissions,
+    );
+    refuse_retired_management(&live, &retired, missing, revoke_missing, stale)
+}
+
+pub(super) fn install_cold_mount_table<W>(watermark: W) -> (out: (HashMap<u128, u64>, W))
+    ensures hash_map_inv(&out.0), out.0@ == Map::empty(), out.1 == watermark,
+{
     let live = HashMap::<u128, u64>::new();
     let ghost fresh_live = live;
     let tables = crate::storage_lease_requester::confirm_fresh_tables(
@@ -587,13 +597,19 @@ pub(super) fn cold_mount_publications_refuse_retired_management(
     );
     assert(tables == Some(((), fresh_live)));
     let tables = tables.ok_or(());
-    let installed = crate::storage_lease_requester::bind_fresh_mount_authority(tables, recovered);
-    let (_, mut live, installed_watermark) = installed.unwrap();
-    publish_mount_history_without_reviving_retired_id(
-        &mut live, retired, retired_sequence, installed_watermark, admissions,
-    );
+    let installed = crate::storage_lease_requester::bind_fresh_mount_authority(tables, watermark);
+    let (_, live, installed_watermark) = installed.unwrap();
+    (live, installed_watermark)
+}
+
+pub(super) fn refuse_retired_management(
+    live: &HashMap<u128, u64>, retired: &u128, missing: String, revoke_missing: String, stale: String,
+) -> (out: (Result<u64, String>, Result<u64, String>))
+    requires hash_map_inv(live), !live@.contains_key(*retired),
+    ensures out == (Err(missing), Err(revoke_missing)),
+{
     let selected = crate::storage_lease_requester::resolve_from_live_table(
-        &live, &retired,
+        live, retired,
         |table: &HashMap<u128, u64>, id: &u128| -> (lease: Option<u64>)
             requires hash_map_inv(table), !table@.contains_key(*id),
             ensures lease.is_none(),
@@ -942,32 +958,5 @@ pub(super) fn publish_after_recovering_mount_sequence(
     publish_mount_without_reviving_retired_id(live, retired, issued, allocation, pending)
 }
 
-/// Publish only an ID returned by the checked retry model at the recovered floor.
-fn publish_reservation_after_cold_restart(
-    live: &mut HashMap<u128, u64>, retired: u128, retired_sequence: u64,
-    boot: (u64, u64), attempts: &[((u64, u64), bool)], allocation: u64, pending: bool,
-) -> (out: Option<u128>)
-    requires hash_map_inv(old(live)), !old(live)@.contains_key(retired),
-        retired_sequence <= boot.1,
-        (retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62)
-            == retired_sequence as u128,
-    ensures hash_map_inv(final(live)), !final(live)@.contains_key(retired),
-        out matches Some(id) ==> id != retired && final(live)@.get(id) == Some(allocation),
-        out.is_none() ==> final(live)@ == old(live)@,
-{
-    let Some((issued, index)) = crate::hosted_mount_generation::reserve_mount_above_boot_floor_after_retries(
-        boot, attempts,
-    ) else {
-        return None;
-    };
-    let (namespace, observed) = attempts[index].0;
-    let (_, next) = crate::mount_watermark_codec::next_mount_watermark(namespace, observed)?;
-    if publish_after_recovering_mount_sequence(
-        live, retired, retired_sequence, boot.1, next, issued, allocation, pending,
-    ) {
-        Some(issued)
-    } else {
-        None
-    }
-}
+
 }
