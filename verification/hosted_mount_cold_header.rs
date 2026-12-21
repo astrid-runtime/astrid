@@ -697,6 +697,41 @@ pub(super) fn read_retained_checkpoint_bytes<F,Chunk,Load>(
     Ok(Some(bytes))
 }
 
+/// Route a lookup at the retained tree through the native certificate selector.
+fn read_mount_checkpoint<'a,T,Read>(
+    header: &ColdMountHeader, key: &'a [u8], read: Read,
+) -> (out: T)
+    where Read: FnOnce(Option<crate::ObjectId>, &'a [u8]) -> T,
+    requires read.requires((header.tree,key)),
+    ensures read.ensures((header.tree,key),out),
+{
+    use crate::{ObjectId, related_selection};
+    let tree = header.tree;
+    let root = |certificate: &Option<ObjectId>| -> (out: Option<ObjectId>)
+        ensures out == *certificate,
+    { *certificate };
+    let certified = |reader: Read, selected: Option<ObjectId>, address: &'a [u8], certificate: Option<ObjectId>|
+        -> (out: T)
+        requires selected == tree, address == key, certificate == tree,
+            reader.requires((selected,address)),
+        ensures reader.ensures((selected,address),out),
+    { reader(selected,address) };
+    let ordinary = |reader: Read, selected: Option<ObjectId>, address: &'a [u8]| -> (out: T)
+        requires selected == tree, address == key, reader.requires((selected,address)),
+        ensures reader.ensures((selected,address),out),
+    { reader(selected,address) };
+    let out = related_selection::read_checkpoint(read,tree,header.boundary,key,root,certified,ordinary);
+    proof {
+        if let Some(certificate) = header.boundary {
+            let selected = choose|selected: Option<ObjectId>| #[trigger] root.ensures((&certificate,),selected)
+                && if selected == tree { certified.ensures((read,tree,key,certificate),out) }
+                    else { ordinary.ensures((read,tree,key),out) };
+            assert(selected == certificate);
+        }
+    }
+    out
+}
+
 pub(super) fn read_cold_projected_watermark<'a,F,Chunk,Load>(
     header: &'a ColdMountHeader<'a>, key: &[u8],
     recovered: &crate::hosted_recovered_roots::Loaded<u64>,
@@ -745,10 +780,19 @@ pub(super) fn read_cold_projected_watermark<'a,F,Chunk,Load>(
             out matches Ok(Some(bytes)) ==> captured.tree.is_some()
                 && retained_checkpoint_bytes(recovered,address@,version,chunked,validate,chunk,bytes),
     {
-        match read_retained_checkpoint_bytes(recovered, captured.tree, address, version, chunked, validate, chunk, load) {
-            Ok(row) => Ok(row),
-            Err(()) => Err(checkpoint_error),
-        }
+        let read = |tree: Option<crate::ObjectId>, key: &[u8]|
+            -> (out: Result<Option<Vec<u8>>, String>)
+            requires tree == captured.tree,
+            ensures tree.is_none() ==> out == Ok(None),
+                out matches Ok(Some(bytes)) ==> tree.is_some()
+                    && retained_checkpoint_bytes(recovered,key@,version,chunked,validate,chunk,bytes),
+        {
+            match read_retained_checkpoint_bytes(recovered, tree, key, version, chunked, validate, chunk, load) {
+                Ok(row) => Ok(row),
+                Err(()) => Err(checkpoint_error),
+            }
+        };
+        read_mount_checkpoint(captured, address, read)
     };
     let observed = crate::related_selection::read_captured_projection(
         header, key, select_overlay, checkpoint,
