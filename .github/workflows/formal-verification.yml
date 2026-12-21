@@ -193,6 +193,7 @@ jobs:
           )
           required=(
             "${outside_mount_suite[@]}"
+            "storage_mount::tests::callback_restart_tests::restart_does_not_resume_a_partially_written_callback_reply"
             "storage_mount::tests::shutdown_tests::aborting_a_queued_mount_worker_releases_its_lock_and_permit"
             "storage_mount::tests::shutdown_tests::dropping_the_queued_waiter_retains_the_permit_until_the_sealed_worker_exits"
             "storage_mount::tests::shutdown_tests::mount_worker_unwind_releases_resources_before_drain"
