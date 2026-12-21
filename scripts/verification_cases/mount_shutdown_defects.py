@@ -41,6 +41,15 @@ def defects():
             ),
         ),
         (
+            "cold management reads the watermark from an unrelated component",
+            Path("verification/hosted_mount_id_history.rs"),
+            lambda text: replace_once(
+                text,
+                "    let observed = read(selected_root, component, key);",
+                "    let observed = read(selected_root, selected_root.commit, key);",
+            ),
+        ),
+        (
             "cold management substitutes a root when recovery has no System root",
             Path("verification/hosted_mount_id_history.rs"),
             lambda text: replace_once(

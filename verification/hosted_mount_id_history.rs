@@ -613,26 +613,33 @@ fn retirement_receipt_binds_cold_management_lookup<Read>(
     removed: bool, absent: bool, removal_error: String,
     retired_sequence: u64, namespace: u64, recovered: u64,
     roots: &crate::hosted_recovered_roots::Loaded<u64>, system: u64,
-    recovered_root: crate::RootState, missing_root: String, read: Read,
+    recovered_root: crate::RootState, component: crate::ObjectId, missing_root: String, read: Read,
+    Ghost(arena): Ghost<(
+        Seq<u8>, Map<crate::ObjectId, crate::ArenaLocation>, crate::root_wire::Scheme,
+        crate::ObjectId, crate::ObjectId,
+    )>,
     Ghost(recovered_row): Ghost<Result<Option<Vec<u8>>, String>>,
     missing_row: String, malformed_row: String, inconsistent_row: String,
     admissions: &[(u64, u128, u64, bool)],
     missing: String, revoke_missing: String, stale: String,
 ) -> (out: Result<(Result<u64, String>, Result<u64, String>), String>)
-    where Read: FnOnce(crate::RootState, Vec<u8>) -> Result<Option<Vec<u8>>, String>,
+    where Read: FnOnce(crate::RootState, crate::ObjectId, Vec<u8>) -> Result<Option<Vec<u8>>, String>,
     requires
-        vstd::std_specs::btree::btree_map_inv(&roots.roots),
+        crate::hosted_recovered_roots::retained(roots, arena.0, arena.1, arena.2),
         vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
-        roots.roots@.get(system) == match roots.history@.get(system) {
-            Some(entry) => Some(entry.0),
-            None => None,
+        roots.history@.contains_key(system) ==> {
+            &&& roots.history@[system].0 == recovered_root
+            &&& (crate::header_graph::state_edge(roots.records@[recovered_root.commit])
+                matches Some(edge) && edge.fields() == (b"state"@, arena.3, crate::ReferenceKind::Owns))
+            &&& (crate::header_graph::kv_edge(roots.records@[arena.3])
+                matches Some(edge) && edge.fields() == (b"kv"@, arena.4, crate::ReferenceKind::Owns))
         },
-        roots.roots@.contains_key(system) ==> roots.roots@[system] == recovered_root,
+        component == arena.4,
         forall|key: Vec<u8>| key@ == crate::hosted_mount_generation::mount_watermark_address()
-            ==> #[trigger] read.requires((recovered_root, key)),
+            ==> #[trigger] read.requires((recovered_root, component, key)),
         forall|key: Vec<u8>, observed: Result<Option<Vec<u8>>, String>|
             key@ == crate::hosted_mount_generation::mount_watermark_address()
-            && #[trigger] read.ensures((recovered_root, key), observed) ==> observed == recovered_row,
+            && #[trigger] read.ensures((recovered_root, component, key), observed) ==> observed == recovered_row,
         retired_sequence <= recovered,
         (id & 0x3fff_ffff_ffff_ffff) | (((id >> 64) & 3) << 62) == retired_sequence as u128,
         forall|i: int| 0 <= i < admissions.len() ==>
@@ -640,9 +647,10 @@ fn retirement_receipt_binds_cold_management_lookup<Read>(
             && ((admissions@[i].1 & 0x3fff_ffff_ffff_ffff)
                 | (((admissions@[i].1 >> 64) & 3) << 62)) == admissions@[i].0 as u128,
     ensures
+        out.is_ok() ==> arena.1.contains_key(component),
         out.is_ok() ==> (roots.history@.get(system) matches Some(entry) && entry.0 == recovered_root)
             && exists|key: Vec<u8>| key@ == crate::hosted_mount_generation::mount_watermark_address()
-                && #[trigger] read.ensures((recovered_root, key), recovered_row),
+                && #[trigger] read.ensures((recovered_root, component, key), recovered_row),
         if callbacks.parts() != (true, 0usize) || connections.parts() != (true, 0usize)
             || !callback_matches || !connection_matches || !endpoint_matches || exit.is_ok()
             || listener != lease {
@@ -675,12 +683,17 @@ fn retirement_receipt_binds_cold_management_lookup<Read>(
     let retired = receipt.mount_id();
     let selected_root = *roots.roots.get(&system).ok_or(missing_root)?;
     assert(selected_root == recovered_root);
+    proof {
+        crate::hosted_recovered_roots::retained_system_kv_chain(
+            roots, arena.0, arena.1, arena.2, system, arena.3, arena.4,
+        );
+    }
     let key = crate::encoding::composite(b"system:control:mount-watermark", b"sequence-v1");
     assert(key@ == crate::hosted_mount_generation::mount_watermark_address());
     let ghost address = key;
-    let observed = read(selected_root, key);
+    let observed = read(selected_root, component, key);
     assert(observed == recovered_row);
-    assert(read.ensures((recovered_root, address), recovered_row));
+    assert(read.ensures((recovered_root, component, address), recovered_row));
     let (observed_namespace, observed_sequence) =
         crate::mount_watermark_codec::decode_mount_watermark_observation(observed, malformed_row)?
             .ok_or(missing_row)?;
