@@ -48,6 +48,33 @@ fn membership_cannot_authorize_an_unrelated_opened_file() {
 }
 
 #[test]
+fn certified_and_ordinary_reads_reconstruct_the_same_chunked_checkpoint_slot() {
+    let engine = InMemoryEngine::new(TestIdentity);
+    let owner = "alice".to_owned();
+    let mut context = TreeContext::new(&engine, &owner);
+    let key = b"ns\0chunked";
+    let mut expected = vec![0x42; 512 * 1024];
+    expected[12_000..85_000].fill(0x91);
+    expected[251_000..349_000].fill(0x37);
+    let tree = context
+        .build_sorted(vec![(key.to_vec(), expected.clone())])
+        .unwrap();
+    let certificate = context.validate_tree(tree).unwrap().certificate();
+    assert!(matches!(
+        context.get_slot(tree, key).unwrap().unwrap(),
+        ValueSlot::Spilled { .. }
+    ));
+    let mut header = TreeHeader::empty(owner.clone());
+    header.tree = tree;
+    header.boundary = Some(certificate);
+    let certified = context.projected_get(&header, key).unwrap();
+    header.boundary = None;
+    let ordinary = context.projected_get(&header, key).unwrap();
+    assert_eq!(certified, ordinary);
+    assert_eq!(ordinary, Some(expected));
+}
+
+#[test]
 fn empty_or_mismatched_certificate_does_not_turn_present_data_into_absence() {
     let engine = InMemoryEngine::new(TestIdentity);
     let owner = "alice".to_owned();
