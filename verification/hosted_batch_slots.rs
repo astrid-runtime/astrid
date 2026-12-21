@@ -216,6 +216,95 @@ fn projection_batch_permit(captured:u64,reader:u64,current:u64)
     slots::BatchRead::begin(captured,reader)?.confirm(current)
 }
 
+/// Pending precedence preserves agreement for keys in the retained catalog.
+proof fn overlay_retained(
+    indexed:Map<ObjectId,ObjectRecord>,pending:Seq<(ObjectId,ObjectRecord)>,
+    retained:Map<ObjectId,ObjectRecord>,
+)
+    requires forall|id:ObjectId| #[trigger] indexed.contains_key(id) && retained.contains_key(id)
+            ==> indexed[id].same_contents(&retained[id]),
+        forall|i:int| 0 <= i < pending.len() && retained.contains_key((#[trigger] pending[i]).0)
+            ==> pending[i].1.same_contents(&retained[pending[i].0]),
+    ensures forall|id:ObjectId| #[trigger] slots::overlay(indexed,pending).contains_key(id)
+            && retained.contains_key(id) ==> slots::overlay(indexed,pending)[id].same_contents(&retained[id]),
+    decreases pending.len(),
+{
+    if pending.len() > 0 {
+        let prior = pending.drop_last();
+        assert forall|i:int| 0 <= i < prior.len() && retained.contains_key((#[trigger] prior[i]).0)
+            implies prior[i].1.same_contents(&retained[prior[i].0]) by {
+            assert(prior[i] == pending[i]);
+        }
+        overlay_retained(indexed,prior,retained);
+        let last = pending.last();
+        assert(last == pending[pending.len() as int-1]);
+        assert forall|id:ObjectId| #[trigger] slots::overlay(indexed,pending).contains_key(id)
+            && retained.contains_key(id) implies
+            slots::overlay(indexed,pending)[id].same_contents(&retained[id]) by {
+            if id != last.0 {
+                assert(slots::overlay(indexed,prior).contains_key(id));
+            }
+        }
+    }
+}
+
+/// Publish only generation-confirmed pending or arena records, retaining each
+/// requested occurrence and the record already present in a cached slot.
+fn publish_retained_batch<Offer>(
+    owner:&u64,ids:&[ObjectId],batch:&mut slots::Batch<ObjectRecord>,
+    mut indexed:std::collections::BTreeMap<ObjectId,ObjectRecord>,
+    pending:Vec<(ObjectId,ObjectRecord)>,catalog:Ghost<Map<ObjectId,ObjectRecord>>,
+    captured:u64,reader:u64,current:u64,offer:Offer,
+) -> (out:bool)
+    where Offer:Fn(&u64,ObjectId,Arc<ObjectRecord>)+Copy,
+    requires vstd::std_specs::btree::btree_map_inv(&indexed),
+        vstd::std_specs::btree::btree_map_inv(&old(batch).missing),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        slots::indexed(old(batch).missing@,ids@), old(batch).records.len() == ids.len(),
+        forall|id:ObjectId| #[trigger] indexed@.contains_key(id) && catalog@.contains_key(id) ==>
+            indexed@[id].same_contents(&catalog@[id]),
+        forall|i:int| 0 <= i < pending.len() && catalog@.contains_key((#[trigger] pending@[i]).0)
+            ==> pending@[i].1.same_contents(&catalog@[pending@[i].0]),
+        forall|i:int| 0 <= i < ids.len() && catalog@.contains_key(ids@[i])
+            && (#[trigger] old(batch).records@[i]).is_some() ==>
+            old(batch).records@[i].unwrap().same_contents(&catalog@[ids@[i]]),
+        forall|p:&u64,id:ObjectId,row:Arc<ObjectRecord>| #[trigger] offer.requires((p,id,row)),
+    ensures out == (captured == reader && reader == current),
+        !out ==> *final(batch) == *old(batch),
+        final(batch).records.len() == ids.len(), final(batch).missing == old(batch).missing,
+        forall|i:int| 0 <= i < ids.len() && catalog@.contains_key(ids@[i])
+            && (#[trigger] final(batch).records@[i]).is_some() ==>
+            final(batch).records@[i].unwrap().same_contents(&catalog@[ids@[i]]),
+{
+    let Some(read) = slots::BatchRead::begin(captured,reader) else {return false;};
+    let ghost before = indexed@;
+    let ghost pending_rows = pending@;
+    slots::merge_pending(&mut indexed,pending,Ghost(pending_rows));
+    proof { overlay_retained(before,pending_rows,catalog@); }
+    let Some(permit) = read.confirm(current) else {return false;};
+    let ghost merged = indexed@;
+    let rows = slots::publication_rows(indexed,Ghost(merged));
+    let insert = |p:&u64,id:ObjectId,record:ObjectRecord| -> (shared:Arc<ObjectRecord>)
+        ensures *shared == record, offer.ensures((p,id,shared),()),
+    {
+        slots::retain_fetched(record,
+            |shared:Arc<ObjectRecord>| ensures offer.ensures((p,id,shared),()), {
+                offer(p,id,shared);
+            },
+        )
+    };
+    let ghost witness = |id:ObjectId,record:Arc<ObjectRecord>| !catalog@.contains_key(id)
+        || record.same_contents(&catalog@[id]);
+    assert forall|i:int,record:Arc<ObjectRecord>| 0 <= i < rows.len()
+        && #[trigger] insert.ensures((owner,rows@[i].0,rows@[i].1),record)
+        implies witness(rows@[i].0,record) by {
+        let row = rows@[i];
+        assert(merged.contains_key(row.0) && merged[row.0] == row.1);
+    }
+    slots::publish_all(permit,batch,owner,ids,rows,insert,Ghost((rows@,witness)));
+    true
+}
+
 /// A competing generation or a missing object cannot publish a stale load.
 fn readmission<P:Copy>(owner:P,key:ObjectId,observed:u64,current:u64,indexed:Option<ObjectId>,
     pending:Option<ObjectId>,loaded:ObjectRecord) -> (out:Option<(P,ObjectId,ObjectRecord)>)
