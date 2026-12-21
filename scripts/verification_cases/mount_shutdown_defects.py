@@ -41,12 +41,21 @@ def defects():
             ),
         ),
         (
+            "cold header decoder receives a record other than the retained component",
+            Path("verification/hosted_mount_id_history.rs"),
+            lambda text: replace_once(
+                text,
+                "    let record = roots.records.get(&component).ok_or_else(String::new)?;",
+                "    let record = roots.records.get(&selected_root.commit).ok_or_else(String::new)?;",
+            ),
+        ),
+        (
             "cold management discards a header capture error",
             Path("verification/hosted_mount_id_history.rs"),
             lambda text: replace_once(
                 text,
-                "    capture(root, component)\n}",
-                "    match capture(root, component) { Ok(header) => Ok(header), Err(_) => panic!(\"lost capture error\") }\n}",
+                "    capture(root, component, record)\n}",
+                "    match capture(root, component, record) { Ok(header) => Ok(header), Err(_) => panic!(\"lost capture error\") }\n}",
             ),
         ),
         (
@@ -54,8 +63,8 @@ def defects():
             Path("verification/hosted_mount_id_history.rs"),
             lambda text: replace_once(
                 text,
-                "    capture(root, component)\n}",
-                "    capture(root, root.commit)\n}",
+                "    capture(root, component, record)\n}",
+                "    capture(root, root.commit, record)\n}",
             ),
         ),
         (

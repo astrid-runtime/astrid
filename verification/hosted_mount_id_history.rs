@@ -628,22 +628,22 @@ struct ColdMountHeader<'a> {
 }
 
 fn capture_cold_mount_header<'a, Capture>(
-    root: crate::RootState, component: crate::ObjectId, capture: Capture,
+    root: crate::RootState, component: crate::ObjectId, record: &crate::ObjectRecord, capture: Capture,
     Ghost(capture_error): Ghost<String>, Ghost(overlay): Ghost<&'a crate::overlay::OverlayMap>,
 ) -> (out: Result<ColdMountHeader<'a>, String>)
-    where Capture: FnOnce(crate::RootState, crate::ObjectId) -> Result<ColdMountHeader<'a>, String>,
-    requires capture.requires((root, component)),
-        forall|value: ColdMountHeader<'a>| #[trigger] capture.ensures((root, component), Ok(value))
+    where Capture: FnOnce(crate::RootState, crate::ObjectId, &crate::ObjectRecord) -> Result<ColdMountHeader<'a>, String>,
+    requires capture.requires((root, component, record)),
+        forall|value: ColdMountHeader<'a>| #[trigger] capture.ensures((root, component, record), Ok(value))
             ==> value.root == root && value.component == component && value.overlay == overlay,
-        forall|error: String| #[trigger] capture.ensures((root, component), Err(error))
+        forall|error: String| #[trigger] capture.ensures((root, component, record), Err(error))
             ==> error == capture_error,
-    ensures capture.ensures((root, component), out),
+    ensures capture.ensures((root, component, record), out),
         match out {
             Ok(header) => header.root == root && header.component == component && header.overlay == overlay,
             Err(error) => error == capture_error,
         },
 {
-    capture(root, component)
+    capture(root, component, record)
 }
 
 fn read_cold_projected_watermark<'a, Read>(
@@ -716,11 +716,12 @@ fn retirement_receipt_binds_cold_management_lookup<'a, Capture, Read>(
     admissions: &[(u64, u128, u64, bool)],
     missing: String, revoke_missing: String, stale: String,
 ) -> (out: Result<(Result<u64, String>, Result<u64, String>), String>)
-    where Capture: FnOnce(crate::RootState, crate::ObjectId) -> Result<ColdMountHeader<'a>, String>,
+    where Capture: FnOnce(crate::RootState, crate::ObjectId, &crate::ObjectRecord) -> Result<ColdMountHeader<'a>, String>,
         Read: FnOnce(crate::RootState, crate::ObjectId, &[u8]) -> Result<Option<Vec<u8>>, String>,
     requires
         crate::hosted_recovered_roots::retained(roots, arena.0, arena.1, arena.2),
         vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
         roots.history@.contains_key(system) ==> {
             &&& roots.history@[system].0 == recovered_root
             &&& (crate::header_graph::state_edge(roots.records@[recovered_root.commit])
@@ -729,11 +730,11 @@ fn retirement_receipt_binds_cold_management_lookup<'a, Capture, Read>(
                 matches Some(edge) && edge.fields() == (b"kv"@, arena.4, crate::ReferenceKind::Owns))
         },
         component == arena.4,
-        capture.requires((recovered_root, component)),
-        forall|header: ColdMountHeader<'a>| #[trigger] capture.ensures((recovered_root, component), Ok(header))
+        capture.requires((recovered_root, component, &roots.records@[component])),
+        forall|header: ColdMountHeader<'a>| #[trigger] capture.ensures((recovered_root, component, &roots.records@[component]), Ok(header))
             ==> !capture_failed && header.root == recovered_root
                 && header.component == component && header.overlay == overlay,
-        forall|error: String| #[trigger] capture.ensures((recovered_root, component), Err(error))
+        forall|error: String| #[trigger] capture.ensures((recovered_root, component, &roots.records@[component]), Err(error))
             ==> capture_failed && error == capture_error,
         forall|key: &[u8]| key@ == crate::hosted_mount_generation::mount_watermark_address()
             ==> #[trigger] read.requires((recovered_root, component, key)),
@@ -748,7 +749,7 @@ fn retirement_receipt_binds_cold_management_lookup<'a, Capture, Read>(
                 | (((admissions@[i].1 >> 64) & 3) << 62)) == admissions@[i].0 as u128,
     ensures
         out.is_ok() ==> arena.1.contains_key(component)
-            && exists|header: ColdMountHeader<'a>| #[trigger] capture.ensures((recovered_root, component), Ok(header))
+            && exists|header: ColdMountHeader<'a>| #[trigger] capture.ensures((recovered_root, component, &roots.records@[component]), Ok(header))
                 && header.overlay == overlay,
         out.is_ok() ==> (roots.history@.get(system) matches Some(entry) && entry.0 == recovered_root),
         out.is_ok() && overlay.value_at(crate::hosted_mount_generation::mount_watermark_address()).is_none()
@@ -796,8 +797,11 @@ fn retirement_receipt_binds_cold_management_lookup<'a, Capture, Read>(
     }
     let key = crate::encoding::composite(b"system:control:mount-watermark", b"sequence-v1");
     assert(key@ == crate::hosted_mount_generation::mount_watermark_address());
-    let captured = capture_cold_mount_header(selected_root, component, capture, Ghost(capture_error), Ghost(overlay))?;
-    assert(capture.ensures((recovered_root, component), Ok(captured)));
+    let record = roots.records.get(&component).ok_or_else(String::new)?;
+    let captured = capture_cold_mount_header(
+        selected_root, component, record, capture, Ghost(capture_error), Ghost(overlay),
+    )?;
+    assert(capture.ensures((recovered_root, component, &roots.records@[component]), Ok(captured)));
     assert(captured.overlay == overlay);
     let observed = read_cold_projected_watermark(
         &captured, key.as_slice(), read, Ghost(checkpoint_row),
