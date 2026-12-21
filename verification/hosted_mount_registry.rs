@@ -298,4 +298,63 @@ fn installed_boot_registry_refuses_old_mount_management(
     refuse_absent_boot_management(lookup,missing)
 }
 
+/// Decode the startup watermark from the same System header that supplied the row.
+fn boot_watermark_from_captured_owner_point<H,Capture,Root,Read>(
+    system:u64,installed:crate::RootState,capture:Capture,root:Root,read:Read,
+) -> (out:Result<Option<(crate::RootState,(u64,u64))>,u8>)
+    where Capture:FnOnce(u64)->Result<H,u8>,Root:FnOnce(&H)->Option<crate::RootState>,
+        Read:FnOnce(&H,&[u8])->Result<Option<Vec<u8>>,u8>,
+    requires capture.requires((system,)),
+        forall|h:&H| #[trigger] capture.ensures((system,),Ok(*h)) ==> root.requires((h,)),
+        forall|h:&H,k:&[u8]| k@ == crate::hosted_mount_generation::mount_watermark_address()
+            ==> #[trigger] read.requires((h,k)),
+    ensures out matches Ok(Some((selected,floor))) ==> selected == installed
+        && exists|h:&H,k:&[u8],bytes:Vec<u8>|
+            #[trigger] capture.ensures((system,),Ok(*h))
+            && root.ensures((h,),Some(installed))
+            && k@ == crate::hosted_mount_generation::mount_watermark_address()
+            && #[trigger] read.ensures((h,k),Ok(Some(bytes)))
+            && crate::mount_watermark_codec::decoded_mount_watermark(bytes@) == Some(floor),
+{
+    let (namespace,key) = crate::mount_watermark_codec::mount_watermark_location();
+    let address = crate::encoding::composite(namespace,key);
+    let key = address.as_slice();
+    assert(key@ == crate::hosted_mount_generation::mount_watermark_address());
+    assert forall|h:&H| #[trigger] capture.ensures((system,),Ok(*h))
+        implies root.requires((h,)) && read.requires((h,key)) by {};
+    let point = crate::hot_lookup::read_captured_point(system,key,capture,root,read);
+    let ghost observed = point;
+    let (selected,floor) = crate::mount_watermark_codec::decode_rooted_observation(
+        point,254u8,
+        |row:Option<Vec<u8>>| -> (out:Result<Option<(u64,u64)>,u8>)
+            ensures out == match row {
+                None => Ok(None),
+                Some(bytes) => match crate::mount_watermark_codec::decoded_mount_watermark(bytes@) {
+                    Some(value) => Ok(Some(value)),
+                    None => Err(253),
+                },
+            },
+        {crate::mount_watermark_codec::decode_mount_watermark_observation(Ok(row),253u8)},
+    )?;
+    let Some(floor) = floor else {return Ok(None);};
+    if !crate::hot_lookup::same_root(selected,Some(installed)) {return Err(254);}
+    proof {
+        assert(observed is Ok);
+        let (r,row) = observed->Ok_0;
+        assert(r == Some(installed));
+        let bytes = row->Some_0;
+        let h = choose|h:&H| #[trigger] capture.ensures((system,),Ok(*h))
+            && root.ensures((h,),r) && read.ensures((h,key),Ok(row));
+        assert(read.ensures((h,key),Ok(Some(bytes))));
+        assert(crate::mount_watermark_codec::decoded_mount_watermark(bytes@) == Some(floor));
+        assert(exists|h:&H,k:&[u8],bytes:Vec<u8>|
+            #[trigger] capture.ensures((system,),Ok(*h))
+            && root.ensures((h,),Some(installed))
+            && k@ == crate::hosted_mount_generation::mount_watermark_address()
+            && #[trigger] read.ensures((h,k),Ok(Some(bytes)))
+            && crate::mount_watermark_codec::decoded_mount_watermark(bytes@) == Some(floor));
+    }
+    Ok(Some((installed,floor)))
+}
+
 }
