@@ -454,6 +454,7 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
     custody: u64, home: u64, inspection: Result<(),u8>, listener: Result<u64,u8>,
     claimed: bool, configured: Result<(),u8>, no_listener: u8,
     capture: Capture, root: Root, read: Read, old_id: &u128,
+    actual_topic: &str, expected_topic: &str, requested: u128, wrong_route: u8,
 ) -> (out: Result<(Option<(crate::RootState,(u64,u64))>,Option<u64>),u8>)
     where Capture: FnOnce(u64) -> Result<H,u8>,
         Root: FnOnce(&H) -> Option<crate::RootState>,
@@ -473,6 +474,7 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
             ==> out == Err(252u8),
         out matches Ok((watermark,row)) ==> row.is_none() && inspection.is_ok() && listener.is_ok()
             && claimed && configured.is_ok()
+            && actual_topic@ == expected_topic@ && requested == *old_id
             && (recovery matches Ok(store) && store.roots@.contains_key(system)
             && (watermark matches Some((selected,floor)) ==> store.history@.contains_key(system)
             && selected == store.history@[system].0
@@ -509,9 +511,14 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
         |selected: RecoveredAuthority, _: u64, _: (), _: ()|
             -> (out: Result<(RecoveredWatermark,Option<u64>),u8>)
             requires selected == installed,
-            ensures out == Ok((selected.2,None)),
+            ensures out == if actual_topic@ == expected_topic@ && requested == *old_id {
+                Ok((selected.2,None))
+            } else { Err(wrong_route) },
         {
-            first_lookup_on_fresh_authority(selected,old_id)
+            let Ok(mount_id) = crate::admin_request_route::select(actual_topic,expected_topic,requested)
+                else { return Err(wrong_route); };
+            if mount_id != *old_id { return Err(wrong_route); }
+            first_lookup_on_fresh_authority(selected,&mount_id)
         },
     );
     lookup

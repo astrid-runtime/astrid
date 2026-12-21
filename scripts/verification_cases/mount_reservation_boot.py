@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "retired mount lookup accepts a request routed under another topic",
+            Path("verification/hosted_mount_registry.rs"),
+            lambda text: replace_once(
+                text,
+                "crate::admin_request_route::select(actual_topic,expected_topic,requested)",
+                "crate::admin_request_route::select(expected_topic,expected_topic,requested)",
+            ),
+        ),
+        (
             "boot registry observation substitutes a different requested mount key",
             Path("verification/hosted_mount_registry.rs"),
             lambda text: replace_once(
@@ -21,8 +30,8 @@ def defects():
             Path("verification/hosted_mount_registry.rs"),
             lambda text: replace_once(
                 text,
-                "            first_lookup_on_fresh_authority(selected,old_id)",
-                "            first_lookup_on_fresh_authority((selected.0,selected.1,None),old_id)",
+                "            first_lookup_on_fresh_authority(selected,&mount_id)",
+                "            first_lookup_on_fresh_authority((selected.0,selected.1,None),&mount_id)",
             ),
         ),
         (
