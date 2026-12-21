@@ -416,7 +416,7 @@ pub(super) fn native_mount_revocation_receipt<I, V>(
                     },
                 },
         {
-            acknowledged_mount_registry_cleanup(selected,current,replaced,cleanup,removed,absent,removal_error)
+            acknowledged_mount_registry_cleanup(selected,current,replaced,cleanup,removed,absent,removal_error,(lease,String::new()))
         },
     )
 }
@@ -424,19 +424,19 @@ pub(super) fn native_mount_revocation_receipt<I, V>(
 /// Keep the acknowledged identity through the exact locked registry protocol.
 pub(super) fn acknowledged_mount_registry_cleanup<I>(
     selected:(I,u64),current:Option<u64>,replaced:String,cleanup:Result<(),String>,
-    removed:bool,absent:bool,removal_error:String,
+    removed:bool,absent:bool,removal_error:String,registry_guard:(u64,String),
 ) -> (out:Result<I,String>)
-    ensures out == match current {
+    ensures out == if registry_guard.0 != selected.1 {Err(registry_guard.1)} else { match current {
         None => Ok(selected.0),
         Some(other) if other != selected.1 => Err(replaced),
         Some(_) => match cleanup {
             Err(error) => Err(error),
             Ok(()) => if removed && absent {Ok(selected.0)} else {Err(removal_error)},
         },
-    },
+    } },
 {
     use crate::mount_retirement::{RegistryObservation,confirm_locked_registry_retirement,
-        observe_locked_cleanup_and_acknowledge};
+        cleanup_under_owning_registry_guard};
     let (confirmed, retired) = selected;
     let ghost id = confirmed;
     let lease = retired;
@@ -471,7 +471,12 @@ pub(super) fn acknowledged_mount_registry_cleanup<I>(
             || -> (error: String) ensures error == expected_error { removal_error.clone() },
         )
     };
-    observe_locked_cleanup_and_acknowledge(&lease, &lease, confirmed, &retired, observe, replaced, clean, remove)
+    let (guard, foreign) = registry_guard;
+    let ghost wrong_guard = foreign;
+    cleanup_under_owning_registry_guard(guard == lease,&lease,&guard,confirmed,&retired,
+        observe,replaced,clean,remove,
+        |key:&I| -> (error:String) requires *key == id, ensures error == wrong_guard, {foreign},
+    )
 }
 
 // Closing before backend admission rejects entry even with a retained lease.
