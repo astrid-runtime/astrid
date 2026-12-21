@@ -265,11 +265,32 @@ async fn signed_socket(
 
 async fn require_closed(mut socket: astrid_core::local_transport::LocalStream) {
     use tokio::io::AsyncReadExt;
-    let mut byte = [0];
-    let read = tokio::time::timeout(std::time::Duration::from_secs(5), socket.read(&mut byte))
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut length = [0; 4];
+    let read = tokio::time::timeout_at(deadline, socket.read(&mut length[..1]))
         .await
-        .expect("the established device connection must close before daemon termination");
-    assert_eq!(read.unwrap(), 0);
+        .expect("the established device connection must close before daemon termination")
+        .expect("read from the established device connection");
+    if read == 0 {
+        return;
+    }
+    let diagnostic = tokio::time::timeout_at(deadline, async {
+        socket.read_exact(&mut length[1..]).await?;
+        let bytes = u32::from_be_bytes(length) as usize;
+        if bytes > 2 * 1024 * 1024 {
+            return Ok(format!("invalid frame length {bytes}"));
+        }
+        let mut payload = vec![0; bytes];
+        socket.read_exact(&mut payload).await?;
+        let frame = serde_json::from_slice::<serde_json::Value>(&payload).ok();
+        let topic = frame
+            .as_ref()
+            .and_then(|frame| frame["topic"].as_str())
+            .unwrap_or("<unrecognized>");
+        Ok::<_, std::io::Error>(format!("frame topic {topic:?}, {bytes} bytes"))
+    })
+    .await;
+    panic!("expected EOF after revocation, received data: {diagnostic:?}");
 }
 
 #[test]
