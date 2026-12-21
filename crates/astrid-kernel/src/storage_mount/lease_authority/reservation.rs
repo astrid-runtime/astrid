@@ -11,6 +11,22 @@ pub(crate) fn admits_registry_guard(same_registry: bool) -> (admitted: bool)
 }
 
 
+/// Bind the writer to the same table and guard that passed the identity check.
+pub(crate) fn bind_registry_writer<Table, Guard, Writer, Bind>(
+    table: Table, guard: Guard, same_registry: bool, bind: Bind,
+) -> (writer: Option<Writer>)
+    where Bind: FnOnce(Table, Guard) -> Writer,
+    requires same_registry ==> bind.requires((table, guard)),
+    ensures writer.is_some() == same_registry,
+        writer matches Some(selected) ==> bind.ensures((table, guard), selected),
+{
+    if admits_registry_guard(same_registry) {
+        Some(bind(table, guard))
+    } else {
+        None
+    }
+}
+
 pub(crate) enum Reservation<R> { Preparing(R), Closed }
 
 /// Reserve an ID only if neither registry has it. Query the live registry

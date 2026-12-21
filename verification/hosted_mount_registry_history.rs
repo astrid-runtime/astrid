@@ -611,6 +611,29 @@ fn record_mount_publication<Table, L, Insert>(
     Ghost(before.insert(*key, *lease))
 }
 
+// Use the same binding as the native borrowed writer. A matching guard
+// retains its exact table, while a foreign guard cannot reach publication.
+fn publish_mount_under_owning_guard(
+    table: u64, guard: u64, owning_guard: u64, key: u128, allocation: u64,
+) -> (out: Option<(u64, u64, u128, u64)>)
+    ensures out == if guard == owning_guard { Some((table, guard, key, allocation)) } else { None },
+{
+    let binding = crate::mount_reservation::bind_registry_writer(
+        table, guard, guard == owning_guard,
+        |selected: u64, held: u64| -> (writer: (u64, u64)) ensures writer == (selected, held)
+        { (selected, held) },
+    )?;
+    let mut receipt = None;
+    crate::mount_reservation::publish_live_row(
+        (binding, &mut receipt), &key, &allocation,
+        |(writer, receipt): ((u64, u64), &mut Option<(u64, u64, u128, u64)>),
+            selected: &u128, lease: &u64|
+            ensures *final(receipt) == Some((writer.0, writer.1, *selected, *lease)),
+        { *receipt = Some((writer.0, writer.1, *selected, *lease)); },
+    );
+    receipt
+}
+
 // Bind removal to both the owning reservation lock and the selected row.
 fn registry_remove_under_owning_guard(
     registry: u64, held_registry: u64,

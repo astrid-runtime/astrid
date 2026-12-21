@@ -51,10 +51,13 @@ impl LiveMounts {
         &'a self,
         reservations: &'a mut ReservationGuard<'_>,
     ) -> Option<(&'a mut Reservations, LiveMountWriter<'a>)> {
-        if !self.owns_guard(reservations) {
-            return None;
-        }
-        Some((reservations, LiveMountWriter { table: self }))
+        let same_registry = reservations.belongs_to(&self.reservations);
+        super::lease_authority::reservation::bind_registry_writer(
+            self,
+            reservations,
+            same_registry,
+            |table, guard| (&mut **guard, LiveMountWriter { table }),
+        )
     }
 
     pub(super) fn remove_selected(
