@@ -3,6 +3,9 @@ use vstd::prelude::*;
 use vstd::string::StringSliceAdditionalSpecFns;
 use crate::hosted_mount_restart_policy::{RestartGroupView,RestartMountPolicy};
 
+#[path = "../crates/astrid-capsule/src/profile_cache/policy_snapshot.rs"]
+mod profile_policy_snapshot;
+
 verus! {
 
 /// A returned row confirms removal only for the requested key and allocation.
@@ -693,9 +696,21 @@ fn admit_restart_mount(
             ensures valid == restart_binding_matches(expected,admission.before_policy@.get(*alias)),
         { restart_uid_is_bound(&admission.before_policy,alias,expected) },
     ) { return Err(admission.denied); }
-    let Some(profile) = admission.profiles.get(&caller) else { return Err(admission.denied); };
-    let (profile,groups) = crate::profile_policy_snapshot::bind_profile_groups(
-        profile,
+    let Some(profile) = profile_policy_snapshot::snapshot_cached_profile(
+        &admission.profiles,&caller,
+        |held: &std::collections::BTreeMap<u64,&RestartProfile<'_>>, alias: &u64|
+            -> (out: Option<&&RestartProfile<'_>>)
+            requires held == &admission.profiles, *alias == caller,
+            ensures held@.get(*alias) == match out { Some(value) => Some(*value), None => None },
+        { held.get(alias) },
+        |found: &&RestartProfile<'_>| -> (retained: &RestartProfile<'_>)
+            ensures retained == *found,
+        { *found },
+        Ghost(admission.profiles@.get(caller)),
+        Ghost(|selected: &RestartProfile<'_>,retained: &RestartProfile<'_>| selected == retained),
+    ) else { return Err(admission.denied); };
+    let (profile,groups) = profile_policy_snapshot::bind_profile_groups(
+        &profile,
         |resolved: &&RestartProfile<'_>| -> (retained: &RestartProfile<'_>)
             ensures retained == *resolved,
         { *resolved },

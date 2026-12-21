@@ -337,8 +337,15 @@ impl PrincipalProfileCache {
                 .state
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(profile) = state.profiles.get(principal) {
-                break snapshot(profile);
+            if let Some(value) = policy_snapshot::snapshot_cached_profile(
+                &*state,
+                principal,
+                |held, caller| held.profiles.get(caller),
+                &snapshot,
+                vstd::prelude::Ghost::assume_new(),
+                vstd::prelude::Ghost::assume_new(),
+            ) {
+                break value;
             }
             drop(state);
             let load = self.begin_load(principal);

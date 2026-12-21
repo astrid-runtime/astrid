@@ -8,6 +8,16 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart policy cache snapshot loses the selected profile observation",
+            Path("crates/astrid-capsule/src/profile_cache/policy_snapshot.rs"),
+            lambda text: replace_once(
+                text,
+                "        out matches Some(value) ==> projects(selected.unwrap(),value),",
+                "        true,",
+            ),
+            Path("verification/hosted_mount_registry.rs"),
+        ),
+        (
             "restart policy snapshot loses the group observation from the cache callback",
             Path("crates/astrid-capsule/src/profile_cache/policy_snapshot.rs"),
             lambda text: replace_once(
