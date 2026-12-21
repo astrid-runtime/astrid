@@ -426,10 +426,8 @@ pub(super) fn read_retained_resident<Members,Projection,Check>(
 {
     let ghost before = objects@;
     let result = crate::resident::visit(owner,id,partitions,objects,clock,recency,check);
-    assert forall|key:ObjectId| #[trigger] objects@.contains_key(key)
-        && recovered.records@.contains_key(key) implies
-        objects@[key].record.same_contents(&recovered.records@[key]) by {
-        assert(before.contains_key(key));
+    proof {
+        crate::resident::preserve_surviving_contents(before,objects@,recovered.records@);
     }
     result
 }

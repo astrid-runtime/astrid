@@ -411,12 +411,50 @@ pub(super) fn install<M>(objects:&mut BTreeMap<ObjectId,CachedObject<M>>,id:Obje
     objects.insert(id,CachedObject {record,weight,last_access:tick,principals:members});
 }
 
+/// Borrow only the membership field of the selected physical record.
+pub(super) fn membership_mut<M>(objects:&mut BTreeMap<ObjectId,CachedObject<M>>,id:ObjectId)
+    -> (out:Option<(u64,&mut M)>)
+    requires btree_map_inv(old(objects)),obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
+    ensures btree_map_inv(final(objects)),
+        final(objects)@.dom() == old(objects)@.dom(),
+        forall|key:ObjectId| #[trigger] final(objects)@.contains_key(key) ==>
+            final(objects)@[key].record == old(objects)@[key].record,
+        match out {
+            None => !old(objects)@.contains_key(id) && final(objects)@ == old(objects)@,
+            Some((tick,members)) => old(objects)@.contains_key(id)
+                && tick == old(objects)@[id].last_access
+                && *members == old(objects)@[id].principals
+                && final(objects)@ == old(objects)@.insert(id,CachedObject {
+                    principals:*final(members),..old(objects)@[id]
+                }),
+        },
+{
+    let entry = objects.get_mut(&id)?;
+    Some((entry.last_access,&mut entry.principals))
+}
+
 /// Cached rows that overlap a retained catalog preserve its immutable contents.
 pub(super) open spec fn agrees_with<M>(
     objects:Map<ObjectId,CachedObject<M>>, retained:Map<ObjectId,ObjectRecord>,
 ) -> bool {
     forall|id:ObjectId| #[trigger] objects.contains_key(id) && retained.contains_key(id) ==>
         objects[id].record.same_contents(&retained[id])
+}
+
+/// Eviction and recency or membership updates can only retain or drop records.
+pub(super) proof fn preserve_surviving_contents<M>(
+    before:Map<ObjectId,CachedObject<M>>, after:Map<ObjectId,CachedObject<M>>,
+    retained:Map<ObjectId,ObjectRecord>,
+)
+    requires agrees_with(before,retained),
+        forall|key:ObjectId| #[trigger] after.contains_key(key) ==>
+            before.contains_key(key) && after[key].record == before[key].record,
+    ensures agrees_with(after,retained),
+{
+    assert forall|key:ObjectId| #[trigger] after.contains_key(key)
+        && retained.contains_key(key) implies after[key].record.same_contents(&retained[key]) by {
+        assert(before.contains_key(key));
+    }
 }
 
 pub(super) proof fn install_preserves_contents<M>(

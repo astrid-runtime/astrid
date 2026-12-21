@@ -643,20 +643,20 @@ where
             return false;
         }
         let principal_key = self.principal_key(principal);
-        let Some(physical) = self.entries.get_mut(&object) else {
+        let Some((tick, members)) = resident::membership_mut(&mut self.entries, object) else {
             return false;
         };
         resident::attach(
             principal_key,
             object,
             weight,
-            physical.last_access,
+            tick,
             BTreeMap::new(),
             |principal, object, weight, tick, projections| {
                 let partition = self.principals.entry(principal).or_default();
                 resident::charge_attachment(partition, object, weight, tick, projections);
             },
-            |principal| physical.principals.insert(principal),
+            |principal| members.insert(principal),
         );
         (self.resident_association_bytes, self.resident_associations) =
             resident::charge_association(
@@ -863,10 +863,11 @@ where
         {
             self.principals.remove(principal);
         }
-        let remove_physical = self.entries.get_mut(&object).is_some_and(|entry| {
-            entry.principals.remove(principal);
-            entry.principals.is_empty()
-        });
+        let remove_physical =
+            resident::membership_mut(&mut self.entries, object).is_some_and(|(_, members)| {
+                members.remove(principal);
+                members.is_empty()
+            });
         if remove_physical {
             self.remove_physical(object);
         }
