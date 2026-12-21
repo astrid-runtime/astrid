@@ -6,6 +6,7 @@ verus! {
 pub(super) struct ColdMountHeader<'a> {
     pub(super) root: crate::RootState,
     pub(super) component: crate::ObjectId,
+    pub(super) tree: Option<crate::ObjectId>,
     pub(super) overlay: &'a crate::overlay::OverlayMap,
 }
 
@@ -171,21 +172,45 @@ pub(super) fn replay_cold_mount_projection<'a,S,B,V,E,M,I,K,W,A>(
     crate::projection_recovery::replay_chain(owner,component,chain,measure,start,apply)
 }
 
+pub(super) fn retain_replayed_projection<T,E>(result: Result<T,E>, replay_error: String)
+    -> (out: Result<T,String>)
+    ensures match result {
+        Ok(projection) => out == Ok(projection),
+        Err(_) => out == Err(replay_error),
+    },
+{
+    match result {
+        Ok(projection) => Ok(projection),
+        Err(_) => Err(replay_error),
+    }
+}
+
+pub(super) fn capture_replayed_mount_header<'a,B>(
+    root: crate::RootState, component: crate::ObjectId,
+    projection: &'a crate::memo_projection::Projection<B>,
+) -> (out: ColdMountHeader<'a>)
+    requires projection.head == Some(component),
+    ensures out.root == root, out.component == component, out.tree == projection.tree,
+        out.overlay == &projection.overlay,
+{
+    ColdMountHeader { root, component, tree: projection.tree, overlay: &projection.overlay }
+}
+
 pub(super) fn read_cold_projected_watermark<'a, Read>(
     header: &'a ColdMountHeader<'a>,
     key: &[u8], read: Read, Ghost(checkpoint_row): Ghost<Result<Option<Vec<u8>>, String>>,
 ) -> (out: Result<Option<Vec<u8>>, String>)
-    where Read: FnOnce(crate::RootState, crate::ObjectId, &[u8]) -> Result<Option<Vec<u8>>, String>,
+    where Read: FnOnce(crate::RootState, crate::ObjectId, Option<crate::ObjectId>, &[u8]) -> Result<Option<Vec<u8>>, String>,
     requires
         key@ == crate::hosted_mount_generation::mount_watermark_address(),
-        forall|address: &[u8]| address@ == key@ ==> #[trigger] read.requires((header.root, header.component, address)),
+        forall|address: &[u8]| address@ == key@ ==> #[trigger] read.requires((header.root, header.component, header.tree, address)),
         forall|address: &[u8], observed: Result<Option<Vec<u8>>, String>|
-            address@ == key@ && #[trigger] read.ensures((header.root, header.component, address), observed)
+            address@ == key@ && #[trigger] read.ensures((header.root, header.component, header.tree, address), observed)
                 ==> observed == checkpoint_row,
     ensures
         restart_row_bytes(out) == projected_restart_row(header.overlay, checkpoint_row),
         header.overlay.value_at(key@).is_none() ==> exists|address: &[u8]| address@ == key@
-            && #[trigger] read.ensures((header.root, header.component, address), out),
+            && #[trigger] read.ensures((header.root, header.component, header.tree, address), out),
 {
     let select_overlay = |captured: &'a ColdMountHeader<'a>| -> (rows: &'a crate::overlay::OverlayMap)
         requires captured == header,
@@ -195,8 +220,8 @@ pub(super) fn read_cold_projected_watermark<'a, Read>(
         -> (out: Result<Option<Vec<u8>>, String>)
         requires captured == header,
             address@ == crate::hosted_mount_generation::mount_watermark_address(),
-        ensures read.ensures((header.root, header.component, address), out),
-    { read(captured.root, captured.component, address) };
+        ensures read.ensures((header.root, header.component, header.tree, address), out),
+    { read(captured.root, captured.component, captured.tree, address) };
     let observed = crate::related_selection::read_captured_projection(
         header, key, select_overlay, checkpoint,
     );
@@ -210,7 +235,7 @@ pub(super) fn read_cold_projected_watermark<'a, Read>(
             };
         assert(rows == header.overlay);
         if rows.value_at(key@).is_none() {
-            assert(read.ensures((header.root, header.component, key), observed));
+            assert(read.ensures((header.root, header.component, header.tree, key), observed));
             assert(observed == checkpoint_row);
         }
         assert(restart_row_bytes(observed) == projected_restart_row(header.overlay, checkpoint_row));

@@ -70,21 +70,20 @@ def defects():
         ),
         (
             "cold management panics on a recovered projection replay error",
-            Path("verification/hosted_mount_id_history.rs"),
+            Path("verification/hosted_mount_cold_header.rs"),
             lambda text: replace_once(
                 text,
-                "        Err(_) => return Err(replay_error),",
+                "        Err(_) => Err(replay_error),",
                 '        Err(_) => panic!("lost replay error"),',
             ),
         ),
         (
-            "cold management replaces the replayed overlay with an empty overlay",
-            Path("verification/hosted_mount_id_history.rs"),
+            "cold management substitutes the checkpoint address in the replayed header",
+            Path("verification/hosted_mount_cold_header.rs"),
             lambda text: replace_once(
                 text,
-                "    let captured = ColdMountHeader { root: selected_root, component, overlay: &projection.overlay };",
-                "    let empty = crate::overlay::OverlayMap::empty();\n"
-                "    let captured = ColdMountHeader { root: selected_root, component, overlay: &empty };",
+                "    ColdMountHeader { root, component, tree: projection.tree, overlay: &projection.overlay }",
+                "    ColdMountHeader { root, component, tree: Some(component), overlay: &projection.overlay }",
             ),
         ),
         (
@@ -103,8 +102,8 @@ def defects():
             Path("verification/hosted_mount_cold_header.rs"),
             lambda text: replace_once(
                 text,
-                "    { read(captured.root, captured.component, address) };",
-                "    { read(captured.root, captured.root.commit, address) };",
+                "    { read(captured.root, captured.component, captured.tree, address) };",
+                "    { read(captured.root, captured.root.commit, captured.tree, address) };",
             ),
         ),
         (
