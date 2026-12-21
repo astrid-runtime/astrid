@@ -513,7 +513,7 @@ fn finish_selected_live_mount_reply<S,V1,V2>(
 // It cannot use the retired connection to finish this reply.
 fn replacement_mount_refusal_uses_only_its_fresh_stream<V1,V2>(
     gate:&mut State, deadline:crate::storage_callback::IdleDeadline<u64>,
-    connection:u64, stream:u64, retired:u64, replacement:u64,
+    accepted:crate::hosted_mount_listener::AcceptedMountStream, retired:u64, replacement:u64,
     request:String, operation:crate::storage_filesystem::StorageFilesystemOperationV1,
     credential:u64, digest:[u8; 32], previous:u64, previous_digest:[u8; 32],
     version:crate::mount_wire_reply::StorageFilesystemReplyVersion,
@@ -530,12 +530,13 @@ fn replacement_mount_refusal_uses_only_its_fresh_stream<V1,V2>(
         forall|frame:crate::mount_wire_reply::StorageFilesystemResponseV1| #[trigger] v1.requires((frame,)),
         forall|frame:crate::mount_wire_reply::StorageFilesystemResponseV2| #[trigger] v2.requires((frame,)),
     ensures
-        connection == retired ==> (out.0 matches Ok(None))
+        accepted.binding().1 == retired ==> (out.0 matches Ok(None))
             && out.1@ == Seq::<u8>::empty() && out.2@ == 0,
-        out.0 matches Ok(Some((selected,lease))) ==> selected == stream
-            && lease == replacement && connection == replacement,
+        out.0 matches Ok(Some((selected,lease))) ==> selected == accepted.binding().0
+            && lease == replacement && accepted.binding().1 == replacement,
         out.1@.len() == crate::hosted_mount_reply::reply_progress(writes@,out.2@),
 {
+    let (stream, connection) = accepted.into_parts();
     let (issuing, reply) = crate::lease_model::replacement_mount_replies_to_old_credential_with_exact_refusal(
         request,replacement,operation,credential,digest,previous,previous_digest,version,
     );

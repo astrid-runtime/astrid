@@ -449,6 +449,48 @@ fn connection_task_requires_exact_lease<T, Start>(
     )
 }
 
+// Bind the accepted stream at the same handoff that checks its permit.
+pub(super) struct AcceptedMountStream {
+    stream: u64,
+    lease: u64,
+}
+
+impl AcceptedMountStream {
+    pub(super) closed spec fn binding(self) -> (u64, u64) {
+        (self.stream, self.lease)
+    }
+
+    pub(super) fn into_parts(self) -> (bound: (u64, u64))
+        ensures bound == self.binding(),
+    {
+        (self.stream, self.lease)
+    }
+}
+
+pub(super) fn bind_accepted_mount_stream(
+    kernel: Option<u64>, stream: u64, lease: u64, permit: Option<u64>,
+) -> (bound: Option<AcceptedMountStream>)
+    ensures
+        bound.is_some() == (kernel.is_some() && permit == Some(lease)),
+        bound matches Some(selected) ==> selected.binding() == (stream, lease),
+{
+    let admitted = crate::mount_retirement::handoff_connection(
+        kernel, stream, || -> (out: Option<u64>) ensures out == permit { permit },
+        |unused: u64| requires unused == stream {},
+    )?;
+    assert(permit == Some(admitted.2));
+    crate::mount_retirement::start_connection(
+        admitted, lease,
+        |held: &u64, selected: &u64| -> (matched: bool) ensures matched == (*held == *selected) {
+            *held == *selected
+        },
+        |_kernel: u64, lease: u64, stream: u64, _permit: u64| -> (selected: AcceptedMountStream)
+            ensures selected.binding() == (stream, lease),
+        { AcceptedMountStream { stream, lease } },
+        |_, _| (),
+    )
+}
+
 // The transport and permit used at orderly exit come from the same admission.
 fn admitted_connection_closes_its_stream_before_releasing_its_permit(
     kernel: u64, stream: u64, permit: u64,
