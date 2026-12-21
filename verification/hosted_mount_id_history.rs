@@ -4,7 +4,7 @@ use vstd::prelude::*;
 use vstd::std_specs::hash::hash_map_inv;
 
 use crate::hosted_mount_cold_header::{
-    capture_replayed_mount_header, read_cold_projected_watermark, replay_cold_mount_projection,
+    capture_replayed_mount_header, observe_cold_mount_watermark, replay_cold_mount_projection,
     read_retained_mount_component, retain_replayed_projection, walk_retained_projection,
 };
 
@@ -731,21 +731,17 @@ fn retirement_receipt_binds_cold_management_lookup(
     );
     let (projection, _) = retain_replayed_projection(replayed, replay_error)?;
     let captured = capture_replayed_mount_header(selected_root, component, &projection);
-    let observed = read_cold_projected_watermark(
+    let point = observe_cold_mount_watermark(
         &captured, key.as_slice(), roots, version, chunked, crate::composite_validation::check, chunk, checkpoint_error,
     );
-    let point = match observed {
-        Ok(row) => Ok((Some(captured.root), row)),
-        Err(error) => Err(error),
-    };
     let result = crate::hosted_mount_boot_recovery::cold_lookup_from_projected_row(
         point, recovered_root, missing_root, retired, retired_sequence, namespace, recovered, admissions,
         missing_row, malformed_row, inconsistent_row, missing, revoke_missing, stale,
     );
     proof {
         if result.is_ok() {
-            assert(observed matches Ok(Some(bytes)) && decoded_mount_watermark(bytes@) == Some((namespace,recovered)));
-            let bytes = observed->Ok_0->Some_0;
+            assert(point matches Ok((_,Some(bytes))) && decoded_mount_watermark(bytes@) == Some((namespace,recovered)));
+            let bytes = point->Ok_0.1->Some_0;
             if projection.overlay.value_at(key@).is_none() {
                 crate::hosted_mount_cold_header::forget_chunk_adapter(
                     roots,key@,version,chunked,crate::composite_validation::check,chunk,maximum,bytes,

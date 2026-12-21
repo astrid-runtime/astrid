@@ -706,4 +706,51 @@ pub(super) fn read_cold_projected_watermark<'a,F,Chunk>(
     observed
 }
 
+/// The native point-read helper pairs the watermark with its captured root.
+pub(super) fn observe_cold_mount_watermark<'a,F,Chunk>(
+    header: &'a ColdMountHeader<'a>, key: &[u8],
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>,
+    version: crate::ObjectFormatVersion, chunked: crate::ObjectFormatVersion,
+    validate: F, chunk: Chunk, checkpoint_error: String,
+) -> (out: Result<(Option<crate::RootState>,Option<Vec<u8>>),String>)
+    where F: Fn(&[u8]) -> Result<(), ()> + Copy,
+        Chunk: FnOnce(crate::ObjectId,u64,&crate::ObjectRecord) -> Result<Vec<u8>, ()>,
+    requires key@ == crate::hosted_mount_generation::mount_watermark_address(),
+        vstd::std_specs::btree::btree_map_inv(&recovered.records),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        forall|address: &[u8]| #[trigger] validate.requires((address,)),
+        forall|id: crate::ObjectId,n: u64,r: &crate::ObjectRecord| #[trigger] chunk.requires((id,n,r)),
+    ensures out matches Ok((root,row)) ==> root == Some(header.root)
+        && match header.overlay.value_at(key@) {
+            Some(None) => row.is_none(),
+            Some(Some(value)) => row matches Some(bytes) && bytes@ == value@,
+            None => (header.tree.is_none() ==> row.is_none())
+                && (row matches Some(bytes) ==> header.tree.is_some()
+                    && retained_checkpoint_bytes(recovered,key@,version,chunked,validate,chunk,bytes)),
+        },
+{
+    let root = |captured: &&ColdMountHeader<'a>| -> (out: Option<crate::RootState>)
+        ensures out == Some(captured.root),
+    { Some(captured.root) };
+    let read = |captured: &&'a ColdMountHeader<'a>, address: &[u8]|
+        -> (out: Result<Option<Vec<u8>>,String>)
+        requires address@ == key@,
+            vstd::std_specs::btree::btree_map_inv(&recovered.records),
+            vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+            forall|key: &[u8]| #[trigger] validate.requires((key,)),
+            forall|id: crate::ObjectId,n: u64,r: &crate::ObjectRecord| #[trigger] chunk.requires((id,n,r)),
+        ensures out matches Ok(row) ==> match captured.overlay.value_at(address@) {
+            Some(None) => row.is_none(),
+            Some(Some(value)) => row matches Some(bytes) && bytes@ == value@,
+            None => (captured.tree.is_none() ==> row.is_none())
+                && (row matches Some(bytes) ==> captured.tree.is_some()
+                    && retained_checkpoint_bytes(recovered,address@,version,chunked,validate,chunk,bytes)),
+        },
+    {
+        read_cold_projected_watermark(*captured,address,recovered,version,chunked,validate,chunk,checkpoint_error)
+    };
+    let observed = crate::hot_lookup::observe_point(&header,key,root,read);
+    observed
+}
+
 }
