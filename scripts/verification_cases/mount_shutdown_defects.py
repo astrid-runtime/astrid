@@ -41,6 +41,15 @@ def defects():
             ),
         ),
         (
+            "cold management substitutes a root when recovery has no System root",
+            Path("verification/hosted_mount_id_history.rs"),
+            lambda text: replace_once(
+                text,
+                "    let selected_root = *roots.roots.get(&system).ok_or(missing_root)?;",
+                "    let selected_root = recovered_root;",
+            ),
+        ),
+        (
             "cold management reads an unrelated recovered watermark key",
             Path("verification/hosted_mount_id_history.rs"),
             lambda text: replace_once(

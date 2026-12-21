@@ -612,7 +612,8 @@ fn retirement_receipt_binds_cold_management_lookup<Read>(
     drain_error: String, replaced: String, cleanup: Result<(), String>,
     removed: bool, absent: bool, removal_error: String,
     retired_sequence: u64, namespace: u64, recovered: u64,
-    recovered_root: crate::RootState, read: Read,
+    roots: &crate::hosted_recovered_roots::Loaded<u64>, system: u64,
+    recovered_root: crate::RootState, missing_root: String, read: Read,
     Ghost(recovered_row): Ghost<Result<Option<Vec<u8>>, String>>,
     missing_row: String, malformed_row: String, inconsistent_row: String,
     admissions: &[(u64, u128, u64, bool)],
@@ -620,6 +621,13 @@ fn retirement_receipt_binds_cold_management_lookup<Read>(
 ) -> (out: Result<(Result<u64, String>, Result<u64, String>), String>)
     where Read: FnOnce(crate::RootState, Vec<u8>) -> Result<Option<Vec<u8>>, String>,
     requires
+        vstd::std_specs::btree::btree_map_inv(&roots.roots),
+        vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+        roots.roots@.get(system) == match roots.history@.get(system) {
+            Some(entry) => Some(entry.0),
+            None => None,
+        },
+        roots.roots@.contains_key(system) ==> roots.roots@[system] == recovered_root,
         forall|key: Vec<u8>| key@ == crate::hosted_mount_generation::mount_watermark_address()
             ==> #[trigger] read.requires((recovered_root, key)),
         forall|key: Vec<u8>, observed: Result<Option<Vec<u8>>, String>|
@@ -632,21 +640,25 @@ fn retirement_receipt_binds_cold_management_lookup<Read>(
             && ((admissions@[i].1 & 0x3fff_ffff_ffff_ffff)
                 | (((admissions@[i].1 >> 64) & 3) << 62)) == admissions@[i].0 as u128,
     ensures
-        out.is_ok() ==> exists|key: Vec<u8>|
-            key@ == crate::hosted_mount_generation::mount_watermark_address()
-            && #[trigger] read.ensures((recovered_root, key), recovered_row),
+        out.is_ok() ==> (roots.history@.get(system) matches Some(entry) && entry.0 == recovered_root)
+            && exists|key: Vec<u8>| key@ == crate::hosted_mount_generation::mount_watermark_address()
+                && #[trigger] read.ensures((recovered_root, key), recovered_row),
         if callbacks.parts() != (true, 0usize) || connections.parts() != (true, 0usize)
             || !callback_matches || !connection_matches || !endpoint_matches || exit.is_ok()
             || listener != lease {
             out == Err(drain_error)
         } else {
             match current {
-                None => out == restart_lookup_outcome(recovered_row, namespace, recovered, missing_row, malformed_row, inconsistent_row, missing, revoke_missing),
+                None => out == if roots.history@.contains_key(system) {
+                    restart_lookup_outcome(recovered_row, namespace, recovered, missing_row, malformed_row, inconsistent_row, missing, revoke_missing)
+                } else { Err(missing_root) },
                 Some(other) if other != lease => out == Err(replaced),
                 Some(_) => match cleanup {
                     Err(error) => out == Err(error),
                     Ok(()) => if removed && absent {
-                        out == restart_lookup_outcome(recovered_row, namespace, recovered, missing_row, malformed_row, inconsistent_row, missing, revoke_missing)
+                        out == if roots.history@.contains_key(system) {
+                    restart_lookup_outcome(recovered_row, namespace, recovered, missing_row, malformed_row, inconsistent_row, missing, revoke_missing)
+                } else { Err(missing_root) }
                     } else {
                         out == Err(removal_error)
                     },
@@ -661,10 +673,12 @@ fn retirement_receipt_binds_cold_management_lookup<Read>(
     );
     let receipt = crate::mount_shutdown::MountRevocation::from_retirement(retired)?;
     let retired = receipt.mount_id();
+    let selected_root = *roots.roots.get(&system).ok_or(missing_root)?;
+    assert(selected_root == recovered_root);
     let key = crate::encoding::composite(b"system:control:mount-watermark", b"sequence-v1");
     assert(key@ == crate::hosted_mount_generation::mount_watermark_address());
     let ghost address = key;
-    let observed = read(recovered_root, key);
+    let observed = read(selected_root, key);
     assert(observed == recovered_row);
     assert(read.ensures((recovered_root, address), recovered_row));
     let (observed_namespace, observed_sequence) =
