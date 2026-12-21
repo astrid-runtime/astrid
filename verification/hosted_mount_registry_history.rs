@@ -736,6 +736,31 @@ fn registry_remove_under_owning_guard(
     )
 }
 
+// An exact publication, a stale retirement attempt and the matching
+// retirement compose without changing any other key in the table.
+fn guarded_mount_lifecycle_preserves_other_rows(
+    registry: u64, key: u128, allocation: u64, stale: u64,
+    Ghost(before): Ghost<Map<u128, u64>>,
+) -> (after: Ghost<Map<u128, u64>>)
+    requires !before.contains_key(key), allocation != stale,
+    ensures after@ == before,
+{
+    let (published, Ghost(installed)) = publish_mount_under_owning_guard(
+        registry, registry, registry, key, allocation, Ghost(before),
+    );
+    assert(published == Some((registry, registry, key, allocation)));
+    let (removed, Ghost(after_stale)) = registry_remove_under_owning_guard(
+        registry, registry, &key, &key, &stale, &allocation, Ghost(installed),
+    );
+    assert(!removed);
+    let (removed, Ghost(after)) = registry_remove_under_owning_guard(
+        registry, registry, &key, &key, &allocation, &allocation, Ghost(after_stale),
+    );
+    assert(removed);
+    assert(after =~= before);
+    Ghost(after)
+}
+
 // The production remove_if predicate admits precisely a same-key hit on the
 // allocation selected during guarded retirement.
 fn registry_removal_checks_the_exact_key_and_allocation(
