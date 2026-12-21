@@ -31,6 +31,69 @@ fn read_certified_checkpoint_file(
     )
 }
 
+/// Bind the certified read to the owning file and extent of the selected spill.
+fn read_certified_spill<Open,Read>(
+    tree: Option<crate::ObjectId>, record: &crate::ObjectRecord, length: u64, maximum: u32,
+    open: Open, read: Read,
+) -> (out: Result<Vec<u8>,u8>)
+    where Open: FnOnce(crate::ObjectId) -> Result<(crate::ObjectId,u64,bool),u8>,
+        Read: FnOnce((crate::ObjectId,u64,bool),u64,u64) -> Result<Vec<u8>,u8>,
+    requires forall|file: crate::ObjectId| #[trigger] open.requires((file,)),
+        forall|file: crate::ObjectId, opened: (crate::ObjectId,u64,bool)|
+            #[trigger] open.ensures((file,),Ok(opened)) && opened == (file,length,true)
+                ==> read.requires((opened,0u64,length)),
+    ensures out matches Ok(bytes) ==> tree.is_some() && exists|file: crate::ObjectId|
+        #[trigger] open.ensures((file,),Ok((file,length,true)))
+        && crate::spill_record::file_target(record,length,maximum) == Ok(file)
+        && #[trigger] read.ensures(((file,length,true),0u64,length),Ok(bytes)),
+{
+    let describe = |opened: &(crate::ObjectId,u64,bool)| -> (out: (crate::ObjectId,u64,bool))
+        ensures out == *opened,
+    { *opened };
+    let opened = crate::spill_record::open_value_file(record,length,maximum,open,describe,
+        || 3u8, |_: crate::spill_record::Error| 3u8)?;
+    let ghost file = choose|file: crate::ObjectId| #[trigger] open.ensures((file,),Ok(opened))
+        && crate::spill_record::file_target(record,length,maximum) == Ok(file)
+        && describe.ensures((&opened,),(file,length,true));
+    assert(opened == (file,length,true));
+    let certificate = match tree {
+        Some(root) => membership::ValidatedCheckpoint::certified(root),
+        None => membership::ValidatedCheckpoint::empty(),
+    };
+    let token = certificate.membership_for_retrieved_file(opened.0).ok_or(1u8)?;
+    let reconstruct = |admitted: (crate::ObjectId,u64,bool)| -> (out: Result<Vec<u8>,u8>)
+        requires admitted == opened,
+        ensures read.ensures((opened,0u64,length),out),
+    {
+        crate::file_wire::read_full(admitted,
+            |descriptor: &(crate::ObjectId,u64,bool)| -> (size: u64) ensures size == descriptor.1,
+            { descriptor.1 },
+            read,
+        )
+    };
+    let member = token.file();
+    assert(tree.is_some());
+    assert(member == file);
+    let identify = |descriptor: &(crate::ObjectId,u64,bool)| -> (identity: crate::ObjectId)
+        ensures identity == descriptor.0,
+    { descriptor.0 };
+    let out = crate::file_wire::read_member(opened,member,identify,reconstruct,|| 2u8);
+    proof {
+        let identity = choose|identity: crate::ObjectId| #[trigger] identify.ensures((&opened,),identity)
+            && if identity == member { reconstruct.ensures((opened,),out) } else { out.is_err() };
+        assert(identity == member);
+        assert(read.ensures((opened,0u64,length),out));
+        if let Ok(bytes) = &out {
+            assert(exists|witness: crate::ObjectId| #[trigger] open.ensures((witness,),Ok((witness,length,true)))
+                && crate::spill_record::file_target(record,length,maximum) == Ok(witness)
+                && #[trigger] read.ensures(((witness,length,true),0u64,length),Ok(*bytes))) by {
+                assert(open.ensures((file,),Ok(opened)));
+            }
+        }
+    }
+    out
+}
+
 pub(super) open spec fn stable<I,T,V,E,R:Fn(Page<I,T>)->Result<Contents<I,T,V>,E>>(read:R) -> bool {
     forall|p:Page<I,T>,a:Contents<I,T,V>,b:Contents<I,T,V>|
         #[trigger] read.ensures((p,),Ok(a)) && #[trigger] read.ensures((p,),Ok(b)) ==> a == b

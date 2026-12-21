@@ -41,6 +41,17 @@ def defects():
             ),
         ),
         (
+            "certified spill reconstruction changes the declared extent",
+            Path("verification/hosted_checkpoint_membership.rs"),
+            lambda text: replace_once(
+                text,
+                "|descriptor: &(crate::ObjectId,u64,bool)| -> (size: u64) ensures size == descriptor.1,\n"
+                "            { descriptor.1 },",
+                "|_: &(crate::ObjectId,u64,bool)| -> (size: u64) ensures size == 0,\n"
+                "            { 0 },",
+            ),
+        ),
+        (
             "empty checkpoint grants file membership",
             Path("crates/astrid-storage/src/kv/tree/validation/membership.rs"),
             lambda text: replace_once(
