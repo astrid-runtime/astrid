@@ -64,6 +64,70 @@ proof fn complete_mount_snapshot_keys<L>(live: Map<u128, L>, keys: Seq<u128>)
     vstd::set_lib::lemma_subset_equality(keys.to_set(), live.dom());
 }
 
+// DashMap counts the locked shards separately. The reservation guard
+// holds the registry stable across those individual reads.
+spec fn mount_shard_keys(shards: Seq<Set<u128>>) -> Set<u128> {
+    shards.fold_left(Set::empty(), |keys: Set<u128>, shard: Set<u128>| keys.union(shard))
+}
+
+spec fn mount_shard_count(shards: Seq<Set<u128>>) -> nat {
+    shards.fold_left(0nat, |count: nat, shard: Set<u128>| count + shard.len())
+}
+
+proof fn count_disjoint_mount_shards(shards: Seq<Set<u128>>)
+    requires forall|i: int, j: int| 0 <= i < j < shards.len()
+        ==> #[trigger] shards[i].disjoint(#[trigger] shards[j]),
+    ensures mount_shard_count(shards) == mount_shard_keys(shards).len(),
+    decreases shards.len(),
+{
+    reveal(mount_shard_count);
+    reveal(mount_shard_keys);
+    if shards.len() == 0 {
+        return;
+    }
+    let earlier = shards.drop_last();
+    let last = shards.last();
+    assert forall|i: int, j: int| 0 <= i < j < earlier.len()
+        implies #[trigger] earlier[i].disjoint(#[trigger] earlier[j]) by {
+        assert(earlier[i] == shards[i]);
+        assert(earlier[j] == shards[j]);
+    };
+    count_disjoint_mount_shards(earlier);
+    mount_shard_keys_membership(earlier);
+    let prior_keys = mount_shard_keys(earlier);
+    assert forall|key: u128| #[trigger] prior_keys.contains(key) implies !last.contains(key) by {
+        let i = choose|i: int| 0 <= i < earlier.len() && #[trigger] earlier[i].contains(key);
+        assert(earlier[i] == shards[i]);
+        assert(shards[i].disjoint(last));
+    };
+    assert(prior_keys.intersect(last) =~= Set::empty());
+    vstd::set_lib::lemma_set_intersect_union_lens(prior_keys, last);
+}
+
+proof fn mount_shard_keys_membership(shards: Seq<Set<u128>>)
+    ensures forall|key: u128| #[trigger] mount_shard_keys(shards).contains(key)
+        ==> exists|i: int| 0 <= i < shards.len() && #[trigger] shards[i].contains(key),
+    decreases shards.len(),
+{
+    reveal(mount_shard_keys);
+    if shards.len() == 0 {
+        return;
+    }
+    let earlier = shards.drop_last();
+    let last = shards.last();
+    mount_shard_keys_membership(earlier);
+    assert forall|key: u128| #[trigger] mount_shard_keys(shards).contains(key) implies
+        exists|i: int| 0 <= i < shards.len() && #[trigger] shards[i].contains(key) by {
+        if last.contains(key) {
+            assert(shards[shards.len() - 1].contains(key));
+        } else {
+            assert(mount_shard_keys(earlier).contains(key));
+            let i = choose|i: int| 0 <= i < earlier.len() && #[trigger] earlier[i].contains(key);
+            assert(shards[i].contains(key));
+        }
+    };
+}
+
 // Snapshot collection is allowed only after the same lifecycle has
 // drained and the snapshot adapter accepts its table's reservation guard.
 fn select_guarded_shutdown_mounts<L: Copy, Seal: Fn(&L)>(
@@ -71,13 +135,17 @@ fn select_guarded_shutdown_mounts<L: Copy, Seal: Fn(&L)>(
     rows: Vec<(u128, L)>, table_count: usize, seal: Seal,
     Ghost(initial): Ghost<Map<u128, L>>,
     Ghost(published): Ghost<Seq<MountRegistryChange<L>>>,
+    Ghost(shards): Ghost<Seq<Set<u128>>>,
 ) -> (out: Option<crate::mount_shutdown::SealedSnapshot<L>>)
     requires
         forall|i: int| 0 <= i < rows@.len() ==> seal.requires((&rows@[i].1,)),
         forall|i: int| 0 <= i < rows@.len() ==>
             mount_registry_after(initial, published)
                 .get(#[trigger] rows@[i].0) == Some(rows@[i].1),
-        table_count == mount_registry_after(initial, published).dom().len(),
+        table_count == mount_shard_count(shards),
+        mount_shard_keys(shards) == mount_registry_after(initial, published).dom(),
+        forall|i: int, j: int| 0 <= i < j < shards.len()
+            ==> #[trigger] shards[i].disjoint(#[trigger] shards[j]),
         rows@.map_values(|row: (u128, L)| row.0).no_duplicates(),
     ensures
         out.is_some() == (lifecycle.parts() == (true, 0usize) && guard == owner && rows@.len() == table_count),
@@ -133,6 +201,7 @@ fn select_guarded_shutdown_mounts<L: Copy, Seal: Fn(&L)>(
         assert forall|i: int| 0 <= i < keys.len() implies live.contains_key(#[trigger] keys[i]) by {
             assert(keys[i] == rows@[i].0);
         };
+        count_disjoint_mount_shards(shards);
         complete_mount_snapshot_keys(live, keys);
         assert forall|id: u128| #[trigger] live.contains_key(id) implies
             exists|i: int| 0 <= i < sealed.entries().len() && #[trigger] rows@[i].0 == id

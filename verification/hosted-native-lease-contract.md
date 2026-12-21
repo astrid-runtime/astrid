@@ -91,6 +91,13 @@ The snapshot adapter requires a guard from that table's reservation lock.
 Shutdown and requester retirement refuse a foreign guard before using
 a snapshot. Under the owning guard, the adapter retains each observed
 allocation before releasing the table iteration.
+DashMap computes its length by summing the lengths read from each shard.
+The reservation guard excludes both registry mutation sites during those
+reads and the subsequent iteration. The shutdown theorem derives the
+modeled table count from the sum of disjoint shard key sets whose union is
+the live-trace domain. Its remaining adapter premises are that the length
+reads and the retained rows correspond to that same guarded table and
+that its shard bindings match the serialized publication and removal history.
 A lease removed before the snapshot has already drained, and no new
 reservation can enter after shutdown seals admission. Verus checks that
 the selection callback receives the kernel carried by the drain consumer.

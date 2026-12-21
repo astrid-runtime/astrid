@@ -253,6 +253,15 @@ def defects():
             ),
         ),
         (
+            "mount shutdown accepts an unrelated shard count",
+            Path("verification/hosted_mount_shutdown.rs"),
+            lambda text: replace_once(
+                text,
+                "        table_count == mount_shard_count(shards),",
+                "",
+            ),
+        ),
+        (
             "mount restart proof skips draining old connections",
             Path("verification/hosted_runtime_work.rs"),
             lambda text: replace_once(
