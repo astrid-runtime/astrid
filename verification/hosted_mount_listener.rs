@@ -117,6 +117,37 @@ fn joined_listener_exit_binds_retirement_subject<T,Wait>(
     crate::mount_retirement::ListenerExited::observe(subject,&observed)
 }
 
+/// The closed sender and the receiver selected for retirement name the same lease.
+fn joined_listener_exit_uses_selected_channel<T,Select,Wait>(
+    next: Option<T>, transport: &mut Option<(u64,u64)>, lease: &u64,
+    select: Select, wait: Wait,
+) -> (out: Option<crate::mount_retirement::ListenerExited<u64>>)
+    where Select: FnOnce(&u64) -> u64, Wait: FnOnce(u64) -> Result<(),()>,
+    requires select.requires((lease,)),
+        forall|channel: u64| #[trigger] select.ensures((lease,),channel)
+            ==> wait.requires((channel,)),
+        forall|channel: u64, observation: Result<(),()>|
+            #[trigger] wait.ensures((channel,),observation) && observation.is_err()
+            ==> (*old(transport) matches Some((_,sender)) && channel == sender),
+    ensures *final(transport) == if next.is_none() {None} else {*old(transport)},
+        out matches Some(exit) ==> exit.subject() == *lease && next.is_none()
+            && (*old(transport) matches Some((_,sender))
+                && select.ensures((lease,),sender)
+                && exists|observation: Result<(),()>| #[trigger] wait.ensures((sender,),observation)
+                    && observation.is_err()),
+{
+    let subject = joined_connections_close_the_listener(next,transport,lease)?;
+    let (_,receiver) = crate::mount_retirement::select_listener_exit(lease,select);
+    let observed = wait(receiver);
+    if observed.is_ok() {
+        return None;
+    }
+    assert(wait.ensures((receiver,),observed));
+    assert(*old(transport) matches Some((_,sender)) && receiver == sender);
+    assert(select.ensures((lease,),receiver));
+    crate::mount_retirement::ListenerExited::observe(subject,&observed)
+}
+
 /// Normal listener exit can authorize the carried retirement only after both
 /// selected work gates have drained and the endpoint observation matches.
 fn joined_listener_and_work_authorize_retirement<T,Wait>(
