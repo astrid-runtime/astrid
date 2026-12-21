@@ -191,6 +191,83 @@ fn attach_symmetric<V>(
     out
 }
 
+/// An occupied offer reuses the resident allocation only after the selected
+/// owner already has, or is allowed to add, its matching forward membership.
+fn offer_occupied<V>(
+    partitions:&mut BTreeMap<Arc<u64>,crate::resident::Partition<V>>,
+    physical:&mut BTreeMap<ObjectId,crate::resident::CachedObject<crate::resident::InlineMembership<u64>>>,
+    owner:Arc<u64>,id:ObjectId,fetched:&Arc<ObjectRecord>,weight:u64,projections:V,
+    catalog:Ghost<Map<ObjectId,ObjectRecord>>,charged:(u64,u64,u64),associations:u64,
+    association_weight:u64,reserved:(crate::cache_policy::ObjectCacheCapacity,crate::cache_policy::ObjectCacheCapacity),
+    live:(crate::cache_policy::ObjectCacheCapacity,crate::cache_policy::ObjectCacheCapacity),
+) -> (out:(Arc<ObjectRecord>,bool,(u64,u64)))
+    requires btree_map_inv(old(partitions)),btree_map_inv(old(physical)),
+        obeys_cmp::<Arc<u64>>(),obeys_cmp_concrete_eq::<Arc<u64>>(),
+        obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
+        old(partitions)@.contains_key(owner),btree_map_inv(&old(partitions)@[owner].entries),
+        old(physical)@.contains_key(id),
+        old(physical)@[id].principals matches crate::resident::InlineMembership::Inline(_),
+        synchronized(old(partitions)@,id,|p:Arc<u64>| old(physical)@[id].principals.contains(p)),
+        crate::resident::agrees_with(old(physical)@,catalog@),
+        catalog@.contains_key(id) ==> fetched.same_contents(&catalog@[id]),
+    ensures btree_map_inv(final(partitions)),btree_map_inv(final(physical)),
+        final(physical)@.contains_key(id),
+        synchronized(final(partitions)@,id,|p:Arc<u64>| final(physical)@[id].principals.contains(p)),
+        crate::resident::agrees_with(final(physical)@,catalog@),
+        catalog@.contains_key(id) ==> out.0.same_contents(&catalog@[id]),
+        out.1 ==> final(partitions)@.contains_key(owner) && final(partitions)@[owner].entries@.contains_key(id)
+            && out.0 == old(physical)@[id].record,
+        !out.1 ==> out.0 == *fetched && final(partitions)@ == old(partitions)@
+            && final(physical)@ == old(physical)@ && out.2 == (charged.1,associations),
+        final(physical)@.dom() == old(physical)@.dom(),
+        forall|key:ObjectId| #[trigger] final(physical)@.contains_key(key) ==>
+            final(physical)@[key].record == old(physical)@[key].record,
+{
+    let global = reserved.0.min(live.0);
+    let principal = reserved.1.min(live.1);
+    if !global.accepts(weight.saturating_add(association_weight)) || !principal.accepts(weight) {
+        return (Arc::clone(fetched),false,(charged.1,associations));
+    }
+    let attached = partitions.get(&owner).unwrap().entries.contains_key(&id);
+    if attached {
+        let resident = Arc::clone(&physical.get(&id).unwrap().record);
+        return (crate::resident::reuse_or_fetched(Some(resident),fetched),true,(charged.1,associations));
+    }
+    let used = partitions.get(&owner).unwrap().charged_bytes;
+    let total = crate::resident::resident_bytes(charged.0,charged.1,charged.2);
+    if !crate::resident::fits_charge(total,association_weight,global.limit())
+        || !crate::resident::fits_charge(used,weight,principal.limit()) {
+        return (Arc::clone(fetched),false,(charged.1,associations));
+    }
+    let ghost prior = physical@;
+    let (tick,members) = crate::resident::membership_mut(physical,id).unwrap();
+    let crate::resident::InlineMembership::Inline(slots) = members else {
+        proof { assert(false); }
+        return (Arc::clone(fetched),false,(charged.1,associations));
+    };
+    let clone_slot = |slot:&Option<Arc<u64>>| -> (out:Option<Arc<u64>>)
+        ensures out == *slot,
+    {
+        if let Some(owner) = slot { Some(Arc::clone(owner)) } else { None }
+    };
+    let inline = [clone_slot(&slots[0]),clone_slot(&slots[1]),clone_slot(&slots[2])];
+    assert(inline@ =~= slots@);
+    assert(prior[id].principals == crate::resident::InlineMembership::Inline(*slots));
+    assert forall|p:Arc<u64>| #[trigger] crate::resident::inline_contains(inline@,p) ==
+        (partitions@.contains_key(p) && partitions@[p].entries@.contains_key(id)) by {
+        linked_row(partitions@,id,|owner:Arc<u64>| prior[id].principals.contains(owner),p);
+    }
+    let updated = attach_symmetric(partitions,inline,Arc::clone(&owner),id,weight,tick,projections);
+    let ghost installed = updated;
+    *members = updated;
+    assert(physical@[id].principals == installed);
+    proof { crate::resident::preserve_surviving_contents(prior,physical@,catalog@); }
+    let resident = Arc::clone(&physical.get(&id).unwrap().record);
+    proof { linked_row(partitions@,id,|p:Arc<u64>| installed.contains(p),owner); }
+    let charges = crate::resident::charge_association(charged.1,associations,association_weight);
+    (crate::resident::reuse_or_fetched(Some(resident),fetched),true,charges)
+}
+
 /// Shared retirement preserves symmetry through either survivor representation.
 fn detach_shared_symmetric(
     partitions:&mut BTreeMap<Arc<u64>,crate::resident::Partition<(u64,u64)>>,
