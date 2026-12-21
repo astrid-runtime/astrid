@@ -565,6 +565,36 @@ pub(super) fn read_retained_resident<Members,Projection,Check>(
     result
 }
 
+/// Returning a previously resident row after an insertion race preserves the
+/// exact object just as returning the fetched allocation does.
+fn reuse_retained_or_fetched<Members,Projection,Check>(
+    recovered:&Loaded<u64>,owner:&u64,id:ObjectId,fetched:&std::sync::Arc<ObjectRecord>,
+    partitions:&mut BTreeMap<std::sync::Arc<u64>,crate::resident::Partition<Projection>>,
+    objects:&mut BTreeMap<ObjectId,crate::resident::CachedObject<Members>>,
+    clock:&mut u64,recency:&mut BTreeSet<(u64,ObjectId)>,check:Check,
+) -> (out:std::sync::Arc<ObjectRecord>)
+    where Check:FnOnce(&Members),
+    requires recovered.records@.contains_key(id),fetched.same_contents(&recovered.records@[id]),
+        btree_map_inv(old(partitions)),btree_map_inv(old(objects)),
+        vstd::std_specs::btree::btree_set_inv(old(recency)),
+        obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
+        obeys_cmp::<(u64,ObjectId)>(),obeys_cmp_concrete_eq::<(u64,ObjectId)>(),
+        obeys_cmp::<std::sync::Arc<u64>>(),obeys_cmp::<&u64>(),
+        obeys_cmp_concrete_eq::<&u64>(),obeys_cmp_concrete_eq::<u64>(),
+        vstd::std_specs::cmp::borrowed_key_ordering_matches::<std::sync::Arc<u64>,u64>(),
+        forall|key:std::sync::Arc<u64>| #[trigger] old(partitions)@.contains_key(key)
+            && *key == *owner ==> btree_map_inv(&old(partitions)@[key].entries)
+                && vstd::std_specs::btree::btree_set_inv(&old(partitions)@[key].lru),
+        old(objects)@.contains_key(id) && crate::resident::member(old(partitions)@,*owner,id)
+            ==> check.requires((&old(objects)@[id].principals,)),
+        crate::resident::agrees_with(old(objects)@,recovered.records@),
+    ensures crate::resident::agrees_with(final(objects)@,recovered.records@),
+        out.same_contents(&recovered.records@[id]),
+{
+    let resident = read_retained_resident(recovered,owner,id,partitions,objects,clock,recency,check);
+    crate::resident::reuse_or_fetched(resident,fetched)
+}
+
 /// Any terminal reply from the point-read loop preserves the recovered row,
 /// provided later probes and retries continue to refine the same immutable object.
 fn read_retained_until_current<S,Probe,Read,E>(

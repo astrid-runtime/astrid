@@ -269,9 +269,7 @@ where
                         break 'cache Arc::clone(record);
                     }
                 }
-                break 'cache state
-                    .touch(principal, object)
-                    .unwrap_or_else(|| Arc::clone(record));
+                break 'cache resident::reuse_or_fetched(state.touch(principal, object), record);
             }
 
             state.evict_principal_until_fits(principal, weight, principal_capacity);

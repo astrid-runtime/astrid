@@ -457,6 +457,19 @@ pub(super) proof fn preserve_surviving_contents<M>(
     }
 }
 
+/// A failed resident lookup returns the same immutable fetched allocation.
+pub(super) fn reuse_or_fetched(
+    resident:Option<Arc<ObjectRecord>>,fetched:&Arc<ObjectRecord>,
+) -> (out:Arc<ObjectRecord>)
+    ensures out == match resident { Some(record) => record, None => *fetched },
+{
+    if let Some(record) = resident {
+        record
+    } else {
+        Arc::clone(fetched)
+    }
+}
+
 pub(super) proof fn install_preserves_contents<M>(
     before:Map<ObjectId,CachedObject<M>>, id:ObjectId, entry:CachedObject<M>,
     retained:Map<ObjectId,ObjectRecord>,
