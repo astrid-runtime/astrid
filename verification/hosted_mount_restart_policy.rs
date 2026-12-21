@@ -4,6 +4,7 @@ use vstd::prelude::*;
 verus! {
 
 /// Immutable selections from a single admitted profile and device scope.
+#[derive(Clone, Copy)]
 pub(crate) struct RestartMountPolicy<'a> {
     pub(crate) revoked:&'a [&'a [u8]],
     pub(crate) direct:&'a [&'a [u8]],
@@ -18,6 +19,25 @@ impl RestartMountPolicy<'_> {
         &&& !matches_recovered_list(self.revoked,cap)
         &&& (matches_recovered_list(self.direct,cap) || matches_recovered_list(self.inherited,cap))
         &&& (!self.scoped || (matches_recovered_list(self.allow,cap) && !matches_recovered_list(self.deny,cap)))
+    }
+
+    /// Apply only the selected device's attenuation to the caller's grants.
+    pub(crate) fn with_device_scope<'a>(
+        principal: RestartMountPolicy<'a>, scoped: bool,
+        allow: &'a [&'a [u8]], deny: &'a [&'a [u8]],
+    ) -> (policy: RestartMountPolicy<'a>)
+        ensures policy.revoked == principal.revoked, policy.direct == principal.direct,
+            policy.inherited == principal.inherited,
+            policy.scoped == scoped, policy.allow == allow, policy.deny == deny,
+    {
+        RestartMountPolicy {
+            revoked: principal.revoked,
+            direct: principal.direct,
+            inherited: principal.inherited,
+            scoped,
+            allow,
+            deny,
+        }
     }
 
     pub(crate) fn allows(&self,cap:&[u8]) -> (allowed:bool)

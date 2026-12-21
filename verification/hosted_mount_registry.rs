@@ -484,7 +484,9 @@ pub(super) type RestartSession<'a> = (u64,Option<[u8;32]>,Option<&'a str>,Option
 pub(super) struct RestartDevice<'a> {
     pub(super) fingerprint: &'a str,
     pub(super) generation: Option<u128>,
-    pub(super) policy: RestartMountPolicy<'a>,
+    pub(super) scoped: bool,
+    pub(super) allow: &'a [&'a [u8]],
+    pub(super) deny: &'a [&'a [u8]],
 }
 
 /// Resolved profile and group grants with registered device views.
@@ -503,12 +505,19 @@ impl RestartProfile<'_> {
             ((#[trigger] self.devices@[j]).fingerprint@ == key@) == (j == i)
     }
 
+    pub(super) open spec fn device_permits(&self,device: &RestartDevice<'_>,cap: Seq<u8>) -> bool {
+        use crate::hosted_mount_restart_policy::matches_recovered_list;
+        !matches_recovered_list(self.principal.revoked,cap)
+            && (matches_recovered_list(self.principal.direct,cap) || matches_recovered_list(self.principal.inherited,cap))
+            && (!device.scoped || (matches_recovered_list(device.allow,cap) && !matches_recovered_list(device.deny,cap)))
+    }
+
     pub(super) open spec fn permits(&self,device: Option<&str>,generation: Option<u128>) -> bool {
         self.enabled && match device {
             None => generation.is_none() && self.principal.permits("self:storage:mount".spec_bytes()),
             Some(key) => self.keypair && exists|i:int|
                 self.device_at(key,generation,i)
-                && (#[trigger] self.devices@[i]).policy.permits("self:storage:mount".spec_bytes()),
+                && self.device_permits(&(#[trigger] self.devices@[i]),"self:storage:mount".spec_bytes()),
         }
     }
 }
@@ -541,10 +550,14 @@ fn restart_profile_allows(
         let ghost i = choose|i:int| unique_at(rows@,key,restart_device_fingerprint,i)
             && *record == rows@[i];
         assert(profile.device_at(key,generation,i));
-        let allowed = record.policy.allows("self:storage:mount".as_bytes());
+        let policy = RestartMountPolicy::with_device_scope(
+            profile.principal,record.scoped,record.allow,record.deny,
+        );
+        let allowed = policy.allows("self:storage:mount".as_bytes());
+        assert(allowed == profile.device_permits(record,"self:storage:mount".spec_bytes()));
         if !allowed {
             assert forall|j:int| 0 <= j < rows.len() && #[trigger] profile.device_at(key,generation,j)
-                implies !rows@[j].policy.permits("self:storage:mount".spec_bytes()) by {
+                implies !profile.device_permits(&rows@[j],"self:storage:mount".spec_bytes()) by {
                 assert(i == j);
             };
         }

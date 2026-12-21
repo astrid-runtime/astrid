@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart device scope drops the routed principal revocations",
+            Path("verification/hosted_mount_restart_policy.rs"),
+            lambda text: replace_once(
+                text,
+                "            revoked: principal.revoked,",
+                "            revoked: &[],",
+            ),
+        ),
+        (
             "restart mount policy ignores the native device registration generation",
             Path("verification/hosted_mount_registry.rs"),
             lambda text: replace_once(
