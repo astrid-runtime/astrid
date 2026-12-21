@@ -803,8 +803,8 @@ def defects():
             Path("verification/hosted_runtime_work.rs"),
             lambda text: replace_once(
                 text,
-                "cleanup_under_owning_registry_guard(guard == lease,&lease,&guard,confirmed,&retired,",
-                "cleanup_under_owning_registry_guard(guard == lease,&lease,&guard,confirmed.wrapping_add(1),&retired,",
+                "cleanup_under_owning_registry_guard(owns,&registry,&guard,confirmed,&retired,",
+                "cleanup_under_owning_registry_guard(owns,&registry,&guard,confirmed.wrapping_add(1),&retired,",
             ),
         ),
         (

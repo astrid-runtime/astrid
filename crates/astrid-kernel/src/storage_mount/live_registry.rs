@@ -77,9 +77,9 @@ impl LiveMounts {
     }
 
     pub(super) fn owns_guard(&self, guard: &ReservationGuard<'_>) -> bool {
-        super::lease_authority::reservation::admits_registry_guard(
-            guard.belongs_to(&self.reservations),
-        )
+        super::lease_authority::reservation::owns_registry_guard(self, guard, |table, guard| {
+            guard.belongs_to(&table.reservations)
+        })
     }
 
     pub(super) fn bind_writer<'a>(

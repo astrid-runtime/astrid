@@ -416,7 +416,7 @@ pub(super) fn native_mount_revocation_receipt<I, V>(
                     },
                 },
         {
-            acknowledged_mount_registry_cleanup(selected,current,replaced,cleanup,removed,absent,removal_error,(lease,String::new()))
+            acknowledged_mount_registry_cleanup(selected,current,replaced,cleanup,removed,absent,removal_error,(lease,lease,String::new()))
         },
     )
 }
@@ -424,9 +424,9 @@ pub(super) fn native_mount_revocation_receipt<I, V>(
 /// Keep the acknowledged identity through the exact locked registry protocol.
 pub(super) fn acknowledged_mount_registry_cleanup<I>(
     selected:(I,u64),current:Option<u64>,replaced:String,cleanup:Result<(),String>,
-    removed:bool,absent:bool,removal_error:String,registry_guard:(u64,String),
+    removed:bool,absent:bool,removal_error:String,registry_guard:(u64,u64,String),
 ) -> (out:Result<I,String>)
-    ensures out == if registry_guard.0 != selected.1 {Err(registry_guard.1)} else { match current {
+    ensures out == if registry_guard.0 != registry_guard.1 {Err(registry_guard.2)} else { match current {
         None => Ok(selected.0),
         Some(other) if other != selected.1 => Err(replaced),
         Some(_) => match cleanup {
@@ -440,9 +440,10 @@ pub(super) fn acknowledged_mount_registry_cleanup<I>(
     let (confirmed, retired) = selected;
     let ghost id = confirmed;
     let lease = retired;
+    let (registry, guard, foreign) = registry_guard;
     let ghost expected_error = removal_error;
     let observe = |table: &u64, guard: &u64, key: &I, allocation: &u64| -> (observation: RegistryObservation)
-        requires *guard == lease, (*key, *allocation) == (id, lease),
+        requires *guard == registry, (*key, *allocation) == (id, lease),
         ensures observation == match current {
             None => RegistryObservation::Absent,
             Some(other) if other == lease => RegistryObservation::Selected,
@@ -451,29 +452,32 @@ pub(super) fn acknowledged_mount_registry_cleanup<I>(
     { RegistryObservation::observe(current, allocation,
         |left: &u64, right: &u64| -> (matches: bool) ensures matches == (*left == *right) { *left == *right }) };
     let clean = |table: &u64, guard: &u64, selected: &u64| -> (out: Result<(), String>)
-        requires *guard == lease, *selected == lease, ensures out == cleanup
+        requires *guard == registry, *selected == lease, ensures out == cleanup
     { cleanup };
     let remove = |table: &u64, guard: &u64, receipt_id: &I, selected: &u64| -> (out: Result<(), String>)
-        requires *guard == lease, (*receipt_id, *selected) == (id, lease),
+        requires *guard == registry, (*receipt_id, *selected) == (id, lease),
         ensures match out { Ok(()) => removed && absent, Err(error) => !(removed && absent) && error == expected_error }
     {
         confirm_locked_registry_retirement(
             receipt_id, guard, receipt_id, selected,
             |table: &I, guard: &u64, key: &I, allocation: &u64| -> (observed: bool)
-                requires *table == id, *guard == lease, (*key, *allocation) == (id, lease),
+                requires *table == id, *guard == registry, (*key, *allocation) == (id, lease),
                 ensures observed == removed,
             { removed },
             |table: &I, guard: &u64, key: &I| -> (observed: bool)
-                requires *table == id, *guard == lease, *key == id,
+                requires *table == id, *guard == registry, *key == id,
                 ensures observed == absent,
             { absent },
             || -> (error: String) ensures error == expected_error { removal_error.clone() },
             || -> (error: String) ensures error == expected_error { removal_error.clone() },
         )
     };
-    let (guard, foreign) = registry_guard;
+    let owns = crate::mount_reservation::owns_registry_guard(
+        &registry,&guard,
+        |table:&u64,lock:&u64| -> (out:bool) ensures out == (*table == *lock), {*table == *lock},
+    );
     let ghost wrong_guard = foreign;
-    cleanup_under_owning_registry_guard(guard == lease,&lease,&guard,confirmed,&retired,
+    cleanup_under_owning_registry_guard(owns,&registry,&guard,confirmed,&retired,
         observe,replaced,clean,remove,
         |key:&I| -> (error:String) requires *key == id, ensures error == wrong_guard, {foreign},
     )

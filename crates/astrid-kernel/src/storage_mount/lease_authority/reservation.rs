@@ -11,6 +11,17 @@ pub(crate) fn admits_registry_guard(same_registry: bool) -> (admitted: bool)
 }
 
 
+/// Authorize retirement using the source of this exact held guard.
+pub(crate) fn owns_registry_guard<Table,Guard,Matches>(
+    table:&Table,guard:&Guard,matches:Matches,
+) -> (owned:bool)
+    where Matches:FnOnce(&Table,&Guard)->bool,
+    requires matches.requires((table,guard)),
+    ensures matches.ensures((table,guard),owned),
+{
+    admits_registry_guard(matches(table,guard))
+}
+
 /// Bind the writer to the same table and guard that passed the identity check.
 pub(crate) fn bind_registry_writer<Table, Guard, Writer, Matches, Bind>(
     table: Table, guard: Guard, matches: Matches, bind: Bind,

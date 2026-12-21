@@ -164,14 +164,14 @@ fn retire_joined_mount<T,Wait>(
     next:Option<T>,transport:&mut Option<(u64,u64)>,lease:&u64,wait:Wait,
     gates:(&crate::runtime_work_state::State,&crate::runtime_work_state::State),
     endpoint_matches:bool,id:u128,current:Option<u64>,drain_error:String,replaced:String,
-    cleanup:Result<(),String>,removed:bool,absent:bool,removal_error:String,registry_guard:(u64,String),
+    cleanup:Result<(),String>,removed:bool,absent:bool,removal_error:String,registry_guard:(u64,u64,String),
 ) -> (out:Result<u128,String>)
     where Wait:FnOnce(u64)->Result<(),()>,
     requires next.is_none() && old(transport).is_some() ==> wait.requires((*lease,)),
         forall|value:Result<(),()>| #[trigger] wait.ensures((*lease,),value) ==> value == Err(()),
     ensures out == if next.is_none() && old(transport).is_some() && endpoint_matches
         && gates.0.parts() == (true,0usize) && gates.1.parts() == (true,0usize) {
-        if registry_guard.0 != *lease {Err(registry_guard.1)} else { match current {
+        if registry_guard.0 != registry_guard.1 {Err(registry_guard.2)} else { match current {
             None => Ok(id),
             Some(other) if other != *lease => Err(replaced),
             Some(_) => match cleanup {
@@ -190,7 +190,7 @@ fn retire_joined_mount<T,Wait>(
         || -> (error:String) ensures error == refusal, {drain_error},
         |selected:(u128,u64)| -> (result:Result<u128,String>)
             requires selected == (id,*lease),
-            ensures result == if registry_guard.0 != *lease {Err(registry_guard.1)} else { match current {
+            ensures result == if registry_guard.0 != registry_guard.1 {Err(registry_guard.2)} else { match current {
                 None => Ok(id),
                 Some(other) if other != *lease => Err(replaced),
                 Some(_) => match cleanup {
