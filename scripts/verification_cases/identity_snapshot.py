@@ -11,8 +11,8 @@ def consumer_defects():
         Path("crates/astrid-storage/src/engine/durable_cache/resident.rs"),
         lambda s: replace_once(
             s,
-            "out@ == slots@.update(i,None))),",
-            "true)),",
+            "out@ == slots@.update(i,None))\n    },",
+            "true)\n    },",
         ),
         Path("verification/hosted_cache_reads.rs"),
     )
@@ -43,8 +43,8 @@ def consumer_defects():
         Path("crates/astrid-storage/src/engine/durable_cache/resident.rs"),
         lambda s: replace_once(
             s,
-            "forall|member:Arc<P>| #[trigger] final(shared)@.contains(member) ==",
-            "forall|member:Arc<P>| #[trigger] final(shared)@.contains(member) ==>",
+            "forall|member:Arc<P>| #[trigger] final(shared)@.contains(member) ==\n            (old(shared)@.contains(member) && *member != *principal),\n{",
+            "forall|member:Arc<P>| #[trigger] final(shared)@.contains(member) ==>\n            (old(shared)@.contains(member) && *member != *principal),\n{",
         ),
         Path("verification/hosted_cache_reads.rs"),
     )

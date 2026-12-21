@@ -114,11 +114,16 @@ pub(super) fn remove_inline_member<P,Eq>(
 ) -> (out:[Option<Arc<P>>;3])
     where Eq:Fn(&P,&P)->bool,
     requires forall|stored:&P| #[trigger] equal.requires((stored,principal)),
-    ensures out@ == slots@ ||
-        (exists|i:int,s:&P| #![trigger slots@[i], equal.ensures((s,principal),true)]
+    ensures if out@ =~= slots@ {
+        forall|j:int| 0 <= j < 3 && #[trigger] slots@[j].is_some() ==>
+            exists|s:&P| slots@[j] matches Some(member) && *member == *s
+                && #[trigger] equal.ensures((s,principal),false)
+    } else {
+        exists|i:int,s:&P| #![trigger slots@[i], equal.ensures((s,principal),true)]
             0 <= i < 3 && (slots@[i] matches Some(member) &&
             *member == *s && equal.ensures((s,principal),true) &&
-            out@ == slots@.update(i,None))),
+            out@ == slots@.update(i,None))
+    },
 {
     match inline_member(&slots,principal,equal) {
         Some(0) => {
@@ -206,6 +211,21 @@ pub(super) fn insert_inline_member<P:Ord,Eq>(
         },
         InlineInsert::Promote => InlineMembership::Shared(promote_members(slots,principal)),
     }
+}
+
+/// Shared retirement and optional demotion describe exactly the same surviving set.
+pub(super) fn retire_shared<P:Ord>(shared:&mut BTreeSet<Arc<P>>,principal:&P) -> (out:Option<[Option<Arc<P>>;3]>)
+    requires btree_set_inv(old(shared)), obeys_cmp::<Arc<P>>(), obeys_cmp::<&P>(),
+        obeys_cmp_concrete_eq::<Arc<P>>(), obeys_cmp_concrete_eq::<&P>(), obeys_cmp_concrete_eq::<P>(),
+        vstd::std_specs::cmp::borrowed_key_ordering_matches::<Arc<P>,P>(),
+    ensures btree_set_inv(final(shared)),
+        forall|member:Arc<P>| #[trigger] final(shared)@.contains(member) ==
+            (old(shared)@.contains(member) && *member != *principal),
+        out matches Some(slots) ==> forall|member:Arc<P>| #[trigger] inline_contains(slots@,member) ==
+            final(shared)@.contains(member),
+{
+    remove_shared_member(shared,principal);
+    inline_after_removal(shared)
 }
 
 pub(super) fn insert_shared_member<P:Ord>(members:&mut BTreeSet<Arc<P>>,principal:Arc<P>)

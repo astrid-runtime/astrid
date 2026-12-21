@@ -131,23 +131,44 @@ fn promoted_members_preserve_existing_principals(
     crate::resident::promote_members(slots,new)
 }
 
-/// An inline removal never modifies a different principal's slot.
-fn inline_retirement_preserves_unrelated_slots(
-    slots:[Option<Arc<u64>>;3],retired:&u64,
-) -> (out:[Option<Arc<u64>>;3])
-    ensures forall|i:int| 0 <= i < 3 && (#[trigger] slots@[i] matches Some(peer) &&
-        *peer != *retired) ==> out@[i] == slots@[i],
+/// Inline retirement removes the requested key and retains all peers.
+fn inline_retirement_preserves_unrelated_slots(slots:[Option<Arc<u64>>;3],retired:&u64)
+    -> (out:[Option<Arc<u64>>;3])
+    requires forall|i:int,j:int| 0 <= i < j < 3 && (#[trigger] slots@[i]).is_some()
+        && (#[trigger] slots@[j]).is_some() ==> slots@[i] != slots@[j],
+    ensures forall|peer:Arc<u64>| #[trigger] crate::resident::inline_contains(out@,peer) ==
+        (crate::resident::inline_contains(slots@,peer) && *peer != *retired),
 {
     let compare = |stored:&u64,requested:&u64| -> (same:bool)
         ensures same == (*stored == *requested),
     { *stored == *requested };
     let out = crate::resident::remove_inline_member(slots,retired,compare);
     proof {
-        if out@ != slots@ {
-            let (index,selected) = choose|i:int,s:&u64| #![trigger slots@[i], compare.ensures((s,retired),true)]
+        if !(out@ =~= slots@) {
+            let (i,key) = choose|i:int,s:&u64| #![trigger slots@[i], compare.ensures((s,retired),true)]
                 0 <= i < 3 && (slots@[i] matches Some(member) && *member == *s &&
                 compare.ensures((s,retired),true) && out@ == slots@.update(i,None));
-            assert(*selected == *retired);
+            assert(*key == *retired);
+            assert forall|peer:Arc<u64>| #[trigger] crate::resident::inline_contains(out@,peer) ==
+                (crate::resident::inline_contains(slots@,peer) && *peer != *retired) by {
+                if *peer == *retired && crate::resident::inline_contains(slots@,peer) {
+                    assert(slots@[i] == Some(peer));
+                    assert forall|j:int| 0 <= j < 3 && j != i implies #[trigger] slots@[j] != Some(peer) by {}
+                }
+            }
+        } else {
+            assert forall|peer:Arc<u64>| #[trigger] crate::resident::inline_contains(out@,peer) ==
+                (crate::resident::inline_contains(slots@,peer) && *peer != *retired) by {
+                if crate::resident::inline_contains(slots@,peer) {
+                    let j = choose|j:int| 0 <= j < 3 && #[trigger] slots@[j] == Some(peer);
+                    assert(slots@[j].is_some());
+                    assert(exists|s:&u64| slots@[j] matches Some(member) && *member == *s
+                        && #[trigger] compare.ensures((s,retired),false));
+                    let key = choose|s:&u64| slots@[j] matches Some(member) && *member == *s
+                        && #[trigger] compare.ensures((s,retired),false);
+                    assert(*key == *peer && *key != *retired);
+                }
+            }
         }
     }
     out
