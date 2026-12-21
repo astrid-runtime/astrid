@@ -619,7 +619,7 @@ pub(super) open spec fn restart_lookup_outcome(
 // Carry the exact identity from checked retirement into the cold
 // registry, including the first management requests after publication.
 #[verifier::rlimit(45)]
-fn retirement_receipt_binds_cold_management_lookup<Validate,Chunk,Check>(
+fn retirement_receipt_binds_cold_management_lookup<Validate,Check>(
     callbacks: &crate::runtime_work_state::State, connections: &crate::runtime_work_state::State,
     callback_matches: bool, connection_matches: bool, endpoint_matches: bool,
     id: u128, lease: u64, listener: u64, exit: &Result<(), ()>, current: Option<u64>,
@@ -628,7 +628,8 @@ fn retirement_receipt_binds_cold_management_lookup<Validate,Chunk,Check>(
     retired_sequence: u64, namespace: u64, recovered: u64,
     roots: &crate::hosted_recovered_roots::Loaded<u64>, system: u64,
     recovered_root: crate::RootState, component: crate::ObjectId, missing_root: String, version: crate::ObjectFormatVersion, malformed_header: String, replay_error: String, check: Check,
-    chunked: crate::ObjectFormatVersion, validate: Validate, chunk: Chunk, checkpoint_error: String,
+    chunked: crate::ObjectFormatVersion, file_version: crate::ObjectFormatVersion, maximum: u32,
+    validate: Validate, checkpoint_error: String,
     Ghost(arena): Ghost<(
         Seq<u8>, Map<crate::ObjectId, crate::ArenaLocation>, crate::root_wire::Scheme,
         crate::ObjectId, crate::ObjectId,
@@ -639,7 +640,6 @@ fn retirement_receipt_binds_cold_management_lookup<Validate,Chunk,Check>(
 ) -> (out: Result<(Result<u64, String>, Result<u64, String>), String>)
     where
         Validate: Fn(&[u8]) -> Result<(), ()> + Copy,
-        Chunk: Fn(crate::ObjectId,u64,&crate::ObjectRecord) -> Result<Vec<u8>, ()> + Copy,
         Check: Fn(&[u8]) -> Option<()> + Copy,
     requires
         forall|key: &[u8]| #[trigger] check.requires((key,)),
@@ -655,7 +655,6 @@ fn retirement_receipt_binds_cold_management_lookup<Validate,Chunk,Check>(
         },
         component == arena.4,
         forall|address: &[u8]| #[trigger] validate.requires((address,)),
-        forall|id: crate::ObjectId,n: u64,r: &crate::ObjectRecord| #[trigger] chunk.requires((id,n,r)),
         retired_sequence <= recovered,
         (id & 0x3fff_ffff_ffff_ffff) | (((id >> 64) & 3) << 62) == retired_sequence as u128,
         forall|i: int| 0 <= i < admissions.len() ==>
@@ -679,8 +678,8 @@ fn retirement_receipt_binds_cold_management_lookup<Validate,Chunk,Check>(
                 Some(Some(value)) => bytes@ == value@,
                 Some(None) => false,
                 None => chain.tree.is_some()
-                    && crate::hosted_mount_cold_header::retained_checkpoint_bytes(roots,
-                        crate::hosted_mount_generation::mount_watermark_address(),version,chunked,validate,chunk,bytes),
+                    && crate::hosted_mount_cold_header::retained_checkpoint_value(roots,
+                        crate::hosted_mount_generation::mount_watermark_address(),version,chunked,validate,maximum,bytes),
             })
             && out == Ok((Err(missing),Err(revoke_missing))),
 
@@ -706,6 +705,15 @@ fn retirement_receipt_binds_cold_management_lookup<Validate,Chunk,Check>(
     assert(key@ == crate::hosted_mount_generation::mount_watermark_address());
     let (chain,Ghost(end)) =
         walk_retained_projection(component,&system,version,malformed_header,check,roots)?;
+    let chunk = |_: crate::ObjectId, length: u64, record: &crate::ObjectRecord|
+        -> (out: Result<Vec<u8>, ()>)
+        requires vstd::std_specs::btree::btree_map_inv(&roots.records),
+            vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        ensures out matches Ok(bytes) ==>
+            crate::hosted_mount_cold_header::retained_chunk_bytes(roots,record,length,maximum,bytes),
+    {
+        crate::hosted_mount_cold_header::read_retained_chunked_value(roots,record,length,maximum,file_version)
+    };
     let replayed = replay_cold_mount_projection(
         &system, component, chain, roots, version, chunked, validate, chunk,
     );
@@ -722,6 +730,11 @@ fn retirement_receipt_binds_cold_management_lookup<Validate,Chunk,Check>(
         if result.is_ok() {
             assert(observed matches Ok(Some(bytes)) && decoded_mount_watermark(bytes@) == Some((namespace,recovered)));
             let bytes = observed->Ok_0->Some_0;
+            if projection.overlay.value_at(key@).is_none() {
+                crate::hosted_mount_cold_header::forget_chunk_adapter(
+                    roots,key@,version,chunked,validate,chunk,maximum,bytes,
+                );
+            }
             assert(crate::hosted_mount_cold_header::retained_projection_chain(roots,version,check,chain,end));
             assert(projection.overlay.presence(key@) ==
                 crate::projection_recovery::after_chain(chain.newest_first@,chain.newest_first@.len() as nat,key@));

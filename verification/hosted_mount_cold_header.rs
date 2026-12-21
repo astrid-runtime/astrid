@@ -344,6 +344,121 @@ pub(super) fn read_retained_checkpoint_slot<F>(
     Ok(slot)
 }
 
+fn retained_owned_record(
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>, id: crate::ObjectId,
+) -> (out: Option<crate::ObjectRecord>)
+    requires vstd::std_specs::btree::btree_map_inv(&recovered.records),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+    ensures out.is_some() == recovered.records@.contains_key(id),
+        out matches Some(record) ==> record.same_contents(&recovered.records@[id]),
+{
+    match recovered.records.get(&id) {
+        Some(record) => {
+            assert(*record == recovered.records@[id]);
+            Some(record.owned_record())
+        },
+        None => None,
+    }
+}
+
+fn retained_record_batch(
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>, ids: Vec<crate::ObjectId>,
+) -> (out: Vec<Option<crate::ObjectRecord>>)
+    requires vstd::std_specs::btree::btree_map_inv(&recovered.records),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+    ensures out.len() == ids.len(),
+        forall|i: int| 0 <= i < ids.len() ==>
+            (#[trigger] out@[i]).is_some() == recovered.records@.contains_key(ids@[i]),
+        forall|i: int| 0 <= i < ids.len() && (#[trigger] out@[i]).is_some() ==>
+            out@[i].unwrap().same_contents(&recovered.records@[ids@[i]]),
+{
+    let mut rows = Vec::<Option<crate::ObjectRecord>>::with_capacity(ids.len());
+    let mut i = 0;
+    while i < ids.len()
+        invariant i <= ids.len(), rows.len() == i,
+            vstd::std_specs::btree::btree_map_inv(&recovered.records),
+            vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+            forall|j: int| 0 <= j < i ==>
+                (#[trigger] rows@[j]).is_some() == recovered.records@.contains_key(ids@[j]),
+            forall|j: int| 0 <= j < i && (#[trigger] rows@[j]).is_some() ==>
+                rows@[j].unwrap().same_contents(&recovered.records@[ids@[j]]),
+        decreases ids.len() - i,
+    {
+        rows.push(retained_owned_record(recovered,ids[i]));
+        i += 1;
+    }
+    rows
+}
+
+pub(super) open spec fn retained_chunk_bytes(
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>, wrapper: &crate::ObjectRecord,
+    length: u64, maximum: u32, bytes: Vec<u8>,
+) -> bool {
+    let source: spec_fn(crate::ObjectId) -> crate::ObjectRecord = |id| recovered.records@[id];
+    exists|file: crate::ObjectId, visit: crate::child_range::Visit, root: crate::ObjectRecord, depth: u32|
+        #![trigger recovered.records@[file],
+            crate::hosted_chunk_tree_range::sourced_range(depth as nat,visit,
+                root,(0u64,length),source)]
+    {
+        &&& crate::spill_record::file_target(wrapper,length,maximum) == Ok(file)
+        &&& recovered.records@.contains_key(file)
+        &&& recovered.records@[file].contents().3.len() == 1
+        &&& recovered.records@[file].contents().3[0].fields() ==
+            (crate::file_wire::CONTENT@,visit.object,crate::ReferenceKind::Owns)
+        &&& recovered.records@.contains_key(visit.object)
+        &&& root.same_contents(&recovered.records@[visit.object])
+        &&& visit.base == 0 && visit.length == length
+        &&& bytes@ == crate::hosted_chunk_tree_range::sourced_range(depth as nat,visit,
+            root,(0u64,length),source)
+    }
+}
+
+/// Reconstruct a spilled value against the same recovered map as its wrapper.
+pub(super) fn read_retained_chunked_value(
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>, wrapper: &crate::ObjectRecord,
+    length: u64, maximum: u32, file_version: crate::ObjectFormatVersion,
+) -> (out: Result<Vec<u8>, ()>)
+    requires vstd::std_specs::btree::btree_map_inv(&recovered.records),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+    ensures out matches Ok(bytes) ==> retained_chunk_bytes(recovered,wrapper,length,maximum,bytes),
+{
+    let load = |id: crate::ObjectId| -> (out: Result<Option<crate::ObjectRecord>,u8>)
+        requires vstd::std_specs::btree::btree_map_inv(&recovered.records),
+            vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        ensures out matches Ok(Some(record)) ==> recovered.records@.contains_key(id)
+            && record.same_contents(&recovered.records@[id]),
+    { Ok(retained_owned_record(recovered,id)) };
+    let read = |ids: Vec<crate::ObjectId>| -> (out: Result<Vec<Option<crate::ObjectRecord>>,u8>)
+        requires vstd::std_specs::btree::btree_map_inv(&recovered.records),
+            vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        ensures out matches Ok(rows) ==> rows.len() == ids.len()
+            && forall|i: int| 0 <= i < ids.len() && (#[trigger] rows@[i]).is_some() ==>
+                rows@[i].unwrap().same_contents(&recovered.records@[ids@[i]]),
+    { Ok(retained_record_batch(recovered,ids)) };
+    let bytes = crate::hosted_audit_replay::recovery_row::reconstruct_chunked_slot(
+        wrapper,length,maximum,file_version,load,read,0,Ghost(|id| recovered.records@[id]),
+    ).map_err(|_| ())?;
+    proof {
+        let source = |id: crate::ObjectId| recovered.records@[id];
+        let (file,descriptor,visit,root,depth) = choose|
+            file: crate::ObjectId, descriptor: crate::ObjectRecord, visit: crate::child_range::Visit,
+            root: crate::ObjectRecord, depth: u32|
+            #![trigger load.ensures((file,),Ok(Some(descriptor))),
+                crate::hosted_chunk_tree_range::sourced_range(depth as nat,visit,root,(0u64,length),source)]
+            crate::spill_record::file_target(wrapper,length,maximum) == Ok(file)
+            && load.ensures((file,),Ok(Some(descriptor)))
+            && descriptor.contents().3.len() == 1
+            && descriptor.contents().3[0].fields() ==
+                (crate::file_wire::CONTENT@,visit.object,crate::ReferenceKind::Owns)
+            && load.ensures((visit.object,),Ok(Some(root)))
+            && visit.base == 0 && visit.length == length
+            && bytes@ == crate::hosted_chunk_tree_range::sourced_range(depth as nat,visit,root,(0u64,length),source);
+        assert(root.same_contents(&recovered.records@[visit.object]));
+        assert(retained_chunk_bytes(recovered,wrapper,length,maximum,bytes));
+    }
+    Ok(bytes)
+}
+
 pub(super) open spec fn retained_slot_bytes<Chunk>(
     recovered: &crate::hosted_recovered_roots::Loaded<u64>,
     slot: crate::checkpoint_value::ValueSlot, plain: crate::ObjectFormatVersion,
@@ -385,9 +500,7 @@ pub(super) fn resolve_retained_checkpoint_slot<Chunk>(
         ensures out matches Ok(record) ==> recovered.records@.contains_key(id)
             && record.same_contents(&recovered.records@[id]),
     {
-        let record = recovered.records.get(&id).ok_or(())?;
-        assert(*record == recovered.records@[id]);
-        Ok(record.owned_record())
+        retained_owned_record(recovered,id).ok_or(())
     };
     let bytes = crate::spill_record::resolve(slot,plain,chunked,load,chunk).map_err(|_| ())?;
     proof {
@@ -416,6 +529,51 @@ pub(super) open spec fn retained_checkpoint_bytes<F,Chunk>(
         && #[trigger] crate::checkpoint_record::parsed(&recovered.records@[id],page.node,validate)
         && page.node.contents() == crate::checkpoint_walk::Contents::Leaf(rows)
         && retained_slot_bytes(recovered,slot,version,chunked,chunk,bytes)
+}
+
+/// Retained leaf and value provenance independent of the decoder closure type.
+pub(super) open spec fn retained_checkpoint_value<F>(
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>, key: Seq<u8>,
+    version: crate::ObjectFormatVersion, chunked: crate::ObjectFormatVersion,
+    validate: F, maximum: u32, bytes: Vec<u8>,
+) -> bool
+    where F: Fn(&[u8]) -> Result<(), ()> + Copy,
+{
+    exists|id: crate::ObjectId, page: crate::checkpoint_descent::Loaded,
+        rows: Vec<crate::checkpoint_entries::Row>, slot: crate::checkpoint_value::ValueSlot|
+        #[trigger] crate::checkpoint_descent::slot(rows@,key,Some(slot))
+        && recovered.records@.contains_key(id) && page.object == id
+        && #[trigger] crate::checkpoint_record::parsed(&recovered.records@[id],page.node,validate)
+        && page.node.contents() == crate::checkpoint_walk::Contents::Leaf(rows)
+        && match slot {
+            crate::checkpoint_value::ValueSlot::Inline(data) => bytes@ == data@,
+            crate::checkpoint_value::ValueSlot::Spilled { object, length } => {
+                &&& recovered.records@.contains_key(object)
+                &&& if recovered.records@[object].contents().1 == chunked.number() {
+                    exists|wrapper: crate::ObjectRecord|
+                        #[trigger] retained_chunk_bytes(recovered,&wrapper,length,maximum,bytes)
+                        && wrapper.same_contents(&recovered.records@[object])
+                } else {
+                    crate::spill_record::valid_payload(&recovered.records@[object],version,length)
+                        && bytes@ == recovered.records@[object].contents().2
+                }
+            },
+        }
+}
+
+pub(super) proof fn forget_chunk_adapter<F,Chunk>(
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>, key: Seq<u8>,
+    version: crate::ObjectFormatVersion, chunked: crate::ObjectFormatVersion,
+    validate: F, chunk: Chunk, maximum: u32, bytes: Vec<u8>,
+)
+    where F: Fn(&[u8]) -> Result<(), ()> + Copy,
+        Chunk: FnOnce(crate::ObjectId,u64,&crate::ObjectRecord) -> Result<Vec<u8>, ()>,
+    requires retained_checkpoint_bytes(recovered,key,version,chunked,validate,chunk,bytes),
+        forall|id: crate::ObjectId,length: u64,record: &crate::ObjectRecord,value: Vec<u8>|
+            #[trigger] chunk.ensures((id,length,record),Ok(value)) ==>
+                retained_chunk_bytes(recovered,record,length,maximum,value),
+    ensures retained_checkpoint_value(recovered,key,version,chunked,validate,maximum,bytes),
+{
 }
 
 pub(super) fn read_retained_checkpoint_bytes<F,Chunk>(
