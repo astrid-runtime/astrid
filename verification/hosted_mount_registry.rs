@@ -447,6 +447,33 @@ fn boot_watermark_from_captured_owner_point<H,Capture,Root,Read>(
     Ok(Some((installed,floor)))
 }
 
+/// Carry the request and host-selected metadata through the modeled subscription.
+fn route_retired_mount_event<'a, Stamp: Copy>(
+    actual_topic: &'a str, expected_topic: &str, requested: u128,
+    session: &Stamp, sequence: u64, subscribed: bool, wrong_route: u8,
+) -> (out: Result<(u128,Stamp,u64),u8>)
+    ensures out == if subscribed && actual_topic@ == expected_topic@ {
+        Ok((requested,*session,sequence))
+    } else { Err(wrong_route) },
+{
+    let envelope = crate::native_transport_identity::bind_ingress(
+        (actual_topic,requested),session,
+        |selected: &Stamp| -> (stamp: Stamp) ensures stamp == *selected, { *selected },
+    );
+    let mut stamped = 0u64;
+    crate::bus_publication::stamp_sequence(&mut stamped,sequence);
+    let event = (stamped,envelope);
+    let Some((delivered,((topic,id),stamp))) = crate::bus_publication::matching_event(
+        event,
+        |_: &(u64,((&str,u128),Stamp))| -> (matched: bool)
+            ensures matched == subscribed,
+        { subscribed },
+    ) else { return Err(wrong_route); };
+    let Ok(routed) = crate::admin_request_route::select(topic,expected_topic,(id,stamp,delivered))
+        else { return Err(wrong_route); };
+    Ok(routed)
+}
+
 /// Read the watermark under inspected custody and pass it to the installed authority.
 pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
     system: u64,
@@ -455,6 +482,7 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
     claimed: bool, configured: Result<(),u8>, no_listener: u8,
     capture: Capture, root: Root, read: Read, old_id: &u128,
     actual_topic: &str, expected_topic: &str, requested: u128, wrong_route: u8,
+    session: (u64,u64), sequence: u64, subscribed: bool,
 ) -> (out: Result<(Option<(crate::RootState,(u64,u64))>,Option<u64>),u8>)
     where Capture: FnOnce(u64) -> Result<H,u8>,
         Root: FnOnce(&H) -> Option<crate::RootState>,
@@ -474,7 +502,7 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
             ==> out == Err(252u8),
         out matches Ok((watermark,row)) ==> row.is_none() && inspection.is_ok() && listener.is_ok()
             && claimed && configured.is_ok()
-            && actual_topic@ == expected_topic@ && requested == *old_id
+            && subscribed && actual_topic@ == expected_topic@ && requested == *old_id
             && (recovery matches Ok(store) && store.roots@.contains_key(system)
             && (watermark matches Some((selected,floor)) ==> store.history@.contains_key(system)
             && selected == store.history@[system].0
@@ -511,12 +539,14 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
         |selected: RecoveredAuthority, _: u64, _: (), _: ()|
             -> (out: Result<(RecoveredWatermark,Option<u64>),u8>)
             requires selected == installed,
-            ensures out == if actual_topic@ == expected_topic@ && requested == *old_id {
+            ensures out == if subscribed && actual_topic@ == expected_topic@ && requested == *old_id {
                 Ok((selected.2,None))
             } else { Err(wrong_route) },
         {
-            let Ok(mount_id) = crate::admin_request_route::select(actual_topic,expected_topic,requested)
-                else { return Err(wrong_route); };
+            let Ok((mount_id,stamp,delivered)) = route_retired_mount_event(
+                actual_topic,expected_topic,requested,&session,sequence,subscribed,wrong_route,
+            ) else { return Err(wrong_route); };
+            assert(stamp == session && delivered == sequence);
             if mount_id != *old_id { return Err(wrong_route); }
             first_lookup_on_fresh_authority(selected,&mount_id)
         },

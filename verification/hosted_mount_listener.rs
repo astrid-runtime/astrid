@@ -278,6 +278,7 @@ fn refuse_confirmed_mount_after_joined_restart<T,H,Select,Wait,Capture,Root,Read
     capture: Capture, root: Root, read: Read, missing: u8,
     claimed: bool, configured: Result<(),u8>, no_listener: u8,
     actual_topic: &str, expected_topic: &str, requested: u128, wrong_route: u8,
+    session: (u64,u64), sequence: u64, subscribed: bool,
 ) -> (out: Result<(Option<(crate::RootState,(u64,u64))>,
     (Result<u64,u8>,Result<(u64,()),u8>,Result<crate::mount_retirement::SealedLease<u64>,u8>)),u8>)
     where Select: FnOnce(&u64) -> u64, Wait: FnOnce(u64) -> Result<(),()>,
@@ -303,7 +304,7 @@ fn refuse_confirmed_mount_after_joined_restart<T,H,Select,Wait,Capture,Root,Read
         out matches Ok((watermark,result)) ==> result == (Err(missing),Err(missing),Err(missing))
             && entries@.get(id) == Some(*lease) && registry == guard
             && inspection.is_ok() && listener.is_ok() && claimed && configured.is_ok()
-            && actual_topic@ == expected_topic@ && requested == id
+            && subscribed && actual_topic@ == expected_topic@ && requested == id
             && (recovery matches Ok(store) && store.roots@.contains_key(system)
                 && (watermark matches Some((selected,floor)) ==> store.history@.contains_key(system)
                     && selected == store.history@[system].0
@@ -326,7 +327,7 @@ fn refuse_confirmed_mount_after_joined_restart<T,H,Select,Wait,Capture,Root,Read
     assert(retired == id && !retired_table@.contains_key(retired));
     let (watermark,lookup) = crate::hosted_mount_registry::first_lookup_after_captured_restart(
         system,recovery,custody,home,inspection,listener,claimed,configured,no_listener,capture,root,read,&retired,
-        actual_topic,expected_topic,requested,wrong_route,
+        actual_topic,expected_topic,requested,wrong_route,session,sequence,subscribed,
     )?;
     Ok((watermark,crate::hosted_mount_registry::refuse_absent_boot_management(Ok(lookup),missing)))
 }

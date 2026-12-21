@@ -8,12 +8,21 @@ from .common import replace_once
 def defects():
     return [
         (
+            "retired mount request ignores subscription selection",
+            Path("verification/hosted_mount_registry.rs"),
+            lambda text: replace_once(
+                text,
+                "ensures matched == subscribed,\n        { subscribed },",
+                "ensures matched,\n        { true },",
+            ),
+        ),
+        (
             "retired mount lookup accepts a request routed under another topic",
             Path("verification/hosted_mount_registry.rs"),
             lambda text: replace_once(
                 text,
-                "crate::admin_request_route::select(actual_topic,expected_topic,requested)",
-                "crate::admin_request_route::select(expected_topic,expected_topic,requested)",
+                "crate::admin_request_route::select(topic,expected_topic,(id,stamp,delivered))",
+                "crate::admin_request_route::select(expected_topic,expected_topic,(id,stamp,delivered))",
             ),
         ),
         (
