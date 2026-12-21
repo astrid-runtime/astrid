@@ -654,19 +654,9 @@ fn sync_selected_backing(target: LeaseTarget, backing: &MountBacking) -> Result<
     )
 }
 
-/// The mount selected by a completed explicit revocation.
-#[derive(Debug)]
-pub(crate) struct MountRevocation {
-    mount_id: StorageMountId,
-}
+pub(crate) type MountRevocation = lease_authority::shutdown::MountRevocation<StorageMountId>;
 
 pub(crate) use lease_authority::retirement::render_management_result;
-
-impl MountRevocation {
-    pub(crate) fn mount_id(self) -> StorageMountId {
-        self.mount_id
-    }
-}
 
 /// Revoke one lease from the current test requester.
 #[cfg(test)]
@@ -697,7 +687,7 @@ pub(crate) async fn revoke_admitted_lease(
     lease_authority::shutdown::check_retirement(
         &mount_id,
         drain_retired_lease(Some(kernel), state).await,
-        |receipt| receipt.mount_id,
+        MountRevocation::receipt_id,
         || format!("storage mount {mount_id} retirement returned a different identity"),
     )
 }
@@ -869,7 +859,7 @@ async fn retire_mount_snapshot(
         let (id, retirement) = work.into_parts();
         RetirementWork::new(id, retirement.await).record(
             &mut failures,
-            |receipt| receipt.mount_id,
+            MountRevocation::receipt_id,
             |id| format!("storage mount {id} retirement returned a different identity"),
         );
     }

@@ -263,6 +263,15 @@ def defects():
             ),
         ),
         (
+            "mount receipt discards a retirement failure",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
+            lambda text: replace_once(
+                text,
+                "            Err(error) => Err(error),\n        }\n    }\n\n    pub(crate) fn mount_id",
+                "            Err(_) => panic!(\"lost retirement failure\"),\n        }\n    }\n\n    pub(crate) fn mount_id",
+            ),
+        ),
+        (
             "shutdown retirement skips an allocation after selecting it",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
             lambda text: replace_once(

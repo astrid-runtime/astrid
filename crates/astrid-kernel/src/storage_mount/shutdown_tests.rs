@@ -326,7 +326,7 @@ async fn another_leases_drain_evidence_cannot_authorize_mount_cleanup() {
     let confirmed = revoke_lease(&kernel, &caller, true, target.mount_id)
         .await
         .expect("matching evidence retires the original lease");
-    assert_eq!(confirmed.mount_id, target.mount_id);
+    assert_eq!(confirmed.mount_id(), target.mount_id);
     assert!(!kernel.storage_mounts.contains_key(&target.mount_id));
     assert!(!target_state.resource_path.exists());
 }

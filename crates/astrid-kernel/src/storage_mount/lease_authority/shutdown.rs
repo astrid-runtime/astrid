@@ -66,6 +66,41 @@ pub(crate) fn authorize_registry_row<I:Eq,L,E,Subject,Mismatch,Authorize>(
     authorize(selected)
 }
 
+/// Identify the mount returned by a completed retirement.
+#[derive(Debug)]
+pub(crate) struct MountRevocation<I> {
+    mount_id: I,
+}
+
+impl<I> MountRevocation<I> {
+    pub(crate) closed spec fn identity(&self) -> I { self.mount_id }
+
+    pub(crate) fn from_retirement<E>(retired: Result<I, E>) -> (receipt: Result<Self, E>)
+        ensures match retired {
+            Ok(id) => receipt matches Ok(value) && value.identity() == id,
+            Err(error) => receipt == Err(error),
+        },
+    {
+        match retired {
+            Ok(mount_id) => Ok(Self { mount_id }),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) fn mount_id(self) -> (out: I)
+        ensures out == self.identity(),
+    {
+        self.mount_id
+    }
+
+    pub(crate) fn receipt_id(&self) -> (out: I)
+        where I: Copy,
+        ensures out == self.identity(),
+    {
+        self.mount_id
+    }
+}
+
 /// Keep the expected receipt identity with the operation while it completes.
 pub(crate) struct RetirementWork<I, Work> {
     expected: I,

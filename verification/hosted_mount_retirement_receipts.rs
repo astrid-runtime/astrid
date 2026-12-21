@@ -961,10 +961,9 @@ fn selected_retirement_receipt_carries_filesystem_effects<'lease, 'work, Table, 
         |_: &u128| -> (error: String) ensures error == foreign { foreign },
     );
     crate::mount_shutdown::check_retirement(
-        &id, retired,
-        |receipt: &u128| -> (subject: u128) ensures subject == *receipt { *receipt },
-        String::new,
-    )
+        &id, crate::mount_shutdown::MountRevocation::from_retirement(retired),
+        crate::mount_shutdown::MountRevocation::receipt_id, String::new,
+    ).map(crate::mount_shutdown::MountRevocation::mount_id)
 }
 
 // Compose the prefix classification and the production retirement gate.

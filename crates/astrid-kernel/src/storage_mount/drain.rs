@@ -181,7 +181,7 @@ pub(super) fn remove_drained_lease_with_registry(
         RetirementRegistry::Hosted(table, guard) => table.owns_guard(guard),
         RetirementRegistry::Detached => true,
     };
-    lease_authority::retirement::cleanup_under_owning_registry_guard(
+    let retired = lease_authority::retirement::cleanup_under_owning_registry_guard(
         guard_matches,
         &(),
         registry,
@@ -221,6 +221,6 @@ pub(super) fn remove_drained_lease_with_registry(
             )
         },
         |id| format!("storage mount {id} retirement has a foreign reservation guard"),
-    )
-    .map(|mount_id| MountRevocation { mount_id })
+    );
+    MountRevocation::from_retirement(retired)
 }

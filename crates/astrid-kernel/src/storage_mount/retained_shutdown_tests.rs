@@ -82,7 +82,7 @@ async fn blocked_endpoint_withholds_retirement_receipt_and_retains_lease_for_ret
     let receipt = revoke_lease(&kernel, &caller, false, lease.mount_id)
         .await
         .expect("retry the original lease");
-    assert_eq!(receipt.mount_id, lease.mount_id);
+    assert_eq!(receipt.mount_id(), lease.mount_id);
     assert!(!kernel.storage_mounts.contains_key(&lease.mount_id));
     assert!(!selected.resource_path.exists());
 }
