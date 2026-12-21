@@ -326,7 +326,7 @@ def defects():
             "mount publication revives a retired ID",
             Path("verification/hosted_mount_id_history.rs"),
             lambda text: replace_once(
-                text, "        let _ = live.insert(issued, allocation);", "        let _ = live.insert(retired, allocation);",
+                text, "            live, &issued, &allocation,", "            live, &retired, &allocation,",
             ),
         ),
         (

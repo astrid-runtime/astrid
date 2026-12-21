@@ -498,7 +498,15 @@ fn publish_mount_without_reviving_retired_id(
         { live.contains_key(key) },
     );
     if available {
-        let _ = live.insert(issued, allocation);
+        crate::mount_reservation::publish_live_row(
+            live, &issued, &allocation,
+            |table: &mut HashMap<u128, u64>, key: &u128, lease: &u64|
+                requires hash_map_inv(old(table)), *key == issued, *lease == allocation,
+                ensures hash_map_inv(final(table)), final(table)@ == old(table)@.insert(*key, *lease),
+            {
+                let _ = table.insert(*key, *lease);
+            },
+        );
     }
     available
 }
