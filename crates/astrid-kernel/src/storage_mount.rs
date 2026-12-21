@@ -106,9 +106,10 @@ const MAX_CALLBACK_FRAME_BYTES: usize = 8 * 1024 * 1024;
 /// previous process are provider metadata and cannot populate these tables.
 pub(crate) fn new_mount_authority() -> io::Result<(PendingMountIssues, LiveMounts)> {
     let reservations = Arc::new(std::sync::Mutex::default());
-    lease_authority::initialize_fresh_tables(
-        || PendingMountIssues::with_reservations(Arc::clone(&reservations)),
-        || LiveMounts::new(Arc::clone(&reservations)),
+    lease_authority::initialize_mount_tables_from_source(
+        &reservations,
+        |source| PendingMountIssues::with_reservations(Arc::clone(source)),
+        |source| LiveMounts::new(Arc::clone(source)),
         |pending: &PendingMountIssues| pending.lock().is_empty(),
         |live: &LiveMounts| live.is_empty(),
     )

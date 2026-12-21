@@ -587,6 +587,15 @@ def defects():
         ),
     )
     yield (
+        "boot publishes shared-source mount tables without checking emptiness",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/requester.rs"),
+        lambda text: replace_once(
+            text,
+            "let out = confirm_fresh_tables(pending,live,pending_empty,live_empty);",
+            "let out = Some((pending,live));",
+        ),
+    )
+    yield (
         "occupied mount entry removal skips the guarded identity check",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement_row.rs"),
         lambda text: replace_once(

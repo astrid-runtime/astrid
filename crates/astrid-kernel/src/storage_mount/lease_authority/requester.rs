@@ -87,7 +87,8 @@ pub(crate) fn confirm_fresh_tables<P, L, PendingEmpty, LiveEmpty>(
     }
 }
 
-/// Construct and confirm the same table instances used at boot.
+/// Construct and confirm fresh tables for the standalone proof consumers.
+#[cfg(verus_keep_ghost)]
 pub(crate) fn initialize_fresh_tables<P,L,NewPending,NewLive,PendingEmpty,LiveEmpty>(
     new_pending:NewPending,new_live:NewLive,pending_empty:PendingEmpty,live_empty:LiveEmpty,
 ) -> (out:Option<(P,L)>)
@@ -107,6 +108,35 @@ pub(crate) fn initialize_fresh_tables<P,L,NewPending,NewLive,PendingEmpty,LiveEm
     proof {
         assert(new_pending.ensures((),constructed.0) && new_live.ensures((),constructed.1));
         assert(confirm_fresh_tables.ensures((constructed.0,constructed.1,pending_empty,live_empty),out));
+    }
+    out
+}
+
+/// Initialize both tables from the same reservation source before publication.
+pub(crate) fn initialize_mount_tables_from_source<S,P,L,NewPending,NewLive,PendingEmpty,LiveEmpty>(
+    source: &S, new_pending: NewPending, new_live: NewLive,
+    pending_empty: PendingEmpty, live_empty: LiveEmpty,
+) -> (out: Option<(P,L)>)
+    where NewPending:FnOnce(&S)->P, NewLive:FnOnce(&S)->L,
+        PendingEmpty:FnOnce(&P)->bool, LiveEmpty:FnOnce(&L)->bool,
+    requires new_pending.requires((source,)), new_live.requires((source,)),
+        forall|pending:P| #[trigger] new_pending.ensures((source,),pending) ==> pending_empty.requires((&pending,)),
+        forall|live:L| #[trigger] new_live.ensures((source,),live) ==> live_empty.requires((&live,)),
+    ensures out matches Some((pending,live)) ==> new_pending.ensures((source,),pending)
+        && new_live.ensures((source,),live)
+        && pending_empty.ensures((&pending,),true) && live_empty.ensures((&live,),true),
+        out.is_none() ==> exists|pending:P,live:L| #[trigger] new_pending.ensures((source,),pending)
+            && #[trigger] new_live.ensures((source,),live)
+            && (pending_empty.ensures((&pending,),false)
+                || pending_empty.ensures((&pending,),true) && live_empty.ensures((&live,),false)),
+{
+    let pending = new_pending(source);
+    let live = new_live(source);
+    let ghost constructed = (pending, live);
+    let out = confirm_fresh_tables(pending,live,pending_empty,live_empty);
+    proof {
+        assert(new_pending.ensures((source,),constructed.0));
+        assert(new_live.ensures((source,),constructed.1));
     }
     out
 }

@@ -277,34 +277,42 @@ fn recovered_mount_authority_keeps_the_inspected_store(
         |run:&u64| -> (out:Result<u64,u8>)
             requires *run == home, ensures out == listener, {listener},
     )?;
-    let (published,first) = first_lookup_on_fresh_authority(watermark,first_key)?;
+    let (published,first) = first_lookup_on_fresh_authority(held,watermark,first_key)?;
     Ok((store,held,endpoint,published,first))
 }
 
 pub(super) fn first_lookup_on_fresh_authority<W>(
-    watermark: W, first_key: &u128,
+    source: u64, watermark: W, first_key: &u128,
 ) -> (out: Result<(W,Option<u64>),u8>)
     requires vstd::laws_cmp::obeys_cmp::<u128>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u128>(),
     ensures out == Ok((watermark,None)),
 {
-    let empty_live = std::collections::BTreeMap::<u128,u64>::new();
-    let pending_empty = |_:&()| -> (out:bool) ensures out, {true};
-    let live_empty = |table:&std::collections::BTreeMap<u128,u64>| -> (out:bool)
-        requires vstd::std_specs::btree::btree_map_inv(table), ensures out == table@.is_empty(),
-    {table.is_empty()};
-    let ghost initial_live = empty_live;
-    let tables = crate::storage_lease_requester::confirm_fresh_tables(
-        (),empty_live,pending_empty,live_empty,
+    use std::collections::BTreeMap;
+    use vstd::std_specs::btree::btree_map_inv;
+    let tables = crate::storage_lease_requester::initialize_mount_tables_from_source(
+        &source,
+        |held: &u64| -> (pending: (u64, ()))
+            ensures pending == (*held, ()),
+        { (*held, ()) },
+        |held: &u64| -> (live: (u64, BTreeMap<u128,u64>))
+            ensures live.0 == *held, btree_map_inv(&live.1), live.1@ == Map::empty(),
+        { (*held, BTreeMap::new()) },
+        |_: &(u64, ())| -> (empty: bool) ensures empty, { true },
+        |live: &(u64,BTreeMap<u128,u64>)| -> (empty: bool)
+            requires btree_map_inv(&live.1),
+            ensures empty == live.1@.is_empty(),
+        { live.1.is_empty() },
     );
-    assert(tables == Some(((),initial_live)));
-    let (_,live,published) = crate::storage_lease_requester::bind_fresh_mount_authority(
-        tables.ok_or(255u8),watermark,
-    )?;
-    assert(vstd::std_specs::btree::btree_map_inv(&live) && live@ == Map::empty());
+    let ((pending_source,_),(live_source,live),published) =
+        crate::storage_lease_requester::bind_fresh_mount_authority(
+            tables.ok_or(255u8),watermark,
+        )?;
+    assert(pending_source == live_source && live_source == source);
+    assert(btree_map_inv(&live) && live@ == Map::empty());
     let first = crate::storage_lease_requester::resolve_from_live_table(
         &live,first_key,
-        |table:&std::collections::BTreeMap<u128,u64>,key:&u128| -> (out:Option<u64>)
-            requires vstd::std_specs::btree::btree_map_inv(table),
+        |table:&BTreeMap<u128,u64>,key:&u128| -> (out:Option<u64>)
+            requires btree_map_inv(table),
             ensures out == table@.get(*key),
         {match table.get(key) {Some(row) => Some(*row),None => None}},
         |_:u64| -> (out:Result<u64,u8>) requires false, {Err(255u8)},
@@ -472,7 +480,7 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
             -> (out: Result<(Option<(crate::RootState,(u64,u64))>,Option<u64>),u8>)
             ensures out == Ok((selected,None)),
         {
-            first_lookup_on_fresh_authority(selected,old_id)
+            first_lookup_on_fresh_authority(custody,selected,old_id)
         },
     );
     lookup

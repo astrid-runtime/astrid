@@ -12,8 +12,9 @@ pub(super) mod worker;
 #[cfg(any(unix, windows))]
 pub(super) use requester::bind_fresh_mount_authority;
 pub(super) use requester::{
-    authorize_management_lease, begin_sync, initialize_fresh_tables, observe_row, render_status,
-    renew_admitted, renew_read_only_reply, require_live_entry, resolve_from_live_table,
+    authorize_management_lease, begin_sync, initialize_mount_tables_from_source, observe_row,
+    render_status, renew_admitted, renew_read_only_reply, require_live_entry,
+    resolve_from_live_table,
 };
 use subtree::{BoundSubtree, Owner, Subtree};
 
