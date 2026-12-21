@@ -695,6 +695,12 @@ fn retirement_receipt_binds_cold_management_lookup(
         removed, absent, removal_error,
     );
     let receipt = crate::mount_shutdown::MountRevocation::from_retirement(retired)?;
+    assert(callbacks.parts() == (true, 0usize) && connections.parts() == (true, 0usize));
+    assert(callback_matches && connection_matches && endpoint_matches && !exit.is_ok() && listener == lease);
+    assert(match current {
+        None => true,
+        Some(allocation) => allocation == lease && cleanup.is_ok() && removed && absent,
+    });
     let retired = receipt.mount_id();
     assert(retired == id);
     let selected_root = *roots.roots.get(&system).ok_or_else(|| missing_root.clone())?;
