@@ -142,6 +142,46 @@ pub(super) fn capture_cold_mount_header<'a, Capture, Check>(
     capture(root, component, record, chain)
 }
 
+/// Build the cold projection with the storage replay engine and the same batch
+/// applicator used by native header recovery.
+pub(super) fn replay_cold_mount_projection<'a,S,B,V,E,M,I,K,W,A>(
+    owner: &'a u64, component: crate::ObjectId, chain: crate::delta_chain::Chain,
+    measure: M, start: I, readers: (K,W), translate: A,
+) -> (out: Result<(crate::memo_projection::Projection<B>,V),crate::projection_recovery::Error<E>>)
+    where
+        M: FnOnce(&u64,Option<crate::ObjectId>) -> Result<crate::projection_recovery::Measured<B,V>,E>,
+        I: FnOnce(&'a u64) -> S,
+        K: Fn(S,Option<crate::ObjectId>,&Vec<u8>) -> Result<(S,Option<Vec<u8>>),E> + Copy,
+        W: Fn(S,&crate::checkpoint_value::ValueSlot) -> Result<(S,Vec<u8>),E> + Copy,
+        A: Fn(crate::ObjectId,crate::delta_totals::ApplyError<E>) -> E,
+    requires
+        forall|tree: Option<crate::ObjectId>| #[trigger] measure.requires((owner,tree)),
+        start.requires((owner,)),
+        forall|s: S,t: Option<crate::ObjectId>,key: &Vec<u8>| #[trigger] readers.0.requires((s,t,key)),
+        forall|s: S,v: &crate::checkpoint_value::ValueSlot| #[trigger] readers.1.requires((s,v)),
+        forall|id: crate::ObjectId,e: crate::delta_totals::ApplyError<E>| #[trigger] translate.requires((id,e)),
+    ensures out matches Ok((projection,_)) ==>
+        projection.head == Some(component)
+        && projection.tree == chain.tree
+        && projection.overlay.ordered_snapshot()
+        && forall|key: Seq<u8>| #[trigger] projection.overlay.presence(key) ==
+            crate::projection_recovery::after_chain(chain.newest_first@,chain.newest_first@.len() as nat,key),
+{
+    let (lookup,value) = readers;
+    let apply = |state: (S,crate::overlay::OverlayMap), tree: Option<crate::ObjectId>,
+                 id: crate::ObjectId, rows: &Vec<crate::delta_mutation::Mutation>,
+                 totals: crate::checkpoint_totals::NodeTotals|
+        -> (out: Result<((S,crate::overlay::OverlayMap),crate::checkpoint_totals::NodeTotals),E>)
+        requires state.1.ordered_snapshot(),
+        ensures out matches Ok(((next,overlay),measured)) ==> overlay.ordered_snapshot()
+            && (forall|key: Seq<u8>| #[trigger] overlay.presence(key) ==
+                crate::overlay_batch::after_rows(rows@,rows@.len() as nat,key,state.1.presence(key))),
+    {
+        crate::projection_recovery::apply_recovered_batch(state,tree,id,rows,totals,lookup,value,&translate)
+    };
+    crate::projection_recovery::replay_chain(owner,component,chain,measure,start,apply)
+}
+
 pub(super) fn read_cold_projected_watermark<'a, Read>(
     header: &'a ColdMountHeader<'a>,
     key: &[u8], read: Read, Ghost(checkpoint_row): Ghost<Result<Option<Vec<u8>>, String>>,
