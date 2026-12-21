@@ -119,8 +119,8 @@ def defects():
             Path("verification/hosted_mount_cold_header.rs"),
             lambda text: replace_once(
                 text,
-                "        match read_retained_checkpoint_bytes(recovered, captured.tree, address, version, chunked, validate, chunk) {",
-                "        match read_retained_checkpoint_bytes(recovered, captured.tree, &[], version, chunked, validate, chunk) {",
+                "        match read_retained_checkpoint_bytes(recovered, captured.tree, address, version, chunked, validate, chunk, load) {",
+                "        match read_retained_checkpoint_bytes(recovered, captured.tree, &[], version, chunked, validate, chunk, load) {",
             ),
         ),
         (

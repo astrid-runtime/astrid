@@ -5,7 +5,7 @@ use vstd::std_specs::hash::hash_map_inv;
 
 use crate::hosted_mount_cold_header::{
     capture_replayed_mount_header, read_captured_cold_mount_watermark, replay_cold_mount_projection,
-    read_indexed_mount_component, retain_replayed_projection, walk_indexed_mount_projection,
+    read_indexed_mount_component, read_indexed_mount_record, retain_replayed_projection, walk_indexed_mount_projection,
 };
 
 verus! {
@@ -798,14 +798,25 @@ fn recovered_management_lookup<M,H,I>(
     {
         crate::hosted_mount_cold_header::read_retained_chunked_value(roots,record,length,maximum,file_version)
     };
+    let load = |id: crate::ObjectId| -> (out: Result<std::sync::Arc<crate::ObjectRecord>, ()>)
+        requires crate::hosted_recovered_roots::retained(roots,reader.file.image(),index@,format.scheme),
+            vstd::std_specs::btree::btree_map_inv(index),
+            vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+            forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+            forall|r:&crate::ObjectRecord| #[trigger] identify.requires((r,)),
+        ensures out matches Ok(record) ==> roots.records@.contains_key(id)
+            && record.same_contents(&roots.records@[id]),
+    {
+        read_indexed_mount_record(roots,&system,id,reader,index,format,hash,identify)
+    };
     let replayed = replay_cold_mount_projection(
-        &system, component, chain, roots, version, chunked, crate::composite_validation::check, chunk,
+        &system, component, chain, roots, version, chunked, crate::composite_validation::check, chunk, load,
     );
     let (projection, _) = retain_replayed_projection(replayed, replay_error)?;
     let captured = capture_replayed_mount_header(selected_root, component, &projection);
     let point = read_captured_cold_mount_watermark(
         system, &captured, key.as_slice(), roots, version, chunked, crate::composite_validation::check,
-        chunk, checkpoint_error, missing_root.clone(),
+        chunk, load, checkpoint_error, missing_root.clone(),
     );
     assert(point matches Ok((root,_)) ==> root == Some(recovered_root));
     let result = crate::hosted_mount_boot_recovery::cold_lookup_from_projected_row(
