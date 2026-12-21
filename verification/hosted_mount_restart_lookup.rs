@@ -158,6 +158,37 @@ fn install_restart_mount<Insert,Start>(
     }
 }
 
+/// Validate the held registry writer before handing its reservation to scoped install.
+fn install_restart_mount_with_writer<Insert,Start>(
+    reserved: Result<Option<u128>,u8>, request_id: u128, requester: u64,
+    candidate: (u128,u64,u64), pending: &mut crate::mount_reservation::Reservation<u64>,
+    live_registry: u64, guard_registry: u64, request_registry: u64,
+    insert: Insert, start: Start,
+) -> (out: Result<(),u8>)
+    where Insert: FnOnce(&(u128,u64,u64)), Start: FnOnce((u128,u64,u64)),
+    requires insert.requires((&candidate,)),
+        insert.ensures((&candidate,),()) ==> start.requires((candidate,)),
+    ensures live_registry != guard_registry ==> out == Err(3u8),
+        out.is_ok() ==> live_registry == guard_registry && guard_registry == request_registry
+            && reserved == Ok(Some(request_id))
+            && candidate.0 == request_id && candidate.1 == requester
+            && *old(pending) == crate::mount_reservation::Reservation::Preparing(requester)
+            && insert.ensures((&candidate,),()) && start.ensures((candidate,),()),
+        *final(pending) == if out.is_ok() { crate::mount_reservation::Reservation::Closed } else { *old(pending) },
+{
+    let selected = crate::mount_reservation::bind_registry_writer(
+        live_registry,guard_registry,
+        |table: &u64, guard: &u64| -> (matches: bool) ensures matches == (*table == *guard),
+        { *table == *guard },
+        |table: u64, guard: u64| -> (bound: (u64,u64)) ensures bound == (table,guard),
+        { (table,guard) },
+    );
+    let Some((table,_)) = selected else { return Err(3); };
+    install_restart_mount(
+        reserved,request_id,requester,candidate,Some(pending),table == request_registry,insert,start,
+    )
+}
+
 /// Feed a rooted advancing CAS into publication using the exact accepted successor.
 fn publish_acknowledged_restart_reservation<E: Copy, Publish>(
     live: &mut HashMap<u128, u64>, retired: u128, retired_sequence: u64,
