@@ -1,7 +1,7 @@
 //! Admission and LRU access under the cache-state lock.
 
 use super::principals::CachedPrincipals;
-use super::{CacheState, association_weight, resident};
+use super::{CacheState, CachedObject, association_weight, resident, trim};
 use crate::storage_model::{ObjectId, ObjectRecord};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -20,8 +20,17 @@ impl<P: Clone + Ord> CacheState<P> {
         let tick = self.tick();
         let principal_key = self.principal_key(principal);
         let principals = CachedPrincipals::new(Arc::clone(&principal_key));
-        resident::install(&mut self.entries, object, record, weight, tick, principals);
-        self.lru.insert((tick, object));
+        trim::install_vacant(
+            &mut self.entries,
+            &mut self.lru,
+            object,
+            CachedObject {
+                record,
+                weight,
+                last_access: tick,
+                principals,
+            },
+        );
         let partition = self.principals.entry(principal_key).or_default();
         resident::charge_attachment(partition, object, weight, tick, BTreeMap::new());
         partition.lru.insert((tick, object));
