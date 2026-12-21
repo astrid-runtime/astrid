@@ -314,7 +314,9 @@ fn publish_retained_batch<Offer>(
     let ghost pending_rows = pending@;
     slots::merge_pending(&mut indexed,pending,Ghost(pending_rows));
     proof { overlay_retained(before,pending_rows,catalog@); }
-    let Some(permit) = read.confirm(current) else {return false;};
+    let confirmation = slots::confirm_guarded(Ok::<u64,()>(current),read,
+        |held:&u64| -> (out:u64) ensures out == *held, { *held });
+    let Ok(Some((_held,permit))) = confirmation else {return false;};
     let ghost merged = indexed@;
     let rows = slots::publication_rows(indexed,Ghost(merged));
     let insert = |p:&u64,id:ObjectId,record:ObjectRecord| -> (shared:Arc<ObjectRecord>)
@@ -400,18 +402,35 @@ fn retained_batch_attempt<M,H,I,Offer,D>(
     {
         index.get(&id).copied()
     };
-    let misses = slots::capture_misses(&batch.missing,select_pending,select_location);
-    let Some(read) = slots::BatchRead::begin(captured,reader.generation()) else {return Ok(false);};
-    assert forall|i:int| 0 <= i < misses.locations.len() implies
-        index@.get((#[trigger] misses.locations@[i]).0) == Some(misses.locations@[i].1) by {};
+    let snapshot = slots::capture_guarded(
+        Ok::<u64,()>(captured),&batch.missing,
+        |held:u64,missing:&std::collections::BTreeMap<ObjectId,Vec<usize>>|
+            -> (out:slots::BatchSnapshot<ObjectRecord,crate::ArenaLocation>)
+            requires missing == &batch.missing,
+                vstd::std_specs::btree::btree_map_inv(missing),
+            ensures out.generation == held,
+                out.misses.locations@.map(|_,row:(ObjectId,crate::ArenaLocation)|row.0).no_duplicates(),
+                forall|i:int| 0 <= i < out.misses.locations.len() ==>
+                    index@.get((#[trigger] out.misses.locations@[i]).0) == Some(out.misses.locations@[i].1),
+                forall|i:int| 0 <= i < out.misses.pending.len() && catalog@.contains_key((#[trigger] out.misses.pending@[i]).0)
+                    ==> out.misses.pending@[i].1.same_contents(&catalog@[out.misses.pending@[i].0]),
+        {
+            let misses = slots::capture_misses(missing,select_pending,select_location);
+            assert forall|i:int| 0 <= i < misses.locations.len() implies
+                index@.get((#[trigger] misses.locations@[i]).0) == Some(misses.locations@[i].1) by {};
+            assert forall|i:int| 0 <= i < misses.pending.len() && catalog@.contains_key((#[trigger] misses.pending@[i]).0)
+                implies misses.pending@[i].1.same_contents(&catalog@[misses.pending@[i].0]) by {
+                let (id,row) = misses.pending@[i];
+                assert(select_pending.ensures((id,),Some(row)));
+            }
+            slots::BatchSnapshot { misses,generation:held }
+        },
+    )?;
+    let misses = snapshot.misses;
+    let Some(read) = slots::BatchRead::begin(snapshot.generation,reader.generation()) else {return Ok(false);};
     let decoded = read_retained_batch_arena(
         &misses.locations,&reader.file,target,format,hash,identify,Ghost(index@),catalog,
     )?;
-    assert forall|i:int| 0 <= i < misses.pending.len() && catalog@.contains_key((#[trigger] misses.pending@[i]).0)
-        implies misses.pending@[i].1.same_contents(&catalog@[misses.pending@[i].0]) by {
-        let (id,row) = misses.pending@[i];
-        assert(select_pending.ensures((id,),Some(row)));
-    }
     Ok(publish_retained_batch(owner,ids,batch,decoded,misses.pending,catalog,read,current,offer))
 }
 

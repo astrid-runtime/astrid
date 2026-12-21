@@ -434,6 +434,57 @@ pub(super) fn merge_pending<R>(indexed:&mut BTreeMap<ObjectId,R>,pending:Vec<(Ob
     }
 }
 
+/// The miss rows and their generation come from one acquired writer view.
+pub(super) struct BatchSnapshot<R,L> {
+    pub(super) misses:CapturedMisses<R,L>,
+    pub(super) generation:u64,
+}
+
+pub(super) fn capture_guarded<G,R,L,E,F>(
+    acquired:Result<G,E>,missing:&BTreeMap<ObjectId,Vec<usize>>,capture:F,
+) -> (out:Result<BatchSnapshot<R,L>,E>)
+    where F:FnOnce(G,&BTreeMap<ObjectId,Vec<usize>>)->BatchSnapshot<R,L>,
+    requires acquired matches Ok(guard) ==> capture.requires((guard,missing)),
+    ensures match acquired {
+        Err(error) => out == Err(error),
+        Ok(guard) => out matches Ok(snapshot) && capture.ensures((guard,missing),snapshot),
+    },
+{
+    Ok(capture(acquired?,missing))
+}
+
+/// Publish against the generation sampled while the acquired writer stays held.
+pub(super) fn confirm_guarded<G,E,F>(
+    acquired:Result<G,E>,read:BatchRead,generation:F,
+) -> (out:Result<Option<(G,BatchPublication)>,E>)
+    where F:FnOnce(&G)->u64,
+    requires forall|guard:&G| acquired == Ok(*guard) ==> #[trigger] generation.requires((guard,)),
+    ensures match acquired {
+        Err(error) => out == Err(error),
+        Ok(guard) => match out {
+            Ok(Some((held,permit))) => held == guard && permit.generation() == read.captured()
+                && (exists|g:&G| *g == guard && #[trigger] generation.ensures((g,),permit.generation())),
+            Ok(None) => exists|g:&G,value:u64| *g == guard &&
+                #[trigger] generation.ensures((g,),value) && value != read.captured(),
+            Err(_) => false,
+        },
+    },
+{
+    let guard = acquired?;
+    let value = generation(&guard);
+    assert(generation.ensures((&guard,),value));
+    let ghost captured = read.captured();
+    if let Some(permit) = read.confirm(value) {
+        assert(permit.generation() == value && value == captured);
+        assert(exists|g:&G| *g == guard && #[trigger] generation.ensures((g,),permit.generation()));
+        Ok(Some((guard,permit)))
+    } else {
+        assert(value != captured);
+        assert(exists|g:&G,v:u64| *g == guard && #[trigger] generation.ensures((g,),v) && v != captured);
+        Ok(None)
+    }
+}
+
 /// A reader matched to the generation captured with the batch's locations.
 pub(super) struct BatchRead {
     generation:u64,

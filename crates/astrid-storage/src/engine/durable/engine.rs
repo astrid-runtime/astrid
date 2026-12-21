@@ -203,39 +203,50 @@ where
         }
 
         loop {
-            let (pending, locations, generation) = {
-                let inner = self.lock_usable_with(&mut recovery)?;
-                let captured = super::batch_slots::capture_misses(
-                    &batch.missing,
-                    |id| {
-                        inner
-                            .pending_wal
-                            .get_object(&id)
-                            .map(|object| object.record().clone())
-                    },
-                    |id| inner.index.get(&id).copied(),
-                );
-                (captured.pending, captured.locations, inner.arena_generation)
-            };
+            let snapshot = super::batch_slots::capture_guarded(
+                self.lock_usable_with(&mut recovery),
+                &batch.missing,
+                |inner, missing| super::batch_slots::BatchSnapshot {
+                    misses: super::batch_slots::capture_misses(
+                        missing,
+                        |id| {
+                            inner
+                                .pending_wal
+                                .get_object(&id)
+                                .map(|object| object.record().clone())
+                        },
+                        |id| inner.index.get(&id).copied(),
+                    ),
+                    generation: inner.arena_generation,
+                },
+            )?;
             let reader_guard = self.arena_reader.read();
             let Some(reader) = reader_guard.as_ref() else {
                 return Err(DurableError::Closed);
             };
             let Some(batch_read) =
-                super::batch_slots::BatchRead::begin(generation, reader.generation)
+                super::batch_slots::BatchRead::begin(snapshot.generation, reader.generation())
             else {
                 continue;
             };
-            let mut loaded =
-                read_indexed_objects(&reader.file, &locations, &self.identity, self.limits)?;
+            let mut loaded = read_indexed_objects(
+                &reader.file,
+                &snapshot.misses.locations,
+                &self.identity,
+                self.limits,
+            )?;
             super::batch_slots::merge_pending(
                 &mut loaded,
-                pending,
+                snapshot.misses.pending,
                 vstd::prelude::Ghost::assume_new(),
             );
             drop(reader_guard);
-            let inner = self.lock_usable_with(&mut recovery)?;
-            let Some(permit) = batch_read.confirm(inner.arena_generation) else {
+            let Some((_inner, permit)) = super::batch_slots::confirm_guarded(
+                self.lock_usable_with(&mut recovery),
+                batch_read,
+                |inner| inner.arena_generation,
+            )?
+            else {
                 continue;
             };
             super::batch_slots::publish_all(
