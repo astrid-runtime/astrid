@@ -377,7 +377,7 @@ fn boot_watermark_from_captured_owner_point<H,Capture,Root,Read>(
 }
 
 /// Read the watermark under inspected custody and pass it to the installed authority.
-fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
+pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
     system: u64,
     recovery: Result<&crate::hosted_recovered_roots::Loaded<u64>,u8>,
     custody: u64, home: u64, inspection: Result<(),u8>, listener: Result<u64,u8>,

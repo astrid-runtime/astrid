@@ -267,15 +267,20 @@ fn confirm_registry_after_joined_exit<T,Select,Wait>(
 }
 
 /// Normal listener exit can authorize retirement after the selected work drains.
-fn refuse_confirmed_mount_after_joined_restart<T,Select,Wait>(
+fn refuse_confirmed_mount_after_joined_restart<T,H,Select,Wait,Capture,Root,Read>(
     next: Option<T>, transport: &mut Option<(u64,u64)>, lease: &u64,
     select: Select, wait: Wait, id: u128, endpoint_matches: bool,
     callbacks: &crate::runtime_work_state::State, connections: &crate::runtime_work_state::State,
     callback_matches: bool, connection_matches: bool, refused: u8, replaced: u8,
     entries: std::collections::BTreeMap<u128,u64>, registry: u64, guard: u64,
-    boot_watermark: Result<(u64,u64),u8>, missing: u8,
-) -> (out: Result<(Result<u64,u8>,Result<(u64,()),u8>,Result<crate::mount_retirement::SealedLease<u64>,u8>),u8>)
+    recovery: Result<&crate::hosted_recovered_roots::Loaded<u64>,u8>, system: u64,
+    custody: u64, home: u64, inspection: Result<(),u8>, listener: Result<u64,u8>,
+    capture: Capture, root: Root, read: Read, missing: u8,
+) -> (out: Result<(Option<(crate::RootState,(u64,u64))>,
+    (Result<u64,u8>,Result<(u64,()),u8>,Result<crate::mount_retirement::SealedLease<u64>,u8>)),u8>)
     where Select: FnOnce(&u64) -> u64, Wait: FnOnce(u64) -> Result<(),()>,
+        Capture: FnOnce(u64) -> Result<H,u8>, Root: FnOnce(&H) -> Option<crate::RootState>,
+        Read: FnOnce(&H,&[u8]) -> Result<Option<Vec<u8>>,u8>,
     requires vstd::std_specs::btree::btree_map_inv(&entries),
         vstd::laws_cmp::obeys_cmp::<u128>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u128>(),
         select.requires((lease,)),
@@ -284,9 +289,27 @@ fn refuse_confirmed_mount_after_joined_restart<T,Select,Wait>(
         forall|channel: u64, observation: Result<(),()>|
             #[trigger] wait.ensures((channel,),observation) && observation.is_err()
             ==> (*old(transport) matches Some((_,sender)) && channel == sender),
+        vstd::laws_cmp::obeys_cmp::<u64>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+        recovery matches Ok(store) ==> vstd::std_specs::btree::btree_map_inv(&store.roots),
+        recovery matches Ok(store) ==> (forall|owner:u64| #[trigger] store.roots@.contains_key(owner)
+            ==> store.history@.contains_key(owner) && store.roots@[owner] == store.history@[owner].0),
+        capture.requires((system,)),
+        forall|h:&H| #[trigger] capture.ensures((system,),Ok(*h)) ==> root.requires((h,)),
+        forall|h:&H,k:&[u8]| k@ == crate::hosted_mount_generation::mount_watermark_address()
+            ==> #[trigger] read.requires((h,k)),
     ensures *final(transport) == if next.is_none() {None} else {*old(transport)},
-        out.is_ok() ==> out == Ok((Err(missing),Err(missing),Err(missing)))
-            && entries@.get(id) == Some(*lease) && registry == guard && boot_watermark.is_ok()
+        out matches Ok((watermark,result)) ==> result == (Err(missing),Err(missing),Err(missing))
+            && entries@.get(id) == Some(*lease) && registry == guard
+            && inspection.is_ok() && listener.is_ok()
+            && (recovery matches Ok(store) && store.roots@.contains_key(system)
+                && (watermark matches Some((selected,floor)) ==> store.history@.contains_key(system)
+                    && selected == store.history@[system].0
+                    && exists|h:&H,k:&[u8],bytes:Vec<u8>|
+                        #[trigger] capture.ensures((system,),Ok(*h))
+                        && root.ensures((h,),Some(selected))
+                        && k@ == crate::hosted_mount_generation::mount_watermark_address()
+                        && #[trigger] read.ensures((h,k),Ok(Some(bytes)))
+                        && crate::mount_watermark_codec::decoded_mount_watermark(bytes@) == Some(floor)))
             && next.is_none() && endpoint_matches && callback_matches && connection_matches
             && callbacks.parts() == (true,0usize) && connections.parts() == (true,0usize),
         (next.is_some() || old(transport).is_none() || !endpoint_matches
@@ -298,10 +321,10 @@ fn refuse_confirmed_mount_after_joined_restart<T,Select,Wait>(
         callback_matches,connection_matches,refused,replaced,entries,registry,guard,
     )?;
     assert(retired == id && !retired_table@.contains_key(retired));
-    let (_,lookup) = crate::hosted_mount_registry::first_lookup_on_fresh_authority(
-        boot_watermark?,&retired,
+    let (watermark,lookup) = crate::hosted_mount_registry::first_lookup_after_captured_restart(
+        system,recovery,custody,home,inspection,listener,capture,root,read,&retired,
     )?;
-    Ok(crate::hosted_mount_registry::refuse_absent_boot_management(Ok(lookup),missing))
+    Ok((watermark,crate::hosted_mount_registry::refuse_absent_boot_management(Ok(lookup),missing)))
 }
 
 /// Normal listener exit can authorize retirement after the selected work drains.
