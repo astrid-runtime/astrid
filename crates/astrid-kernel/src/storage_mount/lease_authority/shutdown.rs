@@ -335,6 +335,35 @@ pub(crate) fn prepare_retirement<L, Seal: Fn(&L)>(
     SealedSnapshot { leases: seal_snapshot(leases, seal) }
 }
 
+/// Preserve the order and allocation of each row while projecting keys away.
+#[cfg(any(not(target_family = "wasm"), verus_keep_ghost))]
+#[expect(clippy::needless_range_loop, reason = "Verus checks each retained lease against its source index")]
+pub(crate) fn snapshot_allocations<'a, K, L, Retain>(
+    rows: &'a [(K, L)], retain: Retain,
+) -> (leases: Vec<L>)
+    where Retain: Fn(&'a L) -> L,
+    requires forall|value: &'a L| retain.requires((value,)),
+        forall|value: &'a L, out: L| #[trigger] retain.ensures((value,), out) ==> out == *value,
+    ensures leases@.len() == rows@.len(),
+        forall|i: int| 0 <= i < rows@.len() ==> #[trigger] leases@[i] == rows@[i].1,
+{
+    let mut leases = Vec::with_capacity(rows.len());
+    for i in 0..rows.len()
+        invariant leases@.len() == i,
+            forall|j: int| 0 <= j < i ==> #[trigger] leases@[j] == rows@[j].1,
+            forall|value: &'a L| #[trigger] retain.requires((value,)),
+            forall|value: &'a L, out: L| #[trigger] retain.ensures((value,), out) ==> out == *value,
+    {
+        let row: &'a (K, L) = &rows[i];
+        assert(*row == rows@[i as int]);
+        let value: &'a L = &row.1;
+        let kept = retain(value);
+        assert(kept == row.1);
+        leases.push(kept);
+    }
+    leases
+}
+
 /// Seal exactly the mounts returned by the kernel's snapshot adapter.
 #[cfg(any(not(target_family = "wasm"), verus_keep_ghost))]
 pub(crate) fn select_and_seal<K, L, Snapshot: FnOnce(K) -> Vec<L>, Seal: Fn(&L)>(

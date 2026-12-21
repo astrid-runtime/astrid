@@ -846,7 +846,7 @@ pub(crate) async fn drain_shutdown_mounts(
             "mount shutdown received a foreign reservation guard".into(),
         )
     })?;
-    let leases = snapshot.into_iter().map(|(_, lease)| lease).collect();
+    let leases = lease_authority::shutdown::snapshot_allocations(&snapshot, Arc::clone);
     let sealed =
         lease_authority::shutdown::select_and_seal(leases, std::convert::identity, |lease| {
             StorageMountLeaseState::seal_callbacks(lease);

@@ -173,30 +173,29 @@ fn select_shutdown_mounts<K, L, Snapshot: FnOnce(K) -> Vec<L>, Seal: Fn(&L)>(
 
 // Snapshot collection is allowed only after the same lifecycle has
 // drained and the snapshot adapter accepts its table's reservation guard.
-fn select_guarded_shutdown_mounts<L, Seal: Fn(&L)>(
+fn select_guarded_shutdown_mounts<L: Copy, Seal: Fn(&L)>(
     lifecycle: &State, table: u64, guard: u64, owner: u64,
-    leases: Vec<L>, seal: Seal,
+    rows: Vec<(u128, L)>, seal: Seal,
     Ghost(initial): Ghost<Map<u128, L>>,
     Ghost(published): Ghost<Seq<MountRegistryChange<L>>>,
-    Ghost(keys): Ghost<Seq<u128>>,
 ) -> (out: Option<crate::mount_shutdown::SealedSnapshot<L>>)
     requires
-        forall|i: int| 0 <= i < leases@.len() ==> seal.requires((&leases[i],)),
-        keys.len() == leases@.len(),
-        forall|i: int| 0 <= i < keys.len() ==>
+        forall|i: int| 0 <= i < rows@.len() ==> seal.requires((&rows@[i].1,)),
+        forall|i: int| 0 <= i < rows@.len() ==>
             mount_registry_after(initial, published)
-                .get(#[trigger] keys[i]) == Some(leases@[i]),
+                .get(#[trigger] rows@[i].0) == Some(rows@[i].1),
         forall|id: u128| #[trigger]
             mount_registry_after(initial, published).contains_key(id)
-            ==> keys.contains(id),
+            ==> exists|i: int| 0 <= i < rows@.len() && #[trigger] rows@[i].0 == id,
     ensures
         out.is_some() == (lifecycle.parts() == (true, 0usize) && guard == owner),
-        out matches Some(sealed) ==> sealed.entries() == leases@
-            && (forall|i: int| 0 <= i < leases@.len() ==> seal.ensures((&leases[i],), ())),
+        out matches Some(sealed) ==> sealed.entries().len() == rows@.len()
+            && (forall|i: int| 0 <= i < rows@.len() ==> #[trigger] sealed.entries()[i] == rows@[i].1)
+            && (forall|i: int| 0 <= i < rows@.len() ==> seal.ensures((&rows@[i].1,), ())),
         out matches Some(sealed) ==> forall|id: u128| #[trigger]
             mount_registry_after(initial, published).contains_key(id)
             ==> exists|i: int| 0 <= i < sealed.entries().len()
-                && #[trigger] keys[i] == id
+                && #[trigger] rows@[i].0 == id
                 && mount_registry_after(initial, published)
                     .get(id) == Some(sealed.entries()[i])
                 && seal.ensures((&sealed.entries()[i],), ()),
@@ -204,32 +203,45 @@ fn select_guarded_shutdown_mounts<L, Seal: Fn(&L)>(
     let Some(drained) = lifecycle.observe_drain() else { return None; };
     let selected = drained.select_matching(
         true, table,
-        |selected: u64| -> (snapshot: Option<Vec<L>>)
+        |selected: u64| -> (snapshot: Option<Vec<(u128, L)>>)
             requires selected == table,
-            ensures snapshot == if guard == owner { Some(leases) } else { None },
+            ensures snapshot == if guard == owner { Some(rows) } else { None },
         {
             crate::mount_reservation::bind_registry_writer(
                 selected, guard,
                 |_: &u64, held: &u64| -> (matches: bool) ensures matches == (*held == owner)
                 { *held == owner },
-                |_: u64, _: u64| -> (snapshot: Vec<L>) ensures snapshot == leases
-                { leases },
+                |_: u64, _: u64| -> (snapshot: Vec<(u128, L)>) ensures snapshot == rows
+                { rows },
             )
         },
     )??;
+    let allocations = crate::mount_shutdown::snapshot_allocations(
+            selected.as_slice(),
+            |lease: &L| -> (retained: L) ensures retained == *lease { *lease },
+    );
+    assert forall|i: int| 0 <= i < allocations@.len()
+        implies seal.requires((&allocations@[i],)) by {
+        assert(allocations@[i] == rows@[i].1);
+    };
     let sealed = crate::mount_shutdown::select_and_seal(
-        selected,
+        allocations,
         |snapshot: Vec<L>| -> (out: Vec<L>) ensures out == snapshot { snapshot },
         seal,
     );
     proof {
+        assert forall|i: int| 0 <= i < rows@.len() implies
+            #[trigger] seal.ensures((&rows@[i].1,), ()) by {
+            assert(sealed.entries()[i] == rows@[i].1);
+            assert(seal.ensures((&sealed.entries()[i],), ()));
+        };
         let ghost live = mount_registry_after(initial, published);
         assert forall|id: u128| #[trigger] live.contains_key(id) implies
-            exists|i: int| 0 <= i < sealed.entries().len() && #[trigger] keys[i] == id
+            exists|i: int| 0 <= i < sealed.entries().len() && #[trigger] rows@[i].0 == id
                 && live.get(id) == Some(sealed.entries()[i])
                 && seal.ensures((&sealed.entries()[i],), ()) by {
-            let i = choose|i: int| 0 <= i < keys.len() && keys[i] == id;
-            assert(live.get(keys[i]) == Some(leases@[i]));
+            let i = choose|i: int| 0 <= i < rows@.len() && rows@[i].0 == id;
+            assert(live.get(rows@[i].0) == Some(rows@[i].1));
         };
     }
     Some(sealed)
