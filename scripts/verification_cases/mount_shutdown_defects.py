@@ -41,12 +41,21 @@ def defects():
             ),
         ),
         (
+            "cold projection walk starts at the System commit instead of the selected component",
+            Path("verification/hosted_mount_cold_header.rs"),
+            lambda text: replace_once(
+                text,
+                "    let chain = match crate::delta_chain::walk(owner, component, load) {",
+                "    let chain = match crate::delta_chain::walk(owner, root.commit, load) {",
+            ),
+        ),
+        (
             "cold header decoder uses an unrelated projection root label",
             Path("verification/hosted_mount_cold_header.rs"),
             lambda text: replace_once(
                 text,
-                "        record, version, crate::projection_record::ROOT_LABEL,",
-                '        record, version, b"other",',
+                "    crate::projection_record::decode(record, version, crate::projection_record::ROOT_LABEL, check)",
+                '    crate::projection_record::decode(record, version, b"other", check)',
             ),
         ),
         (
@@ -63,8 +72,8 @@ def defects():
             Path("verification/hosted_mount_cold_header.rs"),
             lambda text: replace_once(
                 text,
-                "    capture(root, component, record, head)\n}",
-                "    match capture(root, component, record, head) { Ok(header) => Ok(header), Err(_) => panic!(\"lost capture error\") }\n}",
+                "    capture(root, component, record, chain)\n}",
+                "    match capture(root, component, record, chain) { Ok(header) => Ok(header), Err(_) => panic!(\"lost capture error\") }\n}",
             ),
         ),
         (
@@ -72,8 +81,8 @@ def defects():
             Path("verification/hosted_mount_cold_header.rs"),
             lambda text: replace_once(
                 text,
-                "    capture(root, component, record, head)\n}",
-                "    capture(root, root.commit, record, head)\n}",
+                "    capture(root, component, record, chain)\n}",
+                "    capture(root, root.commit, record, chain)\n}",
             ),
         ),
         (

@@ -9,40 +9,70 @@ pub(super) struct ColdMountHeader<'a> {
     pub(super) overlay: &'a crate::overlay::OverlayMap,
 }
 
-pub(super) fn capture_cold_mount_header<'a, Capture, Check>(
+fn decode_cold_projection_head<Check>(
+    record: &crate::ObjectRecord, version: crate::ObjectFormatVersion, check: Check,
+) -> (out: Result<crate::delta_chain::Head, String>)
+    where Check: Fn(&[u8]) -> Option<()> + Copy,
+    requires forall|key: &[u8]| #[trigger] check.requires((key,)),
+    ensures out matches Ok(head) ==> crate::projection_record::valid(
+        record, version, crate::projection_record::ROOT_LABEL, check, Ok(head)),
+{
+    crate::projection_record::decode(record, version, crate::projection_record::ROOT_LABEL, check)
+        .map_err(|_| String::new())
+}
+
+pub(super) fn capture_cold_mount_header<'a, Capture, Check, Load>(
     root: crate::RootState, component: crate::ObjectId, record: &crate::ObjectRecord,
-    version: crate::ObjectFormatVersion, malformed_header: String, capture: Capture, check: Check,
+    owner: &u64, version: crate::ObjectFormatVersion, malformed_header: String,
+    capture: Capture, check: Check, load_ancestor: Load,
     Ghost(capture_error): Ghost<String>, Ghost(overlay): Ghost<&'a crate::overlay::OverlayMap>,
 ) -> (out: Result<ColdMountHeader<'a>, String>)
-    where Capture: FnOnce(crate::RootState, crate::ObjectId, &crate::ObjectRecord, crate::delta_chain::Head) -> Result<ColdMountHeader<'a>, String>,
+    where Capture: FnOnce(crate::RootState, crate::ObjectId, &crate::ObjectRecord, crate::delta_chain::Chain) -> Result<ColdMountHeader<'a>, String>,
         Check: Fn(&[u8]) -> Option<()> + Copy,
+        Load: Fn(&u64, crate::ObjectId) -> Result<crate::delta_chain::Head, String> + Copy,
     requires
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        forall|principal: &u64, id: crate::ObjectId| #[trigger] load_ancestor.requires((principal, id)),
         forall|key: &[u8]| #[trigger] check.requires((key,)),
-        forall|head: crate::delta_chain::Head| capture.requires((root, component, record, head)),
-        forall|head: crate::delta_chain::Head, value: ColdMountHeader<'a>|
-            #[trigger] capture.ensures((root, component, record, head), Ok(value))
+        forall|chain: crate::delta_chain::Chain| capture.requires((root, component, record, chain)),
+        forall|chain: crate::delta_chain::Chain, value: ColdMountHeader<'a>|
+            #[trigger] capture.ensures((root, component, record, chain), Ok(value))
                 ==> value.root == root && value.component == component && value.overlay == overlay,
-        forall|head: crate::delta_chain::Head, error: String|
-            #[trigger] capture.ensures((root, component, record, head), Err(error))
+        forall|chain: crate::delta_chain::Chain, error: String|
+            #[trigger] capture.ensures((root, component, record, chain), Err(error))
                 ==> error == capture_error,
     ensures
         out matches Ok(header) ==> header.root == root && header.component == component
             && header.overlay == overlay
-            && exists|head: crate::delta_chain::Head|
-                #[trigger] capture.ensures((root, component, record, head), Ok(header))
-                && crate::projection_record::valid(record, version, crate::projection_record::ROOT_LABEL,
-                    check, Ok(head)),
+            && exists|chain: crate::delta_chain::Chain|
+                #[trigger] capture.ensures((root, component, record, chain), Ok(header))
+                && (chain.newest_first@.len() > 0 ==> chain.newest_first@[0].object == component),
         out matches Err(error) ==> error == malformed_header
-            || error == capture_error && exists|head: crate::delta_chain::Head|
-                #[trigger] capture.ensures((root, component, record, head), Err(error)),
+            || error == capture_error && exists|chain: crate::delta_chain::Chain|
+                #[trigger] capture.ensures((root, component, record, chain), Err(error)),
 {
-    let head = match crate::projection_record::decode(
-        record, version, crate::projection_record::ROOT_LABEL, check,
-    ) {
-        Ok(head) => head,
+    let load = |principal: &u64, address: crate::ObjectId| -> (out: Result<crate::delta_chain::Head, String>)
+        requires load_ancestor.requires((principal, address)),
+            forall|key: &[u8]| #[trigger] check.requires((key,)),
+    {
+        if address == component {
+            decode_cold_projection_head(record, version, check)
+        } else {
+            load_ancestor(principal, address)
+        }
+    };
+    let chain = match crate::delta_chain::walk(owner, component, load) {
+        Ok(chain) => chain,
         Err(_) => return Err(malformed_header),
     };
-    capture(root, component, record, head)
+    proof {
+        let end = choose|end: Option<crate::ObjectId>|
+            #[trigger] crate::delta_chain::complete(owner, component, chain, end, load);
+        if chain.newest_first@.len() > 0 {
+            crate::delta_chain::at(owner, component, chain.newest_first@, end, load, 0);
+        }
+    }
+    capture(root, component, record, chain)
 }
 
 pub(super) fn read_cold_projected_watermark<'a, Read>(
