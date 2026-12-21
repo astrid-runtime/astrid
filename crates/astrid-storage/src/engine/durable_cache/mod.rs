@@ -126,6 +126,32 @@ where
                 .accepts(payload_bytes)
     }
 
+    fn prepare_reserved_state(
+        &self,
+        principal: &P,
+        reserved: (ObjectCacheCapacity, ObjectCacheCapacity),
+    ) -> (
+        parking_lot::MutexGuard<'_, CacheState<P>>,
+        ObjectCacheCapacity,
+        ObjectCacheCapacity,
+    ) {
+        policy::prepare_capacity(
+            self.state.lock(),
+            principal,
+            reserved,
+            || self.controller.capacity(),
+            |owner| self.principal_budget.capacity(owner),
+            |mut state, capacity| {
+                state.trim_global(capacity);
+                state
+            },
+            |mut state, owner, capacity| {
+                state.trim_principal(owner, capacity);
+                state
+            },
+        )
+    }
+
     pub(super) fn get(&self, principal: &P, object: ObjectId) -> Option<Arc<ObjectRecord>> {
         let _accounting = self.accounting.lock();
         let (global_required, principal_required) = policy::sample_required(
@@ -156,11 +182,8 @@ where
             |required| self.controller.ensure_capacity(required),
             |owner, required| self.principal_budget.ensure_capacity(owner, required),
         );
-        let mut state = self.state.lock();
-        let global_capacity = global_capacity.min(self.controller.capacity());
-        let principal_capacity = principal_capacity.min(self.principal_budget.capacity(principal));
-        state.trim_global(global_capacity);
-        state.trim_principal(principal, principal_capacity);
+        let (mut state, global_capacity, principal_capacity) =
+            self.prepare_reserved_state(principal, (global_capacity, principal_capacity));
         let result = 'cache: {
             if global_capacity == ObjectCacheCapacity::Disabled
                 || principal_capacity == ObjectCacheCapacity::Disabled
@@ -255,11 +278,8 @@ where
             |required| self.controller.ensure_capacity(required),
             |owner, required| self.principal_budget.ensure_capacity(owner, required),
         );
-        let mut state = self.state.lock();
-        let global_capacity = global_capacity.min(self.controller.capacity());
-        let principal_capacity = principal_capacity.min(self.principal_budget.capacity(principal));
-        state.trim_global(global_capacity);
-        state.trim_principal(principal, principal_capacity);
+        let (mut state, global_capacity, principal_capacity) =
+            self.prepare_reserved_state(principal, (global_capacity, principal_capacity));
         let result = 'cache: {
             if !global_capacity.accepts(initial_weight) || !principal_capacity.accepts(weight) {
                 break 'cache Arc::clone(record);
@@ -401,11 +421,8 @@ where
             |required| self.controller.ensure_capacity(required),
             |owner, required| self.principal_budget.ensure_capacity(owner, required),
         );
-        let mut state = self.state.lock();
-        let global_capacity = global_capacity.min(self.controller.capacity());
-        let principal_capacity = principal_capacity.min(self.principal_budget.capacity(principal));
-        state.trim_global(global_capacity);
-        state.trim_principal(principal, principal_capacity);
+        let (mut state, global_capacity, principal_capacity) =
+            self.prepare_reserved_state(principal, (global_capacity, principal_capacity));
         let retained = state.insert_projection(
             principal,
             object,

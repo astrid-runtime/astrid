@@ -163,6 +163,40 @@ pub(super) fn reserve_capacity<P,G,U>(
     (global,principal)
 }
 
+/// Recheck the live limits under the acquired cache guard, then apply global
+/// and principal trimming in their production order.
+pub(super) fn prepare_capacity<G,P,L,U,T,V>(
+    guard:G,principal:&P,reserved:(ObjectCacheCapacity,ObjectCacheCapacity),
+    live_global:L,live_user:U,trim_global:T,trim_user:V,
+) -> (out:(G,ObjectCacheCapacity,ObjectCacheCapacity))
+    where L:FnOnce()->ObjectCacheCapacity,U:FnOnce(&P)->ObjectCacheCapacity,
+        T:FnOnce(G,ObjectCacheCapacity)->G,V:FnOnce(G,&P,ObjectCacheCapacity)->G,
+    requires live_global.requires(()),live_user.requires((principal,)),
+        forall|cap:ObjectCacheCapacity| #[trigger] trim_global.requires((guard,cap)),
+        forall|after:G,cap:ObjectCacheCapacity,user:ObjectCacheCapacity|
+            #[trigger] trim_global.ensures((guard,cap),after) ==> #[trigger] trim_user.requires((after,principal,user)),
+    ensures exists|global:ObjectCacheCapacity,user:ObjectCacheCapacity,after:G|
+        #![trigger live_global.ensures((),global),live_user.ensures((principal,),user),trim_global.ensures((guard,out.1),after)]
+        live_global.ensures((),global) && live_user.ensures((principal,),user)
+        && trim_global.ensures((guard,out.1),after) && trim_user.ensures((after,principal,out.2),out.0)
+        && (forall|bytes:u64| #[trigger] out.1.retains(bytes) == (reserved.0.retains(bytes) && global.retains(bytes)))
+        && (forall|bytes:u64| #[trigger] out.2.retains(bytes) == (reserved.1.retains(bytes) && user.retains(bytes))),
+{
+    let observed_global = live_global();
+    let observed_user = live_user(principal);
+    let global = reserved.0.min(observed_global);
+    let user = reserved.1.min(observed_user);
+    let after = trim_global(guard,global);
+    let result = trim_user(after,principal,user);
+    assert(exists|g:ObjectCacheCapacity,u:ObjectCacheCapacity,a:G|
+        #![trigger live_global.ensures((),g),live_user.ensures((principal,),u),trim_global.ensures((guard,global),a)]
+        live_global.ensures((),g) && live_user.ensures((principal,),u)
+        && trim_global.ensures((guard,global),a) && trim_user.ensures((a,principal,user),result)
+        && (forall|bytes:u64| #[trigger] global.retains(bytes) == (reserved.0.retains(bytes) && g.retains(bytes)))
+        && (forall|bytes:u64| #[trigger] user.retains(bytes) == (reserved.1.retains(bytes) && u.retains(bytes))));
+    (result,global,user)
+}
+
 }
 
 /// External physical-memory lease behind the decoded-object cache.

@@ -138,6 +138,35 @@ fn reserve_projection_sample(
     (charges,sampled_reservations(owner,charges.0,charges.1,global,user))
 }
 
+/// The two trimmers receive the measured restrictions in order and the
+/// prepared state retains the same acquired guard marker.
+fn prepare_sampled_capacity(
+    guard:u64,owner:&u64,
+    reserved:(crate::cache_policy::ObjectCacheCapacity,crate::cache_policy::ObjectCacheCapacity),
+    live:(crate::cache_policy::ObjectCacheCapacity,crate::cache_policy::ObjectCacheCapacity),
+) -> (out:((u64,crate::cache_policy::ObjectCacheCapacity,crate::cache_policy::ObjectCacheCapacity),
+    crate::cache_policy::ObjectCacheCapacity,crate::cache_policy::ObjectCacheCapacity))
+    ensures out.0 == (guard,out.1,out.2),
+        forall|bytes:u64| #[trigger] out.1.retains(bytes) == (reserved.0.retains(bytes) && live.0.retains(bytes)),
+        forall|bytes:u64| #[trigger] out.2.retains(bytes) == (reserved.1.retains(bytes) && live.1.retains(bytes)),
+{
+    use crate::cache_policy::ObjectCacheCapacity;
+    let initial = (guard,ObjectCacheCapacity::Disabled,ObjectCacheCapacity::Disabled);
+    let global = || -> (out:ObjectCacheCapacity) ensures out == live.0, { live.0 };
+    let user = |who:&u64| -> (out:ObjectCacheCapacity)
+        requires who == owner, ensures out == live.1, { live.1 };
+    let trim_global = |state:(u64,ObjectCacheCapacity,ObjectCacheCapacity),cap:ObjectCacheCapacity|
+        -> (out:(u64,ObjectCacheCapacity,ObjectCacheCapacity))
+        ensures out == (state.0,cap,state.2),
+    { (state.0,cap,state.2) };
+    let trim_user = |state:(u64,ObjectCacheCapacity,ObjectCacheCapacity),who:&u64,cap:ObjectCacheCapacity|
+        -> (out:(u64,ObjectCacheCapacity,ObjectCacheCapacity))
+        requires who == owner,
+        ensures out == (state.0,state.1,cap),
+    { (state.0,state.1,cap) };
+    crate::cache_policy::prepare_capacity(initial,owner,reserved,global,user,trim_global,trim_user)
+}
+
 /// A vacant offer fits both budgets sampled after eviction, or returns the
 /// fetched allocation without publishing a membership or changing either charge.
 fn offer_vacant<V>(
