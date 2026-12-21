@@ -158,4 +158,50 @@ fn refused_management_after_retirement_and_boot(
     (status,sync,revoke)
 }
 
+/// Bind a startup observation of the inspected store before installing fresh authority.
+fn recovered_mount_authority_keeps_the_inspected_store(
+    recovered:Result<u64,u8>,custody:u64,home:u64,inspection:Result<(),u8>,
+    sample_error:Option<u8>,listener:Result<u64,u8>,
+) -> (out:Result<(u64,u64,u64,u64),u8>)
+    ensures out == match recovered {
+        Err(error) => Err(error),
+        Ok(store) => match inspection {
+            Err(error) => Err(error),
+            Ok(()) => match sample_error {
+                Some(error) => Err(error),
+                None => match listener {
+                    Err(error) => Err(error),
+                    Ok(endpoint) => Ok((store,custody,endpoint,store)),
+                },
+            },
+        },
+    },
+{
+    let inspected = crate::native_recovered_store::recover_for_listener(
+        recovered,custody,home,
+        |held:&u64,run:&u64| -> (out:Result<(),u8>)
+            requires *held == custody,*run == home, ensures out == inspection, {inspection},
+    )?;
+    let sample = match sample_error {Some(error) => Err(error),None => Ok(*inspected.store())};
+    let (store,held,endpoint,watermark) = inspected.with_observation(sample)?.bind(
+        |run:&u64| -> (out:Result<u64,u8>)
+            requires *run == home, ensures out == listener, {listener},
+    )?;
+    let tables = crate::storage_lease_requester::initialize_fresh_tables(
+        || -> (out:()) ensures out == (), {()},
+        || -> (out:std::collections::BTreeMap<u128,u64>)
+            ensures vstd::std_specs::btree::btree_map_inv(&out),out@ == Map::empty(),
+        {std::collections::BTreeMap::new()},
+        |_:&()| -> (out:bool) ensures out, {true},
+        |table:&std::collections::BTreeMap<u128,u64>| -> (out:bool)
+            requires vstd::std_specs::btree::btree_map_inv(table), ensures out == table@.is_empty(),
+        {table.is_empty()},
+    );
+    assert(tables.is_some());
+    let (_,_,published) = crate::storage_lease_requester::bind_fresh_mount_authority(
+        tables.ok_or(255u8),watermark,
+    )?;
+    Ok((store,held,endpoint,published))
+}
+
 }
