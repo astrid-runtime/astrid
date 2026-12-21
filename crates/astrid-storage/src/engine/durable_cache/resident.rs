@@ -252,6 +252,73 @@ pub(super) open spec fn saturating_bytes(bytes:int) -> u64 {
     if bytes < 0 { 0u64 } else if bytes > u64::MAX { u64::MAX } else { bytes as u64 }
 }
 
+/// Sum each attached projection exactly once before applying saturation.
+pub(super) open spec fn projection_sum(weights:Seq<u64>) -> nat
+    decreases weights.len(),
+{
+    if weights.len() == 0 { 0nat } else {
+        projection_sum(weights.drop_last())+weights.last() as nat
+    }
+}
+
+pub(super) fn projection_bytes<K:Ord,V,F>(table:&BTreeMap<K,V>,weight:F) -> (out:u64)
+    where F:Fn(&V)->u64,
+    requires btree_map_inv(table),obeys_cmp::<K>(),
+        forall|v:&V| #[trigger] weight.requires((v,)),
+    ensures exists|keys:Seq<K>,weights:Seq<u64>| #![trigger weights.len(),keys.len()] weights.len() == keys.len()
+        && keys.no_duplicates() && keys.to_set() == table@.dom()
+        && (forall|i:int| 0 <= i < keys.len() ==>
+            #[trigger] weight.ensures((&table@[keys[i]],),weights[i]))
+        && out == saturating_bytes(projection_sum(weights) as int),
+{
+    let mut values = table.values();
+    let ghost all = values.remaining();
+    let ghost keys = choose|keys:Seq<K>| keys.no_duplicates() && keys.to_set() == table@.dom()
+        && all == keys.map(|i:int,k| &table@[k]);
+    let ghost mut weights = Seq::<u64>::empty();
+    let mut total = 0u64;
+    loop
+        invariant all.len() == table.len(),keys.len() == all.len(),
+            keys.no_duplicates(),keys.to_set() == table@.dom(),
+            all == keys.map(|i:int,k| &table@[k]),
+            weights.len() <= keys.len(),values.remaining() == all.skip(weights.len() as int),
+            total == saturating_bytes(projection_sum(weights) as int),
+            forall|i:int| 0 <= i < weights.len() ==>
+                #[trigger] weight.ensures((&table@[keys[i]],),weights[i]),
+            forall|v:&V| #[trigger] weight.requires((v,)),
+        decreases table.len()-weights.len(),
+    {
+        let Some(value) = values.next() else {
+            assert(weights.len() == keys.len());
+            assert(exists|ks:Seq<K>,ws:Seq<u64>| #![trigger ws.len(),ks.len()] ws.len() == ks.len()
+                && ks.no_duplicates() && ks.to_set() == table@.dom()
+                && (forall|i:int| 0 <= i < ks.len() ==>
+                    #[trigger] weight.ensures((&table@[ks[i]],),ws[i]))
+                && total == saturating_bytes(projection_sum(ws) as int));
+            return total;
+        };
+        let observed = weight(value);
+        let ghost prior = weights;
+        let ghost n = prior.len() as int;
+        assert(value == all[n] && value == &table@[keys[n]]);
+        total = total.saturating_add(observed);
+        proof {
+            weights = prior.push(observed);
+            assert(weights.drop_last() =~= prior);
+            assert(weights.last() == observed);
+            assert(projection_sum(weights) == projection_sum(prior)+observed);
+            assert forall|i:int| 0 <= i < weights.len() implies
+                #[trigger] weight.ensures((&table@[keys[i]],),weights[i]) by {
+                if i == n {
+                    assert(weights[i] == observed);
+                } else {
+                    assert(weights[i] == prior[i]);
+                }
+            }
+        };
+    }
+}
+
 /// Compute the physical capacity used by records, memberships and projections.
 pub(super) fn resident_bytes(records:u64,memberships:u64,projections:u64) -> (out:u64)
     ensures out == saturating_bytes(records as int+memberships as int+projections as int),

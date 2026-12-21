@@ -937,9 +937,7 @@ fn association_weight<P>() -> u64 {
 }
 
 fn projection_weight(entry: &PrincipalEntry) -> u64 {
-    entry.projections.values().fold(0_u64, |total, projection| {
-        total.saturating_add(projection.weight)
-    })
+    resident::projection_bytes(&entry.projections, |projection| projection.weight)
 }
 
 fn projection_cache_weight(payload: u64) -> u64 {
