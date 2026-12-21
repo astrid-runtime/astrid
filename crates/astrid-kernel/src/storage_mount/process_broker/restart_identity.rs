@@ -827,14 +827,14 @@ pub(super) fn move_under_rechecked_boundary<T, E, Before, Move, After>(
 }
 
 /// A saved checkpoint alone can retire records, but cannot authorize deleting a root.
-#[cfg(any(windows, test, verus_keep_ghost))]
+#[cfg(any(test, verus_keep_ghost))]
 pub(super) enum ReclaimRootAction {
     RemoveRecordedRoot,
     FinishAbsentRoot,
     Preserve,
 }
 
-#[cfg(any(windows, test, verus_keep_ghost))]
+#[cfg(any(test, verus_keep_ghost))]
 pub(super) fn classify_reclaim_root(root_present: bool, intent_present: bool)
     -> (action: ReclaimRootAction)
     ensures
