@@ -196,6 +196,83 @@ pub(super) fn capture_replayed_mount_header<'a,B>(
     ColdMountHeader { root, component, tree: projection.tree, overlay: &projection.overlay }
 }
 
+/// Decode only the recovered record at the address selected by descent.
+pub(super) fn read_retained_checkpoint_page<F>(
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>, id: crate::ObjectId,
+    version: crate::ObjectFormatVersion, validate: F,
+) -> (out: Result<crate::checkpoint_descent::Loaded, ()>)
+    where F: Fn(&[u8]) -> Result<(), ()> + Copy,
+    requires vstd::std_specs::btree::btree_map_inv(&recovered.records),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        forall|address: &[u8]| #[trigger] validate.requires((address,)),
+    ensures out matches Ok(page) ==> recovered.records@.contains_key(id)
+        && page.object == id
+        && recovered.records@[id].contents().1 == version.number()
+        && crate::checkpoint_record::parsed(&recovered.records@[id],page.node,validate),
+{
+    let record = recovered.records.get(&id).ok_or(())?;
+    assert(*record == recovered.records@[id]);
+    crate::checkpoint_record::read(id, record, version, validate).map_err(|_| ())
+}
+
+pub(super) fn read_retained_checkpoint_slot<F>(
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>, tree: Option<crate::ObjectId>,
+    key: &[u8], version: crate::ObjectFormatVersion, validate: F,
+) -> (out: Result<Option<crate::checkpoint_value::ValueSlot>, ()>)
+    where F: Fn(&[u8]) -> Result<(), ()> + Copy,
+    requires vstd::std_specs::btree::btree_map_inv(&recovered.records),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        forall|address: &[u8]| #[trigger] validate.requires((address,)),
+    ensures tree.is_none() ==> out == Ok(None),
+        tree.is_some() ==> (out matches Ok(slot) ==>
+            exists|id: crate::ObjectId, page: crate::checkpoint_descent::Loaded,
+                rows: Vec<crate::checkpoint_entries::Row>|
+                #[trigger] crate::checkpoint_descent::slot(rows@, key@, slot)
+                && recovered.records@.contains_key(id)
+                && page.object == id
+                && #[trigger] crate::checkpoint_record::parsed(&recovered.records@[id],page.node,validate)
+                && page.node.contents() == crate::checkpoint_walk::Contents::Leaf(rows)),
+{
+    use crate::checkpoint_descent as descent;
+    let read = |_: (), id: crate::ObjectId| -> (out: Result<((),descent::Loaded), ()>)
+        requires vstd::std_specs::btree::btree_map_inv(&recovered.records),
+            vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+            forall|address: &[u8]| #[trigger] validate.requires((address,)),
+        ensures out matches Ok((_,page)) ==> recovered.records@.contains_key(id)
+            && page.object == id
+            && crate::checkpoint_record::parsed(&recovered.records@[id],page.node,validate),
+    {
+        let page = read_retained_checkpoint_page(recovered,id,version,validate)?;
+        Ok(((),page))
+    };
+    let (_,slot) = descent::lookup_with_state((),tree,key,read).map_err(|_| ())?;
+    proof {
+        if let Some(root) = tree {
+            use crate::checkpoint_walk::Contents;
+            let (path, at, rows) = choose|path: Seq<descent::Hop<()>>, at: ((),descent::Address),
+                rows: Vec<crate::checkpoint_entries::Row>|
+                #![trigger descent::reached(path,(),root,at,key@,read),
+                    descent::accepted(at,(),Contents::Leaf(rows),read)]
+                descent::reached(path,(),root,at,key@,read)
+                && descent::accepted(at,(),Contents::Leaf(rows),read)
+                && descent::slot(rows@,key@,slot);
+            let id = descent::id(at.1);
+            let page = choose|page: descent::Loaded|
+                #[trigger] read.ensures(((),id),Ok(((),page)))
+                && crate::checkpoint_page::agrees(at.1,page)
+                && page.node.contents() == Contents::Leaf(rows);
+            assert(exists|at: crate::ObjectId, leaf: descent::Loaded, actual: Vec<crate::checkpoint_entries::Row>|
+                #[trigger] descent::slot(actual@,key@,slot)
+                && recovered.records@.contains_key(at) && leaf.object == at
+                && #[trigger] crate::checkpoint_record::parsed(&recovered.records@[at],leaf.node,validate)
+                && leaf.node.contents() == Contents::Leaf(actual)) by {
+                assert(recovered.records@.contains_key(id) && page.object == id);
+            }
+        }
+    }
+    Ok(slot)
+}
+
 pub(super) fn read_cold_projected_watermark<'a, Read>(
     header: &'a ColdMountHeader<'a>,
     key: &[u8], read: Read, Ghost(checkpoint_row): Ghost<Result<Option<Vec<u8>>, String>>,
