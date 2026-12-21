@@ -556,8 +556,9 @@ pub(super) fn close_sealed_mount_reply_connection<Close>(
     let premature = connections.observe_drain();
     assert(premature.is_none());
     let ghost prior_count = connections.parts().1;
-    crate::mount_retirement::close_before_release(
-        stream, connections, close,
+    let mut transport = Some((stream, connections));
+    crate::mount_retirement::close_transport_once(
+        &mut transport, close,
         |connections: &mut crate::runtime_work_state::State, closed: u64| -> (out: Option<u64>)
             requires
                 old(connections).parts() == (true, prior_count),
@@ -572,7 +573,7 @@ pub(super) fn close_sealed_mount_reply_connection<Close>(
                 callbacks, connections, true, true, closed,
             )
         },
-    )
+    ).unwrap()
 }
 
 

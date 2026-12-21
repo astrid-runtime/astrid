@@ -38,6 +38,20 @@ async fn exit_with_a_parked_callback_reply() {
     std::process::exit(75);
 }
 
+fn expected_sync_reply_prefix(request_id: String) -> [u8; 4] {
+    let expected = build_response(
+        StorageFilesystemReplyVersion::V1,
+        request_id,
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done),
+    )
+    .serialize_with(
+        |reply| serde_json::to_vec(&reply),
+        |reply| serde_json::to_vec(&reply),
+    )
+    .unwrap();
+    u32::try_from(expected.len()).unwrap().to_be_bytes()
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn restart_does_not_resume_a_partially_written_callback_reply() {
     let temporary = tempfile::tempdir().unwrap();
@@ -87,6 +101,14 @@ async fn restart_does_not_resume_a_partially_written_callback_reply() {
     .await
     .expect("child exits with reply body parked");
 
+    let prefix = expected_sync_reply_prefix(request.request_id);
+    let mut first = [0];
+    tokio::time::timeout(timeout, old_peer.read_exact(&mut first))
+        .await
+        .expect("the exited child left the first admitted byte readable")
+        .unwrap();
+    assert_eq!(first[0], prefix[0]);
+
     let home = astrid_core::dirs::AstridHome::from_path(root.join("runtime"));
     let kernel = Kernel::boot_configured_in_home(
         home,
@@ -125,19 +147,10 @@ async fn restart_does_not_resume_a_partially_written_callback_reply() {
         assert!(matches!(old_denial, StorageFilesystemOutcomeV1::Failure(error) if error.code == "unauthorized"));
         let fresh_reply = request_v2(&mut fresh_peer, &fresh.lease_token, "fresh-reply", StorageFilesystemOperationV1::Sync).await;
         assert!(matches!(fresh_reply, StorageFilesystemOutcomeV1::Success(_)));
-        let expected = build_response(
-            StorageFilesystemReplyVersion::V1,
-            request.request_id,
-            StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done),
-        ).serialize_with(
-            |reply| serde_json::to_vec(&reply),
-            |reply| serde_json::to_vec(&reply),
-        ).unwrap();
-        let prefix = u32::try_from(expected.len()).unwrap().to_be_bytes();
-        for expected in prefix {
+        for expected in &prefix[1..] {
             let mut byte = [0];
             assert_eq!(old_peer.read(&mut byte).await.unwrap(), 1);
-            assert_eq!(byte[0], expected);
+            assert_eq!(byte[0], *expected);
         }
         assert_eq!(old_peer.read(&mut [0]).await.unwrap(), 0);
     }).await.expect("fresh replies stay on the new stream and the old stream reaches EOF");
