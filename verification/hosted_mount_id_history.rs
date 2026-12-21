@@ -584,6 +584,56 @@ fn cold_mount_publications_refuse_retired_management(
     )
 }
 
+// Carry the exact identity from checked retirement into the cold
+// registry, including the first management requests after publication.
+fn retirement_receipt_binds_cold_management_lookup(
+    callbacks: &crate::runtime_work_state::State, connections: &crate::runtime_work_state::State,
+    callback_matches: bool, connection_matches: bool, endpoint_matches: bool,
+    id: u128, lease: u64, listener: u64, exit: &Result<(), ()>, current: Option<u64>,
+    drain_error: String, replaced: String, cleanup: Result<(), String>,
+    removed: bool, absent: bool, removal_error: String,
+    retired_sequence: u64, recovered: u64, admissions: &[(u64, u128, u64, bool)],
+    missing: String, revoke_missing: String, stale: String,
+) -> (out: Result<(Result<u64, String>, Result<u64, String>), String>)
+    requires
+        retired_sequence <= recovered,
+        (id & 0x3fff_ffff_ffff_ffff) | (((id >> 64) & 3) << 62) == retired_sequence as u128,
+        forall|i: int| 0 <= i < admissions.len() ==>
+            recovered < admissions@[i].0
+            && ((admissions@[i].1 & 0x3fff_ffff_ffff_ffff)
+                | (((admissions@[i].1 >> 64) & 3) << 62)) == admissions@[i].0 as u128,
+    ensures
+        if callbacks.parts() != (true, 0usize) || connections.parts() != (true, 0usize)
+            || !callback_matches || !connection_matches || !endpoint_matches || exit.is_ok()
+            || listener != lease {
+            out == Err(drain_error)
+        } else {
+            match current {
+                None => out == Ok((Err(missing), Err(revoke_missing))),
+                Some(other) if other != lease => out == Err(replaced),
+                Some(_) => match cleanup {
+                    Err(error) => out == Err(error),
+                    Ok(()) => if removed && absent {
+                        out == Ok((Err(missing), Err(revoke_missing)))
+                    } else {
+                        out == Err(removal_error)
+                    },
+                },
+            }
+        },
+{
+    let retired = crate::hosted_runtime_work::native_mount_revocation_receipt(
+        callbacks, connections, callback_matches, connection_matches, endpoint_matches,
+        id, lease, listener, exit, current, drain_error, replaced, cleanup,
+        removed, absent, removal_error,
+    );
+    let receipt = crate::mount_shutdown::MountRevocation::from_retirement(retired)?;
+    let retired = receipt.mount_id();
+    Ok(cold_mount_publications_refuse_retired_management(
+        retired, retired_sequence, recovered, admissions, missing, revoke_missing, stale,
+    ))
+}
+
 // A recovered allocator advances past the retired sequence on every
 // successful issue. Keep the full UUID when intersecting with the live map.
 fn publish_after_recovering_mount_sequence(

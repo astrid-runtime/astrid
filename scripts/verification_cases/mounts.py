@@ -263,6 +263,15 @@ def defects():
             ),
         ),
         (
+            "cold management lookup proceeds after failed mount retirement",
+            Path("verification/hosted_mount_id_history.rs"),
+            lambda text: replace_once(
+                text,
+                "    let receipt = crate::mount_shutdown::MountRevocation::from_retirement(retired)?;",
+                "    let receipt = crate::mount_shutdown::MountRevocation::from_retirement(Ok::<u128, String>(id))?;",
+            ),
+        ),
+        (
             "mount receipt discards a retirement failure",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
             lambda text: replace_once(
