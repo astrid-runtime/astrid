@@ -35,6 +35,9 @@ async fn exit_with_a_parked_callback_reply() {
     let published = root.join("issued.json");
     write_private_manifest(&published, &lease).unwrap();
     gate.entered.acquire().await.unwrap().forget();
+    let mut signal = [0];
+    std::io::Read::read_exact(&mut std::io::stdin(), &mut signal).unwrap();
+    assert_eq!(signal, [1]);
     std::process::exit(75);
 }
 
@@ -52,22 +55,12 @@ fn expected_sync_reply_prefix(request_id: String) -> [u8; 4] {
     u32::try_from(expected.len()).unwrap().to_be_bytes()
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn restart_does_not_resume_a_partially_written_callback_reply() {
-    let temporary = tempfile::tempdir().unwrap();
-    let root = temporary.path();
-    let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "storage_mount::tests::callback_restart_tests::exit_with_a_parked_callback_reply",
-            "--ignored",
-        ])
-        .env(CHILD_ROOT, root)
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    let timeout = std::time::Duration::from_secs(10);
-    let old: StorageMountLeaseV1 = tokio::time::timeout(timeout, async {
+async fn wait_for_child_mount(
+    child: &mut tokio::process::Child,
+    root: &Path,
+    timeout: std::time::Duration,
+) -> StorageMountLeaseV1 {
+    tokio::time::timeout(timeout, async {
         let published = root.join("issued.json");
         loop {
             match std::fs::read(&published) {
@@ -81,7 +74,26 @@ async fn restart_does_not_resume_a_partially_written_callback_reply() {
         }
     })
     .await
-    .expect("child publishes its callback endpoint");
+    .expect("child publishes its callback endpoint")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restart_does_not_resume_a_partially_written_callback_reply() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
+    let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "storage_mount::tests::callback_restart_tests::exit_with_a_parked_callback_reply",
+            "--ignored",
+        ])
+        .env(CHILD_ROOT, root)
+        .stdin(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let timeout = std::time::Duration::from_secs(10);
+    let old = wait_for_child_mount(&mut child, root, timeout).await;
     let mut old_peer = local_transport::connect(&old.callback_path).await.unwrap();
     let request = StorageFilesystemRequestV1 {
         protocol_version: STORAGE_FILESYSTEM_PROTOCOL_V1,
@@ -96,18 +108,25 @@ async fn restart_does_not_resume_a_partially_written_callback_reply() {
             .await
             .unwrap();
         old_peer.write_all(&bytes).await.unwrap();
-        assert_eq!(child.wait().await.unwrap().code(), Some(75));
     })
     .await
-    .expect("child exits with reply body parked");
+    .expect("the live child received the request");
 
     let prefix = expected_sync_reply_prefix(request.request_id);
     let mut first = [0];
     tokio::time::timeout(timeout, old_peer.read_exact(&mut first))
         .await
-        .expect("the exited child left the first admitted byte readable")
+        .expect("the live child made the first admitted byte readable")
         .unwrap();
     assert_eq!(first[0], prefix[0]);
+    assert!(child.try_wait().unwrap().is_none());
+    let mut exit_signal = child.stdin.take().unwrap();
+    exit_signal.write_all(&[1]).await.unwrap();
+    let exit = tokio::time::timeout(timeout, child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(exit.code(), Some(75));
 
     let home = astrid_core::dirs::AstridHome::from_path(root.join("runtime"));
     let kernel = Kernel::boot_configured_in_home(
