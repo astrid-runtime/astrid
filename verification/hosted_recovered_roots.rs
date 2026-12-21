@@ -399,6 +399,139 @@ pub(super) fn cache_retained_snapshot<M,H,I,Members>(
     out
 }
 
+/// The published payload belongs to this exact retained arena interval.
+spec fn published_interval(
+    commit:&crate::read_admission::PublishedCommitPayload,image:Seq<u8>,
+) -> bool {
+    let at = commit.location.offset as int + 52;
+    &&& at + commit.location.payload_len <= image.len()
+    &&& (*commit.payload)@ == image.subrange(at,at+commit.location.payload_len)
+}
+
+/// Preserve an appended payload through later appends to the same arena.
+proof fn packed_commit_interval<'a,T:'a,F:Fn(&'a T)->&'a [u8],H:Fn([u8;8],u64,&[u8])->[u8;32]>(
+    commit:&crate::read_admission::PublishedCommitPayload,prefix:Seq<u8>,encoded:Seq<u8>,
+    image:Seq<u8>,input:&'a [T],select:F,hash:H,rows:Seq<ArenaLocation>,slot:int,
+)
+    requires 0 <= slot < rows.len(),rows.len() == input.len(), prefix.len() <= u64::MAX,
+        arena_frame::packed(input,select,hash,prefix.len() as u64,arena_frame::ARENA_MAGIC,
+            arena_frame::FRAME_VERSION,Seq::empty(),encoded,rows),
+        image == prefix + encoded + image.skip(prefix.len() as int+encoded.len()),
+        prefix.len()+encoded.len() <= image.len(),
+        commit.location == rows[slot],
+        forall|bytes:&[u8]| #[trigger] select.ensures((&input@[slot],),bytes) ==>
+            bytes@ == (*commit.payload)@,
+    ensures published_interval(commit,image),
+{
+    crate::hosted_acknowledged_root::packed_row(input,select,hash,prefix.len() as u64,
+        arena_frame::ARENA_MAGIC,arena_frame::FRAME_VERSION,Seq::empty(),encoded,rows,slot);
+    let loc = rows[slot];
+    let start = loc.offset as int-prefix.len();
+    let header = arena_frame::header_bytes(arena_frame::ARENA_MAGIC,arena_frame::FRAME_VERSION,
+        loc.payload_len,loc.checksum);
+    let bytes = choose|bytes:&[u8]| #[trigger] select.ensures((&input@[slot],),bytes)
+        && bytes.len() == loc.payload_len
+        && hash.ensures((arena_frame::ARENA_MAGIC,loc.payload_len,bytes),loc.checksum)
+        && encoded.subrange(start,start+52+loc.payload_len) == header+bytes@;
+    vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
+    assert(header.len() == 52);
+    let frame = encoded.subrange(start,start+52+loc.payload_len);
+    let body = image.subrange(loc.offset as int+52,loc.offset as int+52+loc.payload_len);
+    assert(body.len() == bytes.len());
+    assert forall|i:int| 0 <= i < bytes.len() implies body[i] == bytes@[i] by {
+        let absolute = loc.offset as int+52+i;
+        assert(image[absolute] == encoded[start+52+i]);
+        assert(encoded[start+52+i] == frame[52+i]);
+        assert(frame[52+i] == bytes@[i]);
+    }
+    assert(body =~= bytes@);
+}
+
+/// Confirm and offer the published commit by its canonical retained bytes.
+fn retained_warm_candidate<H,I>(
+    recovered:&Loaded<u64>,image:Ghost<Seq<u8>>,index:&BTreeMap<ObjectId,ArenaLocation>,
+    owner:&u64,commit:&crate::read_admission::PublishedCommitPayload,generation:u64,
+    scheme:root_wire::Scheme,checksum:H,identify:I,
+) -> (out:Option<(u64,ObjectId,std::sync::Arc<ObjectRecord>)>)
+    where H:FnOnce(u64,&[u8])->[u8;32], I:FnOnce(&ObjectRecord)->[u8;32],
+    requires retained(recovered,image@,index@,scheme), btree_map_inv(index),
+        obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
+        obeys_cmp::<u64>(),obeys_cmp_concrete_eq::<u64>(),
+        published_interval(commit,image@),
+        recovered.records@.contains_key(commit.root.commit),
+        checksum.requires(((*commit.payload).len() as u64,&*commit.payload)),
+        forall|record:&ObjectRecord| #[trigger] identify.requires((record,)),
+    ensures out matches Some((p,id,record)) ==> p == *owner && id == commit.root.commit
+        && commit.current(*owner,generation,recovered.roots@,index@)
+        && record.same_contents(&recovered.records@[id]),
+{
+    let confirm = |bytes:&[u8],id:ObjectId| -> (out:Option<ObjectRecord>)
+        ensures out matches Some(record) ==> crate::verified_record::tag(bytes@,0,scheme)
+            && id.digest() == bytes@.subrange(8,40)
+            && crate::verified_record::record_at(bytes@,40,scheme,record),
+    {
+        crate::verified_record::confirmed(bytes,scheme,id,identify).ok()
+    };
+    let candidate = commit.prepare(checksum,confirm)?;
+    let offer = |p:&u64,key:ObjectId,record:ObjectRecord|
+        -> (out:(u64,ObjectId,std::sync::Arc<ObjectRecord>))
+        ensures out.0 == *p && out.1 == key && *out.2 == record,
+    {
+        (*p,key,std::sync::Arc::new(record))
+    };
+    let ghost decoded = candidate.parts().1;
+    let out = candidate.warm(owner,generation,&recovered.roots,index,offer);
+    proof {
+        if let Some((_,id,record)) = &out {
+            let loc = commit.location;
+            let bytes = (*commit.payload)@;
+            assert(**record == decoded);
+            assert(40 <= bytes.len());
+            assert(crate::verified_record::tag(bytes,0,scheme));
+            assert(id.digest() == bytes.subrange(8,40));
+            assert(crate::verified_record::record_at(bytes,40,scheme,decoded));
+            crate::hosted_journal_history::certify_media_record(image@,(*id,loc),scheme,decoded);
+            reread_retained_record(recovered,image@,index@,scheme,*id,&decoded);
+        }
+    }
+    out
+}
+
+/// Publish the confirmed value on the vacant physical-cache branch.
+fn cache_retained_warm_commit<H,I,Members>(
+    recovered:&Loaded<u64>,image:Ghost<Seq<u8>>,index:&BTreeMap<ObjectId,ArenaLocation>,
+    owner:&u64,commit:&crate::read_admission::PublishedCommitPayload,generation:u64,
+    scheme:root_wire::Scheme,checksum:H,identify:I,
+    objects:&mut BTreeMap<ObjectId,crate::resident::CachedObject<Members>>,
+    weight:u64,tick:u64,members:Members,
+) -> (out:bool)
+    where H:FnOnce(u64,&[u8])->[u8;32], I:FnOnce(&ObjectRecord)->[u8;32],
+    requires retained(recovered,image@,index@,scheme), btree_map_inv(index),
+        obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
+        obeys_cmp::<u64>(),obeys_cmp_concrete_eq::<u64>(),
+        published_interval(commit,image@),
+        recovered.records@.contains_key(commit.root.commit),
+        checksum.requires(((*commit.payload).len() as u64,&*commit.payload)),
+        forall|record:&ObjectRecord| #[trigger] identify.requires((record,)),
+        btree_map_inv(old(objects)), !old(objects)@.contains_key(commit.root.commit),
+        crate::resident::agrees_with(old(objects)@,recovered.records@),
+    ensures btree_map_inv(final(objects)),
+        crate::resident::agrees_with(final(objects)@,recovered.records@),
+        out ==> commit.current(*owner,generation,recovered.roots@,index@)
+            && final(objects)@.contains_key(commit.root.commit),
+        !out ==> final(objects)@ == old(objects)@,
+{
+    let Some((_,id,record)) = retained_warm_candidate(
+        recovered,image,index,owner,commit,generation,scheme,checksum,identify,
+    ) else { return false; };
+    let ghost prior = objects@;
+    crate::resident::install(objects,id,record,weight,tick,members);
+    proof {
+        crate::resident::install_preserves_contents(prior,id,objects@[id],recovered.records@);
+    }
+    true
+}
+
 /// A resident hit uses the requested key in the sampled cache table.
 pub(super) fn read_retained_resident<Members,Projection,Check>(
     recovered:&Loaded<u64>, owner:&u64,id:ObjectId,
