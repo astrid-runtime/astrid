@@ -668,6 +668,18 @@ counts already accepted. The refinement still needs to establish
 that every production transport schedule supplies the corresponding
 observations and that peer delivery respects this prefix.
 
+The Unix callback actor owns the stream returned by the listener accept.
+It does not split or duplicate the stream. The accepted socket carries
+close-on-exec, checked by the local transport round-trip test. In the
+pinned Mio stack, Linux sets that flag atomically in accept4. On macOS,
+Mio sets it after accept and before returning the stream to Tokio. The
+macOS test observes the returned descriptor. A process creation overlap
+with the interval between accept and setting the flag remains an adapter
+assumption. Across daemon exit and boot, the native regression keeps the
+same old peer open, reads through EOF and exercises a separate connection
+accepted by the replacement listener. Stream identities in the proof
+denote socket instances independently of the OS descriptor numbers.
+
 The pinned Windows named-pipe stack can report a write as accepted when
 Mio queues an overlapped operation. Tokio's pipe flush does not wait for
 its completion, and releasing the pipe wrapper can leave the submitted
