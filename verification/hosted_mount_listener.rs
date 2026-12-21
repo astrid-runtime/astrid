@@ -149,13 +149,13 @@ fn joined_listener_exit_uses_selected_channel<T,Select,Wait>(
 }
 
 /// Send matching listener and work observations through the native cleanup gate.
-fn retire_selected_mount_after_exit<Retire>(
+fn retire_selected_mount_after_exit<R,Retire>(
     listener: Option<crate::mount_retirement::ListenerExited<u64>>,
     lease: u64, id: u128, endpoint_matches: bool,
     callbacks: &crate::runtime_work_state::State, connections: &crate::runtime_work_state::State,
     callback_matches: bool, connection_matches: bool, refused: u8, retire: Retire,
-) -> (out: Result<u128,u8>)
-    where Retire: FnOnce((u128,u64)) -> Result<u128,u8>,
+) -> (out: Result<R,u8>)
+    where Retire: FnOnce((u128,u64)) -> Result<R,u8>,
     requires retire.requires(((id,lease),)),
     ensures out.is_ok() ==>
             (listener matches Some(exit) && exit.subject() == lease)
@@ -188,14 +188,14 @@ fn retire_selected_mount_after_exit<Retire>(
 
 /// Normal listener exit can authorize the carried retirement only after both
 /// selected work gates have drained and the endpoint observation matches.
-fn retire_after_joined_channel_exit<T,Select,Wait,Retire>(
+fn retire_after_joined_channel_exit<T,R,Select,Wait,Retire>(
     next: Option<T>, transport: &mut Option<(u64,u64)>, lease: &u64,
     select: Select, wait: Wait, id: u128, endpoint_matches: bool,
     callbacks: &crate::runtime_work_state::State, connections: &crate::runtime_work_state::State,
     callback_matches: bool, connection_matches: bool, refused: u8, retire: Retire,
-) -> (out: Result<u128,u8>)
+) -> (out: Result<R,u8>)
     where Select: FnOnce(&u64) -> u64, Wait: FnOnce(u64) -> Result<(),()>,
-        Retire: FnOnce((u128,u64)) -> Result<u128,u8>,
+        Retire: FnOnce((u128,u64)) -> Result<R,u8>,
     requires select.requires((lease,)),
         forall|channel: u64| #[trigger] select.ensures((lease,),channel)
             ==> wait.requires((channel,)),
@@ -219,6 +219,50 @@ fn retire_after_joined_channel_exit<T,Select,Wait,Retire>(
     retire_selected_mount_after_exit(
         listener,*lease,id,endpoint_matches,callbacks,connections,
         callback_matches,connection_matches,refused,retire,
+    )
+}
+
+/// Confirm that cleanup removed only the allocation whose joined exit was observed.
+fn confirm_registry_after_joined_exit<T,Select,Wait>(
+    next: Option<T>, transport: &mut Option<(u64,u64)>, lease: &u64,
+    select: Select, wait: Wait, id: u128, endpoint_matches: bool,
+    callbacks: &crate::runtime_work_state::State, connections: &crate::runtime_work_state::State,
+    callback_matches: bool, connection_matches: bool, refused: u8, replaced: u8,
+    entries: std::collections::BTreeMap<u128,u64>, registry: u64, guard: u64,
+) -> (out: Result<(std::collections::BTreeMap<u128,u64>,u128),u8>)
+    where Select: FnOnce(&u64) -> u64, Wait: FnOnce(u64) -> Result<(),()>,
+    requires vstd::std_specs::btree::btree_map_inv(&entries),
+        vstd::laws_cmp::obeys_cmp::<u128>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u128>(),
+        select.requires((lease,)),
+        forall|channel: u64| #[trigger] select.ensures((lease,),channel)
+            ==> wait.requires((channel,)),
+        forall|channel: u64, observation: Result<(),()>|
+            #[trigger] wait.ensures((channel,),observation) && observation.is_err()
+            ==> (*old(transport) matches Some((_,sender)) && channel == sender),
+    ensures *final(transport) == if next.is_none() {None} else {*old(transport)},
+        out matches Ok((table,removed)) ==> removed == id && registry == guard
+            && entries@.get(id) == Some(*lease) && table@ == entries@.remove(id)
+            && !table@.contains_key(id) && vstd::std_specs::btree::btree_map_inv(&table)
+            && next.is_none() && endpoint_matches && callback_matches && connection_matches
+            && callbacks.parts() == (true,0usize) && connections.parts() == (true,0usize),
+        (next.is_some() || old(transport).is_none() || !endpoint_matches
+            || !callback_matches || !connection_matches || callbacks.parts() != (true,0usize)
+            || connections.parts() != (true,0usize)) ==> out == Err(refused),
+{
+    retire_after_joined_channel_exit(
+        next,transport,lease,select,wait,id,endpoint_matches,callbacks,connections,
+        callback_matches,connection_matches,refused,
+        |subject: (u128,u64)| -> (result: Result<(std::collections::BTreeMap<u128,u64>,u128),u8>)
+            requires subject == (id,*lease),
+            ensures result matches Ok((table,removed)) ==> removed == id && registry == guard
+                && entries@.get(id) == Some(*lease) && table@ == entries@.remove(id)
+                && !table@.contains_key(id) && vstd::std_specs::btree::btree_map_inv(&table),
+        {
+            let (table,removed) = crate::hosted_mount_registry::remove_and_confirm_registry_map(
+                entries,&registry,&guard,&subject.0,&subject.1,
+            );
+            if removed { Ok((table,subject.0)) } else { Err(replaced) }
+        },
     )
 }
 
