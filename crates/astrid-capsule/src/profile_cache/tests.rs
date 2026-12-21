@@ -705,6 +705,26 @@ fn shared_load_token_lives_until_last_loader_and_cannot_publish_after_alias_reus
 }
 
 #[test]
+fn current_load_projects_the_resident_profile_after_a_competing_publication() {
+    let (_directory, cache) = fixture();
+    let caller = principal("concurrent-publication");
+    let first = cache.begin_load(&caller);
+    let second = cache.begin_load(&caller);
+    let resident = Arc::new(PrincipalProfile::default());
+    let later = Arc::new(PrincipalProfile::default());
+
+    assert!(
+        cache
+            .publish_loaded(Arc::clone(&resident), &first, Arc::clone)
+            .is_some()
+    );
+    let selected = cache
+        .publish_loaded(later, &second, Arc::clone)
+        .expect("the second loader still holds the current token");
+    assert!(Arc::ptr_eq(&resident, &selected));
+}
+
+#[test]
 fn finishing_loaders_release_tokens_before_struct_fields_are_dropped() {
     let (_directory, cache) = fixture();
     let principal = principal("finishing-loaders");

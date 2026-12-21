@@ -671,6 +671,48 @@ fn restart_uid_is_bound(
     crate::principal_binding::select(Some(expected),current).is_some()
 }
 
+/// A fresh load keeps the first profile published for this caller. A retired
+/// load cannot contribute a profile even if the same caller has a new ticket.
+fn restart_publish_loaded_profile(
+    profiles: &std::collections::BTreeMap<u64,u64>,
+    loads: &std::collections::BTreeMap<u64,u64>,
+    caller: u64, ticket: u64, loaded: u64,
+) -> (out: Option<u64>)
+    requires
+        vstd::std_specs::btree::btree_map_inv(profiles),
+        vstd::std_specs::btree::btree_map_inv(loads),
+        vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+    ensures out == if loads@.get(caller) == Some(ticket) {
+        Some(profiles@.get(caller).unwrap_or(loaded))
+    } else { None },
+{
+    profile_policy_snapshot::publish_current_profile(
+        (profiles,loads),(caller,ticket),loaded,
+        |held: &(&std::collections::BTreeMap<u64,u64>,&std::collections::BTreeMap<u64,u64>),
+            load: &(u64,u64)| -> (current: bool)
+            requires *held == (profiles,loads), *load == (caller,ticket),
+            ensures current == (held.1@.get(load.0) == Some(load.1)),
+        {
+            match held.1.get(&load.0) {
+                Some(current) => *current == load.1,
+                None => false,
+            }
+        },
+        |held: (&std::collections::BTreeMap<u64,u64>,&std::collections::BTreeMap<u64,u64>),
+            load: (u64,u64), candidate: u64| -> (selected: u64)
+            requires held == (profiles,loads), load == (caller,ticket),
+            ensures selected == held.0@.get(load.0).unwrap_or(candidate),
+        {
+            match held.0.get(&load.0) {
+                Some(resident) => *resident,
+                None => candidate,
+            }
+        },
+        Ghost(loads@.get(caller) == Some(ticket)),
+        Ghost(|selected: u64| selected == profiles@.get(caller).unwrap_or(loaded)),
+    )
+}
+
 fn admit_restart_mount(
     session: RestartSession<'_>, admission: &RestartMountAdmission<'_>,
 ) -> (out: Result<Option<[u8;32]>,u8>)

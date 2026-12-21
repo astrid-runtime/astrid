@@ -367,18 +367,25 @@ impl PrincipalProfileCache {
         load: &ProfileLoad<'_>,
         snapshot: impl FnOnce(&Arc<PrincipalProfile>) -> T,
     ) -> Option<T> {
-        let mut state = self
+        let state = self
             .state
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !load.is_current(&state) {
-            return None;
-        }
-        let entry = state
-            .profiles
-            .entry(load.principal().clone())
-            .or_insert(profile);
-        Some(snapshot(entry))
+        policy_snapshot::publish_current_profile(
+            state,
+            load,
+            profile,
+            |held, load| load.is_current(held),
+            |mut held, load, profile| {
+                let entry = held
+                    .profiles
+                    .entry(load.principal().clone())
+                    .or_insert(profile);
+                snapshot(entry)
+            },
+            vstd::prelude::Ghost::assume_new(),
+            vstd::prelude::Ghost::assume_new(),
+        )
     }
 
     /// Explain why a nonblocking snapshot guard could not be acquired.

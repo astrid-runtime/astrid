@@ -30,6 +30,28 @@ pub(super) fn snapshot_cached_profile<'a,Table,K,P: 'a,Out,Get,Snapshot>(
     }
 }
 
+/// Use the same held view for load validation and publication.
+pub(super) fn publish_current_profile<H,L,P,Out,Current,Publish>(
+    held: H, load: L, loaded: P, current: Current, publish: Publish,
+    Ghost(is_current): Ghost<bool>,
+    Ghost(published): Ghost<spec_fn(Out) -> bool>,
+) -> (out: Option<Out>)
+    where Current: FnOnce(&H,&L) -> bool, Publish: FnOnce(H,L,P) -> Out,
+    requires current.requires((&held,&load)),
+        forall|view: &H,ticket: &L,b: bool| #[trigger] current.ensures((view,ticket),b)
+            && *view == held && *ticket == load ==> b == is_current,
+        is_current ==> publish.requires((held,load,loaded)),
+        forall|value: Out| #[trigger] publish.ensures((held,load,loaded),value)
+            ==> published(value),
+    ensures out.is_some() == is_current,
+        out matches Some(value) ==> published(value),
+{
+    if !current(&held,&load) {
+        return None;
+    }
+    Some(publish(held,load,loaded))
+}
+
 /// Capture groups from within the callback for the resolved profile.
 pub(super) fn bind_profile_groups<P,G,Capture,ReadGroups>(
     profile: &P, capture: Capture, read_groups: ReadGroups,

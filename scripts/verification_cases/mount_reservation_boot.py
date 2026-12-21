@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "retired profile loader can publish under the cache write guard",
+            Path("crates/astrid-capsule/src/profile_cache/policy_snapshot.rs"),
+            lambda text: replace_once(
+                text,
+                "    if !current(&held,&load) {",
+                "    if false && !current(&held,&load) {",
+            ),
+        ),
+        (
             "restart policy cache snapshot loses the selected profile observation",
             Path("crates/astrid-capsule/src/profile_cache/policy_snapshot.rs"),
             lambda text: replace_once(
