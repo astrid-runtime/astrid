@@ -6,6 +6,7 @@ pub(super) struct ColdMountHeader<'a> {
     pub(super) root: crate::RootState,
     pub(super) component: crate::ObjectId,
     pub(super) tree: Option<crate::ObjectId>,
+    pub(super) boundary: Option<Option<crate::ObjectId>>,
     pub(super) overlay: &'a crate::overlay::OverlayMap,
 }
 
@@ -114,7 +115,7 @@ pub(super) fn measure_retained_checkpoint<F,Chunk,Load>(
     recovered: &crate::hosted_recovered_roots::Loaded<u64>, tree: Option<crate::ObjectId>,
     version: crate::ObjectFormatVersion, chunked: crate::ObjectFormatVersion,
     validate: F, chunk: Chunk, load: Load,
-) -> (out: Result<crate::projection_recovery::Measured<(),()>, ()>)
+) -> (out: Result<crate::projection_recovery::Measured<Option<crate::ObjectId>,()>, ()>)
     where F: Fn(&[u8]) -> Result<(), ()> + Copy,
         Chunk: Fn(crate::ObjectId,u64,&crate::ObjectRecord) -> Result<Vec<u8>, ()> + Copy,
         Load: Fn(crate::ObjectId) -> Result<std::sync::Arc<crate::ObjectRecord>, ()> + Copy,
@@ -126,7 +127,7 @@ pub(super) fn measure_retained_checkpoint<F,Chunk,Load>(
         forall|id: crate::ObjectId,record: std::sync::Arc<crate::ObjectRecord>|
             #[trigger] load.ensures((id,),Ok(record)) ==> recovered.records@.contains_key(id)
                 && record.same_contents(&recovered.records@[id]),
-    ensures out matches Ok(measured) ==> measured.root == tree
+    ensures out matches Ok(measured) ==> measured.root == tree && measured.boundary == tree
         && (tree.is_none() ==> crate::delta_chain::zero(measured.totals)),
 {
     use crate::{checkpoint_descent, checkpoint_summary, checkpoint_totals::NodeTotals};
@@ -158,7 +159,7 @@ pub(super) fn measure_retained_checkpoint<F,Chunk,Load>(
     } else {
         NodeTotals { entries: 0, logical_bytes: 0, quota_bytes: 0 }
     };
-    Ok(crate::projection_recovery::Measured { root: tree, totals, boundary: (), validation: () })
+    Ok(crate::projection_recovery::Measured { root: tree, totals, boundary: tree, validation: () })
 }
 
 /// Build the cold projection with the storage replay engine and the same batch
@@ -168,7 +169,7 @@ pub(super) fn replay_cold_mount_projection<F,Chunk,Load>(
     recovered: &crate::hosted_recovered_roots::Loaded<u64>,
     version: crate::ObjectFormatVersion, chunked: crate::ObjectFormatVersion,
     validate: F, chunk: Chunk, load: Load,
-) -> (out: Result<(crate::memo_projection::Projection<()>,()),crate::projection_recovery::Error<()>>)
+) -> (out: Result<(crate::memo_projection::Projection<Option<crate::ObjectId>>,()),crate::projection_recovery::Error<()>>)
     where
         F: Fn(&[u8]) -> Result<(), ()> + Copy,
         Chunk: Fn(crate::ObjectId,u64,&crate::ObjectRecord) -> Result<Vec<u8>, ()> + Copy,
@@ -184,7 +185,7 @@ pub(super) fn replay_cold_mount_projection<F,Chunk,Load>(
                 && record.same_contents(&recovered.records@[id]),
     ensures out matches Ok((projection,_)) ==>
         projection.head == Some(component)
-        && projection.tree == chain.tree
+        && projection.tree == chain.tree && projection.boundary == Some(chain.tree)
         && projection.overlay.ordered_snapshot()
         && forall|key: Seq<u8>| #[trigger] projection.overlay.presence(key) ==
             crate::projection_recovery::after_chain(chain.newest_first@,chain.newest_first@.len() as nat,key),
@@ -228,7 +229,7 @@ pub(super) fn replay_cold_mount_projection<F,Chunk,Load>(
             &|_: crate::ObjectId, _: crate::delta_totals::ApplyError<()>| ())
     };
     let measure = |_: &u64, tree: Option<crate::ObjectId>|
-        -> (out: Result<crate::projection_recovery::Measured<(),()>, ()>)
+        -> (out: Result<crate::projection_recovery::Measured<Option<crate::ObjectId>,()>, ()>)
         requires vstd::std_specs::btree::btree_map_inv(&recovered.records),
             vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
             forall|address: &[u8]| #[trigger] validate.requires((address,)),
@@ -237,10 +238,20 @@ pub(super) fn replay_cold_mount_projection<F,Chunk,Load>(
                 #[trigger] load.ensures((id,),Ok(record)) ==> recovered.records@.contains_key(id)
                     && record.same_contents(&recovered.records@[id]),
             forall|id: crate::ObjectId,n: u64,r: &crate::ObjectRecord| #[trigger] chunk.requires((id,n,r)),
+        ensures out matches Ok(measured) ==> measured.boundary == tree,
     {
         measure_retained_checkpoint(recovered,tree,version,chunked,validate,chunk,load)
     };
-    crate::projection_recovery::replay_chain(owner,component,chain,measure,|_: &u64| (),apply)
+    let replayed = crate::projection_recovery::replay_chain(owner,component,chain,measure,|_: &u64| (),apply);
+    proof {
+        if let Ok((projection,_)) = &replayed {
+            let measured = choose|measured: crate::projection_recovery::Measured<Option<crate::ObjectId>,()>|
+                #[trigger] measure.ensures((owner,chain.tree),Ok(measured))
+                && projection.boundary == Some(measured.boundary);
+            assert(projection.boundary == Some(chain.tree));
+        }
+    }
+    replayed
 }
 
 pub(super) fn retain_replayed_projection<T,E>(result: Result<T,E>, replay_error: String)
@@ -256,15 +267,22 @@ pub(super) fn retain_replayed_projection<T,E>(result: Result<T,E>, replay_error:
     }
 }
 
-pub(super) fn capture_replayed_mount_header<'a,B>(
+pub(super) fn capture_replayed_mount_header<'a>(
     root: crate::RootState, component: crate::ObjectId,
-    projection: &'a crate::memo_projection::Projection<B>,
+    projection: &'a crate::memo_projection::Projection<Option<crate::ObjectId>>,
 ) -> (out: ColdMountHeader<'a>)
     requires projection.head == Some(component),
     ensures out.root == root, out.component == component, out.tree == projection.tree,
         out.overlay == &projection.overlay,
+        out.boundary == if projection.boundary == Some(projection.tree) { projection.boundary } else { None },
 {
-    ColdMountHeader { root, component, tree: projection.tree, overlay: &projection.overlay }
+    let boundary = crate::related_selection::checkpoint_certificate(
+        projection.tree,projection.boundary,
+        |certificate: &Option<crate::ObjectId>| -> (tree: Option<crate::ObjectId>)
+            ensures tree == *certificate,
+        { *certificate },
+    );
+    ColdMountHeader { root, component, tree: projection.tree, boundary, overlay: &projection.overlay }
 }
 
 pub(super) open spec fn retained_page_decode<F>(

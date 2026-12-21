@@ -90,8 +90,8 @@ def defects():
             Path("verification/hosted_mount_cold_header.rs"),
             lambda text: replace_once(
                 text,
-                "Measured { root: tree, totals, boundary: (), validation: () }",
-                "Measured { root: None, totals, boundary: (), validation: () }",
+                "Measured { root: tree, totals, boundary: tree, validation: () }",
+                "Measured { root: None, totals, boundary: tree, validation: () }",
             ),
         ),
         (
@@ -108,8 +108,8 @@ def defects():
             Path("verification/hosted_mount_cold_header.rs"),
             lambda text: replace_once(
                 text,
-                "    ColdMountHeader { root, component, tree: projection.tree, overlay: &projection.overlay }",
-                "    ColdMountHeader { root, component, tree: Some(component), overlay: &projection.overlay }",
+                "    ColdMountHeader { root, component, tree: projection.tree, boundary, overlay: &projection.overlay }",
+                "    ColdMountHeader { root, component, tree: Some(component), boundary, overlay: &projection.overlay }",
             ),
         ),
         (
