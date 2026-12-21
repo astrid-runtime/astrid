@@ -263,6 +263,15 @@ def defects():
             ),
         ),
         (
+            "mount shutdown accepts rows without passing the observed issuing identity",
+            Path("verification/hosted_mount_shutdown.rs"),
+            lambda text: replace_once(
+                text,
+                "collected.retain(key, key, id,",
+                "collected.retain(key, key, key,",
+            ),
+        ),
+        (
             "mount restart proof skips draining old connections",
             Path("verification/hosted_runtime_work.rs"),
             lambda text: replace_once(

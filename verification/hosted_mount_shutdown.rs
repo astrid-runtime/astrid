@@ -209,11 +209,76 @@ fn checked_mount_snapshot_retains_only_the_first_row<L: Copy>(
     rows.finish()
 }
 
+// Run the native collector across the traversal supplied by the guarded
+// adapter. A failed row aborts the snapshot, discarding its accepted prefix.
+fn collect_guarded_mount_rows<L: Copy>(
+    observed: &[(u128, L)], count: usize,
+    Ghost(issuing_key): Ghost<spec_fn(u128, L) -> u128>,
+    read_issuing_key: impl Fn(u128, L) -> u128,
+) -> (out: Option<Vec<(u128, L)>>)
+    requires
+        forall|key: u128, lease: L| read_issuing_key.requires((key, lease)),
+        forall|key: u128, lease: L, id: u128| #[trigger] read_issuing_key.ensures((key, lease), id)
+            ==> id == issuing_key(key, lease),
+    ensures
+        out matches Some(rows) ==> rows@ == observed@ && rows@.len() == count
+            && rows@.map_values(|row: (u128, L)| row.0).no_duplicates()
+            && (forall|i: int| 0 <= i < rows@.len() ==> {
+                let row = #[trigger] rows@[i];
+                issuing_key(row.0, row.1) == row.0
+            }),
+{
+    let mut collected = crate::mount_shutdown::SnapshotRows::new(count);
+    let mut i = 0;
+    while i < observed.len()
+        invariant
+            i <= observed@.len(),
+            collected.valid(), collected.expected() == count,
+            collected.rows() == observed@.take(i as int),
+            forall|j: int| 0 <= j < i ==> #[trigger] collected.keys().contains(observed@[j].0),
+            forall|j: int, k: int| 0 <= j < k < i ==> (#[trigger] observed@[j]).0 != (#[trigger] observed@[k]).0,
+            forall|j: int| 0 <= j < i ==> {
+                let row = #[trigger] observed@[j];
+                issuing_key(row.0, row.1) == row.0
+            },
+            forall|key: u128, lease: L| read_issuing_key.requires((key, lease)),
+            forall|key: u128, lease: L, id: u128| #[trigger] read_issuing_key.ensures((key, lease), id)
+                ==> id == issuing_key(key, lease),
+        decreases observed@.len() - i,
+    {
+        let (key, lease) = observed[i];
+        let id = read_issuing_key(key, lease);
+        let ghost prior = collected.keys();
+        if !collected.retain(key, key, id, || -> (out: L) ensures out == lease { lease }) {
+            return None;
+        }
+        assert(collected.rows() =~= observed@.take(i as int + 1));
+        assert forall|j: int| 0 <= j < i implies (#[trigger] observed@[j]).0 != key by {
+            assert(prior.contains(observed@[j].0));
+        };
+        i += 1;
+    }
+    let out = collected.finish();
+    if let Some(ref rows) = out {
+        let ghost keys = rows@.map_values(|row: (u128, L)| row.0);
+        assert(rows@ =~= observed@);
+        assert forall|j: int, k: int| 0 <= j < k < keys.len()
+            implies #[trigger] keys[j] != #[trigger] keys[k] by {
+            assert(keys[j] == observed@[j].0);
+            assert(keys[k] == observed@[k].0);
+        };
+        assert(keys.no_duplicates());
+    }
+    out
+}
+
 // Snapshot collection is allowed only after the same lifecycle has
 // drained and the snapshot adapter accepts its table's reservation guard.
 fn select_guarded_shutdown_mounts<L: Copy, Seal: Fn(&L)>(
     lifecycle: &State, table: u64, guard: u64, owner: u64,
     rows: Vec<(u128, L)>, table_count: usize, seal: Seal,
+    Ghost(issuing_key): Ghost<spec_fn(u128, L) -> u128>,
+    read_issuing_key: impl Fn(u128, L) -> u128,
     Ghost(initial): Ghost<Map<u128, L>>,
     Ghost(published): Ghost<Seq<MountRegistryChange<L>>>,
     Ghost(shard_count): Ghost<nat>, Ghost(shard_of): Ghost<spec_fn(u128) -> int>,
@@ -227,9 +292,11 @@ fn select_guarded_shutdown_mounts<L: Copy, Seal: Fn(&L)>(
             mount_registry_after(initial, published), shard_count, shard_of)),
         forall|key: u128| #[trigger] mount_registry_after(initial, published).contains_key(key)
             ==> 0 <= shard_of(key) < shard_count,
-        rows@.map_values(|row: (u128, L)| row.0).no_duplicates(),
+        forall|key: u128, lease: L| read_issuing_key.requires((key, lease)),
+        forall|key: u128, lease: L, id: u128| #[trigger] read_issuing_key.ensures((key, lease), id)
+            ==> id == issuing_key(key, lease),
     ensures
-        out.is_some() == (lifecycle.parts() == (true, 0usize) && guard == owner && rows@.len() == table_count),
+        out.is_some() ==> lifecycle.parts() == (true, 0usize) && guard == owner && rows@.len() == table_count,
         out matches Some(sealed) ==> sealed.entries().len() == rows@.len()
             && (forall|i: int| 0 <= i < rows@.len() ==> #[trigger] sealed.entries()[i] == rows@[i].1)
             && (forall|i: int| 0 <= i < rows@.len() ==> seal.ensures((&rows@[i].1,), ())),
@@ -246,15 +313,19 @@ fn select_guarded_shutdown_mounts<L: Copy, Seal: Fn(&L)>(
         true, table,
         |selected: u64| -> (snapshot: Option<Vec<(u128, L)>>)
             requires selected == table,
-            ensures snapshot == if guard == owner && rows@.len() == table_count { Some(rows) } else { None },
+            ensures snapshot matches Some(accepted) ==> guard == owner
+                && accepted@ == rows@ && accepted@.len() == table_count
+                && accepted@.map_values(|row: (u128, L)| row.0).no_duplicates(),
         {
             crate::mount_reservation::bind_registry_writer(
                 selected, guard,
                 |_: &u64, held: &u64| -> (matches: bool) ensures matches == (*held == owner)
                 { *held == owner },
                 |_: u64, _: u64| -> (snapshot: Option<Vec<(u128, L)>>)
-                    ensures snapshot == if rows@.len() == table_count { Some(rows) } else { None },
-                { crate::mount_shutdown::finish_snapshot_rows(rows, table_count) },
+                    ensures snapshot matches Some(accepted) ==> accepted@ == rows@
+                        && accepted@.len() == table_count
+                        && accepted@.map_values(|row: (u128, L)| row.0).no_duplicates(),
+                { collect_guarded_mount_rows(rows.as_slice(), table_count, Ghost(issuing_key), read_issuing_key) },
             )?
         },
     )??;
