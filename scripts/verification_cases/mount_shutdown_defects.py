@@ -41,6 +41,15 @@ def defects():
             ),
         ),
         (
+            "retained point reader probes an unrelated cached object",
+            Path("verification/hosted_recovered_roots.rs"),
+            lambda text: replace_once(
+                text,
+                "        let result = crate::read_admission::probe_object(observed,closed(),p,object,recover,cache)?;",
+                "        let result = crate::read_admission::probe_object(observed,closed(),p,crate::ObjectId::new([0;32]),recover,cache)?;",
+            ),
+        ),
+        (
             "ordinary recursive read drops the existing output prefix",
             Path("verification/hosted_chunk_range_append.rs"),
             lambda text: replace_once(

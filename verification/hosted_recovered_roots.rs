@@ -377,6 +377,52 @@ fn read_retained_until_current<S,Probe,Read,E>(
     crate::read_admission::read_until_current(owner,id,state,probe,read)
 }
 
+/// Serve an admitted resident record or read the same immutable arena record.
+pub(super) fn read_retained_with_cache<M,H,I,Probe,Recover,Closed>(
+    recovered:&Loaded<u64>,reader:&crate::read_admission::Reader<M>,
+    index:&BTreeMap<ObjectId,ArenaLocation>,owner:&u64,id:ObjectId,
+    format:crate::indexed_frame::Format,hash:H,identify:I,
+    observed:u8, recover:Recover, cache:Probe, closed:Closed,
+) -> (out:Result<Option<std::sync::Arc<ObjectRecord>>,crate::indexed_frame::SingleError<M::Error>>)
+    where M:positional_read::Media,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
+        I:Fn(&ObjectRecord)->[u8;32]+Copy,
+        Probe:Fn(&u64,ObjectId)->Option<std::sync::Arc<ObjectRecord>>+Copy,
+        Recover:Fn()->Result<(),crate::indexed_frame::SingleError<M::Error>>+Copy,
+        Closed:Fn()->crate::indexed_frame::SingleError<M::Error>,
+    requires retained(recovered,reader.file.image(),index@,format.scheme),
+        btree_map_inv(index), obeys_cmp::<ObjectId>(), obeys_cmp_concrete_eq::<ObjectId>(),
+        recovered.records@.contains_key(id), index@.contains_key(id),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
+        recover.requires(()), closed.requires(()), cache.requires((owner,id)),
+        forall|row:std::sync::Arc<ObjectRecord>| #[trigger] cache.ensures((owner,id),Some(row))
+            ==> row.same_contents(&recovered.records@[id]),
+    ensures out matches Ok(Some(row)) ==> row.same_contents(&recovered.records@[id]),
+{
+    let probe = |_:(),p:&u64,object:ObjectId| -> (out:Result<
+        ((),Option<std::sync::Arc<ObjectRecord>>),crate::indexed_frame::SingleError<M::Error>>)
+        requires p == owner, object == id,
+        ensures out matches Ok(((),Some(row))) ==> row.same_contents(&recovered.records@[id]),
+    {
+        let result = crate::read_admission::probe_object(observed,closed(),p,object,recover,cache)?;
+        Ok(((),result))
+    };
+    let read = |_:(),p:&u64,object:ObjectId| -> (out:Result<
+        ((),crate::read_admission::Attempt<std::sync::Arc<ObjectRecord>>),
+        crate::indexed_frame::SingleError<M::Error>>)
+        requires object == id,
+        ensures out matches Ok(((),crate::read_admission::Attempt::Found(row))) ==>
+            row.same_contents(&recovered.records@[id]),
+    {
+        let current = reader.generation();
+        let attempt = capture_retained_snapshot(
+            recovered,reader,index,p,object,current,current,format,hash,identify,
+        )?;
+        Ok(((),attempt))
+    };
+    read_retained_until_current(recovered,owner,id,(),probe,read)
+}
+
 /// The first point read over a recovered arena uses the captured cold path.
 pub(super) fn cold_read_retained<M,H,I>(
     recovered:&Loaded<u64>,reader:&crate::read_admission::Reader<M>,
@@ -392,24 +438,14 @@ pub(super) fn cold_read_retained<M,H,I>(
         forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
     ensures out matches Ok(Some(row)) ==> row.same_contents(&recovered.records@[id]),
 {
-    let probe = |_:(),_:&u64,_:ObjectId| -> (out:Result<
-        ((),Option<std::sync::Arc<ObjectRecord>>),crate::indexed_frame::SingleError<M::Error>>)
-        ensures out == Ok(((),None)),
-    { Ok(((),None)) };
-    let read = |_:(),p:&u64,object:ObjectId| -> (out:Result<
-        ((),crate::read_admission::Attempt<std::sync::Arc<ObjectRecord>>),
-        crate::indexed_frame::SingleError<M::Error>>)
-        requires object == id,
-        ensures out matches Ok(((),crate::read_admission::Attempt::Found(row))) ==>
-            row.same_contents(&recovered.records@[id]),
-    {
-        let current = reader.generation();
-        let attempt = capture_retained_snapshot(
-            recovered,reader,index,p,object,current,current,format,hash,identify,
-        )?;
-        Ok(((),attempt))
-    };
-    read_retained_until_current(recovered,owner,id,(),probe,read)
+    read_retained_with_cache(recovered,reader,index,owner,id,format,hash,identify,
+        crate::read_admission::LIFECYCLE_USABLE,
+        || Ok(()),
+        |_: &u64, _: ObjectId| -> (out: Option<std::sync::Arc<ObjectRecord>>)
+            ensures out.is_none(),
+        { None },
+        || crate::indexed_frame::SingleError::Placement,
+    )
 }
 
 proof fn source_in_trace<P,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>>(
