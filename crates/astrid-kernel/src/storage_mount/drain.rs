@@ -190,12 +190,10 @@ pub(super) fn remove_drained_lease_with_registry(
         |(), registry, key, selected| match registry {
             RetirementRegistry::Detached => RegistryObservation::Selected,
             RetirementRegistry::Hosted(table, _) => {
-                let current = table.get(key);
-                RegistryObservation::observe(
-                    current.as_ref().map(dashmap::mapref::one::Ref::value),
-                    &selected,
-                    |left, right| Arc::ptr_eq(left, right),
-                )
+                let current = table.observe(key);
+                RegistryObservation::observe(current.as_ref(), &selected, |left, right| {
+                    Arc::ptr_eq(left, right)
+                })
             },
         },
         format!("storage mount {id} was replaced during retirement"),

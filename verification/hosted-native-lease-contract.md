@@ -56,6 +56,29 @@ key and allocation to conditional removal. If the registry reports no
 removal, it preserves the refusal and no receipt is issued. Registry
 exclusion, filesystem cleanup and the platform's error classification remain
 native adapter obligations.
+
+The live table owns its DashMap privately. Its two production mutation
+sites are LiveMountWriter::publish and LiveMounts::remove_selected. Both
+require the matching reservation lock. Publication inserts at the reserved
+whole key before starting the listener. Conditional removal changes the
+map only if DashMap observes that whole key and the selected Arc under the
+write guard. A refused removal contributes no state change. Management,
+projection retirement and drained-lease selection retain a lease through
+LiveMounts::observe, which copies the row while the shard read guard is
+held. Projection and drained-lease selection also hold the reservation
+lock while selecting. A test-only insertion entry point is excluded from
+this source inventory.
+
+The adapter argument uses the pinned DashMap 6.2.1 implementation.
+Its insert and conditional remove take the selected shard's write lock,
+and get takes that shard's read lock before inspecting the key. A
+mutation contributes its event at the map change under that write guard.
+A read contributes its observation at the key lookup under the read
+guard, and cloning the Arc retains the observed allocation after release.
+These are library semantics used by the model. The native contention
+regression exercises one schedule, while a proof of the library
+implementation and arbitrary native trace correspondence remains open.
+
 The orderly shutdown proof consumer drains the issuance gate, then seals
 the callback and connection gates of every lease in the snapshot before
 draining any lease. It establishes that no new issuance can enter and

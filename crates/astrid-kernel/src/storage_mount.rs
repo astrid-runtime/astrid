@@ -733,10 +733,7 @@ async fn retire_projection_mounts(
         let lookup = |id: StorageMountId| {
             lease_authority::shutdown::check_projection_row(
                 &id,
-                kernel
-                    .storage_mounts
-                    .get(&id)
-                    .map(|row| Arc::clone(row.value())),
+                kernel.storage_mounts.observe(&id),
                 |lease| lease.issued.scope.id,
                 || format!("storage mount registry row {id} has a different lease identity"),
             )
