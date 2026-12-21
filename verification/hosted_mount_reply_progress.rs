@@ -207,6 +207,7 @@ fn close_live_mount_reply_trace<Close>(
         out.3.is_some() == (final(callbacks).parts().1 == 0 && old(connections).parts().1 == 1),
         out.3 matches Some(closed) ==> closed == accepted.binding().0
             && close.ensures((accepted.binding().0,), closed),
+        out.1@.len() <= (frame.prefix@ + frame.body@).len(),
         out.1@ == (frame.prefix@ + frame.body@).take(out.1@.len() as int),
         out.2@ <= writes@.len(),
         out.1@.len() == crate::hosted_mount_reply::reply_progress(writes@, out.2@),
@@ -259,5 +260,73 @@ proof fn closed_mount_peer_reads_prefix_then_eof(
             =~= frame.subrange(offsets[i], offsets[i + 1]));
     }
 }
+
+// Correlate the peer observation with the stream closed by the sender.
+// The adapter supplies ordered reads and the offset at the observed EOF.
+spec fn mount_peer_drained(
+    stream: u64, peer: u64, admitted: Seq<u8>,
+    chunks: Seq<Seq<u8>>, offsets: Seq<int>,
+) -> bool {
+    &&& stream == peer
+    &&& offsets.len() == chunks.len() + 1
+    &&& offsets[0] == 0
+    &&& offsets[chunks.len() as int] == admitted.len()
+    &&& forall|i: int| 0 <= i < offsets.len() ==> 0 <= #[trigger] offsets[i] <= admitted.len()
+    &&& forall|i: int| 0 <= i < chunks.len() ==> {
+        let bytes = #[trigger] chunks[i];
+        &&& bytes.len() > 0
+        &&& offsets[i + 1] == offsets[i] + bytes.len()
+        &&& bytes == admitted.subrange(offsets[i], offsets[i + 1])
+    }
+}
+
+fn close_mount_reply_with_peer_eof<Close>(
+    callbacks: &mut State, connections: &mut State,
+    accepted: crate::hosted_mount_listener::AcceptedMountStream,
+    deadline: crate::storage_callback::IdleDeadline<u64>,
+    frame: &crate::storage_callback::EncodedReply<u64>,
+    writes: &[crate::hosted_mount_reply::MountReplyWake<usize>],
+    flushes: &[crate::hosted_mount_reply::MountReplyWake<()>],
+    close: Close, Ghost(peer): Ghost<u64>, Ghost(chunks): Ghost<Seq<Seq<u8>>>,
+    Ghost(offsets): Ghost<Seq<int>>,
+) -> (out: (Result<bool, u8>, Ghost<Seq<u8>>, Ghost<nat>, Option<u64>))
+    where Close: FnOnce(u64) -> u64,
+    requires
+        !old(connections).parts().0,
+        old(connections).parts().1 > 0,
+        frame.requires_live,
+        frame.lease == accepted.binding().1,
+        close.requires((accepted.binding().0,)),
+        forall|closed: u64| #[trigger] close.ensures((accepted.binding().0,), closed)
+            ==> closed == accepted.binding().0,
+    ensures
+        final(callbacks).parts().0,
+        final(connections).parts().0,
+        final(connections).parts().1 as int == old(connections).parts().1 as int - 1,
+        out.1@.len() == crate::hosted_mount_reply::reply_progress(writes@, out.2@),
+        out.3 == Some(peer) && mount_peer_drained(accepted.binding().0, peer, out.1@, chunks, offsets)
+            ==> {
+                let wire = frame.prefix@ + frame.body@;
+                &&& close.ensures((accepted.binding().0,), peer)
+                &&& wire.take(offsets[chunks.len() as int]) == out.1@
+                &&& forall|i: int| 0 <= i < chunks.len() ==>
+                    #[trigger] chunks[i] == wire.subrange(offsets[i], offsets[i + 1])
+            },
+{
+    broadcast use vstd::seq::group_seq_lemmas;
+    let ghost stream = accepted.binding().0;
+    let result = close_live_mount_reply_trace(
+        callbacks, connections, accepted, deadline, frame, writes, flushes, close,
+    );
+    proof {
+        if result.3 == Some(peer) && mount_peer_drained(stream, peer, result.1@, chunks, offsets) {
+            let wire = frame.prefix@ + frame.body@;
+            assert(result.1@.len() <= wire.len());
+            closed_mount_peer_reads_prefix_then_eof(result.1@, wire, chunks, offsets, true);
+        }
+    }
+    result
+}
+
 
 }
