@@ -860,10 +860,10 @@ where
     }
 
     fn remove_physical(&mut self, object: ObjectId) {
-        let Some(entry) = resident::remove(&mut self.entries, object) else {
+        let Some(entry) = resident::remove_with_recency(&mut self.entries, &mut self.lru, object)
+        else {
             return;
         };
-        self.lru.remove(&(entry.last_access, object));
         for membership in entry.principals.into_iter() {
             let principal = membership.as_ref();
             if let Some(partition) = self.principals.get_mut(principal)

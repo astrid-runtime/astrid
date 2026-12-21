@@ -261,30 +261,78 @@ fn admitted_attachment_records_the_selected_object(
     true
 }
 
-/// Removing a capacity victim leaves the object protected for attachment untouched.
-fn evict_unprotected_record<M>(
-    recency:&std::collections::BTreeSet<(u64,ObjectId)>,
+/// Every global recency row must refer to the current record and tick.
+spec fn indexed_recency<M>(
+    recency:Set<(u64,ObjectId)>,objects:Map<ObjectId,crate::resident::CachedObject<M>>,
+) -> bool {
+    forall|row:(u64,ObjectId)| #[trigger] recency.contains(row) ==>
+        objects.contains_key(row.1) && objects[row.1].last_access == row.0
+}
+
+/// Apply the global budget loop to measured post-removal charges.
+fn evict_until_attachment_fits<M,Measure>(
+    recency:&mut std::collections::BTreeSet<(u64,ObjectId)>,
     objects:&mut std::collections::BTreeMap<ObjectId,crate::resident::CachedObject<M>>,
-    protected:ObjectId,catalog:Ghost<Map<ObjectId,ObjectRecord>>,
-) -> (out:Option<ObjectId>)
-    requires vstd::std_specs::btree::btree_set_inv(recency),
+    protected:ObjectId,catalog:Ghost<Map<ObjectId,ObjectRecord>>,weight:u64,limit:Option<u64>,
+    measure:Measure,
+) -> (out:bool)
+    where Measure:Fn(&std::collections::BTreeMap<ObjectId,crate::resident::CachedObject<M>>)->u64,
+    requires vstd::std_specs::btree::btree_set_inv(old(recency)),
         vstd::std_specs::btree::btree_map_inv(old(objects)),
         vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
-        vstd::laws_cmp::obeys_cmp::<(u64,ObjectId)>(),
+        vstd::laws_cmp::obeys_cmp::<(u64,ObjectId)>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<(u64,ObjectId)>(),
+        indexed_recency(old(recency)@,old(objects)@),
         crate::resident::agrees_with(old(objects)@,catalog@),
+        forall|map:&std::collections::BTreeMap<ObjectId,crate::resident::CachedObject<M>>| #[trigger] measure.requires((map,)),
     ensures vstd::std_specs::btree::btree_map_inv(final(objects)),
+        vstd::std_specs::btree::btree_set_inv(final(recency)),
+        indexed_recency(final(recency)@,final(objects)@),
         final(objects)@.get(protected) == old(objects)@.get(protected),
+        final(objects)@.submap_of(old(objects)@),
         crate::resident::agrees_with(final(objects)@,catalog@),
-        final(objects)@ == match out {Some(id) => old(objects)@.remove(id),None => old(objects)@},
+        exists|map:&std::collections::BTreeMap<ObjectId,crate::resident::CachedObject<M>>,charged:u64|
+            *map == *final(objects) && #[trigger] measure.ensures((map,),charged)
+            && (out == (limit.is_none() || charged as int+weight as int <= limit.unwrap())),
+        !out ==> forall|row:(u64,ObjectId)| #[trigger] final(recency)@.contains(row) ==> row.1 == protected,
 {
-    let id = crate::resident::unprotected_victim(recency,Some(protected))?;
-    let ghost before = objects@;
-    let _ = crate::resident::remove(objects,id);
-    proof {
-        assert(id != protected);
-        crate::resident::preserve_surviving_contents(before,objects@,catalog@);
+    let ghost original = objects@;
+    loop
+        invariant vstd::std_specs::btree::btree_map_inv(objects),
+            vstd::std_specs::btree::btree_set_inv(recency),
+            vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+            vstd::laws_cmp::obeys_cmp::<(u64,ObjectId)>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<(u64,ObjectId)>(),
+            original == old(objects)@,objects@.submap_of(original),
+            indexed_recency(recency@,objects@),objects@.get(protected) == original.get(protected),
+            crate::resident::agrees_with(objects@,catalog@),
+            forall|map:&std::collections::BTreeMap<ObjectId,crate::resident::CachedObject<M>>| #[trigger] measure.requires((map,)),
+        decreases objects.len(),
+    {
+        let charged = measure(objects);
+        assert(measure.ensures((&*objects,),charged));
+        if crate::resident::fits_charge(charged,weight,limit) { return true; }
+        let Some(id) = crate::resident::unprotected_victim(recency,Some(protected)) else {return false;};
+        let ghost before = objects@;
+        let ghost prior = recency@;
+        proof {
+            let tick = choose|tick:u64| #[trigger] prior.contains((tick,id));
+            assert(before.contains_key(id));
+            assert(tick == before[id].last_access);
+        }
+        let _ = crate::resident::remove_with_recency(objects,recency,id);
+        assert(indexed_recency(recency@,objects@)) by {
+            assert forall|row:(u64,ObjectId)| #[trigger] recency@.contains(row)
+                implies objects@.contains_key(row.1) && objects@[row.1].last_access == row.0 by {
+                assert(prior.contains(row));
+                if row.1 == id {
+                    assert(row == (before[id].last_access,id));
+                }
+            }
+        };
+        proof {
+            crate::resident::preserve_surviving_contents(before,objects@,catalog@);
+            assert(objects@.submap_of(original));
+        }
     }
-    Some(id)
 }
 
 /// A new attachment must fit both live charges after the respective evictions.

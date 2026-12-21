@@ -506,6 +506,25 @@ pub(super) fn clear<M>(objects:&mut BTreeMap<ObjectId,CachedObject<M>>)
     objects.clear();
 }
 
+/// Remove the physical row and its recency entry together.
+pub(super) fn remove_with_recency<M>(
+    objects:&mut BTreeMap<ObjectId,CachedObject<M>>,recency:&mut Recency,id:ObjectId,
+) -> (out:Option<CachedObject<M>>)
+    requires btree_map_inv(old(objects)),btree_set_inv(old(recency)),
+        obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
+        obeys_cmp::<(u64,ObjectId)>(),obeys_cmp_concrete_eq::<(u64,ObjectId)>(),
+    ensures btree_map_inv(final(objects)),btree_set_inv(final(recency)),
+        final(objects)@ == old(objects)@.remove(id),out == old(objects)@.get(id),
+        final(recency)@ == match out {
+            Some(entry) => old(recency)@.remove((entry.last_access,id)),
+            None => old(recency)@,
+        },
+{
+    let entry = remove(objects,id)?;
+    recency.remove(&(entry.last_access,id));
+    Some(entry)
+}
+
 type Recency = BTreeSet<(u64,ObjectId)>;
 
 /// Select an eviction candidate other than the object whose attachment is in progress.
