@@ -132,7 +132,7 @@ fn publish_acknowledged_restart_reservation<E: Copy, Publish>(
             ==> #[trigger] publish.requires((root,rows)),
     ensures hash_map_inv(final(live)), !final(live)@.contains_key(retired),
         out matches Ok(Some(id)) ==> id != retired && final(live)@.get(id) == Some(allocation)
-            && current.0 == boot.0 && current.1 >= boot.1
+            && current.0 == boot.0 && current.1 >= boot.1 && current.1 < u64::MAX
             && exists|rows: Vec<crate::kv_replacement::Replacement>|
                 #[trigger] publish.ensures((root,rows),Ok(true))
                 && rows.len() == 1 && rows@[0].fields().0 == crate::hosted_mount_generation::mount_watermark_address()
@@ -159,5 +159,47 @@ fn publish_acknowledged_restart_reservation<E: Copy, Publish>(
     } else {
         Ok(None)
     }
+}
+
+/// Use the root and row returned by one captured production-shaped observation.
+fn publish_restart_reservation_from_captured_point<E: Copy, Publish>(
+    live: &mut HashMap<u128, u64>, retired: u128, retired_sequence: u64,
+    boot: (u64,u64), point: Result<(Option<crate::RootState>,Option<Vec<u8>>),E>,
+    missing: E, malformed: E, refused: E, exhausted: E, publish: Publish,
+    allocation: u64, pending: bool,
+) -> (out: Result<Option<u128>,E>)
+    where Publish: FnOnce(crate::RootState, Vec<crate::kv_replacement::Replacement>) -> Result<bool,E>,
+    requires hash_map_inv(old(live)), !old(live)@.contains_key(retired),
+        retired_sequence <= boot.1,
+        (retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62) == retired_sequence as u128,
+        forall|root: crate::RootState, rows: Vec<crate::kv_replacement::Replacement>|
+            rows.len() == 1 && rows@[0].fields().0 == crate::hosted_mount_generation::mount_watermark_address()
+            ==> #[trigger] publish.requires((root,rows)),
+    ensures hash_map_inv(final(live)), !final(live)@.contains_key(retired),
+        out matches Ok(Some(id)) ==> id != retired && final(live)@.get(id) == Some(allocation)
+            && (point matches Ok((Some(root),Some(bytes)))
+                && (crate::mount_watermark_codec::decoded_mount_watermark(bytes@) matches Some((namespace,sequence))
+                    && namespace == boot.0 && sequence >= boot.1 && sequence < u64::MAX
+                    && exists|rows: Vec<crate::kv_replacement::Replacement>|
+                        #[trigger] publish.ensures((root,rows),Ok(true))
+                        && rows.len() == 1
+                        && rows@[0].fields().0 == crate::hosted_mount_generation::mount_watermark_address()
+                        && (rows@[0].fields().1 matches Some(next)
+                            && crate::mount_watermark_codec::decoded_mount_watermark(next)
+                                == Some((namespace,(sequence + 1) as u64))))),
+        (out.is_err() || out == Ok(None)) ==> final(live)@ == old(live)@,
+{
+    let (root,row) = point?;
+    let root = root.ok_or(missing)?;
+    let bytes = row.ok_or(missing)?;
+    let current = crate::mount_watermark_codec::decode_mount_watermark_observation(
+        Ok(Some(bytes.clone())),malformed,
+    )?.ok_or(missing)?;
+    if current.0 >= (1u64 << 58) {
+        return Err(malformed);
+    }
+    publish_acknowledged_restart_reservation(
+        live,retired,retired_sequence,boot,current,root,Ok(Some(bytes)),refused,exhausted,publish,allocation,pending,
+    )
 }
 }
