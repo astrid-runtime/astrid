@@ -400,35 +400,6 @@ fn read_mount_component_with<Load>(
     Ok((graph.state_id,component))
 }
 
-/// Follow the same checked commit and owning edges as the native KV header.
-pub(super) fn read_retained_mount_component(
-    recovered: &crate::hosted_recovered_roots::Loaded<u64>, owner: &u64,
-    root: crate::RootState, version: crate::ObjectFormatVersion,
-) -> (out: Result<(crate::ObjectId, crate::ObjectId), ()>)
-    requires vstd::std_specs::btree::btree_map_inv(&recovered.records),
-        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
-    ensures out matches Ok((state, component)) ==> {
-        &&& recovered.records@.contains_key(root.commit)
-        &&& recovered.records@.contains_key(state)
-        &&& crate::header_graph::state_edge(recovered.records@[root.commit]) matches Some(edge)
-            && edge.fields() == (b"state"@,state,crate::ReferenceKind::Owns)
-        &&& crate::header_graph::kv_edge(recovered.records@[state]) matches Some(edge)
-            && edge.fields() == (b"kv"@,component,crate::ReferenceKind::Owns)
-    },
-{
-    let load = |_: &u64, id: crate::ObjectId|
-        -> (out: Result<std::sync::Arc<crate::ObjectRecord>, ()>)
-        requires vstd::std_specs::btree::btree_map_inv(&recovered.records),
-            vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
-        ensures out matches Ok(record) ==> recovered.records@.contains_key(id)
-            && record.same_contents(&recovered.records@[id]),
-    {
-        let record = retained_owned_record(recovered,id).ok_or(())?;
-        Ok(std::sync::Arc::new(record))
-    };
-    read_mount_component_with(recovered,owner,root,version,load)
-}
-
 /// Resolve the mount component using the cold generation-checked arena reader.
 pub(super) fn read_indexed_mount_component<M,H,I>(
     recovered: &crate::hosted_recovered_roots::Loaded<u64>, owner: &u64,

@@ -5,7 +5,7 @@ use vstd::std_specs::hash::hash_map_inv;
 
 use crate::hosted_mount_cold_header::{
     capture_replayed_mount_header, read_captured_cold_mount_watermark, replay_cold_mount_projection,
-    read_retained_mount_component, retain_replayed_projection, walk_retained_projection,
+    read_indexed_mount_component, retain_replayed_projection, walk_retained_projection,
 };
 
 verus! {
@@ -653,7 +653,7 @@ pub(super) open spec fn recovered_management_result(
 // Carry the exact identity from checked retirement into the cold
 // registry, including the first management requests after publication.
 #[verifier::rlimit(45)]
-fn retirement_receipt_binds_cold_management_lookup(
+fn retirement_receipt_binds_cold_management_lookup<M,H,I>(
     callbacks: &crate::runtime_work_state::State, connections: &crate::runtime_work_state::State,
     callback_matches: bool, connection_matches: bool, endpoint_matches: bool,
     id: u128, lease: u64, listener: u64, exit: &Result<(), ()>, current: Option<u64>,
@@ -664,15 +664,21 @@ fn retirement_receipt_binds_cold_management_lookup(
     recovered_root: crate::RootState, missing_root: String, version: crate::ObjectFormatVersion, malformed_header: String, replay_error: String,
     chunked: crate::ObjectFormatVersion, file_version: crate::ObjectFormatVersion, maximum: u32,
     checkpoint_error: String,
-    Ghost(arena): Ghost<(
-        Seq<u8>, Map<crate::ObjectId, crate::ArenaLocation>, crate::root_wire::Scheme,
-    )>,
+    reader: &crate::read_admission::Reader<M>,
+    index: &std::collections::BTreeMap<crate::ObjectId,crate::ArenaLocation>,
+    format: crate::indexed_frame::Format, hash: H, identify: I,
     missing_row: String, malformed_row: String, inconsistent_row: String,
     admissions: &[(u64, u128, u64, bool)],
     missing: String, revoke_missing: String, stale: String,
 ) -> (out: Result<(Result<u64, String>, Result<u64, String>), String>)
+    where M: crate::positional_read::Media,
+        H: Fn([u8;8],u64,&[u8]) -> [u8;32] + Copy,
+        I: Fn(&crate::ObjectRecord) -> [u8;32] + Copy,
     requires
-        crate::hosted_recovered_roots::retained(roots, arena.0, arena.1, arena.2),
+        crate::hosted_recovered_roots::retained(roots,reader.file.image(),index@,format.scheme),
+        vstd::std_specs::btree::btree_map_inv(index),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|r:&crate::ObjectRecord| #[trigger] identify.requires((r,)),
         vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
         vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
         roots.history@.contains_key(system) ==> roots.history@[system].0 == recovered_root,
@@ -692,7 +698,7 @@ fn retirement_receipt_binds_cold_management_lookup(
             Some(allocation) => allocation == lease && cleanup.is_ok() && removed && absent,
         }
         &&& recovered_management_result(
-            roots,system,recovered_root,arena.1,version,chunked,maximum,namespace,recovered,out,missing,revoke_missing,
+            roots,system,recovered_root,index@,version,chunked,maximum,namespace,recovered,out,missing,revoke_missing,
         )
     },
 {
@@ -718,29 +724,35 @@ fn retirement_receipt_binds_cold_management_lookup(
     recovered_management_lookup(
         retired, retired_sequence, namespace, recovered, roots, system, recovered_root,
         missing_root, version, malformed_header, replay_error, chunked, file_version, maximum,
-        checkpoint_error, Ghost(arena), missing_row, malformed_row, inconsistent_row,
+        checkpoint_error, reader, index, format, hash, identify, missing_row, malformed_row, inconsistent_row,
         admissions, missing, revoke_missing, stale,
     )
 }
 
 // Verify recovered lookup independently of the checked retirement receipt.
 #[verifier::rlimit(45)]
-fn recovered_management_lookup(
+fn recovered_management_lookup<M,H,I>(
     retired: u128,
     retired_sequence: u64, namespace: u64, recovered: u64,
     roots: &crate::hosted_recovered_roots::Loaded<u64>, system: u64,
     recovered_root: crate::RootState, missing_root: String, version: crate::ObjectFormatVersion, malformed_header: String, replay_error: String,
     chunked: crate::ObjectFormatVersion, file_version: crate::ObjectFormatVersion, maximum: u32,
     checkpoint_error: String,
-    Ghost(arena): Ghost<(
-        Seq<u8>, Map<crate::ObjectId, crate::ArenaLocation>, crate::root_wire::Scheme,
-    )>,
+    reader: &crate::read_admission::Reader<M>,
+    index: &std::collections::BTreeMap<crate::ObjectId,crate::ArenaLocation>,
+    format: crate::indexed_frame::Format, hash: H, identify: I,
     missing_row: String, malformed_row: String, inconsistent_row: String,
     admissions: &[(u64, u128, u64, bool)],
     missing: String, revoke_missing: String, stale: String,
 ) -> (out: Result<(Result<u64, String>, Result<u64, String>), String>)
+    where M: crate::positional_read::Media,
+        H: Fn([u8;8],u64,&[u8]) -> [u8;32] + Copy,
+        I: Fn(&crate::ObjectRecord) -> [u8;32] + Copy,
     requires
-        crate::hosted_recovered_roots::retained(roots, arena.0, arena.1, arena.2),
+        crate::hosted_recovered_roots::retained(roots,reader.file.image(),index@,format.scheme),
+        vstd::std_specs::btree::btree_map_inv(index),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|r:&crate::ObjectRecord| #[trigger] identify.requires((r,)),
         vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
         vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
         roots.history@.contains_key(system) ==> roots.history@[system].0 == recovered_root,
@@ -752,7 +764,7 @@ fn recovered_management_lookup(
                 | (((admissions@[i].1 >> 64) & 3) << 62)) == admissions@[i].0 as u128,
     ensures out.is_ok() ==> {
         &&& recovered_management_result(
-            roots,system,recovered_root,arena.1,version,chunked,maximum,namespace,recovered,out,missing,revoke_missing,
+            roots,system,recovered_root,index@,version,chunked,maximum,namespace,recovered,out,missing,revoke_missing,
         )
     },
 {
@@ -764,10 +776,11 @@ fn recovered_management_lookup(
     let selected_root = *roots.roots.get(&system).ok_or_else(|| missing_root.clone())?;
     assert(selected_root == recovered_root);
     let (state, component) =
-        read_retained_mount_component(roots,&system,selected_root,version).map_err(|_| malformed_header.clone())?;
+        read_indexed_mount_component(roots,&system,selected_root,version,reader,index,format,hash,identify)
+            .map_err(|_| malformed_header.clone())?;
     proof {
         crate::hosted_recovered_roots::retained_system_kv_chain(
-            roots, arena.0, arena.1, arena.2, system, state, component,
+            roots, reader.file.image(), index@, format.scheme, system, state, component,
         );
     }
     let (namespace_bytes, key_bytes) = crate::mount_watermark_codec::mount_watermark_location();
