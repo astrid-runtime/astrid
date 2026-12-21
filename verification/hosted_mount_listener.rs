@@ -117,6 +117,48 @@ fn joined_listener_exit_binds_retirement_subject<T,Wait>(
     crate::mount_retirement::ListenerExited::observe(subject,&observed)
 }
 
+/// Normal listener exit can authorize the carried retirement only after both
+/// selected work gates have drained and the endpoint observation matches.
+fn joined_listener_and_work_authorize_retirement<T,Wait>(
+    next:Option<T>,transport:&mut Option<(u64,u64)>,lease:&u64,wait:Wait,
+    gates:(&crate::runtime_work_state::State,&crate::runtime_work_state::State),
+    endpoint_matches:bool,id:u128,
+) -> (out:Option<(u128,u64)>)
+    where Wait:FnOnce(u64)->Result<(),()>,
+    requires next.is_none() && old(transport).is_some() ==> wait.requires((*lease,)),
+        forall|value:Result<(),()>| #[trigger] wait.ensures((*lease,),value) ==> value == Err(()),
+    ensures out == if next.is_none() && old(transport).is_some() && endpoint_matches
+        && gates.0.parts() == (true,0usize) && gates.1.parts() == (true,0usize)
+        {Some((id,*lease))} else {None},
+        *final(transport) == if next.is_none() {None} else {*old(transport)},
+{
+    let observed = joined_listener_exit_binds_retirement_subject(next,transport,lease,wait);
+    let (callbacks,connections) = crate::mount_retirement::select_drain_gates(
+        &gates,
+        |selected:&(&crate::runtime_work_state::State,&crate::runtime_work_state::State)|
+            -> (out:&crate::runtime_work_state::State)
+            requires *selected == gates, ensures out == gates.0, {selected.0},
+        |selected:&(&crate::runtime_work_state::State,&crate::runtime_work_state::State)|
+            -> (out:&crate::runtime_work_state::State)
+            requires *selected == gates, ensures out == gates.1, {selected.1},
+    );
+    crate::mount_retirement::acknowledge_observed_listener(
+        observed,lease,
+        |actual:u64,expected:&u64| -> (out:bool) ensures out == (actual == *expected),
+        {actual == *expected},
+        endpoint_matches,(id,*lease),
+        |subject:(u128,u64)| -> (out:Option<(u128,u64)>)
+            requires subject == (id,*lease),
+            ensures out == if gates.0.parts() == (true,0usize) && gates.1.parts() == (true,0usize)
+                {Some(subject)} else {None},
+        {
+            crate::hosted_runtime_work::refuse_mismatched_mount_drain(
+                callbacks,connections,true,true,subject,
+            )
+        },
+    )
+}
+
 // A client can renew before its backend operation runs. The callback
 // or read-only refusal still needs a fresh permit from the same gate.
 fn callback_renewal_requires_admission(
