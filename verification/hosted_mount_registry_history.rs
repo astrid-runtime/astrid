@@ -694,8 +694,13 @@ fn publish_mount_under_owning_guard(
 fn registry_remove_under_owning_guard(
     registry: u64, held_registry: u64,
     key: &u128, observed_key: &u128, selected: &u64, observed: &u64,
-) -> (removed: bool)
-    ensures removed == (registry == held_registry && *key == *observed_key && *selected == *observed),
+    Ghost(before): Ghost<Map<u128, u64>>,
+) -> (out: (bool, Ghost<Map<u128, u64>>))
+    requires
+        (before.get(*key) == Some(*selected)) == (*key == *observed_key && *selected == *observed),
+    ensures
+        out.0 == (registry == held_registry && *key == *observed_key && *selected == *observed),
+        out.1@ == if out.0 { before.remove(*key) } else { before },
 {
     let Some((table, guard)) = crate::mount_reservation::bind_registry_writer(
         registry, held_registry,
@@ -704,9 +709,9 @@ fn registry_remove_under_owning_guard(
         |table: u64, guard: u64| -> (binding: (u64, u64)) ensures binding == (table, guard)
         { (table, guard) },
     ) else {
-        return false;
+        return (false, Ghost(before));
     };
-    crate::mount_retirement::remove_from_live_table(
+    record_selected_mount_removal(
         &table, &guard, key, selected,
         |checked_table: &u64, checked_guard: &u64, requested: &u128, lease: &u64| -> (removed: Option<u64>)
             requires *checked_table == registry, *checked_guard == held_registry,
@@ -721,6 +726,7 @@ fn registry_remove_under_owning_guard(
                 None
             }
         },
+        Ghost(before),
     )
 }
 
