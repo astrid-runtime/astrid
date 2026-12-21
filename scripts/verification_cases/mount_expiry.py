@@ -48,8 +48,8 @@ def consumer_defects():
         LEASE_CALLBACK,
         lambda source: replace_once(
             source,
-            "    if matches(connection, &bound.lease) { Some((stream, bound)) } else { None }",
-            "    let _ = matches(connection, &bound.lease);\n    Some((stream, bound))",
+            "    if matches(connection, &bound.lease) { Some(SelectedConnectionReply::new(stream, bound)) } else { None }",
+            "    let _ = matches(connection, &bound.lease);\n    Some(SelectedConnectionReply::new(stream, bound))",
         ),
     )
     yield (

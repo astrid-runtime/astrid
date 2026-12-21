@@ -2,7 +2,7 @@
 
 use super::callback_frame::{CallbackRequest, CallbackResponse, build_response};
 #[cfg(any(unix, windows))]
-use super::callback_frame::{read_request, write_response};
+use super::callback_frame::{read_request, write_selected_response};
 use std::io;
 use std::sync::{Arc, atomic::Ordering};
 
@@ -191,14 +191,14 @@ async fn handle_connection(
                     return;
                 };
                 let response = dispatch_request(state, request).await;
-                let Some((stream, response)) = select_reply_for_connection(
+                let Some(selected) = select_reply_for_connection(
                     state,
                     &mut connection.stream,
                     response,
                 ) else {
                     return;
                 };
-                if write_response(stream, response).await.is_err() {
+                if write_selected_response(selected).await.is_err() {
                     return;
                 }
             }
@@ -217,10 +217,13 @@ pub(super) fn select_reply_for_connection<'a, S>(
     connection: &'a StorageMountLeaseState,
     stream: S,
     reply: lease_authority::callback::BoundReply<&'a StorageMountLeaseState, CallbackResponse>,
-) -> Option<(
-    S,
-    lease_authority::callback::BoundReply<&'a StorageMountLeaseState, CallbackResponse>,
-)> {
+) -> Option<
+    lease_authority::callback::SelectedConnectionReply<
+        S,
+        &'a StorageMountLeaseState,
+        CallbackResponse,
+    >,
+> {
     lease_authority::callback::select_connection_reply(
         &connection,
         stream,

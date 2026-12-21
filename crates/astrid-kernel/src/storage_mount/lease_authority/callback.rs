@@ -12,6 +12,10 @@ use astrid_core::storage_filesystem::{
 
 #[path = "callback/deadline_sample.rs"]
 mod deadline_sample;
+#[path = "callback/selected_reply.rs"]
+mod selected_reply;
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) use selected_reply::SelectedConnectionReply;
 verus! {
 
 /// Select the exact available prefix of the admitted byte range.
@@ -336,15 +340,14 @@ pub(crate) fn reply_remainder(bytes: &[u8], written: usize) -> (out: Option<&[u8
 #[cfg(any(unix, windows, verus_keep_ghost))]
 pub(crate) fn select_connection_reply<L, R, S, Matches>(
     connection: &L, stream: S, bound: BoundReply<L, R>, matches: Matches,
-) -> (reply: Option<(S, BoundReply<L, R>)>)
+) -> (reply: Option<SelectedConnectionReply<S, L, R>>)
     where Matches: FnOnce(&L, &L) -> bool,
     requires matches.requires((connection, &bound.binding().0)),
     ensures
         matches.ensures((connection, &bound.binding().0), reply.is_some()),
-        reply matches Some((selected_stream, selected)) ==>
-            selected_stream == stream && selected.binding() == bound.binding(),
+        reply matches Some(selected) ==> selected.selection() == (stream, bound),
 {
-    if matches(connection, &bound.lease) { Some((stream, bound)) } else { None }
+    if matches(connection, &bound.lease) { Some(SelectedConnectionReply::new(stream, bound)) } else { None }
 }
 
 /// Keep the frame prefix ahead of the body across short writes.

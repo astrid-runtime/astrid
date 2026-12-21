@@ -346,12 +346,13 @@ async fn connection_reply_selection_keeps_only_its_own_lease_allocation() {
         )
         .is_none()
     );
-    let (stream, selected) = select_reply_for_connection(
+    let selected = select_reply_for_connection(
         &first_state,
         "first-stream",
         BoundReply::new(first_state.as_ref(), response()),
     )
     .expect("the issuing connection selects its own reply");
+    let (stream, selected) = selected.into_parts();
     assert_eq!(stream, "first-stream");
     let (selected_lease, selected_response) = selected.into_parts();
     assert!(std::ptr::eq(selected_lease, first_state.as_ref()));

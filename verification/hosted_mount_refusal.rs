@@ -415,10 +415,14 @@ fn mount_connection_reply_uses_exact_lease<R,S>(
         out matches Some((chosen,bound)) ==> chosen == stream && bound.binding() == (connection,reply),
 {
     use crate::storage_callback::{BoundReply,select_connection_reply};
-    select_connection_reply(&connection,stream,BoundReply::new(issuing,reply),
+    let bound = BoundReply::new(issuing,reply);
+    let selected = select_connection_reply(&connection,stream,bound,
         |held:&u64, issued:&u64| -> (same:bool)
             ensures same == (*held == *issued)
-        { *held == *issued })
+        { *held == *issued })?;
+    let (chosen, bound) = selected.into_parts();
+    assert(chosen == stream && bound.binding() == (connection,reply));
+    Some((chosen, bound))
 }
 
 

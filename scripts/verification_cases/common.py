@@ -351,6 +351,7 @@ INPUTS = [
     ROUTE_HANDOFF,
     LEASE_CALLBACK,
     LEASE_DEADLINE_SAMPLE,
+    LEASE_CALLBACK.parent / "callback" / "selected_reply.rs",
     Path("crates/astrid-capsule/src/engine/wasm/guest_kv.rs"),
     Path("crates/astrid-capsule/src/engine/wasm/guest_uplink.rs"),
     Path("crates/astrid-capsule/src/security/identity.rs"),

@@ -147,6 +147,18 @@ fn decode_operation_v2(
 }
 
 #[cfg(any(unix, windows))]
+pub(super) async fn write_selected_response(
+    selected: super::lease_authority::callback::SelectedConnectionReply<
+        &mut LocalStream,
+        &StorageMountLeaseState,
+        CallbackResponse,
+    >,
+) -> Result<(), io::Error> {
+    let (stream, response) = selected.into_parts();
+    write_response(stream, response).await
+}
+
+#[cfg(any(unix, windows))]
 pub(super) async fn write_response<W: AsyncWrite + Unpin>(
     stream: &mut W,
     response: BoundReply<&StorageMountLeaseState, CallbackResponse>,
