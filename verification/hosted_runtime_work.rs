@@ -193,7 +193,7 @@ proof fn complete_mount_snapshot_keys<L>(live: Map<u128, L>, keys: Seq<u128>)
 // drained and the snapshot adapter accepts its table's reservation guard.
 fn select_guarded_shutdown_mounts<L: Copy, Seal: Fn(&L)>(
     lifecycle: &State, table: u64, guard: u64, owner: u64,
-    rows: Vec<(u128, L)>, seal: Seal,
+    rows: Vec<(u128, L)>, table_count: usize, seal: Seal,
     Ghost(initial): Ghost<Map<u128, L>>,
     Ghost(published): Ghost<Seq<MountRegistryChange<L>>>,
 ) -> (out: Option<crate::mount_shutdown::SealedSnapshot<L>>)
@@ -202,10 +202,10 @@ fn select_guarded_shutdown_mounts<L: Copy, Seal: Fn(&L)>(
         forall|i: int| 0 <= i < rows@.len() ==>
             mount_registry_after(initial, published)
                 .get(#[trigger] rows@[i].0) == Some(rows@[i].1),
-        rows@.len() == mount_registry_after(initial, published).dom().len(),
+        table_count == mount_registry_after(initial, published).dom().len(),
         rows@.map_values(|row: (u128, L)| row.0).no_duplicates(),
     ensures
-        out.is_some() == (lifecycle.parts() == (true, 0usize) && guard == owner),
+        out.is_some() == (lifecycle.parts() == (true, 0usize) && guard == owner && rows@.len() == table_count),
         out matches Some(sealed) ==> sealed.entries().len() == rows@.len()
             && (forall|i: int| 0 <= i < rows@.len() ==> #[trigger] sealed.entries()[i] == rows@[i].1)
             && (forall|i: int| 0 <= i < rows@.len() ==> seal.ensures((&rows@[i].1,), ())),
@@ -222,15 +222,16 @@ fn select_guarded_shutdown_mounts<L: Copy, Seal: Fn(&L)>(
         true, table,
         |selected: u64| -> (snapshot: Option<Vec<(u128, L)>>)
             requires selected == table,
-            ensures snapshot == if guard == owner { Some(rows) } else { None },
+            ensures snapshot == if guard == owner && rows@.len() == table_count { Some(rows) } else { None },
         {
             crate::mount_reservation::bind_registry_writer(
                 selected, guard,
                 |_: &u64, held: &u64| -> (matches: bool) ensures matches == (*held == owner)
                 { *held == owner },
-                |_: u64, _: u64| -> (snapshot: Vec<(u128, L)>) ensures snapshot == rows
-                { rows },
-            )
+                |_: u64, _: u64| -> (snapshot: Option<Vec<(u128, L)>>)
+                    ensures snapshot == if rows@.len() == table_count { Some(rows) } else { None },
+                { crate::mount_shutdown::finish_snapshot_rows(rows, table_count) },
+            )?
         },
     )??;
     let allocations = crate::mount_shutdown::snapshot_allocations(

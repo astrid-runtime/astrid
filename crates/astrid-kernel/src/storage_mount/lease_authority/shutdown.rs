@@ -335,6 +335,13 @@ pub(crate) fn prepare_retirement<L, Seal: Fn(&L)>(
     SealedSnapshot { leases: seal_snapshot(leases, seal) }
 }
 
+/// A guarded snapshot is usable only when its count matches the table count.
+pub(crate) fn finish_snapshot_rows<Row>(rows: Vec<Row>, expected: usize) -> (out: Option<Vec<Row>>)
+    ensures out == if rows@.len() == expected { Some(rows) } else { None },
+{
+    if rows.len() == expected { Some(rows) } else { None }
+}
+
 /// Preserve the order and allocation of each row while projecting keys away.
 #[cfg(any(not(target_family = "wasm"), verus_keep_ghost))]
 #[expect(clippy::needless_range_loop, reason = "Verus checks each retained lease against its source index")]

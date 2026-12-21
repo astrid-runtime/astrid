@@ -67,7 +67,7 @@ impl LiveMounts {
                     }
                     rows.push((key, Arc::clone(lease)));
                 }
-                (rows.len() == expected).then_some(rows)
+                super::lease_authority::shutdown::finish_snapshot_rows(rows, expected)
             },
         )
         .flatten()
