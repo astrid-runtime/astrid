@@ -850,9 +850,9 @@ async fn retire_mount_snapshot(
     kernel: &Kernel,
     leases: lease_authority::shutdown::SealedSnapshot<Arc<StorageMountLeaseState>>,
 ) -> Result<(), String> {
+    use lease_authority::shutdown::RetirementWork;
     let mut failures = Vec::new();
     let mut next = 0;
-    use lease_authority::shutdown::RetirementWork;
     while let Some(work) = leases.next_retirement(&mut next, |lease| {
         RetirementWork::new(lease.issued.scope.id, retire_lease(Some(kernel), lease))
     }) {
