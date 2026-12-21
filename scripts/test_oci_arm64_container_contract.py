@@ -39,7 +39,7 @@ class DockerfileContractTests(unittest.TestCase):
         self.assertEqual(
             first_line,
             "FROM docker.io/library/ubuntu@sha256:"
-            "cd04f18ea6639206fcecf4c148bde909cd08098e1d0569117c2af59242059558",
+            "90aa95dc2dc1c90f4757324b71c82f19bcafc69e46b22ac44fa3aeef7541a563",
         )
 
     def test_is_non_root_distro_neutral_and_exposes_no_ports(self) -> None:
