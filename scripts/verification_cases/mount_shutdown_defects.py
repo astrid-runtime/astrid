@@ -41,6 +41,16 @@ def defects():
             ),
         ),
         (
+            "cold projection ancestor lookup reuses an unrelated record",
+            Path("verification/hosted_mount_cold_header.rs"),
+            lambda text: replace_once(
+                text,
+                "    let record = recovered.records.get(&address).ok_or_else(String::new)?;",
+                "    let record = recovered.records.get(&address).ok_or_else(String::new)?;\n"
+                "    let record = recovered.records.get(&crate::ObjectId::new([0; 32])).unwrap_or(record);",
+            ),
+        ),
+        (
             "cold projection walk starts at the System commit instead of the selected component",
             Path("verification/hosted_mount_cold_header.rs"),
             lambda text: replace_once(

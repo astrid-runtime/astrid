@@ -626,7 +626,7 @@ pub(super) open spec fn restart_lookup_outcome(
 // Carry the exact identity from checked retirement into the cold
 // registry, including the first management requests after publication.
 #[verifier::rlimit(20)]
-fn retirement_receipt_binds_cold_management_lookup<'a, Capture, Read, Check, Load>(
+fn retirement_receipt_binds_cold_management_lookup<'a, Capture, Read, Check>(
     callbacks: &crate::runtime_work_state::State, connections: &crate::runtime_work_state::State,
     callback_matches: bool, connection_matches: bool, endpoint_matches: bool,
     id: u128, lease: u64, listener: u64, exit: &Result<(), ()>, current: Option<u64>,
@@ -634,7 +634,7 @@ fn retirement_receipt_binds_cold_management_lookup<'a, Capture, Read, Check, Loa
     removed: bool, absent: bool, removal_error: String,
     retired_sequence: u64, namespace: u64, recovered: u64,
     roots: &crate::hosted_recovered_roots::Loaded<u64>, system: u64,
-    recovered_root: crate::RootState, component: crate::ObjectId, missing_root: String, version: crate::ObjectFormatVersion, malformed_header: String, capture: Capture, read: Read, check: Check, load_ancestor: Load,
+    recovered_root: crate::RootState, component: crate::ObjectId, missing_root: String, version: crate::ObjectFormatVersion, malformed_header: String, capture: Capture, read: Read, check: Check,
     Ghost(capture_failed): Ghost<bool>, Ghost(capture_error): Ghost<String>,
     Ghost(overlay): Ghost<&'a crate::overlay::OverlayMap>,
     Ghost(arena): Ghost<(
@@ -649,10 +649,8 @@ fn retirement_receipt_binds_cold_management_lookup<'a, Capture, Read, Check, Loa
     where Capture: FnOnce(crate::RootState, crate::ObjectId, &crate::ObjectRecord, crate::delta_chain::Chain) -> Result<ColdMountHeader<'a>, String>,
         Read: FnOnce(crate::RootState, crate::ObjectId, &[u8]) -> Result<Option<Vec<u8>>, String>,
         Check: Fn(&[u8]) -> Option<()> + Copy,
-        Load: Fn(&u64, crate::ObjectId) -> Result<crate::delta_chain::Head, String> + Copy,
     requires
         forall|key: &[u8]| #[trigger] check.requires((key,)),
-        forall|principal: &u64, id: crate::ObjectId| #[trigger] load_ancestor.requires((principal, id)),
         crate::hosted_recovered_roots::retained(roots, arena.0, arena.1, arena.2),
         vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
         vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
@@ -736,7 +734,7 @@ fn retirement_receipt_binds_cold_management_lookup<'a, Capture, Read, Check, Loa
     assert(key@ == crate::hosted_mount_generation::mount_watermark_address());
     let record = roots.records.get(&component).ok_or_else(String::new)?;
     let captured = capture_cold_mount_header(
-        selected_root, component, record, &system, version, malformed_header, capture, check, load_ancestor,
+        selected_root, component, record, &system, version, malformed_header, capture, check, roots,
         Ghost(capture_error), Ghost(overlay),
     )?;
     assert(captured.overlay == overlay);

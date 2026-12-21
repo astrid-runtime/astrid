@@ -21,18 +21,34 @@ fn decode_cold_projection_head<Check>(
         .map_err(|_| String::new())
 }
 
-pub(super) fn capture_cold_mount_header<'a, Capture, Check, Load>(
+fn decode_retained_projection_at<Check>(
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>, address: crate::ObjectId,
+    version: crate::ObjectFormatVersion, check: Check,
+) -> (out: Result<crate::delta_chain::Head, String>)
+    where Check: Fn(&[u8]) -> Option<()> + Copy,
+    requires vstd::std_specs::btree::btree_map_inv(&recovered.records),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        forall|key: &[u8]| #[trigger] check.requires((key,)),
+    ensures out matches Ok(head) ==> recovered.records@.contains_key(address)
+        && crate::projection_record::valid(&recovered.records@[address], version,
+            crate::projection_record::ROOT_LABEL, check, Ok(head)),
+{
+    let record = recovered.records.get(&address).ok_or_else(String::new)?;
+    assert(*record == recovered.records@[address]);
+    decode_cold_projection_head(record, version, check)
+}
+
+pub(super) fn capture_cold_mount_header<'a, Capture, Check>(
     root: crate::RootState, component: crate::ObjectId, record: &crate::ObjectRecord,
     owner: &u64, version: crate::ObjectFormatVersion, malformed_header: String,
-    capture: Capture, check: Check, load_ancestor: Load,
+    capture: Capture, check: Check, recovered: &crate::hosted_recovered_roots::Loaded<u64>,
     Ghost(capture_error): Ghost<String>, Ghost(overlay): Ghost<&'a crate::overlay::OverlayMap>,
 ) -> (out: Result<ColdMountHeader<'a>, String>)
     where Capture: FnOnce(crate::RootState, crate::ObjectId, &crate::ObjectRecord, crate::delta_chain::Chain) -> Result<ColdMountHeader<'a>, String>,
         Check: Fn(&[u8]) -> Option<()> + Copy,
-        Load: Fn(&u64, crate::ObjectId) -> Result<crate::delta_chain::Head, String> + Copy,
     requires
         vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
-        forall|principal: &u64, id: crate::ObjectId| #[trigger] load_ancestor.requires((principal, id)),
+        vstd::std_specs::btree::btree_map_inv(&recovered.records),
         forall|key: &[u8]| #[trigger] check.requires((key,)),
         forall|chain: crate::delta_chain::Chain| capture.requires((root, component, record, chain)),
         forall|chain: crate::delta_chain::Chain, value: ColdMountHeader<'a>|
@@ -51,14 +67,15 @@ pub(super) fn capture_cold_mount_header<'a, Capture, Check, Load>(
             || error == capture_error && exists|chain: crate::delta_chain::Chain|
                 #[trigger] capture.ensures((root, component, record, chain), Err(error)),
 {
-    let load = |principal: &u64, address: crate::ObjectId| -> (out: Result<crate::delta_chain::Head, String>)
-        requires load_ancestor.requires((principal, address)),
+    let load = |_: &u64, address: crate::ObjectId| -> (out: Result<crate::delta_chain::Head, String>)
+        requires vstd::std_specs::btree::btree_map_inv(&recovered.records),
+            vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
             forall|key: &[u8]| #[trigger] check.requires((key,)),
     {
         if address == component {
             decode_cold_projection_head(record, version, check)
         } else {
-            load_ancestor(principal, address)
+            decode_retained_projection_at(recovered, address, version, check)
         }
     };
     let chain = match crate::delta_chain::walk(owner, component, load) {
