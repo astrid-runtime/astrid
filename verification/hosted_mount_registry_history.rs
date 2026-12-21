@@ -645,10 +645,10 @@ pub(super) proof fn mount_registry_suffix_after_selected_removal<L>(
 
 // A publication observed on the live table contributes one exact history step.
 fn record_mount_publication<Table, L, Insert>(
-    table: &Table, key: &u128, lease: &L, insert: Insert,
+    table: Table, key: &u128, lease: &L, insert: Insert,
     Ghost(before): Ghost<Map<u128, L>>,
 ) -> (after: Ghost<Map<u128, L>>)
-    where Insert: FnOnce(&Table, &u128, &L),
+    where Insert: FnOnce(Table, &u128, &L),
     requires insert.requires((table, key, lease)),
     ensures
         insert.ensures((table, key, lease), ()),
@@ -669,25 +669,31 @@ fn record_mount_publication<Table, L, Insert>(
 // retains its exact table, while a foreign guard cannot reach publication.
 fn publish_mount_under_owning_guard(
     table: u64, guard: u64, owning_guard: u64, key: u128, allocation: u64,
-) -> (out: Option<(u64, u64, u128, u64)>)
-    ensures out == if guard == owning_guard { Some((table, guard, key, allocation)) } else { None },
+    Ghost(before): Ghost<Map<u128, u64>>,
+) -> (out: (Option<(u64, u64, u128, u64)>, Ghost<Map<u128, u64>>))
+    ensures
+        out.0 == if guard == owning_guard { Some((table, guard, key, allocation)) } else { None },
+        out.1@ == if guard == owning_guard { before.insert(key, allocation) } else { before },
 {
-    let binding = crate::mount_reservation::bind_registry_writer(
+    let Some(binding) = crate::mount_reservation::bind_registry_writer(
         table, guard,
         |_: &u64, held: &u64| -> (matched: bool) ensures matched == (*held == owning_guard)
         { *held == owning_guard },
         |selected: u64, held: u64| -> (writer: (u64, u64)) ensures writer == (selected, held)
         { (selected, held) },
-    )?;
+    ) else {
+        return (None, Ghost(before));
+    };
     let mut receipt = None;
-    crate::mount_reservation::publish_live_row(
+    let after = record_mount_publication(
         (binding, &mut receipt), &key, &allocation,
         |(writer, receipt): ((u64, u64), &mut Option<(u64, u64, u128, u64)>),
             selected: &u128, lease: &u64|
             ensures *final(receipt) == Some((writer.0, writer.1, *selected, *lease)),
         { *receipt = Some((writer.0, writer.1, *selected, *lease)); },
+        Ghost(before),
     );
-    receipt
+    (receipt, after)
 }
 
 // Bind removal to both the owning reservation lock and the selected row.
