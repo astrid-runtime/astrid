@@ -3,6 +3,32 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Preserve the allocation, socket and exit signal through native startup.
+fn start_bound_mount_transport<S,L,X,D,Insert,Launch>(
+    state: S, listener: L, exit: X, shutdown: D, insert: Insert, launch: Launch,
+)
+    where Insert: FnOnce(&(S,L,X)), Launch: FnOnce(S,Option<(L,X)>,D),
+    requires insert.requires((&(state,listener,exit),)),
+        insert.ensures((&(state,listener,exit),),()) ==>
+            launch.requires((state,Some((listener,exit)),shutdown)),
+    ensures insert.ensures((&(state,listener,exit),),()),
+        launch.ensures((state,Some((listener,exit)),shutdown),()),
+{
+    crate::mount_reservation::install_before_start(
+        (state,listener,exit),insert,
+        |selected: (S,L,X)|
+            requires selected == (state,listener,exit),
+                insert.ensures((&selected,),()),
+            ensures launch.ensures((state,Some((listener,exit)),shutdown),()),
+        {
+            let (lease,transport) = crate::mount_reservation::bind_listener_transport(
+                selected.0,selected.1,selected.2,
+            );
+            launch(lease,transport,shutdown);
+        },
+    );
+}
+
 // The issuer either installs the prepared listener for the paired channels
 // or rolls back that same handle and withholds its private manifest receipt.
 fn publish_mount_with_bound_lifecycle<Manifest, Error, Install, Rollback>(

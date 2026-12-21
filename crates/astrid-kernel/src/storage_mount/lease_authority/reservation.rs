@@ -152,6 +152,15 @@ pub(crate) fn publication_matches_scope(
     same_mount && same_registry && same_requester
 }
 
+/// Pair the published lease allocation with its bound socket and exit sender.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn bind_listener_transport<S,L,X>(state: S, listener: L, exit: X)
+    -> (out: (S,Option<(L,X)>))
+    ensures out == (state,Some((listener,exit))),
+{
+    (state,Some((listener,exit)))
+}
+
 /// Install the selected allocation in the live registry before handing the
 /// same allocation to the listener startup adapter.
 pub(crate) fn install_before_start<L, Insert, Start>(

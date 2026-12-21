@@ -54,10 +54,9 @@ impl MountedListener {
         socket: LocalListener,
         exit: watch::Sender<()>,
     ) -> Self {
-        Self {
-            transport: Some((socket, exit)),
-            state,
-        }
+        let (state, transport) =
+            lease_authority::reservation::bind_listener_transport(state, socket, exit);
+        Self { transport, state }
     }
 
     fn socket(&self) -> &LocalListener {
