@@ -8,7 +8,10 @@ use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 use vstd::{
     laws_cmp::{obeys_cmp, obeys_cmp_concrete_eq},
-    std_specs::btree::{btree_map_inv, btree_set_inv},
+    std_specs::{
+        btree::{btree_map_inv, btree_set_inv},
+        iter::IteratorSpec,
+    },
 };
 
 verus! {
@@ -504,6 +507,57 @@ pub(super) fn clear<M>(objects:&mut BTreeMap<ObjectId,CachedObject<M>>)
 }
 
 type Recency = BTreeSet<(u64,ObjectId)>;
+
+/// Select an eviction candidate other than the object whose attachment is in progress.
+pub(super) fn unprotected_victim(recency:&Recency,protected:Option<ObjectId>)
+    -> (out:Option<ObjectId>)
+    requires btree_set_inv(recency),obeys_cmp::<(u64,ObjectId)>(),
+        obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
+    ensures match out {
+        Some(id) => protected != Some(id) &&
+            exists|tick:u64| #[trigger] recency@.contains((tick,id)),
+        None => forall|row:(u64,ObjectId)| #[trigger] recency@.contains(row) ==> protected == Some(row.1),
+    },
+{
+    let mut entries = recency.iter();
+    let ghost rows = entries.remaining();
+    let ghost mut seen = 0int;
+    loop
+        invariant 0 <= seen <= rows.len(),rows.len() == recency@.len(),
+            entries.remaining() == rows.skip(seen),
+            rows.unref().to_set() == recency@,
+            forall|i:int| 0 <= i < seen ==> protected == Some((#[trigger] rows[i]).1),
+            obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
+        decreases recency@.len()-seen,
+    {
+        let Some(row) = entries.next() else {
+            assert(seen == rows.len());
+            assert forall|key:(u64,ObjectId)| #[trigger] recency@.contains(key)
+                implies protected == Some(key.1) by {
+                rows.unref().to_set_ensures();
+                let j = choose|j:int| 0 <= j < rows.len() && *#[trigger] rows[j] == key;
+            }
+            return None;
+        };
+        assert(row == rows[seen]);
+        let reserved = match protected {
+            Some(id) => id.same(&row.1),
+            None => false,
+        };
+        if !reserved {
+            proof {
+                rows.unref().to_set_ensures();
+                assert(rows.unref()[seen] == *row);
+                assert(recency@.contains(*row));
+                assert(recency@.contains((row.0,row.1)));
+                assert(exists|tick:u64| #[trigger] recency@.contains((tick,row.1)));
+                assert(protected != Some(row.1));
+            }
+            return Some(row.1);
+        }
+        proof { seen = seen + 1; };
+    }
+}
 
 pub(super) open spec fn next(tick:u64) -> u64 { if tick == u64::MAX {tick} else {(tick+1) as u64} }
 

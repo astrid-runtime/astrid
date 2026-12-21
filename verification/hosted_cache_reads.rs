@@ -261,6 +261,32 @@ fn admitted_attachment_records_the_selected_object(
     true
 }
 
+/// Removing a capacity victim leaves the object protected for attachment untouched.
+fn evict_unprotected_record<M>(
+    recency:&std::collections::BTreeSet<(u64,ObjectId)>,
+    objects:&mut std::collections::BTreeMap<ObjectId,crate::resident::CachedObject<M>>,
+    protected:ObjectId,catalog:Ghost<Map<ObjectId,ObjectRecord>>,
+) -> (out:Option<ObjectId>)
+    requires vstd::std_specs::btree::btree_set_inv(recency),
+        vstd::std_specs::btree::btree_map_inv(old(objects)),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        vstd::laws_cmp::obeys_cmp::<(u64,ObjectId)>(),
+        crate::resident::agrees_with(old(objects)@,catalog@),
+    ensures vstd::std_specs::btree::btree_map_inv(final(objects)),
+        final(objects)@.get(protected) == old(objects)@.get(protected),
+        crate::resident::agrees_with(final(objects)@,catalog@),
+        final(objects)@ == match out {Some(id) => old(objects)@.remove(id),None => old(objects)@},
+{
+    let id = crate::resident::unprotected_victim(recency,Some(protected))?;
+    let ghost before = objects@;
+    let _ = crate::resident::remove(objects,id);
+    proof {
+        assert(id != protected);
+        crate::resident::preserve_surviving_contents(before,objects@,catalog@);
+    }
+    Some(id)
+}
+
 /// A new attachment must fit both live charges after the respective evictions.
 fn attachment_fits_both_charges(
     resident_bytes:u64, association_bytes:u64, global_limit:u64,

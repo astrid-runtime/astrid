@@ -738,11 +738,7 @@ where
     ) {
         while !self.can_fit_principal_with_credit(principal, weight, credit, capacity) {
             let victim = self.principals.get(principal).and_then(|partition| {
-                partition
-                    .lru
-                    .iter()
-                    .find(|(_, object)| *object != protected)
-                    .map(|(_, object)| *object)
+                resident::unprotected_victim(&partition.lru, Some(protected))
             });
             let Some(victim) = victim else {
                 break;
@@ -783,11 +779,7 @@ where
         protected: Option<ObjectId>,
     ) {
         while !self.can_fit_global(weight, capacity) {
-            let victim = self
-                .lru
-                .iter()
-                .find(|(_, object)| Some(*object) != protected)
-                .map(|(_, object)| *object);
+            let victim = resident::unprotected_victim(&self.lru, protected);
             let Some(victim) = victim else {
                 break;
             };
@@ -803,11 +795,7 @@ where
         protected: ObjectId,
     ) {
         while !self.can_fit_global_with_credit(weight, credit, capacity) {
-            let victim = self
-                .lru
-                .iter()
-                .find(|(_, object)| *object != protected)
-                .map(|(_, object)| *object);
+            let victim = resident::unprotected_victim(&self.lru, Some(protected));
             let Some(victim) = victim else {
                 break;
             };
