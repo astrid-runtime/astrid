@@ -25,6 +25,30 @@ pub(crate) fn after_sync_lock<W, E>(
     Ok(work)
 }
 
+/// Witness exhaustion only when the join set reports that it has no tasks.
+#[cfg(any(unix,windows,verus_keep_ghost))]
+pub(crate) struct JoinedConnections { _private: () }
+
+#[cfg(any(unix,windows,verus_keep_ghost))]
+impl JoinedConnections {
+    pub(crate) fn observe<T>(next:Option<&T>) -> (out:Option<Self>)
+        ensures out.is_some() == next.is_none(),
+    {
+        match next {
+            Some(_) => None,
+            None => Some(Self {_private:()}),
+        }
+    }
+
+    pub(crate) fn close_listener<L,R,Close:FnOnce(L)->R>(self,listener:L,close:Close) -> (out:R)
+        requires close.requires((listener,)),
+        ensures close.ensures((listener,),out),
+    {
+        let Self {_private:()} = self;
+        close(listener)
+    }
+}
+
 /// Transfer owned work to the scheduler and return its waiting handle.
 pub(crate) fn handoff<P, H, Spawn>(payload: P, spawn: Spawn) -> (handle: H)
     where Spawn: FnOnce(P) -> H,

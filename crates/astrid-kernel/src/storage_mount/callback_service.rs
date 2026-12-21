@@ -152,7 +152,13 @@ pub(super) async fn serve_listener(
         drop,
         |lease, ()| lease.seal_callbacks(),
     );
-    while connections.join_next().await.is_some() {}
+    let joined = loop {
+        if let Some(joined) = lease_authority::worker::JoinedConnections::observe(
+            connections.join_next().await.as_ref(),
+        ) {
+            break joined;
+        }
+    };
     #[cfg(test)]
     {
         let pause = state.listener_exit_test_gate.lock().unwrap().take();
@@ -161,8 +167,8 @@ pub(super) async fn serve_listener(
             pause.release.acquire().await.unwrap().forget();
         }
     }
-    let retired = listener
-        .close()
+    let retired = joined
+        .close_listener(&mut listener, MountedListener::close)
         .expect("running mount listener owns its transport");
     if let Err(error) = retire_lease(kernel.upgrade().as_deref(), retired).await {
         tracing::warn!(mount_id = %state.issued.scope.id, %error, "Mount listener could not finish cleanup");

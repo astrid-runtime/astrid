@@ -85,6 +85,22 @@ fn closed_listener_retires_its_bound_lease(
     match first { Some(selected) => Some(*selected), None => None }
 }
 
+/// Normal listener completion is emitted only after join reports exhaustion.
+fn joined_connections_close_the_listener<T>(
+    next:Option<T>,transport:&mut Option<(u64,u64)>,lease:&u64,
+) -> (out:Option<u64>)
+    ensures out == if next.is_none() && old(transport).is_some() {Some(*lease)} else {None},
+        *final(transport) == if next.is_none() {None} else {*old(transport)},
+{
+    let joined = crate::worker::JoinedConnections::observe(next.as_ref())?;
+    joined.close_listener(transport,
+        |socket:&mut Option<(u64,u64)>| -> (out:Option<u64>)
+            ensures out == if old(socket).is_some() {Some(*lease)} else {None},
+                final(socket).is_none(),
+        {closed_listener_retires_its_bound_lease(socket,lease)},
+    )
+}
+
 // A client can renew before its backend operation runs. The callback
 // or read-only refusal still needs a fresh permit from the same gate.
 fn callback_renewal_requires_admission(
