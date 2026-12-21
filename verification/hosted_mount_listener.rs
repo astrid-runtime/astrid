@@ -526,7 +526,7 @@ fn admitted_connection_closes_its_stream_before_releasing_its_permit(
 
 // A sealed callback gate denies further polls while the connection remains
 // counted. Closing this stream releases one permit, never the other actors'.
-fn close_sealed_mount_reply_connection<Close>(
+pub(super) fn close_sealed_mount_reply_connection<Close>(
     callbacks: &crate::runtime_work_state::State,
     connections: &mut crate::runtime_work_state::State,
     stream: u64,

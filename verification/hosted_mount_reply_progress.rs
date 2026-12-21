@@ -67,7 +67,7 @@ fn account_mount_write_across_seal<'a, Write, Next>(
             #[trigger] write.ensures((bytes,), count)
             && bytes@ == cursor.remaining().take(cursor.offered_len() as int)
             && bytes@.len() == cursor.offered_len()
-            && 0 < count <= bytes@.len()
+            && 0 < count <= bytes@.len() <= cursor.remaining().len()
             && advanced.remaining() == cursor.remaining().skip(count as int),
 {
     let advanced = match cursor.next() {
@@ -102,6 +102,81 @@ fn account_mount_write_across_seal<'a, Write, Next>(
     let denied = gate.while_open(next);
     assert(denied.is_none());
     advanced
+}
+
+
+// Preserve the accepted prefix when the selected socket closes during
+// revocation. The returned bytes describe transport admission before close.
+fn close_mount_reply_after_accounting<'a, Write, Close>(
+    callbacks: &mut State, connections: &mut State,
+    accepted: crate::hosted_mount_listener::AcceptedMountStream,
+    cursor: crate::storage_callback::ReplyCursor<'a>,
+    write: Write, close: Close, seal_before_accounting: bool,
+) -> (out: (Ghost<Seq<u8>>, Option<u64>))
+    where Write: FnOnce(u64, &'a [u8]) -> usize, Close: FnOnce(u64) -> u64,
+    requires
+        !old(callbacks).parts().0,
+        !old(connections).parts().0,
+        old(connections).parts().1 > 0,
+        close.requires((accepted.binding().0,)),
+        forall|closed: u64| #[trigger] close.ensures((accepted.binding().0,), closed)
+            ==> closed == accepted.binding().0,
+        forall|bytes: &'a [u8]| bytes@ == cursor.remaining().take(cursor.offered_len() as int)
+            && bytes@.len() == cursor.offered_len() ==> write.requires((accepted.binding().0, bytes)),
+    ensures
+        final(callbacks).parts() == (true, old(callbacks).parts().1),
+        final(connections).parts().0,
+        final(connections).parts().1 as int == old(connections).parts().1 as int - 1,
+        out.1.is_some() == (old(callbacks).parts().1 == 0 && old(connections).parts().1 == 1),
+        out.1 matches Some(closed) ==> closed == accepted.binding().0
+            && close.ensures((accepted.binding().0,), closed),
+        out.0@ == cursor.remaining().take(out.0@.len() as int),
+        out.0@.len() > 0 ==> exists|bytes: &'a [u8], count: usize|
+            #[trigger] write.ensures((accepted.binding().0, bytes), count)
+            && 0 < count <= bytes@.len()
+            && out.0@ == bytes@.take(count as int),
+{
+    broadcast use vstd::seq::group_seq_lemmas;
+    let (stream, _) = accepted.into_parts();
+    let poll = |bytes: &'a [u8]| -> (count: usize)
+        requires bytes@ == cursor.remaining().take(cursor.offered_len() as int)
+            && bytes@.len() == cursor.offered_len(),
+        ensures write.ensures((stream, bytes), count),
+    { write(stream, bytes) };
+    let advanced = account_mount_write_across_seal(
+        callbacks, cursor, poll, || (), seal_before_accounting,
+    );
+    let sent = if let Some(rest) = advanced {
+        let ghost prefix = cursor.remaining().take(cursor.remaining().len() - rest.remaining().len());
+        proof {
+            let (bytes, count) = choose|bytes: &'a [u8], count: usize|
+                #[trigger] poll.ensures((bytes,), count)
+                && bytes@ == cursor.remaining().take(cursor.offered_len() as int)
+                && bytes@.len() == cursor.offered_len()
+                && 0 < count <= bytes@.len() <= cursor.remaining().len()
+                && rest.remaining() == cursor.remaining().skip(count as int);
+            assert(write.ensures((stream, bytes), count));
+            let ghost remaining = cursor.remaining();
+            assert(rest.remaining().len() == remaining.len() - count);
+            assert(prefix =~= remaining.take(count as int));
+            assert(prefix.len() == count);
+            assert forall|index: int| 0 <= index < count implies prefix[index] == bytes@[index] by {
+                assert(prefix[index] == remaining[index]);
+                assert(bytes@[index] == remaining[index]);
+            }
+            assert(prefix =~= bytes@.take(count as int));
+            assert(prefix =~= cursor.remaining().take(prefix.len() as int));
+        }
+        Ghost(prefix)
+    } else {
+        assert(Seq::<u8>::empty() =~= cursor.remaining().take(0));
+        Ghost(Seq::<u8>::empty())
+    };
+    connections.close();
+    let receipt = crate::hosted_mount_listener::close_sealed_mount_reply_connection(
+        callbacks, connections, stream, close,
+    );
+    (sent, receipt)
 }
 
 
