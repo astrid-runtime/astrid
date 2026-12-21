@@ -360,7 +360,7 @@ pub(super) proof fn mount_registry_key_history_refines_map<L>(
 
 // Writers are serialized. At a guarded lookup, only the initial run of
 // writes whose commit points precede the read can have taken effect.
-pub(super) closed spec fn mount_registry_commit_prefix(commits: Seq<int>, read_point: int) -> int
+pub(crate) closed spec fn mount_registry_commit_prefix(commits: Seq<int>, read_point: int) -> int
     decreases commits.len(),
 {
     if commits.len() == 0 {
@@ -372,7 +372,7 @@ pub(super) closed spec fn mount_registry_commit_prefix(commits: Seq<int>, read_p
     }
 }
 
-pub(super) proof fn mount_registry_commit_prefix_cuts_at_read(commits: Seq<int>, read_point: int)
+pub(crate) proof fn mount_registry_commit_prefix_cuts_at_read(commits: Seq<int>, read_point: int)
     requires forall|i: int, j: int| 0 <= i < j < commits.len()
         ==> #[trigger] commits[i] < #[trigger] commits[j],
     ensures

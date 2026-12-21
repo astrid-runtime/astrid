@@ -1,5 +1,8 @@
 //! Compose lifecycle drain, guarded mount selection and shutdown sealing.
-use crate::hosted_mount_admission::hosted_mount_registry_history::{MountRegistryChange, mount_registry_after};
+use crate::hosted_mount_admission::hosted_mount_registry_history::{
+    MountRegistryChange, mount_registry_after, mount_registry_commit_prefix,
+    mount_registry_commit_prefix_cuts_at_read,
+};
 use crate::hosted_runtime_work::drain_sealed_mount;
 use crate::runtime_work_state::State;
 use vstd::prelude::*;
@@ -272,6 +275,34 @@ fn collect_guarded_mount_rows<L: Copy>(
     out
 }
 
+// All reads under one reservation guard see the same commit prefix
+// when the owning guard excludes registry mutations through the last read.
+proof fn mount_snapshot_prefix_stays_fixed(commits: Seq<int>, first: int, last: int)
+    requires
+        first <= last,
+        forall|i: int, j: int| 0 <= i < j < commits.len()
+            ==> #[trigger] commits[i] < #[trigger] commits[j],
+        forall|i: int| 0 <= i < commits.len()
+            ==> !(first <= #[trigger] commits[i] < last),
+    ensures mount_registry_commit_prefix(commits, first) == mount_registry_commit_prefix(commits, last),
+{
+    mount_registry_commit_prefix_cuts_at_read(commits, first);
+    mount_registry_commit_prefix_cuts_at_read(commits, last);
+    let start = mount_registry_commit_prefix(commits, first);
+    let end = mount_registry_commit_prefix(commits, last);
+    if start < end {
+        assert(commits[start] < last && commits[start] >= first);
+    } else if end < start {
+        assert(commits[end] < first && commits[end] >= last);
+    }
+}
+
+spec fn mount_snapshot_at<L>(
+    initial: Map<u128, L>, changes: Seq<MountRegistryChange<L>>, commits: Seq<int>, point: int,
+) -> Map<u128, L> {
+    mount_registry_after(initial, changes.take(mount_registry_commit_prefix(commits, point)))
+}
+
 // Snapshot collection is allowed only after the same lifecycle has
 // drained and the snapshot adapter accepts its table's reservation guard.
 fn select_guarded_shutdown_mounts<L: Copy, Seal: Fn(&L)>(
@@ -281,16 +312,23 @@ fn select_guarded_shutdown_mounts<L: Copy, Seal: Fn(&L)>(
     read_issuing_key: impl Fn(u128, L) -> u128,
     Ghost(initial): Ghost<Map<u128, L>>,
     Ghost(published): Ghost<Seq<MountRegistryChange<L>>>,
+    Ghost(commits): Ghost<Seq<int>>, Ghost(first): Ghost<int>, Ghost(last): Ghost<int>,
     Ghost(shard_count): Ghost<nat>, Ghost(shard_of): Ghost<spec_fn(u128) -> int>,
 ) -> (out: Option<crate::mount_shutdown::SealedSnapshot<L>>)
     requires
+        commits.len() == published.len(),
+        first <= last,
+        forall|i: int, j: int| 0 <= i < j < commits.len()
+            ==> #[trigger] commits[i] < #[trigger] commits[j],
+        forall|i: int| 0 <= i < commits.len()
+            ==> !(first <= #[trigger] commits[i] < last),
         forall|i: int| 0 <= i < rows@.len() ==> seal.requires((&rows@[i].1,)),
         forall|i: int| 0 <= i < rows@.len() ==>
-            mount_registry_after(initial, published)
+            mount_snapshot_at(initial, published, commits, last)
                 .get(#[trigger] rows@[i].0) == Some(rows@[i].1),
         table_count == mount_shard_count(mount_shards_at(
-            mount_registry_after(initial, published), shard_count, shard_of)),
-        forall|key: u128| #[trigger] mount_registry_after(initial, published).contains_key(key)
+            mount_snapshot_at(initial, published, commits, first), shard_count, shard_of)),
+        forall|key: u128| #[trigger] mount_snapshot_at(initial, published, commits, last).contains_key(key)
             ==> 0 <= shard_of(key) < shard_count,
         forall|key: u128, lease: L| read_issuing_key.requires((key, lease)),
         forall|key: u128, lease: L, id: u128| #[trigger] read_issuing_key.ensures((key, lease), id)
@@ -301,10 +339,10 @@ fn select_guarded_shutdown_mounts<L: Copy, Seal: Fn(&L)>(
             && (forall|i: int| 0 <= i < rows@.len() ==> #[trigger] sealed.entries()[i] == rows@[i].1)
             && (forall|i: int| 0 <= i < rows@.len() ==> seal.ensures((&rows@[i].1,), ())),
         out matches Some(sealed) ==> forall|id: u128| #[trigger]
-            mount_registry_after(initial, published).contains_key(id)
+            mount_snapshot_at(initial, published, commits, last).contains_key(id)
             ==> exists|i: int| 0 <= i < sealed.entries().len()
                 && #[trigger] rows@[i].0 == id
-                && mount_registry_after(initial, published)
+                && mount_snapshot_at(initial, published, commits, last)
                     .get(id) == Some(sealed.entries()[i])
                 && seal.ensures((&sealed.entries()[i],), ()),
 {
@@ -348,11 +386,12 @@ fn select_guarded_shutdown_mounts<L: Copy, Seal: Fn(&L)>(
             assert(sealed.entries()[i] == rows@[i].1);
             assert(seal.ensures((&sealed.entries()[i],), ()));
         };
-        let ghost live = mount_registry_after(initial, published);
+        let ghost live = mount_snapshot_at(initial, published, commits, last);
         let ghost keys = rows@.map_values(|row: (u128, L)| row.0);
         assert forall|i: int| 0 <= i < keys.len() implies live.contains_key(#[trigger] keys[i]) by {
             assert(keys[i] == rows@[i].0);
         };
+        mount_snapshot_prefix_stays_fixed(commits, first, last);
         mount_shards_cover_live_registry(live, shard_count, shard_of);
         complete_mount_snapshot_keys(live, keys);
         assert forall|id: u128| #[trigger] live.contains_key(id) implies

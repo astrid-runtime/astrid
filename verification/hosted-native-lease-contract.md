@@ -99,9 +99,12 @@ The reservation guard excludes both registry mutation sites during those
 reads and the subsequent iteration. The shutdown theorem projects the
 modeled live map through one in-range shard selector and proves that those
 key sets partition the map. The sum of their cardinalities is therefore
-the modeled table count. The native adapter still has to establish that
-the observed lengths and retained rows come from that same partition of
-the serialized publication and removal history.
+the modeled table count. The shutdown theorem now indexes the count and
+rows at separate observation points and proves those points select the
+same history prefix when no mutation commits during collection. Production
+holds the table's reservation guard across both observations. The adapter
+still needs to connect the length and row observations to that prefix,
+including retention of the exact Arc allocation.
 A lease removed before the snapshot has already drained, and no new
 reservation can enter after shutdown seals admission. Verus checks that
 the selection callback receives the kernel carried by the drain consumer.

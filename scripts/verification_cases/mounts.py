@@ -258,7 +258,16 @@ def defects():
             lambda text: replace_once(
                 text,
                 "        table_count == mount_shard_count(mount_shards_at(\n"
-                "            mount_registry_after(initial, published), shard_count, shard_of)),",
+                "            mount_snapshot_at(initial, published, commits, first), shard_count, shard_of)),",
+                "",
+            ),
+        ),
+        (
+            "mount shutdown combines registry observations across a mutation",
+            Path("verification/hosted_mount_shutdown.rs"),
+            lambda text: replace_once(
+                text,
+                "        mount_snapshot_prefix_stays_fixed(commits, first, last);",
                 "",
             ),
         ),
