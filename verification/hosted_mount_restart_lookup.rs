@@ -226,6 +226,52 @@ struct RestartAttempt {
     commit: Result<bool,u8>,
 }
 
+/// Publish a replacement only after the exact System delta has a delivered
+/// durable acknowledgement, even if its transaction sampled a newer root.
+fn publish_durably_acknowledged_restart<P,Publication>(
+    live: &mut HashMap<u128,u64>, retired: u128, retired_sequence: u64, boot: (u64,u64),
+    graph: &crate::hosted_kv_root_publication::Graph<P>, system: &P, previous: crate::RootState,
+    current: (u64,u64), observed: Option<Vec<u8>>,
+    ack: crate::commit_outcome::Acknowledged<Publication>, publication: Publication, delivered: bool,
+    predecessor: &crate::delta_writer::DeltaPredecessor, totals: crate::checkpoint_totals::NodeTotals,
+    version: crate::ObjectFormatVersion, Ghost(rows): Ghost<Seq<crate::delta_mutation::Mutation>>,
+    allocation: u64, pending: bool,
+) -> (out: Result<Option<u128>,u8>)
+    requires hash_map_inv(old(live)), !old(live)@.contains_key(retired),
+        retired_sequence <= boot.1, current.1 < u64::MAX, current.0 < (1u64 << 58),
+        (retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62) == retired_sequence as u128,
+        graph.links(*system,Some(previous),graph.records@[graph.component],version),
+        ack.binding().1 == Some(publication),
+        crate::delta_writer::encodes(graph.records@[graph.component],version,
+            predecessor.head,predecessor.depth,predecessor.bytes,rows,totals),
+        rows.len() == 1 && rows[0].key@ == crate::hosted_mount_generation::mount_watermark_address(),
+        rows[0].value matches Some(crate::checkpoint_value::ValueSlot::Inline(bytes))
+            && crate::mount_watermark_codec::decoded_mount_watermark(bytes@)
+                == Some((current.0,(current.1 + 1) as u64)),
+    ensures hash_map_inv(final(live)), !final(live)@.contains_key(retired),
+        out matches Ok(Some(id)) ==> id != retired && final(live)@.get(id) == Some(allocation)
+            && delivered && ack.binding().0.binding().0 == graph.selected.binding().2
+            && graph.selected.binding().1 == Some(previous)
+            && crate::hosted_mount_generation::contains_native_watermark(observed,current.0,current.1),
+        !delivered ==> final(live)@ == old(live)@,
+        !(out matches Ok(Some(_))) ==> final(live)@ == old(live)@,
+{
+    crate::mount_watermark_codec::advance_mount_floor(boot,current).ok_or(3u8)?;
+    let reserved = crate::hosted_kv_root_publication::finish_watermark_from_durable_ack(
+        graph,system,previous,current.0,current.1,ack,publication,delivered,observed,
+        predecessor,totals,version,Ghost(rows),
+    )?;
+    let Some(next) = reserved else { return Ok(None); };
+    let id = crate::mount_watermark_codec::mount_namespaced_uuid(next,current.0);
+    if crate::hosted_mount_id_history::publish_after_recovering_mount_sequence(
+        live,retired,retired_sequence,boot.1,next,id,allocation,pending,
+    ) {
+        Ok(Some(id))
+    } else {
+        Ok(None)
+    }
+}
+
 /// The write transaction may sample a different root while the watermark is unchanged.
 fn publish_with_resampled_transaction<E: Copy, Publish>(
     live: &mut HashMap<u128,u64>, retired: u128, retired_sequence: u64,
