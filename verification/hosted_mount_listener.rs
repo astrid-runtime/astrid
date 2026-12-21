@@ -148,6 +148,44 @@ fn joined_listener_exit_uses_selected_channel<T,Select,Wait>(
     crate::mount_retirement::ListenerExited::observe(subject,&observed)
 }
 
+/// Send matching listener and work observations through the native cleanup gate.
+fn retire_selected_mount_after_exit<Retire>(
+    listener: Option<crate::mount_retirement::ListenerExited<u64>>,
+    lease: u64, id: u128, endpoint_matches: bool,
+    callbacks: &crate::runtime_work_state::State, connections: &crate::runtime_work_state::State,
+    callback_matches: bool, connection_matches: bool, refused: u8, retire: Retire,
+) -> (out: Result<u128,u8>)
+    where Retire: FnOnce((u128,u64)) -> Result<u128,u8>,
+    requires retire.requires(((id,lease),)),
+    ensures out.is_ok() ==>
+            (listener matches Some(exit) && exit.subject() == lease)
+            && endpoint_matches && callback_matches && connection_matches
+            && callbacks.parts() == (true,0usize) && connections.parts() == (true,0usize)
+            && retire.ensures(((id,lease),),out),
+        (listener.is_none() || !endpoint_matches || !callback_matches || !connection_matches
+            || callbacks.parts() != (true,0usize) || connections.parts() != (true,0usize))
+            ==> out == Err(refused),
+{
+    crate::mount_retirement::retire_observed_drain(
+        listener,(&lease,endpoint_matches),
+        |observed: u64, expected: &u64| -> (matches: bool) ensures matches == (observed == *expected),
+        { observed == *expected },
+        (id,lease),
+        |subject: (u128,u64)| -> (selected: Option<(u128,u64)>)
+            ensures selected == if callback_matches && connection_matches
+                && callbacks.parts() == (true,0usize) && connections.parts() == (true,0usize) {
+                    Some(subject)
+                } else { None },
+        {
+            crate::hosted_runtime_work::refuse_mismatched_mount_drain(
+                callbacks,connections,callback_matches,connection_matches,subject,
+            )
+        },
+        || -> (error: u8) ensures error == refused, { refused },
+        retire,
+    )
+}
+
 /// Normal listener exit can authorize the carried retirement only after both
 /// selected work gates have drained and the endpoint observation matches.
 fn joined_listener_and_work_authorize_retirement<T,Wait>(
