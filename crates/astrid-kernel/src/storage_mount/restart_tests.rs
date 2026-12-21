@@ -349,7 +349,7 @@ async fn exit_during_mount_worker_drain(
     std::process::exit(ISSUED);
 }
 
-async fn mount_request_through_router(
+pub(crate) async fn mount_request_through_router(
     kernel: &Kernel,
     request: AdminRequestKind,
 ) -> AdminResponseBody {

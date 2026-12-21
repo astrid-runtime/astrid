@@ -978,4 +978,4 @@ fn remove_mount_resources(resource_path: &Path, callback_path: &Path) -> io::Res
 }
 
 #[cfg(all(test, any(unix, windows)))]
-mod tests;
+pub(crate) mod tests;

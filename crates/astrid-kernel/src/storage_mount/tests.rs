@@ -23,7 +23,7 @@ mod cleanup_tests;
 
 #[cfg(any(unix, windows))]
 #[path = "restart_tests.rs"]
-mod restart_tests;
+pub(crate) mod restart_tests;
 
 #[cfg(any(unix, windows))]
 #[path = "projection_snapshot_tests.rs"]

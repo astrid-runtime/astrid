@@ -6,13 +6,14 @@ use super::*;
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_restart_routes_retired_mount_management_to_the_fresh_registry() {
+    use crate::storage_mount::tests::restart_tests::mount_request_through_router;
+
     let (dir, kernel) = fixture().await;
     let caller = PrincipalId::default();
     let mountpoint = dir.path().join("mount");
     let lease = issue(&kernel, &caller, &mountpoint).await.unwrap();
-    let revoke = super::super::test_support::dispatch_as_operator(
+    let revoke = mount_request_through_router(
         &kernel,
-        &caller,
         AdminRequestKind::StorageMountRevoke {
             mount_id: lease.mount_id,
         },
@@ -48,8 +49,7 @@ async fn native_restart_routes_retired_mount_management_to_the_fresh_registry() 
             mount_id: lease.mount_id,
         },
     ] {
-        let response =
-            super::super::test_support::dispatch_as_operator(&reopened, &caller, request).await;
+        let response = mount_request_through_router(&reopened, request).await;
         assert!(
             matches!(response,AdminResponseBody::Error(ref error) if error == &missing),
             "{response:?}"
