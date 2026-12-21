@@ -98,12 +98,12 @@ def defects():
             ),
         ),
         (
-            "cold management reads the watermark from an unrelated component",
+            "cold management requests an unrelated checkpoint key",
             Path("verification/hosted_mount_cold_header.rs"),
             lambda text: replace_once(
                 text,
-                "    { read(captured.root, captured.component, captured.tree, address) };",
-                "    { read(captured.root, captured.root.commit, captured.tree, address) };",
+                "        match read_retained_checkpoint_bytes(recovered, captured.tree, address, version, chunked, validate, chunk) {",
+                "        match read_retained_checkpoint_bytes(recovered, captured.tree, &[], version, chunked, validate, chunk) {",
             ),
         ),
         (
