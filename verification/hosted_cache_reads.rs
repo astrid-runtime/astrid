@@ -238,6 +238,46 @@ fn attachment_keeps_both_principal_keys(
     )
 }
 
+/// Publish one key into the principal partition and inverse membership together.
+fn attach_compact_member<V>(
+    slots:[Option<Arc<u64>>;3],principal:Arc<u64>,id:ObjectId,weight:u64,tick:u64,projections:V,
+    partition:crate::resident::Partition<V>,
+) -> (out:(crate::resident::Partition<V>,crate::resident::InlineMembership<u64>))
+    requires vstd::std_specs::btree::btree_map_inv(&partition.entries),
+        vstd::laws_cmp::obeys_cmp::<Arc<u64>>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<Arc<u64>>(),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+    ensures out.0.entries@ == partition.entries@.insert(id,
+            crate::resident::PrincipalEntry { last_access:tick,projections }),
+        out.0.charged_bytes == crate::resident::saturating_bytes(partition.charged_bytes as int+weight as int),
+        out.0.lru == partition.lru,
+        out.1.contains(principal),
+        forall|peer:Arc<u64>| #[trigger] out.1.contains(peer)
+            == (crate::resident::inline_contains(slots@,peer) || peer == principal),
+{
+    let forward = |_owner:Arc<u64>,key:ObjectId,bytes:u64,used:u64,projection:V|
+        -> (out:crate::resident::Partition<V>)
+        requires key == id,
+        ensures out.entries@ == partition.entries@.insert(key,
+                crate::resident::PrincipalEntry { last_access:used,projections:projection }),
+            out.charged_bytes == crate::resident::saturating_bytes(partition.charged_bytes as int+bytes as int),
+            out.lru == partition.lru,
+    {
+        let mut selected = partition;
+        crate::resident::charge_attachment(&mut selected,key,bytes,used,projection);
+        selected
+    };
+    let inverse = |member:Arc<u64>| -> (out:crate::resident::InlineMembership<u64>)
+        ensures forall|peer:Arc<u64>| #[trigger] out.contains(peer)
+            == (crate::resident::inline_contains(slots@,peer) || peer == member),
+    {
+        crate::resident::insert_inline_member(slots,member,
+            |old:&Arc<u64>,new:&Arc<u64>| -> (out:bool) ensures out == (*old == *new),
+            { **old == **new },
+        )
+    };
+    crate::resident::attach(principal,id,weight,tick,projections,forward,inverse)
+}
+
 /// A new finite-budget attachment charges exactly its admitted record weight.
 fn admitted_attachment_records_the_selected_object(
     partition:&mut crate::resident::Partition<u64>,

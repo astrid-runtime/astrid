@@ -156,6 +156,65 @@ pub(super) fn promote_members<P:Ord>(
     shared
 }
 
+/// Presence in the compact inverse membership refers to one occupied slot.
+pub(super) open spec fn inline_contains<P>(slots:Seq<Option<Arc<P>>>,member:Arc<P>) -> bool {
+    slots[0] == Some(member) || slots[1] == Some(member) || slots[2] == Some(member)
+}
+
+pub(super) enum InlineMembership<P:Ord> {
+    Inline([Option<Arc<P>>;3]),
+    Shared(BTreeSet<Arc<P>>),
+}
+
+impl<P:Ord> InlineMembership<P> {
+    pub(super) open spec fn contains(&self,member:Arc<P>) -> bool {
+        match self {
+            Self::Inline(slots) => inline_contains(slots@,member),
+            Self::Shared(shared) => shared@.contains(member),
+        }
+    }
+}
+
+/// Preserve old members and add only the exact new key, including on promotion.
+pub(super) fn insert_inline_member<P:Ord,Eq>(
+    mut slots:[Option<Arc<P>>;3],principal:Arc<P>,equal:Eq,
+) -> (out:InlineMembership<P>)
+    where Eq:Fn(&Arc<P>,&Arc<P>)->bool,
+    requires obeys_cmp::<Arc<P>>(),obeys_cmp_concrete_eq::<Arc<P>>(),
+        forall|stored:&Arc<P>| #[trigger] equal.requires((stored,&principal)),
+        forall|stored:&Arc<P>,requested:&Arc<P>,matched:bool|
+            #[trigger] equal.ensures((stored,requested),matched) ==> matched == (*stored == *requested),
+    ensures forall|member:Arc<P>| #[trigger] out.contains(member) ==
+        (inline_contains(slots@,member) || member == principal),
+{
+    let ghost before = slots@;
+    match inline_insert(&slots,&principal,equal) {
+        InlineInsert::AlreadyPresent => {
+            assert(inline_contains(before,principal));
+            InlineMembership::Inline(slots)
+        },
+        InlineInsert::Vacant(index) => {
+            slots[index] = Some(principal);
+            assert(slots@ =~= before.update(index as int,Some(principal)));
+            assert forall|member:Arc<P>| #[trigger] inline_contains(slots@,member)
+                == (inline_contains(before,member) || member == principal) by {
+                if member != principal {
+                    assert(before[index as int].is_none());
+                }
+            }
+            InlineMembership::Inline(slots)
+        },
+        InlineInsert::Promote => InlineMembership::Shared(promote_members(slots,principal)),
+    }
+}
+
+pub(super) fn insert_shared_member<P:Ord>(members:&mut BTreeSet<Arc<P>>,principal:Arc<P>)
+    requires btree_set_inv(old(members)),obeys_cmp::<Arc<P>>(),obeys_cmp_concrete_eq::<Arc<P>>(),
+    ensures btree_set_inv(final(members)),final(members)@ == old(members)@.insert(principal),
+{
+    members.insert(principal);
+}
+
 /// Remove only the requested principal from shared membership.
 pub(super) fn remove_shared_member<P:Ord>(shared:&mut BTreeSet<Arc<P>>, principal:&P)
     requires btree_set_inv(old(shared)), obeys_cmp::<Arc<P>>(), obeys_cmp::<&P>(),

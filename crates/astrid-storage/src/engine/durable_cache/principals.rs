@@ -20,17 +20,16 @@ impl<P: Ord> CachedPrincipals<P> {
     pub(super) fn insert(&mut self, principal: Arc<P>) {
         match self {
             Self::Inline(inline) => {
-                use super::resident::{InlineInsert, inline_insert, promote_members};
-                match inline_insert(inline, &principal, |old, requested| old == requested) {
-                    InlineInsert::AlreadyPresent => {},
-                    InlineInsert::Vacant(index) => inline[index] = Some(principal),
-                    InlineInsert::Promote => {
-                        *self = Self::Shared(promote_members(std::mem::take(inline), principal));
-                    },
-                }
+                use super::resident::{InlineMembership, insert_inline_member};
+                *self = match insert_inline_member(std::mem::take(inline), principal, |old, new| {
+                    old == new
+                }) {
+                    InlineMembership::Inline(members) => Self::Inline(members),
+                    InlineMembership::Shared(members) => Self::Shared(members),
+                };
             },
             Self::Shared(shared) => {
-                shared.insert(principal);
+                super::resident::insert_shared_member(shared, principal);
             },
         }
     }
