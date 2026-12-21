@@ -584,6 +584,25 @@ fn cold_mount_publications_refuse_retired_management(
     )
 }
 
+spec fn restart_lookup_outcome(
+    row: Result<Option<Vec<u8>>, String>, namespace: u64, recovered: u64,
+    missing_row: String, malformed_row: String, inconsistent_row: String,
+    missing: String, revoke_missing: String,
+) -> Result<(Result<u64, String>, Result<u64, String>), String> {
+    match row {
+        Err(error) => Err(error),
+        Ok(None) => Err(missing_row),
+        Ok(Some(bytes)) => match decoded_mount_watermark(bytes@) {
+            None => Err(malformed_row),
+            Some((ns, seq)) => if ns == namespace && seq == recovered {
+                Ok((Err(missing), Err(revoke_missing)))
+            } else {
+                Err(inconsistent_row)
+            },
+        },
+    }
+}
+
 // Carry the exact identity from checked retirement into the cold
 // registry, including the first management requests after publication.
 fn retirement_receipt_binds_cold_management_lookup(
@@ -592,7 +611,10 @@ fn retirement_receipt_binds_cold_management_lookup(
     id: u128, lease: u64, listener: u64, exit: &Result<(), ()>, current: Option<u64>,
     drain_error: String, replaced: String, cleanup: Result<(), String>,
     removed: bool, absent: bool, removal_error: String,
-    retired_sequence: u64, recovered: u64, admissions: &[(u64, u128, u64, bool)],
+    retired_sequence: u64, namespace: u64, recovered: u64,
+    recovered_row: Result<Option<Vec<u8>>, String>,
+    missing_row: String, malformed_row: String, inconsistent_row: String,
+    admissions: &[(u64, u128, u64, bool)],
     missing: String, revoke_missing: String, stale: String,
 ) -> (out: Result<(Result<u64, String>, Result<u64, String>), String>)
     requires
@@ -609,12 +631,12 @@ fn retirement_receipt_binds_cold_management_lookup(
             out == Err(drain_error)
         } else {
             match current {
-                None => out == Ok((Err(missing), Err(revoke_missing))),
+                None => out == restart_lookup_outcome(recovered_row, namespace, recovered, missing_row, malformed_row, inconsistent_row, missing, revoke_missing),
                 Some(other) if other != lease => out == Err(replaced),
                 Some(_) => match cleanup {
                     Err(error) => out == Err(error),
                     Ok(()) => if removed && absent {
-                        out == Ok((Err(missing), Err(revoke_missing)))
+                        out == restart_lookup_outcome(recovered_row, namespace, recovered, missing_row, malformed_row, inconsistent_row, missing, revoke_missing)
                     } else {
                         out == Err(removal_error)
                     },
@@ -629,8 +651,14 @@ fn retirement_receipt_binds_cold_management_lookup(
     );
     let receipt = crate::mount_shutdown::MountRevocation::from_retirement(retired)?;
     let retired = receipt.mount_id();
+    let (observed_namespace, observed_sequence) =
+        crate::mount_watermark_codec::decode_mount_watermark_observation(recovered_row, malformed_row)?
+            .ok_or(missing_row)?;
+    if observed_namespace != namespace || observed_sequence != recovered {
+        return Err(inconsistent_row);
+    }
     Ok(cold_mount_publications_refuse_retired_management(
-        retired, retired_sequence, recovered, admissions, missing, revoke_missing, stale,
+        retired, retired_sequence, observed_sequence, admissions, missing, revoke_missing, stale,
     ))
 }
 

@@ -263,6 +263,15 @@ def defects():
             ),
         ),
         (
+            "cold management accepts the wrong recovered mount namespace",
+            Path("verification/hosted_mount_id_history.rs"),
+            lambda text: replace_once(
+                text,
+                "    if observed_namespace != namespace || observed_sequence != recovered {",
+                "    if observed_sequence != recovered {",
+            ),
+        ),
+        (
             "cold management lookup proceeds after failed mount retirement",
             Path("verification/hosted_mount_id_history.rs"),
             lambda text: replace_once(
