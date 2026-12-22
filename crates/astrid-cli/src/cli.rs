@@ -487,6 +487,13 @@ pub(crate) enum CapsuleCommands {
         provider: String,
         /// The capsule-declared CLI verb.
         verb: String,
+        /// Read the single command argument from stdin until EOF.
+        ///
+        /// The argument is not taken from the command line, and approval
+        /// prompts do not consume stdin. Without this flag, trailing
+        /// arguments are forwarded unchanged.
+        #[arg(long)]
+        argument_stdin: bool,
         /// Arguments forwarded verbatim to the capsule.
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
