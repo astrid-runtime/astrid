@@ -164,6 +164,24 @@ pub(super) open spec fn declared(bytes: Seq<u8>) -> int
         + bytes[2] as int * 256 + bytes[3] as int
 }
 
+/// The four-byte native header is a canonical big-endian length.
+pub(super) proof fn equal_length_prefix(a: Seq<u8>, b: Seq<u8>)
+    requires a.len() >= 4, b.len() >= 4, declared(a) == declared(b),
+    ensures a.take(4) == b.take(4),
+{
+    let a_tail = a[1] as int * 65_536 + a[2] as int * 256 + a[3] as int;
+    let b_tail = b[1] as int * 65_536 + b[2] as int * 256 + b[3] as int;
+    assert(0 <= a_tail < 16_777_216 && 0 <= b_tail < 16_777_216);
+    assert(a[0] == b[0]);
+    let a_tail = a[2] as int * 256 + a[3] as int;
+    let b_tail = b[2] as int * 256 + b[3] as int;
+    assert(0 <= a_tail < 65_536 && 0 <= b_tail < 65_536);
+    assert(a[1] == b[1]);
+    assert(a[2] == b[2]);
+    assert(a[3] == b[3]);
+    assert(a.take(4) =~= b.take(4));
+}
+
 #[expect(clippy::arithmetic_side_effects, reason = "Verus proves the header fits u32 and the consumed count fits the buffered slice")]
 pub(super) fn incoming(bytes: &[u8], limit: usize) -> (result: Incoming<'_>)
     ensures

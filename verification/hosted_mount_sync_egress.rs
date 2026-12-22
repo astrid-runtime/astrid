@@ -417,10 +417,6 @@ fn read_delivered_sync_reply<'a, Body: Copy, Decode>(
 {
     let written = delivery?;
     let ghost completed = written;
-    if frame.len() < 4 || frame.split_at(4).0 != written.3.as_slice() {
-        return None;
-    }
-    assert(frame@.take(4) =~= written.3@);
     let out = crate::hosted_mount_registry::hosted_mount_profile_invalidation::restart_wire::read_flushed_restart_reply(
         (written.0, written.1, written.2), frame, limit, chunks, "astrid.v1.admin.response.storage.mount.sync", expected_id, decode,
     );
@@ -434,6 +430,7 @@ fn read_delivered_sync_reply<'a, Body: Copy, Decode>(
                 && bytes.len() <= crate::native_frame_segments::RAW_NATIVE_BODY_LIMIT
                 && crate::native_frame_segments::declared(frame@) == bytes.len()
                 && super::sync_reply_delivery::mount_body_observed(chunks@, bytes@);
+            crate::native_frame_segments::equal_length_prefix(frame@, completed.3@);
             assert(frame@ =~= completed.3@ + bytes@);
             assert(write_prefix_bytes(writes@, completed.1 as int) == bytes@.len() + 4);
             assert(decode.ensures((bytes,), Ok((topic, echoed, *reply))));
