@@ -210,7 +210,7 @@ pub(super) fn notify_permanent_mount_observer<'event, 'bus, Event, Bus, Notify, 
 }
 
 /// Bind the selected stream's retirement outcome to its terminal reply envelope.
-fn publish_retirement_after_selected_stream_closes<'request, Close, Payload, Error, Recipient, Bus, Guard, Receipt, Encode, Make, Send, Notify>(
+fn publish_retirement_after_selected_stream_closes<'request, Close, Payload, Error, Recipient, Bus, Guard, Receipt, Encode, Make, Send, Notify, Registry, Route, Routed>(
     callbacks: &crate::runtime_work_state::State,
     connections: &mut crate::runtime_work_state::State,
     accepted: crate::hosted_mount_listener::AcceptedMountStream,
@@ -220,13 +220,14 @@ fn publish_retirement_after_selected_stream_closes<'request, Close, Payload, Err
     drain_error: String, replaced: String, removal_error: (String, String), wrong_receipt: String, registry_guard: (u64, u64, String),
     request_id: Option<&'request str>, encode: Encode, make: Make, recipient: Recipient,
     bus: &Bus, configured: Option<u64>, publisher: u64, public_transport: bool,
-    guard: Option<Guard>, sequence: u64, send: Send, notify: Notify,
+    guard: Option<Guard>, sequence: u64, send: Send, notify: Notify, registry: Option<Registry>, route: Route,
 ) -> (out: (bool, Ghost<(Option<&'request str>, Result<u128, String>, Option<()>)>))
     where Close: FnOnce(u64) -> u64,
         Encode: FnOnce((Option<&'request str>, Result<u128, String>, Option<()>)) -> Result<Payload, Error>,
-        Make: FnOnce(Payload, Recipient) -> MountReplyEvent<Payload, Recipient>,
-        Send: FnOnce(&Bus, &MountReplyEvent<Payload, Recipient>) -> Receipt,
-        Notify: FnOnce(&MountReplyEvent<Payload, Recipient>, &Bus, &Receipt),
+        Make: FnOnce(Payload, Recipient) -> MountReplyEvent<(String, Payload), Recipient>,
+        Send: FnOnce(&Bus, &MountReplyEvent<(String, Payload), Recipient>) -> Receipt,
+        Notify: FnOnce(&MountReplyEvent<(String, Payload), Recipient>, &Bus, &Receipt),
+        Route: FnOnce(Registry, &MountReplyEvent<(String, Payload), Recipient>) -> Routed,
     requires callbacks.parts().0, old(connections).parts().0, old(connections).parts().1 > 0,
         allocation.1 == accepted.binding().1, close.requires((accepted.binding().0,)),
         forall|closed: u64| #[trigger] close.ensures((accepted.binding().0,), closed)
@@ -235,19 +236,23 @@ fn publish_retirement_after_selected_stream_closes<'request, Close, Payload, Err
         forall|body: Result<u128, String>, payload: Payload|
             #[trigger] encode.ensures(((request_id, body, None),), Ok(payload))
             ==> make.requires((payload, recipient)),
-        forall|payload: Payload, event: MountReplyEvent<Payload, Recipient>|
+        forall|payload: Payload, event: MountReplyEvent<(String, Payload), Recipient>|
             #[trigger] make.ensures((payload, recipient), event)
-            ==> event.body == payload && event.recipient == recipient,
-        forall|event: MountReplyEvent<Payload, Recipient>| send.requires((bus, &event)),
-        forall|event: MountReplyEvent<Payload, Recipient>, receipt: Receipt|
+            ==> event.body.1 == payload && event.recipient == recipient
+            && vstd::utf8::encode_utf8(event.body.0@) == b"astrid.v1.admin.response.storage.mount.revoke"@,
+        forall|event: MountReplyEvent<(String, Payload), Recipient>| send.requires((bus, &event)),
+        forall|event: MountReplyEvent<(String, Payload), Recipient>|
+            registry.is_some() ==> #[trigger] route.requires((registry.unwrap(), &event)),
+        forall|event: MountReplyEvent<(String, Payload), Recipient>, receipt: Receipt|
             #[trigger] send.ensures((bus, &event), receipt)
             ==> notify.requires((&event, bus, &receipt)),
-    ensures out.0 ==> exists|payload: Payload, event: MountReplyEvent<Payload, Recipient>|
+    ensures out.0 ==> exists|payload: Payload, event: MountReplyEvent<(String, Payload), Recipient>|
             #[trigger] encode.ensures((out.1@,), Ok(payload))
             && #[trigger] make.ensures((payload, recipient), event)
-            && event.body == payload && event.recipient == recipient
+            && event.body.1 == payload && event.recipient == recipient
+            && vstd::utf8::encode_utf8(event.body.0@) == b"astrid.v1.admin.response.storage.mount.revoke"@
             && (configured == Some(publisher) && public_transport && guard.is_some()
-                ==> mount_reply_observer_evidence(bus, event, configured, sequence, send, notify)),
+                ==> mount_reply_observer_evidence(bus, event, configured, sequence, send, notify, registry, route)),
         !out.0 ==> exists|error: Error| #[trigger] encode.ensures((out.1@,), Err(error)),
         final(connections).parts().0,
         final(connections).parts().1 as int == old(connections).parts().1 as int - 1,
@@ -309,29 +314,50 @@ fn publish_retirement_after_selected_stream_closes<'request, Close, Payload, Err
     let ghost published = terminal;
     let offer = |payload: Payload|
         requires make.requires((payload, recipient)),
-        ensures exists|event: MountReplyEvent<Payload, Recipient>|
+        ensures exists|event: MountReplyEvent<(String, Payload), Recipient>|
             #[trigger] make.ensures((payload, recipient), event)
-            && event.body == payload && event.recipient == recipient
+            && event.body.1 == payload && event.recipient == recipient
+            && vstd::utf8::encode_utf8(event.body.0@) == b"astrid.v1.admin.response.storage.mount.revoke"@
             && (configured == Some(publisher) && public_transport && guard.is_some()
-                ==> mount_reply_observer_evidence(bus, event, configured, sequence, send, notify)),
+                ==> mount_reply_observer_evidence(bus, event, configured, sequence, send, notify, registry, route)),
     {
         let event = make(payload, recipient);
         let ghost offered = event;
-        let send_and_notify = |publisher_bus: &Bus, stamped: MountReplyEvent<Payload, Recipient>|
-            -> (receipt: Receipt)
+        let send_and_notify = |publisher_bus: &Bus, stamped: MountReplyEvent<(String, Payload), Recipient>|
+            -> (result: (Receipt, Option<Routed>))
             requires publisher_bus == bus,
-            ensures send.ensures((bus, &stamped), receipt)
-                && notify.ensures((&stamped, bus, &receipt), ()),
+            ensures send.ensures((bus, &stamped), result.0)
+                && notify.ensures((&stamped, bus, &result.0), ())
+                && (vstd::utf8::encode_utf8(stamped.body.0@)
+                    == b"astrid.v1.admin.response.storage.mount.revoke"@
+                    && stamped.stamp == configured && configured.is_some()
+                    ==> result.1.is_some() == registry.is_some())
+                && (result.1 matches Some(routed) ==> registry matches Some(live)
+                    && route.ensures((live, &stamped), routed)),
         {
             let receipt = send(publisher_bus, &stamped);
-            notify_permanent_mount_observer(
+            let routed = notify_permanent_mount_observer(
                 &stamped, publisher_bus,
-                |observed: &MountReplyEvent<Payload, Recipient>, observed_bus: &Bus|
+                |observed: &MountReplyEvent<(String, Payload), Recipient>, observed_bus: &Bus|
+                    -> (routed: Option<Routed>)
                     requires observed == &stamped, observed_bus == bus,
-                    ensures notify.ensures((observed, observed_bus, &receipt), ()),
-                { notify(observed, observed_bus, &receipt); },
+                    ensures notify.ensures((observed, observed_bus, &receipt), ())
+                        && (vstd::utf8::encode_utf8(observed.body.0@)
+                            == b"astrid.v1.admin.response.storage.mount.revoke"@
+                            && observed.stamp == configured && configured.is_some()
+                            ==> routed.is_some() == registry.is_some())
+                        && (routed matches Some(output) ==> registry matches Some(live)
+                            && route.ensures((live, observed), output)),
+                {
+                    notify(observed, observed_bus, &receipt);
+                    if crate::native_topic_policy::requires_mount_reply_publisher(observed.body.0.as_str().as_bytes()) {
+                        route_observed_mount_revoke(observed, configured, registry, route)
+                    } else {
+                        None
+                    }
+                },
             );
-            receipt
+            (receipt, routed)
         };
         let (receipt, Ghost(queued)) = broadcast_explicit_mount_reply(
             bus, event, configured, publisher, public_transport, guard, sequence, send_and_notify,
@@ -339,11 +365,12 @@ fn publish_retirement_after_selected_stream_closes<'request, Close, Payload, Err
         proof {
             if configured == Some(publisher) && public_transport && guard.is_some() {
                 let queued = queued.unwrap();
-                let receipt = receipt.unwrap();
-                assert(send_and_notify.ensures((bus, queued), receipt));
+                let (receipt, routed) = receipt.unwrap();
+                assert(send_and_notify.ensures((bus, queued), (receipt, routed)));
                 assert(send.ensures((bus, &queued), receipt));
                 assert(notify.ensures((&queued, bus, &receipt), ()));
-                assert(mount_reply_observer_evidence(bus, offered, configured, sequence, send, notify));
+                assert(registry.is_some() ==> route.ensures((registry.unwrap(), &queued), routed.unwrap()));
+                assert(mount_reply_observer_evidence(bus, offered, configured, sequence, send, notify, registry, route));
             }
             assert(make.ensures((payload, recipient), offered));
         }
@@ -353,11 +380,12 @@ fn publish_retirement_after_selected_stream_closes<'request, Close, Payload, Err
         if sent {
             let payload = choose|payload: Payload| #[trigger] encode.ensures((published,), Ok(payload))
                 && #[trigger] offer.ensures((payload,), ());
-            let event = choose|event: MountReplyEvent<Payload, Recipient>|
+            let event = choose|event: MountReplyEvent<(String, Payload), Recipient>|
                 #[trigger] make.ensures((payload, recipient), event)
-                && event.body == payload && event.recipient == recipient
+                && event.body.1 == payload && event.recipient == recipient
+                && vstd::utf8::encode_utf8(event.body.0@) == b"astrid.v1.admin.response.storage.mount.revoke"@
                 && (configured == Some(publisher) && public_transport && guard.is_some()
-                    ==> mount_reply_observer_evidence(bus, event, configured, sequence, send, notify));
+                    ==> mount_reply_observer_evidence(bus, event, configured, sequence, send, notify, registry, route));
             assert(make.ensures((payload, recipient), event));
         }
     }
@@ -373,36 +401,38 @@ pub(crate) struct MountReplyEvent<Body, Recipient> {
     pub(crate) sequence: u64,
 }
 
-spec fn mount_reply_observer_evidence<Payload, Recipient, Bus, Receipt, Send, Notify>(
-    bus: &Bus, offered: MountReplyEvent<Payload, Recipient>, configured: Option<u64>,
-    sequence: u64, send: Send, notify: Notify,
+spec fn mount_reply_observer_evidence<Payload, Recipient, Bus, Receipt, Send, Notify, Registry, Route, Routed>(
+    bus: &Bus, offered: MountReplyEvent<(String, Payload), Recipient>, configured: Option<u64>,
+    sequence: u64, send: Send, notify: Notify, registry: Option<Registry>, route: Route,
 ) -> bool
-    where Send: FnOnce(&Bus, &MountReplyEvent<Payload, Recipient>) -> Receipt,
-        Notify: FnOnce(&MountReplyEvent<Payload, Recipient>, &Bus, &Receipt),
+    where Send: FnOnce(&Bus, &MountReplyEvent<(String, Payload), Recipient>) -> Receipt,
+        Notify: FnOnce(&MountReplyEvent<(String, Payload), Recipient>, &Bus, &Receipt),
+        Route: FnOnce(Registry, &MountReplyEvent<(String, Payload), Recipient>) -> Routed,
 {
-    exists|queued: MountReplyEvent<Payload, Recipient>, receipt: Receipt|
+    exists|queued: MountReplyEvent<(String, Payload), Recipient>, receipt: Receipt|
         #[trigger] send.ensures((bus, &queued), receipt)
         && #[trigger] notify.ensures((&queued, bus, &receipt), ())
         && queued.body == offered.body && queued.recipient == offered.recipient
         && queued.stamp == configured && queued.sequence == sequence
+        && (registry matches Some(live) ==> exists|output: Routed|
+            #[trigger] route.ensures((live, &queued), output))
 }
 
 // The native observer checks the envelope's topic and bus provenance before
 // upgrading the weak registry reference and forwarding that same envelope.
-fn route_observed_mount_revoke<'event, Payload, Recipient, Bus, Receipt, Notify, Registry, Route, Routed>(
+fn route_observed_mount_revoke<'event, Payload, Recipient, Registry, Route, Routed>(
     event: &'event MountReplyEvent<(String, Payload), Recipient>,
-    bus: &Bus, receipt: &Receipt, notified: &Notify, configured: Option<u64>,
+    configured: Option<u64>,
     registry: Option<Registry>, route: Route,
 ) -> (out: Option<Routed>)
-    where Notify: FnOnce(&MountReplyEvent<(String, Payload), Recipient>, &Bus, &Receipt),
-        Route: FnOnce(Registry, &'event MountReplyEvent<(String, Payload), Recipient>) -> Routed,
-    requires notified.ensures((event, bus, receipt), ()),
-        vstd::utf8::encode_utf8(event.body.0@) == b"astrid.v1.admin.response.storage.mount.revoke"@,
+    where Route: FnOnce(Registry, &'event MountReplyEvent<(String, Payload), Recipient>) -> Routed,
+    requires crate::native_topic_policy::requires_mount_reply_publisher_spec(
+        vstd::utf8::encode_utf8(event.body.0@),
+    ),
         registry matches Some(live) ==> route.requires((live, event)),
     ensures
         out.is_some() == (configured.is_some() && event.stamp == configured && registry.is_some()),
-        out matches Some(routed) ==> notified.ensures((event, bus, receipt), ())
-            && (registry matches Some(live) && route.ensures((live, event), routed)),
+        out matches Some(routed) ==> (registry matches Some(live) && route.ensures((live, event), routed)),
 {
     let select_registry = |selected: &'event MountReplyEvent<(String, Payload), Recipient>|
         -> (routed: Option<Routed>)
