@@ -383,6 +383,11 @@ pub(crate) fn deliver_first_lookup_after_restart<'a,T,Select,Wait,H,Capture,Root
             && admission.permits(session) && admission.publication.ready()
             && registered_writer.matches(&handshake_writer) && handshake_writer.owner == socket_owner
             && handshake_writer.principal@ == session.4@
+            && handshake_writer.registration == session.3
+            && (match handshake_writer.fingerprint {
+                Some(key) => session.2 matches Some(expected) && key@ == expected@,
+                None => session.2.is_none() && session.3.is_none(),
+            })
             && (match session.1 {
                 Some(uid) => captured_uid matches Some(captured) && captured@ == uid@,
                 None => captured_uid.is_none(),
@@ -402,7 +407,13 @@ pub(crate) fn deliver_first_lookup_after_restart<'a,T,Select,Wait,H,Capture,Root
     )?;
     assert(row.is_none());
     let Some(id) = reply.1.0.as_ref() else { return Ok(None); };
-    if id.as_str() != expected_id || handshake_writer.principal != session.4 { return Ok(None); }
+    if id.as_str() != expected_id { return Ok(None); }
+    use crate::native_delivery_queue::{Writer,bind_writer};
+    let Some(owner) = session.5 else { return Ok(None); };
+    let requester = Writer {
+        owner, principal: session.4, fingerprint: session.2, registration: session.3,
+    };
+    if bind_writer(handshake_writer,requester,()).is_none() { return Ok(None); }
     if !crate::native_transport_identity::same_captured_uid(session.1.as_ref(),captured_uid) {
         return Ok(None);
     }

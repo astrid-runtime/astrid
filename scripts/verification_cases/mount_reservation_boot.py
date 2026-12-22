@@ -37,12 +37,12 @@ def defects():
             ),
         ),
         (
-            "restart delivery omits the authenticated principal binding",
+            "restart delivery detaches the writer from the authenticated connection",
             Path("verification/hosted_mount_restart_wire.rs"),
             lambda text: replace_once(
                 text,
-                "if id.as_str() != expected_id || handshake_writer.principal != session.4 {",
-                "if id.as_str() != expected_id {",
+                "    if bind_writer(handshake_writer,requester,()).is_none() { return Ok(None); }\n",
+                "",
             ),
         ),
         (
