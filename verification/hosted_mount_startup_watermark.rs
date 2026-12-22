@@ -60,9 +60,10 @@ pub(super) fn boot_watermark_from_captured_owner_point<H,Capture,Root,Read>(
             ==> #[trigger] read.requires((h,k)),
     ensures !recovered.roots@.contains_key(system) && out.is_ok() ==> out == Ok(None),
         out matches Ok(watermark) ==> recovered_watermark_at(system,recovered,watermark,capture,root,read),
-
 {
-    let installed = recovered.roots.get(&system).copied();
+    let installed = crate::hosted_recovered_roots::sample_cold_root::<u64,u8>(
+        recovered,&system,Ok(&recovered.roots),
+    )?;
     assert(installed == recovered.roots@.get(system));
     let (namespace,key) = crate::mount_watermark_codec::mount_watermark_location();
     let address = crate::encoding::composite(namespace,key);

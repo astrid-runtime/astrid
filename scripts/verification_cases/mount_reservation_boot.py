@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "startup watermark samples the guarded root for a different owner",
+            Path("verification/hosted_mount_startup_watermark.rs"),
+            lambda text: replace_once(
+                text,
+                "        recovered,&system,Ok(&recovered.roots),",
+                "        recovered,&0,Ok(&recovered.roots),",
+            ),
+        ),
+        (
             "fresh startup refuses an empty System store with no watermark",
             Path("verification/hosted_mount_startup_watermark.rs"),
             lambda text: replace_once(
