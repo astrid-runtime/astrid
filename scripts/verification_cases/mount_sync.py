@@ -665,6 +665,16 @@ def consumer_defects():
         Path("verification/hosted_mount_sync_egress.rs"),
     )
     yield (
+        "sync client uses a different ID than the published payload",
+        Path("verification/hosted_mount_sync_egress.rs"),
+        lambda source: replace_once(
+            source,
+            "read_sync_writer_result(write, wire, chunks, read_limit, expected_id, decode, writes, flushes)",
+            'read_sync_writer_result(write, wire, chunks, read_limit, "other-request", decode, writes, flushes)',
+        ),
+        Path("verification/hosted_mount_sync_egress.rs"),
+    )
+    yield (
         "sync client selection accepts a different response topic",
         Path("verification/hosted_mount_sync_egress.rs"),
         lambda source: replace_once(
@@ -712,7 +722,7 @@ def consumer_defects():
         Path("verification/hosted_mount_sync_egress.rs"),
         lambda source: replace_once(
             source,
-            "            ==> reply == request.3,",
+            "            ==> reply == request.2,",
             "            ==> true,",
         ),
         Path("verification/hosted_mount_sync_egress.rs"),

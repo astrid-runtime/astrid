@@ -47,14 +47,14 @@ fn notify_permanent_sync_observer<'event, 'bus, Event, Bus, Notify, Observed>(
 }
 
 // The same serialized, stamped event goes to broadcast and to the registry.
-fn publish_serialized_sync_to_kernel_bus<Payload, Bus, Guard, Receipt, Error, Encode, Send, Notify>(
-    requested: u128, joined: Result<Result<u128, u8>, u8>, request_id: Option<u64>,
+fn publish_serialized_sync_to_kernel_bus<'request, Payload, Bus, Guard, Receipt, Error, Encode, Send, Notify>(
+    requested: u128, joined: Result<Result<u128, u8>, u8>, request_id: Option<&'request str>,
     owner: Option<u128>, uid: Option<[u8; 32]>, encode: Encode, bus: &Bus,
     principal: Vec<u8>, device: Option<Vec<u8>>, registration: Option<u128>, source: u128,
     configured: Option<u64>, publisher: u64, public_transport: bool, guard: Option<Guard>,
     sequence: u64, send: Send, notify: Notify,
 ) -> (serialized: bool)
-    where Encode: FnOnce((Option<u64>, Result<u128, u8>)) -> Result<Payload, Error>,
+    where Encode: FnOnce((Option<&'request str>, Result<u128, u8>)) -> Result<Payload, Error>,
         Send: FnOnce(&Bus, &SyncSocketEvent<Payload>) -> Receipt,
         Notify: FnOnce(&SyncSocketEvent<Payload>, &Bus, &Receipt),
     requires
@@ -204,7 +204,7 @@ pub(super) fn prepare_admitted_sync_queue_event<Payload>(
     )
 }
 
-fn deliver_observed_sync_reply<'wire, Payload, Frame, Bus, Receipt, Notify, Observe, Match, Build, Encode, Decode, PayloadEncoder, PayloadError>(
+fn deliver_observed_sync_reply<'wire, 'request, Payload, Frame, Bus, Receipt, Notify, Observe, Match, Build, Encode, Decode, PayloadEncoder, PayloadError>(
     queue: &mut DeliveryQueue<SyncSocketEvent<Payload>>,
     published: SyncSocketEvent<Payload>, bus: &Bus, receipt: &Receipt,
     notify: &Notify, observe: Observe, registry_live: bool, publisher: Option<u64>, owner: u128,
@@ -213,9 +213,9 @@ fn deliver_observed_sync_reply<'wire, Payload, Frame, Bus, Receipt, Notify, Obse
     schedule: &[bool], arrivals: Vec<(SyncSocketEvent<Payload>, usize, bool)>,
     captured: Option<&[u8; 32]>, current: Option<&[u8; 32]>, require_uid: bool,
     build: Build, encode: Encode, writes: &[MountWritePoll], flushes: &[MountFlushPoll],
-    wire: &'wire [u8], chunks: &[&[u8]], read_limit: usize, expected_id: &str, decode: Decode,
+    wire: &'wire [u8], chunks: &[&[u8]], read_limit: usize, expected_id: &'request str, decode: Decode,
     payload_encoder: &PayloadEncoder,
-    Ghost(request): Ghost<(u128, Result<Result<u128, u8>, u8>, u64, Result<u128, u8>)>,
+    Ghost(request): Ghost<(u128, Result<Result<u128, u8>, u8>, Result<u128, u8>)>,
 ) -> (delivery: (Option<Result<u128, u8>>, Ghost<Option<(Vec<u8>, usize, usize)>>, Ghost<(bool, bool)>))
     where Notify: FnOnce(&SyncSocketEvent<Payload>, &Bus, &Receipt),
         Observe: FnOnce(&SyncSocketEvent<Payload>, &Bus, &Receipt) -> bool,
@@ -223,13 +223,13 @@ fn deliver_observed_sync_reply<'wire, Payload, Frame, Bus, Receipt, Notify, Obse
         Build: FnOnce(&String, &Payload, u128, Option<&Vec<u8>>, Option<u128>) -> Frame,
         Encode: FnOnce(Frame) -> Result<Vec<u8>, u8>,
         Decode: FnOnce(&'wire [u8]) -> Result<(&'wire str, Option<&'wire str>, Result<u128, u8>), ()>,
-        PayloadEncoder: FnOnce((Option<u64>, Result<u128, u8>)) -> Result<Payload, PayloadError>,
-    requires request.3 == match request.1 {
+        PayloadEncoder: FnOnce((Option<&'request str>, Result<u128, u8>)) -> Result<Payload, PayloadError>,
+    requires request.2 == match request.1 {
             Ok(Ok(id)) => if id == request.0 { Ok(id) } else { Err(1) },
             Ok(Err(error)) => Err(error),
             Err(_) => Err(2),
         },
-        payload_encoder.ensures(((Some(request.2), request.3),), Ok(published.body.1)),
+        payload_encoder.ensures(((Some(expected_id), request.2),), Ok(published.body.1)),
         old(queue).contents().len() == ahead, ahead < usize::MAX,
         notify.ensures((&published, bus, receipt), ()), observe.requires((&published, bus, receipt)),
         matches.requires((&published,)),
@@ -249,8 +249,8 @@ fn deliver_observed_sync_reply<'wire, Payload, Frame, Bus, Receipt, Notify, Obse
             && #[trigger] encode.ensures((frame,), Ok(encoded))
             && bytes@ == encoded@
             && #[trigger] decode.ensures((bytes,), Ok((topic, echoed, reply)))
-            ==> reply == request.3,
-    ensures delivery.0 matches Some(reply) ==> reply == request.3
+            ==> reply == request.2,
+    ensures delivery.0 matches Some(reply) ==> reply == request.2
             && (reply.is_ok() ==> reply == Ok(request.0) && request.1 == Ok(Ok(request.0))),
         !registry_live ==> !delivery.2@.0,
         !delivery.2@.1 ==>
@@ -480,13 +480,13 @@ fn read_sync_writer_result<'a, Body: Copy, Decode, Write>(
 }
 
 /// A client success cannot name a different mount from the checked worker join.
-proof fn correlate_published_sync_outcome<Payload, Frame, Error, Encode, Build, Wire, Decode>(
-    requested: u128, joined: Result<Result<u128, u8>, u8>, request_id: u64, expected_id: &str,
+proof fn correlate_published_sync_outcome<'request, Payload, Frame, Error, Encode, Build, Wire, Decode>(
+    requested: u128, joined: Result<Result<u128, u8>, u8>, expected_id: &'request str,
     published: SyncSocketEvent<Payload>, encoded: Frame, body: Result<u128, u8>,
     bytes: &[u8], wire_bytes: Vec<u8>, topic: &str, echoed: Option<&str>, reply: Result<u128, u8>,
     encode: &Encode, build: &Build, wire: &Wire, decode: &Decode,
 )
-    where Encode: FnOnce((Option<u64>, Result<u128, u8>)) -> Result<Payload, Error>,
+    where Encode: FnOnce((Option<&'request str>, Result<u128, u8>)) -> Result<Payload, Error>,
         Build: FnOnce(&String, &Payload, u128, Option<&Vec<u8>>, Option<u128>) -> Frame,
         Wire: FnOnce(Frame) -> Result<Vec<u8>, u8>,
         Decode: FnOnce(&[u8]) -> Result<(&str, Option<&str>, Result<u128, u8>), ()>,
@@ -496,7 +496,7 @@ proof fn correlate_published_sync_outcome<Payload, Frame, Error, Encode, Build, 
             Ok(Err(error)) => Err(error),
             Err(_) => Err(2),
         },
-        encode.ensures(((Some(request_id), body),), Ok(published.body.1)),
+        encode.ensures(((Some(expected_id), body),), Ok(published.body.1)),
         build.ensures((&published.body.0, &published.body.1, published.body.5,
             Some(&published.body.2), published.recipient.0), encoded),
         wire.ensures((encoded,), Ok(wire_bytes)), bytes@ == wire_bytes@,

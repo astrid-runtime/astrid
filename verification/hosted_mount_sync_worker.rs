@@ -584,12 +584,12 @@ fn render_sync_reply_for_the_requested_mount(
 
 // Compose the checked result with the retained management correlation and
 // recipient. The wrapper and offer stand for the native envelope adapters.
-fn correlate_and_offer_sync_receipt<Envelope, Offer, Wrap>(
+fn correlate_and_offer_sync_receipt<'request, Envelope, Offer, Wrap>(
     requested: u128, joined: Result<Result<u128, u8>, u8>,
-    request_id: Option<u64>, owner: Option<u128>, uid: Option<[u8; 32]>,
+    request_id: Option<&'request str>, owner: Option<u128>, uid: Option<[u8; 32]>,
     wrap: Wrap, offer: Offer,
 ) -> (result: bool)
-    where Wrap: FnOnce(Option<u64>, Result<u128, u8>, Option<()>) -> Envelope,
+    where Wrap: FnOnce(Option<&'request str>, Result<u128, u8>, Option<()>) -> Envelope,
         Offer: FnOnce((Option<u128>, Option<[u8; 32]>), Envelope) -> bool,
     requires
         forall|body: Result<u128,u8>| wrap.requires((request_id, body, None)),
@@ -613,12 +613,12 @@ fn correlate_and_offer_sync_receipt<Envelope, Offer, Wrap>(
     result
 }
 
-fn serialize_mount_sync_reply<Payload, Error, Encode, Offer>(
+fn serialize_mount_sync_reply<'request, Payload, Error, Encode, Offer>(
     requested: u128, joined: Result<Result<u128, u8>, u8>,
-    request_id: Option<u64>, owner: Option<u128>, uid: Option<[u8; 32]>,
+    request_id: Option<&'request str>, owner: Option<u128>, uid: Option<[u8; 32]>,
     encode: Encode, offer: Offer,
 ) -> (sent: bool)
-    where Encode: FnOnce((Option<u64>, Result<u128, u8>)) -> Result<Payload, Error>,
+    where Encode: FnOnce((Option<&'request str>, Result<u128, u8>)) -> Result<Payload, Error>,
         Offer: FnOnce((Option<u128>, Option<[u8; 32]>), Payload),
     requires
         forall|body: Result<u128,u8>| encode.requires(((request_id, body),)),
@@ -637,11 +637,11 @@ fn serialize_mount_sync_reply<Payload, Error, Encode, Offer>(
 {
     correlate_and_offer_sync_receipt(
         requested, joined, request_id, owner, uid,
-        |id: Option<u64>, body: Result<u128,u8>, _: Option<()>|
-            -> (envelope: (Option<u64>, Result<u128,u8>))
+        |id: Option<&'request str>, body: Result<u128,u8>, _: Option<()>|
+            -> (envelope: (Option<&'request str>, Result<u128,u8>))
             ensures envelope == (id, body)
         { (id, body) },
-        |recipient: (Option<u128>, Option<[u8; 32]>), envelope: (Option<u64>, Result<u128,u8>)|
+        |recipient: (Option<u128>, Option<[u8; 32]>), envelope: (Option<&'request str>, Result<u128,u8>)|
             -> (sent: bool)
             requires recipient == (owner, uid), envelope.0 == request_id,
             ensures sent ==> exists|payload: Payload|
@@ -661,12 +661,12 @@ fn serialize_mount_sync_reply<Payload, Error, Encode, Offer>(
     )
 }
 
-fn offer_sync_reply_event<Payload, Event, Error, Encode, Make, Bus>(
+fn offer_sync_reply_event<'request, Payload, Event, Error, Encode, Make, Bus>(
     requested: u128, joined: Result<Result<u128, u8>, u8>,
-    request_id: Option<u64>, owner: Option<u128>, uid: Option<[u8; 32]>,
+    request_id: Option<&'request str>, owner: Option<u128>, uid: Option<[u8; 32]>,
     encode: Encode, make: Make, bus: Bus,
 ) -> (sent: bool)
-    where Encode: FnOnce((Option<u64>, Result<u128, u8>)) -> Result<Payload, Error>,
+    where Encode: FnOnce((Option<&'request str>, Result<u128, u8>)) -> Result<Payload, Error>,
         Make: FnOnce((Option<u128>, Option<[u8; 32]>), Payload) -> Event,
         Bus: FnOnce(Event),
     requires
