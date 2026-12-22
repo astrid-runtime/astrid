@@ -87,11 +87,11 @@ impl<P: Ord + Send + Sync> PublishCheckpoint for AssertUnwindSafe<CheckpointPubl
         // Existing fallback publishers acquire projections before querying
         // the engine. Never wait on either cache while holding its writer:
         // contention leaves publication to the ordinary post-commit path.
-        let mut projections = publication.cache.projections.try_lock()?;
-        if !publication.cache.epoch_is_current(publication.epoch) {
-            return None;
-        }
-        let mut trees = publication.cache.trees.try_lock()?;
+        let (mut projections, mut trees) = super::memo_projection::checkpoint_guards(
+            publication.cache.projections.try_lock(),
+            |_| publication.cache.epoch_is_current(publication.epoch),
+            |_| publication.cache.trees.try_lock(),
+        )?;
         trees.insert(publication.checkpoint_owner, publication.validation);
         super::memo_projection::install(&mut projections, publication.owner, publication.projection)
             .map(|projection| RetiredKvProjection {

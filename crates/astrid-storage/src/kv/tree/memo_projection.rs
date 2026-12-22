@@ -95,6 +95,28 @@ pub(super) fn accepts_checkpoint<B:Copy,Equal:FnOnce(&B,&B)->bool>(
     same_tree && equal(&boundary,&certificate)
 }
 
+/// Keep the projection guard while checking currency and acquiring the tree guard.
+pub(super) fn checkpoint_guards<G,T,Current,Acquire>(
+    projection_guard:Option<G>, current:Current, acquire_tree:Acquire,
+) -> (out:Option<(G,T)>)
+    where Current:FnOnce(&G)->bool, Acquire:FnOnce(&G)->Option<T>,
+    requires projection_guard matches Some(guard) ==> current.requires((&guard,)),
+        projection_guard matches Some(guard) ==>
+            (current.ensures((&guard,),true) ==> acquire_tree.requires((&guard,))),
+    ensures match out {
+        Some((guard,tree)) => projection_guard==Some(guard) && current.ensures((&guard,),true)
+            && acquire_tree.ensures((&guard,),Some(tree)),
+        None => projection_guard.is_none() || (projection_guard matches Some(guard) &&
+            (current.ensures((&guard,),false) ||
+                (current.ensures((&guard,),true) && acquire_tree.ensures((&guard,),None)))),
+    },
+{
+    let guard=projection_guard?;
+    if !current(&guard) { return None; }
+    let tree=acquire_tree(&guard)?;
+    Some((guard,tree))
+}
+
 /// Install the projection under the owner selected by the publisher.
 pub(super) fn install<P:Ord,B>(
     map: &mut BTreeMap<P,Projection<B>>, owner: P, projection: Projection<B>,

@@ -262,12 +262,14 @@ fn replace_checkpoint_projection(
     owner:u64,projection:crate::memo_projection::Projection<u64>,
     tree:Option<ObjectId>,certificate:u64,
     ticket:crate::memo_admission::MemoEpoch,current:crate::memo_admission::MemoEpoch,
+    projection_lock:Option<u8>,tree_lock:Option<u8>,
 ) -> (retired:Option<crate::memo_projection::Projection<u64>>)
     requires vstd::std_specs::btree::btree_map_inv(old(table)),
         vstd::laws_cmp::obeys_cmp::<u64>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
     ensures vstd::std_specs::btree::btree_map_inv(final(table)),
         if ticket.value()<u64::MAX && ticket.value()==current.value()
-            && projection.tree==tree && projection.boundary==Some(certificate) {
+            && projection.tree==tree && projection.boundary==Some(certificate)
+            && projection_lock.is_some() && tree_lock.is_some() {
             final(table)@==old(table)@.insert(owner,projection) && retired==old(table)@.get(owner)
         } else {
             final(table)@==old(table)@ && retired.is_none()
@@ -275,9 +277,15 @@ fn replace_checkpoint_projection(
 {
     if !crate::memo_projection::accepts_checkpoint(&projection,Some((tree,certificate)),
         |left:&u64,right:&u64| -> (same:bool) ensures same==(*left==*right), {*left==*right},
-    ) || !ticket.is_current(current) {
+    ) {
         return None;
     }
+    crate::memo_projection::checkpoint_guards(
+        projection_lock,
+        |_:&u8| -> (same:bool) ensures same==(ticket.value()<u64::MAX && ticket.value()==current.value()),
+        { ticket.is_current(current) },
+        |_:&u8| -> (out:Option<u8>) ensures out==tree_lock, { tree_lock },
+    )?;
     crate::memo_projection::install(table,owner,projection)
 }
 
