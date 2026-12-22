@@ -914,12 +914,50 @@ fn block_region_bytes(volume: &dyn AstridVolume, name: &str) -> Vec<u8> {
 
 #[cfg(unix)]
 fn retired_block_state(volume: &dyn AstridVolume) -> Vec<u8> {
-    let roots = block_region_bytes(volume, super::super::ROOT_FILE);
-    let arena = block_region_bytes(volume, super::super::ARENA_FILE);
-    let mut state = u64::try_from(roots.len()).unwrap().to_le_bytes().to_vec();
-    state.extend_from_slice(&roots);
-    state.extend_from_slice(&arena);
+    let mut regions = [
+        VolumeRegion::new(super::super::ROOT_FILE).unwrap(),
+        VolumeRegion::new(super::super::ARENA_FILE).unwrap(),
+    ]
+    .to_vec();
+    regions.extend(volume.list_regions("representations/").unwrap());
+    regions.sort_unstable_by(|left, right| left.as_str().cmp(right.as_str()));
+
+    let mut state = Vec::new();
+    for region in regions {
+        let name = region.as_str().as_bytes();
+        let length = volume.region_len(&region).unwrap();
+        state.extend_from_slice(&u64::try_from(name.len()).unwrap().to_le_bytes());
+        state.extend_from_slice(name);
+        state.extend_from_slice(&length.to_le_bytes());
+        if length != 0 {
+            state.extend_from_slice(&block_region_bytes(volume, region.as_str()));
+        }
+    }
     state
+}
+
+#[cfg(unix)]
+#[test]
+fn retired_block_reference_covers_the_representation_catalogue() {
+    use crate::engine::durable::representations::RepresentationStore;
+
+    let directory = tempfile::tempdir().unwrap();
+    let (volume, engine) = open_volume(&directory);
+    let (_, seed) = kv_transaction("alice", None, b"canonical seed");
+    engine.commit(seed).unwrap();
+    engine.close().unwrap();
+    let before = retired_block_state(volume.as_ref());
+
+    RepresentationStore::activate_volume(&volume, limits(), ObjectId::new([1; 32]), []).unwrap();
+    volume.sync().unwrap();
+    let with_catalogue = retired_block_state(volume.as_ref());
+    assert_ne!(before, with_catalogue);
+    assert_eq!(with_catalogue, retired_block_state(volume.as_ref()));
+
+    let current = VolumeRegion::new("representations/CURRENT").unwrap();
+    let length = volume.region_len(&current).unwrap();
+    volume.set_region_len(&current, length - 1).unwrap();
+    assert_ne!(with_catalogue, retired_block_state(volume.as_ref()));
 }
 
 #[cfg(unix)]
