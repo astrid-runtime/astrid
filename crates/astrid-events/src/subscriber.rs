@@ -173,21 +173,19 @@ impl SubscriberRegistry {
                     }))
                 },
             );
-            if let Some(result) = observed {
-                if let Err(e) = result {
-                    let panic_msg = if let Some(s) = e.downcast_ref::<&str>() {
-                        Some(s.to_string())
-                    } else {
-                        e.downcast_ref::<String>().cloned()
-                    };
+            if let Some(Err(e)) = observed {
+                let panic_msg = if let Some(s) = e.downcast_ref::<&str>() {
+                    Some(s.to_string())
+                } else {
+                    e.downcast_ref::<String>().cloned()
+                };
 
-                    warn!(
-                        subscriber_id = ?id,
-                        subscriber_name = %subscriber.name(),
-                        panic_msg = ?panic_msg,
-                        "Subscriber panicked"
-                    );
-                }
+                warn!(
+                    subscriber_id = ?id,
+                    subscriber_name = %subscriber.name(),
+                    panic_msg = ?panic_msg,
+                    "Subscriber panicked"
+                );
             }
         }
     }
