@@ -247,6 +247,16 @@ def defects():
         Path("verification/hosted_mount_revoke_reply.rs"),
     )
     yield (
+        "native revoke bus offers a substituted sequence",
+        Path("verification/hosted_mount_revoke_reply.rs"),
+        lambda text: replace_once(
+            text,
+            "            bus, event, configured, publisher, public_transport, guard, sequence, send,",
+            "            bus, event, configured, publisher, public_transport, guard, sequence ^ 1, send,",
+        ),
+        Path("verification/hosted_mount_revoke_reply.rs"),
+    )
+    yield (
         "native revoke serializer receives an envelope without its request ID",
         Path("verification/hosted_mount_revoke_reply.rs"),
         lambda text: replace_once(

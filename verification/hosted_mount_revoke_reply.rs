@@ -177,7 +177,7 @@ fn publish_explicit_mount_retirement_reply<'request, Body, Envelope, Payload, Re
 }
 
 /// Bind the selected stream's retirement outcome to its terminal reply envelope.
-fn publish_retirement_after_selected_stream_closes<'request, Close, Payload, Error, Encode, Offer>(
+fn publish_retirement_after_selected_stream_closes<'request, Close, Payload, Error, Recipient, Bus, Guard, Receipt, Encode, Make, Send>(
     callbacks: &crate::runtime_work_state::State,
     connections: &mut crate::runtime_work_state::State,
     accepted: crate::hosted_mount_listener::AcceptedMountStream,
@@ -185,11 +185,14 @@ fn publish_retirement_after_selected_stream_closes<'request, Close, Payload, Err
     listener: u64, listener_exit: &Result<(), ()>, endpoint: Option<crate::mount_retirement::EndpointAbsent<u64>>,
     current: Option<u64>, cleanup: Result<(), String>, removed: bool, absent: bool,
     drain_error: String, replaced: String, removal_error: (String, String), wrong_receipt: String, registry_guard: (u64, u64, String),
-    request_id: Option<&'request str>, encode: Encode, offer: Offer,
+    request_id: Option<&'request str>, encode: Encode, make: Make, recipient: Recipient,
+    bus: &Bus, configured: Option<u64>, publisher: u64, public_transport: bool,
+    guard: Option<Guard>, sequence: u64, send: Send,
 ) -> (out: (bool, Ghost<(Option<&'request str>, Result<u128, String>, Option<()>)>))
     where Close: FnOnce(u64) -> u64,
         Encode: FnOnce((Option<&'request str>, Result<u128, String>, Option<()>)) -> Result<Payload, Error>,
-        Offer: FnOnce(Payload),
+        Make: FnOnce(Payload, Recipient) -> MountReplyEvent<Payload, Recipient>,
+        Send: FnOnce(&Bus, MountReplyEvent<Payload, Recipient>) -> Receipt,
     requires callbacks.parts().0, old(connections).parts().0, old(connections).parts().1 > 0,
         allocation.1 == accepted.binding().1, close.requires((accepted.binding().0,)),
         forall|closed: u64| #[trigger] close.ensures((accepted.binding().0,), closed)
@@ -197,9 +200,17 @@ fn publish_retirement_after_selected_stream_closes<'request, Close, Payload, Err
         forall|body: Result<u128, String>| encode.requires(((request_id, body, None),)),
         forall|body: Result<u128, String>, payload: Payload|
             #[trigger] encode.ensures(((request_id, body, None),), Ok(payload))
-            ==> offer.requires((payload,)),
-    ensures out.0 ==> exists|payload: Payload| #[trigger] encode.ensures((out.1@,), Ok(payload))
-            && #[trigger] offer.ensures((payload,), ()),
+            ==> make.requires((payload, recipient)),
+        forall|payload: Payload, event: MountReplyEvent<Payload, Recipient>|
+            #[trigger] make.ensures((payload, recipient), event)
+            ==> event.body == payload && event.recipient == recipient,
+        forall|event: MountReplyEvent<Payload, Recipient>| send.requires((bus, event)),
+    ensures out.0 ==> exists|payload: Payload, event: MountReplyEvent<Payload, Recipient>|
+            #[trigger] encode.ensures((out.1@,), Ok(payload))
+            && #[trigger] make.ensures((payload, recipient), event)
+            && event.body == payload && event.recipient == recipient
+            && (configured == Some(publisher) && public_transport && guard.is_some()
+                ==> mount_reply_broadcast_evidence(bus, event, configured, sequence, send)),
         !out.0 ==> exists|error: Error| #[trigger] encode.ensures((out.1@,), Err(error)),
         final(connections).parts().0,
         final(connections).parts().1 as int == old(connections).parts().1 as int - 1,
@@ -259,7 +270,40 @@ fn publish_retirement_after_selected_stream_closes<'request, Close, Payload, Err
         { (id, result, self_retirement) },
     );
     let ghost published = terminal;
+    let offer = |payload: Payload|
+        requires make.requires((payload, recipient)),
+        ensures exists|event: MountReplyEvent<Payload, Recipient>|
+            #[trigger] make.ensures((payload, recipient), event)
+            && event.body == payload && event.recipient == recipient
+            && (configured == Some(publisher) && public_transport && guard.is_some()
+                ==> mount_reply_broadcast_evidence(bus, event, configured, sequence, send)),
+    {
+        let event = make(payload, recipient);
+        let ghost offered = event;
+        let (receipt, Ghost(queued)) = broadcast_explicit_mount_reply(
+            bus, event, configured, publisher, public_transport, guard, sequence, send,
+        );
+        proof {
+            if configured == Some(publisher) && public_transport && guard.is_some() {
+                assert(send.ensures((bus, queued.unwrap()), receipt.unwrap()));
+                assert(mount_reply_broadcast_evidence(bus, offered, configured, sequence, send));
+            }
+            assert(make.ensures((payload, recipient), offered));
+        }
+    };
     let sent = crate::kernel_reply_serialization::publish_serialized_reply(terminal, encode, offer);
+    proof {
+        if sent {
+            let payload = choose|payload: Payload| #[trigger] encode.ensures((published,), Ok(payload))
+                && #[trigger] offer.ensures((payload,), ());
+            let event = choose|event: MountReplyEvent<Payload, Recipient>|
+                #[trigger] make.ensures((payload, recipient), event)
+                && event.body == payload && event.recipient == recipient
+                && (configured == Some(publisher) && public_transport && guard.is_some()
+                    ==> mount_reply_broadcast_evidence(bus, event, configured, sequence, send));
+            assert(make.ensures((payload, recipient), event));
+        }
+    }
     (sent, Ghost(published))
 }
 
