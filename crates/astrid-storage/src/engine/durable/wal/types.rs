@@ -284,8 +284,7 @@ pub(crate) enum WalTailKind {
 /// Summary of one complete transaction's committed physical span.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct WalTransactionDescriptor {
-    pub(super) offset: WalOffset,
-    pub(super) length: WalLength,
+    pub(super) descriptor: super::commit_wire::WalCommitDescriptor,
     pub(super) commit: super::commit_wire::AdmittedCommit,
 }
 

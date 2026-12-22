@@ -201,6 +201,14 @@ pub(super) struct AdmittedCommit {
 impl AdmittedCommit {
     pub(super) closed spec fn begin(self) -> u64 {self.begin}
     pub(super) closed spec fn marker(self) -> Marker {self.checked.marker()}
+    /// Use the writer's descriptor format for this scanner-admitted frame.
+    pub(super) fn descriptor(self,offset:u64,length:u64) -> (out:WalCommitDescriptor)
+        ensures out.begin==self.begin(),out.offset==offset,out.length==length,
+            out.marker==self.marker(),
+    {
+        WalCommitDescriptor::appended(self.begin,offset,length,self.checked.0)
+    }
+
     pub(super) fn parts(self) -> (out:(u64,CheckedMarker))
         ensures out.0==self.begin() && out.1.marker()==self.marker(),
     {(self.begin,self.checked)}

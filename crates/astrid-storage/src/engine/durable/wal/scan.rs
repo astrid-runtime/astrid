@@ -476,8 +476,7 @@ where
             },
         })?;
         let transaction = WalTransactionDescriptor {
-            offset,
-            length: physical_length,
+            descriptor: commit.descriptor(offset.get(), physical_length.get()),
             commit,
         };
         self.last_sequence = Some(active_sequence);

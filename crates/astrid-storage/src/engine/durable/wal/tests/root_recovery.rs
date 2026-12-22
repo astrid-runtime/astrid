@@ -288,15 +288,7 @@ fn prepared_payload_must_identify_the_live_transaction_before_append() {
     assert!(descriptor.begin < second.begin);
     for written in [descriptor, second] {
         let observed = commits.next().unwrap();
-        let (begin, marker) = observed.commit.parts();
-        assert_eq!(begin, written.begin);
-        assert_eq!(observed.offset.get(), written.offset);
-        assert_eq!(observed.length.get(), written.length);
-        assert_eq!(marker.counts().sequence, written.marker.counts.sequence);
-        assert_eq!(marker.counts().logical, written.marker.counts.logical);
-        assert_eq!(marker.counts().objects, written.marker.counts.objects);
-        assert_eq!(marker.counts().roots, written.marker.counts.roots);
-        assert_eq!(marker.counts().bytes, written.marker.counts.bytes);
+        assert_eq!(observed.descriptor, written);
         let end = usize::try_from(written.offset + written.length).unwrap();
         assert_eq!(&bytes[end - 32..end], &written.marker.digest);
     }

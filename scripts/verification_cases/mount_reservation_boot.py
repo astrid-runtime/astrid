@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "WAL recovery descriptor loses the admitted begin offset",
+            Path("crates/astrid-storage/src/engine/durable/wal/commit_wire.rs"),
+            lambda text: replace_once(
+                text,
+                "WalCommitDescriptor::appended(self.begin,offset,length,self.checked.0)",
+                "WalCommitDescriptor::appended(offset,offset,length,self.checked.0)",
+            ),
+        ),
+        (
             "WAL commit recording drops an existing descriptor",
             Path("crates/astrid-storage/src/engine/durable/wal/group_publication.rs"),
             lambda text: replace_once(
