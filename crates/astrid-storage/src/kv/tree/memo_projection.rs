@@ -67,6 +67,13 @@ impl<B:Copy> Clone for Projection<B> {
     fn clone(&self) -> Self {self.snapshot()}
 }
 
+/// Start a validation cache with no owner projections.
+pub(super) fn empty_table<P:Ord,B>() -> (out:BTreeMap<P,Projection<B>>)
+    ensures btree_map_inv(&out),out@.is_empty(),
+{
+    BTreeMap::new()
+}
+
 /// Install the projection under the owner selected by the publisher.
 pub(super) fn install<P:Ord,B>(
     map: &mut BTreeMap<P,Projection<B>>, owner: P, projection: Projection<B>,

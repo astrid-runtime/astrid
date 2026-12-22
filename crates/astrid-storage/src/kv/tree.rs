@@ -144,7 +144,7 @@ impl<P: Ord> Default for KvValidationCache<P> {
         Self {
             epoch: std::sync::atomic::AtomicU64::new(0),
             trees: Mutex::new(BTreeMap::new()),
-            projections: Mutex::new(BTreeMap::new()),
+            projections: Mutex::new(memo_projection::empty_table()),
             #[cfg(test)]
             tree_validation_invocations: std::sync::atomic::AtomicU64::new(0),
         }

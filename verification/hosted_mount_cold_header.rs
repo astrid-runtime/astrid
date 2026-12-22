@@ -277,13 +277,18 @@ pub(super) fn resolve_replayed_mount_projection<E>(
     error:String,
 ) -> (out:Result<ReplayedProjection,String>)
     requires replay matches Ok((projection,_)) ==> projection.head == Some(component),
+        vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
     ensures out == match replay {
         Ok((projection,_)) => Ok(projection),
         Err(_) => Err(error),
     },
 {
-    let lookup = |_:&u64, _:crate::ObjectId| -> (out:Option<ReplayedProjection>)
-        ensures out.is_none(), { None };
+    let table = crate::memo_projection::empty_table::<u64,Option<crate::ObjectId>>();
+    let captured = crate::memo_projection::capture(&table,owner);
+    assert(captured.is_none());
+    let lookup = |principal:&u64, head:crate::ObjectId| -> (out:Option<ReplayedProjection>)
+        ensures out.is_none(),
+    { crate::memo_projection::current(&table,principal,head) };
     let decode = |_:&u64, _:crate::ObjectId| -> (out:Result<(ReplayedProjection,()),String>)
         ensures out == match replay {
             Ok(value) => Ok(value),
@@ -291,7 +296,7 @@ pub(super) fn resolve_replayed_mount_projection<E>(
         },
     { retain_replayed_projection(replay,error.clone()) };
     let mismatch = |_:crate::ObjectId| -> (out:String) ensures out == error, {error.clone()};
-    let out = crate::memo_projection::resolve(owner,component,None,lookup,decode,mismatch);
+    let out = crate::memo_projection::resolve(owner,component,captured,lookup,decode,mismatch);
     proof {
         if let Ok((projection, certificate)) = &out {
             assert(!lookup.ensures((owner,component),Some(*projection)));
