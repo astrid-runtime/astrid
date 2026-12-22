@@ -64,6 +64,24 @@ pub(super) fn admits_mount_reply<E, Provenance>(
     !requires_mount_reply_publisher(topic) || provenance(event)
 }
 
+/// Release the very event whose publisher was checked to native routing.
+pub(super) fn select_mount_reply<'a,E,Provenance>(
+    event: &'a E, topic: Option<&[u8]>, provenance: Provenance,
+) -> (out: Option<&'a E>)
+    where Provenance: FnOnce(&E) -> bool,
+    requires provenance.requires((event,)),
+    ensures out.is_some() ==> out == Some(event),
+        (topic matches Some(name) && requires_mount_reply_publisher_spec(name@))
+            ==> provenance.ensures((event,),out.is_some()),
+        !(topic matches Some(name) && requires_mount_reply_publisher_spec(name@))
+            ==> out == Some(event),
+{
+    if let Some(name) = topic {
+        if !admits_mount_reply(event,name,provenance) { return None; }
+    }
+    Some(event)
+}
+
 /// Only chat stream frames may enter the wire-payload reconciliation path.
 pub(super) fn reconciles_stream(topic: &[u8]) -> (reconciles: bool)
     ensures reconciles == (topic@ == b"agent.v1.response"@ || topic@ == b"agent.v1.stream.delta"@),

@@ -568,8 +568,8 @@ pub(crate) fn select_restart_reply_for_socket<Payload,Receipt,Observe,Match>(
     if topic != expected_topic || !crate::native_topic_policy::requires_mount_reply_publisher(topic.as_bytes()) {
         return None;
     }
-    let admitted = crate::native_topic_policy::admits_mount_reply(
-        &event,topic.as_bytes(),
+    let admitted = crate::native_topic_policy::select_mount_reply(
+        &event,Some(topic.as_bytes()),
         |candidate: &RestartBusEvent<Payload>| -> (authentic: bool)
             ensures authentic == (configured.is_some() && candidate.stamp == configured),
         {
@@ -581,7 +581,7 @@ pub(crate) fn select_restart_reply_for_socket<Payload,Receipt,Observe,Match>(
             ).is_some()
         },
     );
-    if !admitted || !crate::native_recipient::management_owner(event.body.2.0,socket_owner) {
+    if admitted.is_none() || !crate::native_recipient::management_owner(event.body.2.0,socket_owner) {
         return None;
     }
     if !crate::native_transport_identity::allows(captured_uid,live_uid,event.body.2.1.as_ref(),require_uid) {

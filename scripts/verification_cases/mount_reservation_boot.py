@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart observer routes a reply without publisher admission",
+            Path("verification/hosted_mount_profile_invalidation.rs"),
+            lambda text: replace_once(
+                text,
+                "&event,Some(topic.as_bytes()),",
+                "&event,None,",
+            ),
+        ),
+        (
             "restart reply selection omits the observer's match",
             Path("verification/hosted_mount_profile_invalidation.rs"),
             lambda text: replace_once(
@@ -147,8 +156,8 @@ def defects():
             Path("verification/hosted_mount_profile_invalidation.rs"),
             lambda text: replace_once(
                 text,
-                "if !admitted || !crate::native_recipient::management_owner(event.body.2.0,socket_owner) {",
-                "if !admitted {",
+                "if admitted.is_none() || !crate::native_recipient::management_owner(event.body.2.0,socket_owner) {",
+                "if admitted.is_none() {",
             ),
         ),
         (
