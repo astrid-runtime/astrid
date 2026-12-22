@@ -442,12 +442,11 @@ fn fold_replayed_system_watermark<C>(
     Ghost(steps):Ghost<Seq<crate::delta_chain::Step>>,Ghost(states):Ghost<Seq<ReplayCursor<C>>>,
     Ghost(tree):Ghost<Option<crate::ObjectId>>,
     Ghost(checkpoint):Ghost<spec_fn(Option<crate::ObjectId>,Seq<u8>,Option<Vec<u8>>)->bool>,
-    Ghost(replacement):Ghost<spec_fn(crate::checkpoint_value::ValueSlot,Vec<u8>)->bool>,
     Ghost(newest):Ghost<Option<(int,int)>>,
     overlay:&crate::overlay::OverlayMap,
 )
     requires
-        accounted_watermark_chain(steps,states,tree,checkpoint,replacement,newest),
+        accounted_watermark_chain(steps,states,tree,checkpoint,|slot,bytes| inline_replay_bytes(slot,bytes),newest),
         *overlay==states.last().1,
         update.deep_view()==crate::checkpoint_fold::chain_slots(steps).get(key@),
         vstd::std_specs::btree::btree_map_inv(old(entries)),
@@ -459,8 +458,15 @@ fn fold_replayed_system_watermark<C>(
             Some(bytes)=>Some(Ok(bytes)),None=>None,
         },
 {
-    proof { replayed_chain_matches_collected_watermark(steps,states,tree,checkpoint,replacement,newest); }
+    proof { replayed_chain_matches_collected_watermark(steps,states,tree,checkpoint,|slot,bytes| inline_replay_bytes(slot,bytes),newest); }
     fold_system_watermark_projection(entries,overlay,key,update,Ghost(base));
+}
+
+spec fn inline_replay_bytes(slot:crate::checkpoint_value::ValueSlot,bytes:Vec<u8>) -> bool {
+    match slot {
+        crate::checkpoint_value::ValueSlot::Inline(data) => bytes@==data@,
+        crate::checkpoint_value::ValueSlot::Spilled { .. } => true,
+    }
 }
 
 /// Extract an accounted trace from the replay cursor sequence produced by
@@ -472,7 +478,6 @@ proof fn account_mount_projection_replay<'a,P,S,B,V,E,Start,Lookup,Value>(
     history:Seq<crate::delta_replay::Cursor<(S,crate::overlay::OverlayMap)>>,
     pair:(crate::memo_projection::Projection<B>,V),
     checkpoint:spec_fn(Option<crate::ObjectId>,Seq<u8>,Option<Vec<u8>>)->bool,
-    replacement:spec_fn(crate::checkpoint_value::ValueSlot,Vec<u8>)->bool,
 ) -> (states:Seq<ReplayCursor<S>>)
     where Start:FnOnce(&'a P)->S,
         Lookup:Fn(S,Option<crate::ObjectId>,&Vec<u8>)->Result<(S,Option<Vec<u8>>),E>,
@@ -482,12 +487,13 @@ proof fn account_mount_projection_replay<'a,P,S,B,V,E,Start,Lookup,Value>(
         forall|s:S,tree:Option<crate::ObjectId>,key:&Vec<u8>,next:S,bytes:Option<Vec<u8>>|
             #[trigger] lookup.ensures((s,tree,key),Ok((next,bytes))) ==> checkpoint(tree,key@,bytes),
         forall|s:S,slot:&crate::checkpoint_value::ValueSlot,next:S,bytes:Vec<u8>|
-            #[trigger] value.ensures((s,slot),Ok((next,bytes))) ==> replacement(*slot,bytes),
+            #[trigger] value.ensures((s,slot),Ok((next,bytes))) ==>
+                inline_replay_bytes(*slot,bytes),
     ensures states.len()==chain.newest_first.len()+1,
         states[0].1.is_empty_snapshot(), states.last().1==pair.0.overlay,
         forall|i:int| 0<=i<chain.newest_first.len() ==> (#[trigger] states[i]).1.accounted_batch(
             (states[i].0,states[i].2),chain.tree,chain.newest_first@[chain.newest_first.len()-1-i].mutations@,
-            states[i+1],checkpoint,replacement),
+            states[i+1],checkpoint,|slot,bytes| inline_replay_bytes(slot,bytes)),
 {
     let states=history.map(|_:int,c:crate::delta_replay::Cursor<(S,crate::overlay::OverlayMap)>|
         (c.state.0,c.state.1,c.totals));
@@ -495,16 +501,41 @@ proof fn account_mount_projection_replay<'a,P,S,B,V,E,Start,Lookup,Value>(
     assert(states.last()==states[history.len()-1]);
     assert forall|i:int| 0<=i<chain.newest_first.len() implies (#[trigger] states[i]).1.accounted_batch(
         (states[i].0,states[i].2),chain.tree,chain.newest_first@[chain.newest_first.len()-1-i].mutations@,
-        states[i+1],checkpoint,replacement) by {
+        states[i+1],checkpoint,|slot,bytes| inline_replay_bytes(slot,bytes)) by {
         let before=history[i];
         let after=history[i+1];
         let step=chain.newest_first@[chain.newest_first.len()-1-i];
         assert(before.state.1.recovered_batch((before.state.0,before.totals),chain.tree,step.object,
             step.mutations@,lookup,value,states[i+1]));
         before.state.1.account_recovered_batch((before.state.0,before.totals),chain.tree,step.object,
-            step.mutations@,lookup,value,states[i+1],checkpoint,replacement);
+            step.mutations@,lookup,value,states[i+1],checkpoint,|slot,bytes| inline_replay_bytes(slot,bytes));
     }
     states
+}
+
+/// The production resolver supplies the inline byte relation without any
+/// assumption about the owner-specific spilled-value callbacks.
+fn resolve_accounted_mount_slot<C,E,L,Chunk>(
+    context:C,slot:&crate::checkpoint_value::ValueSlot,
+    plain:crate::ObjectFormatVersion,chunked:crate::ObjectFormatVersion,load:L,chunk:Chunk,
+) -> (out:Result<(C,Vec<u8>),crate::spill_record::ResolveError<E>>)
+    where L:FnOnce(&C,crate::ObjectId)->Result<crate::ObjectRecord,E>,
+        Chunk:FnOnce(&C,crate::ObjectId,u64,&crate::ObjectRecord)->Result<Vec<u8>,E>,
+    requires
+        forall|state:&C,id:crate::ObjectId| #[trigger] load.requires((state,id)),
+        forall|state:&C,id:crate::ObjectId,n:u64,r:&crate::ObjectRecord|
+            #[trigger] chunk.requires((state,id,n,r)),
+    ensures out matches Ok((next,bytes)) ==> next==context && inline_replay_bytes(*slot,bytes),
+{
+    let result=crate::spill_record::resolve_replay_slot(context,slot,plain,chunked,load,chunk);
+    proof {
+        if let Ok((_,bytes))=&result {
+            if let crate::checkpoint_value::ValueSlot::Inline(data) = slot {
+                assert(bytes@==data@);
+            }
+        }
+    }
+    result
 }
 
 }
