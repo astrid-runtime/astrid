@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from . import mount_reservation_boot, mount_startup_recovery, mount_watermark_publication
+from . import mount_reservation_boot, mount_startup_recovery, mount_wal_checkpoint, mount_watermark_publication
 
 from .common import replace_once
 
@@ -25,6 +25,7 @@ def defects():
     )
     yield from mount_startup_recovery.defects()
     yield from [
+        *mount_wal_checkpoint.defects(),
         *mount_reservation_boot.defects(),
         (
             "cold watermark decoding reads the first delta row instead of its packed interval",
