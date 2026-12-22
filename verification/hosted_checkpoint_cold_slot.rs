@@ -30,6 +30,16 @@ spec fn same_keys(a: Step, b: Step) -> bool {
         (#[trigger] a.mutations@[j]).key@ == (#[trigger] b.mutations@[j]).key@
 }
 
+spec fn same_decoded_step(a: Step, b: Step) -> bool {
+    &&& a.object == b.object
+    &&& a.depth == b.depth
+    &&& a.delta_bytes == b.delta_bytes
+    &&& a.totals == b.totals
+    &&& same_keys(a,b)
+    &&& forall|j:int| 0<=j<a.mutations.len()
+        ==> #[trigger] compaction::same_row(a.mutations@[j],b.mutations@[j])
+}
+
 spec fn cursor(steps: Seq<Step>, end: Option<ObjectId>, i: int) -> Option<ObjectId> {
     if i < steps.len() { Some(steps[i].object) } else { end }
 }
@@ -74,6 +84,7 @@ proof fn same_replayed_chain<P, E, F, Left, Right>(
         a.steps.len() == b.steps.len(),
         forall|j: int| i <= j < a.steps.len() ==>
             #[trigger] same_keys(a.steps[j], b.steps[j]),
+        forall|j:int| i<=j<a.steps.len() ==> #[trigger] same_decoded_step(a.steps[j],b.steps[j]),
     decreases a.steps.len() - i,
 {
     use crate::delta_chain::{self, Head};
@@ -105,7 +116,14 @@ proof fn same_replayed_chain<P, E, F, Left, Right>(
                 assert(compaction::same_row(x.mutations@[j], y.mutations@[j]));
             }
         }
+        assert(same_decoded_step(x,y)) by {
+            assert forall|j:int| 0<=j<x.mutations.len() implies
+                #[trigger] compaction::same_row(x.mutations@[j],y.mutations@[j]) by {}
+        }
         same_replayed_chain(owner, head, a, ae, left, b, be, right, i + 1);
+        assert forall|j:int| i<=j<aa.len() implies #[trigger] same_decoded_step(aa[j],bb[j]) by {
+            if j==i { assert(aa[j]==x && bb[j]==y); }
+        }
         assert forall|j: int| i <= j < aa.len() implies #[trigger] same_keys(aa[j], bb[j]) by {
             if j == i {
                 assert(aa[j] == x);
@@ -150,6 +168,7 @@ proof fn complete_replays_agree<P, E, F, Left, Right>(
         a.steps.len() == b.steps.len(),
         forall|j: int| 0 <= j < a.steps.len() ==>
             #[trigger] same_keys(a.steps[j], b.steps[j]),
+        forall|j:int| 0<=j<a.steps.len() ==> #[trigger] same_decoded_step(a.steps[j],b.steps[j]),
 {
     use crate::delta_chain::{at, empty_end};
     if a.steps.len() == 0 { empty_end(owner, head, a.steps, ae, left); }
