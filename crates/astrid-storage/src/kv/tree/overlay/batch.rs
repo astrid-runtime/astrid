@@ -153,6 +153,50 @@ pub(super) proof fn untouched_value<C,E,L:Fn(C,Option<ObjectId>,&Vec<u8>)->Resul
     assert(traversal::lookup_spec(after.1,key)==traversal::lookup_spec(before.1,key));
 }
 
+/// The last update for the address supplies the surviving inline bytes or
+/// tombstone, even when later rows still update other addresses.
+pub(super) proof fn last_inline_value<C>(
+    tree:Option<ObjectId>, rows:Seq<Mutation>, states:Seq<State<C>>,
+    checkpoint:spec_fn(Option<ObjectId>,Seq<u8>,Bytes)->bool,
+    replacement:spec_fn(ValueSlot,Vec<u8>)->bool,
+    key:Seq<u8>, last:int, count:nat,
+)
+    requires
+        0<=last<count<=rows.len(), states.len()==rows.len()+1,
+        rows[last].key@==key,
+        forall|i:int| last<i<count ==> (#[trigger] rows[i]).key@!=key,
+        forall|i:int| 0<=i<rows.len() ==>
+            accounted(#[trigger] states[i],tree,&rows[i],states[i+1],checkpoint,replacement),
+        rows[last].value matches Some(slot) ==> slot is Inline
+            && forall|bytes:Vec<u8>| #[trigger] replacement(slot,bytes)
+                ==> bytes@ == slot->Inline_0@,
+    ensures traversal::lookup_spec(states[count as int].1,key) matches Some(slot)
+        && match rows[last].value {
+            None => slot.is_none(),
+            Some(value) => slot matches Some(bytes) && bytes@==value->Inline_0@,
+        },
+    decreases count,
+{
+    let i=count-1;
+    let before=states[i];
+    let after=states[count as int];
+    let row=rows[i];
+    assert(accounted(before,tree,&row,after,checkpoint,replacement));
+    let pair=choose|pair:(Bytes,Bytes)|
+        #[trigger] update::changed(before.1,after.1,&row,before.2,after.2,pair,Ok(()))
+        && (match row.value {
+            None => pair.1.is_none(),
+            Some(slot) => pair.1 matches Some(bytes) && replacement(slot,bytes),
+        });
+    if last<i {
+        last_inline_value(tree,rows,states,checkpoint,replacement,key,last,i as nat);
+        assert(row.key@!=key);
+        assert(traversal::lookup_spec(after.1,key)==traversal::lookup_spec(before.1,key));
+    } else {
+        assert(traversal::lookup_spec(after.1,key)==Some(pair.1));
+    }
+}
+
 proof fn replay_presence<C,E,L:Fn(C,Option<ObjectId>,&Vec<u8>)->Result<(C,Bytes),E>,V:Fn(C,&ValueSlot)->Result<(C,Vec<u8>),E>>(
     initial:State<C>,tree:Option<ObjectId>,id:ObjectId,rows:Seq<Mutation>,lookup:L,value:V,h:Seq<State<C>>,n:nat,key:Seq<u8>)
     requires history(initial,tree,id,rows,lookup,value,h),n<h.len(),

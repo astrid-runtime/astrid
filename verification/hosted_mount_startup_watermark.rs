@@ -294,4 +294,42 @@ fn fold_system_watermark_projection(
     }
 }
 
+/// The same newest-first delta chain supplies the slot folded into the
+/// checkpoint and the inline bytes installed by a successful overlay replay.
+proof fn replayed_watermark_matches_collected_slot<C>(
+    steps:Seq<crate::delta_chain::Step>, i:int,j:int,
+    before:&crate::overlay::OverlayMap, initial:(C,crate::checkpoint_totals::NodeTotals),
+    tree:Option<crate::ObjectId>, after:(C,crate::overlay::OverlayMap,crate::checkpoint_totals::NodeTotals),
+    checkpoint:spec_fn(Option<crate::ObjectId>,Seq<u8>,Option<Vec<u8>>)->bool,
+    replacement:spec_fn(crate::checkpoint_value::ValueSlot,Vec<u8>)->bool,
+)
+    requires
+        0<=i<steps.len(), 0<=j<steps[i].mutations.len(),
+        steps[i].mutations@[j].key@==crate::hosted_mount_generation::mount_watermark_address(),
+        forall|k:int,l:int| 0<=k<i && 0<=l<steps[k].mutations.len()
+            ==> (#[trigger] steps[k].mutations@[l]).key@!=crate::hosted_mount_generation::mount_watermark_address(),
+        forall|l:int| 0<=l<steps[i].mutations.len() && l!=j
+            ==> (#[trigger] steps[i].mutations@[l]).key@!=crate::hosted_mount_generation::mount_watermark_address(),
+        before.accounted_batch(initial,tree,steps[i].mutations@,after,checkpoint,replacement),
+        steps[i].mutations@[j].value matches Some(slot) ==> slot is Inline
+            && forall|bytes:Vec<u8>| #[trigger] replacement(slot,bytes) ==> bytes@==slot->Inline_0@,
+    ensures
+        crate::checkpoint_fold::chain_slots(steps).get(crate::hosted_mount_generation::mount_watermark_address())
+            == match after.1.value_at(crate::hosted_mount_generation::mount_watermark_address()) {
+                Some(Some(bytes)) => Some(Some(Ok(bytes@))),
+                Some(None) => Some(None),
+                None => None,
+            },
+{
+    let key = crate::hosted_mount_generation::mount_watermark_address();
+    let rows = steps[i].mutations@;
+    crate::checkpoint_fold::selected_chain_slot(steps,key);
+    assert(crate::checkpoint_fold::chain_slots(steps).contains_key(key));
+    assert(crate::checkpoint_fold::chain_slots(steps)[key]==rows[j].value.deep_view());
+    before.accounted_batch_last_inline(initial,tree,rows,after,checkpoint,replacement,key,j);
+    if let Some(slot) = rows[j].value {
+        slot.view_matches_slot();
+    }
+}
+
 }

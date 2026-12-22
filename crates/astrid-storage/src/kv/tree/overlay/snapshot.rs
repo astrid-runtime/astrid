@@ -99,6 +99,32 @@ impl OverlayMap {
         }
     }
 
+    /// Recover the exact inline bytes contributed by the last row at a key.
+    pub(crate) proof fn accounted_batch_last_inline<C>(
+        &self, initial:(C,NodeTotals), tree:Option<ObjectId>, rows:Seq<Mutation>,
+        next:(C,Self,NodeTotals), checkpoint:spec_fn(Option<ObjectId>,Seq<u8>,Option<Vec<u8>>)->bool,
+        replacement:spec_fn(ValueSlot,Vec<u8>)->bool, key:Seq<u8>, last:int,
+    )
+        requires self.accounted_batch(initial,tree,rows,next,checkpoint,replacement),
+            0<=last<rows.len(), rows[last].key@==key,
+            forall|i:int| last<i<rows.len() ==> (#[trigger] rows[i]).key@!=key,
+            rows[last].value matches Some(slot) ==> slot is Inline
+                && forall|bytes:Vec<u8>| #[trigger] replacement(slot,bytes)
+                    ==> bytes@==slot->Inline_0@,
+        ensures next.1.value_at(key) matches Some(slot) && match rows[last].value {
+            None => slot.is_none(),
+            Some(value) => slot matches Some(bytes) && bytes@==value->Inline_0@,
+        },
+    {
+        let h=choose|history:Seq<batch::State<C>>|
+            history.len()==rows.len()+1 && history[0]==(initial.0,self.root,initial.1)
+            && history.last()==(next.0,next.1.root,next.2)
+            && (forall|i:int| 0<=i<rows.len() ==>
+                batch::accounted(#[trigger] history[i],tree,&rows[i],history[i+1],checkpoint,replacement));
+        batch::last_inline_value(tree,rows,h,checkpoint,replacement,key,last,rows.len());
+        assert(h[rows.len() as int]==h.last());
+    }
+
     pub(crate) fn recover<C,E,L:Fn(C,Option<ObjectId>,&Vec<u8>)->Result<(C,Option<Vec<u8>>),E>+Copy,
         V:Fn(C,&ValueSlot)->Result<(C,Vec<u8>),E>+Copy>(self,initial:(C,NodeTotals),tree:Option<ObjectId>,id:ObjectId,
         rows:&[Mutation],lookup:L,value:V) -> (out:Result<(C,Self,NodeTotals),batch::Failure<E>>)
