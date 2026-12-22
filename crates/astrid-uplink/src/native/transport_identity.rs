@@ -69,6 +69,28 @@ pub(super) fn admit_ingress_device<S,E,Matches>(
     }
 }
 
+/// Acquire authority at commit time. An unstamped session needs no device guard.
+#[expect(clippy::option_option, reason = "distinguish a refused commit from an unstamped connection")]
+pub(super) fn ingress_commit_guard<S,G,Hold>(
+    session:Option<S>, hold:Hold,
+) -> (out:Option<Option<G>>)
+    where Hold:FnOnce(S) -> Option<G>,
+    requires session matches Some(selected) ==> hold.requires((selected,)),
+    ensures match session {
+        Some(selected) => (out matches Some(guard) && guard.is_some() && hold.ensures((selected,),guard))
+            || (out.is_none() && hold.ensures((selected,),None)),
+        None => out == Some(None),
+    },
+{
+    match session {
+        Some(selected) => {
+            let guard = hold(selected)?;
+            Some(Some(guard))
+        }
+        None => Some(None),
+    }
+}
+
 pub(super) fn same_uid(expected: &[u8; 32], observed: Option<&[u8; 32]>) -> (matches: bool)
     ensures matches == (observed matches Some(uid) && uid@ == expected@),
 {

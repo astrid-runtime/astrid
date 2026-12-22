@@ -308,7 +308,7 @@ fn refuse_confirmed_mount_after_joined_restart<T,H,Select,Wait,Capture,Root,Read
             && entries@.get(id) == Some(*lease) && registry == guard
             && inspection.is_ok() && listener.is_ok() && claimed && configured.is_ok()
             && subscribed && actual_topic@ == expected_topic@ && requested == id
-            && admission.permits(session)
+            && admission.permits(session) && (admission.device_session.is_none() || admission.device_live_at_commit)
             && crate::hosted_mount_registry::hosted_mount_profile_invalidation::restart_device_matches(session,admission.device_session)
             && (recovery matches Ok(store) && store.roots@.contains_key(system)
                 && (watermark matches Some((selected,floor)) ==> store.history@.contains_key(system)

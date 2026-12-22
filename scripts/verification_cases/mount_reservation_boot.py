@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "native ingress commits even when the live guard is refused",
+            Path("crates/astrid-uplink/src/native/transport_identity.rs"),
+            lambda text: replace_once(
+                text,
+                "            let guard = hold(selected)?;",
+                "            let Some(guard) = hold(selected) else { return Some(None); };",
+            ),
+        ),
+        (
             "native ingress accepts a stamped device without a session",
             Path("crates/astrid-uplink/src/native/transport_identity.rs"),
             lambda text: replace_once(

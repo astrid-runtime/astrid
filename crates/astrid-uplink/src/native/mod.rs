@@ -497,9 +497,8 @@ async fn publish_trusted_ingress(
         .await
         .map_err(|_| "runtime input delivery is unavailable")?;
     publication
-        .publish_guarded(|| match device_session {
-            Some(session) => session.hold_live().map(Some),
-            None => Some(None),
+        .publish_guarded(|| {
+            transport_identity::ingress_commit_guard(device_session, DeviceSession::hold_live)
         })
         .map_err(|_| "runtime input delivery is unavailable")?;
     Ok(())

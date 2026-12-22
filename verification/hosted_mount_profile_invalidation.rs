@@ -248,13 +248,14 @@ pub(crate) open spec fn restart_device_matches(
 /// Carry the request and host-selected metadata through the modeled subscription.
 pub(super) fn route_retired_mount_event<'a>(
     actual_topic: &'a str, expected_topic: &str, requested: u128,
-    session: &super::RestartSession<'a>, observed: Option<(&str,&str,Option<u128>)>, sequence: u64, subscribed: bool, wrong_route: u8,
+    session: &super::RestartSession<'a>, observed: Option<(&str,&str,Option<u128>)>, sequence: u64, subscribed: bool, device_live: bool, wrong_route: u8,
 ) -> (out: Result<(u128,super::RestartSession<'a>,u64),u8>)
-    ensures out == if restart_device_matches(*session,observed) && subscribed && actual_topic@ == expected_topic@ {
+    ensures out == if restart_device_matches(*session,observed) && (observed.is_none() || device_live)
+        && subscribed && actual_topic@ == expected_topic@ {
         Ok((requested,*session,sequence))
     } else { Err(wrong_route) },
 {
-    crate::native_transport_identity::admit_ingress_device(
+    let device = crate::native_transport_identity::admit_ingress_device(
         session.2.is_none() && session.3.is_none(),observed,
         |device:&(&str,&str,Option<u128>)| -> (matched:bool)
             ensures matched == restart_device_matches(*session,Some(*device)),
@@ -283,9 +284,23 @@ pub(super) fn route_retired_mount_event<'a>(
             (selected.0,uid,key,generation,selected.4)
         },
     );
+    let guard = crate::native_transport_identity::ingress_commit_guard(
+        device,
+        |_:(&str,&str,Option<u128>)| -> (out:Option<()>)
+            ensures out == if device_live { Some(()) } else { None },
+        { if device_live { Some(()) } else { None } },
+    );
+    let Some((envelope,held)) = crate::bus_publication::admit(envelope,guard)
+        else { return Err(wrong_route); };
     let mut stamped = 0u64;
     crate::bus_publication::stamp_sequence(&mut stamped,sequence);
-    let event = (stamped,envelope);
+    let event = crate::bus_publication::broadcast(
+        &(),(stamped,envelope),held,
+        |_: &(), event: (u64,((&str,u128),super::RestartSession<'a>))|
+            -> (queued: (u64,((&str,u128),super::RestartSession<'a>)))
+            ensures queued == event,
+        { event },
+    );
     let Some((delivered,((topic,id),stamp))) = crate::bus_publication::matching_event(
         event,
         |_: &(u64,((&str,u128),super::RestartSession<'a>))| -> (matched: bool)
