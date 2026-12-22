@@ -2,20 +2,26 @@
 
 use super::AdminRequestKind;
 
+#[path = "mount_admin_suffix.rs"]
+mod mount_admin_suffix;
+use mount_admin_suffix::mount_suffix;
+
 // The exhaustive table constructs both wire spellings and rejects duplicate
 // suffix literals at compile time.
 macro_rules! admin_routes {
-    ($($kind:pat => $suffix:literal),+ $(,)?) => {
+    ($($kind:pat => $suffix:literal),+ $(,)?; $($mount:pat => $op:ident),+ $(,)?) => {
         const fn admin_route(req: &AdminRequestKind) -> (&'static str, &'static str) {
             match req {
-                $($kind => (concat!("admin.", $suffix), $suffix)),+
+                $($kind => (concat!("admin.", $suffix), $suffix),)+
+                $($mount => (concat!("admin.", mount_suffix!($op)), mount_suffix!($op)),)+
             }
         }
 
         const _: fn(&str) = |suffix| {
             #[deny(unreachable_patterns)]
             match suffix {
-                $($suffix => ()),+,
+                $($suffix => (),)+
+                $(mount_suffix!($op) => (),)+
                 _ => (),
             }
         };
@@ -66,11 +72,11 @@ admin_routes! {
     AdminRequestKind::AuditHeads => "audit.heads",
     AdminRequestKind::AuditExport(_) => "audit.export",
     AdminRequestKind::AuditAnchorMark(_) => "audit.anchor_mark",
-    AdminRequestKind::AuditAnchorStatus => "audit.anchor_status",
-    AdminRequestKind::StorageMountIssue { .. } => "storage.mount.issue",
-    AdminRequestKind::StorageMountStatus { .. } => "storage.mount.status",
-    AdminRequestKind::StorageMountSync { .. } => "storage.mount.sync",
-    AdminRequestKind::StorageMountRevoke { .. } => "storage.mount.revoke",
+    AdminRequestKind::AuditAnchorStatus => "audit.anchor_status";
+    AdminRequestKind::StorageMountIssue { .. } => issue,
+    AdminRequestKind::StorageMountStatus { .. } => status,
+    AdminRequestKind::StorageMountSync { .. } => sync,
+    AdminRequestKind::StorageMountRevoke { .. } => revoke,
 }
 
 /// Stable administrative method recorded by the kernel audit log.

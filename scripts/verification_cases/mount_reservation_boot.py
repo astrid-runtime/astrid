@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart uses the status topic for a decoded sync operation",
+            Path("verification/hosted_mount_profile_invalidation.rs"),
+            lambda text: replace_once(
+                text,
+                "            Self::Sync => mount_suffix!(sync),",
+                "            Self::Sync => mount_suffix!(status),",
+            ),
+        ),
+        (
             "restart admin delivery ignores the canonical topic of the decoded operation",
             Path("verification/hosted_mount_profile_invalidation.rs"),
             lambda text: replace_once(
@@ -21,7 +30,7 @@ def defects():
             Path("verification/hosted_mount_profile_invalidation.rs"),
             lambda text: replace_once(
                 text,
-                "    Ok((request?,stamp,delivered))",
+                "    Ok((request,stamp,delivered))",
                 "    Ok((id,stamp,delivered))",
             ),
         ),

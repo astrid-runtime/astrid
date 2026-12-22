@@ -5,6 +5,10 @@ use std::collections::BTreeMap;
 use vstd::prelude::*;
 use vstd::std_specs::btree::btree_map_inv;
 
+#[path = "../crates/astrid-core/src/kernel_api/mount_admin_suffix.rs"]
+mod mount_admin_suffix;
+use mount_admin_suffix::mount_suffix;
+
 verus! {
 
 /// Invalidation removes both caller rows and leaves every other caller intact.
@@ -267,17 +271,42 @@ impl RestartPublication {
     }
 }
 
+#[derive(Clone,Copy,PartialEq,Eq)]
+pub(crate) enum RestartMountOperation { Status, Sync, Revoke }
+
+impl RestartMountOperation {
+    pub(crate) open spec fn suffix(self) -> Seq<char> {
+        match self {
+            Self::Status => mount_suffix!(status)@,
+            Self::Sync => mount_suffix!(sync)@,
+            Self::Revoke => mount_suffix!(revoke)@,
+        }
+    }
+
+    fn topic_suffix(self) -> (out:&'static str)
+        ensures out@ == self.suffix(),
+    {
+        match self {
+            Self::Status => mount_suffix!(status),
+            Self::Sync => mount_suffix!(sync),
+            Self::Revoke => mount_suffix!(revoke),
+        }
+    }
+}
+
 /// Carry the request and host-selected metadata through the modeled subscription.
 pub(super) fn route_retired_mount_event<'a>(
     actual_topic: &'a str, expected_topic: &str, requested: u128,
-    session: &super::RestartSession<'a>, observed: Option<(&str,&str,Option<u128>)>, sequence: u64, subscribed: bool, device_live: bool, reserved: &RestartPublication, decoded: Result<u128,u8>, decoded_suffix:&str, wrong_route: u8,
+    session: &super::RestartSession<'a>, observed: Option<(&str,&str,Option<u128>)>, sequence: u64, subscribed: bool, device_live: bool, reserved: &RestartPublication, decoded: Result<(RestartMountOperation,u128),u8>, wrong_route: u8,
 ) -> (out: Result<(u128,super::RestartSession<'a>,u64),u8>)
     ensures out == if restart_device_matches(*session,observed) && (observed.is_none() || device_live)
         && reserved.ready() && subscribed && !crate::admin_request_route::response_topic(vstd::utf8::encode_utf8(actual_topic@))
-        && actual_topic@ == expected_topic@ && expected_topic@ == "astrid.v1.admin."@ + decoded_suffix@ {
+        && actual_topic@ == expected_topic@ {
         match decoded {
-            Ok(id) => Ok((id,*session,sequence)),
+            Ok((operation,id)) if expected_topic@ == "astrid.v1.admin."@ + operation.suffix() =>
+                Ok((id,*session,sequence)),
             Err(error) => Err(error),
+            _ => Err(wrong_route),
         }
     } else { Err(wrong_route) },
 {
@@ -358,16 +387,18 @@ pub(super) fn route_retired_mount_event<'a>(
     ) else { return Err(wrong_route); };
     if crate::admin_request_route::is_response(topic) { return Err(wrong_route); }
     let request = crate::admin_request_route::decode(&id,
-        |body:&u128| -> (out:Result<u128,u8>)
+        |body:&u128| -> (out:Result<(RestartMountOperation,u128),u8>)
             requires *body == requested,
             ensures out == decoded,
         { decoded },
     );
-    let canonical = crate::admin_request_route::expected_topic(decoded_suffix);
+    if request.is_err() && topic != expected_topic { return Err(wrong_route); }
+    let (operation,request) = request?;
+    let canonical = crate::admin_request_route::expected_topic(operation.topic_suffix());
     if canonical.as_str() != expected_topic { return Err(wrong_route); }
     let Ok((request,stamp,delivered)) = crate::admin_request_route::select(topic,canonical.as_str(),(request,stamp,delivered))
         else { return Err(wrong_route); };
-    Ok((request?,stamp,delivered))
+    Ok((request,stamp,delivered))
 }
 
 

@@ -608,8 +608,7 @@ pub(super) struct RestartMountAdmission<'a> {
     pub(super) device_session: Option<(&'a str,&'a str,Option<u128>)>,
     pub(super) device_live_at_commit: bool,
     pub(super) publication: hosted_mount_profile_invalidation::RestartPublication,
-    pub(super) decoded_mount: Result<u128,u8>,
-    pub(super) decoded_suffix: &'a str,
+    pub(super) decoded_mount: Result<(hosted_mount_profile_invalidation::RestartMountOperation,u128),u8>,
     pub(super) profile_directory: u64,
     pub(super) profile_aliases: std::collections::BTreeMap<u64,&'a str>,
     pub(super) retiring: bool,
@@ -919,7 +918,7 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
             ==> out == Err(252u8),
         out matches Ok((watermark,row)) ==> row.is_none() && inspection.is_ok() && listener.is_ok()
             && claimed && configured.is_ok()
-            && subscribed && !crate::admin_request_route::response_topic(vstd::utf8::encode_utf8(actual_topic@)) && actual_topic@ == expected_topic@ && expected_topic@ == "astrid.v1.admin."@ + admission.decoded_suffix@ && admission.decoded_mount == Ok(*old_id)
+            && subscribed && !crate::admin_request_route::response_topic(vstd::utf8::encode_utf8(actual_topic@)) && actual_topic@ == expected_topic@ && (admission.decoded_mount matches Ok((op,id)) && id == *old_id && expected_topic@ == "astrid.v1.admin."@ + op.suffix())
             && admission.permits(session) && admission.publication.ready() && (admission.device_session.is_none() || admission.device_live_at_commit)
             && hosted_mount_profile_invalidation::restart_device_matches(session,admission.device_session)
             && (recovery matches Ok(store) && store.roots@.contains_key(system)
@@ -959,13 +958,13 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
             -> (out: Result<(RecoveredWatermark,Option<u64>),u8>)
             requires selected == installed,
             ensures out.is_ok() == (subscribed && !crate::admin_request_route::response_topic(vstd::utf8::encode_utf8(actual_topic@)) && actual_topic@ == expected_topic@
-                && expected_topic@ == "astrid.v1.admin."@ + admission.decoded_suffix@ && admission.decoded_mount == Ok(*old_id) && admission.permits(session)
+                && (admission.decoded_mount matches Ok((op,id)) && id == *old_id && expected_topic@ == "astrid.v1.admin."@ + op.suffix()) && admission.permits(session)
                 && admission.publication.ready() && (admission.device_session.is_none() || admission.device_live_at_commit)
                 && hosted_mount_profile_invalidation::restart_device_matches(session,admission.device_session)),
                 out.is_ok() ==> out == Ok((selected.2,None)),
         {
             let Ok((mount_id,stamp,delivered)) = hosted_mount_profile_invalidation::route_retired_mount_event(
-                actual_topic,expected_topic,requested,&session,admission.device_session,sequence,subscribed,admission.device_live_at_commit,&admission.publication,admission.decoded_mount,admission.decoded_suffix,wrong_route,
+                actual_topic,expected_topic,requested,&session,admission.device_session,sequence,subscribed,admission.device_live_at_commit,&admission.publication,admission.decoded_mount,wrong_route,
             ) else { return Err(wrong_route); };
             assert(stamp == session && delivered == sequence);
             if mount_id != *old_id { return Err(wrong_route); }
