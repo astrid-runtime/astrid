@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "durable acknowledgement substitutes the checkpoint token commit",
+            Path("verification/hosted_checkpoint_record.rs"),
+            lambda text: replace_once(
+                text,
+                "accepts_committed_checkpoint(root,commit,projection,tree,certificate,",
+                "accepts_committed_checkpoint(root,root.commit,projection,tree,certificate,",
+            ),
+        ),
+        (
             "checkpoint publisher disregards acknowledged commit",
             Path("crates/astrid-storage/src/kv/tree/memo_projection.rs"),
             lambda text: replace_once(
