@@ -6,8 +6,18 @@ use astrid_events::{
     ipc::{IpcMessage, IpcPayload, Topic},
 };
 
-#[tokio::test]
-async fn partial_revoke_reply_cannot_resume_after_write_authority_is_withdrawn() {
+#[test]
+fn interrupted_revoke_reply_cannot_resume_after_authority_is_withdrawn() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    assert_revoke_reply_stops_at_pending_poll(true);
+    assert_revoke_reply_stops_at_pending_poll(false);
+}
+
+fn assert_revoke_reply_stops_at_pending_poll(suspend_body: bool) {
     let uid = PrincipalUid::from_bytes([1; 32]);
     let identity = identity(uid);
     let sessions = DeviceSessions::default();
@@ -21,8 +31,8 @@ async fn partial_revoke_reply_cannot_resume_after_write_authority_is_withdrawn()
         writes: Arc::clone(&socket_polls),
         flushes: Arc::clone(&flushes),
         shutdowns: Arc::default(),
-        suspend_body: true,
-        suspend_flush: false,
+        suspend_body,
+        suspend_flush: !suspend_body,
     };
     let (bus, publisher) = EventBus::new_hosted_kernel();
     let bus = Arc::new(bus);
@@ -72,16 +82,14 @@ async fn partial_revoke_reply_cannot_resume_after_write_authority_is_withdrawn()
     ));
     let mut cx = Context::from_waker(Waker::noop());
     assert!(send.as_mut().poll(&mut cx).is_pending());
-    assert_eq!(
-        socket_polls.load(Ordering::Relaxed),
-        2,
-        "prefix accepted, body blocked"
-    );
+    assert_eq!(socket_polls.load(Ordering::Relaxed), 2);
+    let expected_flush_polls = usize::from(!suspend_body);
+    assert_eq!(flushes.load(Ordering::Relaxed), expected_flush_polls);
     *live.try_lock().expect("no authority guard across Pending") = false;
     let Poll::Ready(Err(error)) = send.as_mut().poll(&mut cx) else {
-        panic!("partial revoke reply must stop when write authority is withdrawn");
+        panic!("pending revoke reply must stop when write authority is withdrawn");
     };
     assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
     assert_eq!(socket_polls.load(Ordering::Relaxed), 2);
-    assert_eq!(flushes.load(Ordering::Relaxed), 0);
+    assert_eq!(flushes.load(Ordering::Relaxed), expected_flush_polls);
 }
