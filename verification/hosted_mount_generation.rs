@@ -817,7 +817,9 @@ pub(crate) fn read_startup_mount_floor<H,E:Copy,Capture,Root,Read>(
                 out != Ok(None),
         { Ok(Some(bind_startup_mount_floor(expected,Ok(value),corrupt,Ghost(row))?)) },
     )?;
-    if !crate::hot_lookup::same_root(selected,Some(installed)) {return Err(corrupt);}
+    let (_,floor)=crate::mount_watermark_codec::require_recovered_root(
+        Some(installed),(selected,floor),corrupt,
+    )?;
     floor.ok_or(corrupt)
 }
 

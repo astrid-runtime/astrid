@@ -28,6 +28,15 @@ pub(crate) open spec fn recovered_watermark_at<H,Capture,Root,Read>(
     }
 }
 
+/// Every successful capture sampled a different root from the opening read.
+pub(super) open spec fn changed_since_open<H,Capture,Root>(
+    system:u64, installed:Option<crate::RootState>, capture:Capture, root:Root,
+) -> bool
+    where Capture:FnOnce(u64)->Result<H,u8>, Root:FnOnce(&H)->Option<crate::RootState>,
+{
+    forall|h:&H| #[trigger] capture.ensures((system,),Ok(*h)) ==> !root.ensures((h,),installed)
+}
+
 /// Check the fresh-start adapter case with an absent committed root and row.
 fn accept_empty_startup_point() -> (out: Result<(Option<crate::RootState>,Option<(u64,u64)>),u8>)
     ensures out == Ok((None,None)),
@@ -59,6 +68,7 @@ pub(super) fn boot_watermark_from_captured_owner_point<H,Capture,Root,Read>(
         forall|h:&H,k:&[u8]| k@ == crate::hosted_mount_generation::mount_watermark_address()
             ==> #[trigger] read.requires((h,k)),
     ensures !recovered.roots@.contains_key(system) && out.is_ok() ==> out == Ok(None),
+        changed_since_open(system,recovered.roots@.get(system),capture,root) ==> out.is_err(),
         out matches Ok(watermark) ==> recovered_watermark_at(system,recovered,watermark,capture,root,read),
 {
     let installed = crate::hosted_recovered_roots::open_and_sample_cold_root(
@@ -89,6 +99,14 @@ pub(super) fn boot_watermark_from_captured_owner_point<H,Capture,Root,Read>(
         {crate::mount_watermark_codec::decode_mount_watermark_observation(Ok(row),253u8)},
     )?;
     let (_,floor) = crate::mount_watermark_codec::require_recovered_root(installed,(selected,floor),254u8)?;
+    proof {
+        assert(observed is Ok);
+        let (at_root,row) = observed->Ok_0;
+        assert(at_root == installed);
+        let h = choose|h:&H| #[trigger] capture.ensures((system,),Ok(*h))
+            && root.ensures((h,),at_root) && read.ensures((h,key),Ok(row));
+        assert(!changed_since_open(system,installed,capture,root));
+    }
     let Some(floor) = floor else {
         proof {
             assert(observed == Ok((installed,None)));
