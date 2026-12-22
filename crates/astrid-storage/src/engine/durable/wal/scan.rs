@@ -94,13 +94,20 @@ where
     /// Restore the source cursor after a replay reader that shares the same
     /// underlying file descriptor has sought to an object descriptor.
     pub(super) fn restore_cursor(&mut self) -> Result<(), WalError> {
-        self.reader
+        let actual = self
+            .reader
             .seek(SeekFrom::Start(self.offset))
-            .map(|_| ())
             .map_err(|source| WalError::Io {
                 operation: "restore ASTWAL2 scanner cursor",
                 source,
-            })
+            })?;
+        if actual != self.offset {
+            return Err(WalError::Io {
+                operation: "restore ASTWAL2 scanner cursor",
+                source: std::io::Error::other("WAL seek returned an unexpected position"),
+            });
+        }
+        Ok(())
     }
 
     /// Construct a scanner positioned at the beginning of a WAL stream.
@@ -110,12 +117,18 @@ where
         codec: C,
         limits: WalLimits,
     ) -> Result<Self, WalError> {
-        reader
+        let actual = reader
             .seek(SeekFrom::Start(0))
             .map_err(|source| WalError::Io {
                 operation: "seek ASTWAL2 scan",
                 source,
             })?;
+        if actual != 0 {
+            return Err(WalError::Io {
+                operation: "seek ASTWAL2 scan",
+                source: std::io::Error::other("WAL seek returned an unexpected position"),
+            });
+        }
         Ok(Self {
             reader,
             identity,

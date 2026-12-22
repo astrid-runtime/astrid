@@ -587,11 +587,21 @@ where
                 source,
             });
         }
-        if let Err(source) = self.sink.seek(SeekFrom::Start(0)) {
+        let actual = match self.sink.seek(SeekFrom::Start(0)) {
+            Ok(actual) => actual,
+            Err(source) => {
+                self.poisoned = true;
+                return Err(WalError::Io {
+                    operation: "seek ASTWAL2 checkpoint",
+                    source,
+                });
+            },
+        };
+        if actual != 0 {
             self.poisoned = true;
             return Err(WalError::Io {
                 operation: "seek ASTWAL2 checkpoint",
-                source,
+                source: io::Error::other("WAL seek returned an unexpected position"),
             });
         }
         if let Err(source) = self.sink.sync_data() {
