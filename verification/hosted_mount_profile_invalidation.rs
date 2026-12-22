@@ -543,7 +543,20 @@ pub(crate) fn select_restart_reply_for_socket<Payload,Receipt,Observe,Match>(
         },
 {
     let observed = observe(&receipt)?;
-    let event = crate::bus_publication::matching_event(observed,matches)?;
+    let observer_matches = |published: &RestartBusEvent<Payload>| -> (accepted: bool)
+        requires matches.requires((published,)),
+        ensures matches.ensures((published,),accepted),
+    {
+        crate::bus_publication::notify_observers(
+            published,&(),
+            |exact: &RestartBusEvent<Payload>,_: &()| -> (accept: bool)
+                requires matches.requires((exact,)),
+                ensures matches.ensures((exact,),accept),
+            { matches(exact) },
+        )
+    };
+    let event = crate::bus_publication::matching_event(observed,observer_matches)?;
+    assert(matches.ensures((&event,),true));
     let topic = event.body.0.as_str();
     if topic != expected_topic || !crate::native_topic_policy::requires_mount_reply_publisher(topic.as_bytes()) {
         return None;

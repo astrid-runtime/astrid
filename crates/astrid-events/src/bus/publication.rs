@@ -32,6 +32,17 @@ pub(super) fn broadcast<E, G, Sender, R, Send>(
     send(sender, event)
 }
 
+/// Notify the synchronous registry with the same event and bus.
+pub(super) fn notify_observers<'event,'bus,E,Bus,Notify,Observed>(
+    event: &'event E, bus: &'bus Bus, notify: Notify,
+) -> (observed: Observed)
+    where Notify: FnOnce(&'event E,&'bus Bus) -> Observed,
+    requires notify.requires((event,bus)),
+    ensures notify.ensures((event,bus),observed),
+{
+    notify(event,bus)
+}
+
 /// Return the exact received event when the subscription accepts it.
 pub(super) fn matching_event<E, Match>(event: E, matches: Match) -> (out: Option<E>)
     where Match: FnOnce(&E) -> bool,

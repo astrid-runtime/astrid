@@ -483,7 +483,9 @@ impl EventBus {
         if let Some(observers) = native_observers {
             observers.notify(&event, self);
         }
-        self.registry.notify(&event, self);
+        publication::notify_observers(event.as_ref(), self, |published, bus| {
+            self.registry.notify(published, bus);
+        });
 
         drop(publish_guard);
 

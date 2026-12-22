@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart reply selection omits the observer's match",
+            Path("verification/hosted_mount_profile_invalidation.rs"),
+            lambda text: replace_once(
+                text,
+                "{ matches(exact) },",
+                "{ true },",
+            ),
+        ),
+        (
             "restart dequeuer bypasses binding the authenticated writer",
             Path("verification/hosted_mount_profile_invalidation.rs"),
             lambda text: replace_once(
