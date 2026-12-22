@@ -446,6 +446,24 @@ proof fn scanned_body_bytes(stream: Seq<u8>, start: int, row: Record,
     assert(stream.subrange(row.next as int-row.body.len(),row.next as int) =~= head.skip(72));
 }
 
+spec fn scanned_wal_result<M:crate::positional_read::Media>(
+    stable:&SyncedWal<M>,result:&(Vec<u8>,Vec<u8>,Vec<Captured>),
+    checksum:spec_fn(Seq<u8>)->[u8;32],digest:spec_fn(Seq<u8>)->[u8;32],
+) -> bool {
+    let d=stable.descriptor;
+    let (bytes,body,objects)=result;
+    &&& d.begin<d.offset
+    &&& d.offset as int+d.length<=stable.media.image().len()
+    &&& bytes@==stable.media.image().subrange(d.begin as int,d.offset as int+d.length)
+    &&& exists|rows:Seq<Record>,commit:Record,checked:CheckedMarker|
+        #[trigger] receipt(bytes@,0,u64::MAX,checksum,digest,bytes.len(),checked,rows,commit)
+        && checked.marker()==d.marker
+        && rows.last().next as int==d.offset as int-d.begin
+        && selected(rows,WalRecordKind::Root).len()==1
+        && selected(rows,WalRecordKind::Root)[0].body@==body@
+        && released_rows(objects@,selected(rows,WalRecordKind::Object),d.begin,stable.media.image())
+}
+
 /// Re-read a synced transaction after an earlier readback failure. The scanner
 /// authenticates the complete transaction before the carried marker is used.
 #[verifier::spinoff_prover]
@@ -461,19 +479,7 @@ fn scan_synced_wal<M:crate::positional_read::Media,H,F>(
             ==> v==(checksum@)(p@),
         forall|p:&[u8]| #[trigger] finish.requires((p,)),
         forall|p:&[u8],v:[u8;32]| #[trigger] finish.ensures((p,),v) ==> v==(digest@)(p@),
-    ensures out matches Some((bytes, body, objects)) ==> {
-        let d = stable.descriptor;
-        &&& d.begin < d.offset
-        &&& d.offset as int + d.length <= stable.media.image().len()
-        &&& bytes@ == stable.media.image().subrange(d.begin as int,d.offset as int+d.length)
-        &&& exists|rows:Seq<Record>, commit:Record, checked:CheckedMarker|
-            #[trigger] receipt(bytes@,0,u64::MAX,checksum@,digest@,bytes.len(),checked,rows,commit)
-            && checked.marker()==d.marker
-            && rows.last().next as int==d.offset as int-d.begin
-            && selected(rows,WalRecordKind::Root).len()==1
-            && selected(rows,WalRecordKind::Root)[0].body@==body@
-            && released_rows(objects@,selected(rows,WalRecordKind::Object),d.begin,stable.media.image())
-    },
+    ensures out matches Some(result) ==> scanned_wal_result(stable,&result,checksum@,digest@),
 {
     let descriptor = stable.descriptor;
     let (begin, end, marker) = descriptor.publication();
@@ -556,7 +562,9 @@ fn scan_synced_wal<M:crate::positional_read::Media,H,F>(
             assert(released_rows(objects@,selected(retained,WalRecordKind::Object),descriptor.begin,stable.media.image()));
         }
     }
-    Some((bytes, body, objects))
+    let result=(bytes,body,objects);
+    assert(scanned_wal_result(stable,&result,checksum@,digest@));
+    Some(result)
 }
 
 enum SealedWalError<M> {

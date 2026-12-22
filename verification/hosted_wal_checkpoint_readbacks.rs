@@ -69,6 +69,21 @@ fn release_matched_readbacks<M:crate::positional_read::Media,R,B>(
     )
 }
 
+spec fn checkpoint_root_readback(
+    bytes:&Vec<u8>,descriptor:Descriptor,image:Seq<u8>,journal:Seq<u8>,
+    checksum:spec_fn(Seq<u8>)->[u8;32],digest:spec_fn(Seq<u8>)->[u8;32],
+) -> bool {
+    &&& descriptor.begin<descriptor.offset
+    &&& descriptor.offset as int+descriptor.length<=image.len()
+    &&& bytes@==image.subrange(descriptor.begin as int,descriptor.offset as int+descriptor.length)
+    &&& exists|rows:Seq<Record>,commit:Record,checked:CheckedMarker|
+        #[trigger] receipt(bytes@,0,u64::MAX,checksum,digest,bytes.len(),checked,rows,commit)
+        && checked.marker()==descriptor.marker
+        && rows.last().next as int==descriptor.offset as int-descriptor.begin
+        && selected(rows,WalRecordKind::Root).len()==1
+        && selected(rows,WalRecordKind::Root)[0].body@==journal
+}
+
 /// Derive a descriptor's root bytes by scanning the reopened transaction,
 /// then compare those bytes with the prepared entry before accepting it.
 #[verifier::spinoff_prover]
@@ -102,5 +117,74 @@ fn scan_matching_checkpoint_root<M:crate::positional_read::Media,H,F>(
     assert(body@==prepared.binding().3@);
     Some(bytes)
 }
+
+/// Scan all prepared entries against one reopened image. Each result retains
+/// the transaction range validated for that position in the submitted batch.
+#[verifier::spinoff_prover]
+fn scan_checkpoint_batch<M:crate::positional_read::Media,R,B,H,F>(
+    stable:&[SyncedWal<M>],entries:&[CheckpointEntry<R,B>],
+    Ghost(target):Ghost<(int,Seq<u8>)>,Ghost(image):Ghost<Seq<u8>>,
+    chunk_size:usize,hash:H,checksum:Ghost<spec_fn(Seq<u8>)->[u8;32]>,
+    finish:F,digest:Ghost<spec_fn(Seq<u8>)->[u8;32]>,
+) -> (out:Option<Vec<(Descriptor,Vec<u8>)>>)
+    where H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,F:FnOnce(&[u8])->[u8;32]+Copy,
+    requires
+        forall|m:[u8;8],n:u64,p:&[u8]| #[trigger] hash.requires((m,n,p)),
+        forall|p:&[u8],v:[u8;32]| #[trigger] hash.ensures((physical::MAGIC,p.len() as u64,p),v)
+            ==> v==(checksum@)(p@),
+        forall|p:&[u8]| #[trigger] finish.requires((p,)),
+        forall|p:&[u8],v:[u8;32]| #[trigger] finish.ensures((p,),v) ==> v==(digest@)(p@),
+        forall|i:int| 0<=i<stable.len() ==> (#[trigger] stable@[i]).media.image()==image
+            && stable@[i].media.target()==target,
+    ensures out matches Some(rows) ==> stable.len()==entries.len() && rows.len()==entries.len()
+        && forall|i:int| 0<=i<rows.len() ==> {
+            let row=#[trigger] rows@[i];
+            &&& row.0==stable@[i].descriptor
+            &&& checkpoint_root_readback(
+                &row.1,row.0,image,entries@[i].prepared.0.binding().3@,checksum@,digest@,
+            )
+            &&& (i>0 ==> rows@[i-1].0.offset as int+rows@[i-1].0.length<=row.0.begin)
+        },
+{
+    if stable.len()!=entries.len() { return None; }
+    let mut rows:Vec<(Descriptor,Vec<u8>)>=Vec::with_capacity(entries.len());
+    let mut i=0;
+    let mut last_end=0u64;
+    while i<entries.len()
+        invariant i<=entries.len(),stable.len()==entries.len(),rows.len()==i,
+            forall|m:[u8;8],n:u64,p:&[u8]| #[trigger] hash.requires((m,n,p)),
+            forall|p:&[u8],v:[u8;32]| #[trigger] hash.ensures((physical::MAGIC,p.len() as u64,p),v)
+                ==> v==(checksum@)(p@),
+            forall|p:&[u8]| #[trigger] finish.requires((p,)),
+            forall|p:&[u8],v:[u8;32]| #[trigger] finish.ensures((p,),v) ==> v==(digest@)(p@),
+            forall|j:int| 0<=j<stable.len() ==> (#[trigger] stable@[j]).media.image()==image,
+            i>0 ==> last_end as int==rows@[i-1].0.offset as int+rows@[i-1].0.length,
+            forall|j:int| 0<=j<i ==> {
+                let row=#[trigger] rows@[j];
+                &&& row.0==stable@[j].descriptor
+                &&& checkpoint_root_readback(
+                    &row.1,row.0,image,entries@[j].prepared.0.binding().3@,checksum@,digest@,
+                )
+                &&& (j>0 ==> rows@[j-1].0.offset as int+rows@[j-1].0.length<=row.0.begin)
+            },
+        decreases entries.len()-i,
+    {
+        let current=&stable[i];
+        let descriptor=current.descriptor;
+        if descriptor.begin<last_end { return None; }
+        let end=descriptor.offset.checked_add(descriptor.length)?;
+        let bytes=scan_matching_checkpoint_root(
+            current,&entries[i].prepared.0,chunk_size,hash,checksum,finish,digest,
+        )?;
+        assert(checkpoint_root_readback(
+            &bytes,descriptor,image,entries@[i as int].prepared.0.binding().3@,checksum@,digest@,
+        ));
+        rows.push((descriptor,bytes));
+        last_end=end;
+        i+=1;
+    }
+    Some(rows)
+}
+
 
 }
