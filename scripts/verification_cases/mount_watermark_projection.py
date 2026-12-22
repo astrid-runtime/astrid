@@ -325,7 +325,11 @@ def defects():
             Path("verification/hosted_native_checkpoint.rs"),
             lambda text: replace_once(
                 text,
+                "        states[index+1][row.key]==(ack.binding().0.binding().0,row.loc.offset),\n"
+                "{\n"
                 "    let call=calls[index];",
+                "        states[index+1][row.key]==(ack.binding().0.binding().0,row.loc.offset),\n"
+                "{\n"
                 "    let call=calls[index-1];",
             ),
         ),
