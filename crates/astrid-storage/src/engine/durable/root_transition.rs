@@ -516,6 +516,20 @@ impl<P,R: Copy> PreparedRoot<P,R> {
     }
 }
 
+/// Apply an admitted checkpoint token to the root installed by this acknowledgement.
+#[cfg(not(target_family = "wasm"))]
+pub(super) fn publish_checkpoint<T,R,F:FnOnce(T,RootState)->Option<R>>(
+    token:Option<T>, replacement:RootState, publish:F,
+) -> (out:Option<R>)
+    requires token matches Some(admitted) ==> publish.requires((admitted,replacement)),
+    ensures match token {
+        None => out.is_none(),
+        Some(admitted) => publish.ensures((admitted,replacement),out),
+    },
+{
+    publish(token?,replacement)
+}
+
 #[cfg(not(target_family = "wasm"))]
 impl<P:Ord+Clone> PreparedRoot<P,RootState> {
     /// Acknowledge the same root installed in the writer and made visible.

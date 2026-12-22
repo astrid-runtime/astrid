@@ -293,7 +293,7 @@ fn replace_checkpoint_projection(
 fn checkpoint_gate_at_durable_acknowledgement(
     prepared:&crate::root_transition::PreparedRoot<u64,crate::RootState>,
     writer:&mut std::collections::BTreeMap<u64,crate::RootState>,
-    projection:&crate::memo_projection::Projection<u64>, commit:ObjectId,
+    projection:&crate::memo_projection::Projection<u64>, token:Option<ObjectId>,
     tree:Option<ObjectId>,certificate:u64,
 ) -> (out:(crate::commit_outcome::Acknowledged<()>,bool))
     requires vstd::std_specs::btree::btree_map_inv(old(writer)),
@@ -302,19 +302,25 @@ fn checkpoint_gate_at_durable_acknowledgement(
     ensures vstd::std_specs::btree::btree_map_inv(final(writer)),
         final(writer)@==old(writer)@.insert(prepared.binding().0,prepared.binding().2),
         out.0.binding().0.binding().0==prepared.binding().2,
-        out.1 == (prepared.binding().2.commit==commit && projection.tree==tree
-            && projection.boundary==Some(certificate)),
+        out.1 == (token matches Some(commit) && prepared.binding().2.commit==commit
+            && projection.tree==tree && projection.boundary==Some(certificate)),
 {
     let memo = |roots:&std::collections::BTreeMap<u64,crate::RootState>,
         owner:&u64, root:crate::RootState| -> (accepted:bool)
         requires root==prepared.binding().2, *owner==prepared.binding().0,
             roots@.get(*owner)==Some(root),
-        ensures accepted==(root.commit==commit && projection.tree==tree
-            && projection.boundary==Some(certificate)),
+        ensures accepted==(token matches Some(commit) && root.commit==commit
+            && projection.tree==tree && projection.boundary==Some(certificate)),
     {
-        crate::memo_projection::accepts_committed_checkpoint(root,commit,projection,tree,certificate,
-            |left:&u64,right:&u64| -> (same:bool) ensures same==(*left==*right), {*left==*right},
-        )
+        let publish = |commit:ObjectId,root:crate::RootState| -> (out:Option<()>)
+            ensures out.is_some() == (root.commit==commit && projection.tree==tree
+                && projection.boundary==Some(certificate)),
+        {
+            if crate::memo_projection::accepts_committed_checkpoint(root,commit,projection,tree,certificate,
+                |left:&u64,right:&u64| -> (same:bool) ensures same==(*left==*right), {*left==*right},
+            ) { Some(()) } else { None }
+        };
+        crate::root_transition::publish_checkpoint(token,root,publish).is_some()
     };
     prepared.acknowledge(writer,0,None::<()>,memo,|_,_,_|())
 }

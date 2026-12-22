@@ -611,10 +611,11 @@ where
             prepared.objects_inserted,
             publication,
             |_, _, replacement| {
-                prepared
-                    .kv_checkpoint_publication
-                    .take()
-                    .and_then(|publication| publication.try_publish(replacement))
+                super::root_transition::publish_checkpoint(
+                    prepared.kv_checkpoint_publication.take(),
+                    replacement,
+                    crate::kv::KvCheckpointPublication::try_publish,
+                )
             },
             |owner, replacement, _| self.published_roots.publish(owner, replacement),
         )
