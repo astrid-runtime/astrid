@@ -622,11 +622,13 @@ fn read_written_mount_revoke<'wire, Body: Copy, Decode, Write>(
 
 // Tie a successful client read to the event selected by the observer and
 // routed through the live registry.
-fn deliver_observed_mount_revoke<'wire, Payload, Bus, Receipt, Send, Notify, Registry: Copy, Route, Frame, Build, Encode, Body: Copy, Decode>(
+fn deliver_observed_mount_revoke<'wire, 'request, Payload, Bus, Receipt, Send, Notify, Registry: Copy, Route, Frame, Build, Encode, Decode, Serialize>(
     queue: &mut crate::native_delivery_queue::DeliveryQueue<SyncSocketEvent<Payload>>,
     observed: SyncSocketEvent<Payload>, offered: Ghost<SyncSocketEvent<Payload>>,
     bus: &Bus, publication_receipt: &Receipt, sequence: u64, send: &Send, notify: &Notify,
     registry: Option<Registry>, route: Route,
+    terminal: Ghost<(Option<&'request str>, Result<u128, String>, Option<()>)>,
+    serialize: &Serialize,
     topic: &str, configured: Option<u64>, owner: u128,
     client: &crate::native_recipient::Address<'_>,
     ahead: usize, charge: usize, slots: usize, budget: usize,
@@ -634,14 +636,18 @@ fn deliver_observed_mount_revoke<'wire, Payload, Bus, Receipt, Send, Notify, Reg
     captured: Option<&[u8; 32]>, current: Option<&[u8; 32]>, require_uid: bool,
     build: Build, encode: Encode, writes: &[MountWritePoll], flushes: &[MountFlushPoll],
     wire: &'wire [u8], chunks: &[&[u8]], limit: usize, expected_id: &str, decode: Decode,
-) -> (out: (Option<Body>, Ghost<bool>))
+) -> (out: (Option<Result<u128, &'wire str>>, Ghost<bool>))
     where Send: FnOnce(&Bus, &SyncSocketEvent<Payload>) -> Receipt,
         Notify: FnOnce(&SyncSocketEvent<Payload>, &Bus, &Receipt),
         Route: FnOnce(Registry, &SyncSocketEvent<Payload>) -> SyncSocketEvent<Payload>,
         Build: FnOnce(&String, &Payload, u128, Option<&Vec<u8>>, Option<u128>) -> Frame,
         Encode: FnOnce(Frame) -> Result<Vec<u8>, u8>,
-        Decode: FnOnce(&'wire [u8]) -> Result<(&'wire str, Option<&'wire str>, Body), ()>,
-    requires mount_reply_handoff(bus, offered@, observed, configured, sequence, send, notify, *publication_receipt),
+        Decode: FnOnce(&'wire [u8]) -> Result<(&'wire str, Option<&'wire str>, Result<u128, &'wire str>), ()>,
+        Serialize: FnOnce((Option<&'request str>, Result<u128, String>, Option<()>))
+            -> Result<Payload, ()>,
+    requires terminal@.0 == Some(expected_id), terminal@.2.is_none(),
+        serialize.ensures((terminal@,), Ok(offered@.body.1)),
+        mount_reply_handoff(bus, offered@, observed, configured, sequence, send, notify, *publication_receipt),
         vstd::utf8::encode_utf8(offered@.body.0@) == b"astrid.v1.admin.response.storage.mount.revoke"@,
         registry.is_some() ==> route.requires((registry.unwrap(), &observed)),
         forall|selected: SyncSocketEvent<Payload>|
@@ -655,12 +661,29 @@ fn deliver_observed_mount_revoke<'wire, Payload, Bus, Receipt, Send, Notify, Reg
             observed.body.5, Some(&observed.body.2), observed.recipient.0), frame)
             ==> encode.requires((frame,)),
         forall|body: &'wire [u8]| decode.requires((body,)),
+        forall|frame: Frame, encoded: Vec<u8>, body: &'wire [u8],
+               topic: &'wire str, echoed: Option<&'wire str>, decoded: Result<u128, &'wire str>|
+            #[trigger] build.ensures((&observed.body.0, &observed.body.1,
+                observed.body.5, Some(&observed.body.2), observed.recipient.0), frame)
+            && #[trigger] encode.ensures((frame,), Ok(encoded))
+            && body@ == encoded@
+            && #[trigger] decode.ensures((body,), Ok((topic, echoed, decoded)))
+            ==> match (decoded, terminal@.1) {
+                (Ok(actual), Ok(expected)) => actual == expected,
+                (Err(actual), Err(expected)) => actual@ == expected@,
+                _ => false,
+            },
     ensures out.1@ == (registry.is_some() && configured.is_some() && observed.stamp == configured),
         !out.1@ ==> out.0.is_none() && final(queue).contents() == old(queue).contents()
             && final(queue).retained() == old(queue).retained()
             && final(queue).terminal() == old(queue).terminal(),
         out.0 matches Some(reply) ==>
-        registry.is_some() && route.ensures((registry.unwrap(), &observed), observed) &&
+        (match (reply, terminal@.1) {
+            (Ok(actual), Ok(expected)) => actual == expected,
+            (Err(actual), Err(expected)) => actual@ == expected@,
+            _ => false,
+        })
+        && registry.is_some() && route.ensures((registry.unwrap(), &observed), observed) &&
         mount_reply_handoff(bus, offered@, observed, configured, sequence, send, notify, *publication_receipt)
         && observed.body.0@ == topic@ && configured.is_some() && observed.stamp == configured
         && observed.recipient.0 == Some(owner)

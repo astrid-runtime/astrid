@@ -341,6 +341,15 @@ def defects():
         ),
     )
     yield (
+        "native revoke client delivery changes the decoded mount ID",
+        Path("verification/hosted_mount_revoke_reply.rs"),
+        lambda text: replace_once(
+            text,
+            "    (reply, Ghost(true))",
+            "    (reply.map(|result| result.map(|id| id ^ 1)), Ghost(true))",
+        ),
+    )
+    yield (
         "native revoke serializer receives an envelope without its request ID",
         Path("verification/hosted_mount_revoke_reply.rs"),
         lambda text: replace_once(
