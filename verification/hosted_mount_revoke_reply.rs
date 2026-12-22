@@ -184,7 +184,7 @@ fn render_retirement_after_selected_stream_closes<Close>(
     close: Close, requested: u128, allocation: (u128, u64),
     listener: u64, listener_exit: &Result<(), ()>, endpoint: Option<crate::mount_retirement::EndpointAbsent<u64>>,
     current: Option<u64>, cleanup: Result<(), String>, removed: bool, absent: bool,
-    drain_error: String, replaced: String, removal_error: String, wrong_receipt: String, registry_guard: (u64, u64, String),
+    drain_error: String, replaced: String, removal_error: (String, String), wrong_receipt: String, registry_guard: (u64, u64, String),
 ) -> (reply: Result<u128, String>)
     where Close: FnOnce(u64) -> u64,
     requires callbacks.parts().0, old(connections).parts().0, old(connections).parts().1 > 0,
@@ -205,8 +205,10 @@ fn render_retirement_after_selected_stream_closes<Close>(
                 Some(other) if other != accepted.binding().1 => Err(replaced),
                 Some(_) => match cleanup {
                     Err(error) => Err(error),
-                    Ok(()) => if !removed || !absent {
-                        Err(removal_error)
+                    Ok(()) => if !removed {
+                        Err(removal_error.0)
+                    } else if !absent {
+                        Err(removal_error.1)
                     } else if requested == allocation.0 {
                         Ok(requested)
                     } else {

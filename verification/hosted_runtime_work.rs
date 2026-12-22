@@ -384,7 +384,7 @@ pub(super) fn native_mount_revocation_receipt<I, V>(
 {
     native_mount_revocation_receipt_under_guard(
         callbacks, connections, callback_matches, connection_matches, endpoint_matches,
-        id, lease, listener, exit, current, drain_error, replaced, cleanup, removed, absent, removal_error,
+        id, lease, listener, exit, current, drain_error, replaced, cleanup, removed, absent, (removal_error.clone(), removal_error),
         (lease, lease, String::new()),
     )
 }
@@ -393,7 +393,7 @@ pub(super) fn native_mount_revocation_receipt_under_guard<I, V>(
     callbacks: &State, connections: &State, callback_matches: bool, connection_matches: bool,
     endpoint_matches: bool,
     id: I, lease: u64, listener: u64, exit: &Result<V, ()>, current: Option<u64>,
-    drain_error: String, replaced: String, cleanup: Result<(), String>, removed: bool, absent: bool, removal_error: String,
+    drain_error: String, replaced: String, cleanup: Result<(), String>, removed: bool, absent: bool, removal_error: (String, String),
     registry_guard: (u64, u64, String),
 ) -> (receipt: Result<I, String>)
     ensures receipt == if callbacks.parts() != (true, 0usize) || connections.parts() != (true, 0usize)
@@ -403,7 +403,7 @@ pub(super) fn native_mount_revocation_receipt_under_guard<I, V>(
             Some(other) if other != lease => Err(replaced),
             Some(_) => match cleanup {
                 Err(error) => Err(error),
-                Ok(()) => if removed && absent { Ok(id) } else { Err(removal_error) },
+                Ok(()) => if !removed { Err(removal_error.0) } else if !absent { Err(removal_error.1) } else { Ok(id) },
             },
         }
     },
@@ -438,11 +438,11 @@ pub(super) fn native_mount_revocation_receipt_under_guard<I, V>(
                     Some(other) if other != lease => Err(replaced),
                     Some(_) => match cleanup {
                         Err(error) => Err(error),
-                        Ok(()) => if removed && absent { Ok(id) } else { Err(removal_error) },
+                        Ok(()) => if !removed { Err(removal_error.0) } else if !absent { Err(removal_error.1) } else { Ok(id) },
                     },
                 } },
         {
-            acknowledged_mount_registry_cleanup(selected,current,replaced,cleanup,removed,absent,removal_error,registry_guard)
+            acknowledged_mount_registry_cleanup_with_refusals(selected,current,replaced,cleanup,removed,absent,removal_error,registry_guard)
         },
     )
 }
@@ -458,6 +458,25 @@ pub(super) fn acknowledged_mount_registry_cleanup<I>(
         Some(_) => match cleanup {
             Err(error) => Err(error),
             Ok(()) => if removed && absent {Ok(selected.0)} else {Err(removal_error)},
+        },
+    } },
+{
+    acknowledged_mount_registry_cleanup_with_refusals(
+        selected,current,replaced,cleanup,removed,absent,
+        (removal_error.clone(),removal_error),registry_guard,
+    )
+}
+
+pub(super) fn acknowledged_mount_registry_cleanup_with_refusals<I>(
+    selected:(I,u64),current:Option<u64>,replaced:String,cleanup:Result<(),String>,
+    removed:bool,absent:bool,removal_error:(String,String),registry_guard:(u64,u64,String),
+) -> (out:Result<I,String>)
+    ensures out == if registry_guard.0 != registry_guard.1 {Err(registry_guard.2)} else { match current {
+        None => Ok(selected.0),
+        Some(other) if other != selected.1 => Err(replaced),
+        Some(_) => match cleanup {
+            Err(error) => Err(error),
+            Ok(()) => if !removed {Err(removal_error.0)} else if !absent {Err(removal_error.1)} else {Ok(selected.0)},
         },
     } },
 {
@@ -482,7 +501,7 @@ pub(super) fn acknowledged_mount_registry_cleanup<I>(
     { cleanup };
     let remove = |table: &u64, guard: &u64, receipt_id: &I, selected: &u64| -> (out: Result<(), String>)
         requires *table == registry, *guard == registry, (*receipt_id, *selected) == (id, lease),
-        ensures match out { Ok(()) => removed && absent, Err(error) => !(removed && absent) && error == expected_error }
+        ensures match out { Ok(()) => removed && absent, Err(error) => if !removed { error == expected_error.0 } else { !absent && error == expected_error.1 } }
     {
         confirm_locked_registry_retirement(
             table, guard, receipt_id, selected,
@@ -494,8 +513,8 @@ pub(super) fn acknowledged_mount_registry_cleanup<I>(
                 requires *table == registry, *guard == registry, *key == id,
                 ensures observed == absent,
             { absent },
-            || -> (error: String) ensures error == expected_error { removal_error.clone() },
-            || -> (error: String) ensures error == expected_error { removal_error.clone() },
+            || -> (error: String) ensures error == expected_error.0 { removal_error.0 },
+            || -> (error: String) ensures error == expected_error.1 { removal_error.1 },
         )
     };
     let owns = crate::mount_reservation::owns_registry_guard(

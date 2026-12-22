@@ -185,6 +185,18 @@ def defects():
         Path("verification/hosted_mount_revoke_reply.rs"),
     )
     yield (
+        "native revoke confuses a failed removal with retained registration",
+        Path("verification/hosted_runtime_work.rs"),
+        lambda text: replace_once(
+            text,
+            "            || -> (error: String) ensures error == expected_error.0 { removal_error.0 },\n"
+            "            || -> (error: String) ensures error == expected_error.1 { removal_error.1 },",
+            "            || -> (error: String) ensures error == expected_error.1 { removal_error.1 },\n"
+            "            || -> (error: String) ensures error == expected_error.0 { removal_error.0 },",
+        ),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
         "native revoke confirms removal on a different registry",
         Path("verification/hosted_runtime_work.rs"),
         lambda text: replace_once(
@@ -199,8 +211,8 @@ def defects():
         Path("verification/hosted_runtime_work.rs"),
         lambda text: replace_once(
             text,
-            "            acknowledged_mount_registry_cleanup(selected,current,replaced,cleanup,removed,absent,removal_error,registry_guard)",
-            "            acknowledged_mount_registry_cleanup(selected,current,replaced,cleanup,removed,absent,removal_error,(lease,lease,String::new()))",
+            "            acknowledged_mount_registry_cleanup_with_refusals(selected,current,replaced,cleanup,removed,absent,removal_error,registry_guard)",
+            "            acknowledged_mount_registry_cleanup_with_refusals(selected,current,replaced,cleanup,removed,absent,removal_error,(lease,lease,String::new()))",
         ),
         Path("verification/hosted_runtime_work.rs"),
     )

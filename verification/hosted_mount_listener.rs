@@ -942,7 +942,7 @@ pub(super) fn retire_after_closing_selected_mount_reply<Close>(
     callback_lease: u64, connection_lease: u64,
     listener: u64, listener_exit: &Result<(), ()>, endpoint_matches: bool,
     current: Option<u64>, cleanup: Result<(), String>, removed: bool, absent: bool,
-    drain_error: String, replaced: String, removal_error: String, registry_guard: (u64, u64, String),
+    drain_error: String, replaced: String, removal_error: (String, String), registry_guard: (u64, u64, String),
 ) -> (receipt: Result<u128, String>)
     where Close: FnOnce(u64) -> u64,
     requires
@@ -968,7 +968,7 @@ pub(super) fn retire_after_closing_selected_mount_reply<Close>(
                 Some(other) if other != accepted.binding().1 => Err(replaced),
                 Some(_) => match cleanup {
                     Err(error) => Err(error),
-                    Ok(()) => if removed && absent { Ok(id) } else { Err(removal_error) },
+                    Ok(()) => if !removed { Err(removal_error.0) } else if !absent { Err(removal_error.1) } else { Ok(id) },
                 },
             }
         },
