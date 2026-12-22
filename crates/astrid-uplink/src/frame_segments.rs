@@ -28,6 +28,25 @@ pub(super) fn encode_wire_frame<'a, Message, Frame, Bytes, Error, Project, Encod
     encoded
 }
 
+/// Preserve an already-serialized payload, using the fallback for typed payloads.
+pub(super) fn select_wire_payload<Raw, Payload, Error, Preserve, Fallback>(
+    raw: Option<Raw>, preserve: Preserve, fallback: Fallback,
+) -> (out: Result<Payload, Error>)
+    where Preserve: FnOnce(Raw) -> Payload, Fallback: FnOnce() -> Result<Payload, Error>,
+    requires
+        raw matches Some(value) ==> preserve.requires((value,)),
+        raw.is_none() ==> fallback.requires(()),
+    ensures match raw {
+        Some(value) => out matches Ok(payload) && preserve.ensures((value,), payload),
+        None => fallback.ensures((), out),
+    },
+{
+    match raw {
+        Some(value) => Ok(preserve(value)),
+        None => fallback(),
+    }
+}
+
 /// Fields carried from an admitted IPC message to the native wire object.
 pub(super) struct WireFields<Topic, Payload, Source, Principal, Owner> {
     pub topic: Topic,

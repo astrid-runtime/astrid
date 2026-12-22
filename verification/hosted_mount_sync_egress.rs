@@ -174,8 +174,13 @@ fn deliver_observed_sync_reply<Payload, Frame, Bus, Receipt, Notify, Observe, Ma
             && build.ensures((&event.body.0, &event.body.1, event.body.5,
                 Some(&event.body.2), event.recipient.0), frame),
     {
+        let payload = crate::native_frame_segments::select_wire_payload(
+            Some(&event.body.1),
+            |raw: &Payload| -> (preserved: &Payload) ensures preserved == raw { raw },
+            || -> (fallback: Result<&Payload, u8>) requires false { Err(0) },
+        )?;
         let fields = crate::native_frame_segments::wire_fields(
-            &event.body.0, &event.body.1, event.body.5,
+            &event.body.0, payload, event.body.5,
             Some(&event.body.2), event.recipient.0,
         );
         Ok(crate::native_frame_segments::build_wire_object(fields, build))

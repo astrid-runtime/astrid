@@ -926,16 +926,18 @@ pub(super) async fn write_message(
 fn message_frame(message: &IpcMessage) -> std::io::Result<serde_json::Value> {
     // Kernel management publishes an already-serialized JSON value. Keep
     // that same value in the wire envelope until the final frame encoding.
-    let payload = match &message.payload {
-        IpcPayload::RawJson(value) => value.clone(),
-        payload => {
-            let bytes = payload.to_guest_bytes().map_err(|error| {
-                std::io::Error::other(format!("serialize IPC payload: {error}"))
-            })?;
-            serde_json::from_slice(&bytes)
-                .map_err(|error| std::io::Error::other(format!("decode IPC payload: {error}")))?
-        },
+    let raw = match &message.payload {
+        IpcPayload::RawJson(value) => Some(value),
+        _ => None,
     };
+    let payload = crate::frame_segments::select_wire_payload(raw, Clone::clone, || {
+        let bytes = message
+            .payload
+            .to_guest_bytes()
+            .map_err(|error| std::io::Error::other(format!("serialize IPC payload: {error}")))?;
+        serde_json::from_slice(&bytes)
+            .map_err(|error| std::io::Error::other(format!("decode IPC payload: {error}")))
+    })?;
     let fields = crate::frame_segments::wire_fields(
         &message.topic,
         payload,

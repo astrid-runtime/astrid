@@ -575,14 +575,24 @@ def consumer_defects():
         Path("verification/hosted_mount_sync_worker.rs"),
     )
     yield (
+        "native wire payload discards the existing JSON value",
+        Path("crates/astrid-uplink/src/frame_segments.rs"),
+        lambda source: replace_once(
+            source,
+            "        Some(value) => Ok(preserve(value)),",
+            "        Some(_) => fallback(),",
+        ),
+        Path("crates/astrid-uplink/src/frame_segments.rs"),
+    )
+    yield (
         "sync wire projection loses the queued event source",
         Path("verification/hosted_mount_sync_egress.rs"),
         lambda source: replace_once(
             source,
-            "            &event.body.0, &event.body.1, event.body.5,\n"
+            "            &event.body.0, payload, event.body.5,\n"
             "            Some(&event.body.2), event.recipient.0,\n"
             "        );",
-            "            &event.body.0, &event.body.1, 0,\n"
+            "            &event.body.0, payload, 0,\n"
             "            Some(&event.body.2), event.recipient.0,\n"
             "        );",
         ),
