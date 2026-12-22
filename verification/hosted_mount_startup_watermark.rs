@@ -374,19 +374,16 @@ proof fn replay_suffix_keeps_slot<C>(
     }
 }
 
-/// When the collector and replay use this same chain, the final overlay
-/// agrees in all three cases: untouched key, deleted key, or inline value.
-#[verifier::spinoff_prover]
-proof fn replayed_chain_matches_collected_watermark<C>(
+spec fn accounted_watermark_chain<C>(
     steps:Seq<crate::delta_chain::Step>,states:Seq<ReplayCursor<C>>,tree:Option<crate::ObjectId>,
     checkpoint:spec_fn(Option<crate::ObjectId>,Seq<u8>,Option<Vec<u8>>)->bool,
     replacement:spec_fn(crate::checkpoint_value::ValueSlot,Vec<u8>)->bool,
     newest:Option<(int,int)>,
-)
-    requires states.len()==steps.len()+1, states[0].1.is_empty_snapshot(),
-        forall|i:int| 0<=i<steps.len() ==> (#[trigger] states[i]).1.accounted_batch(
-            (states[i].0,states[i].2),tree,steps[steps.len()-1-i].mutations@,states[i+1],checkpoint,replacement),
-        match newest {
+) -> bool {
+    &&& states.len()==steps.len()+1 && states[0].1.is_empty_snapshot()
+        &&& forall|i:int| 0<=i<steps.len() ==> (#[trigger] states[i]).1.accounted_batch(
+            (states[i].0,states[i].2),tree,steps[steps.len()-1-i].mutations@,states[i+1],checkpoint,replacement)
+        &&& match newest {
             None => forall|i:int,j:int| 0<=i<steps.len() && 0<=j<steps[i].mutations.len()
                 ==> (#[trigger] steps[i].mutations@[j]).key@!=crate::hosted_mount_generation::mount_watermark_address(),
             Some((i,j)) => {
@@ -399,7 +396,19 @@ proof fn replayed_chain_matches_collected_watermark<C>(
                 &&& (steps[i].mutations@[j].value matches Some(slot) ==> slot is Inline
                     && forall|bytes:Vec<u8>| #[trigger] replacement(slot,bytes) ==> bytes@==slot->Inline_0@)
             },
-        },
+        }
+}
+
+/// When the collector and replay use this same chain, the final overlay
+/// agrees in all three cases: untouched key, deleted key, or inline value.
+#[verifier::spinoff_prover]
+proof fn replayed_chain_matches_collected_watermark<C>(
+    steps:Seq<crate::delta_chain::Step>,states:Seq<ReplayCursor<C>>,tree:Option<crate::ObjectId>,
+    checkpoint:spec_fn(Option<crate::ObjectId>,Seq<u8>,Option<Vec<u8>>)->bool,
+    replacement:spec_fn(crate::checkpoint_value::ValueSlot,Vec<u8>)->bool,
+    newest:Option<(int,int)>,
+)
+    requires accounted_watermark_chain(steps,states,tree,checkpoint,replacement,newest),
     ensures crate::checkpoint_fold::chain_slots(steps).get(crate::hosted_mount_generation::mount_watermark_address())
         == replay_slot(&states.last().1,crate::hosted_mount_generation::mount_watermark_address()),
 {
@@ -421,6 +430,37 @@ proof fn replayed_chain_matches_collected_watermark<C>(
             replay_suffix_keeps_slot(steps,states,tree,(start+1) as nat,n,key,checkpoint,replacement);
         },
     }
+}
+
+/// Fold the actual collector's selected slot using the byte result derived
+/// from replay. Keep the prior checkpoint row if no delta wrote this key.
+#[verifier::spinoff_prover]
+fn fold_replayed_system_watermark<C>(
+    entries:&mut std::collections::BTreeMap<Vec<u8>,crate::checkpoint_value::ValueSlot>,
+    key:Vec<u8>,update:Option<Option<crate::checkpoint_value::ValueSlot>>,
+    Ghost(base):Ghost<Option<Seq<u8>>>,
+    Ghost(steps):Ghost<Seq<crate::delta_chain::Step>>,Ghost(states):Ghost<Seq<ReplayCursor<C>>>,
+    Ghost(tree):Ghost<Option<crate::ObjectId>>,
+    Ghost(checkpoint):Ghost<spec_fn(Option<crate::ObjectId>,Seq<u8>,Option<Vec<u8>>)->bool>,
+    Ghost(replacement):Ghost<spec_fn(crate::checkpoint_value::ValueSlot,Vec<u8>)->bool>,
+    Ghost(newest):Ghost<Option<(int,int)>>,
+    overlay:&crate::overlay::OverlayMap,
+)
+    requires
+        accounted_watermark_chain(steps,states,tree,checkpoint,replacement,newest),
+        *overlay==states.last().1,
+        update.deep_view()==crate::checkpoint_fold::chain_slots(steps).get(key@),
+        vstd::std_specs::btree::btree_map_inv(old(entries)),
+        vstd::laws_cmp::obeys_cmp::<Vec<u8>>(),vstd::laws_cmp::obeys_cmp_deep_eq::<Vec<u8>>(),
+        key@==crate::hosted_mount_generation::mount_watermark_address(),
+        old(entries).deep_view().get(key@)==match base { Some(bytes)=>Some(Ok(bytes)),None=>None },
+    ensures final(entries).deep_view().get(key@)==match
+        crate::hosted_mount_generation::projected_watermark(overlay,base) {
+            Some(bytes)=>Some(Ok(bytes)),None=>None,
+        },
+{
+    proof { replayed_chain_matches_collected_watermark(steps,states,tree,checkpoint,replacement,newest); }
+    fold_system_watermark_projection(entries,overlay,key,update,Ghost(base));
 }
 
 }
