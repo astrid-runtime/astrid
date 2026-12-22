@@ -215,8 +215,12 @@ fn render_retirement_after_selected_stream_closes<Close>(
         reply.is_ok() ==> requested == allocation.0 && endpoint_matches
             && close.ensures((accepted.binding().0,), accepted.binding().0),
 {
+    let (id, selected) = crate::mount_retirement::retirement_subject(
+        &allocation,
+        |lease: &(u128, u64)| -> (id: u128) ensures id == lease.0 { lease.0 },
+    );
     let retired = crate::hosted_mount_listener::retire_after_closing_selected_mount_reply(
-        callbacks, connections, accepted, close, allocation.0, allocation.1, allocation.1,
+        callbacks, connections, accepted, close, id, selected.1, selected.1,
         listener, listener_exit, endpoint_matches, current, cleanup, removed, absent,
         drain_error, replaced, removal_error,
     );

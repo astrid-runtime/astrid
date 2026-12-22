@@ -121,7 +121,8 @@ pub(super) fn remove_retired_lease(
     state: &Arc<StorageMountLeaseState>,
     drained: MountDrain<'_>,
 ) -> Result<MountRevocation, String> {
-    let subject = (state.issued.scope.id, state);
+    let subject =
+        lease_authority::retirement::retirement_subject(state, |selected| selected.issued.scope.id);
     let reject = || "mount retirement received drain evidence for another lease".to_owned();
     let retire = |(id, selected)| remove_drained_lease(kernel, id, selected);
     #[cfg(any(unix, windows))]

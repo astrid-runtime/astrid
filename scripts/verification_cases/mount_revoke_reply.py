@@ -179,8 +179,8 @@ def defects():
         Path("verification/hosted_mount_revoke_reply.rs"),
         lambda text: replace_once(
             text,
-            "        callbacks, connections, accepted, close, allocation.0, allocation.1, allocation.1,",
-            "        callbacks, connections, accepted, close, requested, allocation.1, allocation.1,",
+            "        callbacks, connections, accepted, close, id, selected.1, selected.1,",
+            "        callbacks, connections, accepted, close, requested, selected.1, selected.1,",
         ),
         Path("verification/hosted_mount_revoke_reply.rs"),
     )

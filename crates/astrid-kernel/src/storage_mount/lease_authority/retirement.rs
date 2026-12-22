@@ -56,6 +56,17 @@ pub(crate) fn select_drain_gates<'a,L,C,D,Callbacks,Connections>(
 {
     (callbacks(lease),connections(lease))
 }
+/// Bind retirement to the mount ID read from the selected lease.
+pub(crate) fn retirement_subject<'a, Lease, Id, Identify>(
+    lease: &'a Lease, identify: Identify,
+) -> (subject: (Id, &'a Lease))
+    where Identify: FnOnce(&'a Lease) -> Id,
+    requires identify.requires((lease,)),
+    ensures subject.1 == lease, identify.ensures((lease,), subject.0),
+{
+    (identify(lease), lease)
+}
+
 /// Observe only the receiver selected for the lease carried into the wait.
 #[cfg(any(unix, windows, verus_keep_ghost))]
 pub(crate) fn select_listener_exit<L, R, Select>(lease: &L, select: Select)
