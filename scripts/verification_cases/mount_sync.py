@@ -575,6 +575,17 @@ def consumer_defects():
         Path("verification/hosted_mount_sync_worker.rs"),
     )
     yield (
+        "sync delivery substitutes an event at the observer handoff",
+        Path("verification/hosted_mount_sync_egress.rs"),
+        lambda source: replace_once(
+            source,
+            "    let observed = observe(receipt)?;",
+            "    let mut observed = observe(receipt)?;\n"
+            "    observed.sequence ^= 1;",
+        ),
+        Path("verification/hosted_mount_sync_egress.rs"),
+    )
+    yield (
         "sync FIFO delivery substitutes a different event before encoding",
         Path("verification/hosted_mount_sync_egress.rs"),
         lambda source: replace_once(

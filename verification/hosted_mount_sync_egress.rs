@@ -114,39 +114,48 @@ fn publish_serialized_sync_to_kernel_bus<Payload, Bus, Guard, Receipt, Error, En
     serialized
 }
 
-fn deliver_observed_sync_reply<Payload, Frame, Match, Project, Encode>(
+fn deliver_observed_sync_reply<Payload, Frame, Bus, Receipt, Notify, Observe, Match, Project, Encode>(
     queue: &mut DeliveryQueue<SyncSocketEvent<Payload>>,
-    observed: SyncSocketEvent<Payload>, publisher: Option<u64>, owner: u128,
+    Ghost(published): Ghost<SyncSocketEvent<Payload>>, bus: &Bus, receipt: &Receipt,
+    notify: &Notify, observe: Observe, publisher: Option<u64>, owner: u128,
     client: &crate::native_recipient::Address<'_>,
     matches: Match, ahead: usize, charge: usize, slots: usize, budget: usize,
     schedule: &[bool], arrivals: Vec<(SyncSocketEvent<Payload>, usize, bool)>,
     captured: Option<&[u8; 32]>, current: Option<&[u8; 32]>, require_uid: bool,
     project: Project, encode: Encode, writes: &[MountWritePoll], flushes: &[MountFlushPoll],
 ) -> (delivery: Option<(Vec<u8>, usize, usize)>)
-    where Match: FnOnce(&SyncSocketEvent<Payload>) -> bool,
+    where Notify: FnOnce(&SyncSocketEvent<Payload>, &Bus),
+        Observe: FnOnce(&Receipt) -> Option<SyncSocketEvent<Payload>>,
+        Match: FnOnce(&SyncSocketEvent<Payload>) -> bool,
         Project: FnOnce(&SyncSocketEvent<Payload>) -> Result<Frame, u8>,
         Encode: FnOnce(Frame) -> Result<Vec<u8>, u8>,
     requires old(queue).contents().len() == ahead, ahead < usize::MAX,
-        matches.requires((&observed,)), project.requires((&observed,)),
-        forall|frame: Frame| #[trigger] project.ensures((&observed,), Ok(frame))
+        notify.ensures((&published, bus), ()), observe.requires((receipt,)),
+        forall|event: SyncSocketEvent<Payload>| #[trigger] observe.ensures((receipt,), Some(event))
+            ==> event == published,
+        matches.requires((&published,)), project.requires((&published,)),
+        forall|frame: Frame| #[trigger] project.ensures((&published,), Ok(frame))
             ==> encode.requires((frame,)),
     ensures delivery matches Some((bytes, used, flushed)) ==>
-        observed.body.0@ == "astrid.v1.admin.response.storage.mount.sync"@
-        && !final(queue).terminal() && sync_queue_recipient(observed, client)
-        && publisher.is_some() && observed.stamp == publisher
-        && observed.recipient.0 == Some(owner)
+        notify.ensures((&published, bus), ()) && observe.ensures((receipt,), Some(published))
+        && published.body.0@ == "astrid.v1.admin.response.storage.mount.sync"@
+        && !final(queue).terminal() && sync_queue_recipient(published, client)
+        && publisher.is_some() && published.stamp == publisher
+        && published.recipient.0 == Some(owner)
         && (match captured {
             Some(uid) => (current matches Some(live) && live@ == uid@)
-                && (observed.recipient.1 matches Some(target) ==> target@ == uid@),
-            None => !require_uid && observed.recipient.1.is_none(),
+                && (published.recipient.1 matches Some(target) ==> target@ == uid@),
+            None => !require_uid && published.recipient.1.is_none(),
         })
-        && (exists|frame: Frame| #[trigger] project.ensures((&observed,), Ok(frame))
+        && (exists|frame: Frame| #[trigger] project.ensures((&published,), Ok(frame))
             && #[trigger] encode.ensures((frame,), Ok(bytes)))
         && write_prefix_authorized(writes@, used as int)
         && write_prefix_segment_bounded(writes@, used as int, bytes@.len() as int + 4)
         && write_prefix_bytes(writes@, used as int) == bytes@.len() + 4
         && flush_completed(flushes@, flushed as int),
 {
+    let observed = observe(receipt)?;
+    assert(observed == published);
     let dequeued = enqueue_selected_sync_reply(
         queue, observed, publisher, owner, matches, client,
         ahead, charge, slots, budget, schedule, arrivals,
