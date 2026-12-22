@@ -570,12 +570,9 @@ fn render_sync_reply_for_the_requested_mount(
         Err(_) => Err(2),
     },
 {
-    let worker = crate::mount_retirement::joined_worker_result(
-        joined, |_: u8| -> (error: u8) ensures error == 2 { 2 },
-    );
-    let receipt = crate::mount_shutdown::check_retirement(
-        &requested, worker,
-        |id: &u128| -> (subject: u128) ensures subject == *id { *id },
+    let receipt = crate::mount_shutdown::finish_sync_join(
+        &requested, joined,
+        |_: u8| -> (error: u8) ensures error == 2 { 2 },
         || -> (error: u8) ensures error == 1 { 1 },
     );
     crate::mount_retirement::render_management_result(

@@ -7,6 +7,17 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "mount sync acknowledges a receipt for a different mount",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
+        lambda source: replace_once(
+            source,
+            "    check_retirement(expected,receipt,\n"
+            "        |id:&I| -> (observed:I) ensures observed==*id, { *id },mismatch)",
+            "    receipt",
+        ),
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
+    )
+    yield (
         "mount sync accepts a queued backing from another allocation",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
         lambda source: replace_once(

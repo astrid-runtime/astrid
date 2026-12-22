@@ -1,4 +1,8 @@
 //! Seal the complete mount snapshot before handing it to async retirement.
+#[cfg(not(verus_keep_ghost))]
+use super::retirement::joined_worker_result;
+#[cfg(verus_keep_ghost)]
+use crate::mount_retirement::joined_worker_result;
 #[cfg(any(not(target_family = "wasm"), verus_keep_ghost))]
 use std::collections::HashSet;
 use vstd::prelude::*;
@@ -43,6 +47,26 @@ pub(crate) fn check_retirement<I: Eq, R, E, Subject: FnOnce(&R) -> I, Mismatch: 
     proof { reveal(vstd::laws_eq::obeys_concrete_eq); }
     let value = receipt?;
     if I::eq(&subject(&value), expected) { Ok(value) } else { Err(mismatch()) }
+}
+
+/// A sync response preserves a worker error and admits only the requested ID.
+pub(crate) fn finish_sync_join<I:Eq+Copy,E,J,Failed,Mismatch>(
+    expected:&I,joined:Result<Result<I,E>,J>,failed:Failed,mismatch:Mismatch,
+) -> (out:Result<I,E>)
+    where Failed:FnOnce(J)->E,Mismatch:FnOnce()->E,
+    requires vstd::laws_eq::obeys_concrete_eq::<I>(),
+        joined matches Err(error) ==> failed.requires((error,)),
+        joined matches Ok(Ok(id)) && id != *expected ==> mismatch.requires(()),
+    ensures match joined {
+        Ok(Ok(id)) if id==*expected => out==Ok(id),
+        Ok(Ok(_)) => out matches Err(error) && mismatch.ensures((),error),
+        Ok(Err(error)) => out==Err(error),
+        Err(error) => out matches Err(ref refusal) && failed.ensures((error,),*refusal),
+    },
+{
+    let receipt=joined_worker_result(joined,failed);
+    check_retirement(expected,receipt,
+        |id:&I| -> (observed:I) ensures observed==*id, { *id },mismatch)
 }
 
 /// Authorize only the exact lease carried by the requested live registry row.
