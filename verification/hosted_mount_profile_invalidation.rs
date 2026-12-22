@@ -419,6 +419,105 @@ pub(in crate) fn publish_selected_restart_refusal<Payload,Error,Encode,Offer>(
     sent
 }
 
+pub(crate) type RestartBusEvent<Payload> =
+    crate::hosted_mount_revoke_reply::MountReplyEvent<RestartReplyEvent<Payload>,()>;
+
+pub(crate) open spec fn restart_bus_offer<Payload,Bus,Receipt,Send>(
+    bus: &Bus, event: RestartReplyEvent<Payload>, configured: Option<u64>,
+    sequence: u64, send: Send,
+) -> bool
+    where Send: FnOnce(&Bus,RestartBusEvent<Payload>) -> Receipt,
+{
+    exists|queued: RestartBusEvent<Payload>, receipt: Receipt|
+        #[trigger] send.ensures((bus,queued),receipt)
+        && queued.body == event && queued.stamp == configured && queued.sequence == sequence
+}
+
+pub(crate) fn offer_restart_event<Payload,Bus,Guard,Receipt,Send>(
+    bus: &Bus, event: RestartReplyEvent<Payload>, configured: Option<u64>, publisher: u64,
+    public_transport: bool, guard: Option<Guard>, sequence: u64, send: Send,
+) -> (accepted: bool)
+    where Send: FnOnce(&Bus,RestartBusEvent<Payload>) -> Receipt,
+    requires forall|event: RestartBusEvent<Payload>| send.requires((bus,event)),
+    ensures accepted == (configured == Some(publisher) && public_transport && guard.is_some()),
+        accepted ==> restart_bus_offer(bus,event,configured,sequence,send),
+{
+    use crate::hosted_mount_revoke_reply::{MountReplyEvent,broadcast_explicit_mount_reply};
+    let offered = MountReplyEvent { body: event, recipient: (), stamp: None, sequence: 0 };
+    let (receipt,Ghost(queued)) = broadcast_explicit_mount_reply(
+        bus,offered,configured,publisher,public_transport,guard,sequence,send,
+    );
+    proof {
+        if receipt.is_some() && queued.is_some() {
+            let result = receipt->Some_0;
+            let enqueued = queued->Some_0;
+            assert(restart_bus_offer(bus,event,configured,sequence,send)) by {
+                assert(send.ensures((bus,enqueued),result));
+            }
+        }
+    }
+    receipt.is_some()
+}
+
+pub(crate) open spec fn restart_refusal_bus_publication<Payload,Error,Encode,Bus,Receipt,Send>(
+    decoded: Result<(RestartMountOperation,u128,Option<&str>),u8>, denied: u8,
+    recipient: super::RestartReplyRecipient, encode: Encode, sent: bool,
+    bus: &Bus, configured: Option<u64>, sequence: u64, send: Send,
+) -> bool
+    where Encode: FnOnce((Option<String>,Result<u64,u8>,Option<()>)) -> Result<Payload,Error>,
+        Send: FnOnce(&Bus,RestartBusEvent<Payload>) -> Receipt,
+{
+    exists|reply: super::RestartTerminalReply| #[trigger] restart_reply_for(decoded,denied,reply)
+        && reply.2 == recipient && if sent {
+            exists|payload: Payload| #[trigger] encode.ensures((reply.1,),Ok(payload))
+                && restart_bus_offer(bus,(reply.0,payload,recipient),configured,sequence,send)
+        } else {
+            exists|error: Error| #[trigger] encode.ensures((reply.1,),Err(error))
+        }
+}
+
+pub(crate) fn broadcast_selected_restart_refusal<Payload,Error,Encode,Bus,Guard,Receipt,Send>(
+    reply: super::RestartTerminalReply,
+    Ghost(decoded): Ghost<Result<(RestartMountOperation,u128,Option<&str>),u8>>, Ghost(denied): Ghost<u8>,
+    encode: Encode, bus: &Bus, route: (Option<u64>,u64,bool,Option<Guard>,u64), send: Send,
+) -> (sent: bool)
+    where Encode: FnOnce((Option<String>,Result<u64,u8>,Option<()>)) -> Result<Payload,Error>,
+        Send: FnOnce(&Bus,RestartBusEvent<Payload>) -> Receipt,
+    requires restart_reply_for(decoded,denied,reply), encode.requires((reply.1,)),
+        forall|event: RestartBusEvent<Payload>| send.requires((bus,event)),
+    ensures route.0 == Some(route.1) && route.2 && route.3.is_some()
+        ==> restart_refusal_bus_publication(decoded,denied,reply.2,encode,sent,bus,route.0,route.4,send),
+{
+    let (configured,publisher,public_transport,guard,sequence) = route;
+    let offer = |event: RestartReplyEvent<Payload>|
+        ensures configured == Some(publisher) && public_transport && guard.is_some()
+            ==> restart_bus_offer(bus,event,configured,sequence,send),
+    {
+        let _ = offer_restart_event(bus,event,configured,publisher,public_transport,guard,sequence,send);
+    };
+    let sent = publish_selected_restart_refusal(reply,Ghost(decoded),Ghost(denied),encode,offer);
+    proof {
+        if configured == Some(publisher) && public_transport && guard.is_some() {
+            let witness = choose|selected: super::RestartTerminalReply| #[trigger] restart_reply_for(decoded,denied,selected)
+                && selected.2 == reply.2 && if sent {
+                    exists|payload: Payload| #[trigger] encode.ensures((selected.1,),Ok(payload))
+                        && #[trigger] offer.ensures(((selected.0,payload,selected.2),),())
+                } else {
+                    exists|error: Error| #[trigger] encode.ensures((selected.1,),Err(error))
+                };
+            if sent {
+                let payload = choose|payload: Payload| #[trigger] encode.ensures((witness.1,),Ok(payload))
+                    && #[trigger] offer.ensures(((witness.0,payload,witness.2),),());
+                assert(restart_bus_offer(bus,(witness.0,payload,witness.2),configured,sequence,send));
+            }
+            assert(restart_refusal_bus_publication(decoded,denied,reply.2,encode,sent,bus,configured,sequence,send)) by {
+                assert(restart_reply_for(decoded,denied,witness));
+            }
+        }
+    }
+    sent
+}
+
 /// Carry the request and host-selected metadata through the modeled subscription.
 pub(super) fn route_retired_mount_event<'a>(
     actual_topic: &'a str, expected_topic: &str, requested: u128,

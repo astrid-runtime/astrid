@@ -267,7 +267,7 @@ fn confirm_registry_after_joined_exit<T,Select,Wait>(
 }
 
 /// Normal listener exit can authorize retirement after the selected work drains.
-fn refuse_confirmed_mount_after_joined_restart<T,H,Select,Wait,Capture,Root,Read,Payload,Error,Encode,Offer>(
+fn refuse_confirmed_mount_after_joined_restart<T,H,Select,Wait,Capture,Root,Read,Payload,Error,Encode,Bus,Guard,Receipt,Send>(
     next: Option<T>, transport: &mut Option<(u64,u64)>, lease: &u64,
     select: Select, wait: Wait, id: u128, endpoint_matches: bool,
     callbacks: &crate::runtime_work_state::State, connections: &crate::runtime_work_state::State,
@@ -279,13 +279,13 @@ fn refuse_confirmed_mount_after_joined_restart<T,H,Select,Wait,Capture,Root,Read
     claimed: bool, configured: Result<(),u8>, no_listener: u8,
     actual_topic: &str, expected_topic: &str, requested: u128, wrong_route: u8,
     session: crate::hosted_mount_registry::RestartSession<'_>, sequence: u64, subscribed: bool,
-    admission: &crate::hosted_mount_registry::RestartMountAdmission<'_>, encode: Encode, offer: Offer,
+    admission: &crate::hosted_mount_registry::RestartMountAdmission<'_>, encode: Encode, bus: &Bus, route: (Option<u64>,u64,bool,Option<Guard>,u64), send: Send,
 ) -> (out: Result<(Option<(crate::RootState,(u64,u64))>,
     (Result<u64,u8>,Result<(u64,()),u8>,Result<crate::mount_retirement::SealedLease<u64>,u8>),bool),u8>)
     where Select: FnOnce(&u64) -> u64, Wait: FnOnce(u64) -> Result<(),()>,
         Capture: FnOnce(u64) -> Result<H,u8>, Root: FnOnce(&H) -> Option<crate::RootState>,
-        Read: FnOnce(&H,&[u8]) -> Result<Option<Vec<u8>>,u8>, Encode: FnOnce((Option<String>,Result<u64,u8>,Option<()>)) -> Result<Payload,Error>, Offer: FnOnce(crate::hosted_mount_registry::hosted_mount_profile_invalidation::RestartReplyEvent<Payload>),
-    requires admission.directory_views_valid(), forall|body| encode.requires((body,)), forall|event| offer.requires((event,)),
+        Read: FnOnce(&H,&[u8]) -> Result<Option<Vec<u8>>,u8>, Encode: FnOnce((Option<String>,Result<u64,u8>,Option<()>)) -> Result<Payload,Error>, Send: FnOnce(&Bus,crate::hosted_mount_registry::hosted_mount_profile_invalidation::RestartBusEvent<Payload>) -> Receipt,
+    requires admission.directory_views_valid(), forall|body| encode.requires((body,)), forall|event| send.requires((bus,event)),
         vstd::std_specs::hash::obeys_key_model::<u64>(), vstd::laws_eq::obeys_concrete_eq::<u64>(),
         vstd::std_specs::btree::btree_map_inv(&entries),
         vstd::laws_cmp::obeys_cmp::<u128>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u128>(),
@@ -319,7 +319,7 @@ fn refuse_confirmed_mount_after_joined_restart<T,H,Select,Wait,Capture,Root,Read
                         && k@ == crate::hosted_mount_generation::mount_watermark_address()
                         && #[trigger] read.ensures((h,k),Ok(Some(bytes)))
                         && crate::mount_watermark_codec::decoded_mount_watermark(bytes@) == Some(floor)))
-            && crate::hosted_mount_registry::hosted_mount_profile_invalidation::restart_refusal_publication(admission.decoded_mount,admission.denied,(session.5,session.1),encode,offer,sent)
+            && (route.0 == Some(route.1) && route.2 && route.3.is_some() ==> crate::hosted_mount_registry::hosted_mount_profile_invalidation::restart_refusal_bus_publication(admission.decoded_mount,admission.denied,(session.5,session.1),encode,sent,bus,route.0,route.4,send))
             && next.is_none() && endpoint_matches && callback_matches && connection_matches
             && callbacks.parts() == (true,0usize) && connections.parts() == (true,0usize),
         (next.is_some() || old(transport).is_none() || !endpoint_matches
@@ -335,7 +335,7 @@ fn refuse_confirmed_mount_after_joined_restart<T,H,Select,Wait,Capture,Root,Read
         system,recovery,custody,home,inspection,listener,claimed,configured,no_listener,capture,root,read,&retired,
         actual_topic,expected_topic,requested,wrong_route,session,sequence,subscribed,admission,
     )?;
-    let sent = crate::hosted_mount_registry::hosted_mount_profile_invalidation::publish_selected_restart_refusal(reply,Ghost(admission.decoded_mount),Ghost(admission.denied),encode,offer);
+    let sent = crate::hosted_mount_registry::hosted_mount_profile_invalidation::broadcast_selected_restart_refusal(reply,Ghost(admission.decoded_mount),Ghost(admission.denied),encode,bus,route,send);
     Ok((watermark,crate::hosted_mount_registry::refuse_absent_boot_management(Ok(lookup),missing),sent))
 }
 

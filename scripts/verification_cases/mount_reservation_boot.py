@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart refusal drops the live publication guard",
+            Path("verification/hosted_mount_profile_invalidation.rs"),
+            lambda text: replace_once(
+                text,
+                "bus,offered,configured,publisher,public_transport,guard,sequence,send,",
+                "bus,offered,configured,publisher,public_transport,None::<Guard>,sequence,send,",
+            ),
+        ),
+        (
             "restart reply event omits the captured owner stamp",
             Path("verification/hosted_mount_profile_invalidation.rs"),
             lambda text: replace_once(
