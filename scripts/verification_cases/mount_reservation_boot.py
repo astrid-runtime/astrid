@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart native reader substitutes the declared body length",
+            Path("verification/hosted_mount_restart_wire.rs"),
+            lambda text: replace_once(
+                text,
+                "let declared = crate::native_frame_segments::bounded_body_length(frame,budget).ok()?;",
+                "let declared: usize = 0;",
+            ),
+        ),
+        (
             "restart wire encoder substitutes the response source",
             Path("verification/hosted_mount_restart_wire.rs"),
             lambda text: replace_once(

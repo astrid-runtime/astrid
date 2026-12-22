@@ -141,6 +141,7 @@ pub(crate) fn read_flushed_restart_reply<'a,Body: Copy,Decode>(
         && topic@ == expected_topic@ && (id matches Some(value) && value@ == expected_id@)
         && frame@.skip(4) == body@ && body@ == written.0@
         && body.len() <= crate::native_frame_segments::RAW_NATIVE_BODY_LIMIT
+        && crate::native_frame_segments::declared(frame@) == body.len()
         && reply_delivery::mount_body_observed(chunks@,body@),
 {
     use crate::native_frame_segments::{Incoming,incoming};
@@ -148,7 +149,9 @@ pub(crate) fn read_flushed_restart_reply<'a,Body: Copy,Decode>(
     let Incoming::Complete { body, consumed } = incoming(frame,budget) else { return None; };
     if consumed != frame.len() || body != written.0.as_slice() { return None; }
     assert(body@ =~= written.0@);
-    let body = reply_delivery::complete_mount_reply_read(body,written.0.len(),chunks)?;
+    let declared = crate::native_frame_segments::bounded_body_length(frame,budget).ok()?;
+    assert(declared == crate::native_frame_segments::declared(frame@));
+    let body = reply_delivery::complete_mount_reply_read(body,declared,chunks)?;
     let parsed = crate::native_admin_reply::decode_frame(body,decode).ok()?;
     let (topic,id,reply) = parsed;
     // The decoder contract supplies the topic and bare typed payload.
@@ -177,6 +180,7 @@ pub(crate) fn read_flushed_restart_reply<'a,Body: Copy,Decode>(
             && route@ == expected_topic@ && (correlation matches Some(value) && value@ == expected_id@)
             && frame@.skip(4) == observed@ && observed@ == written.0@
             && observed.len() <= crate::native_frame_segments::RAW_NATIVE_BODY_LIMIT
+            && crate::native_frame_segments::declared(frame@) == observed.len()
             && reply_delivery::mount_body_observed(chunks@,observed@)) by {
             assert(decode.ensures((body,),Ok((topic,id,reply))));
         }
