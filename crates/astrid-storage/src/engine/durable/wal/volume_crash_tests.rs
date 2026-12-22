@@ -818,25 +818,12 @@ fn run_watermark_block_phase(path: &std::path::Path, requested: &str) {
             .unwrap();
         let root = root.unwrap();
         assert_eq!(Some(root), engine.root(&owner).unwrap());
-        let successor = if row == Some(mount_watermark_row(41)) {
-            assert_eq!(root.generation, RootGeneration::new(0));
-            false
-        } else {
-            assert_eq!(row, Some(mount_watermark_row(42)));
-            assert_eq!(root.generation, RootGeneration::new(1));
-            true
-        };
-        match phase {
-            "before" => assert!(!successor),
-            "wal-during-publish" => {},
-            "source-retired"
-            | "wal-after-publish"
-            | "wal-publication-confirmed"
-            | "wal-retirement-confirmed" => {
-                assert!(successor);
-            },
-            _ => unreachable!("validated before opening the volume"),
-        }
+        let successor = row == Some(mount_watermark_row(42));
+        assert_eq!(
+            row,
+            Some(mount_watermark_row(if successor { 42 } else { 41 }))
+        );
+        assert_watermark_block_phase(phase, successor, root.generation);
         assert_eq!(
             engine.direct_representation_specification().unwrap(),
             Some(engine.identify(&specification)),
@@ -861,6 +848,22 @@ fn run_watermark_block_phase(path: &std::path::Path, requested: &str) {
         }
         volume.finish_canonical_recovery().unwrap();
     });
+}
+
+#[cfg(unix)]
+fn assert_watermark_block_phase(phase: &str, successor: bool, generation: RootGeneration) {
+    assert_eq!(generation, RootGeneration::new(u64::from(successor)));
+    match phase {
+        "before" => assert!(!successor),
+        "wal-during-publish" => {},
+        "source-retired"
+        | "wal-after-publish"
+        | "wal-publication-confirmed"
+        | "wal-retirement-confirmed" => {
+            assert!(successor);
+        },
+        _ => unreachable!("validated before opening the volume"),
+    }
 }
 
 #[cfg(unix)]
