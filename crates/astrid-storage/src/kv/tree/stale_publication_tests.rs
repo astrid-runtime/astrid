@@ -193,6 +193,53 @@ async fn captured_delta_read_keeps_only_its_own_projection_until_completion() {
 }
 
 #[tokio::test]
+async fn purging_an_owner_fences_a_delayed_snapshot_at_the_same_root() {
+    let owner = "alice".to_owned();
+    let namespace = "alice:capsule:ownership";
+    let engine = Arc::new(GatedEngine::new());
+    let head = {
+        let initial = GatedStore::from_engine(Arc::clone(&engine), Resolver);
+        initial
+            .set(namespace, "graph", b"retained".to_vec())
+            .await
+            .unwrap();
+        assert!(initial.checkpoint_for_test(owner.clone()).unwrap());
+        initial.cached_checkpoint_for_test(&owner).0.unwrap()
+    };
+    let root = engine.measured.inner.root(&owner).unwrap();
+    let store = Arc::new(GatedStore::from_engine(Arc::clone(&engine), Resolver));
+    let (entered, release) = engine.gate_once(head);
+    let reader_store = Arc::clone(&store);
+    let reader = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(reader_store.get(namespace, "graph"))
+    });
+    let reader = SnapshotRead {
+        release: Some(release),
+        reader: Some(reader),
+    };
+
+    // The read has captured the old epoch and is decoding its own checkpoint.
+    entered.recv_timeout(Duration::from_secs(30)).unwrap();
+    let cache = store.validation_cache();
+    let catalogs = parking_lot::Mutex::new(std::collections::BTreeMap::new());
+    cache.forget_owner(&owner, &catalogs);
+    assert_eq!(reader.finish().unwrap(), Some(b"retained".to_vec()));
+    assert_eq!(engine.measured.inner.root(&owner), Some(root));
+    assert_eq!(store.cached_checkpoint_for_test(&owner), (None, None));
+
+    // A fresh reader can still validate and publish for this unchanged root.
+    assert_eq!(
+        store.get(namespace, "graph").await.unwrap(),
+        Some(b"retained".to_vec())
+    );
+    assert_eq!(store.cached_checkpoint_for_test(&owner).0, Some(head));
+}
+
+#[tokio::test]
 async fn delayed_snapshot_read_cannot_evict_newer_checkpoint_validation() {
     let owner = "alice".to_owned();
     let namespace = "alice:capsule:ownership";
