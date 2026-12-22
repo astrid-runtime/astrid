@@ -11,13 +11,14 @@ pub(crate) open spec fn recovered_watermark_at<H,Capture,Root,Read>(
     where Capture:FnOnce(u64)->Result<H,u8>,Root:FnOnce(&H)->Option<crate::RootState>,
         Read:FnOnce(&H,&[u8])->Result<Option<Vec<u8>>,u8>,
 {
-    recovered.history@.contains_key(system) && match watermark {
+    match watermark {
         None => exists|h:&H,k:&[u8]|
             #[trigger] capture.ensures((system,),Ok(*h))
-            && root.ensures((h,),Some(recovered.history@[system].0))
+            && root.ensures((h,),recovered.roots@.get(system))
             && k@ == crate::hosted_mount_generation::mount_watermark_address()
             && #[trigger] read.ensures((h,k),Ok(None)),
-        Some((selected,floor)) => selected == recovered.history@[system].0
+        Some((selected,floor)) => recovered.roots@.get(system) == Some(selected)
+            && recovered.history@.contains_key(system) && selected == recovered.history@[system].0
             && exists|h:&H,k:&[u8],bytes:Vec<u8>|
                 #[trigger] capture.ensures((system,),Ok(*h))
                 && root.ensures((h,),Some(selected))
@@ -43,11 +44,11 @@ pub(super) fn boot_watermark_from_captured_owner_point<H,Capture,Root,Read>(
         forall|h:&H| #[trigger] capture.ensures((system,),Ok(*h)) ==> root.requires((h,)),
         forall|h:&H,k:&[u8]| k@ == crate::hosted_mount_generation::mount_watermark_address()
             ==> #[trigger] read.requires((h,k)),
-    ensures !recovered.roots@.contains_key(system) ==> out == Err(252u8),
+    ensures !recovered.roots@.contains_key(system) && out.is_ok() ==> out == Ok(None),
         out matches Ok(watermark) ==> recovered_watermark_at(system,recovered,watermark,capture,root,read),
 {
-    let installed = *recovered.roots.get(&system).ok_or(252u8)?;
-    assert(recovered.history@.contains_key(system) && installed == recovered.history@[system].0);
+    let installed = recovered.roots.get(&system).copied();
+    assert(installed == recovered.roots@.get(system));
     let (namespace,key) = crate::mount_watermark_codec::mount_watermark_location();
     let address = crate::encoding::composite(namespace,key);
     let key = address.as_slice();
@@ -68,15 +69,15 @@ pub(super) fn boot_watermark_from_captured_owner_point<H,Capture,Root,Read>(
             },
         {crate::mount_watermark_codec::decode_mount_watermark_observation(Ok(row),253u8)},
     )?;
-    let (_,floor) = crate::mount_watermark_codec::require_recovered_root(Some(installed),(selected,floor),254u8)?;
+    let (_,floor) = crate::mount_watermark_codec::require_recovered_root(installed,(selected,floor),254u8)?;
     let Some(floor) = floor else {
         proof {
-            assert(observed == Ok((Some(installed),None)));
+            assert(observed == Ok((installed,None)));
             let h = choose|h:&H| #[trigger] capture.ensures((system,),Ok(*h))
-                && root.ensures((h,),Some(installed)) && read.ensures((h,key),Ok(None));
+                && root.ensures((h,),installed) && read.ensures((h,key),Ok(None));
             assert(exists|header:&H,k:&[u8]|
                 #[trigger] capture.ensures((system,),Ok(*header))
-                && root.ensures((header,),Some(installed))
+                && root.ensures((header,),installed)
                 && k@ == crate::hosted_mount_generation::mount_watermark_address()
                 && #[trigger] read.ensures((header,k),Ok(None))) by {
                 assert(capture.ensures((system,),Ok(*h)));
@@ -85,7 +86,10 @@ pub(super) fn boot_watermark_from_captured_owner_point<H,Capture,Root,Read>(
         }
         return Ok(None);
     };
+    let Some(installed) = installed else { return Err(254); };
     proof {
+        assert(recovered.roots@.get(system) == Some(installed));
+        assert(recovered.history@.contains_key(system) && recovered.history@[system].0 == installed);
         assert(observed is Ok);
         let (r,row) = observed->Ok_0;
         assert(r == Some(installed));

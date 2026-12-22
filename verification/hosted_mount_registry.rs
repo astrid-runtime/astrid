@@ -877,6 +877,9 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
     assert(recovery == Ok(store));
     assert forall|owner:u64| #[trigger] store.roots@.contains_key(owner)
         implies store.history@.contains_key(owner) && store.roots@[owner] == store.history@[owner].0 by {};
+    // This consumer starts after a known retirement, so it requires a
+    // recovered System root. Fresh, unenrolled boot is a separate case.
+    store.roots.get(&system).ok_or(252u8)?;
     let sample = startup_watermark::boot_watermark_from_captured_owner_point(system,store,capture,root,read);
     let (_,_,endpoint,watermark) = inspected.with_observation(sample)?.bind(
         |_: &u64| -> (out: Result<u64,u8>) ensures out == listener, {listener},

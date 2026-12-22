@@ -66,10 +66,10 @@ def defects():
             Path("verification/hosted_mount_startup_watermark.rs"),
             lambda text: replace_once(
                 text,
-                "    let (_,floor) = crate::mount_watermark_codec::require_recovered_root(Some(installed),(selected,floor),254u8)?;\n"
+                "    let (_,floor) = crate::mount_watermark_codec::require_recovered_root(installed,(selected,floor),254u8)?;\n"
                 "    let Some(floor) = floor else {\n",
                 "    if floor.is_none() { return Ok(None); }\n"
-                "    let (_,floor) = crate::mount_watermark_codec::require_recovered_root(Some(installed),(selected,floor),254u8)?;\n"
+                "    let (_,floor) = crate::mount_watermark_codec::require_recovered_root(installed,(selected,floor),254u8)?;\n"
                 "    let Some(floor) = floor else {\n",
             ),
         ),
