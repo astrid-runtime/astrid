@@ -52,6 +52,28 @@ impl MemoEpoch {
         equal
     }
 
+    /// Select the callback result only after rechecking the owner's full root.
+    pub(super) fn publish_value_if_current<P,V,E,T,Sample,Publish>(
+        self,observed:Self,owner:&P,expected:Option<RootState>,value:V,
+        sample:Sample,publish:Publish,
+    ) -> (out:Option<T>)
+        where Sample:FnOnce(&P)->Result<Option<RootState>,E>,
+            Publish:FnOnce(&P,V)->T,
+        requires sample.requires((owner,)), publish.requires((owner,value)),
+        ensures out matches Some(result) ==> self.value() < u64::MAX && self.value() == observed.value()
+            && sample.ensures((owner,),Ok(expected)) && publish.ensures((owner,value),result),
+            out.is_none() && self.value() < u64::MAX && self.value() == observed.value() ==>
+                (exists|other:Option<RootState>| other != expected
+                    && #[trigger] sample.ensures((owner,),Ok(other)))
+                || (exists|error:E| #[trigger] sample.ensures((owner,),Err(error))),
+    {
+        if self.admits_root(observed,owner,expected,sample) {
+            Some(publish(owner,value))
+        } else {
+            None
+        }
+    }
+
     /// Publish the exact validated value only after sampling the owner's full root.
     pub(super) fn publish_if_current<P,V,E,Sample,Publish>(
         self,observed:Self,owner:&P,expected:Option<RootState>,value:V,
@@ -67,9 +89,7 @@ impl MemoEpoch {
                     && #[trigger] sample.ensures((owner,),Ok(observed_root)))
                 || (exists|error:E| #[trigger] sample.ensures((owner,),Err(error))),
     {
-        if !self.admits_root(observed,owner,expected,sample) { return false; }
-        publish(owner,value);
-        true
+        self.publish_value_if_current(observed,owner,expected,value,sample,publish).is_some()
     }
 
 }

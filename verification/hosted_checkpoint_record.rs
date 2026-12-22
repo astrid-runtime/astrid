@@ -181,11 +181,16 @@ fn select_published_owner_projection(
         requires *selected == owner,
         ensures out == observed,
     { observed };
-    if !start.admits_root(current,&owner,Some(root),sample) {
-        assert(sample.requires((&owner,)));
+    let publish = |principal:&u64,value:crate::memo_projection::Projection<u64>|
+        -> (out:(u64,crate::memo_projection::Projection<u64>))
+        ensures out == (*principal,value),
+    { (*principal,value) };
+    let Some((selected_owner,projection)) =
+        start.publish_value_if_current(current,&owner,Some(root),decoded,sample,publish)
+    else {
         return None;
-    }
-    memo_projection::install(memos,owner,decoded);
+    };
+    memo_projection::install(memos,selected_owner,projection);
     let selected = memo_projection::current(memos,&owner,component);
     assert(selected == Some(decoded));
     selected

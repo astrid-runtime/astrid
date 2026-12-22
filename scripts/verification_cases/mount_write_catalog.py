@@ -237,8 +237,8 @@ def consumer_defects():
         Path("crates/astrid-storage/src/kv/tree/memo_admission.rs"),
         lambda source: replace_once(
             source,
-            "        if !self.admits_root(observed,owner,expected,sample) { return false; }\n",
-            "",
+            "        if self.admits_root(observed,owner,expected,sample) {",
+            "        if true {",
         ),
     )
     yield (
