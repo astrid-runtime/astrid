@@ -7,19 +7,22 @@
     reason = "raw test transaction builders keep deterministic wire fixtures together"
 )]
 
+use std::fs::OpenOptions;
 use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
+use std::sync::Arc;
 
 use super::codec::RECORD_HEADER_LEN;
 use super::*;
 use crate::engine::durable::format::{encode_object_frame, frame_checksum};
 use crate::engine::durable::roots::encode_root_record;
 use crate::engine::durable::{
-    IdentityScheme, PersistentObjectIdentity, PrincipalCodec, RecoveryLimits,
+    File, IdentityScheme, PersistentObjectIdentity, PrincipalCodec, RecoveryLimits,
 };
 use crate::storage_model::{
     ObjectClass, ObjectFormatVersion, ObjectId, ObjectIdentity, ObjectKind,
 };
 use crate::storage_model::{ObjectRecord, RootGeneration, RootState};
+use crate::volume::{AstridVolume, HostedFileVolume};
 
 #[derive(Clone, Copy)]
 struct TestIdentity;
@@ -76,7 +79,13 @@ struct CountingSink {
     syncs: usize,
     fail_sync: bool,
     fail_after: Option<usize>,
+    /// Report `requested + 1` for every `SeekFrom::Start` while still landing
+    /// on the requested offset. Matches the resume lie added for #2775.
     misreport_start: bool,
+    /// Report `requested + 1` only when the absolute offset is strictly above
+    /// this floor. The cursor still lands on the requested offset, so a
+    /// scanner can be constructed at zero and then fail a later restore.
+    misreport_start_after: Option<u64>,
 }
 
 impl Write for CountingSink {
@@ -100,6 +109,22 @@ impl Write for CountingSink {
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+impl Read for CountingSink {
+    fn read(&mut self, destination: &mut [u8]) -> io::Result<usize> {
+        let Some(available) = self.bytes.len().checked_sub(self.position) else {
+            return Ok(0);
+        };
+        let amount = available.min(destination.len());
+        let end = self
+            .position
+            .checked_add(amount)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "position overflow"))?;
+        destination[..amount].copy_from_slice(&self.bytes[self.position..end]);
+        self.position = end;
+        Ok(amount)
     }
 }
 
@@ -130,7 +155,17 @@ impl Seek for CountingSink {
         };
         self.position = usize::try_from(next)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "position overflow"))?;
+        // The cursor lands on `next`. Only the returned position lies. A sink
+        // that reports the requested offset while landing elsewhere is out of
+        // scope for these regressions.
         if self.misreport_start && matches!(position, SeekFrom::Start(_)) {
+            return Ok(next.saturating_add(1));
+        }
+        if let SeekFrom::Start(offset) = position
+            && self
+                .misreport_start_after
+                .is_some_and(|floor| offset > floor)
+        {
             return Ok(next.saturating_add(1));
         }
         Ok(next)
@@ -1311,4 +1346,256 @@ fn checked_newtypes_reject_zero_and_overflow() {
             .get(),
         u64::try_from(usize::MAX).unwrap()
     );
+}
+
+#[derive(Default)]
+struct StartSeekUnsupported {
+    bytes: Vec<u8>,
+}
+
+impl Write for StartSeekUnsupported {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Seek for StartSeekUnsupported {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        match position {
+            // Construction asks for the end. Absolute seeks stay unsupported.
+            SeekFrom::End(0) => Ok(0),
+            SeekFrom::Start(_) => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "seek unsupported",
+            )),
+            _ => Err(io::Error::other("unexpected seek")),
+        }
+    }
+}
+
+impl WalSink for StartSeekUnsupported {
+    fn sync_data(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn set_len(&mut self, len: u64) -> io::Result<()> {
+        let length = usize::try_from(len)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "length overflow"))?;
+        self.bytes.resize(length, 0);
+        Ok(())
+    }
+}
+
+fn committed_writer<S: WalSink>(sink: S) -> WalWriter<S, TestIdentity, TestCodec, String> {
+    let mut writer = new_writer(sink, RecoveryLimits::process_addressable());
+    writer.begin(sequence(1), None).unwrap();
+    writer.append_object(object_id(1), &record(1, 8)).unwrap();
+    writer
+        .append_root(&"alice".to_owned(), None, root(100))
+        .unwrap();
+    writer.finish_commit().unwrap();
+    writer
+}
+
+fn assert_unexpected_position(error: WalError, operation: &str) {
+    match error {
+        WalError::Io {
+            operation: actual,
+            source,
+        } => {
+            assert_eq!(actual, operation);
+            assert!(
+                source.to_string().contains("unexpected position"),
+                "{source}"
+            );
+        },
+        other => panic!("expected {operation}, got {other:?}"),
+    }
+}
+
+fn assert_empty_wal<R: Read + Seek>(reader: R) {
+    let mut scanner = WalScanner::new(
+        reader,
+        TestIdentity,
+        TestCodec,
+        RecoveryLimits::process_addressable(),
+    )
+    .expect("zero start seek");
+    assert!(scanner.next_event().expect("empty WAL").is_none());
+}
+
+fn assert_commit_terminated<R: Read + Seek>(reader: R) {
+    let mut scanner = WalScanner::new(
+        reader,
+        TestIdentity,
+        TestCodec,
+        RecoveryLimits::process_addressable(),
+    )
+    .expect("zero start seek");
+    let mut saw_commit = false;
+    loop {
+        match scanner.next_event().expect("commit-terminated WAL") {
+            Some(WalEvent::Commit(_)) => saw_commit = true,
+            Some(WalEvent::Tail(_)) => panic!("commit-terminated WAL was treated as a torn tail"),
+            Some(_) => {},
+            None => break,
+        }
+    }
+    assert!(saw_commit);
+}
+
+fn read_write(path: &std::path::Path) -> std::fs::File {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)
+        .unwrap()
+}
+
+#[test]
+fn checkpoint_rejects_a_seek_that_reports_the_wrong_offset() {
+    let mut writer = new_writer(
+        CountingSink {
+            misreport_start: true,
+            ..CountingSink::default()
+        },
+        RecoveryLimits::process_addressable(),
+    );
+    assert_unexpected_position(
+        writer
+            .checkpoint()
+            .expect_err("misreported checkpoint seek"),
+        "seek ASTWAL2 checkpoint",
+    );
+    assert!(matches!(
+        writer.begin(sequence(1), None),
+        Err(WalError::InvalidTransaction("WAL writer is poisoned"))
+    ));
+}
+
+#[test]
+fn checkpoint_preserves_an_unsupported_seek_error() {
+    let mut writer = new_writer(
+        StartSeekUnsupported::default(),
+        RecoveryLimits::process_addressable(),
+    );
+    match writer.checkpoint() {
+        Err(WalError::Io { operation, source }) => {
+            assert_eq!(operation, "seek ASTWAL2 checkpoint");
+            assert_eq!(source.kind(), io::ErrorKind::Unsupported);
+            assert!(!source.to_string().contains("unexpected position"));
+        },
+        other => panic!("expected the original seek failure, got {other:?}"),
+    }
+    assert!(matches!(
+        writer.begin(sequence(1), None),
+        Err(WalError::InvalidTransaction("WAL writer is poisoned"))
+    ));
+}
+
+#[test]
+fn scanner_start_rejects_a_seek_that_reports_the_wrong_offset() {
+    let error = match WalScanner::new(
+        CountingSink {
+            misreport_start: true,
+            ..CountingSink::default()
+        },
+        TestIdentity,
+        TestCodec,
+        RecoveryLimits::process_addressable(),
+    ) {
+        Ok(_scanner) => panic!("misreported scanner start was accepted"),
+        Err(error) => error,
+    };
+    assert_unexpected_position(error, "seek ASTWAL2 scan");
+}
+
+#[test]
+fn restore_cursor_rejects_a_seek_that_reports_the_wrong_offset() {
+    let (bytes, _) = writer_with_transaction(1, None);
+    let mut scanner = WalScanner::new(
+        CountingSink {
+            bytes,
+            misreport_start_after: Some(0),
+            ..CountingSink::default()
+        },
+        TestIdentity,
+        TestCodec,
+        RecoveryLimits::process_addressable(),
+    )
+    .unwrap();
+    let mut saw_commit = false;
+    loop {
+        match scanner.next_event().expect("scan before restore") {
+            Some(WalEvent::Commit(_)) => saw_commit = true,
+            Some(WalEvent::Tail(_)) => panic!("commit-terminated WAL was treated as a torn tail"),
+            Some(_) => {},
+            None => break,
+        }
+    }
+    assert!(saw_commit);
+    assert_unexpected_position(
+        scanner
+            .restore_cursor()
+            .expect_err("misreported cursor restore"),
+        "restore ASTWAL2 scanner cursor",
+    );
+}
+
+#[test]
+fn counting_sink_still_accepts_an_empty_wal_and_a_commit_terminated_wal() {
+    assert_empty_wal(CountingSink::default());
+    let (bytes, _) = writer_with_transaction(1, None);
+    assert_commit_terminated(CountingSink {
+        bytes,
+        ..CountingSink::default()
+    });
+}
+
+#[test]
+fn workspace_sinks_do_not_false_refuse_absolute_seeks() {
+    let directory = tempfile::tempdir().unwrap();
+    let std_file = read_write(&directory.path().join("std.wal"));
+    let mut writer = committed_writer(std_file);
+    writer.publish().unwrap();
+    writer.checkpoint().unwrap();
+    assert_empty_wal(writer.into_inner());
+
+    let buffered = std::io::BufWriter::new(read_write(&directory.path().join("buf.wal")));
+    let mut writer = committed_writer(buffered);
+    writer.publish().unwrap();
+    writer.checkpoint().unwrap();
+    assert_empty_wal(writer.into_inner().into_inner().unwrap());
+
+    let native = File::native(tempfile::tempfile().unwrap());
+    let mut writer = committed_writer(native);
+    writer.publish().unwrap();
+    writer.checkpoint().unwrap();
+    assert_empty_wal(writer.into_inner());
+
+    let buffered_native = std::io::BufWriter::new(File::native(tempfile::tempfile().unwrap()));
+    let mut writer = committed_writer(buffered_native);
+    writer.publish().unwrap();
+    writer.checkpoint().unwrap();
+    assert_empty_wal(writer.into_inner().into_inner().unwrap());
+
+    let volume: Arc<dyn AstridVolume> =
+        HostedFileVolume::open(directory.path().join("astrid.volume")).unwrap();
+    let volume_file = File::volume(Arc::clone(&volume), super::WAL_FILE, true).unwrap();
+    let mut writer = committed_writer(volume_file);
+    writer.publish().unwrap();
+    writer.checkpoint().unwrap();
+    assert_empty_wal(writer.into_inner());
+
+    let commit_region = File::volume(volume, "commit.wal", true).unwrap();
+    assert_commit_terminated(committed_writer(commit_region).into_inner());
+    let std_commit = read_write(&directory.path().join("std-commit.wal"));
+    assert_commit_terminated(committed_writer(std_commit).into_inner());
 }
