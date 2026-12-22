@@ -91,8 +91,8 @@ impl<P: Ord, E: KvProjectionEngine<P>> TreeContext<'_, P, E> {
             value,
             super::super::FORMAT_VERSION,
             CHUNKED_VALUE_VERSION,
-            |context, id| context.record(id),
-            |context, id, length, record| context.read_chunked_value(id, length, record),
+            Self::record,
+            Self::read_chunked_value,
         )
         .map_err(|error| match error {
             ResolveError::Source(e) => e,
