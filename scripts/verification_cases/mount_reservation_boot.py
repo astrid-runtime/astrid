@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "owner eviction allows a late memo to keep the old epoch",
+            Path("verification/hosted_checkpoint_record.rs"),
+            lambda text: replace_once(
+                text,
+                "let next=MemoEpoch::new(original.after_purge());",
+                "let next=original;",
+            ),
+        ),
+        (
             "memo publication ignores the checkpoint certificate",
             Path("crates/astrid-storage/src/kv/tree/memo_projection.rs"),
             lambda text: replace_once(

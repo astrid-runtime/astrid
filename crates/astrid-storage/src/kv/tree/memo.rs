@@ -31,7 +31,7 @@ impl<P: Ord> KvValidationCache<P> {
             Ordering::Release,
         );
         self.trees.lock().remove(owner);
-        projections.remove(owner);
+        super::memo_projection::forget(&mut projections, owner);
         catalogs.lock().remove(owner);
     }
 }

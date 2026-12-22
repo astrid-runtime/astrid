@@ -230,6 +230,32 @@ fn select_startup_projection_after_identity_read(
     projection_for_root(&table,&table,system,component,Ok((cold,1u32)))
 }
 
+/// An eviction after publication removes the memo and fences a late retry,
+/// even if both root samples still return the same committed System root.
+fn startup_after_identity_memo_purge(
+    table:&mut std::collections::BTreeMap<u64,crate::memo_projection::Projection<u64>>,
+    owner:u64, root:crate::RootState, component:ObjectId,
+    decoded:crate::memo_projection::Projection<u64>, epoch:u64,
+) -> (out:Option<crate::memo_projection::Projection<u64>>)
+    requires vstd::std_specs::btree::btree_map_inv(old(table)),decoded.head==Some(component),
+        vstd::laws_cmp::obeys_cmp::<u64>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+    ensures vstd::std_specs::btree::btree_map_inv(final(table)),
+        final(table)@==old(table)@.remove(owner),out.is_none(),
+{
+    use crate::memo_admission::MemoEpoch;
+    let original=MemoEpoch::new(epoch);
+    let _ = select_published_owner_projection(
+        table,owner,root,component,decoded.snapshot(),original,original,Ok(Some(root)),
+    );
+    let next=MemoEpoch::new(original.after_purge());
+    crate::memo_projection::forget(table,&owner);
+    let late = select_published_owner_projection(
+        table,owner,root,component,decoded,original,next,Ok(Some(root)),
+    );
+    assert(late.is_none());
+    crate::memo_projection::current(table,&owner,component)
+}
+
 /// A recovered header reconciles the exact graph component with the pinned owner memo.
 fn header_uses_pinned_projection(
     owner:u64,root:crate::RootState,component:Option<ObjectId>,
