@@ -601,7 +601,8 @@ pub(crate) fn recover_volume<R:FrameReader,M:crate::frame_repair::Medium,P:Ord,D
         forall|n:u64,b:&[u8]| #[trigger] hash.requires((ROOT_MAGIC,n,b)),
         forall|m:&M| m.target()==old(media).target() && !m.syncs_file() ==> #[trigger] capture.requires((m,)),
         forall|m:&M,v:V| #[trigger] capture.ensures((m,),v) ==> (v.container_id(),v.region_id())==m.target() && v.journal_image()==m.bytes(),
-    ensures out matches VolumeRecovery::Persisted(at,t,v) ==> btree_map_inv(&t) && final(media).target()==old(media).target() && final(media).bytes()==v.durable_image() && protected<=at<end && (v.container_id(),v.region_id())==old(reader).target() &&
+    ensures final(media).target()==old(media).target(),
+        out matches VolumeRecovery::Persisted(at,t,v) ==> btree_map_inv(&t) && final(media).target()==old(media).target() && final(media).bytes()==v.durable_image() && protected<=at<end && (v.container_id(),v.region_id())==old(reader).target() &&
             v.durable_image()==old(reader).image().take(at as int) && final(reader).image()==old(reader).image()
             && (exists|e:crate::frame_repair::TailError| #[trigger] stopped(
                 final(reader),at,end,crate::frame_repair::FrameError::Tail(e),limit,scheme,decode,recode,hash))

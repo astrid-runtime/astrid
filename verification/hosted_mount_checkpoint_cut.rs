@@ -181,19 +181,118 @@ fn recover_checkpoint_publication_prefix<R,M,P:Ord,D,C,H>(
     };
     proof {
         let (table,accepted_end)=recovered;
-        assert(media.bytes().take(protected as int) =~= opened.take(protected as int));
-        crate::hosted_cold_journal::native_checkpoint::certify_retained_scan_prefix(
-            prefix,opened.take(protected as int),media.bytes(),protected,limit,hash,
+        certify_recovered_checkpoint_cut(
+            table@,media.bytes(),opened,written,accepted_end,protected,limit,scheme,
+            decode,recode,hash,row,prefix,
         );
-        assert(media.bytes() =~= written.take(accepted_end as int));
-        checkpoint_recovery_end_from_retained_bytes(
-            table@,media.bytes(),written,accepted_end,limit,scheme,decode,recode,hash,row,prefix,
-        );
-        if accepted_end==row.publication_end() {
-            row.frame_in_retained_prefix(written,accepted_end,scheme,limit,hash);
-        }
     }
     Ok(recovered)
+}
+
+/// Return roots for a volume only after confirming that any repaired region
+/// was synced through its owning container.
+#[verifier::spinoff_prover]
+fn recover_volume_checkpoint_publication_prefix<R,M,P:Ord,D,C,H,V,Capture>(
+    reader:&mut R,media:&mut M,end:u64,protected:u64,limit:u64,
+    scheme:root_wire::Scheme,decode:D,recode:C,hash:H,capture:Capture,
+    Ghost(written):Ghost<Seq<u8>>,Ghost(row):Ghost<crate::hosted_cold_journal::Row<P>>,
+    Ghost(prefix):Ghost<Seq<Call>>,
+) -> (out:Result<(std::collections::BTreeMap<P,(RootState,u64)>,u64,Option<V>),()>)
+    where R:crate::frame_repair::FrameReader,M:crate::frame_repair::Medium,
+        D:Fn(&[u8])->Option<P>+Copy,C:Fn(&P)->Vec<u8>+Copy,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
+        V:crate::frontier::JournalContainer,Capture:FnOnce(&M)->V,
+    requires !old(media).syncs_file(),old(media).bytes()==old(media).durable(),
+        forall|m:&M| m.target()==old(media).target() && !m.syncs_file()
+            ==> #[trigger] capture.requires((m,)),
+        forall|m:&M,v:V| #[trigger] capture.ensures((m,),v)
+            ==> (v.container_id(),v.region_id())==m.target() && v.journal_image()==m.bytes(),
+        old(reader).target()==old(media).target(),old(reader).image()==old(media).bytes(),
+        old(reader).position()==0,protected<=end==old(reader).image().len(),
+        protected==row.publication_address().1,
+        row.frames(written,scheme,limit,hash),
+        end<=written.len(),end<=row.publication_end(),
+        old(reader).image()==written.take(end as int),
+        frame_scan::traversed(prefix,0,protected as int,old(reader).image().take(protected as int),
+            crate::arena_frame::ROOT_MAGIC,crate::arena_frame::FRAME_VERSION,limit,hash),
+        vstd::laws_cmp::obeys_cmp::<P>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<P>(),
+        forall|b:&[u8]| #[trigger] decode.requires((b,)),
+        forall|p:&P| #[trigger] recode.requires((p,)),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((crate::arena_frame::ROOT_MAGIC,n,b)),
+    ensures
+        out matches Ok((table,accepted_end,receipt)) ==> vstd::std_specs::btree::btree_map_inv(&table)
+            && protected<=accepted_end<=end
+            && final(media).bytes()==old(reader).image().take(accepted_end as int)
+            && crate::hosted_journal_scan::recovered(
+                table@,final(media).bytes(),accepted_end,limit,scheme,decode,recode,hash)
+            && match receipt {
+                None=>accepted_end==end && final(media).bytes()==final(media).durable(),
+                Some(stable)=>accepted_end<end && stable.durable_image()==final(media).bytes()
+                    && (stable.container_id(),stable.region_id())==final(media).target(),
+            },
+        out matches Ok((_,accepted_end,_)) ==> {
+            &&& accepted_end==protected || accepted_end==row.publication_end()
+            &&& frame_scan::traversed(prefix,0,protected as int,final(media).bytes(),
+                crate::arena_frame::ROOT_MAGIC,crate::arena_frame::FRAME_VERSION,limit,hash)
+            &&& accepted_end==row.publication_end() ==> row.frames(final(media).bytes(),scheme,limit,hash)
+        },
+        final(media).target()==old(reader).target(),
+{
+    let ghost opened=reader.image();
+    use crate::hosted_journal_scan::{self,VolumeRecovery};
+    let recovered=match hosted_journal_scan::recover_volume(
+        reader,media,end,protected,limit,scheme,decode,recode,hash,capture,
+    ) {
+        VolumeRecovery::Unmodified(table)=>{
+            assert(media.bytes().take(end as int) =~= media.bytes());
+            (table,end,None)
+        },
+        VolumeRecovery::Persisted(at,table,receipt)=>(table,at,Some(receipt)),
+        _=>return Err(()),
+    };
+    proof {
+        let (table,accepted_end,_)=recovered;
+        certify_recovered_checkpoint_cut(
+            table@,media.bytes(),opened,written,accepted_end,protected,limit,scheme,
+            decode,recode,hash,row,prefix,
+        );
+    }
+    Ok(recovered)
+}
+
+/// Transfer the protected scan and prepared frame to the accepted image.
+#[verifier::spinoff_prover]
+proof fn certify_recovered_checkpoint_cut<P,D,C,H>(
+    table:Map<P,(RootState,u64)>,stable:Seq<u8>,opened:Seq<u8>,written:Seq<u8>,
+    accepted_end:u64,protected:u64,limit:u64,scheme:root_wire::Scheme,decode:D,recode:C,hash:H,
+    row:crate::hosted_cold_journal::Row<P>,prefix:Seq<Call>,
+)
+    where D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8])->[u8;32],
+    requires
+        protected==row.publication_address().1,
+        protected<=accepted_end<=opened.len()<=written.len(),
+        opened.len()<=row.publication_end(),
+        opened==written.take(opened.len() as int),stable==opened.take(accepted_end as int),
+        row.frames(written,scheme,limit,hash),
+        frame_scan::traversed(prefix,0,protected as int,opened.take(protected as int),
+            crate::arena_frame::ROOT_MAGIC,crate::arena_frame::FRAME_VERSION,limit,hash),
+        crate::hosted_journal_scan::recovered(table,stable,accepted_end,limit,scheme,decode,recode,hash),
+    ensures
+        accepted_end==protected || accepted_end==row.publication_end(),
+        frame_scan::traversed(prefix,0,protected as int,stable,
+            crate::arena_frame::ROOT_MAGIC,crate::arena_frame::FRAME_VERSION,limit,hash),
+        accepted_end==row.publication_end() ==> row.frames(stable,scheme,limit,hash),
+{
+    assert(stable.take(protected as int) =~= opened.take(protected as int));
+    crate::hosted_cold_journal::native_checkpoint::certify_retained_scan_prefix(
+        prefix,opened.take(protected as int),stable,protected,limit,hash,
+    );
+    assert(stable =~= written.take(accepted_end as int));
+    checkpoint_recovery_end_from_retained_bytes(
+        table,stable,written,accepted_end,limit,scheme,decode,recode,hash,row,prefix,
+    );
+    if accepted_end==row.publication_end() {
+        row.frame_in_retained_prefix(written,accepted_end,scheme,limit,hash);
+    }
 }
 
 /// Recover the file-backed journal before reading a watermark. A failed
