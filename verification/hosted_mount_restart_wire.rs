@@ -228,6 +228,7 @@ pub(crate) fn write_and_read_restart_reply<'a,Payload,Bus,Guard,Receipt,Send,Obs
             && frame.body.2.0 == Some(socket_owner)
             && topic@ == expected_topic@ && (id matches Some(value) && value@ == expected_id@)
             && client_frame@.skip(4) == body@ && body@ == bytes@
+            && body.len() <= crate::native_frame_segments::RAW_NATIVE_BODY_LIMIT
             && reply_delivery::mount_body_observed(chunks@,body@)
             && #[trigger] reply_delivery::write_prefix_authorized(writes@,used as int)
             && reply_delivery::write_prefix_bytes(writes@,used as int) == bytes@.len() + 4
@@ -250,6 +251,7 @@ pub(crate) fn write_and_read_restart_reply<'a,Payload,Bus,Guard,Receipt,Send,Obs
             #[trigger] decode.ensures((body,),Ok((topic,id,reply)))
             && topic@ == expected_topic@ && (id matches Some(value) && value@ == expected_id@)
             && client_frame@.skip(4) == body@ && body@ == completion.0@
+            && body.len() <= crate::native_frame_segments::RAW_NATIVE_BODY_LIMIT
             && reply_delivery::mount_body_observed(chunks@,body@);
         assert(decode.ensures((body,),Ok((topic,id,reply))));
         assert(send.ensures((bus,frame),receipt));
@@ -300,6 +302,7 @@ pub(crate) fn deliver_selected_restart_refusal<'a,Payload,Error,Serialize,Bus,Gu
             && body@ == bytes@ ==> reason == denied,
     ensures final(queue).terminal() ==> out.is_none(),
         out matches Some(reason) ==> reason == denied
+            && client_frame@.len() <= crate::native_frame_segments::RAW_NATIVE_BODY_LIMIT + 4
             && registered_writer.matches(&handshake_writer) && handshake_writer.owner == socket_owner
             && reply.2.0 == Some(socket_owner) && route.0 == Some(route.1) && route.2 && route.3.is_some(),
 {
@@ -322,7 +325,9 @@ pub(crate) fn deliver_selected_restart_refusal<'a,Payload,Error,Serialize,Bus,Gu
             #[trigger] encode.ensures((&frame,),Some(bytes))
             && #[trigger] decode.ensures((body,),Ok((topic,id,reason)))
             && frame.body == serialized && frame.body.2.0 == Some(socket_owner)
-            && body@ == bytes@;
+            && client_frame@.skip(4) == body@ && body@ == bytes@
+            && body.len() <= crate::native_frame_segments::RAW_NATIVE_BODY_LIMIT;
+        assert(client_frame@.len() <= body@.len() + 4);
         assert(serialize.ensures((envelope,),Ok(frame.body.1)));
         assert(reason == denied);
     }
@@ -408,6 +413,7 @@ pub(crate) fn deliver_first_lookup_after_restart<'a,T,Select,Wait,H,Capture,Root
             || connections.parts() != (true,0usize)) ==> out == Err(refused),
         final(queue).terminal() ==> !(out matches Ok(Some(_))),
         out matches Ok(Some((reason,watermark))) ==> reason == admission.denied && subscribed
+            && client_frame@.len() <= crate::native_frame_segments::RAW_NATIVE_BODY_LIMIT + 4
             && next.is_none() && endpoint_matches && callback_matches && connection_matches
             && callbacks.parts() == (true,0usize) && connections.parts() == (true,0usize)
             && registry == guard && entries@.get(old_id) == Some(*lease)
