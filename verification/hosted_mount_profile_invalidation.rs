@@ -238,7 +238,7 @@ pub(super) fn resolve_routed_profile_alias(
     )
 }
 
-pub(crate) open spec fn restart_device_matches(
+pub(in crate) open spec fn restart_device_matches(
     session:super::RestartSession<'_>, observed:Option<(&str,&str,Option<u128>)>,
 ) -> bool {
     match observed {
@@ -343,6 +343,63 @@ pub(super) fn wrap_restart_refusal(correlation: Option<String>, body: Result<u64
             ensures out == (id,reply,retirement),
         { (id,reply,retirement) },
     )
+}
+
+pub(in crate) open spec fn restart_refusal_publication<Payload,Error,Encode,Offer>(
+    decoded: Result<(RestartMountOperation,u128,Option<&str>),u8>, denied: u8,
+    encode: Encode, offer: Offer, sent: bool,
+) -> bool
+    where Encode: FnOnce((Option<String>,Result<u64,u8>,Option<()>)) -> Result<Payload,Error>,
+        Offer: FnOnce(String,Payload),
+{
+    exists|reply: super::RestartTerminalReply| #[trigger] restart_reply_for(decoded,denied,reply)
+        && if sent {
+            exists|payload: Payload| #[trigger] encode.ensures((reply.1,),Ok(payload))
+                && #[trigger] offer.ensures((reply.0,payload),())
+        } else {
+            exists|error: Error| #[trigger] encode.ensures((reply.1,),Err(error))
+        }
+}
+
+pub(in crate) open spec fn restart_reply_for(
+    decoded: Result<(RestartMountOperation,u128,Option<&str>),u8>, denied: u8,
+    reply: super::RestartTerminalReply,
+) -> bool {
+    decoded matches Ok((operation,_,request_id))
+        && reply.0@ == "astrid.v1.admin.response."@ + operation.suffix()
+        && super::reply_id_matches(request_id,&reply.1.0)
+        && reply.1.1 == Err(denied) && reply.1.2.is_none()
+}
+
+/// Offer only the serializer's output, on the selected reply topic.
+pub(in crate) fn publish_selected_restart_refusal<Payload,Error,Encode,Offer>(
+    reply: super::RestartTerminalReply,
+    Ghost(decoded): Ghost<Result<(RestartMountOperation,u128,Option<&str>),u8>>, Ghost(denied): Ghost<u8>,
+    encode: Encode, offer: Offer,
+) -> (sent: bool)
+    where Encode: FnOnce((Option<String>,Result<u64,u8>,Option<()>)) -> Result<Payload,Error>,
+        Offer: FnOnce(String,Payload),
+    requires restart_reply_for(decoded,denied,reply),
+        encode.requires((reply.1,)),
+        forall|topic: String,payload: Payload| offer.requires((topic,payload)),
+    ensures restart_refusal_publication(decoded,denied,encode,offer,sent),
+{
+    let (topic,envelope) = reply;
+    let send = |payload: Payload|
+        ensures offer.ensures((topic,payload),()),
+    { offer(topic,payload); };
+    let sent = crate::kernel_reply_serialization::publish_serialized_reply(envelope,encode,send);
+    proof {
+        if sent {
+            let payload = choose|payload: Payload| #[trigger] encode.ensures((envelope,),Ok(payload))
+                && #[trigger] send.ensures((payload,),());
+            assert(offer.ensures((topic,payload),()));
+        }
+        assert(restart_refusal_publication(decoded,denied,encode,offer,sent)) by {
+            assert(restart_reply_for(decoded,denied,reply));
+        }
+    }
+    sent
 }
 
 /// Carry the request and host-selected metadata through the modeled subscription.

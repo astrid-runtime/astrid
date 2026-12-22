@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart reply offers the serialized payload on a different topic",
+            Path("verification/hosted_mount_profile_invalidation.rs"),
+            lambda text: replace_once(
+                text,
+                "{ offer(topic,payload); };",
+                '{ offer("wrong.response".to_owned(),payload); };',
+            ),
+        ),
+        (
             "restart refusal attaches device retirement evidence",
             Path("verification/hosted_mount_profile_invalidation.rs"),
             lambda text: replace_once(

@@ -267,7 +267,7 @@ fn confirm_registry_after_joined_exit<T,Select,Wait>(
 }
 
 /// Normal listener exit can authorize retirement after the selected work drains.
-fn refuse_confirmed_mount_after_joined_restart<T,H,Select,Wait,Capture,Root,Read>(
+fn refuse_confirmed_mount_after_joined_restart<T,H,Select,Wait,Capture,Root,Read,Payload,Error,Encode,Offer>(
     next: Option<T>, transport: &mut Option<(u64,u64)>, lease: &u64,
     select: Select, wait: Wait, id: u128, endpoint_matches: bool,
     callbacks: &crate::runtime_work_state::State, connections: &crate::runtime_work_state::State,
@@ -279,13 +279,13 @@ fn refuse_confirmed_mount_after_joined_restart<T,H,Select,Wait,Capture,Root,Read
     claimed: bool, configured: Result<(),u8>, no_listener: u8,
     actual_topic: &str, expected_topic: &str, requested: u128, wrong_route: u8,
     session: crate::hosted_mount_registry::RestartSession<'_>, sequence: u64, subscribed: bool,
-    admission: &crate::hosted_mount_registry::RestartMountAdmission<'_>,
+    admission: &crate::hosted_mount_registry::RestartMountAdmission<'_>, encode: Encode, offer: Offer,
 ) -> (out: Result<(Option<(crate::RootState,(u64,u64))>,
-    (Result<u64,u8>,Result<(u64,()),u8>,Result<crate::mount_retirement::SealedLease<u64>,u8>)),u8>)
+    (Result<u64,u8>,Result<(u64,()),u8>,Result<crate::mount_retirement::SealedLease<u64>,u8>),bool),u8>)
     where Select: FnOnce(&u64) -> u64, Wait: FnOnce(u64) -> Result<(),()>,
         Capture: FnOnce(u64) -> Result<H,u8>, Root: FnOnce(&H) -> Option<crate::RootState>,
-        Read: FnOnce(&H,&[u8]) -> Result<Option<Vec<u8>>,u8>,
-    requires admission.directory_views_valid(),
+        Read: FnOnce(&H,&[u8]) -> Result<Option<Vec<u8>>,u8>, Encode: FnOnce((Option<String>,Result<u64,u8>,Option<()>)) -> Result<Payload,Error>, Offer: FnOnce(String,Payload),
+    requires admission.directory_views_valid(), forall|body| encode.requires((body,)), forall|topic,payload| offer.requires((topic,payload)),
         vstd::std_specs::hash::obeys_key_model::<u64>(), vstd::laws_eq::obeys_concrete_eq::<u64>(),
         vstd::std_specs::btree::btree_map_inv(&entries),
         vstd::laws_cmp::obeys_cmp::<u128>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u128>(),
@@ -304,7 +304,7 @@ fn refuse_confirmed_mount_after_joined_restart<T,H,Select,Wait,Capture,Root,Read
         forall|h:&H,k:&[u8]| k@ == crate::hosted_mount_generation::mount_watermark_address()
             ==> #[trigger] read.requires((h,k)),
     ensures *final(transport) == if next.is_none() {None} else {*old(transport)},
-        out matches Ok((watermark,result)) ==> result == (Err(missing),Err(missing),Err(missing))
+        out matches Ok((watermark,result,sent)) ==> result == (Err(missing),Err(missing),Err(missing))
             && entries@.get(id) == Some(*lease) && registry == guard
             && inspection.is_ok() && listener.is_ok() && claimed && configured.is_ok()
             && subscribed && !crate::admin_request_route::response_topic(vstd::utf8::encode_utf8(actual_topic@)) && actual_topic@ == expected_topic@ && (admission.decoded_mount matches Ok((op,intended,_)) && intended == id && expected_topic@ == "astrid.v1.admin."@ + op.suffix())
@@ -319,6 +319,7 @@ fn refuse_confirmed_mount_after_joined_restart<T,H,Select,Wait,Capture,Root,Read
                         && k@ == crate::hosted_mount_generation::mount_watermark_address()
                         && #[trigger] read.ensures((h,k),Ok(Some(bytes)))
                         && crate::mount_watermark_codec::decoded_mount_watermark(bytes@) == Some(floor)))
+            && crate::hosted_mount_registry::hosted_mount_profile_invalidation::restart_refusal_publication(admission.decoded_mount,admission.denied,encode,offer,sent)
             && next.is_none() && endpoint_matches && callback_matches && connection_matches
             && callbacks.parts() == (true,0usize) && connections.parts() == (true,0usize),
         (next.is_some() || old(transport).is_none() || !endpoint_matches
@@ -330,11 +331,12 @@ fn refuse_confirmed_mount_after_joined_restart<T,H,Select,Wait,Capture,Root,Read
         callback_matches,connection_matches,refused,replaced,entries,registry,guard,
     )?;
     assert(retired == id && !retired_table@.contains_key(retired));
-    let (watermark,lookup,_selected_handler) = crate::hosted_mount_registry::first_lookup_after_captured_restart(
+    let (watermark,lookup,reply) = crate::hosted_mount_registry::first_lookup_after_captured_restart(
         system,recovery,custody,home,inspection,listener,claimed,configured,no_listener,capture,root,read,&retired,
         actual_topic,expected_topic,requested,wrong_route,session,sequence,subscribed,admission,
     )?;
-    Ok((watermark,crate::hosted_mount_registry::refuse_absent_boot_management(Ok(lookup),missing)))
+    let sent = crate::hosted_mount_registry::hosted_mount_profile_invalidation::publish_selected_restart_refusal(reply,Ghost(admission.decoded_mount),Ghost(admission.denied),encode,offer);
+    Ok((watermark,crate::hosted_mount_registry::refuse_absent_boot_management(Ok(lookup),missing),sent))
 }
 
 /// Normal listener exit can authorize retirement after the selected work drains.
