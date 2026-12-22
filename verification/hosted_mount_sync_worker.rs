@@ -752,6 +752,9 @@ fn select_native_sync_reply<Payload, Match>(
     ensures selected matches Some(event) ==> event == observed
         && matches.ensures((&observed,), true)
         && observed.body.0@ == "astrid.v1.admin.response.storage.mount.sync"@
+        && crate::native_topic_policy::requires_mount_reply_publisher_spec(
+            vstd::utf8::encode_utf8(observed.body.0@),
+        )
         && configured.is_some() && observed.stamp == configured
         && observed.recipient.0 == Some(connection_owner),
 {
@@ -843,13 +846,23 @@ fn enqueue_selected_sync_reply<Payload, Match>(
     ) {
         return None;
     }
-    let event = crate::native_topic_policy::prepare_routed_event(
-        event, b"astrid.v1.admin.response.storage.mount.sync",
-        |mut rewritten: SyncSocketEvent<Payload>| -> SyncSocketEvent<Payload> {
-            rewritten.recipient.0 = None;
-            rewritten
-        },
-    );
+    let preserve = |candidate: &SyncSocketEvent<Payload>| -> (preserved: bool)
+        ensures preserved == crate::native_topic_policy::requires_mount_reply_publisher_spec(
+            vstd::utf8::encode_utf8(candidate.body.0@),
+        ),
+    { crate::native_topic_policy::requires_mount_reply_publisher(candidate.body.0.as_str().as_bytes()) };
+    let ghost selected = event;
+    let rewrite = |mut rewritten: SyncSocketEvent<Payload>| -> SyncSocketEvent<Payload> {
+        rewritten.recipient.0 = None;
+        rewritten
+    };
+    let event = crate::native_topic_policy::prepare_routed_event(event, preserve, rewrite);
+    proof {
+        let preserved = choose|value: bool| #[trigger] preserve.ensures((&selected,), value)
+            && (if value { event == selected } else { rewrite.ensures((selected,), event) });
+        assert(preserved);
+        assert(event == observed);
+    }
     if !queue.enqueue(event, charge, slots, budget, false) {
         return None;
     }

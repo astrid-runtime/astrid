@@ -123,18 +123,20 @@ pub(super) fn route_observed_mount_reply<'a, E, Topic, Provenance, Route, Output
 }
 
 /// Mount replies retain their authenticated envelope at queue admission.
-pub(super) fn prepare_routed_event<E, Rewrite>(
-    event: E, topic: &[u8], rewrite: Rewrite,
+pub(super) fn prepare_routed_event<E, Preserve, Rewrite>(
+    event: E, preserve: Preserve, rewrite: Rewrite,
 ) -> (queued: E)
-    where Rewrite: FnOnce(E) -> E,
-    requires !requires_mount_reply_publisher_spec(topic@) ==> rewrite.requires((event,)),
-    ensures if requires_mount_reply_publisher_spec(topic@) {
-        queued == event
-    } else {
-        rewrite.ensures((event,), queued)
-    },
+    where Preserve: FnOnce(&E) -> bool, Rewrite: FnOnce(E) -> E,
+    requires preserve.requires((&event,)),
+        preserve.ensures((&event,), false) ==> rewrite.requires((event,)),
+    ensures exists|preserved: bool| #[trigger] preserve.ensures((&event,), preserved)
+        && (if preserved { queued == event } else { rewrite.ensures((event,), queued) }),
 {
-    if requires_mount_reply_publisher(topic) { event } else { rewrite(event) }
+    let preserved = preserve(&event);
+    let ghost original = event;
+    let queued = if preserved { event } else { rewrite(event) };
+    proof { assert(preserve.ensures((&original,), preserved)); }
+    queued
 }
 
 /// Mount replies use the connection owner, regardless of any active turn.
