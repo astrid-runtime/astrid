@@ -76,6 +76,7 @@ struct CountingSink {
     syncs: usize,
     fail_sync: bool,
     fail_after: Option<usize>,
+    misreport_start: bool,
 }
 
 impl Write for CountingSink {
@@ -129,6 +130,9 @@ impl Seek for CountingSink {
         };
         self.position = usize::try_from(next)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "position overflow"))?;
+        if self.misreport_start && matches!(position, SeekFrom::Start(_)) {
+            return Ok(next.saturating_add(1));
+        }
         Ok(next)
     }
 }
@@ -750,6 +754,30 @@ fn resume_seeds_sequence_and_rejects_regression() {
         .append_root(&"alice".to_owned(), None, root(106))
         .unwrap();
     writer.finish_commit().unwrap();
+}
+
+#[test]
+fn resume_rejects_a_seek_that_reports_the_wrong_append_offset() {
+    let (bytes, _) = writer_with_transaction(5, None);
+    let append_offset = WalOffset::new(u64::try_from(bytes.len()).unwrap());
+    let sink = CountingSink {
+        bytes,
+        misreport_start: true,
+        ..CountingSink::default()
+    };
+    assert!(matches!(
+        WalWriter::resume_parts(
+            sink,
+            TestIdentity,
+            TestCodec,
+            RecoveryLimits::process_addressable(),
+            super::types::WalResumeState::new(append_offset, Some(sequence(5))),
+        ),
+        Err(WalError::Io {
+            operation: "seek ASTWAL2 resume append",
+            ..
+        })
+    ));
 }
 
 #[test]

@@ -39,8 +39,11 @@ class DockerfileContractTests(unittest.TestCase):
         self.assertEqual(
             first_line,
             "FROM docker.io/library/ubuntu@sha256:"
-            "7f622ca8766bccb22f04242ecb6f19f770b2f08827dc4b8c707de5e78a6da7ab",
+            "90aa95dc2dc1c90f4757324b71c82f19bcafc69e46b22ac44fa3aeef7541a563",
         )
+        self.assertIn("login=1:4.13+dfsg1-4ubuntu3.4", DOCKERFILE)
+        self.assertIn("passwd=1:4.13+dfsg1-4ubuntu3.4", DOCKERFILE)
+        self.assertIn("rm -rf /var/lib/apt/lists/*", DOCKERFILE)
 
     def test_is_non_root_distro_neutral_and_exposes_no_ports(self) -> None:
         self.assertIn("USER 65532:65532", DOCKERFILE)

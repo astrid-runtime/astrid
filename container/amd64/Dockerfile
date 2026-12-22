@@ -1,4 +1,4 @@
-FROM docker.io/library/ubuntu@sha256:52df9b1ee71626e0088f7d400d5c6b5f7bb916f8f0c82b474289a4ece6cf3faf
+FROM docker.io/library/ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
 
 ARG ASTRID_VERSION
 ARG ASTRID_SOURCE_COMMIT
@@ -16,6 +16,7 @@ COPY dist/oci-amd64/astrid-release.tar.gz /tmp/astrid-release.tar.gz
 COPY dist/oci-amd64/release-receipt.json /opt/astrid/release-receipt.json
 COPY container/amd64/entrypoint.sh /usr/local/bin/astrid-container-entrypoint
 
+# The 2026-12-14 base still ships shadow-utils 4ubuntu3.2 (CVE-2026-150246).
 RUN set -eu; \
     test -n "$ASTRID_VERSION"; \
     test -n "$ASTRID_SOURCE_COMMIT"; \
@@ -24,6 +25,11 @@ RUN set -eu; \
     case "$ASTRID_ARCHIVE_SHA256" in *[!0-9a-f]*|'') exit 1 ;; esac; \
     test "${#ASTRID_ARCHIVE_SHA256}" -eq 64; \
     echo "$ASTRID_ARCHIVE_SHA256  /tmp/astrid-release.tar.gz" | sha256sum --check --strict -; \
+    DEBIAN_FRONTEND=noninteractive apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      login=1:4.13+dfsg1-4ubuntu3.4 \
+      passwd=1:4.13+dfsg1-4ubuntu3.4; \
+    rm -rf /var/lib/apt/lists/*; \
     mkdir -p /opt/astrid/release /var/lib/astrid /workspace /run/astrid; \
     tar -xzf /tmp/astrid-release.tar.gz \
       --strip-components=1 \

@@ -205,7 +205,7 @@ where
         })
     }
 
-    fn resume_parts(
+    pub(super) fn resume_parts(
         sink: S,
         identity: I,
         codec: C,
@@ -234,11 +234,18 @@ where
                 Ok(sink)
             },
             |mut sink, offset| {
-                sink.seek(SeekFrom::Start(offset))
+                let actual = sink
+                    .seek(SeekFrom::Start(offset))
                     .map_err(|source| WalError::Io {
                         operation: "seek ASTWAL2 resume append",
                         source,
                     })?;
+                if actual != offset {
+                    return Err(WalError::Io {
+                        operation: "seek ASTWAL2 resume append",
+                        source: io::Error::other("WAL seek returned an unexpected position"),
+                    });
+                }
                 Ok(sink)
             },
             || WalError::InvalidTransaction("WAL resume offset is past the sink end"),

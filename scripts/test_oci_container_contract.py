@@ -34,7 +34,14 @@ class DockerfileContractTests(unittest.TestCase):
 
     def test_base_image_is_digest_pinned(self) -> None:
         first_line = DOCKERFILE.splitlines()[0]
-        self.assertRegex(first_line, r"^FROM .+@sha256:[0-9a-f]{64}$")
+        self.assertEqual(
+            first_line,
+            "FROM docker.io/library/ubuntu@sha256:"
+            "2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a",
+        )
+        self.assertIn("login=1:4.13+dfsg1-4ubuntu3.4", DOCKERFILE)
+        self.assertIn("passwd=1:4.13+dfsg1-4ubuntu3.4", DOCKERFILE)
+        self.assertIn("rm -rf /var/lib/apt/lists/*", DOCKERFILE)
 
 
 class EntrypointContractTests(unittest.TestCase):
