@@ -12,6 +12,7 @@ enum BeforeExit {
     Published,
     ManagementSync,
     Acknowledged,
+    AcknowledgedWithUnpublishedReservation,
     Cancelled,
     WorkerStillDraining,
 }
@@ -22,6 +23,7 @@ impl BeforeExit {
             Self::Published => "no",
             Self::ManagementSync => "management-sync",
             Self::Acknowledged => "yes",
+            Self::AcknowledgedWithUnpublishedReservation => "unpublished-reservation",
             Self::Cancelled => "cancelled",
             Self::WorkerStillDraining => "worker-still-draining",
         }
@@ -133,7 +135,10 @@ async fn exit_with_a_published_mount() {
         true
     );
     let revocation_mode = std::env::var(CHILD_REVOKE);
-    if matches!(revocation_mode.as_deref(), Ok("yes" | "management-sync")) {
+    if matches!(
+        revocation_mode.as_deref(),
+        Ok("yes" | "management-sync" | "unpublished-reservation")
+    ) {
         seed_operator(&kernel).await;
         assert_mount_sync_through_router(&kernel, lease.mount_id).await;
     } else {
@@ -156,6 +161,10 @@ async fn exit_with_a_published_mount() {
     }
     match revocation_mode.as_deref() {
         Ok("yes") => save_and_revoke_mount(&kernel, &root, system, &lease).await,
+        Ok("unpublished-reservation") => {
+            save_and_revoke_mount(&kernel, &root, system, &lease).await;
+            reserve_without_publishing(&kernel, &root, lease.mount_id).await;
+        },
         Ok("cancelled") => {
             cancel_revocation_and_wait_for_listener(&kernel, &root, system, &lease).await;
         },
@@ -166,6 +175,14 @@ async fn exit_with_a_published_mount() {
         _ => panic!("mount restart subprocess requires a revocation mode"),
     }
     std::process::exit(ISSUED);
+}
+
+async fn reserve_without_publishing(kernel: &Kernel, root: &Path, retired: StorageMountId) {
+    let reserved = mount_ids::reserve(kernel).await.unwrap();
+    assert_ne!(reserved, retired);
+    assert!(kernel.storage_mounts.is_empty());
+    assert!(kernel.pending_mount_issues.lock().is_empty());
+    std::fs::write(root.join("reserved-id"), reserved.to_string()).unwrap();
 }
 
 async fn create_and_write_restart_file(lease: &StorageMountLeaseV1) {
@@ -833,6 +850,40 @@ fn retain_mount_manifest(old: &StorageMountLeaseV1, old_manifest: &Path) {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn restart_retains_committed_mount_reservation_without_a_published_lease() {
+    let root = tempfile::tempdir().unwrap();
+    let retired = run_mount_subprocess(
+        root.path(),
+        false,
+        "",
+        BeforeExit::AcknowledgedWithUnpublishedReservation,
+    );
+    let reserved: StorageMountId = std::fs::read_to_string(root.path().join("reserved-id"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(root.path().join("runtime"));
+    let kernel = reopen_mount_test_kernel(&home, root.path(), true).await;
+    assert!(kernel.storage_mounts.is_empty());
+    assert!(kernel.pending_mount_issues.lock().is_empty());
+    let recovered = check_recovered_mount_watermark(&kernel, &retired).await;
+    let raw = reserved.as_uuid().as_u128();
+    let reserved_sequence = (raw & 0x3fff_ffff_ffff_ffff) | (((raw >> 64) & 3) << 62);
+    assert_eq!(u128::from(recovered.sequence()), reserved_sequence);
+    assert_stale_mount_management(&kernel, reserved).await;
+
+    let replacement = issue(
+        &kernel,
+        root.path(),
+        false,
+        StorageProviderAccessV1::ReadWrite,
+    )
+    .await;
+    assert_ne!(replacement.mount_id, reserved);
+    assert_replacement_mount_registration(&kernel, &retired, &replacement, recovered).await;
+}
+
 async fn check_mount_restart_with_revocation(system: bool, interrupt: &str, mode: BeforeExit) {
     check_mount_restart_with_retained_projection(system, interrupt, mode, |_| || {}).await;
 }
@@ -1215,7 +1266,10 @@ fn run_mount_subprocess(
     let old: StorageMountLeaseV1 =
         serde_json::from_slice(&std::fs::read(manifest).unwrap()).unwrap();
     assert_eq!(old.mount_id, id);
-    if matches!(mode, BeforeExit::Acknowledged) {
+    if matches!(
+        mode,
+        BeforeExit::Acknowledged | BeforeExit::AcknowledgedWithUnpublishedReservation
+    ) {
         let confirmed = std::fs::read_to_string(root.join("revoked-id")).unwrap();
         let confirmed: StorageMountId = confirmed.parse().unwrap();
         assert_eq!(confirmed, old.mount_id);
