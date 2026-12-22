@@ -101,9 +101,10 @@ mod tests {
         let mut receive = bus.subscribe();
         let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
         let observed_events = Arc::clone(&observed);
-        bus.observe_permanently("kernel_reply_identity", move |event| {
+        bus.observe_permanently_with_bus("kernel_reply_identity", move |event, publisher_bus| {
             if let AstridEvent::Ipc { message, .. } = event {
                 observed_events.lock().unwrap().push((
+                    publisher_bus.is_kernel_reply(event),
                     message.seq,
                     message.topic.clone(),
                     message.payload.clone(),
@@ -138,6 +139,7 @@ mod tests {
         assert_eq!(
             *observed.lock().unwrap(),
             [(
+                true,
                 message.seq,
                 message.topic.clone(),
                 message.payload.clone(),

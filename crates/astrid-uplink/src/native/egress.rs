@@ -321,11 +321,7 @@ impl Registry {
             active_turns: Mutex::new(HashMap::new()),
         });
         let weak_registry = Arc::downgrade(&registry);
-        let weak_bus = Arc::downgrade(event_bus);
-        event_bus.observe_permanently(EVENT_SOURCE, move |event| {
-            let Some(bus) = weak_bus.upgrade() else {
-                return;
-            };
+        event_bus.observe_permanently_with_bus(EVENT_SOURCE, move |event, bus| {
             let _ = super::topic_policy::route_observed_mount_reply(
                 event,
                 |observed| event_message(observed).map(|message| message.topic.as_str().as_bytes()),

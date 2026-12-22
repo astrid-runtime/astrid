@@ -57,6 +57,24 @@ where
     }
 }
 
+struct PermanentBusObserver<F> {
+    name: &'static str,
+    callback: F,
+}
+
+impl<F> EventSubscriber for PermanentBusObserver<F>
+where
+    F: Fn(&AstridEvent, &EventBus) + Send + Sync,
+{
+    fn on_event(&self, event: &AstridEvent, bus: &EventBus) {
+        publication::notify_observers(event, bus, &self.callback);
+    }
+
+    fn name(&self) -> &str {
+        self.name
+    }
+}
+
 /// Default channel capacity for the event bus.
 pub(crate) const DEFAULT_CHANNEL_CAPACITY: usize = 1024;
 
@@ -179,6 +197,18 @@ impl EventBus {
     {
         self.registry
             .register(Arc::new(PermanentObserver { name, callback }));
+    }
+
+    /// Observe each published event together with the bus that published it.
+    ///
+    /// This is a synchronous permanent observer. The callback must return
+    /// quickly and must avoid holding a strong reference to this bus.
+    pub fn observe_permanently_with_bus<F>(&self, name: &'static str, callback: F)
+    where
+        F: Fn(&AstridEvent, &EventBus) + Send + Sync + 'static,
+    {
+        self.registry
+            .register(Arc::new(PermanentBusObserver { name, callback }));
     }
 
     /// Publish an event to all subscribers.
