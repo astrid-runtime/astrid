@@ -514,6 +514,18 @@ def consumer_defects():
         Path("crates/astrid-uplink/src/native/transport_identity.rs"),
     )
     yield (
+        "sync frame encoder receives a different queued event sequence",
+        Path("verification/hosted_mount_sync_worker.rs"),
+        lambda source: replace_once(
+            source,
+            "    let bytes = match crate::native_frame_segments::encode_wire_frame(&selected, project, encode) {",
+            "    let mut selected = selected;\n"
+            "    selected.sequence ^= 1;\n"
+            "    let bytes = match crate::native_frame_segments::encode_wire_frame(&selected, project, encode) {",
+        ),
+        Path("verification/hosted_mount_sync_worker.rs"),
+    )
+    yield (
         "sync frame completion loses the checked reply length",
         Path("verification/hosted_mount_sync_worker.rs"),
         lambda source: replace_once(
