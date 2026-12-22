@@ -70,6 +70,31 @@ pub(super) fn resolve_current_profile<K,S,Out,E,Attempt>(
     }
 }
 
+/// Only the designated default caller may use the compatibility reader.
+pub(super) fn read_profile_for<K,Out,E,IsDefault,Compatibility,Required>(
+    caller:&K, is_default:IsDefault, compatibility:Compatibility, required:Required,
+    Ghost(default_caller):Ghost<bool>,
+    Ghost(expected):Ghost<spec_fn(Result<Out,E>) -> bool>,
+) -> (out:Result<Out,E>)
+    where IsDefault:FnOnce(&K) -> bool,
+        Compatibility:FnOnce(&K) -> Result<Out,E>, Required:FnOnce(&K) -> Result<Out,E>,
+    requires is_default.requires((caller,)),
+        forall|value:bool| #[trigger] is_default.ensures((caller,),value) ==> value == default_caller,
+        default_caller ==> compatibility.requires((caller,)),
+        !default_caller ==> required.requires((caller,)),
+        forall|value:Result<Out,E>| default_caller
+            && #[trigger] compatibility.ensures((caller,),value) ==> expected(value),
+        forall|value:Result<Out,E>| !default_caller
+            && #[trigger] required.ensures((caller,),value) ==> expected(value),
+    ensures expected(out),
+{
+    if is_default(caller) {
+        compatibility(caller)
+    } else {
+        required(caller)
+    }
+}
+
 /// Remove both observations for the exact caller while retaining the guard.
 pub(super) fn invalidate_profile<H,K,RemoveProfile,RemoveLoad>(
     held:H, caller:&K, remove_profile:RemoveProfile, remove_load:RemoveLoad,

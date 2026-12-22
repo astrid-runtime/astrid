@@ -74,4 +74,59 @@ fn replace_invalidated_load(
     (stale,current)
 }
 
+/// The caller-keyed reader reports a missing profile as an error, except
+/// for the explicit compatibility identity. Other read errors still fail.
+pub(super) fn restart_read_profile<P:Copy>(
+    caller:u64, default_caller:u64, persisted:Result<Option<P>,u8>,
+    fallback:P, missing:u8,
+) -> (out:Result<P,u8>)
+    ensures out == match persisted {
+        Ok(Some(profile)) => Ok(profile),
+        Ok(None) => if caller == default_caller { Ok(fallback) } else { Err(missing) },
+        Err(error) => Err(error),
+    },
+{
+    profile_policy_snapshot::read_profile_for(
+        &caller,
+        |alias:&u64| -> (is_default:bool)
+            requires *alias == caller,
+            ensures is_default == (caller == default_caller),
+        { *alias == default_caller },
+        |_:&u64| -> (loaded:Result<P,u8>)
+            requires caller == default_caller,
+            ensures loaded == match persisted {
+                Ok(Some(profile)) => Ok(profile),
+                Ok(None) => Ok(fallback),
+                Err(error) => Err(error),
+            },
+        {
+            match persisted {
+                Ok(Some(profile)) => Ok(profile),
+                Ok(None) => Ok(fallback),
+                Err(error) => Err(error),
+            }
+        },
+        |_:&u64| -> (loaded:Result<P,u8>)
+            requires caller != default_caller,
+            ensures loaded == match persisted {
+                Ok(Some(profile)) => Ok(profile),
+                Ok(None) => Err(missing),
+                Err(error) => Err(error),
+            },
+        {
+            match persisted {
+                Ok(Some(profile)) => Ok(profile),
+                Ok(None) => Err(missing),
+                Err(error) => Err(error),
+            }
+        },
+        Ghost(caller == default_caller),
+        Ghost(|loaded:Result<P,u8>| loaded == match persisted {
+            Ok(Some(profile)) => Ok(profile),
+            Ok(None) => if caller == default_caller { Ok(fallback) } else { Err(missing) },
+            Err(error) => Err(error),
+        }),
+    )
+}
+
 }

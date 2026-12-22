@@ -277,11 +277,14 @@ impl PrincipalProfileCache {
     }
 
     fn load_profile(&self, principal: &PrincipalId) -> ProfileResult<PrincipalProfile> {
-        if principal == &PrincipalId::default() {
-            PrincipalProfile::load(&self.astrid_home, principal)
-        } else {
-            PrincipalProfile::load_required(&self.astrid_home, principal)
-        }
+        policy_snapshot::read_profile_for(
+            principal,
+            |caller| caller == &PrincipalId::default(),
+            |caller| PrincipalProfile::load(&self.astrid_home, caller),
+            |caller| PrincipalProfile::load_required(&self.astrid_home, caller),
+            vstd::prelude::Ghost::assume_new(),
+            vstd::prelude::Ghost::assume_new(),
+        )
     }
 
     fn load_consent_profile(&self, principal: &PrincipalId) -> ProfileResult<PrincipalProfile> {

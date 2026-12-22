@@ -615,6 +615,7 @@ pub(super) struct RestartProfileLoad<'a> {
     pub(super) live_at_begin: std::collections::BTreeMap<u64,u64>,
     pub(super) allocated: u64,
     pub(super) loaded: &'a RestartProfile<'a>,
+    pub(super) persisted: Result<Option<&'a RestartProfile<'a>>,u8>,
 }
 
 impl RestartProfileLoad<'_> {
@@ -630,6 +631,7 @@ pub(super) struct RestartMountAdmission<'a> {
     pub(super) profiles: std::collections::BTreeMap<u64,&'a RestartProfile<'a>>,
     pub(super) stale_load: Option<RestartProfileLoad<'a>>,
     pub(super) cache_miss: Option<RestartProfileLoad<'a>>,
+    pub(super) default_caller: u64,
     pub(super) retiring: bool,
     pub(super) after_policy: RestartDirectory,
     pub(super) denied: u8,
@@ -653,6 +655,7 @@ impl RestartMountAdmission<'_> {
                 && vstd::std_specs::btree::btree_map_inv(&miss.loads)
                 && vstd::std_specs::btree::btree_map_inv(&miss.live_at_begin)
                 && miss.loaded.groups.ready()
+                && (miss.persisted matches Ok(Some(profile)) ==> profile.groups.ready())
                 && (forall|caller:u64| #[trigger] miss.profiles@.contains_key(caller)
                     ==> miss.profiles@[caller].groups.ready()))
     }
@@ -662,8 +665,17 @@ impl RestartMountAdmission<'_> {
             self.profiles@.get(caller)
         } else {
             match self.cache_miss {
-                Some(miss) if miss.loads@.get(caller) == Some(miss.ticket(caller)) =>
-                    Some(miss.profiles@.get(caller).unwrap_or(miss.loaded)),
+                Some(miss) if miss.loads@.get(caller) == Some(miss.ticket(caller)) => {
+                    let loaded = match miss.persisted {
+                        Ok(Some(profile)) => Some(profile),
+                        Ok(None) if caller == self.default_caller => Some(miss.loaded),
+                        _ => None,
+                    };
+                    match loaded {
+                        Some(profile) => Some(miss.profiles@.get(caller).unwrap_or(profile)),
+                        None => None,
+                    }
+                },
                 _ => None,
             }
         }
@@ -855,7 +867,14 @@ fn admit_restart_mount(
                 None => match &admission.cache_miss {
                     Some(miss) => {
                         let ticket = restart_begin_profile_load(&miss.live_at_begin,*alias,miss.allocated);
-                        restart_publish_loaded_profile(&miss.profiles,&miss.loads,*alias,ticket,miss.loaded)
+                        match hosted_mount_profile_invalidation::restart_read_profile(
+                            *alias,admission.default_caller,miss.persisted,miss.loaded,admission.denied,
+                        ) {
+                            Ok(profile) => restart_publish_loaded_profile(
+                                &miss.profiles,&miss.loads,*alias,ticket,profile,
+                            ),
+                            Err(_) => None,
+                        }
                     },
                     None => None,
                 },

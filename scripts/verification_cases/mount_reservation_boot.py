@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart profile reads allow the default fallback for every caller",
+            Path("crates/astrid-capsule/src/profile_cache/policy_snapshot.rs"),
+            lambda text: replace_once(
+                text,
+                "    if is_default(caller) {",
+                "    if true || is_default(caller) {",
+            ),
+        ),
+        (
             "reallocated profile load accepts the retired token",
             Path("verification/hosted_mount_profile_invalidation.rs"),
             lambda text: replace_once(
@@ -51,7 +60,14 @@ def defects():
                 text,
                 "                    Some(miss) => {\n"
                 "                        let ticket = restart_begin_profile_load(&miss.live_at_begin,*alias,miss.allocated);\n"
-                "                        restart_publish_loaded_profile(&miss.profiles,&miss.loads,*alias,ticket,miss.loaded)\n"
+                "                        match hosted_mount_profile_invalidation::restart_read_profile(\n"
+                "                            *alias,admission.default_caller,miss.persisted,miss.loaded,admission.denied,\n"
+                "                        ) {\n"
+                "                            Ok(profile) => restart_publish_loaded_profile(\n"
+                "                                &miss.profiles,&miss.loads,*alias,ticket,profile,\n"
+                "                            ),\n"
+                "                            Err(_) => None,\n"
+                "                        }\n"
                 "                    },",
                 "                    Some(_miss) => None,",
             ),
