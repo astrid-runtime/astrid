@@ -253,11 +253,12 @@ pub(crate) struct RestartPublication {
     pub(crate) delivery_required:bool,
     pub(crate) inbox_required:bool,
     pub(crate) route_live:bool,
+    pub(crate) broadcast_has_receivers:bool,
 }
 
 impl RestartPublication {
     pub(crate) open spec fn ready(&self) -> bool {
-        self.reserved && (self.delivery.is_some() || !self.delivery_required)
+        self.reserved && self.broadcast_has_receivers && (self.delivery.is_some() || !self.delivery_required)
             && (self.delivery.is_none() || self.route_live)
             && match self.handoff {
                 Some((_,closed)) => !closed,
@@ -272,7 +273,8 @@ pub(super) fn route_retired_mount_event<'a>(
     session: &super::RestartSession<'a>, observed: Option<(&str,&str,Option<u128>)>, sequence: u64, subscribed: bool, device_live: bool, reserved: &RestartPublication, wrong_route: u8,
 ) -> (out: Result<(u128,super::RestartSession<'a>,u64),u8>)
     ensures out == if restart_device_matches(*session,observed) && (observed.is_none() || device_live)
-        && reserved.ready() && subscribed && actual_topic@ == expected_topic@ {
+        && reserved.ready() && subscribed && !crate::admin_request_route::response_topic(vstd::utf8::encode_utf8(actual_topic@))
+        && actual_topic@ == expected_topic@ {
         Ok((requested,*session,sequence))
     } else { Err(wrong_route) },
 {
@@ -340,17 +342,18 @@ pub(super) fn route_retired_mount_event<'a>(
     let event = crate::bus_publication::broadcast(
         &(delivery,handoff),(stamped,envelope),(held,routes),
         |sender: &(Option<u64>,Option<u64>), event: (u64,((&str,u128),super::RestartSession<'a>))|
-            -> (queued: (u64,((&str,u128),super::RestartSession<'a>)))
+            -> (queued: Result<(u64,((&str,u128),super::RestartSession<'a>)),u8>)
             requires *sender == (delivery,handoff),
-            ensures queued == event,
-        { event },
-    );
+            ensures queued == if reserved.broadcast_has_receivers { Ok(event) } else { Err(wrong_route) },
+        { if reserved.broadcast_has_receivers { Ok(event) } else { Err(wrong_route) } },
+    )?;
     let Some((delivered,((topic,id),stamp))) = crate::bus_publication::matching_event(
         event,
         |_: &(u64,((&str,u128),super::RestartSession<'a>))| -> (matched: bool)
             ensures matched == subscribed,
         { subscribed },
     ) else { return Err(wrong_route); };
+    if crate::admin_request_route::is_response(topic) { return Err(wrong_route); }
     let Ok(routed) = crate::admin_request_route::select(topic,expected_topic,(id,stamp,delivered))
         else { return Err(wrong_route); };
     Ok(routed)

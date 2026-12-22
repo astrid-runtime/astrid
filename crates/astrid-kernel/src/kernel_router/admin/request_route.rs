@@ -3,6 +3,22 @@ use vstd::prelude::*;
 
 verus! {
 
+pub(crate) open spec fn response_topic(topic:Seq<u8>) -> bool {
+    b"astrid.v1.admin.response."@.is_prefix_of(topic)
+}
+
+pub(super) fn is_response(topic:&str) -> (out:bool)
+    ensures out == response_topic(vstd::utf8::encode_utf8(topic@)),
+{
+    let prefix = b"astrid.v1.admin.response.";
+    let bytes = topic.as_bytes();
+    if bytes.len() < prefix.len() { return false; }
+    let (candidate,_) = bytes.split_at(prefix.len());
+    if candidate != prefix.as_slice() { return false; }
+    assert(candidate@ =~= prefix@);
+    true
+}
+
 pub(super) fn select<T>(actual: &str, expected: &str, request: T) -> (out: Result<T, T>)
     ensures out == if actual@ == expected@ { Ok(request) } else { Err(request) },
 {

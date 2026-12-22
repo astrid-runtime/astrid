@@ -111,9 +111,6 @@ use request_authorization::{
 
 /// Admin IPC input topic prefix.
 const ADMIN_TOPIC_PREFIX: &str = "astrid.v1.admin.";
-/// Admin IPC response topic prefix. Used only as a loop-back guard (the
-/// outbound response topic is built through [`Topic::admin_response`]).
-const ADMIN_RESPONSE_PREFIX: &str = "astrid.v1.admin.response.";
 
 /// Spawn the admin dispatcher task. Mirrors [`super::spawn_kernel_router`]
 /// but listens on `astrid.v1.admin.*` and parses
@@ -130,7 +127,7 @@ pub(crate) fn spawn_admin_router(kernel: Arc<crate::Kernel>) -> astrid_runtime::
             };
 
             // Never loop back on our own response topic.
-            if message.topic.starts_with(ADMIN_RESPONSE_PREFIX) {
+            if request_route::is_response(message.topic.as_str()) {
                 continue;
             }
 

@@ -917,7 +917,7 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
             ==> out == Err(252u8),
         out matches Ok((watermark,row)) ==> row.is_none() && inspection.is_ok() && listener.is_ok()
             && claimed && configured.is_ok()
-            && subscribed && actual_topic@ == expected_topic@ && requested == *old_id
+            && subscribed && !crate::admin_request_route::response_topic(vstd::utf8::encode_utf8(actual_topic@)) && actual_topic@ == expected_topic@ && requested == *old_id
             && admission.permits(session) && admission.publication.ready() && (admission.device_session.is_none() || admission.device_live_at_commit)
             && hosted_mount_profile_invalidation::restart_device_matches(session,admission.device_session)
             && (recovery matches Ok(store) && store.roots@.contains_key(system)
@@ -956,7 +956,7 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
         |selected: RecoveredAuthority, _: u64, _: (), _: ()|
             -> (out: Result<(RecoveredWatermark,Option<u64>),u8>)
             requires selected == installed,
-            ensures out.is_ok() == (subscribed && actual_topic@ == expected_topic@
+            ensures out.is_ok() == (subscribed && !crate::admin_request_route::response_topic(vstd::utf8::encode_utf8(actual_topic@)) && actual_topic@ == expected_topic@
                 && requested == *old_id && admission.permits(session)
                 && admission.publication.ready() && (admission.device_session.is_none() || admission.device_live_at_commit)
                 && hosted_mount_profile_invalidation::restart_device_matches(session,admission.device_session)),
