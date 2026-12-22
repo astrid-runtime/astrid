@@ -140,6 +140,48 @@ async fn native_wire_frame_preserves_typed_mount_issuance_reply() {
     use astrid_core::storage_provider::{
         StorageMountId, StorageProviderAccessV1, StorageProviderViewV1,
     };
+    let response = AdminKernelResponse {
+        request_id: Some("mount-request".to_owned()),
+        body: AdminResponseBody::StorageMountLease(Box::new(StorageMountLeaseV1 {
+            mount_id: StorageMountId::new(),
+            view: StorageProviderViewV1::Admin,
+            access: StorageProviderAccessV1::ReadOnly,
+            resource_path: "fixture-mount".into(),
+            callback_path: "fixture-callback".into(),
+            lease_token: "fixture-token".to_owned(),
+            expires_at_epoch_secs: 100,
+        })),
+    };
+    assert_native_mount_wire_reply(
+        Topic::admin_response("storage.mount.issue.mount-request"),
+        serde_json::to_value(response).unwrap(),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn native_wire_frame_preserves_typed_mount_sync_reply() {
+    use astrid_core::kernel_api::{AdminKernelResponse, AdminResponseBody, AdminRetirementReply};
+    use astrid_core::storage_provider::StorageMountId;
+
+    let id = StorageMountId::new();
+    for body in [
+        AdminResponseBody::Success(serde_json::json!({ "mount_id": id })),
+        AdminResponseBody::Error(format!("storage mount lease {id} was not found")),
+    ] {
+        let reply = AdminRetirementReply {
+            response: AdminKernelResponse::for_request(Some("sync-request".to_owned()), body),
+            self_retirement: None,
+        };
+        assert_native_mount_wire_reply(
+            Topic::admin_response("storage.mount.sync"),
+            serde_json::to_value(reply).unwrap(),
+        )
+        .await;
+    }
+}
+
+async fn assert_native_mount_wire_reply(topic: Topic, payload: serde_json::Value) {
     use tokio::io::AsyncReadExt;
 
     let (bus, publisher) = EventBus::new_hosted_kernel();
@@ -158,20 +200,6 @@ async fn native_wire_frame_preserves_typed_mount_issuance_reply() {
         device,
         astrid_types::ipc::RequestOwnerId::generate(),
     );
-    let response = AdminKernelResponse {
-        request_id: Some("mount-request".to_owned()),
-        body: AdminResponseBody::StorageMountLease(Box::new(StorageMountLeaseV1 {
-            mount_id: StorageMountId::new(),
-            view: StorageProviderViewV1::Admin,
-            access: StorageProviderAccessV1::ReadOnly,
-            resource_path: "fixture-mount".into(),
-            callback_path: "fixture-callback".into(),
-            lease_token: "fixture-token".to_owned(),
-            expires_at_epoch_secs: 100,
-        })),
-    };
-    let payload = serde_json::to_value(response).unwrap();
-    let topic = Topic::admin_response("storage.mount.issue.mount-request");
     let source = Uuid::new_v4();
     let mut message = IpcMessage::new(topic.clone(), IpcPayload::RawJson(payload.clone()), source)
         .with_principal("alice")
@@ -192,17 +220,17 @@ async fn native_wire_frame_preserves_typed_mount_issuance_reply() {
     }
     let event = exact
         .try_recv()
-        .expect("matching connection receives issuance reply");
+        .expect("matching connection receives the mount reply");
     assert!(
         exact.try_recv().is_err(),
         "ownerless replies must be refused"
     );
     assert!(
         unrelated.try_recv().is_err(),
-        "another connection must not receive the lease"
+        "another connection must not receive the mount reply"
     );
     let AstridEvent::Ipc { message, .. } = event.as_ref() else {
-        panic!("expected a mount issue reply");
+        panic!("expected an IPC mount reply");
     };
     let (mut writer, mut reader) = tokio::io::duplex(1);
     let send = async {
