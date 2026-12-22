@@ -928,56 +928,52 @@ fn poll_dequeued_sync_reply<Payload, R, Guard>(
     outcome
 }
 
-// A completed sync frame consists of its own length prefix and exact body,
-// and reaches completion only after the observed guarded flush.
-fn write_and_flush_selected_sync_frame(
-    event: &crate::hosted_mount_revoke_reply::MountReplyEvent<Vec<u8>,(Option<u128>,Option<[u8;32]>)>,
-    writes: &[sync_reply_delivery::MountWritePoll],
-    flushes: &[sync_reply_delivery::MountFlushPoll],
-) -> (completed: Option<(usize, usize)>)
-    ensures completed matches Some((used, flushed)) ==>
-        sync_reply_delivery::write_prefix_authorized(writes@, used as int)
-        && sync_reply_delivery::write_prefix_segment_bounded(writes@, used as int, event.body@.len() as int + 4)
-        && sync_reply_delivery::write_prefix_bytes(writes@, used as int)
-            == event.body@.len() + 4
-        && sync_reply_delivery::flush_completed(flushes@, flushed as int),
-{
-    let (prefix, body) = crate::native_frame_segments::prepare_wire_body(event.body.as_slice())?;
-    let (frame, used) = sync_reply_delivery::write_scoped_mount_reply(&prefix, body, writes)?;
-    let flushed = sync_reply_delivery::flush_scoped_mount_reply(&frame, flushes)?;
-    assert(body@ == event.body@);
-    assert(prefix@.len() == 4);
-    Some((used, flushed))
-}
+type SyncSocketEvent<Payload> =
+    crate::hosted_mount_revoke_reply::MountReplyEvent<Payload, (Option<u128>, Option<[u8; 32]>)>;
 
-// Advancing an admitted reply uses the same event that passed the owner and
-// current-principal checks. Individual I/O polls carry fresh observations.
-fn complete_dequeued_sync_reply(
-    event: crate::hosted_mount_revoke_reply::MountReplyEvent<Vec<u8>, (Option<u128>, Option<[u8; 32]>)>,
+// Only the authorized dequeued event can supply the bytes for a completed native frame.
+fn complete_dequeued_sync_reply<Payload, Frame, Project, Encode>(
+    event: SyncSocketEvent<Payload>,
     owner: u128, captured: Option<&[u8; 32]>, current: Option<&[u8; 32]>, require_uid: bool,
+    project: Project, encode: Encode,
     writes: &[sync_reply_delivery::MountWritePoll],
     flushes: &[sync_reply_delivery::MountFlushPoll],
-) -> (completed: Option<(usize, usize)>)
-    ensures completed matches Some((used, flushed)) ==>
+) -> (completed: Option<(Vec<u8>, usize, usize)>)
+    where Project: FnOnce(&SyncSocketEvent<Payload>) -> Result<Frame, u8>,
+        Encode: FnOnce(Frame) -> Result<Vec<u8>, u8>,
+    requires project.requires((&event,)),
+        forall|frame: Frame| #[trigger] project.ensures((&event,), Ok(frame))
+            ==> encode.requires((frame,)),
+    ensures completed matches Some((bytes, used, flushed)) ==>
         event.recipient.0 == Some(owner)
         && (match captured {
             Some(uid) => (current matches Some(live) && live@ == uid@)
                 && (event.recipient.1 matches Some(target) ==> target@ == uid@),
             None => !require_uid && event.recipient.1.is_none(),
         })
+        && (exists|frame: Frame| #[trigger] project.ensures((&event,), Ok(frame))
+            && #[trigger] encode.ensures((frame,), Ok(bytes)))
         && sync_reply_delivery::write_prefix_authorized(writes@, used as int)
-        && sync_reply_delivery::write_prefix_segment_bounded(writes@, used as int, event.body@.len() as int + 4)
-        && sync_reply_delivery::write_prefix_bytes(writes@, used as int) == event.body@.len() + 4
+        && sync_reply_delivery::write_prefix_segment_bounded(writes@, used as int, bytes@.len() as int + 4)
+        && sync_reply_delivery::write_prefix_bytes(writes@, used as int) == bytes@.len() + 4
         && sync_reply_delivery::flush_completed(flushes@, flushed as int),
 {
-    let admit = |selected: crate::hosted_mount_revoke_reply::MountReplyEvent<Vec<u8>, (Option<u128>, Option<[u8; 32]>)>|
-        -> (result: Option<_>)
-        ensures result == Some(selected),
-    {
-        Some(selected)
+    let selected = poll_dequeued_sync_reply(
+        event, owner, captured, current, require_uid,
+        |selected: SyncSocketEvent<Payload>| -> (result: Option<SyncSocketEvent<Payload>>)
+            ensures result == Some(selected),
+        { Some(selected) },
+    )?;
+    assert(selected == event);
+    let bytes = match crate::native_frame_segments::encode_wire_frame(&selected, project, encode) {
+        Ok(bytes) => bytes,
+        Err(_) => return None,
     };
-    let selected = poll_dequeued_sync_reply(event, owner, captured, current, require_uid, admit)?;
-    write_and_flush_selected_sync_frame(&selected, writes, flushes)
+    let (prefix, body) = crate::native_frame_segments::prepare_wire_body(bytes.as_slice())?;
+    let (frame, used) = sync_reply_delivery::write_scoped_mount_reply(&prefix, body, writes)?;
+    let flushed = sync_reply_delivery::flush_scoped_mount_reply(&frame, flushes)?;
+    assert(body@ == bytes@);
+    Some((bytes, used, flushed))
 }
 
 }

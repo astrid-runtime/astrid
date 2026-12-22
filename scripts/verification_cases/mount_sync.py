@@ -518,10 +518,8 @@ def consumer_defects():
         Path("verification/hosted_mount_sync_worker.rs"),
         lambda source: replace_once(
             source,
-            "    write_and_flush_selected_sync_frame(&selected, writes, flushes)",
-            "    let mut selected = selected;\n"
-            "    selected.body = Vec::new();\n"
-            "    write_and_flush_selected_sync_frame(&selected, writes, flushes)",
+            "    let (prefix, body) = crate::native_frame_segments::prepare_wire_body(bytes.as_slice())?;",
+            "    let (prefix, body) = crate::native_frame_segments::prepare_wire_body(&[])?;",
         ),
         Path("verification/hosted_mount_sync_worker.rs"),
     )
