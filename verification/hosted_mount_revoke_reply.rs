@@ -831,7 +831,8 @@ fn replacements_after_correlated_revoke<'request, 'wire, Payload, Bus, Receipt, 
     retired_sequence: u64, recovered_floor: u64, admissions: &[(u64, u128, u64, bool)],
     recovered: &crate::hosted_recovered_roots::Loaded<u64>, system: u64,
     namespace: u64, component: crate::ObjectId, read: Read,
-    first_allocation: u64, first_pending: bool, registry_check: Result<(), u8>, commit: Commit,
+    first_allocation: u64, first_pending: bool, registry_check: Result<(), u8>,
+    observed_row: (u64, u64), commit: Commit,
     root: Ghost<crate::RootState>, committed_row: Ghost<Seq<u8>>,
     arena: Ghost<(
         Seq<u8>, Map<crate::ObjectId, crate::ArenaLocation>, crate::root_wire::Scheme,
@@ -850,9 +851,9 @@ fn replacements_after_correlated_revoke<'request, 'wire, Payload, Bus, Receipt, 
         namespace < (1u64 << 58),
         (((acknowledged >> 80) << 10) | ((acknowledged >> 66) & 0x3ff)) == namespace as u128,
         forall|expected: Vec<u8>, replacement: Vec<u8>|
-            crate::mount_watermark_codec::decoded_mount_watermark(expected@) == Some((namespace, recovered_floor))
+            crate::mount_watermark_codec::decoded_mount_watermark(expected@) == Some(observed_row)
             && crate::mount_watermark_codec::decoded_mount_watermark(replacement@)
-                == Some((namespace, (recovered_floor + 1) as u64))
+                == Some((observed_row.0, (observed_row.1 + 1) as u64))
             ==> #[trigger] commit.requires((expected, replacement)),
         crate::hosted_recovered_roots::retained(recovered, arena@.0, arena@.1, arena@.2),
         crate::header_graph::state_edge(recovered.records@[root@.commit])
@@ -879,17 +880,19 @@ fn replacements_after_correlated_revoke<'request, 'wire, Payload, Bus, Receipt, 
         (acknowledged & 0x3fff_ffff_ffff_ffff) | (((acknowledged >> 64) & 3) << 62)
             == retired_sequence as u128,
         forall|i: int| 0 <= i < admissions.len() ==>
-            recovered_floor as int + 1 < admissions@[i].0
+            recovered_floor < admissions@[i].0
+            && observed_row.1 as int + 1 < admissions@[i].0
             && ((admissions@[i].1 & 0x3fff_ffff_ffff_ffff)
                 | (((admissions@[i].1 >> 64) & 3) << 62)) == admissions@[i].0 as u128,
     ensures out matches Ok((first, managed, revoked)) ==>
         managed == Err(missing) && revoked == Err(revoke_missing)
-        && (first matches Some(id) ==> id != acknowledged
+        && (first matches Some(id) ==> id != acknowledged && observed_row.0 == namespace
+            && observed_row.1 >= recovered_floor
             && exists|expected: Vec<u8>, replacement: Vec<u8>|
                 #[trigger] commit.ensures((expected, replacement), Ok(true))
-                && crate::mount_watermark_codec::decoded_mount_watermark(expected@) == Some((namespace, recovered_floor))
+                && crate::mount_watermark_codec::decoded_mount_watermark(expected@) == Some(observed_row)
                 && crate::mount_watermark_codec::decoded_mount_watermark(replacement@)
-                    == Some((namespace, (recovered_floor + 1) as u64)))
+                    == Some((observed_row.0, (observed_row.1 + 1) as u64)))
         && exists|key: Vec<u8>, row: Vec<u8>|
             key@ == crate::hosted_mount_generation::mount_watermark_address()
             && #[trigger] read.ensures((root@, component, key), Ok(Some(row)))
@@ -900,10 +903,21 @@ fn replacements_after_correlated_revoke<'request, 'wire, Payload, Bus, Receipt, 
         root, committed_row, arena,
     )?;
     let (mut live, installed_floor) = crate::hosted_mount_id_history::install_cold_mount_table(floor);
-    let first = crate::hosted_mount_id_history::reserve_and_publish_after_recovery(
-        &mut live, acknowledged, namespace, retired_sequence,
-        namespace, installed_floor, first_allocation, first_pending, registry_check, 3u8, commit,
-    )?;
+    registry_check?;
+    let installed = crate::hosted_mount_generation::RecoveredMountFloor {
+        namespace, sequence: installed_floor,
+    };
+    let reserved = installed.reserve(observed_row, 4u8, 3u8, commit)?;
+    let first = match reserved {
+        Some(id) => {
+            assert(id != acknowledged);
+            let published = crate::hosted_mount_id_history::publish_mount_without_reviving_retired_id(
+                &mut live, acknowledged, id, first_allocation, first_pending,
+            );
+            if published { Some(id) } else { None }
+        },
+        None => None,
+    };
     crate::hosted_mount_id_history::publish_mount_history_without_reviving_retired_id(
         &mut live, acknowledged, retired_sequence, installed_floor, admissions,
     );

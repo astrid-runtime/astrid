@@ -482,7 +482,7 @@ pub(super) fn reserve_and_publish_after_recovery<E, Commit>(
 }
 
 // ID issuance supplies inequality with the retired full-width UUID.
-fn publish_mount_without_reviving_retired_id(
+pub(super) fn publish_mount_without_reviving_retired_id(
     live: &mut HashMap<u128, u64>, retired: u128, issued: u128,
     allocation: u64, pending: bool,
 ) -> (published: bool)

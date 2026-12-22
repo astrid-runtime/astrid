@@ -381,8 +381,8 @@ def defects():
         Path("verification/hosted_mount_revoke_reply.rs"),
         lambda text: replace_once(
             text,
-            "        namespace, installed_floor, first_allocation, first_pending, registry_check, 3u8, commit,",
-            "        namespace, retired_sequence, first_allocation, first_pending, registry_check, 3u8, commit,",
+            "        namespace, sequence: installed_floor,",
+            "        namespace, sequence: retired_sequence,",
         ),
     )
     yield (
