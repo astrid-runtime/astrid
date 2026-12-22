@@ -951,3 +951,6 @@ fn read_published_folded_checkpoint_watermark<P:Ord,E,K,Load,Validate>(
 }
 
 }
+
+#[path = "hosted_mount_checkpoint_cut.rs"]
+mod checkpoint_cut;
