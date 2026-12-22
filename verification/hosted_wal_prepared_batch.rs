@@ -890,7 +890,10 @@ pub(super) fn release_wal_checkpoint_tokens<R,B,W,Sync:FnOnce()->Result<u64,u8>>
 ) -> (out:Option<Vec<(R,Result<(crate::commit_outcome::Acknowledged<
     crate::group_receipt::Publication<(),W>>,Option<(ObjectId,RootState)>),()>)>>)
     requires sync.requires(()),vstd::std_specs::btree::btree_map_inv(&writer),vstd::laws_cmp::obeys_cmp::<u64>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),vstd::pervasive::obeys_clone_eq::<u64>(),
-    ensures out matches Some(done) ==> {
+    ensures wal.len()==group.batch().len()
+            && (forall|result:Result<u64,u8>| #[trigger] sync.ensures((),result) ==> result==Ok(wal.len() as u64))
+            ==> out.is_some(),
+        out matches Some(done) ==> {
             let entries=group.batch();
             &&& sync.ensures((),Ok(wal.len() as u64))
             &&& done.len()==entries.len() && wal.len()==entries.len()
