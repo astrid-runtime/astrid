@@ -656,6 +656,16 @@ def consumer_defects():
         Path("crates/astrid-uplink/src/native/topic_policy.rs"),
     )
     yield (
+        "native observer routes a reply without the publisher selection",
+        Path("crates/astrid-uplink/src/native/topic_policy.rs"),
+        lambda source: replace_once(
+            source,
+            "    let selected = select_observed_mount_reply(event, topic_of, provenance)?;",
+            "    let selected = event;",
+        ),
+        Path("crates/astrid-uplink/src/native/topic_policy.rs"),
+    )
+    yield (
         "native observer ignores the routing topic projected from the event",
         Path("crates/astrid-uplink/src/native/topic_policy.rs"),
         lambda source: replace_once(

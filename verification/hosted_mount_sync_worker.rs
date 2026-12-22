@@ -761,7 +761,7 @@ fn select_native_sync_reply<Payload, Match>(
         return None;
     }
     let topic = topic.as_bytes();
-    let selected = crate::native_topic_policy::select_observed_mount_reply(
+    let selected = crate::native_topic_policy::route_observed_mount_reply(
         &event,
         |observed: &SyncSocketEvent<Payload>| -> (out: Option<&[u8]>)
             ensures out matches Some(name) && name@ == vstd::utf8::encode_utf8(observed.body.0@)
@@ -776,6 +776,9 @@ fn select_native_sync_reply<Payload, Match>(
                 { *expected == *actual },
             ).is_some()
         },
+        |selected: &SyncSocketEvent<Payload>| -> (routed: &SyncSocketEvent<Payload>)
+            ensures routed == selected
+        { selected },
     )?;
     if crate::native_topic_policy::mount_reply_owner(topic, selected.recipient.0, connection_owner)
         != Some(true)

@@ -102,6 +102,26 @@ pub(super) fn select_observed_mount_reply<'a, E, Topic, Provenance>(
     selected
 }
 
+/// Route only the observed event selected by its topic and publisher.
+pub(super) fn route_observed_mount_reply<'a, E, Topic, Provenance, Route, Output>(
+    event: &'a E, topic_of: Topic, provenance: Provenance, route: Route,
+) -> (out: Option<Output>)
+    where Topic: FnOnce(&'a E) -> Option<&'a [u8]>,
+        Provenance: FnOnce(&E) -> bool, Route: FnOnce(&'a E) -> Output,
+    requires topic_of.requires((event,)), provenance.requires((event,)), route.requires((event,)),
+    ensures out matches Some(output) ==> route.ensures((event,), output)
+        && exists|topic: Option<&'a [u8]>| #[trigger] topic_of.ensures((event,), topic)
+            && ((topic matches Some(name) && requires_mount_reply_publisher_spec(name@))
+                ==> provenance.ensures((event,), true)),
+{
+    let selected = select_observed_mount_reply(event, topic_of, provenance)?;
+    let output = route(selected);
+    proof {
+        assert(route.ensures((event,), output));
+    }
+    Some(output)
+}
+
 /// Mount replies retain their authenticated envelope at queue admission.
 pub(super) fn prepare_routed_event<E, Rewrite>(
     event: E, topic: &[u8], rewrite: Rewrite,
