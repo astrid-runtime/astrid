@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "reallocated profile load accepts the retired token",
+            Path("verification/hosted_mount_profile_invalidation.rs"),
+            lambda text: replace_once(
+                text,
+                "    loads.insert(caller,replacement);",
+                "    loads.insert(caller,retired);",
+            ),
+        ),
+        (
             "profile invalidation leaves the caller load token installed",
             Path("crates/astrid-capsule/src/profile_cache/policy_snapshot.rs"),
             lambda text: replace_once(

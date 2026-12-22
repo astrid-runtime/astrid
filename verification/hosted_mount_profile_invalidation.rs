@@ -1,6 +1,6 @@
 //! Show that cache invalidation cuts off the in-flight load for the same caller.
 
-use super::{profile_policy_snapshot, restart_publish_loaded_profile};
+use super::{profile_policy_snapshot, restart_begin_profile_load, restart_publish_loaded_profile};
 use std::collections::BTreeMap;
 use vstd::prelude::*;
 use vstd::std_specs::btree::btree_map_inv;
@@ -13,7 +13,8 @@ fn invalidate_then_refuse_load(
 ) -> (out:(BTreeMap<u64,u64>,BTreeMap<u64,u64>,Option<u64>))
     requires btree_map_inv(&profiles), btree_map_inv(&loads),
         vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
-    ensures out.0@ == profiles@.remove(caller), out.1@ == loads@.remove(caller),
+    ensures btree_map_inv(&out.0), btree_map_inv(&out.1),
+        out.0@ == profiles@.remove(caller), out.1@ == loads@.remove(caller),
         out.2.is_none(),
 {
     let ghost before_profiles = profiles@;
@@ -51,6 +52,26 @@ fn invalidate_then_refuse_load(
     );
     let refused = restart_publish_loaded_profile(&profiles,&loads,caller,ticket,loaded);
     (profiles,loads,refused)
+}
+
+/// A fresh allocation for the same alias cannot revive the retained ticket.
+/// The allocator supplies a distinct identity while the old ticket is held.
+fn replace_invalidated_load(
+    profiles:BTreeMap<u64,u64>, loads:BTreeMap<u64,u64>, caller:u64,
+    retired:u64, allocated:u64, old_profile:u64, new_profile:u64,
+) -> (out:(Option<u64>,Option<u64>))
+    requires btree_map_inv(&profiles), btree_map_inv(&loads),
+        vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+        loads@.get(caller) == Some(retired), retired != allocated,
+    ensures out == (None,Some(new_profile)),
+{
+    let (profiles,mut loads,_) =
+        invalidate_then_refuse_load(profiles,loads,caller,retired,old_profile);
+    let replacement = restart_begin_profile_load(&loads,caller,allocated);
+    loads.insert(caller,replacement);
+    let stale = restart_publish_loaded_profile(&profiles,&loads,caller,retired,old_profile);
+    let current = restart_publish_loaded_profile(&profiles,&loads,caller,replacement,new_profile);
+    (stale,current)
 }
 
 }
