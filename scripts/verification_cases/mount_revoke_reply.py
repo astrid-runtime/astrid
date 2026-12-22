@@ -332,6 +332,15 @@ def defects():
         ),
     )
     yield (
+        "native revoke delivery routes through a different registry",
+        Path("verification/hosted_mount_revoke_reply.rs"),
+        lambda text: replace_once(
+            text,
+            "    let Some(routed) = route_observed_mount_revoke(&observed, configured, Some(live), route)",
+            "    let Some(routed) = route_observed_mount_revoke(&observed, configured, None, route)",
+        ),
+    )
+    yield (
         "native revoke serializer receives an envelope without its request ID",
         Path("verification/hosted_mount_revoke_reply.rs"),
         lambda text: replace_once(

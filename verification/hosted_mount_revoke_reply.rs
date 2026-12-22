@@ -475,21 +475,18 @@ fn route_observed_mount_revoke<'event, Payload, Registry, Route, Routed>(
 
 // Consume a registry handoff only for the addressed native connection. The
 // queue may terminate before delivery, even after the recipient is admitted.
-fn dequeue_routed_mount_revoke<Payload, Registry, Route>(
+fn dequeue_routed_mount_revoke<Payload>(
     queue: &mut crate::native_delivery_queue::DeliveryQueue<SyncSocketEvent<Payload>>,
     routed: SyncSocketEvent<Payload>,
-    registry: Registry, route: &Route, topic: &str, configured: Option<u64>, owner: u128,
+    topic: &str, configured: Option<u64>, owner: u128,
     client: &crate::native_recipient::Address<'_>,
     ahead: usize, charge: usize, slots: usize, budget: usize,
     schedule: &[bool], arrivals: Vec<(SyncSocketEvent<Payload>, usize, bool)>,
 ) -> (out: (Option<SyncSocketEvent<Payload>>, Ghost<bool>))
-    where Route: FnOnce(Registry, &SyncSocketEvent<Payload>)
-        -> SyncSocketEvent<Payload>,
-    requires route.ensures((registry, &routed), routed),
-        topic@ == "astrid.v1.admin.response.storage.mount.revoke"@,
+    requires topic@ == "astrid.v1.admin.response.storage.mount.revoke"@,
         old(queue).contents().len() == ahead, ahead < usize::MAX,
     ensures out.0 matches Some(reply) ==> out.1@ && reply == routed
-            && reply.body.0@ == topic@ && route.ensures((registry, &reply), reply)
+            && reply.body.0@ == topic@
             && configured.is_some() && reply.stamp == configured && reply.recipient.0 == Some(owner)
             && super::hosted_mount_sync_worker::sync_queue_recipient(reply, client)
             && !final(queue).terminal(),
@@ -508,9 +505,9 @@ fn dequeue_routed_mount_revoke<Payload, Registry, Route>(
 
 // Only a reply dequeued for this connection can supply the projected wire
 // fields. The completed frame requires the live write authority at each step.
-fn write_routed_mount_revoke<Payload, Registry, Route, Frame, Build, Encode>(
+fn write_routed_mount_revoke<Payload, Frame, Build, Encode>(
     queue: &mut crate::native_delivery_queue::DeliveryQueue<SyncSocketEvent<Payload>>,
-    routed: SyncSocketEvent<Payload>, registry: Registry, route: &Route,
+    routed: SyncSocketEvent<Payload>,
     topic: &str, configured: Option<u64>, owner: u128,
     client: &crate::native_recipient::Address<'_>,
     ahead: usize, charge: usize, slots: usize, budget: usize,
@@ -518,11 +515,9 @@ fn write_routed_mount_revoke<Payload, Registry, Route, Frame, Build, Encode>(
     captured: Option<&[u8; 32]>, current: Option<&[u8; 32]>, require_uid: bool,
     build: Build, encode: Encode, writes: &[MountWritePoll], flushes: &[MountFlushPoll],
 ) -> (out: Option<(Vec<u8>, usize, usize, [u8; 4])>)
-    where Route: FnOnce(Registry, &SyncSocketEvent<Payload>) -> SyncSocketEvent<Payload>,
-        Build: FnOnce(&String, &Payload, u128, Option<&Vec<u8>>, Option<u128>) -> Frame,
+    where Build: FnOnce(&String, &Payload, u128, Option<&Vec<u8>>, Option<u128>) -> Frame,
         Encode: FnOnce(Frame) -> Result<Vec<u8>, u8>,
-    requires route.ensures((registry, &routed), routed),
-        topic@ == "astrid.v1.admin.response.storage.mount.revoke"@,
+    requires topic@ == "astrid.v1.admin.response.storage.mount.revoke"@,
         old(queue).contents().len() == ahead, ahead < usize::MAX,
         build.requires((&routed.body.0, &routed.body.1, routed.body.5,
             Some(&routed.body.2), routed.recipient.0)),
@@ -530,8 +525,7 @@ fn write_routed_mount_revoke<Payload, Registry, Route, Frame, Build, Encode>(
             routed.body.5, Some(&routed.body.2), routed.recipient.0), frame)
             ==> encode.requires((frame,)),
     ensures out matches Some((bytes, used, flushed, prefix)) ==>
-        route.ensures((registry, &routed), routed)
-        && routed.body.0@ == topic@ && configured.is_some() && routed.stamp == configured
+        routed.body.0@ == topic@ && configured.is_some() && routed.stamp == configured
         && routed.recipient.0 == Some(owner)
         && super::hosted_mount_sync_worker::sync_queue_recipient(routed, client)
         && !final(queue).terminal()
@@ -551,7 +545,7 @@ fn write_routed_mount_revoke<Payload, Registry, Route, Frame, Build, Encode>(
 {
     let ghost observed = routed;
     let (dequeued, _) = dequeue_routed_mount_revoke(
-        queue, routed, registry, route, topic, configured, owner, client,
+        queue, routed, topic, configured, owner, client,
         ahead, charge, slots, budget, schedule, arrivals,
     );
     let selected = dequeued?;
@@ -613,10 +607,11 @@ fn read_written_mount_revoke<'wire, Body: Copy, Decode, Write>(
     )
 }
 
-// Tie a successful client read to the frame built from the registry event.
-fn deliver_routed_mount_revoke<'wire, Payload, Registry, Route, Frame, Build, Encode, Body: Copy, Decode>(
+// Tie a successful client read to the event selected by the observer and
+// routed through the live registry.
+fn deliver_observed_mount_revoke<'wire, Payload, Registry: Copy, Route, Frame, Build, Encode, Body: Copy, Decode>(
     queue: &mut crate::native_delivery_queue::DeliveryQueue<SyncSocketEvent<Payload>>,
-    routed: SyncSocketEvent<Payload>, registry: Registry, route: &Route,
+    observed: SyncSocketEvent<Payload>, registry: Option<Registry>, route: Route,
     topic: &str, configured: Option<u64>, owner: u128,
     client: &crate::native_recipient::Address<'_>,
     ahead: usize, charge: usize, slots: usize, budget: usize,
@@ -624,41 +619,55 @@ fn deliver_routed_mount_revoke<'wire, Payload, Registry, Route, Frame, Build, En
     captured: Option<&[u8; 32]>, current: Option<&[u8; 32]>, require_uid: bool,
     build: Build, encode: Encode, writes: &[MountWritePoll], flushes: &[MountFlushPoll],
     wire: &'wire [u8], chunks: &[&[u8]], limit: usize, expected_id: &str, decode: Decode,
-) -> (out: Option<Body>)
+) -> (out: (Option<Body>, Ghost<bool>))
     where Route: FnOnce(Registry, &SyncSocketEvent<Payload>) -> SyncSocketEvent<Payload>,
         Build: FnOnce(&String, &Payload, u128, Option<&Vec<u8>>, Option<u128>) -> Frame,
         Encode: FnOnce(Frame) -> Result<Vec<u8>, u8>,
         Decode: FnOnce(&'wire [u8]) -> Result<(&'wire str, Option<&'wire str>, Body), ()>,
-    requires route.ensures((registry, &routed), routed),
+    requires crate::native_topic_policy::requires_mount_reply_publisher_spec(
+            vstd::utf8::encode_utf8(observed.body.0@),
+        ),
+        registry.is_some() ==> route.requires((registry.unwrap(), &observed)),
+        forall|selected: SyncSocketEvent<Payload>|
+            #[trigger] route.ensures((registry.unwrap(), &observed), selected)
+                ==> selected == observed,
         topic@ == "astrid.v1.admin.response.storage.mount.revoke"@,
         old(queue).contents().len() == ahead, ahead < usize::MAX,
-        build.requires((&routed.body.0, &routed.body.1, routed.body.5,
-            Some(&routed.body.2), routed.recipient.0)),
-        forall|frame: Frame| #[trigger] build.ensures((&routed.body.0, &routed.body.1,
-            routed.body.5, Some(&routed.body.2), routed.recipient.0), frame)
+        build.requires((&observed.body.0, &observed.body.1, observed.body.5,
+            Some(&observed.body.2), observed.recipient.0)),
+        forall|frame: Frame| #[trigger] build.ensures((&observed.body.0, &observed.body.1,
+            observed.body.5, Some(&observed.body.2), observed.recipient.0), frame)
             ==> encode.requires((frame,)),
         forall|body: &'wire [u8]| decode.requires((body,)),
-    ensures out matches Some(reply) ==>
-        routed.body.0@ == topic@ && configured.is_some() && routed.stamp == configured
-        && routed.recipient.0 == Some(owner)
-        && super::hosted_mount_sync_worker::sync_queue_recipient(routed, client)
+    ensures out.1@ == (registry.is_some() && configured.is_some() && observed.stamp == configured),
+        !out.1@ ==> out.0.is_none() && final(queue).contents() == old(queue).contents()
+            && final(queue).retained() == old(queue).retained()
+            && final(queue).terminal() == old(queue).terminal(),
+        out.0 matches Some(reply) ==>
+        registry.is_some() && route.ensures((registry.unwrap(), &observed), observed) &&
+        observed.body.0@ == topic@ && configured.is_some() && observed.stamp == configured
+        && observed.recipient.0 == Some(owner)
+        && super::hosted_mount_sync_worker::sync_queue_recipient(observed, client)
         && (match captured {
             Some(uid) => (current matches Some(live) && live@ == uid@)
-                && (routed.recipient.1 matches Some(target) ==> target@ == uid@),
-            None => !require_uid && routed.recipient.1.is_none(),
+                && (observed.recipient.1 matches Some(target) ==> target@ == uid@),
+            None => !require_uid && observed.recipient.1.is_none(),
         })
         && exists|frame: Frame, encoded: Vec<u8>, body: &'wire [u8],
                   response_topic: &'wire str, echoed: Option<&'wire str>|
-            #[trigger] build.ensures((&routed.body.0, &routed.body.1,
-                routed.body.5, Some(&routed.body.2), routed.recipient.0), frame)
+            #[trigger] build.ensures((&observed.body.0, &observed.body.1,
+                observed.body.5, Some(&observed.body.2), observed.recipient.0), frame)
             && #[trigger] encode.ensures((frame,), Ok(encoded))
             && #[trigger] decode.ensures((body,), Ok((response_topic, echoed, reply)))
             && response_topic@ == topic@
             && (echoed matches Some(id) && id@ == expected_id@)
             && wire.len() >= 4 && wire@.skip(4) == body@ && body@ == encoded@,
 {
+    let Some(live) = registry else { return (None, Ghost(false)); };
+    let Some(routed) = route_observed_mount_revoke(&observed, configured, Some(live), route)
+        else { return (None, Ghost(false)); };
     let written = write_routed_mount_revoke(
-        queue, routed, registry, route, topic, configured, owner, client,
+        queue, routed, topic, configured, owner, client,
         ahead, charge, slots, budget, schedule, arrivals, captured, current, require_uid,
         build, encode, writes, flushes,
     );
@@ -670,7 +679,7 @@ fn deliver_routed_mount_revoke<'wire, Payload, Registry, Route, Frame, Build, En
         receipt, wire, chunks, limit, expected_id, decode, writes, flushes,
     );
     assert(delivered == completed);
-    reply
+    (reply, Ghost(true))
 }
 
 spec fn mount_reply_broadcast_evidence<Payload, Recipient, Bus, Receipt, Send>(
