@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart reply discards the decoded correlation ID",
+            Path("verification/hosted_mount_registry.rs"),
+            lambda text: replace_once(
+                text,
+                "capture_request_id(request_id);",
+                "capture_request_id(None);",
+            ),
+        ),
+        (
             "restart reply replaces the missing lease error with another error",
             Path("verification/hosted_mount_profile_invalidation.rs"),
             lambda text: replace_once(
@@ -21,8 +30,8 @@ def defects():
             Path("verification/hosted_mount_registry.rs"),
             lambda text: replace_once(
                 text,
-                "            Ok((watermark,entry,reply))",
-                "            Ok((watermark,entry,Ok(0)))",
+                "            Ok((watermark,entry,(correlation,reply)))",
+                "            Ok((watermark,entry,(correlation,Ok(0))))",
             ),
         ),
         (
@@ -30,8 +39,8 @@ def defects():
             Path("verification/hosted_mount_profile_invalidation.rs"),
             lambda text: replace_once(
                 text,
-                "crate::admin_request_route::select(topic,canonical.as_str(),((operation,request),stamp,delivered))",
-                "crate::admin_request_route::select(topic,canonical.as_str(),((RestartMountOperation::Status,request),stamp,delivered))",
+                "crate::admin_request_route::select(topic,canonical.as_str(),((operation,request,request_id),stamp,delivered))",
+                "crate::admin_request_route::select(topic,canonical.as_str(),((RestartMountOperation::Status,request,request_id),stamp,delivered))",
             ),
         ),
         (
@@ -58,7 +67,7 @@ def defects():
             lambda text: replace_once(
                 text,
                 "    Ok((request,stamp,delivered))",
-                "    Ok(((RestartMountOperation::Status,id),stamp,delivered))",
+                "    Ok(((RestartMountOperation::Status,id,None),stamp,delivered))",
             ),
         ),
         (
@@ -346,8 +355,8 @@ def defects():
             Path("verification/hosted_mount_profile_invalidation.rs"),
             lambda text: replace_once(
                 text,
-                "crate::admin_request_route::select(topic,canonical.as_str(),((operation,request),stamp,delivered))",
-                "crate::admin_request_route::select(canonical.as_str(),canonical.as_str(),((operation,request),stamp,delivered))",
+                "crate::admin_request_route::select(topic,canonical.as_str(),((operation,request,request_id),stamp,delivered))",
+                "crate::admin_request_route::select(canonical.as_str(),canonical.as_str(),((operation,request,request_id),stamp,delivered))",
             ),
         ),
         (

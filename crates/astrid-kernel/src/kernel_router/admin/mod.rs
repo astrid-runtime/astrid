@@ -896,7 +896,7 @@ async fn handle_admin_request(
         ..
     } = caller;
     let response_topic = admin_response_topic(&topic);
-    let request_id = req.request_id.clone();
+    let request_id = request_route::capture_request_id(req.request_id.as_deref());
     let Some(_work) = kernel.runtime_work.admit() else {
         publish_shutdown_reply(
             kernel,

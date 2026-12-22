@@ -334,14 +334,14 @@ pub(super) fn render_restart_refusal(outcome:Result<(),u8>, error:u8) -> (body:R
 /// Carry the request and host-selected metadata through the modeled subscription.
 pub(super) fn route_retired_mount_event<'a>(
     actual_topic: &'a str, expected_topic: &str, requested: u128,
-    session: &super::RestartSession<'a>, observed: Option<(&str,&str,Option<u128>)>, sequence: u64, subscribed: bool, device_live: bool, reserved: &RestartPublication, decoded: Result<(RestartMountOperation,u128),u8>, wrong_route: u8,
-) -> (out: Result<((RestartMountOperation,u128),super::RestartSession<'a>,u64),u8>)
+    session: &super::RestartSession<'a>, observed: Option<(&str,&str,Option<u128>)>, sequence: u64, subscribed: bool, device_live: bool, reserved: &RestartPublication, decoded: Result<(RestartMountOperation,u128,Option<&'a str>),u8>, wrong_route: u8,
+) -> (out: Result<((RestartMountOperation,u128,Option<&'a str>),super::RestartSession<'a>,u64),u8>)
     ensures out == if restart_device_matches(*session,observed) && (observed.is_none() || device_live)
         && reserved.ready() && subscribed && !crate::admin_request_route::response_topic(vstd::utf8::encode_utf8(actual_topic@))
         && actual_topic@ == expected_topic@ {
         match decoded {
-            Ok((operation,id)) if expected_topic@ == "astrid.v1.admin."@ + operation.suffix() =>
-                Ok(((operation,id),*session,sequence)),
+            Ok((operation,id,request_id)) if expected_topic@ == "astrid.v1.admin."@ + operation.suffix() =>
+                Ok(((operation,id,request_id),*session,sequence)),
             Err(error) => Err(error),
             _ => Err(wrong_route),
         }
@@ -424,16 +424,16 @@ pub(super) fn route_retired_mount_event<'a>(
     ) else { return Err(wrong_route); };
     if crate::admin_request_route::is_response(topic) { return Err(wrong_route); }
     let request = crate::admin_request_route::decode(&id,
-        |body:&u128| -> (out:Result<(RestartMountOperation,u128),u8>)
+        |body:&u128| -> (out:Result<(RestartMountOperation,u128,Option<&'a str>),u8>)
             requires *body == requested,
             ensures out == decoded,
         { decoded },
     );
     if request.is_err() && topic != expected_topic { return Err(wrong_route); }
-    let (operation,request) = request?;
+    let (operation,request,request_id) = request?;
     let canonical = crate::admin_request_route::expected_topic(operation.topic_suffix());
     if canonical.as_str() != expected_topic { return Err(wrong_route); }
-    let Ok((request,stamp,delivered)) = crate::admin_request_route::select(topic,canonical.as_str(),((operation,request),stamp,delivered))
+    let Ok((request,stamp,delivered)) = crate::admin_request_route::select(topic,canonical.as_str(),((operation,request,request_id),stamp,delivered))
         else { return Err(wrong_route); };
     Ok((request,stamp,delivered))
 }

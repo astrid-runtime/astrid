@@ -39,6 +39,20 @@ pub(super) fn expected_topic(suffix:&str) -> (topic:String)
     topic
 }
 
+/// Retain the decoded request's optional correlation ID for the reply.
+#[allow(clippy::manual_map)] // Verify the match directly without a library contract.
+pub(super) fn capture_request_id(request_id: Option<&str>) -> (out: Option<String>)
+    ensures match request_id {
+        Some(id) => out matches Some(owned) && owned@ == id@,
+        None => out.is_none(),
+    },
+{
+    match request_id {
+        Some(id) => Some(id.to_owned()),
+        None => None,
+    }
+}
+
 pub(super) fn select<T>(actual: &str, expected: &str, request: T) -> (out: Result<T, T>)
     ensures out == if actual@ == expected@ { Ok(request) } else { Err(request) },
 {

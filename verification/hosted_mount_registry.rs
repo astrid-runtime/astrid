@@ -608,7 +608,7 @@ pub(super) struct RestartMountAdmission<'a> {
     pub(super) device_session: Option<(&'a str,&'a str,Option<u128>)>,
     pub(super) device_live_at_commit: bool,
     pub(super) publication: hosted_mount_profile_invalidation::RestartPublication,
-    pub(super) decoded_mount: Result<(hosted_mount_profile_invalidation::RestartMountOperation,u128),u8>,
+    pub(super) decoded_mount: Result<(hosted_mount_profile_invalidation::RestartMountOperation,u128,Option<&'a str>),u8>,
     pub(super) profile_directory: u64,
     pub(super) profile_aliases: std::collections::BTreeMap<u64,&'a str>,
     pub(super) retiring: bool,
@@ -887,6 +887,13 @@ fn admit_restart_mount(
     Ok(uid)
 }
 
+pub(super) open spec fn reply_id_matches(request_id: Option<&str>, correlation: &Option<String>) -> bool {
+    match request_id {
+        Some(id) => *correlation matches Some(owned) && owned@ == id@,
+        None => correlation.is_none(),
+    }
+}
+
 /// Read the watermark under inspected custody and pass it to the installed authority.
 pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
     system: u64,
@@ -897,7 +904,7 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
     actual_topic: &str, expected_topic: &str, requested: u128, wrong_route: u8,
     session: RestartSession<'_>, sequence: u64, subscribed: bool,
     admission: &RestartMountAdmission<'_>,
-) -> (out: Result<(Option<(crate::RootState,(u64,u64))>,Option<u64>,Result<u64,u8>),u8>)
+) -> (out: Result<(Option<(crate::RootState,(u64,u64))>,Option<u64>,(Option<String>,Result<u64,u8>)),u8>)
     where Capture: FnOnce(u64) -> Result<H,u8>,
         Root: FnOnce(&H) -> Option<crate::RootState>,
         Read: FnOnce(&H,&[u8]) -> Result<Option<Vec<u8>>,u8>,
@@ -916,9 +923,10 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
         recovery.is_ok() && (inspection is Err) ==> out == Err(inspection->Err_0),
         recovery matches Ok(store) && inspection.is_ok() && !store.roots@.contains_key(system)
             ==> out == Err(252u8),
-        out matches Ok((watermark,row,handler)) ==> row.is_none() && handler == Err(admission.denied) && inspection.is_ok() && listener.is_ok()
+        out matches Ok((watermark,row,handler)) ==> row.is_none() && handler.1 == Err(admission.denied) && inspection.is_ok() && listener.is_ok()
             && claimed && configured.is_ok()
-            && subscribed && !crate::admin_request_route::response_topic(vstd::utf8::encode_utf8(actual_topic@)) && actual_topic@ == expected_topic@ && (admission.decoded_mount matches Ok((op,id)) && id == *old_id && expected_topic@ == "astrid.v1.admin."@ + op.suffix())
+            && subscribed && !crate::admin_request_route::response_topic(vstd::utf8::encode_utf8(actual_topic@)) && actual_topic@ == expected_topic@ && (admission.decoded_mount matches Ok((op,id,request_id)) && id == *old_id && expected_topic@ == "astrid.v1.admin."@ + op.suffix()
+                && reply_id_matches(request_id, &handler.0))
             && admission.permits(session) && admission.publication.ready() && (admission.device_session.is_none() || admission.device_live_at_commit)
             && hosted_mount_profile_invalidation::restart_device_matches(session,admission.device_session)
             && (recovery matches Ok(store) && store.roots@.contains_key(system)
@@ -955,15 +963,16 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
     let (lookup,_) = ingress.start_on_bus(
         |_: &RecoveredAuthority| -> (bus: ()) ensures bus == (), {()},
         |selected: RecoveredAuthority, _: u64, _: (), _: ()|
-            -> (out: Result<(RecoveredWatermark,Option<u64>,Result<u64,u8>),u8>)
+            -> (out: Result<(RecoveredWatermark,Option<u64>,(Option<String>,Result<u64,u8>)),u8>)
             requires selected == installed,
             ensures out.is_ok() == (subscribed && !crate::admin_request_route::response_topic(vstd::utf8::encode_utf8(actual_topic@)) && actual_topic@ == expected_topic@
-                && (admission.decoded_mount matches Ok((op,id)) && id == *old_id && expected_topic@ == "astrid.v1.admin."@ + op.suffix()) && admission.permits(session)
+                && (admission.decoded_mount matches Ok((op,id,_)) && id == *old_id && expected_topic@ == "astrid.v1.admin."@ + op.suffix()) && admission.permits(session)
                 && admission.publication.ready() && (admission.device_session.is_none() || admission.device_live_at_commit)
                 && hosted_mount_profile_invalidation::restart_device_matches(session,admission.device_session)),
-                out.is_ok() ==> out == Ok((selected.2,None,Err(admission.denied))),
+                out matches Ok((mark,entry,reply)) ==> mark == selected.2 && entry.is_none() && reply.1 == Err(admission.denied)
+                    && (admission.decoded_mount matches Ok((_,_,request_id)) && reply_id_matches(request_id, &reply.0)),
         {
-            let Ok(((operation,mount_id),stamp,delivered)) = hosted_mount_profile_invalidation::route_retired_mount_event(
+            let Ok(((operation,mount_id,request_id),stamp,delivered)) = hosted_mount_profile_invalidation::route_retired_mount_event(
                 actual_topic,expected_topic,requested,&session,admission.device_session,sequence,subscribed,admission.device_live_at_commit,&admission.publication,admission.decoded_mount,wrong_route,
             ) else { return Err(wrong_route); };
             assert(stamp == session && delivered == sequence);
@@ -972,7 +981,8 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
             let (watermark,entry) = first_lookup_on_fresh_authority(selected,&mount_id)?;
             let handler_result = hosted_mount_profile_invalidation::refuse_decoded_mount(operation,Ok(entry),admission.denied);
             let reply = hosted_mount_profile_invalidation::render_restart_refusal(handler_result,admission.denied);
-            Ok((watermark,entry,reply))
+            let correlation = crate::admin_request_route::capture_request_id(request_id);
+            Ok((watermark,entry,(correlation,reply)))
         },
     );
     lookup
