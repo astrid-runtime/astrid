@@ -308,4 +308,61 @@ fn publish_and_release_checkpoint_batch<
     )
 }
 
+/// Each acknowledged transaction stays bound to its prepared journal across
+/// recovery cuts that preserve the committed prefix on the original target.
+#[verifier::spinoff_prover]
+proof fn checkpoint_batch_retained_after_cut<S,A,R,J,V,Seek,Rc,B>(
+    initial:S,observed:S,arena:A,representations:R,roots:J,volume:V,rewind:Seek,
+    rows:Seq<(Descriptor,Vec<u8>)>,entries:Seq<CheckpointEntry<Rc,B>>,
+    committed_end:nat,crash_wal:Seq<u8>,wal_target:(int,Seq<u8>),
+    checksum:spec_fn(Seq<u8>)->[u8;32],digest:spec_fn(Seq<u8>)->[u8;32],
+)
+    where S:crate::group_frontier::ResizeWal,A:FnOnce(S)->Result<S,S::Error>,
+        R:FnOnce(S)->Result<S,S::Error>,J:FnOnce(S)->Result<S,S::Error>,
+        V:FnOnce(S)->Result<S,S::Error>,Seek:FnOnce(S)->Result<S,S::Error>,
+    requires
+        crate::hosted_recovery_barrier::live_phases(initial,arena,representations,roots,volume,rewind),
+        crate::hosted_recovery_barrier::before_live_retirement(initial,observed,arena,representations,roots,volume),
+        wal_target==observed.wal_target(),
+        committed_end<=crash_wal.len()<=observed.stable_image().len(),
+        committed_end<=initial.stable_image().len(),
+        crash_wal==observed.stable_image().take(crash_wal.len() as int),
+        rows.len()==entries.len(),
+        forall|i:int| 0<=i<rows.len() ==> {
+            let row=#[trigger] rows[i];
+            row.0.offset as int+row.0.length<=committed_end
+            && checkpoint_root_readback(
+                &row.1,row.0,initial.stable_image(),entries[i].prepared.0.binding().3@,checksum,digest,
+            )
+        },
+    ensures wal_target==initial.wal_target(),
+        forall|i:int| 0<=i<rows.len() ==> {
+            let row=#[trigger] rows[i];
+            checkpoint_root_readback(
+                &row.1,row.0,crash_wal,entries[i].prepared.0.binding().3@,checksum,digest,
+            )
+        },
+{
+    crate::hosted_recovery_barrier::retained_wal_at_live_cut(
+        initial,observed,arena,representations,roots,volume,rewind,
+        committed_end,crash_wal,wal_target,
+    );
+    assert forall|i:int| 0<=i<rows.len() implies {
+        let row=#[trigger] rows[i];
+        checkpoint_root_readback(
+            &row.1,row.0,crash_wal,entries[i].prepared.0.binding().3@,checksum,digest,
+        )
+    } by {
+        let row=rows[i];
+        let begin=row.0.begin as int;
+        let end=row.0.offset as int+row.0.length;
+        assert forall|j:int| 0<=j<end-begin implies
+            #[trigger] crash_wal.subrange(begin,end)[j]==initial.stable_image().subrange(begin,end)[j] by {
+            assert(crash_wal.take(committed_end as int)[begin+j]
+                ==initial.stable_image().take(committed_end as int)[begin+j]);
+        }
+        assert(crash_wal.subrange(begin,end) =~= initial.stable_image().subrange(begin,end));
+    }
+}
+
 }
