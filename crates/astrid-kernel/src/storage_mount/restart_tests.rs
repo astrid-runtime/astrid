@@ -183,6 +183,27 @@ async fn reserve_without_publishing(kernel: &Kernel, root: &Path, retired: Stora
     assert!(kernel.storage_mounts.is_empty());
     assert!(kernel.pending_mount_issues.lock().is_empty());
     std::fs::write(root.join("reserved-id"), reserved.to_string()).unwrap();
+    let store = kernel.principal_store.as_ref().unwrap();
+    let (system_root, watermark) = store.startup_mount_watermark().await.unwrap();
+    let system_root = system_root.unwrap();
+    let watermark = watermark.unwrap();
+    std::fs::write(
+        root.join("reserved-system-watermark"),
+        system_watermark_identity(system_root, watermark),
+    )
+    .unwrap();
+}
+
+fn system_watermark_identity(
+    root: astrid_storage::storage_model::RootState,
+    watermark: astrid_storage::principal_state::MountWatermark,
+) -> [u8; 56] {
+    let mut identity = [0; 56];
+    identity[..8].copy_from_slice(&root.generation.get().to_le_bytes());
+    identity[8..40].copy_from_slice(root.commit.as_bytes());
+    identity[40..48].copy_from_slice(&watermark.namespace().to_le_bytes());
+    identity[48..].copy_from_slice(&watermark.sequence().to_le_bytes());
+    identity
 }
 
 async fn create_and_write_restart_file(lease: &StorageMountLeaseV1) {
@@ -868,6 +889,22 @@ async fn restart_retains_committed_mount_reservation_without_a_published_lease()
     assert!(kernel.storage_mounts.is_empty());
     assert!(kernel.pending_mount_issues.lock().is_empty());
     let recovered = check_recovered_mount_watermark(&kernel, &retired).await;
+    let startup = kernel.mount_startup_watermark.as_ref().unwrap();
+    let recovered_identity = system_watermark_identity(startup.root.unwrap(), startup.watermark);
+    let committed_identity: [u8; 56] = std::fs::read(root.path().join("reserved-system-watermark"))
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let generation = |identity: &[u8; 56]| u64::from_le_bytes(identity[..8].try_into().unwrap());
+    assert!(generation(&recovered_identity) >= generation(&committed_identity));
+    if generation(&recovered_identity) == generation(&committed_identity) {
+        assert_eq!(recovered_identity, committed_identity);
+    }
+    assert_eq!(
+        &recovered_identity[40..],
+        &committed_identity[40..],
+        "a later System root must preserve the reserved namespace and sequence",
+    );
     let raw = reserved.as_uuid().as_u128();
     let reserved_sequence = (raw & 0x3fff_ffff_ffff_ffff) | (((raw >> 64) & 3) << 62);
     assert_eq!(u128::from(recovered.sequence()), reserved_sequence);
