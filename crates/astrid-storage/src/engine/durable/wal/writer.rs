@@ -13,7 +13,7 @@ use super::codec::{
     write_marker, write_measured,
 };
 use super::measured_record::{DataKind, Measured};
-use super::scan::ScannedWal;
+use super::scan::{ScannedWal, seek_start_exact};
 use super::types::{
     WalBeginHints, WalCommitDescriptor, WalError, WalLength, WalLimits, WalObjectDescriptor,
     WalOffset, WalResumeState, WalSequence,
@@ -508,7 +508,7 @@ where
                 Ok(sink)
             },
             |sink| {
-                sink.seek(SeekFrom::Start(0))?;
+                seek_start_exact(sink, 0)?;
                 #[cfg(test)]
                 checkpoint_test_hook(CheckpointStage::Rewound);
                 Ok(sink)
