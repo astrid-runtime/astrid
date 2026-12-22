@@ -9,10 +9,10 @@ def defects():
     return [
         (
             "WAL checkpoint release discards its publication descriptors",
-            Path("verification/hosted_acknowledged_root.rs"),
+            Path("verification/hosted_wal_prepared_batch.rs"),
             lambda text: replace_once(
                 text,
-                "crate::group_receipt::Publications::<(),W>::Wal(wal).into_entries()",
+                "crate::group_receipt::Publications::<(),W>::Wal(synced).into_entries()",
                 "crate::group_receipt::Publications::<(),W>::Wal(Vec::new()).into_entries()",
             ),
         ),

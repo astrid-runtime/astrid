@@ -882,4 +882,39 @@ fn acknowledge_wal_mount_watermark<M: crate::positional_read::Media, S: crate::g
     }
     Ok(reserved)
 }
+/// Pair exactly the WAL descriptors covered by a successful group flush.
+#[verifier::spinoff_prover]
+pub(super) fn release_wal_checkpoint_tokens<R,B,W,Sync:FnOnce()->Result<u64,u8>>(
+    group:crate::group_frontier::Published<Vec<crate::hosted_acknowledged_root::CheckpointEntry<R,B>>>,
+    wal:Vec<W>,writer:BTreeMap<u64,RootState>,sync:Sync,
+) -> (out:Option<Vec<(R,Result<(crate::commit_outcome::Acknowledged<
+    crate::group_receipt::Publication<(),W>>,Option<(ObjectId,RootState)>),()>)>>)
+    requires sync.requires(()),vstd::std_specs::btree::btree_map_inv(&writer),vstd::laws_cmp::obeys_cmp::<u64>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),vstd::pervasive::obeys_clone_eq::<u64>(),
+    ensures out matches Some(done) ==> {
+            let entries=group.batch();
+            &&& sync.ensures((),Ok(wal.len() as u64))
+            &&& done.len()==entries.len() && wal.len()==entries.len()
+            &&& forall|i:int| 0<=i<entries.len() ==> {
+                let entry=entries@[i];
+                let delivery=#[trigger] done@[i];
+                &&& delivery.0==entry.receipt
+                &&& delivery.1 matches Ok((ack,token))
+                &&& ack.binding().0.binding().0==entry.prepared.0.binding().2
+                &&& ack.binding().1==Some(crate::group_receipt::Publication::Wal(wal@[i]))
+                &&& token==match entry.prepared.1 {
+                    Some(commit) if commit==entry.prepared.0.binding().2.commit =>
+                        Some((commit,entry.prepared.0.binding().2)),
+                    _=>None,
+                }
+            }
+        },
+{
+    let accepted=group.into_batch();
+    let count=accepted.len();
+    let synced=crate::group_frontier::sync_descriptors(wal,count,sync).ok()??;
+    let descriptors=crate::group_receipt::Publications::<(),W>::Wal(synced).into_entries();
+    crate::hosted_acknowledged_root::release_checkpoint_tokens(crate::group_frontier::Published::from_bound_batch(accepted),descriptors,writer)
+}
+
+
 }
