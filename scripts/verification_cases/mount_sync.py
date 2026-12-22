@@ -605,6 +605,16 @@ def consumer_defects():
         Path("crates/astrid-uplink/src/frame_segments.rs"),
     )
     yield (
+        "sync client accepts a frame with bytes outside the guarded write",
+        Path("verification/hosted_mount_restart_wire.rs"),
+        lambda source: replace_once(
+            source,
+            "    if consumed != frame.len() || body != written.0.as_slice() { return None; }",
+            "    if consumed != frame.len() { return None; }",
+        ),
+        Path("verification/hosted_mount_restart_wire.rs"),
+    )
+    yield (
         "sync client accepts a frame without evidence of a completed guarded flush",
         Path("verification/hosted_mount_sync_egress.rs"),
         lambda source: replace_once(
