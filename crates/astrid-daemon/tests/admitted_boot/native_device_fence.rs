@@ -265,7 +265,9 @@ async fn signed_socket(
 
 async fn require_closed(mut socket: astrid_core::local_transport::LocalStream) {
     use tokio::io::AsyncReadExt;
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now()
+        .checked_add(std::time::Duration::from_secs(5))
+        .expect("the revocation test deadline must fit in Instant");
     let mut length = [0; 4];
     let read = tokio::time::timeout_at(deadline, socket.read(&mut length[..1]))
         .await
