@@ -5,6 +5,8 @@ use crate::hosted_mount_restart_policy::{RestartGroupView,RestartMountPolicy};
 
 #[path = "../crates/astrid-capsule/src/profile_cache/policy_snapshot.rs"]
 mod profile_policy_snapshot;
+#[path = "hosted_mount_profile_invalidation.rs"]
+mod hosted_mount_profile_invalidation;
 
 verus! {
 

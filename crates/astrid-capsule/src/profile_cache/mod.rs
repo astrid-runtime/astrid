@@ -212,8 +212,20 @@ struct ProfileCacheState {
 
 impl ProfileCacheState {
     fn invalidate(&mut self, principal: &PrincipalId) {
-        self.profiles.remove(principal);
-        self.loads.remove(principal);
+        policy_snapshot::invalidate_profile(
+            self,
+            principal,
+            |held, caller| {
+                held.profiles.remove(caller);
+                held
+            },
+            |held, caller| {
+                held.loads.remove(caller);
+                held
+            },
+            vstd::prelude::Ghost::assume_new(),
+            vstd::prelude::Ghost::assume_new(),
+        );
     }
 }
 

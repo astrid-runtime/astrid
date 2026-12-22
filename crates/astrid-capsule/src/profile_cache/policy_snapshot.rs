@@ -70,6 +70,24 @@ pub(super) fn resolve_current_profile<K,S,Out,E,Attempt>(
     }
 }
 
+/// Remove both observations for the exact caller while retaining the guard.
+pub(super) fn invalidate_profile<H,K,RemoveProfile,RemoveLoad>(
+    held:H, caller:&K, remove_profile:RemoveProfile, remove_load:RemoveLoad,
+    Ghost(after_profile):Ghost<spec_fn(H) -> bool>,
+    Ghost(after_both):Ghost<spec_fn(H) -> bool>,
+) -> (out:H)
+    where RemoveProfile: FnOnce(H,&K) -> H, RemoveLoad: FnOnce(H,&K) -> H,
+    requires remove_profile.requires((held,caller)),
+        forall|next:H| #[trigger] remove_profile.ensures((held,caller),next) ==> after_profile(next),
+        forall|next:H| after_profile(next) ==> #[trigger] remove_load.requires((next,caller)),
+        forall|next:H,finished:H| after_profile(next)
+            && #[trigger] remove_load.ensures((next,caller),finished) ==> after_both(finished),
+    ensures after_both(out),
+{
+    let held = remove_profile(held,caller);
+    remove_load(held,caller)
+}
+
 /// Reuse a live token for the same caller, or install a new token under
 /// the guard that observed the missing or expired entry.
 pub(super) fn begin_profile_load<H,K,T,Read,Install>(

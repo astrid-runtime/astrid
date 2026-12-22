@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "profile invalidation leaves the caller load token installed",
+            Path("crates/astrid-capsule/src/profile_cache/policy_snapshot.rs"),
+            lambda text: replace_once(
+                text,
+                "    remove_load(held,caller)",
+                "    held",
+            ),
+        ),
+        (
             "restart profile load discards the observed live token",
             Path("crates/astrid-capsule/src/profile_cache/policy_snapshot.rs"),
             lambda text: replace_once(
