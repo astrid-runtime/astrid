@@ -1,7 +1,8 @@
 //! Relate the native restart reply's bus subject to the client frame.
 
 use super::{RestartBusEvent,RestartReplyEvent,dequeue_restart_reply,write_dequeued_restart_reply,reply_delivery,restart_reply_for,RestartMountOperation};
-use super::super::RestartTerminalReply;
+use super::super::{RestartMountAdmission,RestartSession,RestartTerminalReply,first_lookup_after_captured_restart};
+use crate::hosted_recovered_roots::Loaded;
 use vstd::prelude::*;
 
 verus! {
@@ -235,6 +236,85 @@ pub(crate) fn deliver_selected_restart_refusal<'a,Payload,Error,Serialize,Bus,Gu
         assert(reason == denied);
     }
     Some(reason)
+}
+
+
+// The terminal reply consumed by the transport is produced by the fresh registry.
+pub(crate) fn deliver_first_lookup_after_restart<'a,H,Capture,Root,Read,Payload,Error,Serialize,Bus,Guard,Receipt,Send,Observe,Match,Encode,Decode>(
+    system: u64, recovery: Result<&Loaded<u64>,u8>,
+    custody: u64, home: u64, inspection: Result<(),u8>, listener: Result<u64,u8>,
+    claimed: bool, configured: Result<(),u8>, no_listener: u8,
+    capture: Capture, root: Root, read: Read, old_id: &u128,
+    actual_topic: &str, expected_topic: &str, requested: u128, wrong_route: u8,
+    session: RestartSession<'_>, sequence: u64, subscribed: bool, admission: &RestartMountAdmission<'_>,
+    bus: &Bus, route: (Option<u64>,u64,bool,Option<Guard>,u64),
+    serialize: Serialize, send: Send, observe: Observe, matches: Match, socket_owner: u128,
+    captured_uid: Option<&[u8;32]>, selection_uid: Option<&[u8;32]>, dequeue_uid: Option<&[u8;32]>,
+    current_uid: Option<&[u8;32]>, require_uid: bool,
+    queue: &mut crate::native_delivery_queue::DeliveryQueue<RestartBusEvent<Payload>>,
+    ahead: usize, charge: usize, slots: usize, budget: usize, schedule: &[bool],
+    arrivals: Vec<(RestartBusEvent<Payload>,usize,bool)>, encode: Encode,
+    writes: &[reply_delivery::MountWritePoll], flushes: &[reply_delivery::MountFlushPoll],
+    client_frame: &'a [u8], limit: usize, chunks: &[&[u8]], expected_id: &str, decode: Decode,
+) -> (out: Result<Option<u8>,u8>)
+    where Send: FnOnce(&Bus,RestartBusEvent<Payload>) -> Receipt,
+        Observe: FnOnce(&Receipt) -> Option<RestartBusEvent<Payload>>,
+        Match: FnOnce(&RestartBusEvent<Payload>) -> bool,
+        Encode: FnOnce(&RestartBusEvent<Payload>) -> Option<Vec<u8>>,
+        Serialize: FnOnce((Option<String>,Result<u64,u8>,Option<()>)) -> Result<Payload,Error>,
+        Decode: FnOnce(&'a [u8]) -> Result<(&'a str,Option<&'a str>,u8),()>,
+        Capture: FnOnce(u64) -> Result<H,u8>, Root: FnOnce(&H) -> Option<crate::RootState>,
+        Read: FnOnce(&H,&[u8]) -> Result<Option<Vec<u8>>,u8>,
+    requires admission.directory_views_valid(), old(queue).contents().len() == ahead,
+        vstd::std_specs::hash::obeys_key_model::<u64>(), vstd::laws_eq::obeys_concrete_eq::<u64>(),
+        vstd::laws_cmp::obeys_cmp::<u64>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+        vstd::laws_cmp::obeys_cmp::<u128>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u128>(),
+        recovery matches Ok(store) ==> vstd::std_specs::btree::btree_map_inv(&store.roots),
+        recovery matches Ok(store) ==> (forall|owner:u64| #[trigger] store.roots@.contains_key(owner)
+            ==> store.history@.contains_key(owner) && store.roots@[owner] == store.history@[owner].0),
+        capture.requires((system,)),
+        forall|h:&H| #[trigger] capture.ensures((system,),Ok(*h)) ==> root.requires((h,)),
+        forall|h:&H,k:&[u8]| k@ == crate::hosted_mount_generation::mount_watermark_address()
+            ==> #[trigger] read.requires((h,k)),
+        forall|envelope: (Option<String>,Result<u64,u8>,Option<()>)| serialize.requires((envelope,)),
+        forall|queued: RestartBusEvent<Payload>| send.requires((bus,queued)),
+        forall|queued: &RestartBusEvent<Payload>| encode.requires((queued,)),
+        forall|body: &'a [u8]| decode.requires((body,)),
+        forall|queued: RestartBusEvent<Payload>,receipt: &Receipt|
+            #[trigger] send.ensures((bus,queued),*receipt) ==> observe.requires((receipt,)),
+        forall|queued: RestartBusEvent<Payload>,receipt: &Receipt,observed: RestartBusEvent<Payload>|
+            #[trigger] send.ensures((bus,queued),*receipt)
+                 && #[trigger] observe.ensures((receipt,),Some(observed))
+            ==> observed == queued && matches.requires((&observed,)),
+        forall|envelope: (Option<String>,Result<u64,u8>,Option<()>),event: &RestartBusEvent<Payload>,bytes: Vec<u8>,body: &'a [u8],topic: &'a str,id: Option<&'a str>,reason: u8|
+            #[trigger] serialize.ensures((envelope,),Ok(event.body.1))
+            && #[trigger] encode.ensures((event,),Some(bytes))
+            && #[trigger] decode.ensures((body,),Ok((topic,id,reason)))
+            && body@ == bytes@ && envelope.1 == Err(admission.denied) ==> reason == admission.denied,
+    ensures recovery matches Err(error) ==> out == Err(error),
+        recovery.is_ok() && (inspection is Err) ==> out == Err(inspection->Err_0),
+        final(queue).terminal() ==> !(out matches Ok(Some(_))),
+        out matches Ok(Some(reason)) ==> reason == admission.denied && subscribed
+            && listener.is_ok() && inspection.is_ok() && claimed && configured.is_ok()
+            && admission.permits(session) && admission.publication.ready()
+            && session.5 == Some(socket_owner)
+            && (admission.decoded_mount matches Ok((op,id,Some(request_id)))
+                && id == *old_id && request_id@ == expected_id@ && actual_topic@ == "astrid.v1.admin."@ + op.suffix()),
+{
+    let (_,row,reply) = first_lookup_after_captured_restart(
+        system,recovery,custody,home,inspection,listener,claimed,configured,no_listener,
+        capture,root,read,old_id,actual_topic,expected_topic,requested,wrong_route,session,sequence,subscribed,admission,
+    )?;
+    assert(row.is_none());
+    let Some(id) = reply.1.0.as_ref() else { return Ok(None); };
+    if id.as_str() != expected_id { return Ok(None); }
+    let reason = deliver_selected_restart_refusal(
+        bus,reply,route,Ghost(admission.decoded_mount),Ghost(admission.denied),
+        serialize,send,observe,matches,socket_owner,captured_uid,selection_uid,dequeue_uid,
+        current_uid,require_uid,queue,ahead,charge,slots,budget,schedule,arrivals,encode,
+        writes,flushes,client_frame,limit,chunks,expected_id,decode,
+    );
+    Ok(reason)
 }
 
 }

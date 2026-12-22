@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart lookup reports a client result after delivery declines",
+            Path("verification/hosted_mount_restart_wire.rs"),
+            lambda text: replace_once(
+                text,
+                "    Ok(reason)\n}",
+                "    Ok(Some(reason.unwrap_or(0)))\n}",
+            ),
+        ),
+        (
             "restart wire delivery reports a different refusal reason",
             Path("verification/hosted_mount_restart_wire.rs"),
             lambda text: replace_once(
