@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "WAL batch acknowledgement reuses the first scanned descriptor",
+            Path("verification/hosted_wal_checkpoint_readbacks.rs"),
+            lambda text: replace_once(
+                text,
+                "descriptors.push(rows[i].0);",
+                "descriptors.push(rows[0].0);",
+            ),
+        ),
+        (
             "WAL batch readback accepts overlapping transaction ranges",
             Path("verification/hosted_wal_checkpoint_readbacks.rs"),
             lambda text: replace_once(

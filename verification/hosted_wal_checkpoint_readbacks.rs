@@ -186,5 +186,67 @@ fn scan_checkpoint_batch<M:crate::positional_read::Media,R,B,H,F>(
     Some(rows)
 }
 
+/// Release a batch only after every prepared root was read back at its own
+/// transaction range. Keep the readback witnesses with the completions.
+#[verifier::spinoff_prover]
+fn release_scanned_checkpoint_batch<M:crate::positional_read::Media,R,B,H,F>(
+    stable:&[SyncedWal<M>],entries:Vec<CheckpointEntry<R,B>>,
+    writer:BTreeMap<u64,RootState>,
+    Ghost(target):Ghost<(int,Seq<u8>)>,Ghost(image):Ghost<Seq<u8>>,
+    chunk_size:usize,hash:H,checksum:Ghost<spec_fn(Seq<u8>)->[u8;32]>,
+    finish:F,digest:Ghost<spec_fn(Seq<u8>)->[u8;32]>,
+) -> (out:Option<(Vec<Completion<R>>,Vec<(Descriptor,Vec<u8>)>)>)
+    where H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,F:FnOnce(&[u8])->[u8;32]+Copy,
+    requires btree_map_inv(&writer),obeys_cmp::<u64>(),obeys_cmp_concrete_eq::<u64>(),
+        vstd::pervasive::obeys_clone_eq::<u64>(),
+        forall|m:[u8;8],n:u64,p:&[u8]| #[trigger] hash.requires((m,n,p)),
+        forall|p:&[u8],v:[u8;32]| #[trigger] hash.ensures((physical::MAGIC,p.len() as u64,p),v)
+            ==> v==(checksum@)(p@),
+        forall|p:&[u8]| #[trigger] finish.requires((p,)),
+        forall|p:&[u8],v:[u8;32]| #[trigger] finish.ensures((p,),v) ==> v==(digest@)(p@),
+        forall|i:int| 0<=i<stable.len() ==> (#[trigger] stable@[i]).media.image()==image
+            && stable@[i].media.target()==target,
+    ensures out matches Some((done,rows)) ==>
+        done.len()==entries.len() && rows.len()==entries.len() && stable.len()==entries.len()
+        && forall|i:int| 0<=i<done.len() ==> {
+            let entry=entries@[i];
+            let row=rows@[i];
+            let completion=#[trigger] done@[i];
+            let replacement=entry.prepared.0.binding().2;
+            &&& row.0==stable@[i].descriptor
+            &&& checkpoint_root_readback(
+                &row.1,row.0,image,entry.prepared.0.binding().3@,checksum@,digest@,
+            )
+            &&& (i>0 ==> rows@[i-1].0.offset as int+rows@[i-1].0.length<=row.0.begin)
+            &&& completion.0==entry.receipt
+            &&& completion.1 matches Ok((ack,token))
+            &&& ack.binding().0.binding().0==replacement
+            &&& ack.binding().1==Some(crate::group_receipt::Publication::Wal(row.0))
+            &&& token==match entry.prepared.1 {
+                Some(commit) if commit==replacement.commit => Some((commit,replacement)),
+                _=>None,
+            }
+        },
+{
+    let rows=scan_checkpoint_batch(
+        stable,&entries,Ghost(target),Ghost(image),chunk_size,hash,checksum,finish,digest,
+    )?;
+    let mut descriptors=Vec::with_capacity(rows.len());
+    let mut i=0;
+    while i<rows.len()
+        invariant i<=rows.len(),descriptors.len()==i,
+            forall|j:int| 0<=j<i ==> #[trigger] descriptors@[j]==rows@[j].0,
+        decreases rows.len()-i,
+    {
+        descriptors.push(rows[i].0);
+        i+=1;
+    }
+    let count=descriptors.len() as u64;
+    let group=crate::group_frontier::Published::from_bound_batch(entries);
+    let done=release_wal_checkpoint_tokens(group,descriptors,writer,
+        || -> (out:Result<u64,u8>) ensures out==Ok(count), {Ok(count)},
+    )?;
+    Some((done,rows))
+}
 
 }
