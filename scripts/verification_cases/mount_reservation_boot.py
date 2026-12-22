@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart client accepts a frame for a different request ID",
+            Path("verification/hosted_mount_profile_invalidation.rs"),
+            lambda text: replace_once(
+                text,
+                "let selected = crate::native_admin_reply::select_body(expected_id,id,reply)?;",
+                "let selected = reply;",
+            ),
+        ),
+        (
             "restart writer changes the dequeued sequence before encoding",
             Path("verification/hosted_mount_profile_invalidation.rs"),
             lambda text: replace_once(

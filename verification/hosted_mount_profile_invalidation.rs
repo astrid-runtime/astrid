@@ -815,6 +815,39 @@ pub(crate) fn dequeue_and_write_restart_reply<Payload,Bus,Guard,Receipt,Send,Obs
     Some(output)
 }
 
+/// Read exactly the completed frame body before decoding and correlating it.
+pub(crate) fn read_flushed_restart_reply<'a,Body,Decode>(
+    written: (Vec<u8>,usize,usize), frame: &'a [u8], limit: usize, chunks: &[&[u8]],
+    expected_topic: &str, expected_id: &str, decode: Decode,
+) -> (out: Option<Body>)
+    where Decode: FnOnce(&'a [u8]) -> Result<(&'a str,Option<&'a str>,Body),()>,
+    requires forall|body: &'a [u8]| decode.requires((body,)),
+    ensures out matches Some(reply) ==> exists|body: &'a [u8],topic: &'a str,id: Option<&'a str>|
+        #[trigger] decode.ensures((body,),Ok((topic,id,reply)))
+        && topic@ == expected_topic@ && (id matches Some(value) && value@ == expected_id@)
+        && frame@.skip(4) == body@ && body@ == written.0@
+        && reply_delivery::mount_body_observed(chunks@,body@),
+{
+    use crate::native_frame_segments::{Incoming,incoming};
+    let Incoming::Complete { body, consumed } = incoming(frame,limit) else { return None; };
+    if consumed != frame.len() || body != written.0.as_slice() { return None; }
+    assert(body@ =~= written.0@);
+    let body = reply_delivery::complete_mount_reply_read(body,written.0.len(),chunks)?;
+    let (topic,id,reply) = crate::native_admin_reply::decode_frame(body,decode).ok()?;
+    if topic != expected_topic { return None; }
+    let selected = crate::native_admin_reply::select_body(expected_id,id,reply)?;
+    proof {
+        assert(exists|observed: &'a [u8],route: &'a str,correlation: Option<&'a str>|
+            #[trigger] decode.ensures((observed,),Ok((route,correlation,selected)))
+            && route@ == expected_topic@ && (correlation matches Some(value) && value@ == expected_id@)
+            && frame@.skip(4) == observed@ && observed@ == written.0@
+            && reply_delivery::mount_body_observed(chunks@,observed@)) by {
+            assert(decode.ensures((body,),Ok((topic,id,reply))));
+        }
+    }
+    Some(selected)
+}
+
 /// Carry the request and host-selected metadata through the modeled subscription.
 pub(super) fn route_retired_mount_event<'a>(
     actual_topic: &'a str, expected_topic: &str, requested: u128,

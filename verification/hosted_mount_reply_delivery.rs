@@ -102,7 +102,7 @@ fn build_admitted_mount_wire_object<'a, Payload, Object, Build>(
     crate::native_frame_segments::build_wire_object(fields, build)
 }
 
-spec fn mount_body_observed(chunks: Seq<&[u8]>, body: Seq<u8>) -> bool {
+pub(crate) open spec fn mount_body_observed(chunks: Seq<&[u8]>, body: Seq<u8>) -> bool {
     exists|used: int| 0 <= used <= chunks.len()
         && #[trigger] mount_read_bytes(chunks, used) == body
         && (forall|i: int| 0 <= i < used ==> #[trigger] chunks[i]@.len() > 0)
@@ -110,7 +110,7 @@ spec fn mount_body_observed(chunks: Seq<&[u8]>, body: Seq<u8>) -> bool {
 
 // Successful client reads reconstruct the body from the exact bytes
 // observed on each socket poll and the shared checked count transition.
-fn complete_mount_reply_read<'a>(
+pub(crate) fn complete_mount_reply_read<'a>(
     body: &'a [u8], declared: usize, chunks: &[&[u8]],
 ) -> (complete: Option<&'a [u8]>)
     ensures complete.is_some() ==> complete == Some(body) && body.len() == declared
@@ -152,7 +152,7 @@ fn complete_mount_reply_read<'a>(
     complete
 }
 
-spec fn mount_read_bytes(chunks: Seq<&[u8]>, used: int) -> Seq<u8>
+pub(crate) closed spec fn mount_read_bytes(chunks: Seq<&[u8]>, used: int) -> Seq<u8>
     decreases used,
 {
     if used <= 0 { Seq::empty() } else { mount_read_bytes(chunks, used - 1) + chunks[used - 1]@ }
