@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "mount sync accepts a queued backing from another allocation",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
+        lambda source: replace_once(
+            source,
+            "    if matches(&queued,issued) { Ok(queued) } else { Err(stale) }",
+            "    Ok(queued)",
+        ),
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
+    )
+    yield (
         "mount sync replaces the admitted worker backing",
         Path("verification/hosted_mount_admission.rs"),
         lambda source: replace_once(

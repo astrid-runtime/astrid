@@ -578,13 +578,13 @@ pub(crate) async fn sync_admitted_lease(
         |lease| lease.accept_callback(),
         || STALE_LEASE.to_owned(),
     )?;
-    let guard = Arc::clone(&state.issued.backing.mutations)
-        .lock_owned()
-        .await;
+    let (_, backing) = state.issued.scope_and_backing();
+    let backing = Arc::clone(backing);
+    let guard = Arc::clone(&backing.mutations).lock_owned().await;
     let live = state.is_live();
-    let retained_store = state.issued.backing.store.is_some();
+    let retained_store = backing.store.is_some();
     let work = Queued::prepare_sync(
-        ((state, guard), callback),
+        ((state, backing, guard), callback),
         live,
         retained_store,
         STALE_LEASE,
@@ -604,19 +604,27 @@ pub(crate) async fn sync_admitted_lease(
 }
 
 fn run_admin_sync(
-    (state, guard): (
+    (state, backing, guard): (
         Arc<StorageMountLeaseState>,
+        Arc<MountBacking>,
         tokio::sync::OwnedMutexGuard<()>,
     ),
     callback: &OwnedWorkPermit,
 ) -> Result<StorageMountId, String> {
     #[cfg(test)]
     tokio::runtime::Handle::current().block_on(pause_worker_for_test(&state.mutation_test_gate));
-    let (scope, backing) = state.issued.scope_and_backing();
+    let (scope, issued_backing) = state.issued.scope_and_backing();
+    let backing = lease_authority::worker::match_sync_backing(
+        backing,
+        issued_backing,
+        Arc::ptr_eq,
+        STALE_LEASE,
+    )
+    .map_err(str::to_owned)?;
     let destination = MountWorkerDestination {
         lease: &state,
         target: scope.target,
-        backing,
+        backing: &backing,
     };
     let worker = prepare_worker(
         Some(guard),

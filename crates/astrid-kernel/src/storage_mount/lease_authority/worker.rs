@@ -25,6 +25,20 @@ pub(crate) fn after_sync_lock<W, E>(
     Ok(work)
 }
 
+/// Retain the queued backing only if it still matches the issued allocation.
+pub(crate) fn match_sync_backing<B, E, Match>(
+    queued:B, issued:&B, matches:Match, stale:E,
+) -> (out:Result<B,E>)
+    where Match:FnOnce(&B,&B)->bool,
+    requires matches.requires((&queued,issued)),
+    ensures match out {
+        Ok(backing)=>backing==queued && matches.ensures((&queued,issued),true),
+        Err(error)=>error==stale && matches.ensures((&queued,issued),false),
+    },
+{
+    if matches(&queued,issued) { Ok(queued) } else { Err(stale) }
+}
+
 /// Witness exhaustion only when the join set reports that it has no tasks.
 #[cfg(any(unix,windows,verus_keep_ghost))]
 pub(crate) struct JoinedConnections { _private: () }
