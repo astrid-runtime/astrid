@@ -257,4 +257,45 @@ fn read_delivered_sync_reply<'a, Body: Copy, Decode>(
     out
 }
 
+/// Run the client reader only against the result returned by the guarded writer.
+fn read_sync_writer_result<'a, Body: Copy, Decode, Write>(
+    write: Write, frame: &'a [u8], chunks: &[&[u8]], limit: usize,
+    expected_id: &str, decode: Decode, writes: &[MountWritePoll], flushes: &[MountFlushPoll],
+) -> (out: (Option<Body>, Ghost<Option<(Vec<u8>, usize, usize)>>))
+    where Write: FnOnce() -> Option<(Vec<u8>, usize, usize)>,
+        Decode: FnOnce(&'a [u8]) -> Result<(&'a str, Option<&'a str>, Body), ()>,
+    requires write.requires(()),
+        forall|bytes: &'a [u8]| decode.requires((bytes,)),
+        forall|receipt: Option<(Vec<u8>,usize,usize)>| #[trigger] write.ensures((), receipt)
+            ==> match receipt {
+                Some((bytes, used, flushed)) =>
+                    write_prefix_authorized(writes@, used as int)
+                    && write_prefix_segment_bounded(writes@, used as int, bytes@.len() as int + 4)
+                    && write_prefix_bytes(writes@, used as int) == bytes@.len() + 4
+                    && flush_completed(flushes@, flushed as int),
+                None => true,
+            },
+    ensures write.ensures((), out.1@),
+        match out.0 {
+            Some(reply) => match out.1@ {
+                Some(written) => exists|bytes: &'a [u8], topic: &'a str, echoed: Option<&'a str>|
+                    #[trigger] decode.ensures((bytes,), Ok((topic, echoed, reply)))
+                    && topic@ == "astrid.v1.admin.response.storage.mount.sync"@
+                    && (echoed matches Some(id) && id@ == expected_id@)
+                    && bytes@ == written.0@ && frame.len() >= 4 && frame@.skip(4) == bytes@
+                    && flush_completed(flushes@, written.2 as int),
+                None => false,
+            },
+            None => true,
+        },
+{
+    let written = write();
+    assert(write.ensures((), written));
+    let ghost completed = written;
+    let result = read_delivered_sync_reply(
+        written, frame, chunks, limit, expected_id, decode, writes, flushes,
+    );
+    (result, Ghost(completed))
+}
+
 }

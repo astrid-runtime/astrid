@@ -605,6 +605,16 @@ def consumer_defects():
         Path("crates/astrid-uplink/src/frame_segments.rs"),
     )
     yield (
+        "sync client handoff loses the writer receipt",
+        Path("verification/hosted_mount_sync_egress.rs"),
+        lambda source: replace_once(
+            source,
+            "    (result, Ghost(completed))",
+            "    (result, Ghost(None))",
+        ),
+        Path("verification/hosted_mount_sync_egress.rs"),
+    )
+    yield (
         "sync client accepts a frame with bytes outside the guarded write",
         Path("verification/hosted_mount_restart_wire.rs"),
         lambda source: replace_once(
