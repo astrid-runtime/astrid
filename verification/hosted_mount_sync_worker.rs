@@ -914,7 +914,7 @@ fn poll_dequeued_sync_reply<Payload, R, Guard>(
     outcome
 }
 
-pub(crate) type SyncReplyBody<Payload> = (String, Payload, Vec<u8>, Option<Vec<u8>>, Option<u128>);
+pub(crate) type SyncReplyBody<Payload> = (String, Payload, Vec<u8>, Option<Vec<u8>>, Option<u128>, u128);
 
 pub(crate) type SyncSocketEvent<Payload> =
     crate::hosted_mount_revoke_reply::MountReplyEvent<SyncReplyBody<Payload>, (Option<u128>, Option<[u8; 32]>)>;

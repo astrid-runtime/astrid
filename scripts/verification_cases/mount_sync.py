@@ -575,6 +575,20 @@ def consumer_defects():
         Path("verification/hosted_mount_sync_worker.rs"),
     )
     yield (
+        "sync wire projection loses the queued event source",
+        Path("verification/hosted_mount_sync_egress.rs"),
+        lambda source: replace_once(
+            source,
+            "            &event.body.0, &event.body.1, event.body.5,\n"
+            "            Some(&event.body.2), event.recipient.0,\n"
+            "        );",
+            "            &event.body.0, &event.body.1, 0,\n"
+            "            Some(&event.body.2), event.recipient.0,\n"
+            "        );",
+        ),
+        Path("verification/hosted_mount_sync_egress.rs"),
+    )
+    yield (
         "sync delivery substitutes an event at the observer handoff",
         Path("verification/hosted_mount_sync_egress.rs"),
         lambda source: replace_once(
@@ -590,10 +604,10 @@ def consumer_defects():
         Path("verification/hosted_mount_sync_egress.rs"),
         lambda source: replace_once(
             source,
-            "    complete_dequeued_sync_reply(\n",
+            "    let result = complete_dequeued_sync_reply(\n",
             "    let mut dequeued = dequeued;\n"
             "    dequeued.sequence ^= 1;\n"
-            "    complete_dequeued_sync_reply(\n",
+            "    let result = complete_dequeued_sync_reply(\n",
         ),
         Path("verification/hosted_mount_sync_egress.rs"),
     )
@@ -668,8 +682,8 @@ def consumer_defects():
         Path("verification/hosted_mount_sync_egress.rs"),
         lambda source: replace_once(
             source,
-            '            body: ("astrid.v1.admin.response.storage.mount.sync".to_owned(), payload, principal, device, registration),',
-            '            body: ("astrid.v1.admin.response.storage.mount.status".to_owned(), payload, principal, device, registration),',
+            '            body: ("astrid.v1.admin.response.storage.mount.sync".to_owned(), payload, principal, device, registration, source),',
+            '            body: ("astrid.v1.admin.response.storage.mount.status".to_owned(), payload, principal, device, registration, source),',
         ),
         Path("verification/hosted_mount_sync_egress.rs"),
     )

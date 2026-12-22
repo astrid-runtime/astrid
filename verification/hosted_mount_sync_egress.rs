@@ -17,7 +17,7 @@ verus! {
 fn publish_serialized_sync_to_kernel_bus<Payload, Bus, Guard, Receipt, Error, Encode, Send, Notify>(
     requested: u128, joined: Result<Result<u128, u8>, u8>, request_id: Option<u64>,
     owner: Option<u128>, uid: Option<[u8; 32]>, encode: Encode, bus: &Bus,
-    principal: Vec<u8>, device: Option<Vec<u8>>, registration: Option<u128>,
+    principal: Vec<u8>, device: Option<Vec<u8>>, registration: Option<u128>, source: u128,
     configured: Option<u64>, publisher: u64, public_transport: bool, guard: Option<Guard>,
     sequence: u64, send: Send, notify: Notify,
 ) -> (serialized: bool)
@@ -35,7 +35,7 @@ fn publish_serialized_sync_to_kernel_bus<Payload, Bus, Guard, Receipt, Error, En
             && #[trigger] notify.ensures((&event, bus), ())
             && #[trigger] encode.ensures(((request_id, body),), Ok(event.body.1))
             && event.body.0@ == "astrid.v1.admin.response.storage.mount.sync"@
-            && event.body.2 == principal && event.body.3 == device && event.body.4 == registration
+            && event.body.2 == principal && event.body.3 == device && event.body.4 == registration && event.body.5 == source
             && event.recipient == (owner, uid) && event.stamp == configured && event.sequence == sequence
             && body == match joined {
                 Ok(Ok(id)) => if id == requested { Ok(id) } else { Err(1) },
@@ -51,12 +51,12 @@ fn publish_serialized_sync_to_kernel_bus<Payload, Bus, Guard, Receipt, Error, En
             && #[trigger] notify.ensures((&event, bus), ())
             && event.body.1 == payload
             && event.body.0@ == "astrid.v1.admin.response.storage.mount.sync"@
-            && event.body.2 == principal && event.body.3 == device && event.body.4 == registration
+            && event.body.2 == principal && event.body.3 == device && event.body.4 == registration && event.body.5 == source
             && event.recipient == recipient
             && event.stamp == configured && event.sequence == sequence,
     {
         let offered = MountReplyEvent {
-            body: ("astrid.v1.admin.response.storage.mount.sync".to_owned(), payload, principal, device, registration),
+            body: ("astrid.v1.admin.response.storage.mount.sync".to_owned(), payload, principal, device, registration, source),
             recipient,
             stamp: None,
             sequence: 0,
@@ -79,7 +79,7 @@ fn publish_serialized_sync_to_kernel_bus<Payload, Bus, Guard, Receipt, Error, En
                     #[trigger] send_and_notify.ensures((bus, event), *receipt)
                     && event.body.1 == payload
                     && event.body.0@ == "astrid.v1.admin.response.storage.mount.sync"@
-                    && event.body.2 == principal && event.body.3 == device && event.body.4 == registration
+                    && event.body.2 == principal && event.body.3 == device && event.body.4 == registration && event.body.5 == source
                     && event.recipient == recipient
                     && event.stamp == configured && event.sequence == sequence;
                 assert(send.ensures((bus, &event), *receipt));
@@ -104,7 +104,7 @@ fn publish_serialized_sync_to_kernel_bus<Payload, Bus, Guard, Receipt, Error, En
                 && #[trigger] notify.ensures((&event, bus), ())
                 && event.body.1 == payload
                 && event.body.0@ == "astrid.v1.admin.response.storage.mount.sync"@
-                && event.body.2 == principal && event.body.3 == device && event.body.4 == registration
+                && event.body.2 == principal && event.body.3 == device && event.body.4 == registration && event.body.5 == source
                 && event.recipient == (owner, uid)
                 && event.stamp == configured && event.sequence == sequence;
             assert(encode.ensures(((request_id, body),), Ok(event.body.1)));
@@ -114,7 +114,7 @@ fn publish_serialized_sync_to_kernel_bus<Payload, Bus, Guard, Receipt, Error, En
     serialized
 }
 
-fn deliver_observed_sync_reply<Payload, Frame, Bus, Receipt, Notify, Observe, Match, Project, Encode>(
+fn deliver_observed_sync_reply<Payload, Frame, Bus, Receipt, Notify, Observe, Match, Build, Encode>(
     queue: &mut DeliveryQueue<SyncSocketEvent<Payload>>,
     Ghost(published): Ghost<SyncSocketEvent<Payload>>, bus: &Bus, receipt: &Receipt,
     notify: &Notify, observe: Observe, publisher: Option<u64>, owner: u128,
@@ -122,19 +122,25 @@ fn deliver_observed_sync_reply<Payload, Frame, Bus, Receipt, Notify, Observe, Ma
     matches: Match, ahead: usize, charge: usize, slots: usize, budget: usize,
     schedule: &[bool], arrivals: Vec<(SyncSocketEvent<Payload>, usize, bool)>,
     captured: Option<&[u8; 32]>, current: Option<&[u8; 32]>, require_uid: bool,
-    project: Project, encode: Encode, writes: &[MountWritePoll], flushes: &[MountFlushPoll],
+    build: Build, encode: Encode, writes: &[MountWritePoll], flushes: &[MountFlushPoll],
 ) -> (delivery: Option<(Vec<u8>, usize, usize)>)
     where Notify: FnOnce(&SyncSocketEvent<Payload>, &Bus),
         Observe: FnOnce(&Receipt) -> Option<SyncSocketEvent<Payload>>,
         Match: FnOnce(&SyncSocketEvent<Payload>) -> bool,
-        Project: FnOnce(&SyncSocketEvent<Payload>) -> Result<Frame, u8>,
+        Build: FnOnce(&String, &Payload, u128, Option<&Vec<u8>>, Option<u128>) -> Frame,
         Encode: FnOnce(Frame) -> Result<Vec<u8>, u8>,
     requires old(queue).contents().len() == ahead, ahead < usize::MAX,
         notify.ensures((&published, bus), ()), observe.requires((receipt,)),
         forall|event: SyncSocketEvent<Payload>| #[trigger] observe.ensures((receipt,), Some(event))
             ==> event == published,
-        matches.requires((&published,)), project.requires((&published,)),
-        forall|frame: Frame| #[trigger] project.ensures((&published,), Ok(frame))
+        matches.requires((&published,)),
+        forall|event: &SyncSocketEvent<Payload>| *event == published ==> build.requires((
+            &event.body.0, &event.body.1, event.body.5,
+            Some(&event.body.2), event.recipient.0,
+        )),
+        forall|event: &SyncSocketEvent<Payload>, frame: Frame| *event == published
+            && #[trigger] build.ensures((&event.body.0, &event.body.1, event.body.5,
+                Some(&event.body.2), event.recipient.0), frame)
             ==> encode.requires((frame,)),
     ensures delivery matches Some((bytes, used, flushed)) ==>
         notify.ensures((&published, bus), ()) && observe.ensures((receipt,), Some(published))
@@ -147,8 +153,10 @@ fn deliver_observed_sync_reply<Payload, Frame, Bus, Receipt, Notify, Observe, Ma
                 && (published.recipient.1 matches Some(target) ==> target@ == uid@),
             None => !require_uid && published.recipient.1.is_none(),
         })
-        && (exists|frame: Frame| #[trigger] project.ensures((&published,), Ok(frame))
-            && #[trigger] encode.ensures((frame,), Ok(bytes)))
+        && (exists|frame: Frame| #[trigger] build.ensures((
+            &published.body.0, &published.body.1, published.body.5,
+            Some(&published.body.2), published.recipient.0,
+        ), frame) && #[trigger] encode.ensures((frame,), Ok(bytes)))
         && write_prefix_authorized(writes@, used as int)
         && write_prefix_segment_bounded(writes@, used as int, bytes@.len() as int + 4)
         && write_prefix_bytes(writes@, used as int) == bytes@.len() + 4
@@ -160,9 +168,30 @@ fn deliver_observed_sync_reply<Payload, Frame, Bus, Receipt, Notify, Observe, Ma
         queue, observed, publisher, owner, matches, client,
         ahead, charge, slots, budget, schedule, arrivals,
     )?;
-    complete_dequeued_sync_reply(
+    let project = |event: &SyncSocketEvent<Payload>| -> (out: Result<Frame, u8>)
+        requires *event == published,
+        ensures out matches Ok(frame)
+            && build.ensures((&event.body.0, &event.body.1, event.body.5,
+                Some(&event.body.2), event.recipient.0), frame),
+    {
+        let fields = crate::native_frame_segments::wire_fields(
+            &event.body.0, &event.body.1, event.body.5,
+            Some(&event.body.2), event.recipient.0,
+        );
+        Ok(crate::native_frame_segments::build_wire_object(fields, build))
+    };
+    let result = complete_dequeued_sync_reply(
         dequeued, owner, captured, current, require_uid, project, encode, writes, flushes,
-    )
+    );
+    proof {
+        if let Some((bytes, _, _)) = &result {
+            let frame = choose|frame: Frame| #[trigger] project.ensures((&published,), Ok(frame))
+                && #[trigger] encode.ensures((frame,), Ok(*bytes));
+            assert(build.ensures((&published.body.0, &published.body.1, published.body.5,
+                Some(&published.body.2), published.recipient.0), frame));
+        }
+    }
+    result
 }
 
 }
