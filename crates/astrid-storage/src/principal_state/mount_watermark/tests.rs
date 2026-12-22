@@ -95,6 +95,56 @@ async fn mount_watermark_compares_namespace_and_survives_reopen() {
 }
 
 #[tokio::test]
+async fn mount_watermark_survives_system_checkpoint_and_cold_reopen() {
+    use crate::principal_state::StateOwner;
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = AstridHome::from_path(directory.path().join("home"));
+    let store = open_runtime_principal_store(&home, unlimited_quota())
+        .await
+        .unwrap();
+    assert!(store.initialize_mount_watermark(7).await.unwrap());
+    let initial = store.mount_watermark().await.unwrap().unwrap();
+    let reserved = store
+        .advance_mount_watermark(initial)
+        .await
+        .unwrap()
+        .unwrap();
+    let owner = StateOwner::System;
+    let prior_root = store.engine.root(&owner).unwrap().unwrap();
+    assert!(store.runtime_kv.delta_depth_for_test(owner).unwrap() > 0);
+
+    assert!(
+        store
+            .runtime_kv
+            .checkpoint_before_compaction(owner)
+            .unwrap()
+    );
+    assert_eq!(store.runtime_kv.delta_depth_for_test(owner).unwrap(), 0);
+    let checkpoint_root = store.engine.root(&owner).unwrap().unwrap();
+    assert!(checkpoint_root.generation > prior_root.generation);
+    assert_ne!(checkpoint_root.commit, prior_root.commit);
+    assert_eq!(
+        store.startup_mount_watermark().await.unwrap(),
+        (Some(checkpoint_root), Some(reserved)),
+    );
+    store.engine.close().unwrap();
+    drop(store);
+
+    let reopened = open_runtime_principal_store(&home, unlimited_quota())
+        .await
+        .unwrap();
+    let cache = reopened.runtime_kv.validation_cache();
+    cache.forget_owner(&owner, reopened.content.validated_catalogs());
+    assert_eq!(
+        reopened.startup_mount_watermark().await.unwrap(),
+        (Some(checkpoint_root), Some(reserved)),
+    );
+    assert_eq!(reopened.runtime_kv.delta_depth_for_test(owner).unwrap(), 0);
+    reopened.engine.close().unwrap();
+}
+
+#[tokio::test]
 async fn startup_watermark_rejects_stale_root_with_or_without_a_row() {
     use crate::principal_state::StateOwner;
 
