@@ -237,7 +237,7 @@ pub(crate) fn decode_response_frame(
         return None;
     };
     // Decode the bare native payload or its compatibility value.
-    let wrapped = crate::admin_reply::compatibility_value(
+    let payload = crate::admin_reply::select_compatible_payload(
         payload,
         |payload| {
             payload
@@ -245,11 +245,10 @@ pub(crate) fn decode_response_frame(
                 .is_some_and(|object| object.contains_key("type"))
         },
         |payload| payload.get("value"),
-    )
-    .cloned();
+    );
     match crate::admin_reply::decode_correlated_payload(
         payload.clone(),
-        wrapped,
+        None,
         serde_json::from_value::<AdminKernelResponse>,
         |response| (response.request_id, response.body),
         |echoed| crate::admin_reply::matches_request(request_id, echoed.as_deref()),

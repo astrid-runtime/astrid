@@ -100,6 +100,23 @@ pub(super) fn compatibility_value<'a, Value, HasType, Inner>(
     if has_type(payload) { inner(payload) } else { None }
 }
 
+/// Pick the original payload or the value projected from its own type wrapper.
+pub(super) fn select_compatible_payload<'a, Value, HasType, Inner>(
+    payload: &'a Value, has_type: HasType, inner: Inner,
+) -> (selected: &'a Value)
+    where HasType: FnOnce(&'a Value) -> bool,
+        Inner: FnOnce(&'a Value) -> Option<&'a Value>,
+    requires has_type.requires((payload,)),
+        has_type.ensures((payload,), true) ==> inner.requires((payload,)),
+    ensures
+        has_type.ensures((payload,), false) && selected == payload
+        || has_type.ensures((payload,), true)
+            && (inner.ensures((payload,), Some(selected))
+                || inner.ensures((payload,), None) && selected == payload),
+{
+    compatibility_value(payload, has_type, inner).unwrap_or(payload)
+}
+
 /// Decode the exact payload selected by the native compatibility projection.
 pub(super) fn decode_payload<Value, Reply, Error, Decode>(
     payload: Value, wrapped: Option<Value>, decode: Decode,

@@ -161,6 +161,16 @@ pub(crate) fn read_flushed_restart_reply<'a,Body: Copy,Decode>(
     let native_frame = (topic,(id,reply));
     let payload = project_restart_payload(&native_frame,expected_topic)?;
     assert(*payload == (id,reply));
+    let payload = crate::native_admin_reply::select_compatible_payload(
+        payload,
+        |_: &(Option<&'a str>,Body)| -> (tagged: bool)
+            ensures !tagged,
+        { false },
+        |_: &(Option<&'a str>,Body)| -> Option<&(Option<&'a str>,Body)>
+            requires false,
+        { None },
+    );
+    assert(*payload == (id,reply));
     let project = |response: (Option<&'a str>,Body)| -> (fields: (Option<&'a str>,Body))
         ensures fields == response,
     { response };

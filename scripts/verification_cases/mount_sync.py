@@ -675,6 +675,16 @@ def consumer_defects():
         Path("verification/hosted_mount_sync_egress.rs"),
     )
     yield (
+        "admin compatibility decoder unwraps an untagged value",
+        Path("crates/astrid-uplink/src/admin_reply.rs"),
+        lambda source: replace_once(
+            source,
+            "    if has_type(payload) { inner(payload) } else { None }",
+            "    inner(payload)",
+        ),
+        Path("crates/astrid-uplink/src/admin_reply.rs"),
+    )
+    yield (
         "admin frame projection bypasses the parsed topic check",
         Path("crates/astrid-uplink/src/admin_reply.rs"),
         lambda source: replace_once(
