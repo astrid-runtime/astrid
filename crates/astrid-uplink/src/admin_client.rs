@@ -222,14 +222,13 @@ pub(crate) fn decode_response_frame(
             return None;
         },
     };
-    let (topic, payload) = crate::admin_reply::frame_parts(
+    let (topic, payload) = crate::admin_reply::project_matching_payload(
+        want_response.as_str(),
         &raw,
         |frame| frame.get("topic").and_then(Value::as_str),
         |frame| frame.get("payload"),
     );
-    let Some(payload) =
-        crate::admin_reply::matching_payload(want_response.as_str(), topic, payload)
-    else {
+    let Some(payload) = payload else {
         if topic == Some(want_response.as_str()) {
             tracing::warn!(topic = %want_response, "matched response missing payload");
         } else {

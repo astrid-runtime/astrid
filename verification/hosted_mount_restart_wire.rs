@@ -125,8 +125,11 @@ fn project_restart_payload<'a: 'b,'b,Body: 'b>(
     let read_payload = |parsed: &'b (&'a str,(Option<&'a str>,Body))| -> (out: Option<&'b (Option<&'a str>,Body)>)
         ensures out matches Some(payload) && *payload == parsed.1,
     { Some(&parsed.1) };
-    let (topic,payload) = crate::native_admin_reply::frame_parts(frame,read_topic,read_payload);
-    crate::native_admin_reply::matching_payload(expected,topic,payload)
+    let (topic,payload) = crate::native_admin_reply::project_matching_payload(
+        expected,frame,read_topic,read_payload,
+    );
+    assert(read_topic.ensures((frame,),topic));
+    payload
 }
 
 /// Read exactly the completed frame body before decoding and correlating it.

@@ -121,8 +121,8 @@ def defects():
             Path("verification/hosted_mount_restart_wire.rs"),
             lambda text: replace_once(
                 text,
-                "matching_payload(expected,topic,payload)",
-                "matching_payload(frame.0,topic,payload)",
+                "expected,frame,read_topic,read_payload,",
+                "frame.0,frame,read_topic,read_payload,",
             ),
         ),
         (

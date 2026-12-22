@@ -70,6 +70,21 @@ pub(super) fn frame_parts<'a, Frame, Payload, Topic, Body>(
     (topic(frame), body(frame))
 }
 
+/// Select a response payload using the topic read from that same frame.
+pub(super) fn project_matching_payload<'a, Frame, Payload, Topic, Body>(
+    expected: &str, frame: &'a Frame, topic: Topic, body: Body,
+) -> (out: (Option<&'a str>, Option<&'a Payload>))
+    where Topic: FnOnce(&'a Frame) -> Option<&'a str>,
+        Body: FnOnce(&'a Frame) -> Option<&'a Payload>,
+    requires topic.requires((frame,)), body.requires((frame,)),
+    ensures topic.ensures((frame,), out.0),
+        out.1 matches Some(payload) ==> body.ensures((frame,), Some(payload))
+            && (out.0 matches Some(name) && name@ == expected@),
+{
+    let (actual, payload) = frame_parts(frame, topic, body);
+    (actual, matching_payload(expected, actual, payload))
+}
+
 /// A compatibility wrapper contributes its value only if it has a type tag.
 pub(super) fn compatibility_value<'a, Value, HasType, Inner>(
     payload: &'a Value, has_type: HasType, inner: Inner,

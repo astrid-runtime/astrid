@@ -675,6 +675,16 @@ def consumer_defects():
         Path("verification/hosted_mount_sync_egress.rs"),
     )
     yield (
+        "admin frame projection bypasses the parsed topic check",
+        Path("crates/astrid-uplink/src/admin_reply.rs"),
+        lambda source: replace_once(
+            source,
+            "    (actual, matching_payload(expected, actual, payload))",
+            "    (actual, payload)",
+        ),
+        Path("crates/astrid-uplink/src/admin_reply.rs"),
+    )
+    yield (
         "shared admin decoder releases a mismatched reply",
         Path("crates/astrid-uplink/src/admin_reply.rs"),
         lambda source: replace_once(
