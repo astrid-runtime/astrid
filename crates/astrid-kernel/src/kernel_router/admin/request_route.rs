@@ -39,6 +39,15 @@ pub(super) fn expected_topic(suffix:&str) -> (topic:String)
     topic
 }
 
+/// Derive the reply topic using the same operation suffix as the request.
+pub(super) fn reply_topic(suffix: &str) -> (topic: String)
+    ensures topic@ == "astrid.v1.admin.response."@ + suffix@,
+{
+    let mut topic = "astrid.v1.admin.response.".to_owned();
+    topic.push_str(suffix);
+    topic
+}
+
 /// Retain the decoded request's optional correlation ID for the reply.
 #[allow(clippy::manual_map)] // Verify the match directly without a library contract.
 pub(super) fn capture_request_id(request_id: Option<&str>) -> (out: Option<String>)

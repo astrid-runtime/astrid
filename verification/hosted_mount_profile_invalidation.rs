@@ -283,7 +283,7 @@ impl RestartMountOperation {
         }
     }
 
-    fn topic_suffix(self) -> (out:&'static str)
+    pub(super) fn topic_suffix(self) -> (out:&'static str)
         ensures out@ == self.suffix(),
     {
         match self {

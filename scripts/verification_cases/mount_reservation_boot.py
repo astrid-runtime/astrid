@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart refusal uses a response topic for a different operation",
+            Path("verification/hosted_mount_registry.rs"),
+            lambda text: replace_once(
+                text,
+                "reply_topic(operation.topic_suffix());",
+                'reply_topic("storage.mount.issue");',
+            ),
+        ),
+        (
             "restart reply discards the decoded correlation ID",
             Path("verification/hosted_mount_registry.rs"),
             lambda text: replace_once(
@@ -30,8 +39,8 @@ def defects():
             Path("verification/hosted_mount_registry.rs"),
             lambda text: replace_once(
                 text,
-                "            Ok((watermark,entry,(correlation,reply)))",
-                "            Ok((watermark,entry,(correlation,Ok(0))))",
+                "            Ok((watermark,entry,(reply_topic,correlation,reply)))",
+                "            Ok((watermark,entry,(reply_topic,correlation,Ok(0))))",
             ),
         ),
         (

@@ -346,9 +346,10 @@ async fn reject_admin_request_without_caller(
 
 /// Compute the response topic for an incoming admin request topic.
 fn admin_response_topic(input_topic: &str) -> Topic {
-    input_topic
-        .strip_prefix(ADMIN_TOPIC_PREFIX)
-        .map_or_else(|| Topic::from_raw(input_topic), Topic::admin_response)
+    input_topic.strip_prefix(ADMIN_TOPIC_PREFIX).map_or_else(
+        || Topic::from_raw(input_topic),
+        |suffix| Topic::from_raw(request_route::reply_topic(suffix)),
+    )
 }
 
 /// Return the authority scope `req` exercises for `caller`.
