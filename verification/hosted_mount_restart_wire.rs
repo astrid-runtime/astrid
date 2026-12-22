@@ -7,6 +7,39 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Feed the native serializer the object built from the exact queued reply fields.
+pub(crate) fn encode_restart_wire_fields<'a,Payload,Object,Build,Serialize>(
+    event: &'a RestartBusEvent<Payload>, source: u128, principal: Option<&'a str>,
+    build: Build, serialize: Serialize,
+) -> (out: Result<Vec<u8>,u8>)
+    where Build: FnOnce(&'a str,&'a Payload,u128,Option<&'a str>,Option<u128>) -> Object,
+        Serialize: FnOnce(Object) -> Result<Vec<u8>,u8>,
+    requires forall|topic: &'a str,payload: &'a Payload,owner: Option<u128>|
+            build.requires((topic,payload,source,principal,owner)),
+        forall|object: Object| serialize.requires((object,)),
+    ensures out.is_ok() ==> exists|topic: &'a str,object: Object|
+        #[trigger] build.ensures((topic,&event.body.1,source,principal,event.body.2.0),object)
+        && #[trigger] serialize.ensures((object,),out) && topic@ == event.body.0@,
+{
+    use crate::native_frame_segments::{build_wire_object,wire_fields};
+    let selected = event;
+    let topic = selected.body.0.as_str();
+    let fields = wire_fields(topic,&selected.body.1,source,principal,selected.body.2.0);
+    let object = build_wire_object(fields,build);
+    let result = serialize(object);
+    proof {
+        if result.is_ok() {
+            assert(exists|name: &'a str,value: Object|
+                #[trigger] build.ensures((name,&event.body.1,source,principal,event.body.2.0),value)
+                && #[trigger] serialize.ensures((value,),result) && name@ == event.body.0@) by {
+                assert(build.ensures((topic,&event.body.1,source,principal,event.body.2.0),object));
+                assert(serialize.ensures((object,),result));
+            }
+        }
+    }
+    result
+}
+
 /// Only the exact bus event released by the native queue can complete a frame.
 pub(crate) fn dequeue_and_write_restart_reply<Payload,Bus,Guard,Receipt,Send,Observe,Match,Encode>(
     bus: &Bus, event: RestartReplyEvent<Payload>, route: (Option<u64>,u64,bool,Option<Guard>,u64),

@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart wire projection drops the request owner",
+            Path("verification/hosted_mount_restart_wire.rs"),
+            lambda text: replace_once(
+                text,
+                "wire_fields(topic,&selected.body.1,source,principal,selected.body.2.0);",
+                "wire_fields(topic,&selected.body.1,source,principal,None);",
+            ),
+        ),
+        (
             "restart lookup discards the confirmed retirement identifier",
             Path("verification/hosted_mount_restart_wire.rs"),
             lambda text: replace_once(
