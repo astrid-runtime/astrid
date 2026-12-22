@@ -363,8 +363,8 @@ def defects():
         Path("verification/hosted_mount_revoke_reply.rs"),
         lambda text: replace_once(
             text,
-            "        acknowledged, retired_sequence, floor, admissions, missing, revoke_missing, stale,",
-            "        acknowledged ^ 1, retired_sequence, floor, admissions, missing, revoke_missing, stale,",
+            "        &mut live, acknowledged, retired_sequence, installed_floor, admissions,",
+            "        &mut live, acknowledged ^ 1, retired_sequence, installed_floor, admissions,",
         ),
     )
     yield (
@@ -374,6 +374,15 @@ def defects():
             text,
             "        root, committed_row, arena,\n    )?;",
             "        root, committed_row, arena,\n    ).unwrap_or(recovered_floor);",
+        ),
+    )
+    yield (
+        "first replacement publication does not use the installed recovered floor",
+        Path("verification/hosted_mount_revoke_reply.rs"),
+        lambda text: replace_once(
+            text,
+            "        namespace, installed_floor, first_allocation, first_pending, registry_check, 3u8, commit,",
+            "        namespace, retired_sequence, first_allocation, first_pending, registry_check, 3u8, commit,",
         ),
     )
     yield (
