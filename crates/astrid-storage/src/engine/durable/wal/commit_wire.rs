@@ -37,6 +37,15 @@ impl WalCommitDescriptor {
         ensures out.begin==begin, out.offset==offset, out.length==length, out.marker==marker,
     { Self {begin,offset,length,marker} }
 
+    /// Accept only the scanner frontier immediately after this committed frame.
+    pub(super) fn matches_resume(&self,offset:u64,sequence:Option<u64>) -> (out:bool)
+        ensures out == (offset as int == self.offset as int + self.length
+            && sequence == Some(self.marker.counts.sequence)),
+    {
+        self.offset.checked_add(self.length)==Some(offset)
+            && sequence==Some(self.marker.counts.sequence)
+    }
+
     #[cfg(verus_keep_ghost)]
     pub(super) fn publication(&self) -> (out:(u64,Option<u64>,Marker))
         ensures out.0 == self.begin && out.2 == self.marker,

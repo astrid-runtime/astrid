@@ -108,8 +108,12 @@ impl WalResumeState {
         }
     }
 
-    pub(super) const fn into_parts(self) -> (WalOffset, Option<WalSequence>) {
+    pub(super) const fn parts(&self) -> (WalOffset, Option<WalSequence>) {
         (self.append_offset, self.last_sequence)
+    }
+
+    pub(super) const fn into_parts(self) -> (WalOffset, Option<WalSequence>) {
+        self.parts()
     }
 }
 

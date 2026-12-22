@@ -322,6 +322,7 @@ fn replay_exposes_exactly_the_completed_transactions_at_every_byte_cut() {
             RecoveryLimits::process_addressable(),
         )
         .unwrap();
+        let mut last_replayed = None;
         for (written, owner, object_count) in [
             (first, b"alice".as_slice(), 1),
             (second, b"bob".as_slice(), 0),
@@ -334,6 +335,7 @@ fn replay_exposes_exactly_the_completed_transactions_at_every_byte_cut() {
                 .unwrap()
                 .expect("complete transaction");
             assert_eq!(descriptor, written, "prefix {end}");
+            last_replayed = Some(descriptor);
             assert_eq!(batch.objects.len(), object_count, "prefix {end}");
             if let Some(object) = batch.objects.first() {
                 assert_eq!(object.id(), object_id(1));
@@ -357,6 +359,12 @@ fn replay_exposes_exactly_the_completed_transactions_at_every_byte_cut() {
             replay::next_transaction(&mut scanner).unwrap().is_none(),
             "partial transaction at byte {end}"
         );
+        let scanned = scanner.into_scanned().unwrap();
+        assert!(scanned.matches_replayed(last_replayed), "prefix {end}");
+        if let Some(mut stale) = last_replayed {
+            stale.marker.counts.sequence += 1;
+            assert!(!scanned.matches_replayed(Some(stale)), "prefix {end}");
+        }
     }
 }
 

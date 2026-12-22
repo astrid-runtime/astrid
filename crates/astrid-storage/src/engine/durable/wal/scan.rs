@@ -35,6 +35,18 @@ impl<R, I, C, P> ScannedWal<R, I, C, P> {
         &self.reader
     }
 
+    /// Confirm the resume frontier against the last transaction applied by replay.
+    pub(super) fn matches_replayed(
+        &self,
+        last: Option<super::commit_wire::WalCommitDescriptor>,
+    ) -> bool {
+        let (offset, sequence) = self.state.parts();
+        match last {
+            Some(commit) => commit.matches_resume(offset.get(), sequence.map(WalSequence::get)),
+            None => offset.get() == 0 && sequence.is_none(),
+        }
+    }
+
     pub(super) fn into_parts(self) -> (R, I, C, WalResumeState) {
         (self.reader, self.identity, self.codec, self.state)
     }

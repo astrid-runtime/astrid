@@ -195,7 +195,7 @@ where
     let replay_codec = codec.clone();
     let folded = FoldedRoots::capture(roots)?;
     let scanner = WalScanner::new(wal, identity, codec, limits).map_err(durable_error)?;
-    let (scanner, (_, arena, roots, _, _, _, representations), _) =
+    let (scanner, (_, arena, roots, _, _, _, representations, last_replayed), _) =
         super::super::recovery_barrier::replay_committed(
             scanner,
             (
@@ -206,14 +206,15 @@ where
                 validated,
                 &mut root_history,
                 representations,
+                None,
             ),
             |mut scanner| {
                 let transaction = next_transaction(&mut scanner)?;
                 Ok((scanner, transaction))
             },
             |mut scanner,
-             (mut folded, arena, roots, index, validated, history, mut representations),
-             (transaction, _descriptor)| {
+             (mut folded, arena, roots, index, validated, history, mut representations, _),
+             (transaction, descriptor)| {
                 scanner.with_payload_reader(|payload_reader| {
                     replay_transaction(
                         transaction,
@@ -240,6 +241,7 @@ where
                         validated,
                         history,
                         representations,
+                        Some(descriptor),
                     ),
                 ))
             },
@@ -249,10 +251,13 @@ where
 
     // Resume at the committed boundary after the canonical file flushes below.
     // The writer discards any uncommitted tail and retains the committed prefix.
-    let resume = scanner
-        .into_scanned()
-        .map_err(durable_error)?
-        .into_buffered();
+    let scanned = scanner.into_scanned().map_err(durable_error)?;
+    if !scanned.matches_replayed(last_replayed) {
+        return Err(corrupt_wal(
+            "WAL resume frontier differs from the last replayed commit",
+        ));
+    }
+    let resume = scanned.into_buffered();
 
     // Preserve the committed WAL prefix while the canonical files are flushed.
     // A buffered volume WAL syncs the container before it trims an incomplete tail.

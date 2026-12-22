@@ -8,6 +8,16 @@ from .common import replace_once
 def defects():
     return [
         (
+            "WAL resume admits a different committed sequence",
+            Path("crates/astrid-storage/src/engine/durable/wal/commit_wire.rs"),
+            lambda text: replace_once(
+                text,
+                "self.offset.checked_add(self.length)==Some(offset)\n"
+                "            && sequence==Some(self.marker.counts.sequence)",
+                "self.offset.checked_add(self.length)==Some(offset)",
+            ),
+        ),
+        (
             "WAL collector relocates the admitted commit descriptor",
             Path("crates/astrid-storage/src/engine/durable/wal/transaction.rs"),
             lambda text: replace_once(
