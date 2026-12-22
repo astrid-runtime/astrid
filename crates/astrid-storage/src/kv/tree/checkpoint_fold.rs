@@ -144,6 +144,76 @@ pub(super) open spec fn chain_slots(steps: Seq<delta_chain::Step>)
     }
 }
 
+/// The production fold uses the first occurrence across the authenticated
+/// newest-first chain, including a tombstone. An untouched key falls through.
+pub(super) proof fn selected_chain_slot(
+    steps: Seq<delta_chain::Step>, address: Seq<u8>,
+)
+    ensures
+        chain_slots(steps).contains_key(address) == (exists|i:int,j:int|
+            0 <= i < steps.len() && 0 <= j < steps[i].mutations.len()
+            && (#[trigger] steps[i].mutations@[j]).key@ == address),
+        forall|i:int,j:int| 0 <= i < steps.len() && 0 <= j < steps[i].mutations.len()
+            && (#[trigger] steps[i].mutations@[j]).key@ == address
+            && (forall|k:int,l:int| 0 <= k < i && 0 <= l < steps[k].mutations.len()
+                ==> (#[trigger] steps[k].mutations@[l]).key@ != address)
+            && (forall|l:int| 0 <= l < j ==> (#[trigger] steps[i].mutations@[l]).key@ != address)
+            ==> chain_slots(steps)[address] == steps[i].mutations@[j].value.deep_view(),
+    decreases steps.len(),
+{
+    if steps.len() > 0 {
+        let prefix = steps.drop_last();
+        let last = steps.len() - 1;
+        let rows = steps[last].mutations@;
+        let prior = chain_slots(prefix);
+        selected_chain_slot(prefix,address);
+        retained_slot(prior,rows,rows.len(),address);
+        assert forall|i:int,j:int| 0 <= i < prefix.len() && 0 <= j < prefix[i].mutations.len()
+            implies (#[trigger] prefix[i].mutations@[j]) == steps[i].mutations@[j] by {
+            assert(prefix[i] == steps[i]);
+        }
+        assert(chain_slots(steps).contains_key(address) == (exists|i:int,j:int|
+            0 <= i < steps.len() && 0 <= j < steps[i].mutations.len()
+            && (#[trigger] steps[i].mutations@[j]).key@ == address)) by {
+            if chain_slots(steps).contains_key(address) {
+                if prior.contains_key(address) {
+                    let (i,j) = choose|i:int,j:int| 0 <= i < prefix.len()
+                        && 0 <= j < prefix[i].mutations.len()
+                        && (#[trigger] prefix[i].mutations@[j]).key@ == address;
+                    assert(steps[i].mutations@[j].key@ == address);
+                } else {
+                    let j = choose|j:int| 0 <= j < rows.len() && (#[trigger] rows[j]).key@ == address;
+                    assert(steps[last].mutations@[j].key@ == address);
+                }
+            } else if exists|i:int,j:int| 0 <= i < steps.len() && 0 <= j < steps[i].mutations.len()
+                && (#[trigger] steps[i].mutations@[j]).key@ == address
+            {
+                let (i,j) = choose|i:int,j:int| 0 <= i < steps.len() && 0 <= j < steps[i].mutations.len()
+                    && (#[trigger] steps[i].mutations@[j]).key@ == address;
+                if i == last {
+                    assert(rows[j].key@ == address);
+                } else {
+                    assert(prefix[i].mutations@[j].key@ == address);
+                }
+            }
+        }
+        assert forall|i:int,j:int| 0 <= i < steps.len() && 0 <= j < steps[i].mutations.len()
+            && (#[trigger] steps[i].mutations@[j]).key@ == address
+            && (forall|k:int,l:int| 0 <= k < i && 0 <= l < steps[k].mutations.len()
+                ==> (#[trigger] steps[k].mutations@[l]).key@ != address)
+            && (forall|l:int| 0 <= l < j ==> (#[trigger] steps[i].mutations@[l]).key@ != address)
+            implies chain_slots(steps)[address] == steps[i].mutations@[j].value.deep_view() by {
+            if i < last {
+                assert(prefix[i].mutations@[j].key@ == address);
+                assert(prior.contains_key(address));
+            } else {
+                assert(!prior.contains_key(address));
+                assert(rows[j].key@ == address);
+            }
+        }
+    }
+}
+
 pub(super) open spec fn follows<P, E, L: Fn(&P, ObjectId) -> Result<Head, E>>(
     owner: &P, head: Option<ObjectId>, steps: Seq<delta_chain::Step>,
     cursor: Option<ObjectId>, read: L,
