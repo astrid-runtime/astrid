@@ -8,12 +8,21 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart reply replaces the missing lease error with another error",
+            Path("verification/hosted_mount_profile_invalidation.rs"),
+            lambda text: replace_once(
+                text,
+                "ensures reply == Err(reason), { Err(reason) },",
+                "ensures reply == Err(reason), { Err(0) },",
+            ),
+        ),
+        (
             "restart dispatch reports successful work for an absent mount",
             Path("verification/hosted_mount_registry.rs"),
             lambda text: replace_once(
                 text,
-                "            Ok((watermark,entry,handler_result))",
-                "            Ok((watermark,entry,Ok(())))",
+                "            Ok((watermark,entry,reply))",
+                "            Ok((watermark,entry,Ok(0)))",
             ),
         ),
         (

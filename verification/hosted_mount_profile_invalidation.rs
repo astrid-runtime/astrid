@@ -319,6 +319,18 @@ pub(super) fn refuse_decoded_mount(
     }
 }
 
+/// A refused lookup yields a management error body through the production renderer.
+pub(super) fn render_restart_refusal(outcome:Result<(),u8>, error:u8) -> (body:Result<u64,u8>)
+    requires outcome == Err(error),
+    ensures body == Err(error),
+{
+    crate::mount_retirement::render_management_result(
+        outcome,
+        |_:()| -> (reply:Result<u64,u8>) requires false, { Ok(0) },
+        |reason:u8| -> (reply:Result<u64,u8>) ensures reply == Err(reason), { Err(reason) },
+    )
+}
+
 /// Carry the request and host-selected metadata through the modeled subscription.
 pub(super) fn route_retired_mount_event<'a>(
     actual_topic: &'a str, expected_topic: &str, requested: u128,
