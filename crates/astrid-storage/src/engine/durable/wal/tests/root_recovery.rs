@@ -305,10 +305,23 @@ fn prepared_payload_must_identify_the_live_transaction_before_append() {
 
 #[test]
 fn replay_exposes_exactly_the_completed_transactions_at_every_byte_cut() {
-    let first = raw_transaction(1, Some(object_id(1)), b"alice", true);
-    let second = raw_transaction(2, None, b"bob", true);
-    let mut image = first.clone();
-    image.extend_from_slice(&second);
+    let mut writer = new_writer(
+        CountingSink::default(),
+        RecoveryLimits::process_addressable(),
+    );
+    writer.begin(sequence(1), None).unwrap();
+    writer.append_object(object_id(1), &record(1, 8)).unwrap();
+    writer
+        .append_root(&"alice".to_owned(), None, root(101))
+        .unwrap();
+    let first = writer.finish_commit().unwrap();
+    writer.begin(sequence(2), None).unwrap();
+    writer
+        .append_root(&"bob".to_owned(), None, root(102))
+        .unwrap();
+    let second = writer.finish_commit().unwrap();
+    assert_eq!(writer.publish().unwrap(), 2);
+    let image = writer.into_inner().bytes;
     for end in 0..=image.len() {
         let mut scanner = WalScanner::new(
             Cursor::new(&image[..end]),
@@ -317,10 +330,11 @@ fn replay_exposes_exactly_the_completed_transactions_at_every_byte_cut() {
             RecoveryLimits::process_addressable(),
         )
         .unwrap();
-        for (boundary, owner, object_count) in [
-            (first.len(), b"alice".as_slice(), 1),
-            (image.len(), b"bob".as_slice(), 0),
+        for (written, owner, object_count) in [
+            (first, b"alice".as_slice(), 1),
+            (second, b"bob".as_slice(), 0),
         ] {
+            let boundary = usize::try_from(written.offset + written.length).unwrap();
             if end < boundary {
                 break;
             }
@@ -336,6 +350,14 @@ fn replay_exposes_exactly_the_completed_transactions_at_every_byte_cut() {
                 batch.roots[0].transition().principal(),
                 owner,
                 "prefix {end}"
+            );
+            assert_eq!(
+                batch.roots[0].transition().replacement(),
+                if owner == b"alice" {
+                    root(101)
+                } else {
+                    root(102)
+                }
             );
         }
         assert!(
