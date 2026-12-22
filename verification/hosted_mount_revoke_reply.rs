@@ -751,6 +751,53 @@ fn deliver_observed_mount_revoke<'wire, 'request, Payload, Bus, Receipt, Send, N
     (reply, Ghost(true))
 }
 
+// Bind the first post-restart refusal to the exact mount acknowledged by
+// the correlated native client. The boot adapter supplies the actual tables.
+fn restart_after_correlated_revoke<'request, 'wire, Payload, Bus, Receipt, Serialize, SerializeError,
+    Send, Notify, Decode, Pending, Table, Lease, PendingEmpty, LiveEmpty, Lookup, Authorize>(
+    requested: u128, acknowledged: u128,
+    terminal: Ghost<(Option<&'request str>, Result<u128, String>, Option<()>)>,
+    offered: Ghost<SyncSocketEvent<Payload>>, observed: Ghost<SyncSocketEvent<Payload>>,
+    bus: &Bus, receipt: &Receipt, configured: Option<u64>, sequence: u64,
+    serialize: &Serialize, send: &Send, notify: &Notify,
+    decoded_bytes: Ghost<&'wire [u8]>, decoded_topic: Ghost<&'wire str>,
+    echoed: Ghost<Option<&'wire str>>, request_id: &str, decode: &Decode,
+    pending: Pending, live: Table, pending_empty: PendingEmpty, live_empty: LiveEmpty,
+    lookup: Lookup, authorize: Authorize, missing: String, revoke_missing: String, stale: String,
+) -> (out: Option<(Result<Lease, String>, Result<Lease, String>)>)
+    where Serialize: FnOnce((Option<&'request str>, Result<u128, String>, Option<()>))
+            -> Result<Payload, SerializeError>,
+        Send: FnOnce(&Bus, &SyncSocketEvent<Payload>) -> Receipt,
+        Notify: FnOnce(&SyncSocketEvent<Payload>, &Bus, &Receipt),
+        Decode: FnOnce(&'wire [u8]) -> Result<(&'wire str, Option<&'wire str>, Result<u128, &'wire str>), ()>,
+        PendingEmpty: FnOnce(&Pending) -> bool,
+        LiveEmpty: FnOnce(&Table) -> bool,
+        Lookup: FnOnce(&Table, &u128) -> Option<Lease>,
+        Authorize: FnOnce(Lease) -> Result<Lease, String>,
+    requires terminal@.0 == Some(request_id), terminal@.1 == Ok(requested),
+        serialized_revoke_handoff(bus, terminal@, offered@, observed@, configured, sequence,
+            serialize, send, notify, *receipt),
+        decoded_topic@@ == "astrid.v1.admin.response.storage.mount.revoke"@,
+        echoed@ matches Some(id) && id@ == request_id@,
+        decode.ensures((decoded_bytes@,), Ok((decoded_topic@, echoed@, Ok(acknowledged)))),
+        acknowledged == requested,
+        pending_empty.requires((&pending,)), live_empty.requires((&live,)),
+        live_empty.ensures((&live,), true) ==> lookup.requires((&live, &requested)),
+        live_empty.ensures((&live,), true) ==> forall|entry: Lease|
+            !lookup.ensures((&live, &requested), Some(entry)),
+    ensures out matches Some(refused) ==>
+        refused == (Err(missing), Err(revoke_missing))
+        && lookup.ensures((&live, &requested), None)
+        && pending_empty.ensures((&pending,), true) && live_empty.ensures((&live,), true),
+{
+    let selected = crate::lease_model::fresh_boot_mount_lookup(
+        pending, live, &acknowledged, pending_empty, live_empty, lookup, authorize,
+    )?;
+    Some(crate::hosted_mount_admission::refuse_missing_mount_management(
+        selected, missing, revoke_missing, stale,
+    ))
+}
+
 spec fn mount_reply_broadcast_evidence<Payload, Recipient, Bus, Receipt, Send>(
     bus: &Bus, offered: MountReplyEvent<Payload, Recipient>, configured: Option<u64>,
     allocated_sequence: u64, send: Send,

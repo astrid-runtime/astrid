@@ -350,6 +350,15 @@ def defects():
         ),
     )
     yield (
+        "native restart checks a different mount than the acknowledged revoke",
+        Path("verification/hosted_mount_revoke_reply.rs"),
+        lambda text: replace_once(
+            text,
+            "        pending, live, &acknowledged, pending_empty, live_empty, lookup, authorize,",
+            "        pending, live, &(acknowledged ^ 1), pending_empty, live_empty, lookup, authorize,",
+        ),
+    )
+    yield (
         "native revoke serializer receives an envelope without its request ID",
         Path("verification/hosted_mount_revoke_reply.rs"),
         lambda text: replace_once(
