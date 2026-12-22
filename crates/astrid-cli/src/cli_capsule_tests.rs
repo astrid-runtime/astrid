@@ -57,3 +57,105 @@ fn capsule_update_parses_one_shot_untrusted_approval() {
         }) if target == "example"
     ));
 }
+
+#[test]
+fn capsule_run_argument_stdin_is_opt_in_and_recorded_in_help() {
+    let opted_in = Cli::try_parse_from([
+        "astrid",
+        "capsule",
+        "run",
+        "--argument-stdin",
+        "codewall-protocol",
+        "inventory-report",
+    ])
+    .expect("flag before the provider");
+    assert!(matches!(
+        opted_in.command,
+        Some(Commands::Capsule {
+            command: CapsuleCommands::Run {
+                ref provider,
+                ref verb,
+                argument_stdin: true,
+                ref args,
+            },
+        }) if provider == "codewall-protocol"
+            && verb == "inventory-report"
+            && args.is_empty()
+    ));
+
+    let argv = Cli::try_parse_from([
+        "astrid",
+        "capsule",
+        "run",
+        "codewall-protocol",
+        "inventory-report",
+        r#"{"a":1}"#,
+    ])
+    .expect("argv path");
+    assert!(matches!(
+        argv.command,
+        Some(Commands::Capsule {
+            command: CapsuleCommands::Run {
+                argument_stdin: false,
+                ref args,
+                ..
+            },
+        }) if args == &[r#"{"a":1}"#.to_string()]
+    ));
+
+    // A hyphenated trailing argument that is not this flag still forwards.
+    let trailing = Cli::try_parse_from([
+        "astrid",
+        "capsule",
+        "run",
+        "codewall-protocol",
+        "inventory-report",
+        "--not-a-flag",
+    ])
+    .expect("hyphenated argv");
+    assert!(matches!(
+        trailing.command,
+        Some(Commands::Capsule {
+            command: CapsuleCommands::Run {
+                argument_stdin: false,
+                ref args,
+                ..
+            },
+        }) if args == &["--not-a-flag".to_string()]
+    ));
+
+    // The opt-in is recognized after the verb as well as before the provider.
+    // Any other trailing token, including one that merely looks like a flag,
+    // stays on argv. This token is the flag itself, so it must not be forwarded.
+    let flagged = Cli::try_parse_from([
+        "astrid",
+        "capsule",
+        "run",
+        "codewall-protocol",
+        "inventory-report",
+        "--argument-stdin",
+    ])
+    .expect("flag after the verb");
+    assert!(matches!(
+        flagged.command,
+        Some(Commands::Capsule {
+            command: CapsuleCommands::Run {
+                argument_stdin: true,
+                ref args,
+                ..
+            },
+        }) if args.is_empty()
+    ));
+
+    let mut command = CapsuleCommands::augment_subcommands(clap::Command::new("capsule"));
+    let run = command.find_subcommand_mut("run").expect("run subcommand");
+    let help = run.render_help().to_string();
+    assert!(
+        help.contains("--argument-stdin"),
+        "help should name the opt-in: {help}"
+    );
+    assert!(
+        help.contains("stdin"),
+        "help should say where the argument comes from: {help}"
+    );
+}
