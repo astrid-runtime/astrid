@@ -587,6 +587,20 @@ def consumer_defects():
         Path("verification/hosted_mount_sync_egress.rs"),
     )
     yield (
+        "native sync queue ignores the observed recipient address",
+        Path("verification/hosted_mount_sync_worker.rs"),
+        lambda source: replace_once(
+            source,
+            "    if !crate::native_recipient::admits(\n"
+            "        &target, client, true, false, crate::native_recipient::FrameKind::Ordinary,\n"
+            "    ) {\n"
+            "        return None;\n"
+            "    }\n",
+            "",
+        ),
+        Path("verification/hosted_mount_sync_worker.rs"),
+    )
+    yield (
         "native queue preparation rewrites the authenticated mount reply",
         Path("crates/astrid-uplink/src/native/topic_policy.rs"),
         lambda source: replace_once(

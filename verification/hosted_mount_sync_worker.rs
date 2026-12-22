@@ -787,11 +787,25 @@ fn select_native_sync_reply<Payload, Match>(
 
 // Follow a selected native reply through the real bounded FIFO operations.
 // Later arrivals append behind it, or overflow terminates the queue.
+pub(crate) open spec fn sync_queue_recipient<Payload>(
+    event: SyncSocketEvent<Payload>,
+    address: &crate::native_recipient::Address<'_>, client: &crate::native_recipient::Address<'_>,
+) -> bool {
+    use crate::native_recipient::present_equal;
+    (event.recipient.1 matches Some(uid) ==>
+        (client.uid matches Some(client_uid) && uid@ == client_uid@))
+    && present_equal(address.principal, client.principal)
+    && (address.device.is_none() ==> address.registration.is_none())
+    && (address.device.is_some() ==> present_equal(address.device, client.device)
+        && address.registration == client.registration)
+}
+
 fn enqueue_selected_sync_reply<Payload, Match>(
     queue: &mut crate::native_delivery_queue::DeliveryQueue<
         SyncSocketEvent<Payload>>,
     observed: SyncSocketEvent<Payload>,
     configured: Option<u64>, connection_owner: u128, matches: Match,
+    address: &crate::native_recipient::Address<'_>, client: &crate::native_recipient::Address<'_>,
     ahead: usize, charge: usize, slots: usize, budget: usize,
     schedule: &[bool],
     mut arrivals: Vec<(SyncSocketEvent<Payload>, usize, bool)>,
@@ -803,9 +817,25 @@ fn enqueue_selected_sync_reply<Payload, Match>(
         && observed.body.0@ == "astrid.v1.admin.response.storage.mount.sync"@
         && configured.is_some() && observed.stamp == configured
         && observed.recipient.0 == Some(connection_owner)
+        && sync_queue_recipient(observed, address, client)
         && !final(queue).terminal(),
 {
     let event = select_native_sync_reply(observed, configured, connection_owner, matches)?;
+    let target = crate::native_recipient::Address {
+        principal: address.principal,
+        uid: match event.recipient.1.as_ref() {
+            Some(uid) => Some(uid.as_slice()),
+            None => None,
+        },
+        device: address.device,
+        registration: address.registration,
+        session: None,
+    };
+    if !crate::native_recipient::admits(
+        &target, client, true, false, crate::native_recipient::FrameKind::Ordinary,
+    ) {
+        return None;
+    }
     let event = crate::native_topic_policy::prepare_routed_event(
         event, b"astrid.v1.admin.response.storage.mount.sync",
         |mut rewritten: SyncSocketEvent<Payload>| -> SyncSocketEvent<Payload> {
@@ -820,6 +850,7 @@ fn enqueue_selected_sync_reply<Payload, Match>(
     let mut step = 0;
     while remaining > 0 || (step < schedule.len() && schedule[step])
         invariant
+            sync_queue_recipient(observed, address, client),
             !queue.terminal(), remaining <= ahead, step <= schedule.len(),
             remaining < queue.contents().len(),
             queue.contents()[remaining as int] == (observed, charge),
@@ -884,7 +915,7 @@ fn poll_dequeued_sync_reply<Payload, R, Guard>(
     outcome
 }
 
-type SyncSocketEvent<Payload> =
+pub(crate) type SyncSocketEvent<Payload> =
     crate::hosted_mount_revoke_reply::MountReplyEvent<(String, Payload), (Option<u128>, Option<[u8; 32]>)>;
 
 // Only the authorized dequeued event can supply the bytes for a completed native frame.
