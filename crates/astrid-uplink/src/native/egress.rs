@@ -165,6 +165,30 @@ pub(super) struct EgressQueue {
     ready: tokio::sync::Notify,
 }
 
+// Keep mount replies intact. Legacy elicitation and chat can need owner binding.
+fn prepare_client_event(
+    event: &Arc<AstridEvent>,
+    message: &IpcMessage,
+    connection_owner: RequestOwnerId,
+    is_chat: bool,
+    active_owner: Option<RequestOwnerId>,
+) -> Arc<AstridEvent> {
+    super::topic_policy::prepare_routed_event(
+        Arc::clone(event),
+        message.topic.as_str().as_bytes(),
+        |event| {
+            let mut delivered = connection_owned_elicitation(&event, connection_owner);
+            if is_chat
+                && message.request_owner.is_none()
+                && let AstridEvent::Ipc { message, .. } = Arc::make_mut(&mut delivered)
+            {
+                super::turn_correlation::bind_terminal(message, active_owner);
+            }
+            delivered
+        },
+    )
+}
+
 fn connection_owned_elicitation(
     event: &Arc<AstridEvent>,
     owner: RequestOwnerId,
@@ -411,22 +435,12 @@ impl Registry {
             if !owner_allowed {
                 continue;
             }
-            // Legacy kernel elicitation has principal authority but
-            // no invocation owner. Bind its delivered copy to this
-            // authenticated connection, never to an unrelated chat.
-            let delivered = super::topic_policy::prepare_routed_event(
-                Arc::clone(&event),
-                message.topic.as_str().as_bytes(),
-                |event| {
-                    let mut delivered = connection_owned_elicitation(&event, client.queue.owner);
-                    if turn_key.is_some()
-                        && message.request_owner.is_none()
-                        && let AstridEvent::Ipc { message, .. } = Arc::make_mut(&mut delivered)
-                    {
-                        super::turn_correlation::bind_terminal(message, active_owner);
-                    }
-                    delivered
-                },
+            let delivered = prepare_client_event(
+                &event,
+                message,
+                client.queue.owner,
+                turn_key.is_some(),
+                active_owner,
             );
             client.queue.enqueue_frame(
                 QueuedFrame {
