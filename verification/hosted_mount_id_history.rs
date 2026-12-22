@@ -135,6 +135,34 @@ proof fn delivered_worker_history(roots: Seq<DurableMountRoot>, attempts: Seq<Du
     assert(durable_root_step(roots[later], attempts[later], roots[later + 1]));
 }
 
+/// A committed reservation survives a missing delivery and later System
+/// commits. If all intervening steps are unrelated, recovery retains its exact sequence.
+proof fn recover_undelivered_reservation(
+    roots: Seq<DurableMountRoot>, steps: Seq<DurableRootStep>, committed: int, recovered: int,
+)
+    requires
+        roots.len() == steps.len() + 1, 0 <= committed < recovered < roots.len(),
+        forall|i: int| 0 <= i < steps.len() ==>
+            #[trigger] durable_root_step(roots[i], steps[i], roots[i + 1]),
+        steps[committed] matches DurableRootStep::Reservation(attempt)
+            && worker_commits(roots[committed], attempt) && !attempt.deliver,
+    ensures
+        roots[committed].sequence < roots[recovered].sequence,
+        roots[committed + 1].sequence <= roots[recovered].sequence,
+        roots[committed + 1].root.generation.value() <= roots[recovered].root.generation.value(),
+        (forall|i: int| committed < i < recovered ==> !(#[trigger] steps[i] is Reservation))
+            ==> roots[committed + 1].sequence == roots[recovered].sequence,
+    decreases recovered - committed,
+{
+    assert(durable_root_step(roots[committed], steps[committed], roots[committed + 1]));
+    if committed + 1 < recovered {
+        recover_undelivered_reservation(roots, steps, committed, recovered - 1);
+        let index = recovered - 1;
+        assert(0 <= index < steps.len());
+        assert(durable_root_step(roots[index], steps[index], roots[index + 1]));
+    }
+}
+
 spec fn reservation_commits(attempt: ReservationAttempt, namespace: u64, frontier: u64) -> bool {
     attempt.registry_checked && attempt.observed_namespace == namespace
         && attempt.observed_sequence == frontier && frontier < u64::MAX

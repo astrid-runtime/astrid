@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "mount worker loses a durable reservation when delivery is cancelled",
+            Path("verification/hosted_mount_id_history.rs"),
+            lambda text: replace_once(
+                text,
+                "    if worker_commits(before, attempt) {",
+                "    if worker_commits(before, attempt) && attempt.deliver {",
+            ),
+        ),
+        (
             "fresh mount authority can substitute the recovered watermark",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/requester.rs"),
             lambda text: replace_once(
