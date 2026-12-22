@@ -727,4 +727,65 @@ fn fold_system_watermark_after_projection<'a,P:Ord,S,B,V,E,K,Load,Measure,Start,
     Ok(())
 }
 
+/// Build the pre-fold watermark entry from the retained checkpoint's routed
+/// point read. The separately captured tree must be the collector's tree.
+#[verifier::spinoff_prover]
+fn retained_checkpoint_watermark_base<P:Ord,E,K,Load,Validate>(
+    recovered:&crate::hosted_recovered_roots::Loaded<P>,owner:&P,root:crate::ObjectId,
+    expected_tree:Option<crate::ObjectId>,key:Vec<u8>,
+    version:crate::ObjectFormatVersion,scheme:crate::root_wire::Scheme,load:Load,validate:Validate,
+    Ghost(image):Ghost<&Seq<u8>>,Ghost(index):Ghost<&Map<crate::ObjectId,crate::ArenaLocation>>,
+    Ghost(levels):Ghost<Seq<Seq<crate::checkpoint_descent::Loaded>>>,Ghost(route):Ghost<Seq<int>>,
+    Ghost(built):Ghost<Map<crate::ObjectId,crate::ObjectRecord>>,
+    Ghost(source):Ghost<Seq<crate::checkpoint_entries::Row>>,namespace:u64,minimum:u64,
+) -> (out:Result<(std::collections::BTreeMap<Vec<u8>,crate::checkpoint_value::ValueSlot>,Ghost<Seq<u8>>),()>)
+    where Load:Fn(&P,crate::ObjectId)->Result<crate::ObjectRecord,E>+Copy,
+        Validate:Fn(&[u8])->Result<(),K>+Copy,
+    requires
+        crate::hosted_recovered_roots::retained(recovered,*image,*index,scheme),
+        vstd::laws_cmp::obeys_cmp::<Vec<u8>>(),vstd::laws_cmp::obeys_cmp_deep_eq::<Vec<u8>>(),
+        key@==crate::hosted_mount_generation::mount_watermark_address(),
+        0<levels.len(),levels.last().len()==1,levels.last()[0].object==root,
+        crate::hosted_checkpoint_recovered_closure::row_route(levels,(levels.len()-1) as nat,0,route),
+        levels[0][route.first()].node is Leaf,
+        forall|p:&P,id:crate::ObjectId| #[trigger] load.requires((p,id)),
+        forall|address:&[u8]| #[trigger] validate.requires((address,)),
+        forall|p:&P,id:crate::ObjectId,record:crate::ObjectRecord|
+            #[trigger] load.ensures((p,id),Ok(record)) ==> recovered.records@.contains_key(id)
+                && crate::hosted_journal_history::media_record(*image,(id,(*index)[id]),scheme,record),
+        forall|d:int| 0<=d<route.len() ==> {
+            let page=#[trigger] levels[d][route[d]];
+            let id=page.object;
+            &&& recovered.records@.contains_key(id) && built.contains_key(id)
+            &&& recovered.records@[id].same_contents(&built[id])
+            &&& crate::checkpoint_record::parsed(&built[id],page.node,validate)
+        },
+        crate::checkpoint_leaf_record::encoded(built[levels[0][route.first()].object],version,source),
+        crate::hosted_checkpoint_cold_slot::contains_watermark(source,namespace,minimum),
+    ensures
+        out matches Ok((entries,row)) ==> expected_tree==Some(root)
+            && vstd::std_specs::btree::btree_map_inv(&entries)
+            && entries.deep_view().get(key@)==Some(Ok(row@))
+            && (crate::mount_watermark_codec::decoded_mount_watermark(row@) matches Some((owner,sequence))
+                && owner==namespace && sequence>=minimum)
+            && crate::hosted_checkpoint_cold_slot::retained_watermark_row(
+                recovered,*image,*index,scheme,version,levels[0][route.first()].object,row@),
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let Some(expected)=expected_tree else { return Err(()); };
+    if !expected.same(&root) { return Err(()); }
+    let key_bytes=key.as_slice();
+    let bytes=crate::hosted_checkpoint_cold_slot::read_routed_mount_bytes(
+        recovered,owner,root,key_bytes,version,scheme,load,validate,
+        Ghost(image),Ghost(index),Ghost(levels),Ghost(route),Ghost(built),Ghost(source),namespace,minimum,
+    )?;
+    let ghost row=bytes@;
+    let mut entries=std::collections::BTreeMap::new();
+    assert(key.deep_view() =~= key@);
+    let slot=crate::checkpoint_value::ValueSlot::Inline(bytes);
+    proof { slot.view_matches_slot(); }
+    crate::checkpoint_fold::apply_slot(&mut entries,key,Some(slot));
+    Ok((entries,Ghost(row)))
+}
+
 }
