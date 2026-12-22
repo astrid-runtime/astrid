@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "fresh startup refuses an empty System store with no watermark",
+            Path("verification/hosted_mount_startup_watermark.rs"),
+            lambda text: replace_once(
+                text,
+                "    crate::mount_watermark_codec::require_recovered_root(None,observed,254u8)",
+                "    Err(252)",
+            ),
+        ),
+        (
             "restart native reader substitutes the declared body length",
             Path("verification/hosted_mount_restart_wire.rs"),
             lambda text: replace_once(

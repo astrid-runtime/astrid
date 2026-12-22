@@ -28,6 +28,20 @@ pub(crate) open spec fn recovered_watermark_at<H,Capture,Root,Read>(
     }
 }
 
+/// Check the fresh-start adapter case with an absent committed root and row.
+fn accept_empty_startup_point() -> (out: Result<(Option<crate::RootState>,Option<(u64,u64)>),u8>)
+    ensures out == Ok((None,None)),
+{
+    let observed = crate::mount_watermark_codec::decode_rooted_observation(
+        Ok((None::<crate::RootState>,None)),254u8,
+        |row: Option<Vec<u8>>| -> (out: Result<Option<(u64,u64)>,u8>)
+            requires row.is_none(),
+            ensures out == Ok(None),
+        { crate::mount_watermark_codec::decode_mount_watermark_observation(Ok(row),253u8) },
+    )?;
+    crate::mount_watermark_codec::require_recovered_root(None,observed,254u8)
+}
+
 /// Decode the startup watermark from the same System header that supplied the row.
 pub(super) fn boot_watermark_from_captured_owner_point<H,Capture,Root,Read>(
     system:u64,recovered:&crate::hosted_recovered_roots::Loaded<u64>,
@@ -46,6 +60,7 @@ pub(super) fn boot_watermark_from_captured_owner_point<H,Capture,Root,Read>(
             ==> #[trigger] read.requires((h,k)),
     ensures !recovered.roots@.contains_key(system) && out.is_ok() ==> out == Ok(None),
         out matches Ok(watermark) ==> recovered_watermark_at(system,recovered,watermark,capture,root,read),
+
 {
     let installed = recovered.roots.get(&system).copied();
     assert(installed == recovered.roots@.get(system));
