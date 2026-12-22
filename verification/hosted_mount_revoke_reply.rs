@@ -258,6 +258,12 @@ fn publish_retirement_after_selected_stream_closes<'request, Close, Payload, Err
             && vstd::utf8::encode_utf8(event.body.0@) == b"astrid.v1.admin.response.storage.mount.revoke"@
             && (configured == Some(publisher) && public_transport && guard.is_some()
                 ==> mount_reply_observer_evidence(bus, event, configured, sequence, send, notify, registry, route)),
+        out.0 && configured == Some(publisher) && public_transport && guard.is_some()
+            ==> exists|offered: SyncSocketEvent<Payload>, queued: SyncSocketEvent<Payload>, receipt: Receipt|
+                #[trigger] mount_reply_handoff(bus, offered, queued, configured, sequence, &send, &notify, receipt)
+                && #[trigger] encode.ensures((out.1@,), Ok(offered.body.1))
+                && #[trigger] make.ensures((offered.body.1, recipient), offered)
+                && serialized_revoke_handoff(bus, out.1@, offered, queued, configured, sequence, &encode, &send, &notify, receipt),
         !out.0 ==> exists|error: Error| #[trigger] encode.ensures((out.1@,), Err(error)),
         final(connections).parts().0,
         final(connections).parts().1 as int == old(connections).parts().1 as int - 1,
@@ -393,6 +399,14 @@ fn publish_retirement_after_selected_stream_closes<'request, Close, Payload, Err
                 && (configured == Some(publisher) && public_transport && guard.is_some()
                     ==> mount_reply_observer_evidence(bus, event, configured, sequence, send, notify, registry, route));
             assert(make.ensures((payload, recipient), event));
+            if configured == Some(publisher) && public_transport && guard.is_some() {
+                let (queued, receipt) = choose|queued: SyncSocketEvent<Payload>, receipt: Receipt|
+                    #[trigger] mount_reply_handoff(bus, event, queued, configured, sequence, &send, &notify, receipt)
+                    && (registry matches Some(live) ==> exists|output: Routed|
+                        #[trigger] route.ensures((live, &queued), output));
+                assert(encode.ensures((published,), Ok(event.body.1)));
+                assert(serialized_revoke_handoff(bus, published, event, queued, configured, sequence, &encode, &send, &notify, receipt));
+            }
         }
     }
     (sent, Ghost(published))
@@ -420,6 +434,23 @@ spec fn mount_reply_handoff<Payload, Bus, Receipt, Send, Notify>(
         && notify.ensures((&queued, bus, &receipt), ())
         && queued.body == offered.body && queued.recipient == offered.recipient
         && queued.stamp == configured && queued.sequence == sequence
+}
+
+// The caller of the delivery proof uses the terminal value, stamped event,
+// and enqueue receipt witnessed together by the publisher.
+spec fn serialized_revoke_handoff<'request, Payload, Error, Bus, Receipt, Encode, Send, Notify>(
+    bus: &Bus, terminal: (Option<&'request str>, Result<u128, String>, Option<()>),
+    offered: SyncSocketEvent<Payload>, observed: SyncSocketEvent<Payload>,
+    configured: Option<u64>, sequence: u64, encode: &Encode, send: &Send, notify: &Notify, receipt: Receipt,
+) -> bool
+    where Encode: FnOnce((Option<&'request str>, Result<u128, String>, Option<()>)) -> Result<Payload, Error>,
+        Send: FnOnce(&Bus, &SyncSocketEvent<Payload>) -> Receipt,
+        Notify: FnOnce(&SyncSocketEvent<Payload>, &Bus, &Receipt),
+{
+    terminal.2.is_none()
+        && encode.ensures((terminal,), Ok(offered.body.1))
+        && vstd::utf8::encode_utf8(offered.body.0@) == b"astrid.v1.admin.response.storage.mount.revoke"@
+        && mount_reply_handoff(bus, offered, observed, configured, sequence, send, notify, receipt)
 }
 
 spec fn mount_reply_observer_evidence<Payload, Bus, Receipt, Send, Notify, Registry, Route, Routed>(
@@ -622,7 +653,7 @@ fn read_written_mount_revoke<'wire, Body: Copy, Decode, Write>(
 
 // Tie a successful client read to the event selected by the observer and
 // routed through the live registry.
-fn deliver_observed_mount_revoke<'wire, 'request, Payload, Bus, Receipt, Send, Notify, Registry: Copy, Route, Frame, Build, Encode, Decode, Serialize>(
+fn deliver_observed_mount_revoke<'wire, 'request, Payload, Bus, Receipt, Send, Notify, Registry: Copy, Route, Frame, Build, Encode, Decode, Serialize, SerializeError>(
     queue: &mut crate::native_delivery_queue::DeliveryQueue<SyncSocketEvent<Payload>>,
     observed: SyncSocketEvent<Payload>, offered: Ghost<SyncSocketEvent<Payload>>,
     bus: &Bus, publication_receipt: &Receipt, sequence: u64, send: &Send, notify: &Notify,
@@ -644,11 +675,9 @@ fn deliver_observed_mount_revoke<'wire, 'request, Payload, Bus, Receipt, Send, N
         Encode: FnOnce(Frame) -> Result<Vec<u8>, u8>,
         Decode: FnOnce(&'wire [u8]) -> Result<(&'wire str, Option<&'wire str>, Result<u128, &'wire str>), ()>,
         Serialize: FnOnce((Option<&'request str>, Result<u128, String>, Option<()>))
-            -> Result<Payload, ()>,
-    requires terminal@.0 == Some(expected_id), terminal@.2.is_none(),
-        serialize.ensures((terminal@,), Ok(offered@.body.1)),
-        mount_reply_handoff(bus, offered@, observed, configured, sequence, send, notify, *publication_receipt),
-        vstd::utf8::encode_utf8(offered@.body.0@) == b"astrid.v1.admin.response.storage.mount.revoke"@,
+            -> Result<Payload, SerializeError>,
+    requires terminal@.0 == Some(expected_id),
+        serialized_revoke_handoff(bus, terminal@, offered@, observed, configured, sequence, serialize, send, notify, *publication_receipt),
         registry.is_some() ==> route.requires((registry.unwrap(), &observed)),
         forall|selected: SyncSocketEvent<Payload>|
             #[trigger] route.ensures((registry.unwrap(), &observed), selected)
