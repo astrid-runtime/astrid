@@ -789,15 +789,14 @@ fn select_native_sync_reply<Payload, Match>(
 // Later arrivals append behind it, or overflow terminates the queue.
 pub(crate) open spec fn sync_queue_recipient<Payload>(
     event: SyncSocketEvent<Payload>,
-    address: &crate::native_recipient::Address<'_>, client: &crate::native_recipient::Address<'_>,
+    client: &crate::native_recipient::Address<'_>,
 ) -> bool {
-    use crate::native_recipient::present_equal;
     (event.recipient.1 matches Some(uid) ==>
         (client.uid matches Some(client_uid) && uid@ == client_uid@))
-    && present_equal(address.principal, client.principal)
-    && (address.device.is_none() ==> address.registration.is_none())
-    && (address.device.is_some() ==> present_equal(address.device, client.device)
-        && address.registration == client.registration)
+    && (client.principal matches Some(principal) && principal@ == event.body.2@)
+    && (event.body.3.is_none() ==> event.body.4.is_none())
+    && (event.body.3 matches Some(device) ==> (client.device matches Some(stamp)
+        && stamp@ == device@) && event.body.4 == client.registration)
 }
 
 fn enqueue_selected_sync_reply<Payload, Match>(
@@ -805,7 +804,7 @@ fn enqueue_selected_sync_reply<Payload, Match>(
         SyncSocketEvent<Payload>>,
     observed: SyncSocketEvent<Payload>,
     configured: Option<u64>, connection_owner: u128, matches: Match,
-    address: &crate::native_recipient::Address<'_>, client: &crate::native_recipient::Address<'_>,
+    client: &crate::native_recipient::Address<'_>,
     ahead: usize, charge: usize, slots: usize, budget: usize,
     schedule: &[bool],
     mut arrivals: Vec<(SyncSocketEvent<Payload>, usize, bool)>,
@@ -817,18 +816,18 @@ fn enqueue_selected_sync_reply<Payload, Match>(
         && observed.body.0@ == "astrid.v1.admin.response.storage.mount.sync"@
         && configured.is_some() && observed.stamp == configured
         && observed.recipient.0 == Some(connection_owner)
-        && sync_queue_recipient(observed, address, client)
+        && sync_queue_recipient(observed, client)
         && !final(queue).terminal(),
 {
     let event = select_native_sync_reply(observed, configured, connection_owner, matches)?;
     let target = crate::native_recipient::Address {
-        principal: address.principal,
+        principal: Some(event.body.2.as_slice()),
         uid: match event.recipient.1.as_ref() {
             Some(uid) => Some(uid.as_slice()),
             None => None,
         },
-        device: address.device,
-        registration: address.registration,
+        device: match event.body.3.as_ref() { Some(device) => Some(device.as_slice()), None => None },
+        registration: event.body.4,
         session: None,
     };
     if !crate::native_recipient::admits(
@@ -850,7 +849,7 @@ fn enqueue_selected_sync_reply<Payload, Match>(
     let mut step = 0;
     while remaining > 0 || (step < schedule.len() && schedule[step])
         invariant
-            sync_queue_recipient(observed, address, client),
+            sync_queue_recipient(observed, client),
             !queue.terminal(), remaining <= ahead, step <= schedule.len(),
             remaining < queue.contents().len(),
             queue.contents()[remaining as int] == (observed, charge),
@@ -915,8 +914,10 @@ fn poll_dequeued_sync_reply<Payload, R, Guard>(
     outcome
 }
 
+pub(crate) type SyncReplyBody<Payload> = (String, Payload, Vec<u8>, Option<Vec<u8>>, Option<u128>);
+
 pub(crate) type SyncSocketEvent<Payload> =
-    crate::hosted_mount_revoke_reply::MountReplyEvent<(String, Payload), (Option<u128>, Option<[u8; 32]>)>;
+    crate::hosted_mount_revoke_reply::MountReplyEvent<SyncReplyBody<Payload>, (Option<u128>, Option<[u8; 32]>)>;
 
 // Only the authorized dequeued event can supply the bytes for a completed native frame.
 fn complete_dequeued_sync_reply<Payload, Frame, Project, Encode>(

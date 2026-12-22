@@ -17,6 +17,7 @@ verus! {
 fn publish_serialized_sync_to_kernel_bus<Payload, Bus, Guard, Receipt, Error, Encode, Send, Notify>(
     requested: u128, joined: Result<Result<u128, u8>, u8>, request_id: Option<u64>,
     owner: Option<u128>, uid: Option<[u8; 32]>, encode: Encode, bus: &Bus,
+    principal: Vec<u8>, device: Option<Vec<u8>>, registration: Option<u128>,
     configured: Option<u64>, publisher: u64, public_transport: bool, guard: Option<Guard>,
     sequence: u64, send: Send, notify: Notify,
 ) -> (serialized: bool)
@@ -34,6 +35,7 @@ fn publish_serialized_sync_to_kernel_bus<Payload, Bus, Guard, Receipt, Error, En
             && #[trigger] notify.ensures((&event, bus), ())
             && #[trigger] encode.ensures(((request_id, body),), Ok(event.body.1))
             && event.body.0@ == "astrid.v1.admin.response.storage.mount.sync"@
+            && event.body.2 == principal && event.body.3 == device && event.body.4 == registration
             && event.recipient == (owner, uid) && event.stamp == configured && event.sequence == sequence
             && body == match joined {
                 Ok(Ok(id)) => if id == requested { Ok(id) } else { Err(1) },
@@ -49,11 +51,12 @@ fn publish_serialized_sync_to_kernel_bus<Payload, Bus, Guard, Receipt, Error, En
             && #[trigger] notify.ensures((&event, bus), ())
             && event.body.1 == payload
             && event.body.0@ == "astrid.v1.admin.response.storage.mount.sync"@
+            && event.body.2 == principal && event.body.3 == device && event.body.4 == registration
             && event.recipient == recipient
             && event.stamp == configured && event.sequence == sequence,
     {
         let offered = MountReplyEvent {
-            body: ("astrid.v1.admin.response.storage.mount.sync".to_owned(), payload),
+            body: ("astrid.v1.admin.response.storage.mount.sync".to_owned(), payload, principal, device, registration),
             recipient,
             stamp: None,
             sequence: 0,
@@ -76,6 +79,7 @@ fn publish_serialized_sync_to_kernel_bus<Payload, Bus, Guard, Receipt, Error, En
                     #[trigger] send_and_notify.ensures((bus, event), *receipt)
                     && event.body.1 == payload
                     && event.body.0@ == "astrid.v1.admin.response.storage.mount.sync"@
+                    && event.body.2 == principal && event.body.3 == device && event.body.4 == registration
                     && event.recipient == recipient
                     && event.stamp == configured && event.sequence == sequence;
                 assert(send.ensures((bus, &event), *receipt));
@@ -100,6 +104,7 @@ fn publish_serialized_sync_to_kernel_bus<Payload, Bus, Guard, Receipt, Error, En
                 && #[trigger] notify.ensures((&event, bus), ())
                 && event.body.1 == payload
                 && event.body.0@ == "astrid.v1.admin.response.storage.mount.sync"@
+                && event.body.2 == principal && event.body.3 == device && event.body.4 == registration
                 && event.recipient == (owner, uid)
                 && event.stamp == configured && event.sequence == sequence;
             assert(encode.ensures(((request_id, body),), Ok(event.body.1)));
@@ -112,7 +117,7 @@ fn publish_serialized_sync_to_kernel_bus<Payload, Bus, Guard, Receipt, Error, En
 fn deliver_observed_sync_reply<Payload, Frame, Match, Project, Encode>(
     queue: &mut DeliveryQueue<SyncSocketEvent<Payload>>,
     observed: SyncSocketEvent<Payload>, publisher: Option<u64>, owner: u128,
-    address: &crate::native_recipient::Address<'_>, client: &crate::native_recipient::Address<'_>,
+    client: &crate::native_recipient::Address<'_>,
     matches: Match, ahead: usize, charge: usize, slots: usize, budget: usize,
     schedule: &[bool], arrivals: Vec<(SyncSocketEvent<Payload>, usize, bool)>,
     captured: Option<&[u8; 32]>, current: Option<&[u8; 32]>, require_uid: bool,
@@ -127,7 +132,7 @@ fn deliver_observed_sync_reply<Payload, Frame, Match, Project, Encode>(
             ==> encode.requires((frame,)),
     ensures delivery matches Some((bytes, used, flushed)) ==>
         observed.body.0@ == "astrid.v1.admin.response.storage.mount.sync"@
-        && !final(queue).terminal() && sync_queue_recipient(observed, address, client)
+        && !final(queue).terminal() && sync_queue_recipient(observed, client)
         && publisher.is_some() && observed.stamp == publisher
         && observed.recipient.0 == Some(owner)
         && (match captured {
@@ -143,7 +148,7 @@ fn deliver_observed_sync_reply<Payload, Frame, Match, Project, Encode>(
         && flush_completed(flushes@, flushed as int),
 {
     let dequeued = enqueue_selected_sync_reply(
-        queue, observed, publisher, owner, matches, address, client,
+        queue, observed, publisher, owner, matches, client,
         ahead, charge, slots, budget, schedule, arrivals,
     )?;
     complete_dequeued_sync_reply(

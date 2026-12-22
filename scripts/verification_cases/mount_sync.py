@@ -587,6 +587,16 @@ def consumer_defects():
         Path("verification/hosted_mount_sync_egress.rs"),
     )
     yield (
+        "native sync queue substitutes the socket registration for the observed reply registration",
+        Path("verification/hosted_mount_sync_worker.rs"),
+        lambda source: replace_once(
+            source,
+            "        registration: event.body.4,",
+            "        registration: client.registration,",
+        ),
+        Path("verification/hosted_mount_sync_worker.rs"),
+    )
+    yield (
         "native sync queue ignores the observed recipient address",
         Path("verification/hosted_mount_sync_worker.rs"),
         lambda source: replace_once(
@@ -647,8 +657,8 @@ def consumer_defects():
         Path("verification/hosted_mount_sync_egress.rs"),
         lambda source: replace_once(
             source,
-            '            body: ("astrid.v1.admin.response.storage.mount.sync".to_owned(), payload),',
-            '            body: ("astrid.v1.admin.response.storage.mount.status".to_owned(), payload),',
+            '            body: ("astrid.v1.admin.response.storage.mount.sync".to_owned(), payload, principal, device, registration),',
+            '            body: ("astrid.v1.admin.response.storage.mount.status".to_owned(), payload, principal, device, registration),',
         ),
         Path("verification/hosted_mount_sync_egress.rs"),
     )
