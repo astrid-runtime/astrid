@@ -146,10 +146,30 @@ pub(super) fn decode_correlated_payload<Value, Reply, Error, Id, Body, Decode, P
         #[trigger] decode.ensures((selected_reply_payload(payload, wrapped),), Ok(reply))
         && #[trigger] parts.ensures((reply,), (id, out->Ok_0->Ok_0))
         && #[trigger] matches.ensures((&id,), true),
+        out.is_ok() && out->Ok_0.is_err() ==> exists|reply: Reply, body: Body|
+            #[trigger] decode.ensures((selected_reply_payload(payload, wrapped),), Ok(reply))
+            && #[trigger] parts.ensures((reply,), (out->Ok_0->Err_0, body))
+            && #[trigger] matches.ensures((&out->Ok_0->Err_0,), false),
+        out.is_err() ==> decode.ensures((selected_reply_payload(payload, wrapped),), Err(out->Err_0)),
 {
-    let (id, body) = decode_payload_parts(payload, wrapped, decode, parts)?;
+    let decoded = decode_payload_parts(payload, wrapped, decode, parts);
+    let (id, body) = decoded?;
     if !matches(&id) {
-        return Ok(Err(id));
+        proof {
+            assert(exists|reply: Reply, result: Body|
+                #[trigger] decode.ensures((selected_reply_payload(payload, wrapped),), Ok(reply))
+                && #[trigger] parts.ensures((reply,), (id, result))
+                && #[trigger] matches.ensures((&id,), false)) by {
+                let decoded = choose|reply: Reply|
+                    #[trigger] decode.ensures((selected_reply_payload(payload, wrapped),), Ok(reply))
+                    && #[trigger] parts.ensures((reply,), (id, body));
+                assert(parts.ensures((decoded,), (id, body)));
+                assert(matches.ensures((&id,), false));
+            }
+        }
+        let out = Ok(Err(id));
+        assert(out.is_ok() && out->Ok_0.is_err() && out->Ok_0->Err_0 == id);
+        return out;
     }
     proof {
         assert(exists|reply: Reply, correlation: Id|
