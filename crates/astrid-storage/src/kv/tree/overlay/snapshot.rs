@@ -99,6 +99,24 @@ impl OverlayMap {
         }
     }
 
+    pub(crate) proof fn accounted_batch_untouched<C>(
+        &self, initial:(C,NodeTotals), tree:Option<ObjectId>, rows:Seq<Mutation>,
+        next:(C,Self,NodeTotals), checkpoint:spec_fn(Option<ObjectId>,Seq<u8>,Option<Vec<u8>>)->bool,
+        replacement:spec_fn(ValueSlot,Vec<u8>)->bool, key:Seq<u8>,
+    )
+        requires self.accounted_batch(initial,tree,rows,next,checkpoint,replacement),
+            forall|i:int| 0<=i<rows.len() ==> (#[trigger] rows[i]).key@!=key,
+        ensures next.1.value_at(key)==self.value_at(key),
+    {
+        let h=choose|history:Seq<batch::State<C>>|
+            history.len()==rows.len()+1 && history[0]==(initial.0,self.root,initial.1)
+            && history.last()==(next.0,next.1.root,next.2)
+            && (forall|i:int| 0<=i<rows.len() ==>
+                batch::accounted(#[trigger] history[i],tree,&rows[i],history[i+1],checkpoint,replacement));
+        batch::accounted_untouched(tree,rows,h,checkpoint,replacement,key,rows.len());
+        assert(h[rows.len() as int]==h.last());
+    }
+
     /// Recover the exact inline bytes contributed by the last row at a key.
     pub(crate) proof fn accounted_batch_last_inline<C>(
         &self, initial:(C,NodeTotals), tree:Option<ObjectId>, rows:Seq<Mutation>,

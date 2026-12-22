@@ -153,6 +153,32 @@ pub(super) proof fn untouched_value<C,E,L:Fn(C,Option<ObjectId>,&Vec<u8>)->Resul
     assert(traversal::lookup_spec(after.1,key)==traversal::lookup_spec(before.1,key));
 }
 
+pub(super) proof fn accounted_untouched<C>(
+    tree:Option<ObjectId>, rows:Seq<Mutation>, states:Seq<State<C>>,
+    checkpoint:spec_fn(Option<ObjectId>,Seq<u8>,Bytes)->bool,
+    replacement:spec_fn(ValueSlot,Vec<u8>)->bool, key:Seq<u8>, count:nat,
+)
+    requires count<=rows.len(),states.len()==rows.len()+1,
+        forall|i:int| 0<=i<count ==> (#[trigger] rows[i]).key@!=key,
+        forall|i:int| 0<=i<rows.len() ==>
+            accounted(#[trigger] states[i],tree,&rows[i],states[i+1],checkpoint,replacement),
+    ensures traversal::lookup_spec(states[count as int].1,key)==traversal::lookup_spec(states[0].1,key),
+    decreases count,
+{
+    if count>0 {
+        let i=count-1;
+        accounted_untouched(tree,rows,states,checkpoint,replacement,key,i as nat);
+        let before=states[i];
+        let after=states[count as int];
+        let row=rows[i];
+        assert(accounted(before,tree,&row,after,checkpoint,replacement));
+        let pair=choose|pair:(Bytes,Bytes)|
+            #[trigger] update::changed(before.1,after.1,&row,before.2,after.2,pair,Ok(()));
+        assert(row.key@!=key);
+        assert(traversal::lookup_spec(after.1,key)==traversal::lookup_spec(before.1,key));
+    }
+}
+
 /// The last update for the address supplies the surviving inline bytes or
 /// tombstone, even when later rows still update other addresses.
 pub(super) proof fn last_inline_value<C>(

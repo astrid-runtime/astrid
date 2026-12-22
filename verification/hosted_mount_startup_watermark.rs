@@ -332,4 +332,95 @@ proof fn replayed_watermark_matches_collected_slot<C>(
     }
 }
 
+type ReplayCursor<C> = (C,crate::overlay::OverlayMap,crate::checkpoint_totals::NodeTotals);
+
+spec fn replay_slot(overlay:&crate::overlay::OverlayMap,key:Seq<u8>)
+    -> Option<Option<crate::checkpoint_fold::SlotView>>
+{
+    match overlay.value_at(key) {
+        Some(Some(bytes)) => Some(Some(Ok(bytes@))),
+        Some(None) => Some(None),
+        None => None,
+    }
+}
+
+/// Carry the selected value through the suffix of newer batches, which
+/// can touch other keys without changing this overlay observation.
+proof fn replay_suffix_keeps_slot<C>(
+    steps:Seq<crate::delta_chain::Step>, states:Seq<ReplayCursor<C>>,
+    tree:Option<crate::ObjectId>, start:nat,end:nat,key:Seq<u8>,
+    checkpoint:spec_fn(Option<crate::ObjectId>,Seq<u8>,Option<Vec<u8>>)->bool,
+    replacement:spec_fn(crate::checkpoint_value::ValueSlot,Vec<u8>)->bool,
+)
+    requires start<=end<=steps.len(), states.len()==steps.len()+1,
+        forall|i:int| 0<=i<steps.len() ==> (#[trigger] states[i]).1.accounted_batch(
+            (states[i].0,states[i].2),tree,steps[steps.len()-1-i].mutations@,states[i+1],checkpoint,replacement),
+        forall|i:int,j:int| steps.len()-end<=i<steps.len()-start && 0<=j<steps[i].mutations.len()
+            ==> (#[trigger] steps[i].mutations@[j]).key@!=key,
+    ensures states[end as int].1.value_at(key)==states[start as int].1.value_at(key),
+    decreases end,
+{
+    if start<end {
+        let i=end-1;
+        let ordinal=steps.len()-end;
+        replay_suffix_keeps_slot(steps,states,tree,start,i as nat,key,checkpoint,replacement);
+        let before=states[i];
+        let rows=steps[ordinal].mutations@;
+        assert(before.1.accounted_batch((before.0,before.2),tree,rows,states[end as int],checkpoint,replacement));
+        assert forall|j:int| 0<=j<rows.len() implies (#[trigger] rows[j]).key@!=key by {
+            assert(rows[j]==steps[ordinal].mutations@[j]);
+        }
+        before.1.accounted_batch_untouched((before.0,before.2),tree,rows,states[end as int],checkpoint,replacement,key);
+    }
+}
+
+/// When the collector and replay use this same chain, the final overlay
+/// agrees in all three cases: untouched key, deleted key, or inline value.
+#[verifier::spinoff_prover]
+proof fn replayed_chain_matches_collected_watermark<C>(
+    steps:Seq<crate::delta_chain::Step>,states:Seq<ReplayCursor<C>>,tree:Option<crate::ObjectId>,
+    checkpoint:spec_fn(Option<crate::ObjectId>,Seq<u8>,Option<Vec<u8>>)->bool,
+    replacement:spec_fn(crate::checkpoint_value::ValueSlot,Vec<u8>)->bool,
+    newest:Option<(int,int)>,
+)
+    requires states.len()==steps.len()+1, states[0].1.is_empty_snapshot(),
+        forall|i:int| 0<=i<steps.len() ==> (#[trigger] states[i]).1.accounted_batch(
+            (states[i].0,states[i].2),tree,steps[steps.len()-1-i].mutations@,states[i+1],checkpoint,replacement),
+        match newest {
+            None => forall|i:int,j:int| 0<=i<steps.len() && 0<=j<steps[i].mutations.len()
+                ==> (#[trigger] steps[i].mutations@[j]).key@!=crate::hosted_mount_generation::mount_watermark_address(),
+            Some((i,j)) => {
+                &&& 0<=i<steps.len() && 0<=j<steps[i].mutations.len()
+                &&& steps[i].mutations@[j].key@==crate::hosted_mount_generation::mount_watermark_address()
+                &&& forall|k:int,l:int| 0<=k<i && 0<=l<steps[k].mutations.len()
+                    ==> (#[trigger] steps[k].mutations@[l]).key@!=crate::hosted_mount_generation::mount_watermark_address()
+                &&& forall|l:int| 0<=l<steps[i].mutations.len() && l!=j
+                    ==> (#[trigger] steps[i].mutations@[l]).key@!=crate::hosted_mount_generation::mount_watermark_address()
+                &&& (steps[i].mutations@[j].value matches Some(slot) ==> slot is Inline
+                    && forall|bytes:Vec<u8>| #[trigger] replacement(slot,bytes) ==> bytes@==slot->Inline_0@)
+            },
+        },
+    ensures crate::checkpoint_fold::chain_slots(steps).get(crate::hosted_mount_generation::mount_watermark_address())
+        == replay_slot(&states.last().1,crate::hosted_mount_generation::mount_watermark_address()),
+{
+    let key=crate::hosted_mount_generation::mount_watermark_address();
+    let n=steps.len();
+    assert(states.last()==states[n as int]);
+    match newest {
+        None => {
+            crate::checkpoint_fold::selected_chain_slot(steps,key);
+            replay_suffix_keeps_slot(steps,states,tree,0,n,key,checkpoint,replacement);
+        },
+        Some((i,j)) => {
+            let start=n-i-1;
+            let before=states[start];
+            assert(before.1.accounted_batch((before.0,before.2),tree,steps[i].mutations@,states[start+1],checkpoint,replacement));
+            replayed_watermark_matches_collected_slot(
+                steps,i,j,&before.1,(before.0,before.2),tree,states[start+1],checkpoint,replacement,
+            );
+            replay_suffix_keeps_slot(steps,states,tree,(start+1) as nat,n,key,checkpoint,replacement);
+        },
+    }
+}
+
 }
