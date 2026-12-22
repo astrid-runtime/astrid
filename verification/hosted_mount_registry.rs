@@ -454,33 +454,6 @@ fn boot_watermark_from_captured_owner_point<H,Capture,Root,Read>(
     Ok(Some((installed,floor)))
 }
 
-/// Carry the request and host-selected metadata through the modeled subscription.
-fn route_retired_mount_event<'a, Stamp: Copy>(
-    actual_topic: &'a str, expected_topic: &str, requested: u128,
-    session: &Stamp, sequence: u64, subscribed: bool, wrong_route: u8,
-) -> (out: Result<(u128,Stamp,u64),u8>)
-    ensures out == if subscribed && actual_topic@ == expected_topic@ {
-        Ok((requested,*session,sequence))
-    } else { Err(wrong_route) },
-{
-    let envelope = crate::native_transport_identity::bind_ingress(
-        (actual_topic,requested),session,
-        |selected: &Stamp| -> (stamp: Stamp) ensures stamp == *selected, { *selected },
-    );
-    let mut stamped = 0u64;
-    crate::bus_publication::stamp_sequence(&mut stamped,sequence);
-    let event = (stamped,envelope);
-    let Some((delivered,((topic,id),stamp))) = crate::bus_publication::matching_event(
-        event,
-        |_: &(u64,((&str,u128),Stamp))| -> (matched: bool)
-            ensures matched == subscribed,
-        { subscribed },
-    ) else { return Err(wrong_route); };
-    let Ok(routed) = crate::admin_request_route::select(topic,expected_topic,(id,stamp,delivered))
-        else { return Err(wrong_route); };
-    Ok(routed)
-}
-
 type RestartDirectory = std::collections::HashMap<u64,[u8;32]>;
 
 /// The origin metadata carried with the native management request.
@@ -983,7 +956,7 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
                 && requested == *old_id && admission.permits(session)),
                 out.is_ok() ==> out == Ok((selected.2,None)),
         {
-            let Ok((mount_id,stamp,delivered)) = route_retired_mount_event(
+            let Ok((mount_id,stamp,delivered)) = hosted_mount_profile_invalidation::route_retired_mount_event(
                 actual_topic,expected_topic,requested,&session,sequence,subscribed,wrong_route,
             ) else { return Err(wrong_route); };
             assert(stamp == session && delivered == sequence);

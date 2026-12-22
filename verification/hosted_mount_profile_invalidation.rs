@@ -234,4 +234,39 @@ pub(super) fn resolve_routed_profile_alias(
     )
 }
 
+/// Carry the request and host-selected metadata through the modeled subscription.
+pub(super) fn route_retired_mount_event<'a>(
+    actual_topic: &'a str, expected_topic: &str, requested: u128,
+    session: &super::RestartSession<'a>, sequence: u64, subscribed: bool, wrong_route: u8,
+) -> (out: Result<(u128,super::RestartSession<'a>,u64),u8>)
+    ensures out == if subscribed && actual_topic@ == expected_topic@ {
+        Ok((requested,*session,sequence))
+    } else { Err(wrong_route) },
+{
+    let envelope = crate::native_transport_identity::bind_ingress(
+        (actual_topic,requested),session,
+        |selected: &super::RestartSession<'a>| -> (stamp: super::RestartSession<'a>)
+            ensures stamp == *selected,
+        {
+            let host = crate::native_transport_identity::ingress_authority(
+                selected.4,selected.1,selected.2,selected.3,
+            );
+            (selected.0,host.uid,host.key,host.generation,host.alias)
+        },
+    );
+    let mut stamped = 0u64;
+    crate::bus_publication::stamp_sequence(&mut stamped,sequence);
+    let event = (stamped,envelope);
+    let Some((delivered,((topic,id),stamp))) = crate::bus_publication::matching_event(
+        event,
+        |_: &(u64,((&str,u128),super::RestartSession<'a>))| -> (matched: bool)
+            ensures matched == subscribed,
+        { subscribed },
+    ) else { return Err(wrong_route); };
+    let Ok(routed) = crate::admin_request_route::select(topic,expected_topic,(id,stamp,delivered))
+        else { return Err(wrong_route); };
+    Ok(routed)
+}
+
+
 }

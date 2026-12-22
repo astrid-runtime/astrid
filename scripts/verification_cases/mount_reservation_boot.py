@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "native ingress drops the host registration while stamping the request",
+            Path("crates/astrid-uplink/src/native/transport_identity.rs"),
+            lambda text: replace_once(
+                text,
+                "    IngressAuthority { alias, uid, key, generation }",
+                "    IngressAuthority { alias, uid, key, generation: None }",
+            ),
+        ),
+        (
             "restart admission ignores the signed alias for the profile lookup",
             Path("verification/hosted_mount_profile_invalidation.rs"),
             lambda text: replace_once(
@@ -208,7 +217,7 @@ def defects():
         ),
         (
             "retired mount request ignores subscription selection",
-            Path("verification/hosted_mount_registry.rs"),
+            Path("verification/hosted_mount_profile_invalidation.rs"),
             lambda text: replace_once(
                 text,
                 "ensures matched == subscribed,\n        { subscribed },",
@@ -217,7 +226,7 @@ def defects():
         ),
         (
             "retired mount lookup accepts a request routed under another topic",
-            Path("verification/hosted_mount_registry.rs"),
+            Path("verification/hosted_mount_profile_invalidation.rs"),
             lambda text: replace_once(
                 text,
                 "crate::admin_request_route::select(topic,expected_topic,(id,stamp,delivered))",

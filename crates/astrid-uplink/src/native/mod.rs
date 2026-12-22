@@ -452,23 +452,21 @@ async fn publish_trusted_ingress(
     } else {
         MessageOrigin::System
     };
-    let ((topic, payload), (principal, uid, device_key, registration, origin, owner)) =
+    let ((topic, payload), authority) =
         transport_identity::bind_ingress((message.topic, message.payload), identity, |identity| {
-            (
+            transport_identity::ingress_authority(
                 identity.principal.as_str(),
                 identity.principal_uid.map(|uid| *uid.as_bytes()),
                 identity.device_key_id.clone(),
                 identity.registration.map(Into::into),
-                origin,
-                request_owner,
             )
         });
     let mut trusted = IpcMessage::new(topic, payload, uuid::Uuid::nil())
-        .with_principal(principal)
-        .with_request_owner(owner);
-    trusted.transport_principal_uid = uid;
-    trusted.device_key_id = device_key;
-    trusted.device_registration_id = registration;
+        .with_principal(authority.alias)
+        .with_request_owner(request_owner);
+    trusted.transport_principal_uid = authority.uid;
+    trusted.device_key_id = authority.key;
+    trusted.device_registration_id = authority.generation;
     trusted.origin = origin;
     let mut metadata = EventMetadata::new(EVENT_SOURCE);
     if let Some(session) = device_session {

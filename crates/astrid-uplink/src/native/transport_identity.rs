@@ -15,6 +15,22 @@ pub(super) fn bind_ingress<'a, Request, Session, Provenance, Stamp>(
     (request, stamp(session))
 }
 
+/// Host-selected authority fields shared by the native envelope and proof.
+pub(super) struct IngressAuthority<'a,U,K,G> {
+    pub(super) alias: &'a str,
+    pub(super) uid: Option<U>,
+    pub(super) key: Option<K>,
+    pub(super) generation: Option<G>,
+}
+
+pub(super) fn ingress_authority<U,K,G>(
+    alias: &str, uid: Option<U>, key: Option<K>, generation: Option<G>,
+) -> (out: IngressAuthority<'_,U,K,G>)
+    ensures out.alias == alias, out.uid == uid, out.key == key, out.generation == generation,
+{
+    IngressAuthority { alias, uid, key, generation }
+}
+
 pub(super) fn same_uid(expected: &[u8; 32], observed: Option<&[u8; 32]>) -> (matches: bool)
     ensures matches == (observed matches Some(uid) && uid@ == expected@),
 {
