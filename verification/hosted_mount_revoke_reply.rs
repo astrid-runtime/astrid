@@ -375,6 +375,7 @@ fn publish_retirement_after_selected_stream_closes<'request, Close, Payload, Err
                 assert(send.ensures((bus, &queued), receipt));
                 assert(notify.ensures((&queued, bus, &receipt), ()));
                 assert(registry.is_some() ==> route.ensures((registry.unwrap(), &queued), routed.unwrap()));
+                assert(mount_reply_handoff(bus, offered, queued, configured, sequence, &send, &notify, receipt));
                 assert(mount_reply_observer_evidence(bus, offered, configured, sequence, send, notify, registry, route));
             }
             assert(make.ensures((payload, recipient), offered));
@@ -406,6 +407,21 @@ pub(crate) struct MountReplyEvent<Body, Recipient> {
     pub(crate) sequence: u64,
 }
 
+// This witness is produced by the guarded publication and required by the
+// client theorem. It ties the receiver-visible event to one bus enqueue.
+spec fn mount_reply_handoff<Payload, Bus, Receipt, Send, Notify>(
+    bus: &Bus, offered: SyncSocketEvent<Payload>, queued: SyncSocketEvent<Payload>,
+    configured: Option<u64>, sequence: u64, send: &Send, notify: &Notify, receipt: Receipt,
+) -> bool
+    where Send: FnOnce(&Bus, &SyncSocketEvent<Payload>) -> Receipt,
+        Notify: FnOnce(&SyncSocketEvent<Payload>, &Bus, &Receipt),
+{
+    send.ensures((bus, &queued), receipt)
+        && notify.ensures((&queued, bus, &receipt), ())
+        && queued.body == offered.body && queued.recipient == offered.recipient
+        && queued.stamp == configured && queued.sequence == sequence
+}
+
 spec fn mount_reply_observer_evidence<Payload, Bus, Receipt, Send, Notify, Registry, Route, Routed>(
     bus: &Bus, offered: SyncSocketEvent<Payload>, configured: Option<u64>,
     sequence: u64, send: Send, notify: Notify, registry: Option<Registry>, route: Route,
@@ -415,10 +431,7 @@ spec fn mount_reply_observer_evidence<Payload, Bus, Receipt, Send, Notify, Regis
         Route: FnOnce(Registry, &SyncSocketEvent<Payload>) -> Routed,
 {
     exists|queued: SyncSocketEvent<Payload>, receipt: Receipt|
-        #[trigger] send.ensures((bus, &queued), receipt)
-        && #[trigger] notify.ensures((&queued, bus, &receipt), ())
-        && queued.body == offered.body && queued.recipient == offered.recipient
-        && queued.stamp == configured && queued.sequence == sequence
+        #[trigger] mount_reply_handoff(bus, offered, queued, configured, sequence, &send, &notify, receipt)
         && (registry matches Some(live) ==> exists|output: Routed|
             #[trigger] route.ensures((live, &queued), output))
 }
@@ -609,9 +622,11 @@ fn read_written_mount_revoke<'wire, Body: Copy, Decode, Write>(
 
 // Tie a successful client read to the event selected by the observer and
 // routed through the live registry.
-fn deliver_observed_mount_revoke<'wire, Payload, Registry: Copy, Route, Frame, Build, Encode, Body: Copy, Decode>(
+fn deliver_observed_mount_revoke<'wire, Payload, Bus, Receipt, Send, Notify, Registry: Copy, Route, Frame, Build, Encode, Body: Copy, Decode>(
     queue: &mut crate::native_delivery_queue::DeliveryQueue<SyncSocketEvent<Payload>>,
-    observed: SyncSocketEvent<Payload>, registry: Option<Registry>, route: Route,
+    observed: SyncSocketEvent<Payload>, offered: Ghost<SyncSocketEvent<Payload>>,
+    bus: &Bus, publication_receipt: &Receipt, sequence: u64, send: &Send, notify: &Notify,
+    registry: Option<Registry>, route: Route,
     topic: &str, configured: Option<u64>, owner: u128,
     client: &crate::native_recipient::Address<'_>,
     ahead: usize, charge: usize, slots: usize, budget: usize,
@@ -620,13 +635,14 @@ fn deliver_observed_mount_revoke<'wire, Payload, Registry: Copy, Route, Frame, B
     build: Build, encode: Encode, writes: &[MountWritePoll], flushes: &[MountFlushPoll],
     wire: &'wire [u8], chunks: &[&[u8]], limit: usize, expected_id: &str, decode: Decode,
 ) -> (out: (Option<Body>, Ghost<bool>))
-    where Route: FnOnce(Registry, &SyncSocketEvent<Payload>) -> SyncSocketEvent<Payload>,
+    where Send: FnOnce(&Bus, &SyncSocketEvent<Payload>) -> Receipt,
+        Notify: FnOnce(&SyncSocketEvent<Payload>, &Bus, &Receipt),
+        Route: FnOnce(Registry, &SyncSocketEvent<Payload>) -> SyncSocketEvent<Payload>,
         Build: FnOnce(&String, &Payload, u128, Option<&Vec<u8>>, Option<u128>) -> Frame,
         Encode: FnOnce(Frame) -> Result<Vec<u8>, u8>,
         Decode: FnOnce(&'wire [u8]) -> Result<(&'wire str, Option<&'wire str>, Body), ()>,
-    requires crate::native_topic_policy::requires_mount_reply_publisher_spec(
-            vstd::utf8::encode_utf8(observed.body.0@),
-        ),
+    requires mount_reply_handoff(bus, offered@, observed, configured, sequence, send, notify, *publication_receipt),
+        vstd::utf8::encode_utf8(offered@.body.0@) == b"astrid.v1.admin.response.storage.mount.revoke"@,
         registry.is_some() ==> route.requires((registry.unwrap(), &observed)),
         forall|selected: SyncSocketEvent<Payload>|
             #[trigger] route.ensures((registry.unwrap(), &observed), selected)
@@ -645,7 +661,8 @@ fn deliver_observed_mount_revoke<'wire, Payload, Registry: Copy, Route, Frame, B
             && final(queue).terminal() == old(queue).terminal(),
         out.0 matches Some(reply) ==>
         registry.is_some() && route.ensures((registry.unwrap(), &observed), observed) &&
-        observed.body.0@ == topic@ && configured.is_some() && observed.stamp == configured
+        mount_reply_handoff(bus, offered@, observed, configured, sequence, send, notify, *publication_receipt)
+        && observed.body.0@ == topic@ && configured.is_some() && observed.stamp == configured
         && observed.recipient.0 == Some(owner)
         && super::hosted_mount_sync_worker::sync_queue_recipient(observed, client)
         && (match captured {
