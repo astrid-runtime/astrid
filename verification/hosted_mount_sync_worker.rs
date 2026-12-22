@@ -575,7 +575,7 @@ fn render_sync_reply_for_the_requested_mount(
         |_: u8| -> (error: u8) ensures error == 2 { 2 },
         || -> (error: u8) ensures error == 1 { 1 },
     );
-    crate::mount_retirement::render_management_result(
+    crate::mount_management_authority::sync_response(
         receipt,
         |id: u128| -> (reply: Result<u128, u8>) ensures reply == Ok(id) { Ok(id) },
         |error: u8| -> (reply: Result<u128, u8>) ensures reply == Err(error) { Err(error) },

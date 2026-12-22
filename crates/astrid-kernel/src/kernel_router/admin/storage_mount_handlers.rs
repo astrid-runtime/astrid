@@ -63,7 +63,7 @@ pub(super) async fn dispatch(
                     "storage mount sync requires captured requester authorization".to_owned(),
                 );
             };
-            crate::storage_mount::render_management_result(
+            authority::sync_response(
                 crate::storage_mount::sync_admitted_lease(
                     kernel,
                     caller,

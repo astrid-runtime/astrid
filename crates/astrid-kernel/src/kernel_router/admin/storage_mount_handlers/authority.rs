@@ -1,5 +1,9 @@
 //! Select cross-owner authority for a mount effect.
 
+#[cfg(verus_keep_ghost)]
+use crate::mount_retirement::render_management_result;
+#[cfg(not(verus_keep_ghost))]
+use crate::storage_mount::render_management_result;
 use vstd::prelude::*;
 
 verus! {
@@ -113,5 +117,23 @@ pub(super) fn mutation_inputs<U, K>(
     let uid = requester?;
     Some((uid, mount_id, grants.allows_cross_owner(true)))
 }
+
+/// Expose only the exact checked sync receipt in the response body.
+pub(super) fn sync_response<K,E,R,Success,Refuse>(
+    outcome:Result<K,E>,success:Success,refuse:Refuse,
+) -> (out:R)
+    where Success:FnOnce(K)->R,Refuse:FnOnce(E)->R,
+    requires match outcome {
+        Ok(id)=>success.requires((id,)),
+        Err(error)=>refuse.requires((error,)),
+    },
+    ensures match outcome {
+        Ok(id)=>success.ensures((id,),out),
+        Err(error)=>refuse.ensures((error,),out),
+    },
+{
+    render_management_result(outcome,success,refuse)
+}
+
 
 }
