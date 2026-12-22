@@ -39,6 +39,19 @@ impl<P> Row<P> {
         &&& image.subrange(at,at+52+raw.len())==frame::header_bytes(frame::ROOT_MAGIC,frame::FRAME_VERSION,self.loc.payload_len,self.loc.checksum)+raw
         &&& frame::hashed(hash,frame::ROOT_MAGIC,raw,self.loc.checksum)
     }
+    /// Retaining bytes through the frame end preserves the prepared row.
+    pub(crate) proof fn frame_in_retained_prefix<H:Fn([u8;8],u64,&[u8])->[u8;32]>(
+        self,written:Seq<u8>,end:u64,scheme:root_wire::Scheme,limit:u64,hash:H,
+    )
+        requires self.frames(written,scheme,limit,hash),
+            self.publication_end()<=end<=written.len(),
+        ensures self.frames(written.take(end as int),scheme,limit,hash),
+    {
+        let start=self.loc.offset as int;
+        let finish=self.publication_end();
+        assert(written.take(end as int).subrange(start,finish) =~= written.subrange(start,finish));
+    }
+
     spec fn admitted(self,prior:Map<P,(RootState,u64)>) -> bool {
         let actual=if prior.contains_key(self.key) {Some(prior[self.key].0)} else {None};
         actual==self.prior && self.root.generation.value()==match actual {None=>0int,Some(r)=>r.generation.value() as int+1}

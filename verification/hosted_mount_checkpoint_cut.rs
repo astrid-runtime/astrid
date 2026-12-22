@@ -149,7 +149,12 @@ fn recover_checkpoint_publication_prefix<R,M,P:Ord,D,C,H>(
             && crate::hosted_journal_scan::recovered(
                 table@,final(media).bytes(),accepted_end,limit,scheme,decode,recode,hash)
             && (accepted_end<end && final(media).syncs_file() ==> final(media).durable()==final(media).bytes()),
-        out matches Ok((_,accepted_end)) ==> accepted_end==protected || accepted_end==row.publication_end(),
+        out matches Ok((_,accepted_end)) ==> {
+            &&& accepted_end==protected || accepted_end==row.publication_end()
+            &&& frame_scan::traversed(prefix,0,protected as int,final(media).bytes(),
+                crate::arena_frame::ROOT_MAGIC,crate::arena_frame::FRAME_VERSION,limit,hash)
+            &&& accepted_end==row.publication_end() ==> row.frames(final(media).bytes(),scheme,limit,hash)
+        },
         final(media).target()==old(reader).target(),
 {
     let ghost opened=reader.image();
@@ -167,9 +172,13 @@ fn recover_checkpoint_publication_prefix<R,M,P:Ord,D,C,H>(
         crate::hosted_cold_journal::native_checkpoint::certify_retained_scan_prefix(
             prefix,opened.take(protected as int),media.bytes(),protected,limit,hash,
         );
+        assert(media.bytes() =~= written.take(accepted_end as int));
         checkpoint_recovery_end_from_retained_bytes(
-            table@,media.bytes(),opened,written,accepted_end,limit,scheme,decode,recode,hash,row,prefix,
+            table@,media.bytes(),written,accepted_end,limit,scheme,decode,recode,hash,row,prefix,
         );
+        if accepted_end==row.publication_end() {
+            row.frame_in_retained_prefix(written,accepted_end,scheme,limit,hash);
+        }
     }
     Ok(recovered)
 }
@@ -178,29 +187,21 @@ fn recover_checkpoint_publication_prefix<R,M,P:Ord,D,C,H>(
 /// repair ends at the prior checkpoint boundary or at the complete frame.
 #[verifier::spinoff_prover]
 proof fn checkpoint_recovery_end_from_retained_bytes<P,D,C,H>(
-    table:Map<P,(RootState,u64)>,stable:Seq<u8>,opened:Seq<u8>,written:Seq<u8>,
+    table:Map<P,(RootState,u64)>,stable:Seq<u8>,written:Seq<u8>,
     end:u64,limit:u64,scheme:root_wire::Scheme,decode:D,recode:C,hash:H,
     row:crate::hosted_cold_journal::Row<P>,prefix:Seq<Call>,
 )
     where D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8])->[u8;32],
     requires
         row.frames(written,scheme,limit,hash),
-        opened.len()<=written.len(),opened==written.take(opened.len() as int),
-        opened.len()<=row.publication_end(),
-        row.publication_address().1<=end<=opened.len(),stable==opened.take(end as int),
+        row.publication_address().1<=end<=row.publication_end(),
+        end<=written.len(),stable==written.take(end as int),
         crate::hosted_journal_scan::recovered(table,stable,end,limit,scheme,decode,recode,hash),
         frame_scan::traversed(prefix,0,row.publication_address().1 as int,stable,
             crate::arena_frame::ROOT_MAGIC,crate::arena_frame::FRAME_VERSION,limit,hash),
     ensures end==row.publication_address().1 || end==row.publication_end(),
 {
     if end<row.publication_end() {
-        assert(stable.len()==end);
-        assert(stable =~= written.take(end as int)) by {
-            assert forall|i:int| 0<=i<end implies stable[i]==written.take(end as int)[i] by {
-                assert(stable[i]==opened[i]);
-                assert(opened[i]==written[i]);
-            }
-        }
         let (calls,_)=crate::hosted_journal_scan::successful_trace(table,stable,end,limit,scheme,decode,recode,hash);
         crate::hosted_cold_journal::native_checkpoint::checkpoint_partial_frame_cannot_advance(
             calls,prefix,stable,written,end,limit,scheme,hash,row,
