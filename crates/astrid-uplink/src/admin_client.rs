@@ -282,26 +282,26 @@ pub fn into_result(body: AdminResponseBody) -> Result<AdminResponseBody> {
     }
 }
 
+#[cfg(all(test, unix))]
+pub(crate) fn socket_client(timeout: Duration) -> (AdminClient, tokio::net::UnixStream) {
+    let (stream, peer) = tokio::net::UnixStream::pair().unwrap();
+    let caller = PrincipalId::new("alice").unwrap();
+    let client = AdminClient {
+        inner: SocketClient::from_stream_for_test(
+            stream,
+            astrid_core::SessionId::new(),
+            caller.clone(),
+        ),
+        caller,
+        timeout,
+    };
+    (client, peer)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use astrid_core::PrincipalId;
-
-    #[cfg(unix)]
-    fn socket_client(timeout: Duration) -> (AdminClient, tokio::net::UnixStream) {
-        let (stream, peer) = tokio::net::UnixStream::pair().unwrap();
-        let caller = PrincipalId::new("alice").unwrap();
-        let client = AdminClient {
-            inner: SocketClient::from_stream_for_test(
-                stream,
-                astrid_core::SessionId::new(),
-                caller.clone(),
-            ),
-            caller,
-            timeout,
-        };
-        (client, peer)
-    }
 
     #[cfg(unix)]
     async fn read_list_request(peer: &mut tokio::net::UnixStream) -> String {

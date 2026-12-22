@@ -769,3 +769,79 @@ async fn native_mount_refusal_keeps_payload_and_charge_through_a_busy_queue() {
     assert_eq!(frame["payload"], payload);
     assert_eq!(frame["topic"], topic.as_str());
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn native_revoke_preserves_the_registry_reply_at_the_admin_client() {
+    use crate::admin_client::{response_topic, socket_client};
+    use astrid_core::kernel_api::{
+        AdminKernelResponse, AdminRequestKind, AdminResponseBody, AdminRetirementReply,
+    };
+    use astrid_core::storage_provider::StorageMountId;
+    use tokio::io::AsyncReadExt;
+
+    let (bus, publisher) = EventBus::new_hosted_kernel();
+    let bus = Arc::new(bus);
+    let registry = Registry::install(&bus);
+    let owner = RequestOwnerId::generate();
+    let uid = PrincipalUid::from_bytes([1; 32]);
+    let device = DeviceStamp::default();
+    let subscription = registry.subscribe_bound("alice".into(), Some(uid), device, owner);
+    let queue = subscription
+        .egress_queue(owner, "alice", Some(uid), device)
+        .unwrap();
+    let retired = StorageMountId::new();
+
+    for body in [
+        AdminResponseBody::Success(serde_json::json!({ "mount_id": retired })),
+        AdminResponseBody::Error(format!("storage mount lease {retired} was not found")),
+    ] {
+        let (mut client, mut peer) = socket_client(std::time::Duration::from_secs(5));
+        let request = AdminRequestKind::StorageMountRevoke { mount_id: retired };
+        let topic = response_topic(&request);
+        let reply = std::pin::pin!(client.request(request));
+        let server = async {
+            let len = peer.read_u32().await.unwrap() as usize;
+            let mut bytes = vec![0; len];
+            peer.read_exact(&mut bytes).await.unwrap();
+            let incoming: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(incoming["topic"], "astrid.v1.admin.storage.mount.revoke");
+            let request_id = incoming["payload"]["request_id"].as_str().unwrap();
+            let envelope = AdminRetirementReply {
+                response: AdminKernelResponse::for_request(
+                    Some(request_id.to_owned()),
+                    body.clone(),
+                ),
+                self_retirement: None,
+            };
+            let mut message = IpcMessage::new(
+                topic,
+                IpcPayload::RawJson(serde_json::to_value(envelope).unwrap()),
+                uuid::Uuid::nil(),
+            )
+            .with_principal("alice")
+            .with_request_owner(owner);
+            message.transport_principal_uid = Some(*uid.as_bytes());
+            let _ = publisher.publish(
+                &bus,
+                AstridEvent::Ipc {
+                    metadata: EventMetadata::new("kernel_router"),
+                    message,
+                },
+            );
+
+            let frame = queue.try_recv().unwrap();
+            let AstridEvent::Ipc { message, .. } = frame.event().as_ref() else {
+                panic!("expected revoke response");
+            };
+            crate::native::write_message(&mut peer, message)
+                .await
+                .unwrap();
+        };
+        let (actual, ()) = tokio::join!(reply, server);
+        assert_eq!(
+            serde_json::to_value(actual.unwrap()).unwrap(),
+            serde_json::to_value(body).unwrap(),
+        );
+    }
+}
