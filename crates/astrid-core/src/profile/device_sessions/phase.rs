@@ -33,6 +33,22 @@ pub(super) fn poll_live_under_guard<Guard, Observe, Effect, T>(
     poll_live(retired, effect)
 }
 
+/// Read retirement from a borrowed view and return that exact view on success.
+pub(super) fn retain_live_session<'a,S,G,Borrow,Observe>(
+    session:&'a S, borrow:Borrow, observe:Observe,
+) -> (out:Option<G>)
+    where Borrow:FnOnce(&'a S) -> G, Observe:FnOnce(&G) -> bool,
+    requires borrow.requires((session,)),
+        forall|guard:G| #[trigger] borrow.ensures((session,),guard) ==> observe.requires((&guard,)),
+    ensures
+        out matches Some(guard) ==> borrow.ensures((session,),guard) && observe.ensures((&guard,),false),
+        out.is_none() ==> exists|guard:G| #[trigger] borrow.ensures((session,),guard) && observe.ensures((&guard,),true),
+{
+    let guard = borrow(session);
+    let retired = observe(&guard);
+    poll_live(retired, || -> (out:G) ensures out == guard, { guard })
+}
+
 /// Borrow and sample the retirement view from the exact session supplying
 /// authority for this poll, and retain the view through the callback.
 pub(super) fn poll_live_session<'a, Session, Guard, Borrow, Observe, Effect, T>(

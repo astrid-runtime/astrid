@@ -527,8 +527,11 @@ impl DeviceSession {
     /// Release it before notifying observers or re-entering session management.
     #[must_use]
     pub fn hold_live(&self) -> Option<impl Sized + use<'_>> {
-        let signal = self.signal.retirement.borrow();
-        phase::poll_live(*signal, || signal)
+        phase::retain_live_session(
+            self,
+            |session| session.signal.retirement.borrow(),
+            |signal| **signal,
+        )
     }
 
     /// Poll one synchronous effect while holding this session's retirement signal.

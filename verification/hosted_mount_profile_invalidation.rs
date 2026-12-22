@@ -286,9 +286,20 @@ pub(super) fn route_retired_mount_event<'a>(
     );
     let guard = crate::native_transport_identity::ingress_commit_guard(
         device,
-        |_:(&str,&str,Option<u128>)| -> (out:Option<()>)
-            ensures out == if device_live { Some(()) } else { None },
-        { if device_live { Some(()) } else { None } },
+        |device:(&str,&str,Option<u128>)| -> (out:Option<((&str,&str,Option<u128>),bool)>)
+            ensures out == if device_live { Some((device,false)) } else { None },
+        {
+            crate::device_session_phase::retain_live_session(
+                &device,
+                |selected:&(&str,&str,Option<u128>)| -> (view:((&str,&str,Option<u128>),bool))
+                    requires *selected == device,
+                    ensures view == (*selected,!device_live),
+                { (*selected,!device_live) },
+                |view:&((&str,&str,Option<u128>),bool)| -> (retired:bool)
+                    ensures retired == view.1,
+                { view.1 },
+            )
+        },
     );
     let Some((envelope,held)) = crate::bus_publication::admit(envelope,guard)
         else { return Err(wrong_route); };

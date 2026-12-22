@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "native ingress discards the retirement observation of its guard",
+            Path("crates/astrid-core/src/profile/device_sessions/phase.rs"),
+            lambda text: replace_once(
+                text,
+                "    poll_live(retired, || -> (out:G) ensures out == guard, { guard })",
+                "    poll_live(false, || -> (out:G) ensures out == guard, { guard })",
+            ),
+        ),
+        (
             "native ingress commits even when the live guard is refused",
             Path("crates/astrid-uplink/src/native/transport_identity.rs"),
             lambda text: replace_once(
