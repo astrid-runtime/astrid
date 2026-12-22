@@ -9,7 +9,7 @@ mod profile_policy_snapshot;
 pub(crate) mod hosted_mount_profile_invalidation;
 
 #[path = "hosted_mount_startup_watermark.rs"]
-mod startup_watermark;
+pub(super) mod startup_watermark;
 
 verus! {
 
@@ -867,14 +867,7 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
             && admission.permits(session) && admission.publication.ready() && (admission.device_session.is_none() || admission.device_live_at_commit)
             && hosted_mount_profile_invalidation::restart_device_matches(session,admission.device_session)
             && (recovery matches Ok(store) && store.roots@.contains_key(system)
-            && (watermark matches Some((selected,floor)) ==> store.history@.contains_key(system)
-            && selected == store.history@[system].0
-            && exists|h:&H,k:&[u8],bytes:Vec<u8>|
-                #[trigger] capture.ensures((system,),Ok(*h))
-                && root.ensures((h,),Some(selected))
-                && k@ == crate::hosted_mount_generation::mount_watermark_address()
-                && #[trigger] read.ensures((h,k),Ok(Some(bytes)))
-                && crate::mount_watermark_codec::decoded_mount_watermark(bytes@) == Some(floor))),
+            && startup_watermark::recovered_watermark_at(system,store,watermark,capture,root,read)),
 {
     let inspected = crate::native_recovered_store::recover_for_listener(
         recovery, custody, home,

@@ -311,14 +311,8 @@ fn refuse_confirmed_mount_after_joined_restart<T,H,Select,Wait,Capture,Root,Read
             && admission.permits(session) && admission.publication.ready() && (admission.device_session.is_none() || admission.device_live_at_commit)
             && crate::hosted_mount_registry::hosted_mount_profile_invalidation::restart_device_matches(session,admission.device_session)
             && (recovery matches Ok(store) && store.roots@.contains_key(system)
-                && (watermark matches Some((selected,floor)) ==> store.history@.contains_key(system)
-                    && selected == store.history@[system].0
-                    && exists|h:&H,k:&[u8],bytes:Vec<u8>|
-                        #[trigger] capture.ensures((system,),Ok(*h))
-                        && root.ensures((h,),Some(selected))
-                        && k@ == crate::hosted_mount_generation::mount_watermark_address()
-                        && #[trigger] read.ensures((h,k),Ok(Some(bytes)))
-                        && crate::mount_watermark_codec::decoded_mount_watermark(bytes@) == Some(floor)))
+                && crate::hosted_mount_registry::startup_watermark::recovered_watermark_at(
+                    system,store,watermark,capture,root,read))
             && (route.0 == Some(route.1) && route.2 && route.3.is_some() ==> crate::hosted_mount_registry::hosted_mount_profile_invalidation::restart_refusal_bus_publication(admission.decoded_mount,admission.denied,(session.5,session.1),encode,sent,bus,route.0,route.4,send))
             && next.is_none() && endpoint_matches && callback_matches && connection_matches
             && callbacks.parts() == (true,0usize) && connections.parts() == (true,0usize),

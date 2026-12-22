@@ -3,6 +3,30 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Relate presence or absence to a point read at the installed System root.
+pub(crate) open spec fn recovered_watermark_at<H,Capture,Root,Read>(
+    system:u64,recovered:&crate::hosted_recovered_roots::Loaded<u64>,
+    watermark:Option<(crate::RootState,(u64,u64))>,capture:Capture,root:Root,read:Read,
+) -> bool
+    where Capture:FnOnce(u64)->Result<H,u8>,Root:FnOnce(&H)->Option<crate::RootState>,
+        Read:FnOnce(&H,&[u8])->Result<Option<Vec<u8>>,u8>,
+{
+    recovered.history@.contains_key(system) && match watermark {
+        None => exists|h:&H,k:&[u8]|
+            #[trigger] capture.ensures((system,),Ok(*h))
+            && root.ensures((h,),Some(recovered.history@[system].0))
+            && k@ == crate::hosted_mount_generation::mount_watermark_address()
+            && #[trigger] read.ensures((h,k),Ok(None)),
+        Some((selected,floor)) => selected == recovered.history@[system].0
+            && exists|h:&H,k:&[u8],bytes:Vec<u8>|
+                #[trigger] capture.ensures((system,),Ok(*h))
+                && root.ensures((h,),Some(selected))
+                && k@ == crate::hosted_mount_generation::mount_watermark_address()
+                && #[trigger] read.ensures((h,k),Ok(Some(bytes)))
+                && crate::mount_watermark_codec::decoded_mount_watermark(bytes@) == Some(floor),
+    }
+}
+
 /// Decode the startup watermark from the same System header that supplied the row.
 pub(super) fn boot_watermark_from_captured_owner_point<H,Capture,Root,Read>(
     system:u64,recovered:&crate::hosted_recovered_roots::Loaded<u64>,
@@ -20,20 +44,7 @@ pub(super) fn boot_watermark_from_captured_owner_point<H,Capture,Root,Read>(
         forall|h:&H,k:&[u8]| k@ == crate::hosted_mount_generation::mount_watermark_address()
             ==> #[trigger] read.requires((h,k)),
     ensures !recovered.roots@.contains_key(system) ==> out == Err(252u8),
-        out == Ok(None) ==> recovered.history@.contains_key(system)
-        && exists|h:&H,k:&[u8]|
-            #[trigger] capture.ensures((system,),Ok(*h))
-            && root.ensures((h,),Some(recovered.history@[system].0))
-            && k@ == crate::hosted_mount_generation::mount_watermark_address()
-            && #[trigger] read.ensures((h,k),Ok(None)),
-        out matches Ok(Some((selected,floor))) ==> recovered.history@.contains_key(system)
-        && selected == recovered.history@[system].0
-        && exists|h:&H,k:&[u8],bytes:Vec<u8>|
-            #[trigger] capture.ensures((system,),Ok(*h))
-            && root.ensures((h,),Some(selected))
-            && k@ == crate::hosted_mount_generation::mount_watermark_address()
-            && #[trigger] read.ensures((h,k),Ok(Some(bytes)))
-            && crate::mount_watermark_codec::decoded_mount_watermark(bytes@) == Some(floor),
+        out matches Ok(watermark) ==> recovered_watermark_at(system,recovered,watermark,capture,root,read),
 {
     let installed = *recovered.roots.get(&system).ok_or(252u8)?;
     assert(recovered.history@.contains_key(system) && installed == recovered.history@[system].0);

@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "first native lookup discards the recovered startup watermark",
+            Path("verification/hosted_mount_registry.rs"),
+            lambda text: replace_once(
+                text,
+                "    let authority = install_fresh_mount_authority(custody,watermark)?;",
+                "    let authority = install_fresh_mount_authority(custody,None)?;",
+            ),
+        ),
+        (
             "restart accepts a missing watermark before checking the recovered root",
             Path("verification/hosted_mount_startup_watermark.rs"),
             lambda text: replace_once(
