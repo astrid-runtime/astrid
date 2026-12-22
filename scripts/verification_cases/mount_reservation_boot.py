@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart reply event omits the captured owner stamp",
+            Path("verification/hosted_mount_profile_invalidation.rs"),
+            lambda text: replace_once(
+                text,
+                "stamp_reply_recipient(&mut owner,&mut uid,recipient);",
+                "stamp_reply_recipient(&mut owner,&mut uid,(None,recipient.1));",
+            ),
+        ),
+        (
             "restart reply discards the captured request owner",
             Path("verification/hosted_mount_registry.rs"),
             lambda text: replace_once(
@@ -21,8 +30,8 @@ def defects():
             Path("verification/hosted_mount_profile_invalidation.rs"),
             lambda text: replace_once(
                 text,
-                "{ offer(topic,payload,recipient); };",
-                '{ offer("wrong.response".to_owned(),payload,recipient); };',
+                "(topic,value,(owner,uid))",
+                '("wrong.response".to_owned(),value,(owner,uid))',
             ),
         ),
         (

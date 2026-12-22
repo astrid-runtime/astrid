@@ -345,17 +345,19 @@ pub(super) fn wrap_restart_refusal(correlation: Option<String>, body: Result<u64
     )
 }
 
+pub(crate) type RestartReplyEvent<Payload> = (String,Payload,super::RestartReplyRecipient);
+
 pub(in crate) open spec fn restart_refusal_publication<Payload,Error,Encode,Offer>(
     decoded: Result<(RestartMountOperation,u128,Option<&str>),u8>, denied: u8,
     recipient: super::RestartReplyRecipient, encode: Encode, offer: Offer, sent: bool,
 ) -> bool
     where Encode: FnOnce((Option<String>,Result<u64,u8>,Option<()>)) -> Result<Payload,Error>,
-        Offer: FnOnce(String,Payload,super::RestartReplyRecipient),
+        Offer: FnOnce(RestartReplyEvent<Payload>),
 {
     exists|reply: super::RestartTerminalReply| #[trigger] restart_reply_for(decoded,denied,reply)
         && reply.2 == recipient && if sent {
             exists|payload: Payload| #[trigger] encode.ensures((reply.1,),Ok(payload))
-                && #[trigger] offer.ensures((reply.0,payload,recipient),())
+                && #[trigger] offer.ensures(((reply.0,payload,recipient),),())
         } else {
             exists|error: Error| #[trigger] encode.ensures((reply.1,),Err(error))
         }
@@ -378,22 +380,37 @@ pub(in crate) fn publish_selected_restart_refusal<Payload,Error,Encode,Offer>(
     encode: Encode, offer: Offer,
 ) -> (sent: bool)
     where Encode: FnOnce((Option<String>,Result<u64,u8>,Option<()>)) -> Result<Payload,Error>,
-        Offer: FnOnce(String,Payload,super::RestartReplyRecipient),
+        Offer: FnOnce(RestartReplyEvent<Payload>),
     requires restart_reply_for(decoded,denied,reply),
         encode.requires((reply.1,)),
-        forall|topic: String,payload: Payload,recipient: super::RestartReplyRecipient| offer.requires((topic,payload,recipient)),
+        forall|event: RestartReplyEvent<Payload>| offer.requires((event,)),
     ensures restart_refusal_publication(decoded,denied,reply.2,encode,offer,sent),
 {
     let (topic,envelope,recipient) = reply;
     let send = |payload: Payload|
-        ensures offer.ensures((topic,payload,recipient),()),
-    { offer(topic,payload,recipient); };
+        ensures offer.ensures(((topic,payload,recipient),),()),
+    {
+        use crate::hosted_broker_reply::reply_recipient::{publish_reply_event,stamp_reply_recipient};
+        let make = |value: Payload| -> (event: RestartReplyEvent<Payload>)
+            ensures event == (topic,value,recipient),
+        {
+            let (mut owner,mut uid) = (None,None);
+            stamp_reply_recipient(&mut owner,&mut uid,recipient);
+            (topic,value,(owner,uid))
+        };
+        publish_reply_event(payload,make,offer);
+        proof {
+            let event = choose|event: RestartReplyEvent<Payload>| #[trigger] make.ensures((payload,),event)
+                && #[trigger] offer.ensures((event,),());
+            assert(event == (topic,payload,recipient));
+        }
+    };
     let sent = crate::kernel_reply_serialization::publish_serialized_reply(envelope,encode,send);
     proof {
         if sent {
             let payload = choose|payload: Payload| #[trigger] encode.ensures((envelope,),Ok(payload))
                 && #[trigger] send.ensures((payload,),());
-            assert(offer.ensures((topic,payload,recipient),()));
+            assert(offer.ensures(((topic,payload,recipient),),()));
         }
         assert(restart_refusal_publication(decoded,denied,reply.2,encode,offer,sent)) by {
             assert(restart_reply_for(decoded,denied,reply));
