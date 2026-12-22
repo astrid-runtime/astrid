@@ -52,6 +52,7 @@ fn boot_watermark_after_checkpoint_cut<P:Ord,E,D,C,H>(
     decode:D,recode:C,hash:H,
     Ghost(values):Ghost<Map<RootState,Seq<u8>>>,Ghost(folded):Ghost<Seq<u8>>,
     Ghost(publication):Ghost<crate::hosted_cold_journal::Row<P>>,
+    Ghost(prefix):Ghost<Seq<Call>>,
     namespace:u64,minimum:u64,
 ) -> (out:Result<(RootState,(u64,u64)),E>)
     where E:Copy,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8])->[u8;32],
@@ -68,11 +69,8 @@ fn boot_watermark_after_checkpoint_cut<P:Ord,E,D,C,H>(
             && publication.frames(stable,scheme,limit,hash)
             && (forall|b:&[u8],p:Option<P>| b@==publication.publication_address().0
                 && #[trigger] decode.ensures((b,),p) ==> p==Some(*owner)),
-        forall|calls:Seq<Call>,states:Seq<Map<P,(RootState,u64)>>,i:int|
-            #[trigger] crate::hosted_journal_scan::reconstructs(
-                calls,states,recovered@,stable,accepted_end,limit,scheme,decode,recode,hash)
-            && 0<=i<calls.len() && (#[trigger] calls[i]).0<publication.publication_address().1
-            ==> frame_scan::boundary(calls,(i+1) as nat,0)<=publication.publication_address().1,
+        frame_scan::traversed(prefix,0,publication.publication_address().1 as int,stable,
+            crate::arena_frame::ROOT_MAGIC,crate::arena_frame::FRAME_VERSION,limit,hash),
         values.get(prior)==Some(folded),values.get(replacement)==Some(folded),
         point matches Ok((Some(root),Some(bytes))) ==>
             ((root==prior || root==replacement) ==> bytes@==values[root]),
@@ -87,6 +85,10 @@ fn boot_watermark_after_checkpoint_cut<P:Ord,E,D,C,H>(
     proof {
         let (calls,states)=crate::hosted_journal_scan::successful_trace(
             recovered@,stable,accepted_end,limit,scheme,decode,recode,hash,
+        );
+        publication.publication_end_follows_start();
+        crate::hosted_cold_journal::native_checkpoint::scan_preserves_checkpoint_prefix(
+            calls,prefix,stable,accepted_end,publication.publication_address().1,limit,hash,
         );
         let transition=if accepted_end==publication.publication_address().1 {
             calls.len() as int
@@ -148,6 +150,40 @@ fn recover_checkpoint_publication_prefix<R,M,P:Ord,D,C,H>(
         },
         crate::hosted_journal_scan::Live::Repaired(at,_,table) => Ok((table,at)),
         _ => Err(()),
+    }
+}
+
+/// For an arbitrary byte prefix of the prepared final frame, successful
+/// repair ends at the prior checkpoint boundary or at the complete frame.
+#[verifier::spinoff_prover]
+proof fn checkpoint_recovery_end_from_retained_bytes<P,D,C,H>(
+    table:Map<P,(RootState,u64)>,stable:Seq<u8>,opened:Seq<u8>,written:Seq<u8>,
+    end:u64,limit:u64,scheme:root_wire::Scheme,decode:D,recode:C,hash:H,
+    row:crate::hosted_cold_journal::Row<P>,prefix:Seq<Call>,
+)
+    where D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8])->[u8;32],
+    requires
+        row.frames(written,scheme,limit,hash),
+        opened.len()<=written.len(),opened==written.take(opened.len() as int),
+        opened.len()<=row.publication_end(),
+        row.publication_address().1<=end<=opened.len(),stable==opened.take(end as int),
+        crate::hosted_journal_scan::recovered(table,stable,end,limit,scheme,decode,recode,hash),
+        frame_scan::traversed(prefix,0,row.publication_address().1 as int,stable,
+            crate::arena_frame::ROOT_MAGIC,crate::arena_frame::FRAME_VERSION,limit,hash),
+    ensures end==row.publication_address().1 || end==row.publication_end(),
+{
+    if end<row.publication_end() {
+        assert(stable.len()==end);
+        assert(stable =~= written.take(end as int)) by {
+            assert forall|i:int| 0<=i<end implies stable[i]==written.take(end as int)[i] by {
+                assert(stable[i]==opened[i]);
+                assert(opened[i]==written[i]);
+            }
+        }
+        let (calls,_)=crate::hosted_journal_scan::successful_trace(table,stable,end,limit,scheme,decode,recode,hash);
+        crate::hosted_cold_journal::native_checkpoint::checkpoint_partial_frame_cannot_advance(
+            calls,prefix,stable,written,end,limit,scheme,hash,row,
+        );
     }
 }
 

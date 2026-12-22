@@ -281,6 +281,78 @@ pub(crate) proof fn accepted_checkpoint_publication<P,D,C,H>(
     transition_step(row,states[index],states[index+1],scheme,decode,recode);
 }
 
+/// Two scans of the same retained bytes agree through the shorter
+/// authenticated prefix. In particular, no later frame spans its end.
+pub(crate) proof fn scan_preserves_checkpoint_prefix<H>(
+    calls:Seq<frame_scan::Call>,prefix:Seq<frame_scan::Call>,image:Seq<u8>,end:u64,protected:u64,
+    limit:u64,hash:H,
+)
+    where H:Fn([u8;8],u64,&[u8])->[u8;32],
+    requires protected<=end,
+        frame_scan::traversed(calls,0,end as int,image,frame::ROOT_MAGIC,frame::FRAME_VERSION,limit,hash),
+        frame_scan::traversed(prefix,0,protected as int,image,frame::ROOT_MAGIC,frame::FRAME_VERSION,limit,hash),
+    ensures prefix.len()<=calls.len(),
+        forall|i:int| 0<=i<prefix.len() ==> #[trigger] calls[i]==prefix[i],
+        frame_scan::boundary(calls,prefix.len(),0)==protected,
+        forall|i:int| 0<=i<calls.len() && (#[trigger] calls[i]).0<protected
+            ==> frame_scan::boundary(calls,(i+1) as nat,0)<=protected,
+{
+    assert forall|i:int| 0<=i && i<calls.len() && i<prefix.len() && (#[trigger] calls[i]).0==prefix[i].0
+        implies calls[i]==prefix[i] by {
+        same_frame_body(image,calls[i].0,calls[i].1,prefix[i].1,limit,hash);
+    }
+    cold_scan_contains_prefix(calls,prefix,prefix.len(),end as int,protected as int);
+    if prefix.len()>0 {
+        assert(calls[prefix.len()-1]==prefix.last());
+    }
+    let boundary=prefix.len();
+    assert(frame_scan::boundary(calls,boundary,0)==protected);
+    assert forall|i:int| 0<=i<calls.len() && (#[trigger] calls[i]).0<protected
+        implies frame_scan::boundary(calls,(i+1) as nat,0)<=protected by {
+        if boundary<=i {
+            crate::hosted_journal_scan::within(calls,boundary,i as nat);
+            assert(false);
+        }
+        crate::hosted_journal_scan::within(calls,(i+1) as nat,boundary);
+    }
+}
+
+/// A partial extension of a complete protected prefix cannot add a
+/// callback when the retained header still declares the full frame extent.
+#[verifier::spinoff_prover]
+pub(crate) proof fn checkpoint_partial_frame_cannot_advance<P,H>(
+    calls:Seq<frame_scan::Call>,prefix:Seq<frame_scan::Call>,
+    image:Seq<u8>,written:Seq<u8>,end:u64,limit:u64,scheme:root_wire::Scheme,hash:H,row:Row<P>,
+)
+    where H:Fn([u8;8],u64,&[u8])->[u8;32],
+    requires row.frames(written,scheme,limit,hash),
+        image==written.take(image.len() as int),
+        row.publication_address().1<=end<=image.len()<row.publication_end(),
+        frame_scan::traversed(calls,0,end as int,image,frame::ROOT_MAGIC,frame::FRAME_VERSION,limit,hash),
+        frame_scan::traversed(prefix,0,row.publication_address().1 as int,image,
+            frame::ROOT_MAGIC,frame::FRAME_VERSION,limit,hash),
+    ensures end==row.publication_address().1,calls.len()==prefix.len(),
+{
+    let start=row.loc.offset;
+    scan_preserves_checkpoint_prefix(calls,prefix,image,end,start,limit,hash);
+    if prefix.len()<calls.len() {
+        let call=calls[prefix.len() as int];
+        assert(call.0==start);
+        assert(frame_scan::authentic(image,start,call.1,frame::ROOT_MAGIC,frame::FRAME_VERSION,limit,hash));
+        let (bytes,sum)=choose|bytes:&[u8],sum:[u8;32]| bytes@==call.1
+            && #[trigger] hash.ensures((frame::ROOT_MAGIC,call.1.len() as u64,bytes),sum)
+            && image.subrange(start as int,start as int+52+call.1.len())
+                ==frame::header_bytes(frame::ROOT_MAGIC,frame::FRAME_VERSION,call.1.len() as u64,sum)+call.1;
+        let candidate_end=start as int+52+call.1.len();
+        assert(candidate_end<=image.len());
+        assert(image.subrange(start as int,candidate_end)==written.subrange(start as int,candidate_end));
+        assert(frame_scan::authentic(written,start,call.1,frame::ROOT_MAGIC,frame::FRAME_VERSION,limit,hash));
+        assert(frame_scan::authentic(written,start,row.payload(scheme),frame::ROOT_MAGIC,frame::FRAME_VERSION,limit,hash));
+        same_frame_body(written,start,call.1,row.payload(scheme),limit,hash);
+        assert(candidate_end==row.publication_end());
+    }
+}
+
 /// A fully retained checkpoint frame ending at the accepted byte boundary
 /// is the final scanner callback, at the prepared publication offset.
 #[verifier::spinoff_prover]
