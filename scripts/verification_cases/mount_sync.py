@@ -605,6 +605,16 @@ def consumer_defects():
         Path("crates/astrid-uplink/src/frame_segments.rs"),
     )
     yield (
+        "sync client accepts a frame without evidence of a completed guarded flush",
+        Path("verification/hosted_mount_sync_egress.rs"),
+        lambda source: replace_once(
+            source,
+            "            && flush_completed(flushes@, flushed as int),\n    ensures out",
+            ",\n    ensures out",
+        ),
+        Path("verification/hosted_mount_sync_egress.rs"),
+    )
+    yield (
         "sync client correlation uses another request ID",
         Path("verification/hosted_mount_sync_egress.rs"),
         lambda source: replace_once(
