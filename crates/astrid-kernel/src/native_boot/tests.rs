@@ -113,7 +113,21 @@ async fn native_boot_refuses_a_malformed_mount_watermark_before_binding() {
         error.to_string().contains("read recovered mount watermark"),
         "{error}"
     );
-    assert!(!home.socket_path().try_exists().unwrap());
+    let endpoint = astrid_core::local_transport::connect_outcome(&home.socket_path())
+        .await
+        .unwrap();
+    assert!(matches!(
+        endpoint,
+        astrid_core::local_transport::ConnectOutcome::Absent
+    ));
+
+    let (store, singleton, _) = open(&home).await.unwrap();
+    let control = store.system_control_kv("mount-watermark").unwrap();
+    assert!(control.delete("sequence-v1").await.unwrap());
+    drop(control);
+    assert!(store.startup_mount_watermark().await.unwrap().1.is_none());
+    drop(store);
+    drop(singleton);
 }
 
 #[tokio::test]
