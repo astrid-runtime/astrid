@@ -894,3 +894,92 @@ async fn queued_audit_frame_cannot_resume_after_export_permission_is_revoked() {
     assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
     assert_eq!(backend_polls.load(Ordering::Relaxed), 2);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn native_revoke_preserves_the_registry_reply_at_the_admin_client() {
+    use crate::admin_client::{response_topic, socket_client};
+    use astrid_core::kernel_api::{
+        AdminKernelResponse, AdminRequestKind, AdminResponseBody, AdminRetirementReply,
+    };
+    use astrid_core::storage_provider::StorageMountId;
+    use astrid_events::{
+        EventBus, EventMetadata,
+        ipc::{IpcMessage, IpcPayload},
+    };
+    use tokio::io::AsyncReadExt;
+
+    let uid = PrincipalUid::from_bytes([1; 32]);
+    let mut identity = identity(uid);
+    identity.registration = Some("550e8400-e29b-41d4-a716-446655440000".parse().unwrap());
+    let sessions = DeviceSessions::default();
+    let device = session_for(&sessions, &identity);
+    let live = Arc::new(Mutex::new(true));
+    let authority = authority(&live, uid);
+    let (bus, publisher) = EventBus::new_hosted_kernel();
+    let bus = Arc::new(bus);
+    let registry = egress::Registry::install(&bus);
+    let subscription = registry.subscribe_bound(
+        identity.principal.to_string(),
+        Some(uid),
+        identity.device_stamp(),
+        identity.request_owner,
+    );
+    let (binding, queue) =
+        NativeDeliveryBinding::open(&identity, Some(&authority.lookup), &subscription).unwrap();
+    let mut streams = std::collections::HashMap::new();
+    let retired = StorageMountId::new();
+
+    for body in [
+        AdminResponseBody::Success(serde_json::json!({ "mount_id": retired })),
+        AdminResponseBody::Error(format!("storage mount lease {retired} was not found")),
+    ] {
+        let (mut client, mut peer) = socket_client(std::time::Duration::from_secs(5));
+        let request = AdminRequestKind::StorageMountRevoke { mount_id: retired };
+        let topic = response_topic(&request);
+        let reply = std::pin::pin!(client.request(request));
+        let server = async {
+            let len = peer.read_u32().await.unwrap() as usize;
+            let mut bytes = vec![0; len];
+            peer.read_exact(&mut bytes).await.unwrap();
+            let incoming: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(incoming["topic"], "astrid.v1.admin.storage.mount.revoke");
+            let request_id = incoming["payload"]["request_id"].as_str().unwrap();
+            let envelope = AdminRetirementReply {
+                response: AdminKernelResponse::for_request(
+                    Some(request_id.to_owned()),
+                    body.clone(),
+                ),
+                self_retirement: None,
+            };
+            let mut message = IpcMessage::new(
+                topic,
+                IpcPayload::RawJson(serde_json::to_value(envelope).unwrap()),
+                uuid::Uuid::nil(),
+            )
+            .with_principal(identity.principal.as_str())
+            .with_request_owner(identity.request_owner)
+            .with_device_key_id(identity.device_key_id.clone().unwrap());
+            message.transport_principal_uid = Some(*uid.as_bytes());
+            message.device_registration_id = identity.device_stamp().registration;
+            let _ = publisher.publish(
+                &bus,
+                AstridEvent::Ipc {
+                    metadata: EventMetadata::new("kernel_router"),
+                    message,
+                },
+            );
+
+            let frame = queue.try_recv().unwrap();
+            let mut writer = ScopedWriter::new(peer, &identity, Some(&authority), Some(&device));
+            super::super::output::forward_queued(&mut writer, &frame, &binding, &mut streams)
+                .await
+                .expect("authorized revoke reply reaches the guarded writer");
+        };
+        let (actual, ()) = tokio::join!(reply, server);
+        assert_eq!(
+            serde_json::to_value(actual.unwrap()).unwrap(),
+            serde_json::to_value(body).unwrap(),
+        );
+    }
+}
