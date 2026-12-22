@@ -940,7 +940,7 @@ pub(super) fn retire_after_closing_selected_mount_reply<Close>(
     connections: &mut crate::runtime_work_state::State,
     accepted: AcceptedMountStream, close: Close, id: u128,
     callback_lease: u64, connection_lease: u64,
-    listener: u64, listener_exit: &Result<(), ()>,
+    listener: u64, listener_exit: &Result<(), ()>, endpoint_matches: bool,
     current: Option<u64>, cleanup: Result<(), String>, removed: bool, absent: bool,
     drain_error: String, replaced: String, removal_error: String,
 ) -> (receipt: Result<u128, String>)
@@ -958,7 +958,7 @@ pub(super) fn retire_after_closing_selected_mount_reply<Close>(
         final(connections).parts().0,
         final(connections).parts().1 as int == old(connections).parts().1 as int - 1,
         receipt == if callbacks.parts().1 != 0 || old(connections).parts().1 != 1
-            || listener != accepted.binding().1 || listener_exit.is_ok() {
+            || listener != accepted.binding().1 || listener_exit.is_ok() || !endpoint_matches {
             Err(drain_error)
         } else {
             match current {
@@ -976,7 +976,7 @@ pub(super) fn retire_after_closing_selected_mount_reply<Close>(
     let (stream, lease) = accepted.into_parts();
     let closed = close_sealed_mount_reply_connection(callbacks, connections, stream, close);
     let receipt = crate::hosted_runtime_work::native_mount_revocation_receipt(
-        callbacks, connections, true, true, true,
+        callbacks, connections, true, true, endpoint_matches,
         id, lease, listener, listener_exit, current,
         drain_error, replaced, cleanup, removed, absent, removal_error,
     );

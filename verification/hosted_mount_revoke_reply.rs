@@ -181,39 +181,47 @@ fn render_retirement_after_selected_stream_closes<Close>(
     callbacks: &crate::runtime_work_state::State,
     connections: &mut crate::runtime_work_state::State,
     accepted: crate::hosted_mount_listener::AcceptedMountStream,
-    close: Close, id: u128, lease: u64, listener: u64, listener_exit: &Result<(), ()>,
+    close: Close, requested: u128, allocation: (u128, u64),
+    listener: u64, listener_exit: &Result<(), ()>, endpoint_matches: bool,
     current: Option<u64>, cleanup: Result<(), String>, removed: bool, absent: bool,
     drain_error: String, replaced: String, removal_error: String, wrong_receipt: String,
 ) -> (reply: Result<u128, String>)
     where Close: FnOnce(u64) -> u64,
     requires callbacks.parts().0, old(connections).parts().0, old(connections).parts().1 > 0,
-        lease == accepted.binding().1, close.requires((accepted.binding().0,)),
+        allocation.1 == accepted.binding().1, close.requires((accepted.binding().0,)),
         forall|closed: u64| #[trigger] close.ensures((accepted.binding().0,), closed)
             ==> closed == accepted.binding().0,
     ensures final(connections).parts().0,
         final(connections).parts().1 as int == old(connections).parts().1 as int - 1,
         reply == if callbacks.parts().1 != 0 || old(connections).parts().1 != 1
-            || listener != accepted.binding().1 || listener_exit.is_ok() {
+            || listener != accepted.binding().1 || listener_exit.is_ok() || !endpoint_matches {
             Err(drain_error)
         } else {
             match current {
-                None => Ok(id),
+                None => if requested == allocation.0 { Ok(requested) } else { Err(wrong_receipt) },
                 Some(other) if other != accepted.binding().1 => Err(replaced),
                 Some(_) => match cleanup {
                     Err(error) => Err(error),
-                    Ok(()) => if removed && absent { Ok(id) } else { Err(removal_error) },
+                    Ok(()) => if !removed || !absent {
+                        Err(removal_error)
+                    } else if requested == allocation.0 {
+                        Ok(requested)
+                    } else {
+                        Err(wrong_receipt)
+                    },
                 },
             }
         },
-        reply.is_ok() ==> close.ensures((accepted.binding().0,), accepted.binding().0),
+        reply.is_ok() ==> requested == allocation.0 && endpoint_matches
+            && close.ensures((accepted.binding().0,), accepted.binding().0),
 {
     let retired = crate::hosted_mount_listener::retire_after_closing_selected_mount_reply(
-        callbacks, connections, accepted, close, id, lease, lease,
-        listener, listener_exit, current, cleanup, removed, absent,
+        callbacks, connections, accepted, close, allocation.0, allocation.1, allocation.1,
+        listener, listener_exit, endpoint_matches, current, cleanup, removed, absent,
         drain_error, replaced, removal_error,
     );
     verify_explicit_mount_reply_receipt(
-        id, retired, wrong_receipt,
+        requested, retired, wrong_receipt,
         |id: u128| -> (body: Result<u128, String>) ensures body == Ok(id) { Ok(id) },
         |err: String| -> (body: Result<u128, String>) ensures body == Err(err) { Err(err) },
     )

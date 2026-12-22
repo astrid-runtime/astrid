@@ -175,12 +175,32 @@ def defects():
         lambda text: replace_once(text, "            false", "            true"),
     )
     yield (
+        "explicit mount revoke substitutes the requested ID for the retired allocation",
+        Path("verification/hosted_mount_revoke_reply.rs"),
+        lambda text: replace_once(
+            text,
+            "        callbacks, connections, accepted, close, allocation.0, allocation.1, allocation.1,",
+            "        callbacks, connections, accepted, close, requested, allocation.1, allocation.1,",
+        ),
+        Path("verification/hosted_mount_revoke_reply.rs"),
+    )
+    yield (
+        "explicit mount revoke ignores the native endpoint observation",
+        Path("verification/hosted_mount_listener.rs"),
+        lambda text: replace_once(
+            text,
+            "        callbacks, connections, true, true, endpoint_matches,",
+            "        callbacks, connections, true, true, true,",
+        ),
+        Path("verification/hosted_mount_listener.rs"),
+    )
+    yield (
         "explicit mount revoke acknowledges a failed native retirement",
         Path("verification/hosted_mount_revoke_reply.rs"),
         lambda text: replace_once(
             text,
-            "        id, retired, wrong_receipt,",
-            "        id, Ok(id), wrong_receipt,",
+            "    verify_explicit_mount_reply_receipt(\n        requested, retired, wrong_receipt,",
+            "    verify_explicit_mount_reply_receipt(\n        requested, Ok(requested), wrong_receipt,",
         ),
         Path("verification/hosted_mount_revoke_reply.rs"),
     )
