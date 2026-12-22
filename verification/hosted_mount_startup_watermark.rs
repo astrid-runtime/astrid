@@ -255,4 +255,43 @@ proof fn unrelated_system_delta_preserves_journal_row<C,E,Lookup,Value>(
     );
 }
 
+/// Applying the collected System slot to a rebuilt checkpoint preserves
+/// the same point-read result as the overlay over the prior checkpoint.
+fn fold_system_watermark_projection(
+    entries:&mut std::collections::BTreeMap<Vec<u8>,crate::checkpoint_value::ValueSlot>,
+    overlay:&crate::overlay::OverlayMap, key:Vec<u8>,
+    update:Option<Option<crate::checkpoint_value::ValueSlot>>,
+    Ghost(base):Ghost<Option<Seq<u8>>>,
+)
+    requires
+        vstd::std_specs::btree::btree_map_inv(old(entries)),
+        vstd::laws_cmp::obeys_cmp::<Vec<u8>>(),vstd::laws_cmp::obeys_cmp_deep_eq::<Vec<u8>>(),
+        key@ == crate::hosted_mount_generation::mount_watermark_address(),
+        old(entries).deep_view().get(key@) == match base { Some(bytes) => Some(Ok(bytes)), None => None },
+        update.deep_view() == match overlay.value_at(key@) {
+            Some(Some(bytes)) => Some(Some(Ok(bytes@))),
+            Some(None) => Some(None),
+            None => None,
+        },
+    ensures
+        final(entries).deep_view().get(key@)
+            == match crate::hosted_mount_generation::projected_watermark(overlay,base) {
+                Some(bytes) => Some(Ok(bytes)),
+                None => None,
+            },
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let ghost address = key@;
+    assert(key.deep_view() =~= address);
+    let ghost selected = overlay.value_at(address);
+    if let Some(slot) = update {
+        assert(update.deep_view() == Some(slot.deep_view()));
+        assert(selected.is_some());
+        crate::checkpoint_fold::apply_slot(entries,key,slot);
+        assert(entries.deep_view().get(address) == slot.deep_view());
+    } else {
+        assert(selected.is_none());
+    }
+}
+
 }

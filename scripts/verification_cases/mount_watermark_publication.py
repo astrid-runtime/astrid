@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "System checkpoint fold drops the collected watermark slot",
+            Path("verification/hosted_mount_startup_watermark.rs"),
+            lambda text: replace_once(
+                text,
+                "        crate::checkpoint_fold::apply_slot(entries,key,slot);",
+                "        crate::checkpoint_fold::apply_slot(entries,key,None);",
+            ),
+        ),
+        (
             "mount startup substitutes the acknowledged floor for its selected System row",
             Path("verification/hosted_mount_startup_watermark.rs"),
             lambda text: replace_once(
