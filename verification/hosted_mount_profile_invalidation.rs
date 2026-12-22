@@ -245,13 +245,32 @@ pub(crate) open spec fn restart_device_matches(
     }
 }
 
+/// Captured capacity and the later observation under the bus publication lock.
+pub(crate) struct RestartPublication {
+    pub(crate) reserved:bool,
+    pub(crate) delivery:Option<u64>,
+    pub(crate) handoff:Option<(u64,bool)>,
+    pub(crate) delivery_required:bool,
+    pub(crate) inbox_required:bool,
+}
+
+impl RestartPublication {
+    pub(crate) open spec fn ready(&self) -> bool {
+        self.reserved && (self.delivery.is_some() || !self.delivery_required)
+            && match self.handoff {
+                Some((_,closed)) => !closed,
+                None => !self.inbox_required,
+            }
+    }
+}
+
 /// Carry the request and host-selected metadata through the modeled subscription.
 pub(super) fn route_retired_mount_event<'a>(
     actual_topic: &'a str, expected_topic: &str, requested: u128,
-    session: &super::RestartSession<'a>, observed: Option<(&str,&str,Option<u128>)>, sequence: u64, subscribed: bool, device_live: bool, wrong_route: u8,
+    session: &super::RestartSession<'a>, observed: Option<(&str,&str,Option<u128>)>, sequence: u64, subscribed: bool, device_live: bool, reserved: &RestartPublication, wrong_route: u8,
 ) -> (out: Result<(u128,super::RestartSession<'a>,u64),u8>)
     ensures out == if restart_device_matches(*session,observed) && (observed.is_none() || device_live)
-        && subscribed && actual_topic@ == expected_topic@ {
+        && reserved.ready() && subscribed && actual_topic@ == expected_topic@ {
         Ok((requested,*session,sequence))
     } else { Err(wrong_route) },
 {
@@ -284,6 +303,10 @@ pub(super) fn route_retired_mount_event<'a>(
             (selected.0,uid,key,generation,selected.4)
         },
     );
+    if !reserved.reserved { return Err(wrong_route); }
+    let Some((delivery,handoff)) = crate::delivery_commit::recheck(
+        reserved.delivery,reserved.handoff,reserved.delivery_required,reserved.inbox_required,
+    ) else { return Err(wrong_route); };
     let guard = crate::native_transport_identity::ingress_commit_guard(
         device,
         |device:(&str,&str,Option<u128>)| -> (out:Option<((&str,&str,Option<u128>),bool)>)
@@ -306,9 +329,10 @@ pub(super) fn route_retired_mount_event<'a>(
     let mut stamped = 0u64;
     crate::bus_publication::stamp_sequence(&mut stamped,sequence);
     let event = crate::bus_publication::broadcast(
-        &(),(stamped,envelope),held,
-        |_: &(), event: (u64,((&str,u128),super::RestartSession<'a>))|
+        &(delivery,handoff),(stamped,envelope),held,
+        |sender: &(Option<u64>,Option<u64>), event: (u64,((&str,u128),super::RestartSession<'a>))|
             -> (queued: (u64,((&str,u128),super::RestartSession<'a>)))
+            requires *sender == (delivery,handoff),
             ensures queued == event,
         { event },
     );

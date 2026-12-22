@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart ingress ignores the result of the reserved inbox recheck",
+            Path("verification/hosted_mount_profile_invalidation.rs"),
+            lambda text: replace_once(
+                text,
+                "reserved.delivery,reserved.handoff,reserved.delivery_required,reserved.inbox_required,",
+                "reserved.delivery,reserved.handoff,reserved.delivery_required,false,",
+            ),
+        ),
+        (
             "native ingress discards the retirement observation of its guard",
             Path("crates/astrid-core/src/profile/device_sessions/phase.rs"),
             lambda text: replace_once(
