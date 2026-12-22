@@ -203,7 +203,12 @@ fn sync_receipt_for_allocation<E: Copy, Complete: FnOnce(&u64)>(
 {
     use crate::storage_callback::{OperationClass, prepare_worker};
     use crate::storage_filesystem::StorageFilesystemOperationV1 as Op;
-    let selected = (allocation, target, backing, backing_lock);
+    let issued = crate::storage_callback::Issued {
+        scope: (allocation, target),
+        backing: (backing, backing_lock),
+    };
+    let (scope, backing_with_lock) = issued.scope_and_backing();
+    let selected = (scope.0, scope.1, backing_with_lock.0, backing_with_lock.1);
     let worker = prepare_worker(Some(guard), live, selected, Op::Sync,
         |held: &u64, destination: &(u64, u64, u64, u64)| -> (matches: bool)
             ensures matches == (*held == destination.3)

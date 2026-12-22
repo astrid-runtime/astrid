@@ -612,10 +612,11 @@ fn run_admin_sync(
 ) -> Result<StorageMountId, String> {
     #[cfg(test)]
     tokio::runtime::Handle::current().block_on(pause_worker_for_test(&state.mutation_test_gate));
+    let (scope, backing) = state.issued.scope_and_backing();
     let destination = MountWorkerDestination {
         lease: &state,
-        target: state.issued.scope.target,
-        backing: &state.issued.backing,
+        target: scope.target,
+        backing,
     };
     let worker = prepare_worker(
         Some(guard),
