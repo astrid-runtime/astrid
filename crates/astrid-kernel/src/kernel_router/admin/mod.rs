@@ -139,7 +139,9 @@ pub(crate) fn spawn_admin_router(kernel: Arc<crate::Kernel>) -> astrid_runtime::
                 continue;
             }
 
-            match serde_json::from_value::<AdminKernelRequest>(val.clone()) {
+            match request_route::decode(val, |body| {
+                serde_json::from_value::<AdminKernelRequest>(body.clone())
+            }) {
                 Ok(req) => {
                     // Spawn a fresh task per request so reads
                     // (AgentList, GroupList, QuotaGet, …) run in

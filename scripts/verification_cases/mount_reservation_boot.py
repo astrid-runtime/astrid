@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart dispatch substitutes the submitted mount id for the decoded request",
+            Path("verification/hosted_mount_profile_invalidation.rs"),
+            lambda text: replace_once(
+                text,
+                "    Ok((request?,stamp,delivered))",
+                "    Ok((id,stamp,delivered))",
+            ),
+        ),
+        (
             "restart admin route accepts a response as a request",
             Path("verification/hosted_mount_profile_invalidation.rs"),
             lambda text: replace_once(
@@ -292,8 +301,8 @@ def defects():
             Path("verification/hosted_mount_profile_invalidation.rs"),
             lambda text: replace_once(
                 text,
-                "crate::admin_request_route::select(topic,expected_topic,(id,stamp,delivered))",
-                "crate::admin_request_route::select(expected_topic,expected_topic,(id,stamp,delivered))",
+                "crate::admin_request_route::select(topic,expected_topic,(request,stamp,delivered))",
+                "crate::admin_request_route::select(expected_topic,expected_topic,(request,stamp,delivered))",
             ),
         ),
         (

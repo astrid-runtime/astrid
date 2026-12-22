@@ -270,12 +270,15 @@ impl RestartPublication {
 /// Carry the request and host-selected metadata through the modeled subscription.
 pub(super) fn route_retired_mount_event<'a>(
     actual_topic: &'a str, expected_topic: &str, requested: u128,
-    session: &super::RestartSession<'a>, observed: Option<(&str,&str,Option<u128>)>, sequence: u64, subscribed: bool, device_live: bool, reserved: &RestartPublication, wrong_route: u8,
+    session: &super::RestartSession<'a>, observed: Option<(&str,&str,Option<u128>)>, sequence: u64, subscribed: bool, device_live: bool, reserved: &RestartPublication, decoded: Result<u128,u8>, wrong_route: u8,
 ) -> (out: Result<(u128,super::RestartSession<'a>,u64),u8>)
     ensures out == if restart_device_matches(*session,observed) && (observed.is_none() || device_live)
         && reserved.ready() && subscribed && !crate::admin_request_route::response_topic(vstd::utf8::encode_utf8(actual_topic@))
         && actual_topic@ == expected_topic@ {
-        Ok((requested,*session,sequence))
+        match decoded {
+            Ok(id) => Ok((id,*session,sequence)),
+            Err(error) => Err(error),
+        }
     } else { Err(wrong_route) },
 {
     let device = crate::native_transport_identity::admit_ingress_device(
@@ -354,9 +357,15 @@ pub(super) fn route_retired_mount_event<'a>(
         { subscribed },
     ) else { return Err(wrong_route); };
     if crate::admin_request_route::is_response(topic) { return Err(wrong_route); }
-    let Ok(routed) = crate::admin_request_route::select(topic,expected_topic,(id,stamp,delivered))
+    let request = crate::admin_request_route::decode(&id,
+        |body:&u128| -> (out:Result<u128,u8>)
+            requires *body == requested,
+            ensures out == decoded,
+        { decoded },
+    );
+    let Ok((request,stamp,delivered)) = crate::admin_request_route::select(topic,expected_topic,(request,stamp,delivered))
         else { return Err(wrong_route); };
-    Ok(routed)
+    Ok((request?,stamp,delivered))
 }
 
 

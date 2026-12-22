@@ -19,6 +19,17 @@ pub(super) fn is_response(topic:&str) -> (out:bool)
     true
 }
 
+/// Parse the exact body supplied by the delivered administrative envelope.
+pub(super) fn decode<Body: ?Sized,Request,Error,Parse>(
+    body:&Body, parse:Parse,
+) -> (out:Result<Request,Error>)
+    where Parse:FnOnce(&Body) -> Result<Request,Error>,
+    requires parse.requires((body,)),
+    ensures parse.ensures((body,),out),
+{
+    parse(body)
+}
+
 pub(super) fn select<T>(actual: &str, expected: &str, request: T) -> (out: Result<T, T>)
     ensures out == if actual@ == expected@ { Ok(request) } else { Err(request) },
 {
