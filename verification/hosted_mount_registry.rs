@@ -615,7 +615,7 @@ pub(super) struct RestartProfileLoad<'a> {
     pub(super) live_at_begin: std::collections::BTreeMap<u64,u64>,
     pub(super) allocated: u64,
     pub(super) loaded: &'a RestartProfile<'a>,
-    pub(super) persisted: hosted_mount_profile_invalidation::RestartProfileDocument<'a,&'a RestartProfile<'a>>,
+    pub(super) persisted: hosted_mount_profile_invalidation::RestartProfileEntry<'a,&'a RestartProfile<'a>>,
 }
 
 impl RestartProfileLoad<'_> {
@@ -632,6 +632,8 @@ pub(super) struct RestartMountAdmission<'a> {
     pub(super) stale_load: Option<RestartProfileLoad<'a>>,
     pub(super) cache_miss: Option<RestartProfileLoad<'a>>,
     pub(super) default_caller: u64,
+    pub(super) profile_directory: u64,
+    pub(super) profile_aliases: std::collections::BTreeMap<u64,&'a str>,
     pub(super) retiring: bool,
     pub(super) after_policy: RestartDirectory,
     pub(super) denied: u8,
@@ -643,6 +645,7 @@ impl RestartMountAdmission<'_> {
             && vstd::std_specs::hash::hash_map_inv(&self.before_policy)
             && vstd::std_specs::hash::hash_map_inv(&self.after_policy)
             && vstd::std_specs::btree::btree_map_inv(&self.profiles)
+            && vstd::std_specs::btree::btree_map_inv(&self.profile_aliases)
             && (forall|caller:u64| #[trigger] self.profiles@.contains_key(caller)
                 ==> self.profiles@[caller].groups.ready())
             && (self.stale_load matches Some(stale) ==>
@@ -655,7 +658,7 @@ impl RestartMountAdmission<'_> {
                 && vstd::std_specs::btree::btree_map_inv(&miss.loads)
                 && vstd::std_specs::btree::btree_map_inv(&miss.live_at_begin)
                 && miss.loaded.groups.ready()
-                && (miss.persisted matches Ok(Some((_,Ok(profile)))) ==> profile.groups.ready())
+                && (miss.persisted.document matches Ok(Some((_,Ok(profile)))) ==> profile.groups.ready())
                 && (forall|caller:u64| #[trigger] miss.profiles@.contains_key(caller)
                     ==> miss.profiles@[caller].groups.ready()))
     }
@@ -666,9 +669,10 @@ impl RestartMountAdmission<'_> {
         } else {
             match self.cache_miss {
                 Some(miss) if miss.loads@.get(caller) == Some(miss.ticket(caller)) => {
-                    let loaded = match miss.persisted {
-                        Ok(Some((_,Ok(profile)))) => Some(profile),
-                        Ok(None) if caller == self.default_caller => Some(miss.loaded),
+                    let loaded = match self.profile_aliases@.get(caller) {
+                        Some(owner) if miss.persisted.at(self.profile_directory,owner) =>
+                            hosted_mount_profile_invalidation::document_result(miss.persisted.document,
+                                if caller == self.default_caller { Ok(miss.loaded) } else { Err(self.denied) }).ok(),
                         _ => None,
                     };
                     match loaded {
@@ -867,14 +871,10 @@ fn admit_restart_mount(
                 None => match &admission.cache_miss {
                     Some(miss) => {
                         let ticket = restart_begin_profile_load(&miss.live_at_begin,*alias,miss.allocated);
-                        match hosted_mount_profile_invalidation::restart_read_profile(
-                            *alias,admission.default_caller,miss.persisted,miss.loaded,admission.denied,
-                        ) {
-                            Ok(profile) => restart_publish_loaded_profile(
-                                &miss.profiles,&miss.loads,*alias,ticket,profile,
-                            ),
-                            Err(_) => None,
-                        }
+                        hosted_mount_profile_invalidation::read_and_publish_restart_entry(
+                            miss,*alias,admission.default_caller,admission.profile_directory,
+                            admission.profile_aliases.get(alias).copied(),ticket,admission.denied,
+                        )
                     },
                     None => None,
                 },

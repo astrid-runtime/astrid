@@ -75,9 +75,9 @@ fn replace_invalidated_load(
 }
 
 /// The storage and codec adapters supply the bytes and their decode outcome.
-pub(super) type RestartProfileDocument<'a,P> = Result<Option<(&'a String,Result<P,u8>)>,u8>;
+pub(crate) type RestartProfileDocument<'a,P> = Result<Option<(&'a String,Result<P,u8>)>,u8>;
 
-pub(super) open spec fn document_result<P>(
+pub(crate) open spec fn document_result<P>(
     persisted:RestartProfileDocument<'_,P>, fallback:Result<P,u8>,
 ) -> Result<P,u8> {
     match persisted {
@@ -85,6 +85,31 @@ pub(super) open spec fn document_result<P>(
         Ok(None) => fallback,
         Err(error) => Err(error),
     }
+}
+
+/// Observed read for one concrete entry of a captured profiles directory.
+pub(crate) struct RestartProfileEntry<'a,P> {
+    pub(crate) directory:u64,
+    pub(crate) filename:&'a String,
+    pub(crate) document:RestartProfileDocument<'a,P>,
+}
+
+impl<'a,P> RestartProfileEntry<'a,P> {
+    pub(crate) open spec fn at(&self,directory:u64,owner:&str) -> bool {
+        self.directory == directory && self.filename@ == owner@ + ".toml"@
+    }
+}
+
+pub(super) fn select_restart_profile_document<'a,P:Copy>(
+    directory:u64,owner:&str,entry:&RestartProfileEntry<'a,P>,wrong_entry:u8,
+) -> (out:RestartProfileDocument<'a,P>)
+    ensures out == if entry.at(directory,owner) { entry.document } else { Err(wrong_entry) },
+{
+    let filename = crate::profile_name::filename(owner);
+    if entry.directory != directory || &filename != entry.filename {
+        return Err(wrong_entry);
+    }
+    entry.document
 }
 
 fn read_required_document<P:Copy>(
@@ -165,6 +190,28 @@ pub(super) fn restart_read_profile<P:Copy>(
         Ghost(|loaded:Result<P,u8>| loaded ==
             document_result(persisted,if caller == default_caller { Ok(fallback) } else { Err(missing) })),
     )
+}
+
+pub(super) fn read_and_publish_restart_entry<'a>(
+    miss:&super::RestartProfileLoad<'a>,caller:u64,default_caller:u64,
+    directory:u64,owner:Option<&str>,ticket:u64,denied:u8,
+) -> (out:Option<&'a super::RestartProfile<'a>>)
+    requires btree_map_inv(&miss.profiles), btree_map_inv(&miss.loads),
+        vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+    ensures out == match owner {
+        Some(owner) if miss.persisted.at(directory,owner) && miss.loads@.get(caller) == Some(ticket) =>
+            match document_result(miss.persisted.document,
+                if caller == default_caller { Ok(miss.loaded) } else { Err(denied) }) {
+                Ok(profile) => Some(miss.profiles@.get(caller).unwrap_or(profile)),
+                Err(_) => None,
+            },
+        _ => None,
+    },
+{
+    let owner = owner?;
+    let persisted = select_restart_profile_document(directory,owner,&miss.persisted,denied);
+    let profile = restart_read_profile(caller,default_caller,persisted,miss.loaded,denied).ok()?;
+    restart_publish_loaded_profile(&miss.profiles,&miss.loads,caller,ticket,profile)
 }
 
 }

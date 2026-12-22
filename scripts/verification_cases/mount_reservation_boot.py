@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart profile read accepts a document from a different entry",
+            Path("verification/hosted_mount_profile_invalidation.rs"),
+            lambda text: replace_once(
+                text,
+                "    if entry.directory != directory || &filename != entry.filename {",
+                "    if entry.directory != directory {",
+            ),
+        ),
+        (
             "profile compatibility reader substitutes a default for a present document",
             Path("crates/astrid-core/src/profile/document_io.rs"),
             lambda text: replace_once(
@@ -69,14 +78,10 @@ def defects():
                 text,
                 "                    Some(miss) => {\n"
                 "                        let ticket = restart_begin_profile_load(&miss.live_at_begin,*alias,miss.allocated);\n"
-                "                        match hosted_mount_profile_invalidation::restart_read_profile(\n"
-                "                            *alias,admission.default_caller,miss.persisted,miss.loaded,admission.denied,\n"
-                "                        ) {\n"
-                "                            Ok(profile) => restart_publish_loaded_profile(\n"
-                "                                &miss.profiles,&miss.loads,*alias,ticket,profile,\n"
-                "                            ),\n"
-                "                            Err(_) => None,\n"
-                "                        }\n"
+                "                        hosted_mount_profile_invalidation::read_and_publish_restart_entry(\n"
+                "                            miss,*alias,admission.default_caller,admission.profile_directory,\n"
+                "                            admission.profile_aliases.get(alias).copied(),ticket,admission.denied,\n"
+                "                        )\n"
                 "                    },",
                 "                    Some(_miss) => None,",
             ),
