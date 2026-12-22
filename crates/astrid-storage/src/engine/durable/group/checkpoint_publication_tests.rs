@@ -38,6 +38,11 @@ fn owner(namespace: &str) -> crate::StorageResult<String> {
 #[tokio::test]
 async fn failed_durable_admission_does_not_publish_checkpoint_validation() {
     for point in [
+        FaultPoint::AfterObjectAppend,
+        FaultPoint::AfterCommitAppend,
+        FaultPoint::AfterObjectFlush,
+        FaultPoint::AfterCommitFlush,
+        FaultPoint::BeforeRootCas,
         FaultPoint::AfterRootCas,
         FaultPoint::BeforeIndexCachePublication,
         FaultPoint::AfterWalPublication,
@@ -110,6 +115,15 @@ async fn failed_durable_admission_does_not_publish_checkpoint_validation() {
         assert_eq!(
             store.get("test", "value").await.unwrap(),
             Some(bytes),
+            "{point:?}"
+        );
+        assert!(
+            store.checkpoint_for_test(principal.clone()).unwrap()
+                || store.cached_checkpoint_for_test(&principal).1.is_some(),
+            "successful reopen did not validate the checkpoint: {point:?}"
+        );
+        assert!(
+            store.cached_checkpoint_for_test(&principal).1.is_some(),
             "{point:?}"
         );
         store.close().await.unwrap();
