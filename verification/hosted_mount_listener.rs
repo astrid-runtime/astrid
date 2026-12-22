@@ -223,7 +223,7 @@ fn retire_after_joined_channel_exit<T,R,Select,Wait,Retire>(
 }
 
 /// Confirm that cleanup removed only the allocation whose joined exit was observed.
-fn confirm_registry_after_joined_exit<T,Select,Wait>(
+pub(crate) fn confirm_registry_after_joined_exit<T,Select,Wait>(
     next: Option<T>, transport: &mut Option<(u64,u64)>, lease: &u64,
     select: Select, wait: Wait, id: u128, endpoint_matches: bool,
     callbacks: &crate::runtime_work_state::State, connections: &crate::runtime_work_state::State,

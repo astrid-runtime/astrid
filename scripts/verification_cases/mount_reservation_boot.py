@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart lookup discards the confirmed retirement identifier",
+            Path("verification/hosted_mount_restart_wire.rs"),
+            lambda text: replace_once(
+                text,
+                "capture,root,read,&retired_id,actual_topic,",
+                "capture,root,read,&requested,actual_topic,",
+            ),
+        ),
+        (
             "restart lookup reports a client result after delivery declines",
             Path("verification/hosted_mount_restart_wire.rs"),
             lambda text: replace_once(

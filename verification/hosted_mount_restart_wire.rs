@@ -239,12 +239,17 @@ pub(crate) fn deliver_selected_restart_refusal<'a,Payload,Error,Serialize,Bus,Gu
 }
 
 
-// The terminal reply consumed by the transport is produced by the fresh registry.
-pub(crate) fn deliver_first_lookup_after_restart<'a,H,Capture,Root,Read,Payload,Error,Serialize,Bus,Guard,Receipt,Send,Observe,Match,Encode,Decode>(
+// The fresh registry and native client use the exact lease from confirmed retirement.
+pub(crate) fn deliver_first_lookup_after_restart<'a,T,Select,Wait,H,Capture,Root,Read,Payload,Error,Serialize,Bus,Guard,Receipt,Send,Observe,Match,Encode,Decode>(
+    next: Option<T>, transport: &mut Option<(u64,u64)>, lease: &u64,
+    select: Select, wait: Wait, old_id: u128, endpoint_matches: bool,
+    callbacks: &crate::runtime_work_state::State, connections: &crate::runtime_work_state::State,
+    callback_matches: bool, connection_matches: bool, refused: u8, replaced: u8,
+    entries: std::collections::BTreeMap<u128,u64>, registry: u64, guard: u64,
     system: u64, recovery: Result<&Loaded<u64>,u8>,
     custody: u64, home: u64, inspection: Result<(),u8>, listener: Result<u64,u8>,
     claimed: bool, configured: Result<(),u8>, no_listener: u8,
-    capture: Capture, root: Root, read: Read, old_id: &u128,
+    capture: Capture, root: Root, read: Read,
     actual_topic: &str, expected_topic: &str, requested: u128, wrong_route: u8,
     session: RestartSession<'_>, sequence: u64, subscribed: bool, admission: &RestartMountAdmission<'_>,
     bus: &Bus, route: (Option<u64>,u64,bool,Option<Guard>,u64),
@@ -263,6 +268,7 @@ pub(crate) fn deliver_first_lookup_after_restart<'a,H,Capture,Root,Read,Payload,
         Encode: FnOnce(&RestartBusEvent<Payload>) -> Option<Vec<u8>>,
         Serialize: FnOnce((Option<String>,Result<u64,u8>,Option<()>)) -> Result<Payload,Error>,
         Decode: FnOnce(&'a [u8]) -> Result<(&'a str,Option<&'a str>,u8),()>,
+        Select: FnOnce(&u64) -> u64, Wait: FnOnce(u64) -> Result<(),()>,
         Capture: FnOnce(u64) -> Result<H,u8>, Root: FnOnce(&H) -> Option<crate::RootState>,
         Read: FnOnce(&H,&[u8]) -> Result<Option<Vec<u8>>,u8>,
     requires admission.directory_views_valid(), old(queue).contents().len() == ahead,
@@ -272,6 +278,12 @@ pub(crate) fn deliver_first_lookup_after_restart<'a,H,Capture,Root,Read,Payload,
         recovery matches Ok(store) ==> vstd::std_specs::btree::btree_map_inv(&store.roots),
         recovery matches Ok(store) ==> (forall|owner:u64| #[trigger] store.roots@.contains_key(owner)
             ==> store.history@.contains_key(owner) && store.roots@[owner] == store.history@[owner].0),
+        vstd::std_specs::btree::btree_map_inv(&entries),
+        select.requires((lease,)),
+        forall|channel: u64| #[trigger] select.ensures((lease,),channel) ==> wait.requires((channel,)),
+        forall|channel: u64,observation: Result<(),()>|
+            #[trigger] wait.ensures((channel,),observation) && observation.is_err()
+            ==> (*old(transport) matches Some((_,sender)) && channel == sender),
         capture.requires((system,)),
         forall|h:&H| #[trigger] capture.ensures((system,),Ok(*h)) ==> root.requires((h,)),
         forall|h:&H,k:&[u8]| k@ == crate::hosted_mount_generation::mount_watermark_address()
@@ -291,19 +303,29 @@ pub(crate) fn deliver_first_lookup_after_restart<'a,H,Capture,Root,Read,Payload,
             && #[trigger] encode.ensures((event,),Some(bytes))
             && #[trigger] decode.ensures((body,),Ok((topic,id,reason)))
             && body@ == bytes@ && envelope.1 == Err(admission.denied) ==> reason == admission.denied,
-    ensures recovery matches Err(error) ==> out == Err(error),
-        recovery.is_ok() && (inspection is Err) ==> out == Err(inspection->Err_0),
+    ensures *final(transport) == if next.is_none() {None} else {*old(transport)},
+        (next.is_some() || old(transport).is_none() || !endpoint_matches
+            || !callback_matches || !connection_matches || callbacks.parts() != (true,0usize)
+            || connections.parts() != (true,0usize)) ==> out == Err(refused),
         final(queue).terminal() ==> !(out matches Ok(Some(_))),
         out matches Ok(Some(reason)) ==> reason == admission.denied && subscribed
+            && next.is_none() && endpoint_matches && callback_matches && connection_matches
+            && callbacks.parts() == (true,0usize) && connections.parts() == (true,0usize)
+            && registry == guard && entries@.get(old_id) == Some(*lease)
             && listener.is_ok() && inspection.is_ok() && claimed && configured.is_ok()
             && admission.permits(session) && admission.publication.ready()
             && session.5 == Some(socket_owner)
             && (admission.decoded_mount matches Ok((op,id,Some(request_id)))
-                && id == *old_id && request_id@ == expected_id@ && actual_topic@ == "astrid.v1.admin."@ + op.suffix()),
+                && id == old_id && request_id@ == expected_id@ && actual_topic@ == "astrid.v1.admin."@ + op.suffix()),
 {
+    let (retired_registry,retired_id) = crate::hosted_mount_listener::confirm_registry_after_joined_exit(
+        next,transport,lease,select,wait,old_id,endpoint_matches,callbacks,connections,
+        callback_matches,connection_matches,refused,replaced,entries,registry,guard,
+    )?;
+    assert(!retired_registry@.contains_key(retired_id));
     let (_,row,reply) = first_lookup_after_captured_restart(
         system,recovery,custody,home,inspection,listener,claimed,configured,no_listener,
-        capture,root,read,old_id,actual_topic,expected_topic,requested,wrong_route,session,sequence,subscribed,admission,
+        capture,root,read,&retired_id,actual_topic,expected_topic,requested,wrong_route,session,sequence,subscribed,admission,
     )?;
     assert(row.is_none());
     let Some(id) = reply.1.0.as_ref() else { return Ok(None); };
