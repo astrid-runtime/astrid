@@ -704,7 +704,7 @@ def consumer_defects():
         Path("verification/hosted_mount_sync_egress.rs"),
         lambda source: replace_once(
             source,
-            "            ==> reply == expected_body,",
+            "            ==> reply == request.3,",
             "            ==> true,",
         ),
         Path("verification/hosted_mount_sync_egress.rs"),

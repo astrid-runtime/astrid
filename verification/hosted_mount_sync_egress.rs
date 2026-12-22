@@ -155,7 +155,7 @@ fn publish_serialized_sync_to_kernel_bus<Payload, Bus, Guard, Receipt, Error, En
     serialized
 }
 
-fn deliver_observed_sync_reply<'wire, Payload, Frame, Bus, Receipt, Notify, Observe, Match, Build, Encode, Body: Copy, Decode>(
+fn deliver_observed_sync_reply<'wire, Payload, Frame, Bus, Receipt, Notify, Observe, Match, Build, Encode, Decode, PayloadEncoder, PayloadError>(
     queue: &mut DeliveryQueue<SyncSocketEvent<Payload>>,
     published: &SyncSocketEvent<Payload>, bus: &Bus, receipt: &Receipt,
     notify: &Notify, observe: Observe, publisher: Option<u64>, owner: u128,
@@ -165,15 +165,23 @@ fn deliver_observed_sync_reply<'wire, Payload, Frame, Bus, Receipt, Notify, Obse
     captured: Option<&[u8; 32]>, current: Option<&[u8; 32]>, require_uid: bool,
     build: Build, encode: Encode, writes: &[MountWritePoll], flushes: &[MountFlushPoll],
     wire: &'wire [u8], chunks: &[&[u8]], read_limit: usize, expected_id: &str, decode: Decode,
-    Ghost(expected_body): Ghost<Body>,
-) -> (delivery: (Option<Body>, Ghost<Option<(Vec<u8>, usize, usize)>>))
+    payload_encoder: &PayloadEncoder,
+    Ghost(request): Ghost<(u128, Result<Result<u128, u8>, u8>, u64, Result<u128, u8>)>,
+) -> (delivery: (Option<Result<u128, u8>>, Ghost<Option<(Vec<u8>, usize, usize)>>))
     where Notify: FnOnce(&SyncSocketEvent<Payload>, &Bus, &Receipt),
         Observe: FnOnce(&SyncSocketEvent<Payload>, &Bus, &Receipt) -> Option<SyncSocketEvent<Payload>>,
         Match: FnOnce(&SyncSocketEvent<Payload>) -> bool,
         Build: FnOnce(&String, &Payload, u128, Option<&Vec<u8>>, Option<u128>) -> Frame,
         Encode: FnOnce(Frame) -> Result<Vec<u8>, u8>,
-        Decode: FnOnce(&'wire [u8]) -> Result<(&'wire str, Option<&'wire str>, Body), ()>,
-    requires old(queue).contents().len() == ahead, ahead < usize::MAX,
+        Decode: FnOnce(&'wire [u8]) -> Result<(&'wire str, Option<&'wire str>, Result<u128, u8>), ()>,
+        PayloadEncoder: FnOnce((Option<u64>, Result<u128, u8>)) -> Result<Payload, PayloadError>,
+    requires request.3 == match request.1 {
+            Ok(Ok(id)) => if id == request.0 { Ok(id) } else { Err(1) },
+            Ok(Err(error)) => Err(error),
+            Err(_) => Err(2),
+        },
+        payload_encoder.ensures(((Some(request.2), request.3),), Ok(published.body.1)),
+        old(queue).contents().len() == ahead, ahead < usize::MAX,
         notify.ensures((published, bus, receipt), ()), observe.requires((published, bus, receipt)),
         forall|event: SyncSocketEvent<Payload>| #[trigger] observe.ensures((published, bus, receipt), Some(event))
             ==> event == *published,
@@ -188,14 +196,15 @@ fn deliver_observed_sync_reply<'wire, Payload, Frame, Bus, Receipt, Notify, Obse
             ==> encode.requires((frame,)),
         forall|bytes: &'wire [u8]| decode.requires((bytes,)),
         forall|frame: Frame, encoded: Vec<u8>, bytes: &'wire [u8],
-            topic: &'wire str, echoed: Option<&'wire str>, reply: Body|
+            topic: &'wire str, echoed: Option<&'wire str>, reply: Result<u128, u8>|
             #[trigger] build.ensures((&published.body.0, &published.body.1, published.body.5,
                 Some(&published.body.2), published.recipient.0), frame)
             && #[trigger] encode.ensures((frame,), Ok(encoded))
             && bytes@ == encoded@
             && #[trigger] decode.ensures((bytes,), Ok((topic, echoed, reply)))
-            ==> reply == expected_body,
-    ensures delivery.0 matches Some(reply) ==> reply == expected_body,
+            ==> reply == request.3,
+    ensures delivery.0 matches Some(reply) ==> reply == request.3
+            && (reply.is_ok() ==> reply == Ok(request.0) && request.1 == Ok(Ok(request.0))),
         delivery.1@ matches Some((bytes, used, flushed)) ==>
         notify.ensures((published, bus, receipt), ()) && observe.ensures((published, bus, receipt), Some(*published))
         && published.body.0@ == "astrid.v1.admin.response.storage.mount.sync"@
