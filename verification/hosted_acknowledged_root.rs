@@ -748,6 +748,74 @@ fn persist_and_release_checkpoint_tokens<R,B,D,Persist,Advance>(
     Ok(replies)
 }
 
+fn checkpoint_journal_payload<'a,R,B>(entry:&'a CheckpointEntry<R,B>) -> (payload:&'a [u8])
+    ensures payload@==entry.prepared.0.binding().3@,
+{
+    entry.prepared.0.journal().as_slice()
+}
+
+/// Select the receipt for the very entry whose prepared bytes were flushed.
+#[verifier::spinoff_prover]
+fn checkpoint_at_native_journal_frame<S,H,MapError,Advance,R,B>(
+    sink:&mut S,hash:H,buffers:(Vec<u8>,Vec<arena_frame::ArenaLocation>),
+    map_error:MapError,advance:Advance,entries:Vec<CheckpointEntry<R,B>>,
+    writer:BTreeMap<u64,RootState>,selected:usize,limit:u64,
+) -> (out:Option<((R,JournalAck,Option<(ObjectId,RootState)>),Ghost<((int,Seq<u8>),Seq<u8>)>)>)
+    where S:crate::group_frontier::JournalSink+arena_frame::BatchFile<Error=<S as crate::group_frontier::JournalSink>::Error>,
+        H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
+        MapError:FnOnce(arena_frame::BatchError<<S as crate::group_frontier::JournalSink>::Error>)
+            -><S as crate::group_frontier::JournalSink>::Error,
+        Advance:FnOnce()->Result<(),<S as crate::group_frontier::JournalSink>::Error>,
+    requires
+        buffers.0.len()==0,buffers.1.len()==0,
+        old(sink).target()==old(sink).journal_target(),old(sink).image()==old(sink).pending(),
+        old(sink).image().len()<=u64::MAX,
+        forall|s:S| s.target()==old(sink).target() && s.image()==old(sink).image()
+            && s.cursor()==old(sink).image().len() ==> s.journal_target()==old(sink).journal_target()
+                && s.pending()==old(sink).pending() && s.position()==s.cursor()
+                && s.journal_calls()==old(sink).journal_calls(),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((arena_frame::ROOT_MAGIC,n,b)),
+        forall|e:arena_frame::BatchError<<S as crate::group_frontier::JournalSink>::Error>|
+            #[trigger] map_error.requires((e,)),
+        advance.requires(()), selected<entries.len(),
+        btree_map_inv(&writer),obeys_cmp::<u64>(),obeys_cmp_concrete_eq::<u64>(),obeys_clone_eq::<u64>(),
+    ensures out matches Some(((receipt,ack,token),witness)) ==> {
+        let entry=entries@[selected as int];
+        let (target,image)=witness@;
+        &&& target==old(sink).journal_target()
+        &&& receipt==entry.receipt
+        &&& ack.binding().0.binding().0==entry.prepared.0.binding().2
+        &&& ack.binding().1 matches Some(JournalPublication::Journal(frame))
+        &&& crate::frame_scan::authentic(image,frame.offset,entry.prepared.0.binding().3@,
+            arena_frame::ROOT_MAGIC,arena_frame::FRAME_VERSION,limit,hash)
+        &&& token==match entry.prepared.1 {
+            Some(commit) if commit==entry.prepared.0.binding().2.commit =>
+                Some((commit,entry.prepared.0.binding().2)),
+            _=>None,
+        }
+    },
+{
+    let select=checkpoint_journal_payload::<R,B>;
+    let payloads=crate::group_frontier::journals(entries.as_slice(),select);
+    let payloads=payloads.as_slice();
+    assert forall|i:int| 0<=i<entries.len() implies (#[trigger] payloads@[i])@==entries@[i].prepared.0.binding().3@ by {
+        assert(select.ensures((&entries@[i],),payloads@[i]));
+    }
+    let (frames,certificate)=finish_native_journal_batch(sink,payloads,hash,buffers,map_error,advance).ok()?;
+    let frame=frames[selected];
+    if frame.payload_len>limit { return None; }
+    let ghost (target,image,encoded)=certificate@;
+    let ghost (_,_,body)=native_batch_frame(
+        payloads,hash,old(sink).image(),image,encoded,frames@,selected as int,limit,
+    );
+    assert(body==entries@[selected as int].prepared.0.binding().3@);
+    let group=crate::group_frontier::Published::from_bound_batch(entries);
+    let mut done=release_checkpoint_tokens(group,frames,writer)?;
+    let (receipt,result)=done.remove(selected);
+    let (ack,token)=result.ok()?;
+    Some(((receipt,ack,token),Ghost((target,image))))
+}
+
 fn prepared_journal_payload<'a,P,R,B>(entry:&'a AcceptedJournal<P,R,B>) -> (payload:&'a [u8])
     ensures payload@==entry.prepared.binding().3@,
 {

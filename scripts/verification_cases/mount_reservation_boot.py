@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "journal checkpoint receipt uses a different batch position",
+            Path("verification/hosted_acknowledged_root.rs"),
+            lambda text: replace_once(
+                text,
+                "    let (receipt,result)=done.remove(selected);",
+                "    let (receipt,result)=done.remove(0);",
+            ),
+        ),
+        (
             "durable batch drops completion after persistence",
             Path("verification/hosted_acknowledged_root.rs"),
             lambda text: replace_once(
