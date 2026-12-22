@@ -305,6 +305,15 @@ def defects():
         ),
     )
     yield (
+        "native revoke writer uses a different source identity in the wire frame",
+        Path("verification/hosted_mount_revoke_reply.rs"),
+        lambda text: replace_once(
+            text,
+            "            &event.body.0, payload, event.body.5, Some(&event.body.2), event.recipient.0,",
+            "            &event.body.0, payload, event.body.5 ^ 1, Some(&event.body.2), event.recipient.0,",
+        ),
+    )
+    yield (
         "native revoke serializer receives an envelope without its request ID",
         Path("verification/hosted_mount_revoke_reply.rs"),
         lambda text: replace_once(

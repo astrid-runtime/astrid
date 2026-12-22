@@ -1,5 +1,9 @@
 //! Bind explicit native mount revocation results to the correlated reply.
-use super::hosted_mount_sync_worker::SyncSocketEvent;
+use super::hosted_mount_sync_worker::{SyncSocketEvent, complete_dequeued_sync_reply};
+use crate::hosted_mount_admission::hosted_mount_registry_history::reply_delivery::{
+    MountFlushPoll, MountWritePoll, flush_completed, write_prefix_authorized,
+    write_prefix_bytes, write_prefix_segment_bounded,
+};
 use vstd::prelude::*;
 
 verus! {
@@ -499,6 +503,76 @@ fn dequeue_routed_mount_revoke<Payload, Registry, Route>(
             ensures matched
         { true },
         client, ahead, charge, slots, budget, schedule, arrivals,
+    )
+}
+
+// Only a reply dequeued for this connection can supply the projected wire
+// fields. The completed frame requires the live write authority at each step.
+fn write_routed_mount_revoke<Payload, Registry, Route, Frame, Build, Encode>(
+    queue: &mut crate::native_delivery_queue::DeliveryQueue<SyncSocketEvent<Payload>>,
+    routed: SyncSocketEvent<Payload>, registry: Registry, route: &Route,
+    topic: &str, configured: Option<u64>, owner: u128,
+    client: &crate::native_recipient::Address<'_>,
+    ahead: usize, charge: usize, slots: usize, budget: usize,
+    schedule: &[bool], arrivals: Vec<(SyncSocketEvent<Payload>, usize, bool)>,
+    captured: Option<&[u8; 32]>, current: Option<&[u8; 32]>, require_uid: bool,
+    build: Build, encode: Encode, writes: &[MountWritePoll], flushes: &[MountFlushPoll],
+) -> (out: Option<(Vec<u8>, usize, usize, [u8; 4])>)
+    where Route: FnOnce(Registry, &SyncSocketEvent<Payload>) -> SyncSocketEvent<Payload>,
+        Build: FnOnce(&String, &Payload, u128, Option<&Vec<u8>>, Option<u128>) -> Frame,
+        Encode: FnOnce(Frame) -> Result<Vec<u8>, u8>,
+    requires route.ensures((registry, &routed), routed),
+        topic@ == "astrid.v1.admin.response.storage.mount.revoke"@,
+        old(queue).contents().len() == ahead, ahead < usize::MAX,
+        build.requires((&routed.body.0, &routed.body.1, routed.body.5,
+            Some(&routed.body.2), routed.recipient.0)),
+        forall|frame: Frame| #[trigger] build.ensures((&routed.body.0, &routed.body.1,
+            routed.body.5, Some(&routed.body.2), routed.recipient.0), frame)
+            ==> encode.requires((frame,)),
+    ensures out matches Some((bytes, used, flushed, prefix)) ==>
+        route.ensures((registry, &routed), routed)
+        && routed.body.0@ == topic@ && configured.is_some() && routed.stamp == configured
+        && routed.recipient.0 == Some(owner)
+        && super::hosted_mount_sync_worker::sync_queue_recipient(routed, client)
+        && !final(queue).terminal()
+        && (match captured {
+            Some(uid) => (current matches Some(live) && live@ == uid@)
+                && (routed.recipient.1 matches Some(target) ==> target@ == uid@),
+            None => !require_uid && routed.recipient.1.is_none(),
+        })
+        && (exists|frame: Frame| #[trigger] build.ensures((&routed.body.0, &routed.body.1,
+            routed.body.5, Some(&routed.body.2), routed.recipient.0), frame)
+            && #[trigger] encode.ensures((frame,), Ok(bytes)))
+        && write_prefix_authorized(writes@, used as int)
+        && write_prefix_segment_bounded(writes@, used as int, bytes@.len() as int + 4)
+        && write_prefix_bytes(writes@, used as int) == bytes@.len() + 4
+        && crate::native_frame_segments::declared(prefix@) == bytes.len()
+        && flush_completed(flushes@, flushed as int),
+{
+    let ghost observed = routed;
+    let (dequeued, _) = dequeue_routed_mount_revoke(
+        queue, routed, registry, route, topic, configured, owner, client,
+        ahead, charge, slots, budget, schedule, arrivals,
+    );
+    let selected = dequeued?;
+    let project = |event: &SyncSocketEvent<Payload>| -> (projected: Result<Frame, u8>)
+        requires *event == observed,
+        ensures projected matches Ok(frame)
+            && build.ensures((&event.body.0, &event.body.1, event.body.5,
+                Some(&event.body.2), event.recipient.0), frame),
+    {
+        let payload = crate::native_frame_segments::select_wire_payload(
+            Some(&event.body.1),
+            |raw: &Payload| -> (preserved: &Payload) ensures preserved == raw { raw },
+            || -> (fallback: Result<&Payload, u8>) requires false { Err(0) },
+        )?;
+        let fields = crate::native_frame_segments::wire_fields(
+            &event.body.0, payload, event.body.5, Some(&event.body.2), event.recipient.0,
+        );
+        Ok(crate::native_frame_segments::build_wire_object(fields, build))
+    };
+    complete_dequeued_sync_reply(
+        selected, owner, captured, current, require_uid, project, encode, writes, flushes,
     )
 }
 

@@ -933,7 +933,7 @@ pub(crate) type SyncSocketEvent<Payload> =
     crate::hosted_mount_revoke_reply::MountReplyEvent<SyncReplyBody<Payload>, (Option<u128>, Option<[u8; 32]>)>;
 
 // Only the authorized dequeued event can supply the bytes for a completed native frame.
-fn complete_dequeued_sync_reply<Payload, Frame, Project, Encode>(
+pub(crate) fn complete_dequeued_sync_reply<Payload, Frame, Project, Encode>(
     event: SyncSocketEvent<Payload>,
     owner: u128, captured: Option<&[u8; 32]>, current: Option<&[u8; 32]>, require_uid: bool,
     project: Project, encode: Encode,
