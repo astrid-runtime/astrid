@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "checkpoint slot comparison skips its final decoded batch",
+            Path("verification/hosted_checkpoint_cold_slot.rs"),
+            lambda text: replace_once(
+                text,
+                "        same_batch_slot(chain_slots(ap),chain_slots(bp),a.last(),b.last(),key,a.last().mutations@.len());\n",
+                "",
+            ),
+        ),
+        (
             "System checkpoint fold drops the collected watermark slot",
             Path("verification/hosted_mount_startup_watermark.rs"),
             lambda text: replace_once(

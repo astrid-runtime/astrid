@@ -169,6 +169,8 @@ proof fn complete_replays_agree<P, E, F, Left, Right>(
         forall|j: int| 0 <= j < a.steps.len() ==>
             #[trigger] same_keys(a.steps[j], b.steps[j]),
         forall|j:int| 0<=j<a.steps.len() ==> #[trigger] same_decoded_step(a.steps[j],b.steps[j]),
+        forall|key:Seq<u8>| #[trigger] crate::checkpoint_fold::chain_slots(a.steps).get(key)
+            == crate::checkpoint_fold::chain_slots(b.steps).get(key),
 {
     use crate::delta_chain::{at, empty_end};
     if a.steps.len() == 0 { empty_end(owner, head, a.steps, ae, left); }
@@ -176,6 +178,54 @@ proof fn complete_replays_agree<P, E, F, Left, Right>(
     if b.steps.len() == 0 { empty_end(owner, head, b.steps, be, right); }
     else { at(owner, head, b.steps, be, right, 0); }
     same_replayed_chain(owner, head, a, ae, left, b, be, right, 0);
+    assert forall|key:Seq<u8>| #[trigger] crate::checkpoint_fold::chain_slots(a.steps).get(key)
+        == crate::checkpoint_fold::chain_slots(b.steps).get(key) by {
+        same_chain_slot(a.steps,b.steps,key);
+    }
+}
+
+proof fn same_batch_slot(
+    before_a:Map<Seq<u8>,Option<crate::checkpoint_fold::SlotView>>,
+    before_b:Map<Seq<u8>,Option<crate::checkpoint_fold::SlotView>>,
+    a:Step,b:Step,key:Seq<u8>,count:nat,
+)
+    requires same_decoded_step(a,b), count<=a.mutations.len(), before_a.get(key)==before_b.get(key),
+    ensures crate::checkpoint_fold::retain_prefix(before_a,a.mutations@,count).get(key)
+        == crate::checkpoint_fold::retain_prefix(before_b,b.mutations@,count).get(key),
+    decreases count,
+{
+    if count>0 {
+        let i=(count-1) as nat;
+        same_batch_slot(before_a,before_b,a,b,key,i);
+        let x=a.mutations@[i as int];
+        let y=b.mutations@[i as int];
+        assert(compaction::same_row(x,y));
+        if let Some(slot)=x.value { slot.view_matches_slot(); }
+        if let Some(slot)=y.value { slot.view_matches_slot(); }
+        assert(x.value.deep_view()==y.value.deep_view());
+        reveal_with_fuel(crate::checkpoint_fold::retain_prefix,2);
+    }
+}
+
+/// Two decoded walks over the same retained addresses select the same
+/// checkpoint update, with deletion distinct from an untouched address.
+proof fn same_chain_slot(a:Seq<Step>,b:Seq<Step>,key:Seq<u8>)
+    requires a.len()==b.len(),
+        forall|i:int| 0<=i<a.len() ==> #[trigger] same_decoded_step(a[i],b[i]),
+    ensures crate::checkpoint_fold::chain_slots(a).get(key)==crate::checkpoint_fold::chain_slots(b).get(key),
+    decreases a.len(),
+{
+    use crate::checkpoint_fold::chain_slots;
+    if a.len()>0 {
+        let ap=a.drop_last();
+        let bp=b.drop_last();
+        assert forall|i:int| 0<=i<ap.len() implies #[trigger] same_decoded_step(ap[i],bp[i]) by {
+            assert(ap[i]==a[i] && bp[i]==b[i]);
+        }
+        same_chain_slot(ap,bp,key);
+        assert(same_decoded_step(a.last(),b.last()));
+        same_batch_slot(chain_slots(ap),chain_slots(bp),a.last(),b.last(),key,a.last().mutations@.len());
+    }
 }
 
 spec fn touches(rows: Seq<crate::delta_mutation::Mutation>, count: nat, key: Seq<u8>) -> bool {
