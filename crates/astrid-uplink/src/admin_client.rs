@@ -596,6 +596,20 @@ mod tests {
                         .await
                         .unwrap();
                 }
+                // A syntactically valid frame with this request's routing
+                // fields still cannot supply an invalid typed response body.
+                let malformed = IpcMessage::new(
+                    expected_topic.clone(),
+                    IpcPayload::RawJson(serde_json::json!({
+                        "request_id": request_id,
+                        "status": "Error",
+                        "data": { "reason": "not the wire error type" },
+                    })),
+                    Uuid::nil(),
+                );
+                crate::native::write_message(&mut peer, &malformed)
+                    .await
+                    .unwrap();
                 for (topic, id, body) in [
                     (
                         response_topic(&AdminRequestKind::AgentList),
