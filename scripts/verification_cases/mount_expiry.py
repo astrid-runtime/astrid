@@ -298,6 +298,15 @@ def consumer_defects():
         ),
     )
     yield (
+        "sealed mount flush reports a completed client reply",
+        Path("verification/hosted_mount_reply_sealed_flush.rs"),
+        lambda source: replace_once(
+            source,
+            "    assert(!flushes@[0].permits());\n    result",
+            "    assert(!flushes@[0].permits());\n    (Ok(true), result.1, result.2)",
+        ),
+    )
+    yield (
         "mounted reply accepts a flush using a different deadline observation",
         Path("verification/hosted_mount_reply.rs"),
         lambda source: replace_once(
@@ -359,7 +368,7 @@ def consumer_defects():
     )
     yield (
         "mount reply flush skips frame completion",
-        Path("verification/hosted_mount_reply.rs"),
+        Path("verification/hosted_mount_reply_sealed_flush.rs"),
         lambda source: replace_once(
             source,
             "    if !complete { return None; }\n    let result = gate.while_open(flush)?;",

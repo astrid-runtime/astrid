@@ -175,6 +175,10 @@ pub(crate) struct MountReplyWake<T> {
 }
 
 impl<T> MountReplyWake<T> {
+    pub(crate) closed spec fn seals(&self) -> bool {
+        self.sealed
+    }
+
     pub(crate) closed spec fn completion(&self) -> Option<Result<T,u8>> {
         self.ready
     }
@@ -306,6 +310,10 @@ pub(crate) fn flush_mount_reply_wakes(
         result.2@ <= writes@.len(),
         result.1@.len() == reply_progress(writes@, result.2@),
         forall|i: int| 0 <= i < result.2@ ==> (#[trigger] writes@[i]).permits(),
+        final(gate).parts().0
+            && !old(gate).parts().0
+            && (forall|i: int| 0 <= i < writes@.len() ==> !#[trigger] writes@[i].seals())
+                ==> result.1@ == prefix@ + body@ && result.2@ == writes@.len(),
         result.0 == Ok(true) ==> result.2@ == writes@.len(),
         result.0 == Ok(true) ==> {
             &&& result.1@ == prefix@ + body@
@@ -328,6 +336,7 @@ pub(crate) fn flush_mount_reply_wakes(
     let mut cursor = storage_callback::ReplyCursor::new(prefix,body);
     let mut deadline = initial_deadline;
     let ghost frame = prefix@ + body@;
+    let ghost initially_open = !gate.parts().0;
     let ghost mut sent = Seq::<u8>::empty();
     for i in 0..writes.len()
         invariant
@@ -337,6 +346,8 @@ pub(crate) fn flush_mount_reply_wakes(
             sent.len() <= frame.len(),
             sent.len() == reply_progress(writes@, i as nat),
             !gate.parts().0 || i == 0,
+            initially_open == !old(gate).parts().0,
+            initially_open ==> !gate.parts().0,
             deadline.monotonic.is_some() || i == 0,
             deadline.monotonic.is_some() ==> initial_deadline.monotonic.is_some(),
             !gate.parts().0 ==> !old(gate).parts().0,
@@ -346,7 +357,11 @@ pub(crate) fn flush_mount_reply_wakes(
         let wake = &writes[i];
         renew_mount_reply_deadline(&mut deadline,wake.renewals.as_slice());
         if wake.cancelled { return (Ok(false),Ghost(sent),Ghost(i as nat)); }
-        if wake.sealed { gate.close(); }
+        if wake.sealed {
+            assert(writes@[i as int].seals());
+            assert(!(forall|j: int| 0 <= j < writes@.len() ==> !#[trigger] writes@[j].seals()));
+            gate.close();
+        }
         let Some(offered) = cursor.next() else { return (Ok(false),Ghost(sent),Ghost(i as nat)); };
         let Some((count,held)) = poll_mount_reply_wake(gate,deadline,wake)
         else { return (Ok(false),Ghost(sent),Ghost(i as nat)); };
@@ -440,23 +455,6 @@ pub(crate) fn flush_mount_reply_wakes(
         }
     }
     (Ok(false),Ghost(sent),Ghost(writes.len() as nat))
-}
-
-// Even a completely written frame still needs an open work gate at flush.
-fn mount_reply_flush_requires_complete_frame<R, Flush>(
-    prefix: &[u8; 4], body: &[u8], counts: &[usize],
-    gate: &crate::runtime_work_state::State, flush: Flush,
-) -> (receipt: Option<(R, Ghost<Seq<u8>>)>)
-    where Flush: FnOnce() -> R,
-    requires !gate.parts().0 ==> flush.requires(()),
-    ensures receipt matches Some((result, sent)) ==>
-        !gate.parts().0 && sent@ == prefix@ + body@ && flush.ensures((), result),
-        gate.parts().0 ==> receipt.is_none(),
-{
-    let (complete, sent) = mount_reply_write_trace(prefix, body, counts)?;
-    if !complete { return None; }
-    let result = gate.while_open(flush)?;
-    Some((result, sent))
 }
 
 // Compose version-selected serialization and checked frame preparation with
@@ -996,3 +994,7 @@ fn callback_frame_prefix_round_trips(length: usize, limit: usize) -> (accepted: 
 }
 
 }
+
+#[path = "hosted_mount_reply_sealed_flush.rs"]
+mod sealed_flush;
+use sealed_flush::mount_reply_flush_requires_complete_frame;

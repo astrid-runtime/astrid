@@ -377,6 +377,7 @@ INPUTS = [
     Path("verification/hosted_mount_listener.rs"),
     Path("verification/hosted_mount_reply_transport.rs"),
     Path("verification/hosted_mount_reply.rs"),
+    Path("verification/hosted_mount_reply_sealed_flush.rs"),
     Path("verification/hosted_wal_physical_model.rs"),
     Path("verification/hosted_wal_binding.rs"),
     Path("verification/hosted_wal_stream.rs"),
