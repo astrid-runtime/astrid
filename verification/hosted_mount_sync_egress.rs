@@ -13,6 +13,39 @@ use vstd::prelude::*;
 
 verus! {
 
+// The permanent bus observer uses the default accept-all filter. Carry the
+// publication input through subscriber dispatch and the bus-aware callback.
+fn notify_permanent_sync_observer<'event, 'bus, Event, Bus, Notify, Observed>(
+    event: &'event Event, bus: &'bus Bus, notify: Notify,
+) -> (out: Observed)
+    where Notify: FnOnce(&'event Event, &'bus Bus) -> Observed,
+    requires notify.requires((event, bus)),
+    ensures notify.ensures((event, bus), out),
+{
+    crate::bus_publication::notify_observers(
+        event, bus,
+        |published: &'event Event, publisher: &'bus Bus| -> (out: Observed)
+            requires published == event, publisher == bus,
+            ensures notify.ensures((event, bus), out),
+        {
+            let observed = crate::bus_publication::notify_subscriber(
+                published,
+                |_: &'event Event| -> (accepted: bool)
+                    ensures accepted
+                { true },
+                |accepted: &'event Event| -> (out: Observed)
+                    requires accepted == event,
+                    ensures notify.ensures((event, bus), out),
+                { crate::bus_publication::notify_observers(accepted, publisher, notify) },
+            );
+            match observed {
+                Some(output) => output,
+                None => { assert(false); unreached() },
+            }
+        },
+    )
+}
+
 // The same serialized, stamped event goes to broadcast and to the registry.
 fn publish_serialized_sync_to_kernel_bus<Payload, Bus, Guard, Receipt, Error, Encode, Send, Notify>(
     requested: u128, joined: Result<Result<u128, u8>, u8>, request_id: Option<u64>,
@@ -69,7 +102,7 @@ fn publish_serialized_sync_to_kernel_bus<Payload, Bus, Guard, Receipt, Error, En
             ensures send.ensures((bus, &event), receipt) && notify.ensures((&event, bus, &receipt), ()),
         {
             let receipt = send(selected_bus, &event);
-            crate::bus_publication::notify_observers(
+            notify_permanent_sync_observer(
                 &event, selected_bus,
                 |observed: &SyncSocketEvent<Payload>, observed_bus: &Bus|
                     requires observed == &event, observed_bus == bus,
