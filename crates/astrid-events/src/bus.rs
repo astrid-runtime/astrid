@@ -337,9 +337,11 @@ impl EventBus {
             inbox_required,
         )
         .ok_or(crate::DeliveryAdmissionError::Closed)?;
-        let guards = delivery
-            .as_ref()
-            .map_or_else(|| Ok(Vec::new()), |delivery| delivery.commit_guards())?;
+        let guards = crate::admission::commit::route_guards(
+            delivery.as_ref(),
+            |delivery| delivery.commit_guards(),
+            Vec::new,
+        )?;
         self.publish_reserved_guarded(
             (publication.event, None, None),
             delivery,

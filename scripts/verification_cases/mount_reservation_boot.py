@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "reserved publication skips the route guard for an existing delivery",
+            Path("crates/astrid-events/src/admission/commit.rs"),
+            lambda text: replace_once(
+                text,
+                "        Some(route) => acquire(route),",
+                "        Some(_route) => Ok(empty()),",
+            ),
+        ),
+        (
             "restart ingress ignores the result of the reserved inbox recheck",
             Path("verification/hosted_mount_profile_invalidation.rs"),
             lambda text: replace_once(

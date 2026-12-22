@@ -32,4 +32,22 @@ pub(crate) fn recheck<R, H>(
     Some((delivery, handoff))
 }
 
+/// Acquire the route guards from the accepted delivery reservation.
+pub(crate) fn route_guards<R,G,E,Acquire,Empty>(
+    delivery:Option<&R>, acquire:Acquire, empty:Empty,
+) -> (out:Result<G,E>)
+    where Acquire:FnOnce(&R) -> Result<G,E>, Empty:FnOnce() -> G,
+    requires delivery matches Some(route) ==> acquire.requires((route,)),
+        delivery.is_none() ==> empty.requires(()),
+    ensures match delivery {
+        Some(route) => acquire.ensures((route,),out),
+        None => out matches Ok(guards) && empty.ensures((),guards),
+    },
+{
+    match delivery {
+        Some(route) => acquire(route),
+        None => Ok(empty()),
+    }
+}
+
 }

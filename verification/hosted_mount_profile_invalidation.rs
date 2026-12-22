@@ -252,11 +252,13 @@ pub(crate) struct RestartPublication {
     pub(crate) handoff:Option<(u64,bool)>,
     pub(crate) delivery_required:bool,
     pub(crate) inbox_required:bool,
+    pub(crate) route_live:bool,
 }
 
 impl RestartPublication {
     pub(crate) open spec fn ready(&self) -> bool {
         self.reserved && (self.delivery.is_some() || !self.delivery_required)
+            && (self.delivery.is_none() || self.route_live)
             && match self.handoff {
                 Some((_,closed)) => !closed,
                 None => !self.inbox_required,
@@ -307,6 +309,13 @@ pub(super) fn route_retired_mount_event<'a>(
     let Some((delivery,handoff)) = crate::delivery_commit::recheck(
         reserved.delivery,reserved.handoff,reserved.delivery_required,reserved.inbox_required,
     ) else { return Err(wrong_route); };
+    let routes = crate::delivery_commit::route_guards(
+        delivery.as_ref(),
+        |route:&u64| -> (out:Result<Option<u64>,u8>)
+            ensures out == if reserved.route_live { Ok(Some(*route)) } else { Err(wrong_route) },
+        { if reserved.route_live { Ok(Some(*route)) } else { Err(wrong_route) } },
+        || -> (out:Option<u64>) ensures out.is_none(), { None },
+    )?;
     let guard = crate::native_transport_identity::ingress_commit_guard(
         device,
         |device:(&str,&str,Option<u128>)| -> (out:Option<((&str,&str,Option<u128>),bool)>)
@@ -329,7 +338,7 @@ pub(super) fn route_retired_mount_event<'a>(
     let mut stamped = 0u64;
     crate::bus_publication::stamp_sequence(&mut stamped,sequence);
     let event = crate::bus_publication::broadcast(
-        &(delivery,handoff),(stamped,envelope),held,
+        &(delivery,handoff),(stamped,envelope),(held,routes),
         |sender: &(Option<u64>,Option<u64>), event: (u64,((&str,u128),super::RestartSession<'a>))|
             -> (queued: (u64,((&str,u128),super::RestartSession<'a>)))
             requires *sender == (delivery,handoff),
