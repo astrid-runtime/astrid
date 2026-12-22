@@ -273,7 +273,7 @@ pub(crate) fn deliver_selected_restart_refusal<'a,Payload,Error,Serialize,Bus,Gu
 
 
 // The fresh registry and native client use the exact lease from confirmed retirement.
-pub(crate) fn deliver_first_lookup_after_restart<'a,T,Select,Wait,H,Capture,Root,Read,Payload,Error,Serialize,Bus,Guard,Receipt,Send,Observe,Match,Encode,Decode>(
+pub(crate) fn deliver_first_lookup_after_restart<'a,T,Select,Wait,H,Capture,Root,Read,Payload,Error,Serialize,Bus,Guard,Receipt,Send,Observe,Match,Object,Build,WireSerialize,Decode>(
     next: Option<T>, transport: &mut Option<(u64,u64)>, lease: &u64,
     select: Select, wait: Wait, old_id: u128, endpoint_matches: bool,
     callbacks: &crate::runtime_work_state::State, connections: &crate::runtime_work_state::State,
@@ -291,14 +291,16 @@ pub(crate) fn deliver_first_lookup_after_restart<'a,T,Select,Wait,H,Capture,Root
     current_uid: Option<&[u8;32]>, require_uid: bool,
     queue: &mut crate::native_delivery_queue::DeliveryQueue<RestartBusEvent<Payload>>,
     ahead: usize, charge: usize, slots: usize, budget: usize, schedule: &[bool],
-    arrivals: Vec<(RestartBusEvent<Payload>,usize,bool)>, encode: Encode,
+    arrivals: Vec<(RestartBusEvent<Payload>,usize,bool)>, source: u128, principal: Option<&str>,
+    build: Build, wire_serialize: WireSerialize,
     writes: &[reply_delivery::MountWritePoll], flushes: &[reply_delivery::MountFlushPoll],
     client_frame: &'a [u8], limit: usize, chunks: &[&[u8]], expected_id: &str, decode: Decode,
 ) -> (out: Result<Option<u8>,u8>)
     where Send: FnOnce(&Bus,RestartBusEvent<Payload>) -> Receipt,
         Observe: FnOnce(&Receipt) -> Option<RestartBusEvent<Payload>>,
         Match: FnOnce(&RestartBusEvent<Payload>) -> bool,
-        Encode: FnOnce(&RestartBusEvent<Payload>) -> Option<Vec<u8>>,
+        Build: FnOnce(&str,&Payload,u128,Option<&str>,Option<u128>) -> Object,
+        WireSerialize: FnOnce(Object) -> Result<Vec<u8>,u8>,
         Serialize: FnOnce((Option<String>,Result<u64,u8>,Option<()>)) -> Result<Payload,Error>,
         Decode: FnOnce(&'a [u8]) -> Result<(&'a str,Option<&'a str>,u8),()>,
         Select: FnOnce(&u64) -> u64, Wait: FnOnce(u64) -> Result<(),()>,
@@ -323,7 +325,8 @@ pub(crate) fn deliver_first_lookup_after_restart<'a,T,Select,Wait,H,Capture,Root
             ==> #[trigger] read.requires((h,k)),
         forall|envelope: (Option<String>,Result<u64,u8>,Option<()>)| serialize.requires((envelope,)),
         forall|queued: RestartBusEvent<Payload>| send.requires((bus,queued)),
-        forall|queued: &RestartBusEvent<Payload>| encode.requires((queued,)),
+        forall|topic: &str,payload: &Payload,owner: Option<u128>| build.requires((topic,payload,source,principal,owner)),
+        forall|object: Object| wire_serialize.requires((object,)),
         forall|body: &'a [u8]| decode.requires((body,)),
         forall|queued: RestartBusEvent<Payload>,receipt: &Receipt|
             #[trigger] send.ensures((bus,queued),*receipt) ==> observe.requires((receipt,)),
@@ -331,9 +334,10 @@ pub(crate) fn deliver_first_lookup_after_restart<'a,T,Select,Wait,H,Capture,Root
             #[trigger] send.ensures((bus,queued),*receipt)
                  && #[trigger] observe.ensures((receipt,),Some(observed))
             ==> observed == queued && matches.requires((&observed,)),
-        forall|envelope: (Option<String>,Result<u64,u8>,Option<()>),event: &RestartBusEvent<Payload>,bytes: Vec<u8>,body: &'a [u8],topic: &'a str,id: Option<&'a str>,reason: u8|
-            #[trigger] serialize.ensures((envelope,),Ok(event.body.1))
-            && #[trigger] encode.ensures((event,),Some(bytes))
+        forall|envelope: (Option<String>,Result<u64,u8>,Option<()>),payload: &Payload,object: Object,name: &str,owner: Option<u128>,bytes: Vec<u8>,body: &'a [u8],topic: &'a str,id: Option<&'a str>,reason: u8|
+            #[trigger] serialize.ensures((envelope,),Ok(*payload))
+            && #[trigger] build.ensures((name,payload,source,principal,owner),object)
+            && #[trigger] wire_serialize.ensures((object,),Ok(bytes))
             && #[trigger] decode.ensures((body,),Ok((topic,id,reason)))
             && body@ == bytes@ && envelope.1 == Err(admission.denied) ==> reason == admission.denied,
     ensures *final(transport) == if next.is_none() {None} else {*old(transport)},
@@ -363,6 +367,32 @@ pub(crate) fn deliver_first_lookup_after_restart<'a,T,Select,Wait,H,Capture,Root
     assert(row.is_none());
     let Some(id) = reply.1.0.as_ref() else { return Ok(None); };
     if id.as_str() != expected_id { return Ok(None); }
+    let encode = |event: &RestartBusEvent<Payload>| -> (out: Option<Vec<u8>>)
+        ensures out.is_some() ==> exists|topic: &str,object: Object|
+            #[trigger] build.ensures((topic,&event.body.1,source,principal,event.body.2.0),object)
+            && #[trigger] wire_serialize.ensures((object,),Ok(out->Some_0)) && topic@ == event.body.0@,
+    {
+        let result = encode_restart_wire_fields(event,source,principal,build,wire_serialize);
+        match result {
+            Ok(bytes) => {
+                proof {
+                    let (topic,object) = choose|topic: &str,object: Object|
+                        #[trigger] build.ensures((topic,&event.body.1,source,principal,event.body.2.0),object)
+                        && #[trigger] wire_serialize.ensures((object,),Ok(bytes)) && topic@ == event.body.0@;
+                    assert(exists|name: &str,value: Object|
+                        #[trigger] build.ensures((name,&event.body.1,source,principal,event.body.2.0),value)
+                        && #[trigger] wire_serialize.ensures((value,),Ok(bytes)) && name@ == event.body.0@) by {
+                        assert(build.ensures((topic,&event.body.1,source,principal,event.body.2.0),object));
+                        assert(wire_serialize.ensures((object,),Ok(bytes)));
+                    }
+                }
+                let out = Some(bytes);
+                assert(out.is_some() && out->Some_0 == bytes);
+                out
+            },
+            Err(_) => None,
+        }
+    };
     let reason = deliver_selected_restart_refusal(
         bus,reply,route,Ghost(admission.decoded_mount),Ghost(admission.denied),
         serialize,send,observe,matches,socket_owner,captured_uid,selection_uid,dequeue_uid,

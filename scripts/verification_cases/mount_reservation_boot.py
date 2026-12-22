@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart delivery substitutes another source for frame projection",
+            Path("verification/hosted_mount_restart_wire.rs"),
+            lambda text: replace_once(
+                text,
+                "encode_restart_wire_fields(event,source,principal,build,wire_serialize);",
+                "encode_restart_wire_fields(event,0,principal,build,wire_serialize);",
+            ),
+        ),
+        (
             "restart wire projection drops the request owner",
             Path("verification/hosted_mount_restart_wire.rs"),
             lambda text: replace_once(
