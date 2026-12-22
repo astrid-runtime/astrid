@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart reply wire projection omits the authenticated principal",
+            Path("verification/hosted_mount_restart_wire.rs"),
+            lambda text: replace_once(
+                text,
+                "let principal = Some(session.4);",
+                "let principal = None;",
+            ),
+        ),
+        (
             "native queue measurement reports an empty serialized payload",
             Path("crates/astrid-uplink/src/native/delivery_queue.rs"),
             lambda text: replace_once(

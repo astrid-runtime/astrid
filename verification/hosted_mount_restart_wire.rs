@@ -319,7 +319,7 @@ pub(crate) fn deliver_first_lookup_after_restart<'a,T,Select,Wait,H,Capture,Root
     registered_writer: crate::native_delivery_queue::Writer<'_>,
     handshake_writer: crate::native_delivery_queue::Writer<'_>,
     ahead: usize, measure: Measure, slots: usize, budget: usize, schedule: &[bool],
-    arrivals: Vec<(RestartBusEvent<Payload>,usize,bool)>, source: u128, principal: Option<&str>,
+    arrivals: Vec<(RestartBusEvent<Payload>,usize,bool)>, source: u128,
     build: Build, wire_serialize: WireSerialize,
     writes: &[reply_delivery::MountWritePoll], flushes: &[reply_delivery::MountFlushPoll],
     client_frame: &'a [u8], limit: usize, chunks: &[&[u8]], expected_id: &str, decode: Decode,
@@ -354,7 +354,7 @@ pub(crate) fn deliver_first_lookup_after_restart<'a,T,Select,Wait,H,Capture,Root
             ==> #[trigger] read.requires((h,k)),
         forall|envelope: (Option<String>,Result<u64,u8>,Option<()>)| serialize.requires((envelope,)),
         forall|queued: RestartBusEvent<Payload>| send.requires((bus,queued)),
-        forall|topic: &str,payload: &Payload,owner: Option<u128>| build.requires((topic,payload,source,principal,owner)),
+        forall|topic: &str,payload: &Payload,owner: Option<u128>| build.requires((topic,payload,source,Some(session.4),owner)),
         forall|object: Object| wire_serialize.requires((object,)),
         forall|payload: &Payload| measure.requires((payload,)),
         forall|body: &'a [u8]| decode.requires((body,)),
@@ -366,7 +366,7 @@ pub(crate) fn deliver_first_lookup_after_restart<'a,T,Select,Wait,H,Capture,Root
             ==> observed == queued && matches.requires((&observed,)),
         forall|envelope: (Option<String>,Result<u64,u8>,Option<()>),payload: &Payload,object: Object,name: &str,owner: Option<u128>,bytes: Vec<u8>,body: &'a [u8],topic: &'a str,id: Option<&'a str>,reason: u8|
             #[trigger] serialize.ensures((envelope,),Ok(*payload))
-            && #[trigger] build.ensures((name,payload,source,principal,owner),object)
+            && #[trigger] build.ensures((name,payload,source,Some(session.4),owner),object)
             && #[trigger] wire_serialize.ensures((object,),Ok(bytes))
             && #[trigger] decode.ensures((body,),Ok((topic,id,reason)))
             && body@ == bytes@ && envelope.1 == Err(admission.denied) ==> reason == admission.denied,
@@ -399,6 +399,7 @@ pub(crate) fn deliver_first_lookup_after_restart<'a,T,Select,Wait,H,Capture,Root
     assert(row.is_none());
     let Some(id) = reply.1.0.as_ref() else { return Ok(None); };
     if id.as_str() != expected_id || handshake_writer.principal != session.4 { return Ok(None); }
+    let principal = Some(session.4);
     let encode = |event: &RestartBusEvent<Payload>| -> (out: Option<Vec<u8>>)
         ensures out.is_some() ==> exists|topic: &str,object: Object|
             #[trigger] build.ensures((topic,&event.body.1,source,principal,event.body.2.0),object)
