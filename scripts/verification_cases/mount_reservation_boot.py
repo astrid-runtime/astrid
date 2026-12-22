@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart queue omits the payload charge",
+            Path("verification/hosted_mount_profile_invalidation.rs"),
+            lambda text: replace_once(
+                text,
+                "payload_len,selected.body.0.as_str().as_bytes().len(),principal_len,",
+                "Some(0),selected.body.0.as_str().as_bytes().len(),principal_len,",
+            ),
+        ),
+        (
             "restart observer routes a reply without publisher admission",
             Path("verification/hosted_mount_profile_invalidation.rs"),
             lambda text: replace_once(

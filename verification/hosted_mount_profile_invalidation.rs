@@ -656,7 +656,7 @@ pub(crate) fn dequeue_restart_reply<Payload,Bus,Guard,Receipt,Send,Observe,Match
     queue: &mut crate::native_delivery_queue::DeliveryQueue<RestartBusEvent<Payload>>,
     registered_writer: crate::native_delivery_queue::Writer<'_>,
     handshake_writer: crate::native_delivery_queue::Writer<'_>,
-    ahead: usize, charge: usize, slots: usize, budget: usize, schedule: &[bool],
+    ahead: usize, payload_len: Option<usize>, principal_len: usize, slots: usize, budget: usize, schedule: &[bool],
     mut arrivals: Vec<(RestartBusEvent<Payload>,usize,bool)>,
 ) -> (out: Option<RestartBusEvent<Payload>>)
     where Send: FnOnce(&Bus,RestartBusEvent<Payload>) -> Receipt,
@@ -677,6 +677,9 @@ pub(crate) fn dequeue_restart_reply<Payload,Bus,Guard,Receipt,Send,Observe,Match
         && reply.body.0@ == expected_topic@ && reply.body.2.0 == Some(socket_owner)
         && reply.stamp == route.0 && reply.sequence == route.4
         && route.0 == Some(route.1) && route.2 && route.3.is_some()
+        && (crate::native_delivery_queue::estimated_charge(
+            payload_len,vstd::utf8::encode_utf8(reply.body.0@).len() as usize,principal_len,
+        ) <= budget)
         && !final(queue).terminal() && registered_writer.matches(&handshake_writer)
         && handshake_writer.owner == socket_owner
         && match captured_uid {
@@ -694,13 +697,17 @@ pub(crate) fn dequeue_restart_reply<Payload,Bus,Guard,Receipt,Send,Observe,Match
     let selected = broadcast_and_select_restart_reply(
         bus,event,route,send,observe,matches,expected_topic,socket_owner,captured_uid,selection_uid,require_uid,
     )?;
+    let charge = crate::native_delivery_queue::frame_charge(
+        payload_len,selected.body.0.as_str().as_bytes().len(),principal_len,
+    );
     let ghost target = selected;
     if !queue.enqueue(selected,charge,slots,budget,false) { return None; }
+    assert(charge as int <= budget);
     let mut remaining = ahead;
     let mut step = 0;
     while remaining > 0 || (step < schedule.len() && schedule[step])
         invariant !queue.terminal(), remaining <= ahead, step <= schedule.len(),
-            registered_writer.matches(&handshake_writer), handshake_writer.owner == socket_owner,
+            registered_writer.matches(&handshake_writer), handshake_writer.owner == socket_owner, charge as int <= budget,
             remaining < queue.contents().len(), queue.contents()[remaining as int] == (target,charge),
         decreases schedule.len() - step, remaining,
     {
