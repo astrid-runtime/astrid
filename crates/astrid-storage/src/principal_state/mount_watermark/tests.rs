@@ -37,12 +37,24 @@ async fn mount_watermark_compares_namespace_and_survives_reopen() {
     let recovered_root = reopened.engine.root(&owner).unwrap().unwrap();
     assert_eq!(recovered_root, committed_root);
     let cache = reopened.runtime_kv.validation_cache();
+    // Store open has already loaded the identity namespace through System.
+    assert!(cache.cached_owners_for_test().contains(&owner));
+    let before_warm = cache.tree_validation_invocations_for_test();
+    let warmed = reopened.startup_mount_watermark().await.unwrap();
+    let warmed_point = reopened
+        .runtime_kv
+        .read_owner_point(owner, "system:control:mount-watermark", "sequence-v1")
+        .await
+        .unwrap();
+    assert_eq!(warmed, (Some(recovered_root), Some(next)));
+    assert_eq!(cache.tree_validation_invocations_for_test(), before_warm);
+
     cache.forget_owner(&owner, reopened.content.validated_catalogs());
     assert!(!cache.cached_owners_for_test().contains(&owner));
     let before = cache.tree_validation_invocations_for_test();
 
     let (root, watermark) = reopened.startup_mount_watermark().await.unwrap();
-    assert_eq!(root, Some(recovered_root));
+    assert_eq!((root, watermark), warmed);
     assert!(cache.tree_validation_invocations_for_test() > before);
     assert!(cache.cached_owners_for_test().contains(&owner));
     let after_cold = cache.tree_validation_invocations_for_test();
@@ -63,6 +75,10 @@ async fn mount_watermark_compares_namespace_and_survives_reopen() {
         .unwrap();
     assert!(root.is_some());
     assert_eq!(root, selected);
+    assert_eq!(
+        (selected, row.as_ref()),
+        (warmed_point.0, warmed_point.1.as_ref())
+    );
     assert_eq!(row, Some(next.encode()));
     assert_eq!(watermark, Some(next));
 }
