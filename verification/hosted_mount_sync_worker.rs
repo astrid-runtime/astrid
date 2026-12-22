@@ -586,11 +586,11 @@ fn render_sync_reply_for_the_requested_mount(
 // recipient. The wrapper and offer stand for the native envelope adapters.
 fn correlate_and_offer_sync_receipt<Envelope, Offer, Wrap>(
     requested: u128, joined: Result<Result<u128, u8>, u8>,
-    request_id: Option<u64>, owner: Option<u64>, uid: Option<u128>,
+    request_id: Option<u64>, owner: Option<u128>, uid: Option<[u8; 32]>,
     wrap: Wrap, offer: Offer,
 ) -> (result: bool)
     where Wrap: FnOnce(Option<u64>, Result<u128, u8>, Option<()>) -> Envelope,
-        Offer: FnOnce((Option<u64>, Option<u128>), Envelope) -> bool,
+        Offer: FnOnce((Option<u128>, Option<[u8; 32]>), Envelope) -> bool,
     requires
         forall|body: Result<u128,u8>| wrap.requires((request_id, body, None)),
         forall|body: Result<u128,u8>, envelope: Envelope|
@@ -615,11 +615,11 @@ fn correlate_and_offer_sync_receipt<Envelope, Offer, Wrap>(
 
 fn serialize_mount_sync_reply<Payload, Error, Encode, Offer>(
     requested: u128, joined: Result<Result<u128, u8>, u8>,
-    request_id: Option<u64>, owner: Option<u64>, uid: Option<u128>,
+    request_id: Option<u64>, owner: Option<u128>, uid: Option<[u8; 32]>,
     encode: Encode, offer: Offer,
 ) -> (sent: bool)
     where Encode: FnOnce((Option<u64>, Result<u128, u8>)) -> Result<Payload, Error>,
-        Offer: FnOnce((Option<u64>, Option<u128>), Payload),
+        Offer: FnOnce((Option<u128>, Option<[u8; 32]>), Payload),
     requires
         forall|body: Result<u128,u8>| encode.requires(((request_id, body),)),
         forall|body: Result<u128,u8>, payload: Payload|
@@ -641,7 +641,7 @@ fn serialize_mount_sync_reply<Payload, Error, Encode, Offer>(
             -> (envelope: (Option<u64>, Result<u128,u8>))
             ensures envelope == (id, body)
         { (id, body) },
-        |recipient: (Option<u64>, Option<u128>), envelope: (Option<u64>, Result<u128,u8>)|
+        |recipient: (Option<u128>, Option<[u8; 32]>), envelope: (Option<u64>, Result<u128,u8>)|
             -> (sent: bool)
             requires recipient == (owner, uid), envelope.0 == request_id,
             ensures sent ==> exists|payload: Payload|
@@ -663,11 +663,11 @@ fn serialize_mount_sync_reply<Payload, Error, Encode, Offer>(
 
 fn offer_sync_reply_event<Payload, Event, Error, Encode, Make, Bus>(
     requested: u128, joined: Result<Result<u128, u8>, u8>,
-    request_id: Option<u64>, owner: Option<u64>, uid: Option<u128>,
+    request_id: Option<u64>, owner: Option<u128>, uid: Option<[u8; 32]>,
     encode: Encode, make: Make, bus: Bus,
 ) -> (sent: bool)
     where Encode: FnOnce((Option<u64>, Result<u128, u8>)) -> Result<Payload, Error>,
-        Make: FnOnce((Option<u64>, Option<u128>), Payload) -> Event,
+        Make: FnOnce((Option<u128>, Option<[u8; 32]>), Payload) -> Event,
         Bus: FnOnce(Event),
     requires
         forall|body: Result<u128,u8>| encode.requires(((request_id, body),)),
@@ -686,7 +686,7 @@ fn offer_sync_reply_event<Payload, Event, Error, Encode, Make, Bus>(
                 Err(_) => Err(2),
             },
 {
-    let offer = |recipient: (Option<u64>, Option<u128>), payload: Payload|
+    let offer = |recipient: (Option<u128>, Option<[u8; 32]>), payload: Payload|
         requires make.requires((recipient, payload)),
         ensures exists|event: Event| #[trigger] make.ensures((recipient, payload), event)
             && #[trigger] bus.ensures((event,), ()),
@@ -745,18 +745,18 @@ fn offer_sync_event_to_its_kernel_bus<Payload, Recipient, Bus, Guard, Receipt, S
 // receipt describes its observation of the queued event, not socket delivery.
 fn publish_serialized_sync_to_kernel_bus<Payload, Bus, Guard, Receipt, Error, Encode, Send>(
     requested: u128, joined: Result<Result<u128, u8>, u8>, request_id: Option<u64>,
-    owner: Option<u64>, uid: Option<u128>, encode: Encode, bus: &Bus,
+    owner: Option<u128>, uid: Option<[u8; 32]>, encode: Encode, bus: &Bus,
     configured: Option<u64>, publisher: u64, public_transport: bool, guard: Option<Guard>,
     sequence: u64, send: Send,
 ) -> (serialized: bool)
     where Encode: FnOnce((Option<u64>, Result<u128, u8>)) -> Result<Payload, Error>,
-        Send: FnOnce(&Bus, crate::hosted_mount_revoke_reply::MountReplyEvent<Payload,(Option<u64>, Option<u128>)>) -> Receipt,
+        Send: FnOnce(&Bus, SyncSocketEvent<Payload>) -> Receipt,
     requires
         forall|body: Result<u128,u8>| encode.requires(((request_id, body),)),
-        forall|event: crate::hosted_mount_revoke_reply::MountReplyEvent<Payload,(Option<u64>,Option<u128>)>|
+        forall|event: SyncSocketEvent<Payload>|
             send.requires((bus, event)),
     ensures serialized && configured == Some(publisher) && public_transport && guard.is_some()
-        ==> exists|event: crate::hosted_mount_revoke_reply::MountReplyEvent<Payload,(Option<u64>,Option<u128>)>,
+        ==> exists|event: SyncSocketEvent<Payload>,
                    receipt: Receipt, body: Result<u128,u8>|
             #[trigger] send.ensures((bus, event), receipt)
             && #[trigger] encode.ensures(((request_id, body),), Ok(event.body))
@@ -769,8 +769,8 @@ fn publish_serialized_sync_to_kernel_bus<Payload, Bus, Guard, Receipt, Error, En
 {
     use crate::hosted_mount_revoke_reply::MountReplyEvent;
     let ghost ready = configured == Some(publisher) && public_transport && guard.is_some();
-    let offer = |recipient: (Option<u64>, Option<u128>), payload: Payload|
-        ensures ready ==> exists|event: MountReplyEvent<Payload,(Option<u64>,Option<u128>)>, receipt: Receipt|
+    let offer = |recipient: (Option<u128>, Option<[u8; 32]>), payload: Payload|
+        ensures ready ==> exists|event: SyncSocketEvent<Payload>, receipt: Receipt|
             #[trigger] send.ensures((bus, event), receipt)
             && event.body == payload && event.recipient == recipient
             && event.stamp == configured && event.sequence == sequence,
@@ -792,7 +792,7 @@ fn publish_serialized_sync_to_kernel_bus<Payload, Bus, Guard, Receipt, Error, En
                     Ok(Err(error)) => Err(error),
                     Err(_) => Err(2),
                 };
-            let (event, receipt) = choose|event: MountReplyEvent<Payload,(Option<u64>,Option<u128>)>, receipt: Receipt|
+            let (event, receipt) = choose|event: SyncSocketEvent<Payload>, receipt: Receipt|
                 #[trigger] send.ensures((bus, event), receipt)
                 && event.body == payload && event.recipient == (owner, uid)
                 && event.stamp == configured && event.sequence == sequence;
@@ -806,21 +806,21 @@ fn publish_serialized_sync_to_kernel_bus<Payload, Bus, Guard, Receipt, Error, En
 // The subscription returns the observed event itself. Native mount egress
 // then requires that event's kernel-bus stamp and exact connection owner.
 fn select_native_sync_reply<Payload, Match>(
-    observed: crate::hosted_mount_revoke_reply::MountReplyEvent<Payload,Option<u128>>,
+    observed: SyncSocketEvent<Payload>,
     configured: Option<u64>, connection_owner: u128, matches: Match,
-) -> (selected: Option<crate::hosted_mount_revoke_reply::MountReplyEvent<Payload,Option<u128>>>)
-    where Match: FnOnce(&crate::hosted_mount_revoke_reply::MountReplyEvent<Payload,Option<u128>>) -> bool,
+) -> (selected: Option<SyncSocketEvent<Payload>>)
+    where Match: FnOnce(&SyncSocketEvent<Payload>) -> bool,
     requires matches.requires((&observed,)),
     ensures selected matches Some(event) ==> event == observed
         && matches.ensures((&observed,), true)
         && configured.is_some() && observed.stamp == configured
-        && observed.recipient == Some(connection_owner),
+        && observed.recipient.0 == Some(connection_owner),
 {
-    use crate::hosted_mount_revoke_reply::MountReplyEvent;
     let event = crate::bus_publication::matching_event(observed, matches)?;
-    let admitted = crate::native_topic_policy::admits_mount_reply(
-        &event, b"astrid.v1.admin.response.storage.mount.sync",
-        |candidate: &MountReplyEvent<Payload,Option<u128>>| -> (authentic: bool)
+    let topic = b"astrid.v1.admin.response.storage.mount.sync";
+    let selected = crate::native_topic_policy::select_mount_reply(
+        &event, Some(topic),
+        |candidate: &SyncSocketEvent<Payload>| -> (authentic: bool)
             ensures authentic == (configured.is_some() && candidate.stamp == configured)
         {
             crate::kernel_reply_stamp::select(
@@ -830,8 +830,10 @@ fn select_native_sync_reply<Payload, Match>(
                 { *expected == *actual },
             ).is_some()
         },
-    );
-    if !admitted || !crate::native_recipient::management_owner(event.recipient, connection_owner) {
+    )?;
+    if crate::native_topic_policy::mount_reply_owner(topic, selected.recipient.0, connection_owner)
+        != Some(true)
+    {
         return None;
     }
     Some(event)
@@ -841,19 +843,19 @@ fn select_native_sync_reply<Payload, Match>(
 // Later arrivals append behind it, or overflow terminates the queue.
 fn enqueue_selected_sync_reply<Payload, Match>(
     queue: &mut crate::native_delivery_queue::DeliveryQueue<
-        crate::hosted_mount_revoke_reply::MountReplyEvent<Payload,Option<u128>>>,
-    observed: crate::hosted_mount_revoke_reply::MountReplyEvent<Payload,Option<u128>>,
+        SyncSocketEvent<Payload>>,
+    observed: SyncSocketEvent<Payload>,
     configured: Option<u64>, connection_owner: u128, matches: Match,
     ahead: usize, charge: usize, slots: usize, budget: usize,
     schedule: &[bool],
-    mut arrivals: Vec<(crate::hosted_mount_revoke_reply::MountReplyEvent<Payload,Option<u128>>, usize, bool)>,
-) -> (out: Option<crate::hosted_mount_revoke_reply::MountReplyEvent<Payload,Option<u128>>>)
-    where Match: FnOnce(&crate::hosted_mount_revoke_reply::MountReplyEvent<Payload,Option<u128>>) -> bool,
+    mut arrivals: Vec<(SyncSocketEvent<Payload>, usize, bool)>,
+) -> (out: Option<SyncSocketEvent<Payload>>)
+    where Match: FnOnce(&SyncSocketEvent<Payload>) -> bool,
     requires old(queue).contents().len() == ahead, ahead < usize::MAX,
         matches.requires((&observed,)),
     ensures out matches Some(reply) ==> reply == observed
         && configured.is_some() && observed.stamp == configured
-        && observed.recipient == Some(connection_owner)
+        && observed.recipient.0 == Some(connection_owner)
         && !final(queue).terminal(),
 {
     let event = select_native_sync_reply(observed, configured, connection_owner, matches)?;
@@ -902,11 +904,11 @@ fn enqueue_selected_sync_reply<Payload, Match>(
 // Host UID observations and the device guard are supplied by the writer.
 // The poll receives precisely the dequeued event and can be consumed once.
 fn poll_dequeued_sync_reply<Payload, R, Guard>(
-    event: crate::hosted_mount_revoke_reply::MountReplyEvent<Payload,(Option<u128>,Option<[u8;32]>)>,
+    event: SyncSocketEvent<Payload>,
     owner: u128, captured: Option<&[u8;32]>, current: Option<&[u8;32]>, require_uid: bool,
     guard: Guard,
 ) -> (out: Option<R>)
-    where Guard: FnOnce(crate::hosted_mount_revoke_reply::MountReplyEvent<Payload,(Option<u128>,Option<[u8;32]>)>) -> Option<R>,
+    where Guard: FnOnce(SyncSocketEvent<Payload>) -> Option<R>,
     requires guard.requires((event,)),
     ensures out.is_some() ==> event.recipient.0 == Some(owner)
         && guard.ensures((event,), out)

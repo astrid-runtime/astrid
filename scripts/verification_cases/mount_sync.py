@@ -579,8 +579,8 @@ def consumer_defects():
         Path("verification/hosted_mount_sync_worker.rs"),
         lambda source: replace_once(
             source,
-            "    if !admitted || !crate::native_recipient::management_owner(event.recipient, connection_owner) {",
-            "    if !admitted {",
+            "mount_reply_owner(topic, selected.recipient.0, connection_owner)",
+            "mount_reply_owner(topic, Some(connection_owner), connection_owner)",
         ),
         Path("verification/hosted_mount_sync_worker.rs"),
     )
