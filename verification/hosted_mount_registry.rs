@@ -6,7 +6,7 @@ use crate::hosted_mount_restart_policy::{RestartGroupView,RestartMountPolicy};
 #[path = "../crates/astrid-capsule/src/profile_cache/policy_snapshot.rs"]
 mod profile_policy_snapshot;
 #[path = "hosted_mount_profile_invalidation.rs"]
-mod hosted_mount_profile_invalidation;
+pub(crate) mod hosted_mount_profile_invalidation;
 
 verus! {
 
@@ -605,6 +605,7 @@ pub(super) struct RestartMountAdmission<'a> {
     pub(super) stale_load: Option<RestartProfileLoad<'a>>,
     pub(super) cache_miss: Option<RestartProfileLoad<'a>>,
     pub(super) default_caller: u64,
+    pub(super) device_session: Option<(&'a str,&'a str,Option<u128>)>,
     pub(super) profile_directory: u64,
     pub(super) profile_aliases: std::collections::BTreeMap<u64,&'a str>,
     pub(super) retiring: bool,
@@ -915,7 +916,7 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
         out matches Ok((watermark,row)) ==> row.is_none() && inspection.is_ok() && listener.is_ok()
             && claimed && configured.is_ok()
             && subscribed && actual_topic@ == expected_topic@ && requested == *old_id
-            && admission.permits(session)
+            && admission.permits(session) && hosted_mount_profile_invalidation::restart_device_matches(session,admission.device_session)
             && (recovery matches Ok(store) && store.roots@.contains_key(system)
             && (watermark matches Some((selected,floor)) ==> store.history@.contains_key(system)
             && selected == store.history@[system].0
@@ -953,11 +954,12 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
             -> (out: Result<(RecoveredWatermark,Option<u64>),u8>)
             requires selected == installed,
             ensures out.is_ok() == (subscribed && actual_topic@ == expected_topic@
-                && requested == *old_id && admission.permits(session)),
+                && requested == *old_id && admission.permits(session)
+                && hosted_mount_profile_invalidation::restart_device_matches(session,admission.device_session)),
                 out.is_ok() ==> out == Ok((selected.2,None)),
         {
             let Ok((mount_id,stamp,delivered)) = hosted_mount_profile_invalidation::route_retired_mount_event(
-                actual_topic,expected_topic,requested,&session,sequence,subscribed,wrong_route,
+                actual_topic,expected_topic,requested,&session,admission.device_session,sequence,subscribed,wrong_route,
             ) else { return Err(wrong_route); };
             assert(stamp == session && delivered == sequence);
             if mount_id != *old_id { return Err(wrong_route); }

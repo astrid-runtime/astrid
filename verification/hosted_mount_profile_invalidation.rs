@@ -234,15 +234,37 @@ pub(super) fn resolve_routed_profile_alias(
     )
 }
 
+pub(crate) open spec fn restart_device_matches(
+    session:super::RestartSession<'_>, observed:Option<(&str,&str,Option<u128>)>,
+) -> bool {
+    match observed {
+        Some((alias,key,generation)) => session.4@ == alias@
+            && (session.2 matches Some(stamped) && stamped@ == key@)
+            && session.3 == generation,
+        None => session.2.is_none() && session.3.is_none(),
+    }
+}
+
 /// Carry the request and host-selected metadata through the modeled subscription.
 pub(super) fn route_retired_mount_event<'a>(
     actual_topic: &'a str, expected_topic: &str, requested: u128,
-    session: &super::RestartSession<'a>, sequence: u64, subscribed: bool, wrong_route: u8,
+    session: &super::RestartSession<'a>, observed: Option<(&str,&str,Option<u128>)>, sequence: u64, subscribed: bool, wrong_route: u8,
 ) -> (out: Result<(u128,super::RestartSession<'a>,u64),u8>)
-    ensures out == if subscribed && actual_topic@ == expected_topic@ {
+    ensures out == if restart_device_matches(*session,observed) && subscribed && actual_topic@ == expected_topic@ {
         Ok((requested,*session,sequence))
     } else { Err(wrong_route) },
 {
+    crate::native_transport_identity::admit_ingress_device(
+        session.2.is_none() && session.3.is_none(),observed,
+        |device:&(&str,&str,Option<u128>)| -> (matched:bool)
+            ensures matched == restart_device_matches(*session,Some(*device)),
+        {
+            crate::native_transport_identity::matches_session(
+                session.4,session.2,session.3,device.0,device.1,device.2,
+            )
+        },
+        wrong_route,
+    )?;
     let envelope = crate::native_transport_identity::bind_ingress(
         (actual_topic,requested),session,
         |selected: &super::RestartSession<'a>| -> (stamp: super::RestartSession<'a>)

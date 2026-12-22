@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "native ingress accepts a stamped device without a session",
+            Path("crates/astrid-uplink/src/native/transport_identity.rs"),
+            lambda text: replace_once(
+                text,
+                "        None => if unstamped { Ok(None) } else { Err(denied) },\n    }\n}",
+                "        None => Ok(None),\n    }\n}",
+            ),
+        ),
+        (
             "native ingress leaves the envelope UID unstamped",
             Path("crates/astrid-uplink/src/native/transport_identity.rs"),
             lambda text: replace_once(

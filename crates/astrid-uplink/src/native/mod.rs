@@ -436,15 +436,13 @@ async fn publish_trusted_ingress(
     message: IpcMessage,
     device_session: Option<&DeviceSession>,
 ) -> Result<(), &'static str> {
-    let device_session = match (identity.device_stamp(), device_session) {
-        (stamp, Some(session))
-            if write_authority::matches_session(&identity.principal, stamp, session) =>
-        {
-            Some(session)
-        },
-        (stamp, None) if stamp == astrid_events::ipc::DeviceStamp::default() => None,
-        _ => return Err("runtime input delivery is unavailable"),
-    };
+    let stamp = identity.device_stamp();
+    let device_session = transport_identity::admit_ingress_device(
+        stamp == astrid_events::ipc::DeviceStamp::default(),
+        device_session,
+        |session| write_authority::matches_session(&identity.principal, stamp, session),
+        "runtime input delivery is unavailable",
+    )?;
     // Rebuild the envelope so every provenance field is host-derived. The
     // client controls only the allowlisted topic and payload.
     let origin = if identity.is_principal_verified() {

@@ -48,6 +48,27 @@ pub(super) fn stamp_ingress<U,K,G>(
     *generation = authority.generation;
 }
 
+/// An absent session is admissible only when no device identity was stamped.
+pub(super) fn admit_ingress_device<S,E,Matches>(
+    unstamped:bool, session:Option<S>, matches:Matches, denied:E,
+) -> (out:Result<Option<S>,E>)
+    where Matches:FnOnce(&S) -> bool,
+    requires session matches Some(selected) ==> matches.requires((&selected,)),
+    ensures match session {
+        Some(selected) => matches.ensures((&selected,),out.is_ok())
+            && (out.is_ok() ==> out == Ok(Some(selected)))
+            && (out.is_err() ==> out == Err(denied)),
+        None => out == if unstamped { Ok(None) } else { Err(denied) },
+    },
+{
+    match session {
+        Some(selected) => {
+            if matches(&selected) { Ok(Some(selected)) } else { Err(denied) }
+        }
+        None => if unstamped { Ok(None) } else { Err(denied) },
+    }
+}
+
 pub(super) fn same_uid(expected: &[u8; 32], observed: Option<&[u8; 32]>) -> (matches: bool)
     ensures matches == (observed matches Some(uid) && uid@ == expected@),
 {
