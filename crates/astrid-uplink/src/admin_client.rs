@@ -493,6 +493,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn native_revoke_reply_waits_for_every_fragment_before_decoding() {
+        use astrid_core::kernel_api::AdminRetirementReply;
         use astrid_core::storage_provider::StorageMountId;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -515,20 +516,24 @@ mod tests {
         };
         let requested: Value = serde_json::from_slice(&requested).unwrap();
         let id = requested["payload"]["request_id"].as_str().unwrap();
-        let payload = serde_json::to_value(AdminKernelResponse::for_request(
-            Some(id.to_owned()),
-            AdminResponseBody::Success(serde_json::json!({ "mount_id": mount_id })),
-        ))
-        .unwrap();
-        let bytes = serde_json::to_vec(&serde_json::json!({
-            "topic": topic,
-            "payload": { "type": "raw_json", "value": payload },
-        }))
-        .unwrap();
-        let mut wire = u32::try_from(bytes.len()).unwrap().to_be_bytes().to_vec();
-        wire.extend_from_slice(&bytes);
+        let payload = AdminRetirementReply {
+            response: AdminKernelResponse::for_request(
+                Some(id.to_owned()),
+                AdminResponseBody::Success(serde_json::json!({ "mount_id": mount_id })),
+            ),
+            self_retirement: None,
+        };
+        let message = IpcMessage::new(
+            topic,
+            IpcPayload::RawJson(serde_json::to_value(payload).unwrap()),
+            Uuid::nil(),
+        );
+        let mut bytes = Vec::new();
+        crate::native::write_message(&mut bytes, &message)
+            .await
+            .unwrap();
 
-        let (last, fragments) = wire.split_last().unwrap();
+        let (last, fragments) = bytes.split_last().unwrap();
         for byte in fragments {
             peer.write_all(std::slice::from_ref(byte)).await.unwrap();
             std::future::poll_fn(|cx| {
