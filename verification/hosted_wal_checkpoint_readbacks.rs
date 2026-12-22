@@ -69,4 +69,38 @@ fn release_matched_readbacks<M:crate::positional_read::Media,R,B>(
     )
 }
 
+/// Derive a descriptor's root bytes by scanning the reopened transaction,
+/// then compare those bytes with the prepared entry before accepting it.
+#[verifier::spinoff_prover]
+fn scan_matching_checkpoint_root<M:crate::positional_read::Media,H,F>(
+    stable:&SyncedWal<M>,prepared:&crate::root_transition::PreparedRoot<u64,RootState>,
+    chunk_size:usize,hash:H,checksum:Ghost<spec_fn(Seq<u8>)->[u8;32]>,
+    finish:F,digest:Ghost<spec_fn(Seq<u8>)->[u8;32]>,
+) -> (out:Option<Vec<u8>>)
+    where H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,F:FnOnce(&[u8])->[u8;32],
+    requires
+        forall|m:[u8;8],n:u64,p:&[u8]| #[trigger] hash.requires((m,n,p)),
+        forall|p:&[u8],v:[u8;32]| #[trigger] hash.ensures((physical::MAGIC,p.len() as u64,p),v)
+            ==> v==(checksum@)(p@),
+        forall|p:&[u8]| #[trigger] finish.requires((p,)),
+        forall|p:&[u8],v:[u8;32]| #[trigger] finish.ensures((p,),v) ==> v==(digest@)(p@),
+    ensures out matches Some(bytes) ==> {
+        let descriptor=stable.descriptor;
+        &&& descriptor.begin<descriptor.offset
+        &&& descriptor.offset as int+descriptor.length<=stable.media.image().len()
+        &&& bytes@==stable.media.image().subrange(descriptor.begin as int,descriptor.offset as int+descriptor.length)
+        &&& exists|rows:Seq<Record>,commit:Record,checked:CheckedMarker|
+            #[trigger] receipt(bytes@,0,u64::MAX,checksum@,digest@,bytes.len(),checked,rows,commit)
+            && checked.marker()==descriptor.marker
+            && rows.last().next as int==descriptor.offset as int-descriptor.begin
+            && selected(rows,WalRecordKind::Root).len()==1
+            && selected(rows,WalRecordKind::Root)[0].body@==prepared.binding().3@
+    },
+{
+    let (bytes,body,_)=scan_synced_wal(stable,chunk_size,hash,checksum,finish,digest)?;
+    if body.as_slice()!=prepared.journal().as_slice() { return None; }
+    assert(body@==prepared.binding().3@);
+    Some(bytes)
+}
+
 }

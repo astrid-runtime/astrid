@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "WAL readback ignores the prepared checkpoint journal",
+            Path("verification/hosted_wal_checkpoint_readbacks.rs"),
+            lambda text: replace_once(
+                text,
+                "body.as_slice()!=prepared.journal().as_slice()",
+                "body.as_slice()!=body.as_slice()",
+            ),
+        ),
+        (
             "WAL readback reuses the first transaction descriptor",
             Path("verification/hosted_wal_checkpoint_readbacks.rs"),
             lambda text: replace_once(
