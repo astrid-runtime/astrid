@@ -365,6 +365,7 @@ fn replay_exposes_exactly_the_completed_transactions_at_every_byte_cut() {
             stale.marker.counts.sequence += 1;
             assert!(!scanned.matches_replayed(Some(stale)), "prefix {end}");
         }
+        assert!(scanned.bind_replayed(last_replayed).is_ok(), "prefix {end}");
     }
 }
 

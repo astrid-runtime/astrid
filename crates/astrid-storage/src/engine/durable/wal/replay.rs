@@ -251,13 +251,11 @@ where
 
     // Resume at the committed boundary after the canonical file flushes below.
     // The writer discards any uncommitted tail and retains the committed prefix.
-    let scanned = scanner.into_scanned().map_err(durable_error)?;
-    if !scanned.matches_replayed(last_replayed) {
-        return Err(corrupt_wal(
-            "WAL resume frontier differs from the last replayed commit",
-        ));
-    }
-    let resume = scanned.into_buffered();
+    let resume = scanner
+        .into_scanned()
+        .and_then(|scanned| scanned.bind_replayed(last_replayed))
+        .map_err(durable_error)?
+        .into_buffered();
 
     // Preserve the committed WAL prefix while the canonical files are flushed.
     // A buffered volume WAL syncs the container before it trims an incomplete tail.
@@ -273,7 +271,12 @@ where
     // closures. It checkpoints this resumed writer only after every such
     // authority check succeeds, so a failed recovery keeps the WAL evidence
     // available for the next attempt.
-    prepared.finish(|resume| resume.into_writer(limits).map_err(durable_error))
+    prepared.finish(|resume| {
+        resume
+            .into_scanned()
+            .into_writer(limits)
+            .map_err(durable_error)
+    })
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]

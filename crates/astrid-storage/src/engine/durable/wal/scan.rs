@@ -29,6 +29,21 @@ pub(crate) struct ScannedWal<R, I, C, P> {
     _principal: PhantomData<P>,
 }
 
+/// A finished WAL whose resume boundary agrees with the replayed transaction.
+pub(super) struct ReplayedWal<R, I, C, P>(ScannedWal<R, I, C, P>);
+
+impl<I, C, P> ReplayedWal<super::super::File, I, C, P> {
+    pub(super) fn into_buffered(self) -> ReplayedWal<BufWriter<super::super::File>, I, C, P> {
+        ReplayedWal(self.0.into_buffered())
+    }
+}
+
+impl<R, I, C, P> ReplayedWal<R, I, C, P> {
+    pub(super) fn into_scanned(self) -> ScannedWal<R, I, C, P> {
+        self.0
+    }
+}
+
 impl<R, I, C, P> ScannedWal<R, I, C, P> {
     #[cfg(test)]
     pub(super) fn reader(&self) -> &R {
@@ -45,6 +60,18 @@ impl<R, I, C, P> ScannedWal<R, I, C, P> {
             Some(commit) => commit.matches_resume(offset.get(), sequence.map(WalSequence::get)),
             None => offset.get() == 0 && sequence.is_none(),
         }
+    }
+
+    pub(super) fn bind_replayed(
+        self,
+        last: Option<super::commit_wire::WalCommitDescriptor>,
+    ) -> Result<ReplayedWal<R, I, C, P>, WalError> {
+        if !self.matches_replayed(last) {
+            return Err(WalError::InvalidTransaction(
+                "WAL resume frontier differs from the last replayed commit",
+            ));
+        }
+        Ok(ReplayedWal(self))
     }
 
     pub(super) fn into_parts(self) -> (R, I, C, WalResumeState) {
