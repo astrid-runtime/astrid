@@ -605,6 +605,16 @@ def consumer_defects():
         Path("crates/astrid-uplink/src/frame_segments.rs"),
     )
     yield (
+        "sync dispatch passes a different completion to the client reader",
+        Path("verification/hosted_mount_sync_egress.rs"),
+        lambda source: replace_once(
+            source,
+            "        ensures written == result\n    { result };",
+            "        ensures written == result\n    { None };",
+        ),
+        Path("verification/hosted_mount_sync_egress.rs"),
+    )
+    yield (
         "sync client handoff loses the writer receipt",
         Path("verification/hosted_mount_sync_egress.rs"),
         lambda source: replace_once(
@@ -673,8 +683,8 @@ def consumer_defects():
         Path("verification/hosted_mount_sync_egress.rs"),
         lambda source: replace_once(
             source,
-            "    let observed = observe(receipt)?;",
-            "    let mut observed = observe(receipt)?;\n"
+            "    let Some(observed) = observe(receipt) else { return (None, Ghost(None)); };",
+            "    let Some(mut observed) = observe(receipt) else { return (None, Ghost(None)); };\n"
             "    observed.sequence ^= 1;",
         ),
         Path("verification/hosted_mount_sync_egress.rs"),
