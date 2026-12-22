@@ -331,7 +331,7 @@ fn sync_from_live_registry<Table, Observe, Lookup, Authorize, Complete>(
     alias: &u64, requester: Option<u64>, table: &Table, id: &u64,
     observe_alias: Observe, lookup: Lookup, authorize: Authorize, complete: Complete,
     guard: u64, live: bool, held_callback: u64, permit: Option<u64>,
-    authority: Result<(), u8>, checkpoint: Result<(), u8>,
+    authority: Result<(), u8>, checkpoint: Result<(), u8>, join_error: Option<u8>,
 ) -> (out: (Option<u64>, Option<Result<u64, u8>>))
     where Observe: FnOnce() -> Option<u64>,
         Lookup: FnOnce(&Table, &u64) -> Option<(u64, u64, u64, u64, u64)>,
@@ -352,10 +352,11 @@ fn sync_from_live_registry<Table, Observe, Lookup, Authorize, Complete>(
             && authority.is_ok() && checkpoint.is_ok() ==> complete.requires((&row.1,)),
     ensures
         out.0 == requester,
+        join_error matches Some(error) ==> (out.1.is_some() ==> out.1 == Some(Err(error))),
         out.1 matches Some(Ok(mount_id)) ==> {
             &&& aliases@.get(*alias) == requester
             &&& (requester matches Some(uid) ==> principals@.get(uid) == Some(*alias))
-            &&& mount_id == *id
+            &&& mount_id == *id && join_error.is_none()
             &&& authority.is_ok() && checkpoint.is_ok() && live
             &&& exists|row: (u64, u64, u64, u64, u64)|
                 #[trigger] lookup.ensures((table, id), Some(row))
@@ -370,6 +371,17 @@ fn sync_from_live_registry<Table, Observe, Lookup, Authorize, Complete>(
     let receipt = sync_selected_row(
         selection, guard, live, held_callback, permit, authority, checkpoint, complete,
     );
+    let receipt = match receipt {
+        Some(worker) => {
+            let joined = if let Some(error) = join_error { Err(error) } else { Ok(worker) };
+            Some(crate::mount_shutdown::finish_sync_join(
+                id, joined,
+                |error: u8| -> (refusal: u8) ensures refusal == error { error },
+                || -> (wrong_mount: u8) ensures wrong_mount == 255 { 255 },
+            ))
+        },
+        None => None,
+    };
     (audit_uid, receipt)
 }
 

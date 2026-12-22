@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "mount sync ignores scheduler failure after the worker ran",
+        Path("verification/hosted_mount_admission.rs"),
+        lambda source: replace_once(
+            source,
+            "let joined = if let Some(error) = join_error { Err(error) } else { Ok(worker) };",
+            "let joined = Ok(worker);",
+        ),
+        Path("verification/hosted_mount_admission.rs"),
+    )
+    yield (
         "mount sync acknowledges a receipt for a different mount",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
         lambda source: replace_once(
