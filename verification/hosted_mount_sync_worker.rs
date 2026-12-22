@@ -744,18 +744,22 @@ fn offer_sync_event_to_its_kernel_bus<Payload, Recipient, Bus, Guard, Receipt, S
 // The subscription returns the observed event itself. Native mount egress
 // then requires that event's kernel-bus stamp and exact connection owner.
 fn select_native_sync_reply<Payload, Match>(
-    observed: SyncSocketEvent<Payload>,
+    observed: SyncSocketEvent<Payload>, observed_topic: &[u8],
     configured: Option<u64>, connection_owner: u128, matches: Match,
 ) -> (selected: Option<SyncSocketEvent<Payload>>)
     where Match: FnOnce(&SyncSocketEvent<Payload>) -> bool,
     requires matches.requires((&observed,)),
     ensures selected matches Some(event) ==> event == observed
         && matches.ensures((&observed,), true)
+        && observed_topic@ == b"astrid.v1.admin.response.storage.mount.sync"@
         && configured.is_some() && observed.stamp == configured
         && observed.recipient.0 == Some(connection_owner),
 {
     let event = crate::bus_publication::matching_event(observed, matches)?;
-    let topic = b"astrid.v1.admin.response.storage.mount.sync";
+    let topic = observed_topic;
+    if topic != b"astrid.v1.admin.response.storage.mount.sync".as_slice() {
+        return None;
+    }
     let selected = crate::native_topic_policy::select_mount_reply(
         &event, Some(topic),
         |candidate: &SyncSocketEvent<Payload>| -> (authentic: bool)
@@ -782,7 +786,7 @@ fn select_native_sync_reply<Payload, Match>(
 fn enqueue_selected_sync_reply<Payload, Match>(
     queue: &mut crate::native_delivery_queue::DeliveryQueue<
         SyncSocketEvent<Payload>>,
-    observed: SyncSocketEvent<Payload>,
+    observed: SyncSocketEvent<Payload>, observed_topic: &[u8],
     configured: Option<u64>, connection_owner: u128, matches: Match,
     ahead: usize, charge: usize, slots: usize, budget: usize,
     schedule: &[bool],
@@ -792,11 +796,12 @@ fn enqueue_selected_sync_reply<Payload, Match>(
     requires old(queue).contents().len() == ahead, ahead < usize::MAX,
         matches.requires((&observed,)),
     ensures out matches Some(reply) ==> reply == observed
+        && observed_topic@ == b"astrid.v1.admin.response.storage.mount.sync"@
         && configured.is_some() && observed.stamp == configured
         && observed.recipient.0 == Some(connection_owner)
         && !final(queue).terminal(),
 {
-    let event = select_native_sync_reply(observed, configured, connection_owner, matches)?;
+    let event = select_native_sync_reply(observed, observed_topic, configured, connection_owner, matches)?;
     if !queue.enqueue(event, charge, slots, budget, false) {
         return None;
     }

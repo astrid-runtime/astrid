@@ -587,6 +587,18 @@ def consumer_defects():
         Path("verification/hosted_mount_sync_egress.rs"),
     )
     yield (
+        "native sync selection ignores the observed reply topic",
+        Path("verification/hosted_mount_sync_worker.rs"),
+        lambda source: replace_once(
+            source,
+            '    if topic != b"astrid.v1.admin.response.storage.mount.sync".as_slice() {\n'
+            "        return None;\n"
+            "    }\n",
+            "",
+        ),
+        Path("verification/hosted_mount_sync_worker.rs"),
+    )
+    yield (
         "native sync selection ignores the requesting connection owner",
         Path("verification/hosted_mount_sync_worker.rs"),
         lambda source: replace_once(

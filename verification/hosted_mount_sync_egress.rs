@@ -99,7 +99,7 @@ fn publish_serialized_sync_to_kernel_bus<Payload, Bus, Guard, Receipt, Error, En
 
 fn deliver_observed_sync_reply<Payload, Frame, Match, Project, Encode>(
     queue: &mut DeliveryQueue<SyncSocketEvent<Payload>>,
-    observed: SyncSocketEvent<Payload>, publisher: Option<u64>, owner: u128,
+    observed: SyncSocketEvent<Payload>, observed_topic: &[u8], publisher: Option<u64>, owner: u128,
     matches: Match, ahead: usize, charge: usize, slots: usize, budget: usize,
     schedule: &[bool], arrivals: Vec<(SyncSocketEvent<Payload>, usize, bool)>,
     captured: Option<&[u8; 32]>, current: Option<&[u8; 32]>, require_uid: bool,
@@ -113,7 +113,8 @@ fn deliver_observed_sync_reply<Payload, Frame, Match, Project, Encode>(
         forall|frame: Frame| #[trigger] project.ensures((&observed,), Ok(frame))
             ==> encode.requires((frame,)),
     ensures delivery matches Some((bytes, used, flushed)) ==>
-        !final(queue).terminal()
+        observed_topic@ == b"astrid.v1.admin.response.storage.mount.sync"@
+        && !final(queue).terminal()
         && publisher.is_some() && observed.stamp == publisher
         && observed.recipient.0 == Some(owner)
         && (match captured {
@@ -129,7 +130,7 @@ fn deliver_observed_sync_reply<Payload, Frame, Match, Project, Encode>(
         && flush_completed(flushes@, flushed as int),
 {
     let dequeued = enqueue_selected_sync_reply(
-        queue, observed, publisher, owner, matches, ahead, charge, slots, budget, schedule, arrivals,
+        queue, observed, observed_topic, publisher, owner, matches, ahead, charge, slots, budget, schedule, arrivals,
     )?;
     complete_dequeued_sync_reply(
         dequeued, owner, captured, current, require_uid, project, encode, writes, flushes,
