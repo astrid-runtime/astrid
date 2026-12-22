@@ -1,6 +1,7 @@
 //! Relate the native restart reply's bus subject to the client frame.
 
-use super::{RestartBusEvent,RestartReplyEvent,dequeue_restart_reply,write_dequeued_restart_reply,reply_delivery};
+use super::{RestartBusEvent,RestartReplyEvent,dequeue_restart_reply,write_dequeued_restart_reply,reply_delivery,restart_reply_for,RestartMountOperation};
+use super::super::RestartTerminalReply;
 use vstd::prelude::*;
 
 verus! {
@@ -168,6 +169,72 @@ pub(crate) fn write_and_read_restart_reply<'a,Payload,Bus,Guard,Receipt,Send,Obs
         assert(send.ensures((bus,frame),receipt));
     }
     Some(reply)
+}
+
+
+// Match the terminal refusal to the wire event before any transport operation.
+pub(crate) fn deliver_selected_restart_refusal<'a,Payload,Error,Serialize,Bus,Guard,Receipt,Send,Observe,Match,Encode,Decode>(
+    bus: &Bus, reply: RestartTerminalReply, route: (Option<u64>,u64,bool,Option<Guard>,u64),
+    Ghost(decoded): Ghost<Result<(RestartMountOperation,u128,Option<&str>),u8>>, Ghost(denied): Ghost<u8>,
+    serialize: Serialize, send: Send, observe: Observe, matches: Match, socket_owner: u128,
+    captured_uid: Option<&[u8;32]>, selection_uid: Option<&[u8;32]>, dequeue_uid: Option<&[u8;32]>,
+    current_uid: Option<&[u8;32]>, require_uid: bool,
+    queue: &mut crate::native_delivery_queue::DeliveryQueue<RestartBusEvent<Payload>>,
+    ahead: usize, charge: usize, slots: usize, budget: usize, schedule: &[bool],
+    arrivals: Vec<(RestartBusEvent<Payload>,usize,bool)>, encode: Encode,
+    writes: &[reply_delivery::MountWritePoll], flushes: &[reply_delivery::MountFlushPoll],
+    client_frame: &'a [u8], limit: usize, chunks: &[&[u8]], expected_id: &str, decode: Decode,
+) -> (out: Option<u8>)
+    where Send: FnOnce(&Bus,RestartBusEvent<Payload>) -> Receipt,
+        Observe: FnOnce(&Receipt) -> Option<RestartBusEvent<Payload>>,
+        Match: FnOnce(&RestartBusEvent<Payload>) -> bool,
+        Encode: FnOnce(&RestartBusEvent<Payload>) -> Option<Vec<u8>>,
+        Serialize: FnOnce((Option<String>,Result<u64,u8>,Option<()>)) -> Result<Payload,Error>,
+        Decode: FnOnce(&'a [u8]) -> Result<(&'a str,Option<&'a str>,u8),()>,
+    requires restart_reply_for(decoded,denied,reply),
+        decoded matches Ok((_,_,Some(id))) && id@ == expected_id@,
+        serialize.requires((reply.1,)), old(queue).contents().len() == ahead,
+        forall|queued: RestartBusEvent<Payload>| send.requires((bus,queued)),
+        forall|queued: &RestartBusEvent<Payload>| encode.requires((queued,)),
+        forall|body: &'a [u8]| decode.requires((body,)),
+        forall|queued: RestartBusEvent<Payload>,receipt: &Receipt|
+            #[trigger] send.ensures((bus,queued),*receipt) ==> observe.requires((receipt,)),
+        forall|queued: RestartBusEvent<Payload>,receipt: &Receipt,observed: RestartBusEvent<Payload>|
+            #[trigger] send.ensures((bus,queued),*receipt)
+                 && #[trigger] observe.ensures((receipt,),Some(observed))
+            ==> observed == queued && matches.requires((&observed,)),
+        forall|event: &RestartBusEvent<Payload>,bytes: Vec<u8>,body: &'a [u8],topic: &'a str,id: Option<&'a str>,reason: u8|
+            #[trigger] serialize.ensures((reply.1,),Ok(event.body.1))
+            && #[trigger] encode.ensures((event,),Some(bytes))
+            && #[trigger] decode.ensures((body,),Ok((topic,id,reason)))
+            && body@ == bytes@ ==> reason == denied,
+    ensures final(queue).terminal() ==> out.is_none(),
+        out matches Some(reason) ==> reason == denied
+            && reply.2.0 == Some(socket_owner) && route.0 == Some(route.1) && route.2 && route.3.is_some(),
+{
+    let (topic,envelope,recipient) = reply;
+    let payload = serialize(envelope).ok()?;
+    let (mut owner,mut uid) = (None,None);
+    crate::hosted_broker_reply::reply_recipient::stamp_reply_recipient(&mut owner,&mut uid,recipient);
+    let expected_topic = topic.as_str();
+    let event = (expected_topic.to_owned(),payload,(owner,uid));
+    let ghost serialized = event;
+    let reason = write_and_read_restart_reply(
+        bus,event,route,send,observe,matches,expected_topic,socket_owner,captured_uid,selection_uid,
+        dequeue_uid,current_uid,require_uid,queue,ahead,charge,slots,budget,schedule,arrivals,
+        encode,writes,flushes,client_frame,limit,chunks,expected_id,decode,
+    )?;
+    proof {
+        let (frame,bytes,body,topic,id) = choose|frame: RestartBusEvent<Payload>,bytes: Vec<u8>,
+            body: &'a [u8],topic: &'a str,id: Option<&'a str>|
+            #[trigger] encode.ensures((&frame,),Some(bytes))
+            && #[trigger] decode.ensures((body,),Ok((topic,id,reason)))
+            && frame.body == serialized && frame.body.2.0 == Some(socket_owner)
+            && body@ == bytes@;
+        assert(serialize.ensures((envelope,),Ok(frame.body.1)));
+        assert(reason == denied);
+    }
+    Some(reason)
 }
 
 }

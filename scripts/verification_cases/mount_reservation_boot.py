@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart wire delivery reports a different refusal reason",
+            Path("verification/hosted_mount_restart_wire.rs"),
+            lambda text: replace_once(
+                text,
+                "    Some(reason)\n}",
+                "    Some(0)\n}",
+            ),
+        ),
+        (
             "restart readback uses an unrelated completed write",
             Path("verification/hosted_mount_restart_wire.rs"),
             lambda text: replace_once(
