@@ -208,6 +208,58 @@ fn sealed_reply_keeps_the_unsent_frame<'a>(
     Some((remaining, status))
 }
 
+// Prove the same interleaving at any cursor position, including a partial
+// prefix. The count is admitted under the gate, then accounted for locally.
+fn seal_after_one_live_reply_segment<'a>(
+    cursor: storage_callback::ReplyCursor<'a>,
+    written: usize,
+    gate: &mut State,
+    deadline: &mut IdleDeadline<u64>,
+    cutoff: u64,
+    expires: u64,
+    now: u64,
+    denial: u64,
+    seal_before_accounting: bool,
+) -> (out: Option<(storage_callback::ReplyCursor<'a>, u64)>)
+    requires
+        !old(gate).parts().0,
+        old(deadline).monotonic == Some(cutoff),
+        old(deadline).epoch_secs == expires,
+        now <= expires,
+        0 < written <= cursor.offered_len(), cursor.remaining().len() > 0,
+    ensures
+        out matches Some((remaining, status))
+            && remaining.remaining() == cursor.remaining().skip(written as int)
+            && status == denial,
+        final(gate).parts() == (true, old(gate).parts().1),
+        final(deadline).monotonic == Some(cutoff),
+        final(deadline).epoch_secs == expires,
+{
+    let Some(offered) = cursor.next() else {
+        assert(false);
+        return None;
+    };
+    let count = live_lease_routes_one_result_bearing_poll(
+        gate, deadline, cutoff, expires, now,
+        || -> (accepted: u64)
+            requires written <= offered.len(),
+            ensures accepted == written,
+        { written as u64 },
+        denial,
+    );
+    if seal_before_accounting {
+        gate.close();
+    }
+    let Ok(remaining) = cursor.accept_write(count as usize) else {
+        assert(false);
+        return None;
+    };
+    if !seal_before_accounting {
+        gate.close();
+    }
+    Some((remaining, sealed_gate_withholds_mount_reply(gate, denial)))
+}
+
 // Both writes poll while live. Seal may interleave with local accounting
 // of the body count, but the next transport poll is denied either way.
 fn seal_after_live_prefix_and_body_write(
@@ -252,34 +304,11 @@ fn seal_after_live_prefix_and_body_write(
         return None;
     };
     assert(cursor.offered_len() == body@.len());
-    let Some(body_slice) = cursor.next() else {
+    let Some((cursor, status)) = seal_after_one_live_reply_segment(
+        cursor, 1, gate, deadline, cutoff, expires, now, denial, seal_before_accounting,
+    ) else {
         assert(false);
         return None;
-    };
-    assert(body_slice@ =~= body@);
-    let body_written = live_lease_routes_one_result_bearing_poll(
-        gate, deadline, cutoff, expires, now,
-        || -> (out: u64)
-            requires body_slice@ == body@, body_slice.len() > 1,
-            ensures out == 1,
-        { 1 },
-        denial,
-    );
-    let (cursor, status) = if seal_before_accounting {
-        gate.close();
-        let Some(result) =
-            sealed_reply_keeps_the_unsent_frame(cursor, body_written as usize, gate, denial) else {
-            assert(false);
-            return None;
-        };
-        result
-    } else {
-        let Ok(cursor) = cursor.accept_write(body_written as usize) else {
-            assert(false);
-            return None;
-        };
-        gate.close();
-        (cursor, sealed_gate_withholds_mount_reply(gate, denial))
     };
     assert(cursor.remaining() == body@.skip(1));
     Some((Ghost(cursor.remaining()), status))

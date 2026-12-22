@@ -284,8 +284,8 @@ def consumer_defects():
         Path("verification/hosted_mount_reply_expiry.rs"),
         lambda source: replace_once(
             source,
-            "sealed_reply_keeps_the_unsent_frame(cursor, body_written as usize, gate, denial) else {",
-            "sealed_reply_keeps_the_unsent_frame(cursor, 0, gate, denial) else {",
+            "let Ok(remaining) = cursor.accept_write(count as usize) else {",
+            "let Ok(remaining) = cursor.accept_write(0) else {",
         ),
     )
     yield (
