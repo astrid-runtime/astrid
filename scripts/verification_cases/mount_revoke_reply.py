@@ -179,8 +179,8 @@ def defects():
         Path("verification/hosted_mount_revoke_reply.rs"),
         lambda text: replace_once(
             text,
-            "    let envelope = wrap(request_id, body);",
-            "    let envelope = wrap(None, body);",
+            "    let envelope = crate::admin_request_route::wrap_terminal_reply(request_id, body, None, wrap);",
+            "    let envelope = crate::admin_request_route::wrap_terminal_reply(None, body, None, wrap);",
         ),
     )
     yield (

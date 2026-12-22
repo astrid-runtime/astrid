@@ -30,18 +30,18 @@ fn verify_explicit_mount_reply_receipt<Reply, Render, Refuse>(
 
 // Carry the checked management result into the same request-correlated
 // envelope that production sends to the serializer.
-fn correlate_explicit_mount_retirement_reply<Body, Envelope, Render, Refuse, Wrap>(
+fn correlate_explicit_mount_retirement_reply<'request, Body, Envelope, Render, Refuse, Wrap>(
     requested: u128, retired: Result<u128, String>, wrong_receipt: String,
-    request_id: Option<u64>, render: Render, refuse: Refuse, wrap: Wrap,
+    request_id: Option<&'request str>, render: Render, refuse: Refuse, wrap: Wrap,
 ) -> (envelope: Envelope)
     where Render: FnOnce(u128) -> Body, Refuse: FnOnce(String) -> Body,
-        Wrap: FnOnce(Option<u64>, Body) -> Envelope,
+        Wrap: FnOnce(Option<&'request str>, Body, Option<()>) -> Envelope,
     requires
         retired == Ok(requested) ==> render.requires((requested,)),
         retired matches Ok(id) && id != requested ==> refuse.requires((wrong_receipt,)),
         retired matches Err(error) ==> refuse.requires((error,)),
-        forall|body: Body| wrap.requires((request_id, body)),
-    ensures exists|body: Body| #[trigger] wrap.ensures((request_id, body), envelope)
+        forall|body: Body| wrap.requires((request_id, body, None)),
+    ensures exists|body: Body| #[trigger] wrap.ensures((request_id, body, None), envelope)
         && match retired {
             Ok(id) if id == requested => render.ensures((requested,), body),
             Ok(_) => refuse.ensures((wrong_receipt,), body),
@@ -49,29 +49,29 @@ fn correlate_explicit_mount_retirement_reply<Body, Envelope, Render, Refuse, Wra
         },
 {
     let body = verify_explicit_mount_reply_receipt(requested, retired, wrong_receipt, render, refuse);
-    let envelope = wrap(request_id, body);
+    let envelope = crate::admin_request_route::wrap_terminal_reply(request_id, body, None, wrap);
     proof {
-        assert(exists|rendered: Body| #[trigger] wrap.ensures((request_id, rendered), envelope)
+        assert(exists|rendered: Body| #[trigger] wrap.ensures((request_id, rendered, None), envelope)
             && match retired {
                 Ok(id) if id == requested => render.ensures((requested,), rendered),
                 Ok(_) => refuse.ensures((wrong_receipt,), rendered),
                 Err(error) => refuse.ensures((error,), rendered),
             }) by {
-            assert(wrap.ensures((request_id, body), envelope));
+            assert(wrap.ensures((request_id, body, None), envelope));
         }
     }
     envelope
 }
 
 // The bus offer carries the event constructed from this revoke's serialized envelope.
-fn publish_explicit_mount_retirement_reply<Body, Envelope, Payload, Recipient, Error, Bus, Guard, Receipt, Render, Refuse, Wrap, Encode, Make, Send>(
+fn publish_explicit_mount_retirement_reply<'request, Body, Envelope, Payload, Recipient, Error, Bus, Guard, Receipt, Render, Refuse, Wrap, Encode, Make, Send>(
     requested: u128, retired: Result<u128, String>, wrong_receipt: String,
-    request_id: Option<u64>, render: Render, refuse: Refuse, wrap: Wrap,
+    request_id: Option<&'request str>, render: Render, refuse: Refuse, wrap: Wrap,
     encode: Encode, make: Make, bus: &Bus, configured: Option<u64>, publisher: u64,
     public_transport: bool, guard: Option<Guard>, allocated_sequence: u64, send: Send,
 ) -> (sent: bool)
     where Render: FnOnce(u128) -> Body, Refuse: FnOnce(String) -> Body,
-        Wrap: FnOnce(Option<u64>, Body) -> Envelope,
+        Wrap: FnOnce(Option<&'request str>, Body, Option<()>) -> Envelope,
         Encode: FnOnce(Envelope) -> Result<Payload, Error>,
         Make: FnOnce(Payload) -> MountReplyEvent<Payload, Recipient>,
         Send: FnOnce(&Bus, MountReplyEvent<Payload, Recipient>) -> Receipt,
@@ -79,7 +79,7 @@ fn publish_explicit_mount_retirement_reply<Body, Envelope, Payload, Recipient, E
         retired == Ok(requested) ==> render.requires((requested,)),
         retired matches Ok(id) && id != requested ==> refuse.requires((wrong_receipt,)),
         retired matches Err(error) ==> refuse.requires((error,)),
-        forall|body: Body| wrap.requires((request_id, body)),
+        forall|body: Body| wrap.requires((request_id, body, None)),
         forall|value: Envelope| encode.requires((value,)),
         forall|payload: Payload| make.requires((payload,)),
         forall|event: MountReplyEvent<Payload, Recipient>| send.requires((bus, event)),
@@ -87,7 +87,7 @@ fn publish_explicit_mount_retirement_reply<Body, Envelope, Payload, Recipient, E
             #[trigger] make.ensures((payload,), event) ==> event.body == payload,
     ensures
         sent ==> exists|body: Body, envelope: Envelope, payload: Payload, event: MountReplyEvent<Payload, Recipient>|
-            #[trigger] wrap.ensures((request_id, body), envelope)
+            #[trigger] wrap.ensures((request_id, body, None), envelope)
             && #[trigger] encode.ensures((envelope,), Ok(payload))
             && #[trigger] make.ensures((payload,), event)
             && event.body == payload
@@ -99,7 +99,7 @@ fn publish_explicit_mount_retirement_reply<Body, Envelope, Payload, Recipient, E
                 Err(error) => refuse.ensures((error,), body),
             },
         !sent ==> exists|body: Body, envelope: Envelope, error: Error|
-            #[trigger] wrap.ensures((request_id, body), envelope)
+            #[trigger] wrap.ensures((request_id, body, None), envelope)
             && #[trigger] encode.ensures((envelope,), Err(error)),
 {
     let envelope = correlate_explicit_mount_retirement_reply(
@@ -132,7 +132,7 @@ fn publish_explicit_mount_retirement_reply<Body, Envelope, Payload, Recipient, E
     };
     let sent = crate::kernel_reply_serialization::publish_serialized_reply(envelope, encode, publish);
     proof {
-        let body = choose|body: Body| #[trigger] wrap.ensures((request_id, body), envelope)
+        let body = choose|body: Body| #[trigger] wrap.ensures((request_id, body, None), envelope)
             && match retired {
                 Ok(id) if id == requested => render.ensures((requested,), body),
                 Ok(_) => refuse.ensures((wrong_receipt,), body),
@@ -145,7 +145,7 @@ fn publish_explicit_mount_retirement_reply<Body, Envelope, Payload, Recipient, E
             let event = choose|event: MountReplyEvent<Payload, Recipient>| #[trigger] make.ensures((payload,), event)
                 && #[trigger] offer.ensures((event,), ());
             assert(exists|rendered: Body, framed: Envelope, value: Payload, offered: MountReplyEvent<Payload, Recipient>|
-                #[trigger] wrap.ensures((request_id, rendered), framed)
+                #[trigger] wrap.ensures((request_id, rendered, None), framed)
                 && #[trigger] encode.ensures((framed,), Ok(value))
                 && #[trigger] make.ensures((value,), offered)
                 && offered.body == value
@@ -156,7 +156,7 @@ fn publish_explicit_mount_retirement_reply<Body, Envelope, Payload, Recipient, E
                     Ok(_) => refuse.ensures((wrong_receipt,), rendered),
                     Err(error) => refuse.ensures((error,), rendered),
                 }) by {
-                assert(wrap.ensures((request_id, body), envelope));
+                assert(wrap.ensures((request_id, body, None), envelope));
                 assert(encode.ensures((envelope,), Ok(payload)));
                 assert(make.ensures((payload,), event) && offer.ensures((event,), ()));
                 if configured == Some(publisher) && public_transport && guard.is_some() {
@@ -166,9 +166,9 @@ fn publish_explicit_mount_retirement_reply<Body, Envelope, Payload, Recipient, E
         } else {
             let error = choose|error: Error| #[trigger] encode.ensures((envelope,), Err(error));
             assert(exists|rendered: Body, framed: Envelope, failure: Error|
-                #[trigger] wrap.ensures((request_id, rendered), framed)
+                #[trigger] wrap.ensures((request_id, rendered, None), framed)
                 && #[trigger] encode.ensures((framed,), Err(failure))) by {
-                assert(wrap.ensures((request_id, body), envelope));
+                assert(wrap.ensures((request_id, body, None), envelope));
                 assert(encode.ensures((envelope,), Err(error)));
             }
         }
