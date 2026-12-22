@@ -366,8 +366,7 @@ fn drains_selected_from_carried_lease(lease:&(u64,State,State)) -> (out:Option<u
 // Follow both drains through the exact registry observation and removal.
 pub(super) fn native_mount_revocation_receipt<I, V>(
     callbacks: &State, connections: &State, callback_matches: bool, connection_matches: bool,
-    endpoint_matches: bool,
-    id: I, lease: u64, listener: u64, exit: &Result<V, ()>, current: Option<u64>,
+    endpoint_matches: bool, id: I, lease: u64, listener: u64, exit: &Result<V, ()>, current: Option<u64>,
     drain_error: String, replaced: String, cleanup: Result<(), String>, removed: bool, absent: bool, removal_error: String,
 ) -> (receipt: Result<I, String>)
     ensures receipt == if callbacks.parts() != (true, 0usize) || connections.parts() != (true, 0usize)
@@ -375,24 +374,21 @@ pub(super) fn native_mount_revocation_receipt<I, V>(
         match current {
             None => Ok(id),
             Some(other) if other != lease => Err(replaced),
-            Some(_) => match cleanup {
-                Err(error) => Err(error),
-                Ok(()) => if removed && absent { Ok(id) } else { Err(removal_error) },
-            },
+            Some(_) if !cleanup.is_ok() => Err(cleanup->Err_0),
+            Some(_) if removed && absent => Ok(id),
+            Some(_) => Err(removal_error),
         }
     },
 {
     native_mount_revocation_receipt_under_guard(
         callbacks, connections, callback_matches, connection_matches, endpoint_matches,
-        id, lease, listener, exit, current, drain_error, replaced, cleanup, removed, absent, (removal_error.clone(), removal_error),
-        (lease, lease, String::new()),
+        id, lease, listener, exit, current, drain_error, replaced, cleanup, removed, absent,
+        (removal_error.clone(), removal_error), (lease, lease, String::new()),
     )
 }
-
 pub(super) fn native_mount_revocation_receipt_under_guard<I, V>(
     callbacks: &State, connections: &State, callback_matches: bool, connection_matches: bool,
-    endpoint_matches: bool,
-    id: I, lease: u64, listener: u64, exit: &Result<V, ()>, current: Option<u64>,
+    endpoint_matches: bool, id: I, lease: u64, listener: u64, exit: &Result<V, ()>, current: Option<u64>,
     drain_error: String, replaced: String, cleanup: Result<(), String>, removed: bool, absent: bool, removal_error: (String, String),
     registry_guard: (u64, u64, String),
 ) -> (receipt: Result<I, String>)
@@ -455,15 +451,13 @@ pub(super) fn acknowledged_mount_registry_cleanup<I>(
     ensures out == if registry_guard.0 != registry_guard.1 {Err(registry_guard.2)} else { match current {
         None => Ok(selected.0),
         Some(other) if other != selected.1 => Err(replaced),
-        Some(_) => match cleanup {
-            Err(error) => Err(error),
-            Ok(()) => if removed && absent {Ok(selected.0)} else {Err(removal_error)},
-        },
+        Some(_) if !cleanup.is_ok() => Err(cleanup->Err_0),
+        Some(_) if removed && absent => Ok(selected.0),
+        Some(_) => Err(removal_error),
     } },
 {
     acknowledged_mount_registry_cleanup_with_refusals(
-        selected,current,replaced,cleanup,removed,absent,
-        (removal_error.clone(),removal_error),registry_guard,
+        selected,current,replaced,cleanup,removed,absent,(removal_error.clone(),removal_error),registry_guard,
     )
 }
 
