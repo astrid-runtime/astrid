@@ -176,63 +176,8 @@ impl AdminClient {
                 },
             };
 
-            // Native RawJson replies embed the typed response directly in
-            // payload. Check the topic before decoding the admin response.
-            let raw =
-                match crate::admin_reply::decode_frame(&frame, serde_json::from_slice::<Value>) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        tracing::debug!(error = %e, "frame is not JSON, skipping");
-                        continue;
-                    },
-                };
-            let (topic, payload) = crate::admin_reply::frame_parts(
-                &raw,
-                |frame| frame.get("topic").and_then(Value::as_str),
-                |frame| frame.get("payload"),
-            );
-            let Some(payload) =
-                crate::admin_reply::matching_payload(want_response.as_str(), topic, payload)
-            else {
-                if topic == Some(want_response.as_str()) {
-                    tracing::warn!(topic = %want_response, "matched response missing payload");
-                } else {
-                    tracing::debug!(topic = ?topic, "ignoring non-matching message");
-                }
-                continue;
-            };
-            // Decode the bare native payload or its compatibility value.
-            let wrapped = crate::admin_reply::compatibility_value(
-                payload,
-                |payload| {
-                    payload
-                        .as_object()
-                        .is_some_and(|object| object.contains_key("type"))
-                },
-                |payload| payload.get("value"),
-            )
-            .cloned();
-            match crate::admin_reply::decode_payload_parts(
-                payload.clone(),
-                wrapped,
-                serde_json::from_value::<AdminKernelResponse>,
-                |response| (response.request_id, response.body),
-            ) {
-                Ok((echoed, body)) => {
-                    if let Some(body) =
-                        crate::admin_reply::select_body(&request_id, echoed.as_deref(), body)
-                    {
-                        return Ok(body);
-                    }
-                    tracing::debug!(
-                        echoed = ?echoed,
-                        expected = %request_id,
-                        "ignoring response with non-matching request_id"
-                    );
-                },
-                Err(e) => {
-                    tracing::warn!(error = %e, "failed to deserialize admin response");
-                },
+            if let Some(body) = decode_response_frame(&frame, &want_response, &request_id) {
+                return Ok(body);
             }
         }
     }
@@ -261,6 +206,70 @@ impl AdminClient {
         self.send_and_wait(topic, want_response, request_id, payload)
             .await
     }
+}
+
+pub(crate) fn decode_response_frame(
+    frame: &[u8],
+    want_response: &Topic,
+    request_id: &str,
+) -> Option<AdminResponseBody> {
+    // Native RawJson replies embed the typed response directly in
+    // payload. Check the topic before decoding the admin response.
+    let raw = match crate::admin_reply::decode_frame(frame, serde_json::from_slice::<Value>) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::debug!(error = %e, "frame is not JSON, skipping");
+            return None;
+        },
+    };
+    let (topic, payload) = crate::admin_reply::frame_parts(
+        &raw,
+        |frame| frame.get("topic").and_then(Value::as_str),
+        |frame| frame.get("payload"),
+    );
+    let Some(payload) =
+        crate::admin_reply::matching_payload(want_response.as_str(), topic, payload)
+    else {
+        if topic == Some(want_response.as_str()) {
+            tracing::warn!(topic = %want_response, "matched response missing payload");
+        } else {
+            tracing::debug!(topic = ?topic, "ignoring non-matching message");
+        }
+        return None;
+    };
+    // Decode the bare native payload or its compatibility value.
+    let wrapped = crate::admin_reply::compatibility_value(
+        payload,
+        |payload| {
+            payload
+                .as_object()
+                .is_some_and(|object| object.contains_key("type"))
+        },
+        |payload| payload.get("value"),
+    )
+    .cloned();
+    match crate::admin_reply::decode_payload_parts(
+        payload.clone(),
+        wrapped,
+        serde_json::from_value::<AdminKernelResponse>,
+        |response| (response.request_id, response.body),
+    ) {
+        Ok((echoed, body)) => {
+            if let Some(body) = crate::admin_reply::select_body(request_id, echoed.as_deref(), body)
+            {
+                return Some(body);
+            }
+            tracing::debug!(
+                echoed = ?echoed,
+                expected = %request_id,
+                "ignoring response with non-matching request_id"
+            );
+        },
+        Err(e) => {
+            tracing::warn!(error = %e, "failed to deserialize admin response");
+        },
+    }
+    None
 }
 
 /// Convert an [`AdminResponseBody`] into a `Result`, lifting `Error`

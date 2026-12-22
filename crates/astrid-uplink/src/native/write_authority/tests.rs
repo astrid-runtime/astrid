@@ -575,6 +575,7 @@ async fn guarded_mount_sync_wire_preserves_the_published_reply() {
         AdminResponseBody::Success(serde_json::json!({ "mount_id": mount_id })),
         AdminResponseBody::Error(format!("storage mount lease {mount_id} was not found")),
     ] {
+        let expected_body = serde_json::to_value(&body).unwrap();
         let request_id = "sync-\"\\é";
         let payload = serde_json::to_value(AdminRetirementReply {
             response: AdminKernelResponse::for_request(Some(request_id.to_owned()), body),
@@ -621,9 +622,13 @@ async fn guarded_mount_sync_wire_preserves_the_published_reply() {
                     "payload": payload,
                 })
             );
-            let decoded: AdminKernelResponse =
-                serde_json::from_value(wire["payload"].clone()).unwrap();
-            assert_eq!(decoded.request_id.as_deref(), Some(request_id));
+            let decoded = crate::admin_client::decode_response_frame(&bytes, &topic, request_id)
+                .expect("client accepts the correlated sync response");
+            assert_eq!(serde_json::to_value(decoded).unwrap(), expected_body);
+            assert!(
+                crate::admin_client::decode_response_frame(&bytes, &topic, "other-sync-request",)
+                    .is_none()
+            );
         };
         tokio::join!(send, receive);
     }
