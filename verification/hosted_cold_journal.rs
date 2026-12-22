@@ -16,10 +16,14 @@ impl<P> Row<P> {
         (self.key,self.prior,self.root)
     }
 
+    pub(crate) closed spec fn publication_address(self) -> (Seq<u8>,u64) {
+        (self.name,self.loc.offset)
+    }
+
     spec fn payload(self,scheme:root_wire::Scheme) -> Seq<u8> {
         journal::wire(self.name,scheme,self.prior,self.root)
     }
-    spec fn frames<H:Fn([u8;8],u64,&[u8])->[u8;32]>(self,image:Seq<u8>,scheme:root_wire::Scheme,limit:u64,hash:H) -> bool {
+    pub(crate) closed spec fn frames<H:Fn([u8;8],u64,&[u8])->[u8;32]>(self,image:Seq<u8>,scheme:root_wire::Scheme,limit:u64,hash:H) -> bool {
         let raw=self.payload(scheme);let at=self.loc.offset as int;
         &&& self.name.len()<u64::MAX && history::represents(self.root_wire,self.root)
         &&& match (self.prior_wire,self.prior) {(None,None)=>true,(Some(w),Some(r))=>history::represents(w,r),_=>false}

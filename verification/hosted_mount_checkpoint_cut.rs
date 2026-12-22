@@ -52,15 +52,20 @@ fn boot_watermark_after_checkpoint_cut<P,E,D,C,H>(
     Ghost(calls):Ghost<Seq<Call>>,Ghost(states):Ghost<Seq<Map<P,(RootState,u64)>>>,
     Ghost(table):Ghost<Map<P,(RootState,u64)>>,Ghost(transition):Ghost<int>,
     Ghost(values):Ghost<Map<RootState,Seq<u8>>>,Ghost(folded):Ghost<Seq<u8>>,
+    Ghost(publication):Ghost<crate::hosted_cold_journal::Row<P>>,
     namespace:u64,minimum:u64,
 ) -> (out:Result<(RootState,(u64,u64)),E>)
     where E:Copy,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8])->[u8;32],
     requires
         crate::hosted_journal_scan::reconstructs(calls,states,table,stable,accepted_end,limit,scheme,decode,recode,hash),
         0<=transition<=calls.len()<=transition+1,
-        states[transition].contains_key(owner),states[transition][owner].0==prior,
-        transition<calls.len() ==> states[transition+1]
-            ==states[transition].insert(owner,(replacement,calls[transition].0)),
+        transition==calls.len() ==> states[transition].contains_key(owner) && states[transition][owner].0==prior,
+        transition<calls.len() ==>
+            publication.binding()==(owner,Some(prior),replacement)
+            && publication.frames(stable,scheme,limit,hash)
+            && frame_scan::boundary(calls,transition as nat,0)==publication.publication_address().1
+            && (forall|b:&[u8],p:Option<P>| b@==publication.publication_address().0
+                && #[trigger] decode.ensures((b,),p) ==> p==Some(owner)),
         values.get(prior)==Some(folded),values.get(replacement)==Some(folded),
         selected==table[owner].0,
         point matches Ok((Some(root),Some(bytes))) ==>
@@ -74,6 +79,12 @@ fn boot_watermark_after_checkpoint_cut<P,E,D,C,H>(
         point matches Ok((observed,_)) ==> (observed!=Some(selected) ==> out==Err(mismatch)),
 {
     proof {
+        if transition<calls.len() {
+            crate::hosted_cold_journal::native_checkpoint::accepted_checkpoint_publication(
+                calls,states,table,stable,accepted_end,scheme,limit,decode,recode,hash,
+                publication,transition,owner,prior,replacement,
+            );
+        }
         selected_checkpoint_watermark_at_cut(
             owner,prior,replacement,stable,accepted_end,limit,scheme,decode,recode,hash,
             calls,states,table,transition,values,folded,namespace,minimum,

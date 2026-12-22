@@ -257,6 +257,30 @@ proof fn cold_scan_contains_prefix(
     }
 }
 
+/// At a complete checkpoint publication frame, the native scan updates
+/// exactly the owner named by the prepared journal transition.
+pub(crate) proof fn accepted_checkpoint_publication<P,D,C,H>(
+    calls:Seq<frame_scan::Call>,states:Seq<Map<P,(RootState,u64)>>,table:Map<P,(RootState,u64)>,
+    image:Seq<u8>,end:u64,scheme:root_wire::Scheme,limit:u64,decode:D,recode:C,hash:H,
+    row:Row<P>,index:int,owner:P,prior:RootState,replacement:RootState,
+)
+    where D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8])->[u8;32],
+    requires
+        crate::hosted_journal_scan::reconstructs(calls,states,table,image,end,limit,scheme,decode,recode,hash),
+        row.frames(image,scheme,limit,hash),row.binding()==(owner,Some(prior),replacement),
+        0<=index<calls.len(),frame_scan::boundary(calls,index as nat,0)==row.publication_address().1,
+        forall|b:&[u8],p:Option<P>| b@==row.publication_address().0 && #[trigger] decode.ensures((b,),p) ==> p==Some(owner),
+    ensures states[index].contains_key(owner),states[index][owner].0==prior,
+        states[index+1]==states[index].insert(owner,(replacement,calls[index].0)),
+{
+    let call=calls[index];
+    assert(call.0==row.loc.offset);
+    assert(frame_scan::authentic(image,call.0,call.1,frame::ROOT_MAGIC,frame::FRAME_VERSION,limit,hash));
+    frame_matches(row,image,call.1,scheme,limit,hash);
+    assert(journal_apply::step(call.1,call.0,scheme,states[index],states[index+1],decode,recode));
+    transition_step(row,states[index],states[index+1],scheme,decode,recode);
+}
+
 /// Bind the retained publication to the exact callback in the cold scan.
 #[verifier::spinoff_prover]
 proof fn find_acknowledged_transition<P,D,C,H,W>(
