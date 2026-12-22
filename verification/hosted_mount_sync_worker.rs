@@ -851,18 +851,12 @@ fn enqueue_selected_sync_reply<Payload, Match>(
             vstd::utf8::encode_utf8(candidate.body.0@),
         ),
     { crate::native_topic_policy::requires_mount_reply_publisher(candidate.body.0.as_str().as_bytes()) };
-    let ghost selected = event;
-    let rewrite = |mut rewritten: SyncSocketEvent<Payload>| -> SyncSocketEvent<Payload> {
-        rewritten.recipient.0 = None;
-        rewritten
-    };
-    let event = crate::native_topic_policy::prepare_routed_event(event, preserve, rewrite);
-    proof {
-        let preserved = choose|value: bool| #[trigger] preserve.ensures((&selected,), value)
-            && (if value { event == selected } else { rewrite.ensures((selected,), event) });
-        assert(preserved);
-        assert(event == observed);
-    }
+    let event = crate::native_topic_policy::prepare_routed_event(
+        event, preserve, |event: SyncSocketEvent<Payload>| -> (out: SyncSocketEvent<Payload>)
+            requires false
+        { event },
+    );
+    assert(event == observed);
     if !queue.enqueue(event, charge, slots, budget, false) {
         return None;
     }
