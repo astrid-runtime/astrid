@@ -76,10 +76,8 @@ pub(super) fn select_mount_reply<'a,E,Provenance>(
         !(topic matches Some(name) && requires_mount_reply_publisher_spec(name@))
             ==> out == Some(event),
 {
-    if let Some(name) = topic {
-        if !admits_mount_reply(event,name,provenance) { return None; }
-    }
-    Some(event)
+    let Some(name) = topic else { return Some(event); };
+    if admits_mount_reply(event,name,provenance) { Some(event) } else { None }
 }
 
 /// Mount replies use the connection owner, regardless of any active turn.
