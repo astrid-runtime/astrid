@@ -319,6 +319,22 @@ pub(crate) fn decode_mount_watermark_observation<E>(
     }
 }
 
+/// Accept the startup observation only at the selected durable System root.
+pub(super) fn require_recovered_root<W,E>(
+    expected: Option<crate::storage_model::RootState>,
+    observation: (Option<crate::storage_model::RootState>,Option<W>),
+    mismatch: E,
+) -> (out: Result<(Option<crate::storage_model::RootState>,Option<W>),E>)
+    ensures out == if expected == observation.0 { Ok(observation) } else { Err(mismatch) },
+{
+    let same = match (expected,observation.0) {
+        (Some(expected),Some(observed)) => expected.same(observed),
+        (None,None) => true,
+        _ => false,
+    };
+    if same { Ok(observation) } else { Err(mismatch) }
+}
+
 /// Decode the row returned by the same point read as its root.
 pub(super) fn decode_rooted_observation<R,W,E,Decode>(
     point:Result<(Option<R>,Option<Vec<u8>>),E>,missing_root:E,decode:Decode,

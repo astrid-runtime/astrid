@@ -12,10 +12,10 @@ def defects():
             Path("verification/hosted_mount_registry.rs"),
             lambda text: replace_once(
                 text,
-                "    if !crate::hot_lookup::same_root(selected,Some(installed)) {return Err(254);}\n"
+                "    let (_,floor) = crate::mount_watermark_codec::require_recovered_root(Some(installed),(selected,floor),254u8)?;\n"
                 "    let Some(floor) = floor else {\n",
                 "    if floor.is_none() { return Ok(None); }\n"
-                "    if !crate::hot_lookup::same_root(selected,Some(installed)) {return Err(254);}\n"
+                "    let (_,floor) = crate::mount_watermark_codec::require_recovered_root(Some(installed),(selected,floor),254u8)?;\n"
                 "    let Some(floor) = floor else {\n",
             ),
         ),

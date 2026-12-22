@@ -102,7 +102,19 @@ impl RuntimePrincipalStore {
         Option<crate::storage_model::RootState>,
         Option<MountWatermark>,
     )> {
-        self.read_rooted_mount_watermark().await
+        let engine = self.engine.clone();
+        let expected = tokio::task::spawn_blocking(move || engine.root(&super::StateOwner::System))
+            .await
+            .map_err(|error| StorageError::Internal(format!("read startup System root: {error}")))?
+            .map_err(|error| {
+                StorageError::Internal(format!("recover startup System root: {error}"))
+            })?;
+        let observed = self.read_rooted_mount_watermark().await?;
+        codec::require_recovered_root(
+            expected,
+            observed,
+            StorageError::Internal("System root changed during startup watermark read".to_owned()),
+        )
     }
 
     /// Read the row from the same captured System header used to report its root.

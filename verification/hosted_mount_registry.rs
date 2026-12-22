@@ -439,7 +439,7 @@ fn boot_watermark_from_captured_owner_point<H,Capture,Root,Read>(
             },
         {crate::mount_watermark_codec::decode_mount_watermark_observation(Ok(row),253u8)},
     )?;
-    if !crate::hot_lookup::same_root(selected,Some(installed)) {return Err(254);}
+    let (_,floor) = crate::mount_watermark_codec::require_recovered_root(Some(installed),(selected,floor),254u8)?;
     let Some(floor) = floor else {
         proof {
             assert(observed == Ok((Some(installed),None)));
