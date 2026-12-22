@@ -155,8 +155,8 @@ def defects():
             Path("verification/hosted_mount_cold_header.rs"),
             lambda text: replace_once(
                 text,
-                "    ColdMountHeader { root, component, tree: projection.tree, boundary, overlay: &projection.overlay }",
-                "    ColdMountHeader { root, component, tree: Some(component), boundary, overlay: &projection.overlay }",
+                "    ColdMountHeader { root, component, tree: point.tree, boundary: point.boundary, overlay: point.overlay }",
+                "    ColdMountHeader { root, component, tree: Some(component), boundary: point.boundary, overlay: point.overlay }",
             ),
         ),
         (

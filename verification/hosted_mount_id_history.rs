@@ -903,7 +903,7 @@ fn recovered_management_lookup<M,H,I>(
         &system, component, chain, roots, version, chunked, crate::composite_validation::check, chunk, load,
     );
     let (projection, _) = retain_replayed_projection(replayed, replay_error)?;
-    let captured = capture_replayed_mount_header(selected_root, component, &projection);
+    let captured = capture_replayed_mount_header(selected_root, component, projection);
     let point = read_captured_cold_mount_watermark(
         system, &captured, key.as_slice(), roots, version, chunked, crate::composite_validation::check,
         chunk, load, checkpoint_error, missing_root.clone(),
@@ -917,17 +917,17 @@ fn recovered_management_lookup<M,H,I>(
         if result.is_ok() {
             assert(point matches Ok((_,Some(bytes))) && decoded_mount_watermark(bytes@) == Some((namespace,recovered)));
             let bytes = point->Ok_0.1->Some_0;
-            if projection.overlay.value_at(key@).is_none() {
+            if captured.overlay.value_at(key@).is_none() {
                 crate::hosted_mount_cold_header::forget_chunk_adapter(
-                    roots,projection.tree->Some_0,key@,version,chunked,crate::composite_validation::check,chunk,maximum,bytes,
+                    roots,captured.tree->Some_0,key@,version,chunked,crate::composite_validation::check,chunk,maximum,bytes,
                 );
             }
             assert(crate::hosted_mount_cold_header::retained_projection_chain(roots,version,crate::composite_validation::refusal,chain,end));
-            assert(projection.overlay.presence(key@) ==
+            assert(captured.overlay.presence(key@) ==
                 crate::projection_recovery::after_chain(chain.newest_first@,chain.newest_first@.len() as nat,key@));
             record_recovered_management_witness(
                 roots,system,recovered_root,index@,version,chunked,maximum,namespace,recovered,
-                state,component,chain,end,projection.overlay,bytes,result,missing,revoke_missing,
+                state,component,chain,end,captured.overlay,bytes,result,missing,revoke_missing,
             );
         }
     }

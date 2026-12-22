@@ -3,12 +3,12 @@ use vstd::prelude::*;
 use crate::hosted_mount_checkpoint_path::{prove_retained_slot_path, retained_slot_path};
 
 verus! {
-pub(super) struct ColdMountHeader<'a> {
+pub(super) struct ColdMountHeader {
     pub(super) root: crate::RootState,
     pub(super) component: crate::ObjectId,
     pub(super) tree: Option<crate::ObjectId>,
     pub(super) boundary: Option<Option<crate::ObjectId>>,
-    pub(super) overlay: &'a crate::overlay::OverlayMap,
+    pub(super) overlay: crate::overlay::OverlayMap,
 }
 
 pub(super) open spec fn retained_projection_read<Check>(
@@ -268,22 +268,21 @@ pub(super) fn retain_replayed_projection<T,E>(result: Result<T,E>, replay_error:
     }
 }
 
-pub(super) fn capture_replayed_mount_header<'a>(
+pub(super) fn capture_replayed_mount_header(
     root: crate::RootState, component: crate::ObjectId,
-    projection: &'a crate::memo_projection::Projection<Option<crate::ObjectId>>,
-) -> (out: ColdMountHeader<'a>)
+    projection: crate::memo_projection::Projection<Option<crate::ObjectId>>,
+) -> (out: ColdMountHeader)
     requires projection.head == Some(component),
     ensures out.root == root, out.component == component, out.tree == projection.tree,
-        out.overlay == &projection.overlay,
+        out.overlay == projection.overlay,
         out.boundary == if projection.boundary == Some(projection.tree) { projection.boundary } else { None },
 {
-    let boundary = crate::related_selection::checkpoint_certificate(
-        projection.tree,projection.boundary,
+    let point = projection.into_point_projection(
         |certificate: &Option<crate::ObjectId>| -> (tree: Option<crate::ObjectId>)
             ensures tree == *certificate,
         { *certificate },
     );
-    ColdMountHeader { root, component, tree: projection.tree, boundary, overlay: &projection.overlay }
+    ColdMountHeader { root, component, tree: point.tree, boundary: point.boundary, overlay: point.overlay }
 }
 
 pub(super) open spec fn retained_page_decode<F>(
@@ -732,7 +731,7 @@ fn read_mount_checkpoint<'a,T,Read>(
 }
 
 pub(super) fn read_cold_projected_watermark<'a,F,Chunk,Load>(
-    header: &'a ColdMountHeader<'a>, key: &[u8],
+    header: &'a ColdMountHeader, key: &[u8],
     recovered: &crate::hosted_recovered_roots::Loaded<u64>,
     version: crate::ObjectFormatVersion, chunked: crate::ObjectFormatVersion,
     validate: F, chunk: Chunk, load: Load, checkpoint_error: String,
@@ -760,11 +759,11 @@ pub(super) fn read_cold_projected_watermark<'a,F,Chunk,Load>(
         },
     },
 {
-    let select_overlay = |captured: &'a ColdMountHeader<'a>| -> (rows: &'a crate::overlay::OverlayMap)
+    let select_overlay = |captured: &'a ColdMountHeader| -> (rows: &'a crate::overlay::OverlayMap)
         requires captured == header,
-        ensures rows == header.overlay,
-    { captured.overlay };
-    let checkpoint = |captured: &'a ColdMountHeader<'a>, address: &[u8]|
+        ensures rows == &header.overlay,
+    { &captured.overlay };
+    let checkpoint = |captured: &'a ColdMountHeader, address: &[u8]|
         -> (out: Result<Option<Vec<u8>>, String>)
         requires captured == header, address@ == crate::hosted_mount_generation::mount_watermark_address(),
             vstd::std_specs::btree::btree_map_inv(&recovered.records),
@@ -804,14 +803,14 @@ pub(super) fn read_cold_projected_watermark<'a,F,Chunk,Load>(
                 Some(None) => observed == Ok(None),
                 Some(Some(value)) => observed matches Ok(Some(bytes)) && bytes@ == value@,
             };
-        assert(rows == header.overlay);
+        assert(rows == &header.overlay);
     }
     observed
 }
 
 /// Check owner capture before reading the replayed startup watermark.
 pub(super) fn read_captured_cold_mount_watermark<'a,F,Chunk,Load>(
-    system: u64, header: &'a ColdMountHeader<'a>, key: &[u8],
+    system: u64, header: &'a ColdMountHeader, key: &[u8],
     recovered: &crate::hosted_recovered_roots::Loaded<u64>,
     version: crate::ObjectFormatVersion, chunked: crate::ObjectFormatVersion,
     validate: F, chunk: Chunk, load: Load, checkpoint_error: String, missing_root: String,
@@ -841,7 +840,7 @@ pub(super) fn read_captured_cold_mount_watermark<'a,F,Chunk,Load>(
                     && retained_checkpoint_bytes(recovered,header.tree->Some_0,key@,version,chunked,validate,chunk,bytes)),
         },
 {
-    let capture = |owner: u64| -> (out: Result<&'a ColdMountHeader<'a>,String>)
+    let capture = |owner: u64| -> (out: Result<&'a ColdMountHeader,String>)
         requires owner == system,
             vstd::std_specs::btree::btree_map_inv(&recovered.roots),
             vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
@@ -857,9 +856,9 @@ pub(super) fn read_captured_cold_mount_watermark<'a,F,Chunk,Load>(
                 recovered,principal,Ok(&recovered.roots),
             )
         };
-        let empty = |_:u64| -> (out:Option<&'a ColdMountHeader<'a>>) ensures out.is_none(), {None};
+        let empty = |_:u64| -> (out:Option<&'a ColdMountHeader>) ensures out.is_none(), {None};
         let decode = |_:u64, selected:crate::RootState, _:()|
-            -> (out:Result<Option<&'a ColdMountHeader<'a>>,String>)
+            -> (out:Result<Option<&'a ColdMountHeader>,String>)
             ensures (selected == header.root) ==> out == Ok(Some(header)),
                 !(selected == header.root) ==> out == Err(missing_root),
         {
@@ -881,10 +880,10 @@ pub(super) fn read_captured_cold_mount_watermark<'a,F,Chunk,Load>(
         }
         captured?.ok_or(missing_root)
     };
-    let root = |captured: &&ColdMountHeader<'a>| -> (out: Option<crate::RootState>)
+    let root = |captured: &&ColdMountHeader| -> (out: Option<crate::RootState>)
         ensures out == Some(captured.root),
     { Some(captured.root) };
-    let read = |captured: &&'a ColdMountHeader<'a>, address: &[u8]|
+    let read = |captured: &&'a ColdMountHeader, address: &[u8]|
         -> (out: Result<Option<Vec<u8>>,String>)
         requires *captured == header, address@ == key@,
             vstd::std_specs::btree::btree_map_inv(&recovered.records),
@@ -908,7 +907,7 @@ pub(super) fn read_captured_cold_mount_watermark<'a,F,Chunk,Load>(
     let observed = crate::hot_lookup::read_captured_point(system,key,capture,root,read);
     proof {
         if let Ok((selected,row)) = &observed {
-            let witness = choose|captured: &&'a ColdMountHeader<'a>|
+            let witness = choose|captured: &&'a ColdMountHeader|
                 #[trigger] capture.ensures((system,),Ok(*captured))
                 && root.ensures((captured,),*selected)
                 && read.ensures((captured,key),Ok(*row));
