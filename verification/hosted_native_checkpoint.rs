@@ -281,6 +281,62 @@ pub(crate) proof fn accepted_checkpoint_publication<P,D,C,H>(
     transition_step(row,states[index],states[index+1],scheme,decode,recode);
 }
 
+/// A fully retained checkpoint frame ending at the accepted byte boundary
+/// is the final scanner callback, at the prepared publication offset.
+#[verifier::spinoff_prover]
+pub(crate) proof fn final_checkpoint_publication<P,H>(
+    calls:Seq<frame_scan::Call>,image:Seq<u8>,end:u64,scheme:root_wire::Scheme,
+    limit:u64,hash:H,row:Row<P>,
+)
+    where H:Fn([u8;8],u64,&[u8])->[u8;32],
+    requires frame_scan::traversed(calls,0,end as int,image,frame::ROOT_MAGIC,frame::FRAME_VERSION,limit,hash),
+        row.frames(image,scheme,limit,hash),row.publication_end()==end,
+        forall|i:int| 0<=i<calls.len() && (#[trigger] calls[i]).0<row.publication_address().1
+            ==> frame_scan::boundary(calls,(i+1) as nat,0)<=row.publication_address().1,
+    ensures calls.len()>0,
+        frame_scan::boundary(calls,(calls.len()-1) as nat,0)==row.publication_address().1,
+{
+    let start=row.loc.offset;
+    let body=row.payload(scheme);
+    assert(end as int==start as int+52+body.len());
+    assert(frame_scan::authentic(image,start,body,frame::ROOT_MAGIC,frame::FRAME_VERSION,limit,hash));
+    let at=checkpoint_frame_boundary(calls,image,end,scheme,limit,hash,start,body,calls.len());
+    assert(frame_scan::boundary(calls,at+1,0)==end);
+    if at+1<calls.len() {
+        let next=calls[(at+1) as int];
+        assert(next.0==end);
+        crate::hosted_journal_scan::within(calls,at+2,calls.len());
+        assert(false);
+    }
+}
+
+proof fn checkpoint_frame_boundary<H:Fn([u8;8],u64,&[u8])->[u8;32]>(
+    calls:Seq<frame_scan::Call>,image:Seq<u8>,end:u64,scheme:root_wire::Scheme,limit:u64,hash:H,
+    start:u64,body:Seq<u8>,n:nat,
+) -> (index:nat)
+    requires frame_scan::traversed(calls,0,end as int,image,frame::ROOT_MAGIC,frame::FRAME_VERSION,limit,hash),
+        n<=calls.len(),start<frame_scan::boundary(calls,n,0),
+        frame_scan::authentic(image,start,body,frame::ROOT_MAGIC,frame::FRAME_VERSION,limit,hash),
+        // The writer supplies the previous checkpoint boundary. No accepted
+        // callback spans across it.
+        forall|i:int| 0<=i<calls.len() && (#[trigger] calls[i]).0<start
+            ==> frame_scan::boundary(calls,(i+1) as nat,0)<=start,
+    ensures index<n,frame_scan::boundary(calls,index,0)==start,calls[index as int].1==body,
+    decreases n,
+{
+    assert(n>0);
+    let i=(n-1) as nat;
+    let call=calls[i as int];
+    assert(call.0==frame_scan::boundary(calls,i,0));
+    if start<call.0 {
+        checkpoint_frame_boundary(calls,image,end,scheme,limit,hash,start,body,i)
+    } else {
+        assert(call.0==start);
+        same_frame_body(image,start,call.1,body,limit,hash);
+        i
+    }
+}
+
 /// Bind the retained publication to the exact callback in the cold scan.
 #[verifier::spinoff_prover]
 proof fn find_acknowledged_transition<P,D,C,H,W>(

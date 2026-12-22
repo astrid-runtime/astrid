@@ -20,6 +20,10 @@ impl<P> Row<P> {
         (self.name,self.loc.offset)
     }
 
+    pub(crate) closed spec fn publication_end(self) -> int {
+        self.loc.offset as int+52+self.loc.payload_len
+    }
+
     spec fn payload(self,scheme:root_wire::Scheme) -> Seq<u8> {
         journal::wire(self.name,scheme,self.prior,self.root)
     }

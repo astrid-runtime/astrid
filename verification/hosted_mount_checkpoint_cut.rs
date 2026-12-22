@@ -50,7 +50,6 @@ fn boot_watermark_after_checkpoint_cut<P:Ord,E,D,C,H>(
     point:Result<(Option<RootState>,Option<Vec<u8>>),E>,mismatch:E,malformed:E,
     Ghost(stable):Ghost<Seq<u8>>,accepted_end:u64,limit:u64,scheme:root_wire::Scheme,
     decode:D,recode:C,hash:H,
-    Ghost(transition):Ghost<int>,
     Ghost(values):Ghost<Map<RootState,Seq<u8>>>,Ghost(folded):Ghost<Seq<u8>>,
     Ghost(publication):Ghost<crate::hosted_cold_journal::Row<P>>,
     namespace:u64,minimum:u64,
@@ -61,18 +60,19 @@ fn boot_watermark_after_checkpoint_cut<P:Ord,E,D,C,H>(
         vstd::laws_cmp::obeys_cmp::<P>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<P>(),
         recovered@.contains_key(*owner),
         crate::hosted_journal_scan::recovered(recovered@,stable,accepted_end,limit,scheme,decode,recode,hash),
-        forall|calls:Seq<Call>,states:Seq<Map<P,(RootState,u64)>>|
+        accepted_end==publication.publication_address().1 || accepted_end==publication.publication_end(),
+        accepted_end==publication.publication_address().1 ==>
+            recovered@.contains_key(*owner) && recovered@[*owner].0==prior,
+        accepted_end==publication.publication_end() ==>
+            publication.binding()==(*owner,Some(prior),replacement)
+            && publication.frames(stable,scheme,limit,hash)
+            && (forall|b:&[u8],p:Option<P>| b@==publication.publication_address().0
+                && #[trigger] decode.ensures((b,),p) ==> p==Some(*owner)),
+        forall|calls:Seq<Call>,states:Seq<Map<P,(RootState,u64)>>,i:int|
             #[trigger] crate::hosted_journal_scan::reconstructs(
-                calls,states,recovered@,stable,accepted_end,limit,scheme,decode,recode,hash) ==> {
-                &&& 0<=transition<=calls.len()<=transition+1
-                &&& (transition==calls.len() ==> states[transition].contains_key(*owner) && states[transition][*owner].0==prior)
-                &&& (transition<calls.len() ==>
-                    publication.binding()==(*owner,Some(prior),replacement)
-                    && publication.frames(stable,scheme,limit,hash)
-                    && frame_scan::boundary(calls,transition as nat,0)==publication.publication_address().1
-                    && (forall|b:&[u8],p:Option<P>| b@==publication.publication_address().0
-                        && #[trigger] decode.ensures((b,),p) ==> p==Some(*owner)))
-            },
+                calls,states,recovered@,stable,accepted_end,limit,scheme,decode,recode,hash)
+            && 0<=i<calls.len() && (#[trigger] calls[i]).0<publication.publication_address().1
+            ==> frame_scan::boundary(calls,(i+1) as nat,0)<=publication.publication_address().1,
         values.get(prior)==Some(folded),values.get(replacement)==Some(folded),
         point matches Ok((Some(root),Some(bytes))) ==>
             ((root==prior || root==replacement) ==> bytes@==values[root]),
@@ -80,7 +80,7 @@ fn boot_watermark_after_checkpoint_cut<P:Ord,E,D,C,H>(
             && ns==namespace && minimum<=sequence,
     ensures
         out matches Ok((root,(ns,sequence))) ==> root==recovered@[*owner].0 && ns==namespace && minimum<=sequence
-            && (root==prior || root==replacement)
+            && root==(if accepted_end==publication.publication_address().1 {prior} else {replacement})
             && crate::mount_watermark_codec::decoded_mount_watermark(folded)==Some((ns,sequence)),
         point matches Ok((observed,_)) ==> (observed!=Some(recovered@[*owner].0) ==> out==Err(mismatch)),
 {
@@ -88,6 +88,14 @@ fn boot_watermark_after_checkpoint_cut<P:Ord,E,D,C,H>(
         let (calls,states)=crate::hosted_journal_scan::successful_trace(
             recovered@,stable,accepted_end,limit,scheme,decode,recode,hash,
         );
+        let transition=if accepted_end==publication.publication_address().1 {
+            calls.len() as int
+        } else {
+            crate::hosted_cold_journal::native_checkpoint::final_checkpoint_publication(
+                calls,stable,accepted_end,scheme,limit,hash,publication,
+            );
+            (calls.len()-1) as int
+        };
         if transition<calls.len() {
             crate::hosted_cold_journal::native_checkpoint::accepted_checkpoint_publication(
                 calls,states,recovered@,stable,accepted_end,scheme,limit,decode,recode,hash,
