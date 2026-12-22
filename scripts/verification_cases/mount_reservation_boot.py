@@ -17,6 +17,15 @@ def defects():
             ),
         ),
         (
+            "WAL restart captures a different owner after pinning the memo",
+            Path("verification/hosted_wal_mount_startup.rs"),
+            lambda text: replace_once(
+                text,
+                "crate::root_transition::read_guarded(key,Ok(&installed),",
+                "crate::root_transition::read_guarded(&0,Ok(&installed),",
+            ),
+        ),
+        (
             "fresh startup refuses an empty System store with no watermark",
             Path("verification/hosted_mount_startup_watermark.rs"),
             lambda text: replace_once(

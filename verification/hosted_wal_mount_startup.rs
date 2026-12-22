@@ -122,9 +122,9 @@ impl ReplayedMountStartup {
     {
         let roots=crate::journal_closure::project(history,candidate).ok_or(corrupt)?;
         assert(roots@.get(system)==Some(self.root));
-        acquire(&roots)?;
-        assert(acquire.ensures((&roots,),Ok(())));
-        let acquired=Ok(&roots);
+        let (installed,())=crate::root_transition::install_open_roots(roots,acquire)?;
+        assert(acquire.ensures((&installed,),Ok(())));
+        let acquired=Ok(&installed);
         let ghost expected=self.root;
         let selected=crate::root_transition::read_guarded(&system,acquired,
             |installed:&BTreeMap<u64,RootState>,key:&u64| -> (root:Option<RootState>)
@@ -134,9 +134,11 @@ impl ReplayedMountStartup {
             { crate::root_transition::published(installed,key) },
         )?;
         assert(selected==Some(self.root));
-        assert(acquire.ensures((&roots,),Ok(())));
+        assert(installed@.get(system)==selected);
         assert(exists|map:&BTreeMap<u64,RootState>| acquire.ensures((map,),Ok(()))
-            && map@==history@.map_values(|entry:(RootState,u64)|entry.0));
+            && map@==history@.map_values(|entry:(RootState,u64)|entry.0)) by {
+            assert(acquire.ensures((&installed,),Ok(())));
+        }
         let capture=|owner:u64| -> (result:Result<H,E>)
             requires owner==system,
             ensures result matches Ok(header) ==> exists|memo:M|
@@ -145,7 +147,16 @@ impl ReplayedMountStartup {
             let sampled=|key:&u64| -> (selected_root:Result<Option<RootState>,E>)
                 requires *key==system,
                 ensures selected_root==Ok(Some(expected)),
-            { Ok(selected) };
+            {
+                // The memo is pinned before this second guarded root sample.
+                crate::root_transition::read_guarded(key,Ok(&installed),
+                    |live:&BTreeMap<u64,RootState>,principal:&u64| -> (root:Option<RootState>)
+                        requires btree_map_inv(live), *principal==system,
+                            live@.get(system)==Some(expected),
+                        ensures root==Some(expected),
+                    { crate::root_transition::published(live,principal) },
+                )
+            };
             assert(!sampled.ensures((&owner,),Ok(None)));
             assert forall|e:E| !#[trigger] sampled.ensures((&owner,),Err(e)) by {};
             let empty=|_:u64| -> (out:H) requires false { unreached() };
