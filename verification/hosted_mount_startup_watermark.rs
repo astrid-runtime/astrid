@@ -389,6 +389,58 @@ spec fn newest_watermark_row(steps:Seq<crate::delta_chain::Step>,newest:Option<(
     }
 }
 
+
+/// Find the first batch that wrote the watermark, without assuming that
+/// the collector or the projection reader already exposed its position.
+proof fn first_watermark_batch(steps:Seq<crate::delta_chain::Step>,count:nat)
+    -> (selected:Option<(int,int)>)
+    requires count<=steps.len(),
+    ensures match selected {
+        None => forall|i:int,j:int| 0<=i<count && 0<=j<steps[i].mutations.len()
+            ==> (#[trigger] steps[i].mutations@[j]).key@!=crate::hosted_mount_generation::mount_watermark_address(),
+        Some((i,j)) => {
+            &&& 0<=i<count && 0<=j<steps[i].mutations.len()
+            &&& steps[i].mutations@[j].key@==crate::hosted_mount_generation::mount_watermark_address()
+            &&& forall|k:int,l:int| 0<=k<i && 0<=l<steps[k].mutations.len()
+                ==> (#[trigger] steps[k].mutations@[l]).key@!=crate::hosted_mount_generation::mount_watermark_address()
+        },
+    },
+    decreases count,
+{
+    if count==0 { return None; }
+    let index=count-1;
+    if let Some(found)=first_watermark_batch(steps,index as nat) { return Some(found); }
+    let rows=steps[index].mutations@;
+    let key=crate::hosted_mount_generation::mount_watermark_address();
+    if exists|j:int| 0<=j<rows.len() && (#[trigger] rows[j]).key@==key {
+        let j=choose|j:int| 0<=j<rows.len() && (#[trigger] rows[j]).key@==key;
+        return Some((index,j));
+    }
+    assert forall|i:int,j:int| 0<=i<count && 0<=j<steps[i].mutations.len()
+        implies (#[trigger] steps[i].mutations@[j]).key@!=key by {
+        if i==index { assert(steps[i].mutations@[j]==rows[j]); }
+    }
+    None
+}
+
+proof fn select_newest_watermark_row(steps:Seq<crate::delta_chain::Step>)
+    -> (selected:Option<(int,int)>)
+    requires forall|i:int,j:int,k:int| 0<=i<steps.len() && 0<=j<k<steps[i].mutations.len()
+        ==> (#[trigger] steps[i].mutations@[j]).key@!=(#[trigger] steps[i].mutations@[k]).key@,
+    ensures newest_watermark_row(steps,selected),
+{
+    let result=first_watermark_batch(steps,steps.len());
+    if let Some((i,j))=result {
+        let key=crate::hosted_mount_generation::mount_watermark_address();
+        assert forall|k:int| 0<=k<steps[i].mutations.len() && k!=j
+            implies (#[trigger] steps[i].mutations@[k]).key@!=key by {
+            if k<j { assert(steps[i].mutations@[k].key@!=steps[i].mutations@[j].key@); }
+            else { assert(steps[i].mutations@[j].key@!=steps[i].mutations@[k].key@); }
+        }
+    }
+    result
+}
+
 spec fn accounted_watermark_chain<C>(
     steps:Seq<crate::delta_chain::Step>,states:Seq<ReplayCursor<C>>,tree:Option<crate::ObjectId>,
     checkpoint:spec_fn(Option<crate::ObjectId>,Seq<u8>,Option<Vec<u8>>)->bool,
@@ -552,7 +604,6 @@ fn fold_system_watermark_after_projection<'a,P,S,B,V,E,Load,Measure,Start,Lookup
     Ghost(load):Ghost<Load>,Ghost(measure):Ghost<Measure>,Ghost(start):Ghost<Start>,
     Ghost(lookup):Ghost<Lookup>,Ghost(value):Ghost<Value>,Ghost(base):Ghost<Option<Seq<u8>>>,
     Ghost(checkpoint):Ghost<spec_fn(Option<crate::ObjectId>,Seq<u8>,Option<Vec<u8>>)->bool>,
-    Ghost(newest):Ghost<Option<(int,int)>>,
     Ghost(collected):Ghost<Seq<crate::delta_chain::Step>>,
     Ghost(terminal):Ghost<Option<crate::ObjectId>>,Ghost(tree):Ghost<Option<crate::ObjectId>>,
 )
@@ -571,13 +622,12 @@ fn fold_system_watermark_after_projection<'a,P,S,B,V,E,Load,Measure,Start,Lookup
             #[trigger] lookup.ensures((s,tree,address),Ok((next,bytes))) ==> checkpoint(tree,address@,bytes),
         forall|s:S,slot:&crate::checkpoint_value::ValueSlot,next:S,bytes:Vec<u8>|
             #[trigger] value.ensures((s,slot),Ok((next,bytes))) ==> inline_replay_bytes(*slot,bytes),
-        forall|chain:crate::delta_chain::Chain,end:Option<crate::ObjectId>|
-            #[trigger] crate::delta_chain::complete(owner,head,chain,end,load) ==> {
-                let steps=chain.newest_first@;
-                &&& newest_watermark_row(steps,newest)
-                &&& (newest matches Some((i,j)) ==>
-                    (steps[i].mutations@[j].value matches Some(slot) ==> slot is Inline))
-            },
+        forall|chain:crate::delta_chain::Chain,end:Option<crate::ObjectId>,i:int,j:int,k:int|
+            #[trigger] crate::delta_chain::complete(owner,head,chain,end,load)
+                && 0<=i<chain.newest_first.len() && 0<=j<k<chain.newest_first@[i].mutations.len()
+            ==> (#[trigger] chain.newest_first@[i].mutations@[j]).key@
+                != (#[trigger] chain.newest_first@[i].mutations@[k]).key@,
+        update.deep_view() matches Some(Some(slot)) ==> slot is Ok,
         vstd::std_specs::btree::btree_map_inv(old(entries)),
         vstd::laws_cmp::obeys_cmp::<Vec<u8>>(),vstd::laws_cmp::obeys_cmp_deep_eq::<Vec<u8>>(),
         key@==crate::hosted_mount_generation::mount_watermark_address(),
@@ -598,6 +648,19 @@ fn fold_system_watermark_after_projection<'a,P,S,B,V,E,Load,Measure,Start,Lookup
         crate::hosted_checkpoint_cold_slot::collected_slot_for_projection(
             owner,head,tree,collected,terminal,load,key@,
         );
+    }
+    let ghost steps=chain.newest_first@;
+    let ghost newest=select_newest_watermark_row(steps);
+    proof {
+        if let Some((i,j))=newest {
+            crate::checkpoint_fold::selected_chain_slot(steps,key@);
+            let row=steps[i].mutations@[j];
+            assert(crate::checkpoint_fold::chain_slots(steps).get(key@)==Some(row.value.deep_view()));
+            if let Some(slot)=row.value {
+                slot.view_matches_slot();
+                assert(slot.slot_view() is Ok);
+            }
+        }
     }
     let ghost states=account_mount_projection_replay(owner,head,chain,measured,start,lookup,value,history,*pair,checkpoint);
     fold_replayed_system_watermark::<S>(
