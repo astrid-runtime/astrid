@@ -389,8 +389,8 @@ def defects():
             Path("crates/astrid-storage/src/kv/tree/memo_projection.rs"),
             lambda text: replace_once(
                 text,
-                "    map.insert(owner,projection);",
-                "    let _ = (owner,projection);",
+                "    map.insert(owner,projection)\n",
+                "    None\n",
             ),
         ),
         (

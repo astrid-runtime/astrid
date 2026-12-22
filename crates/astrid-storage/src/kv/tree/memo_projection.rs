@@ -98,12 +98,13 @@ pub(super) fn accepts_checkpoint<B:Copy,Equal:FnOnce(&B,&B)->bool>(
 /// Install the projection under the owner selected by the publisher.
 pub(super) fn install<P:Ord,B>(
     map: &mut BTreeMap<P,Projection<B>>, owner: P, projection: Projection<B>,
-)
+) -> (previous:Option<Projection<B>>)
     requires btree_map_inv(old(map)), obeys_cmp::<P>(), obeys_cmp_concrete_eq::<P>(),
     ensures btree_map_inv(final(map)),
         final(map)@ == old(map)@.insert(owner,projection),
+        previous == old(map)@.get(owner),
 {
-    map.insert(owner,projection);
+    map.insert(owner,projection)
 }
 
 /// Remove only the selected owner's projection while the caller holds the table guard.

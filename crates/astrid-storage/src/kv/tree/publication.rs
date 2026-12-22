@@ -73,8 +73,14 @@ impl<P: Ord + Send + Sync> PublishCheckpoint for AssertUnwindSafe<CheckpointPubl
     fn try_publish(self: Box<Self>, root: RootState) -> Option<RetiredKvProjection> {
         let AssertUnwindSafe(publication) = *self;
         if root.commit != publication.commit
-            || publication.validation.root() != publication.projection.tree
-            || publication.projection.boundary != Some(publication.validation.certificate())
+            || !super::memo_projection::accepts_checkpoint(
+                &publication.projection,
+                Some((
+                    publication.validation.root(),
+                    publication.validation.certificate(),
+                )),
+                |left, right| left == right,
+            )
         {
             return None;
         }
@@ -87,8 +93,7 @@ impl<P: Ord + Send + Sync> PublishCheckpoint for AssertUnwindSafe<CheckpointPubl
         }
         let mut trees = publication.cache.trees.try_lock()?;
         trees.insert(publication.checkpoint_owner, publication.validation);
-        projections
-            .insert(publication.owner, publication.projection)
+        super::memo_projection::install(&mut projections, publication.owner, publication.projection)
             .map(|projection| RetiredKvProjection {
                 _projection: projection,
             })
