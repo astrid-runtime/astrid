@@ -268,6 +268,41 @@ pub(super) fn retain_replayed_projection<T,E>(result: Result<T,E>, replay_error:
     }
 }
 
+type ReplayedProjection = crate::memo_projection::Projection<Option<crate::ObjectId>>;
+
+/// Resolve a cold memo miss through the same component guard as the native header.
+pub(super) fn resolve_replayed_mount_projection<E>(
+    owner:&u64, component:crate::ObjectId,
+    replay:Result<(ReplayedProjection,()),E>,
+    error:String,
+) -> (out:Result<ReplayedProjection,String>)
+    requires replay matches Ok((projection,_)) ==> projection.head == Some(component),
+    ensures out == match replay {
+        Ok((projection,_)) => Ok(projection),
+        Err(_) => Err(error),
+    },
+{
+    let lookup = |_:&u64, _:crate::ObjectId| -> (out:Option<ReplayedProjection>)
+        ensures out.is_none(), { None };
+    let decode = |_:&u64, _:crate::ObjectId| -> (out:Result<(ReplayedProjection,()),String>)
+        ensures out == match replay {
+            Ok(value) => Ok(value),
+            Err(_) => Err(error),
+        },
+    { retain_replayed_projection(replay,error.clone()) };
+    let mismatch = |_:crate::ObjectId| -> (out:String) ensures out == error, {error.clone()};
+    let out = crate::memo_projection::resolve(owner,component,None,lookup,decode,mismatch);
+    proof {
+        if let Ok((projection, certificate)) = &out {
+            assert(!lookup.ensures((owner,component),Some(*projection)));
+            assert(certificate.is_some());
+            assert(decode.ensures((owner,component),Ok((*projection,()))));
+        }
+    }
+    out.map(|(projection, _):(ReplayedProjection,Option<()>)| -> (out:ReplayedProjection)
+        ensures out==projection, {projection})
+}
+
 pub(super) fn capture_replayed_mount_header(
     root: crate::RootState, component: crate::ObjectId,
     projection: crate::memo_projection::Projection<Option<crate::ObjectId>>,

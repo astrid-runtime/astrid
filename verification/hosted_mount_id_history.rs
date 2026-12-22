@@ -5,7 +5,7 @@ use vstd::std_specs::hash::hash_map_inv;
 
 use crate::hosted_mount_cold_header::{
     capture_replayed_mount_header, read_captured_cold_mount_watermark, replay_cold_mount_projection,
-    retain_replayed_projection,
+    resolve_replayed_mount_projection,
 };
 use crate::hosted_mount_indexed_header::{
     read_indexed_mount_component, read_indexed_mount_record, walk_indexed_mount_projection,
@@ -902,7 +902,7 @@ fn recovered_management_lookup<M,H,I>(
     let replayed = replay_cold_mount_projection(
         &system, component, chain, roots, version, chunked, crate::composite_validation::check, chunk, load,
     );
-    let (projection, _) = retain_replayed_projection(replayed, replay_error)?;
+    let projection = resolve_replayed_mount_projection(&system,component,replayed,replay_error)?;
     let captured = capture_replayed_mount_header(selected_root, component, projection);
     let point = read_captured_cold_mount_watermark(
         system, &captured, key.as_slice(), roots, version, chunked, crate::composite_validation::check,
