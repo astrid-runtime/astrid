@@ -28,6 +28,39 @@ async fn frame(peer: &mut tokio::net::UnixStream, value: serde_json::Value) {
 }
 
 #[tokio::test]
+async fn raw_read_rejects_oversized_prefix_without_waiting_for_body() {
+    let (mut client, mut peer) = client_pair();
+    let oversized = u32::try_from(crate::frame_segments::RAW_NATIVE_BODY_LIMIT)
+        .unwrap()
+        .checked_add(1)
+        .unwrap();
+    peer.write_all(&oversized.to_be_bytes()).await.unwrap();
+
+    let error = tokio::time::timeout(Duration::from_secs(1), client.read_raw_frame())
+        .await
+        .expect("oversized length must be rejected before the body read")
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!("Message too large from kernel: {oversized} bytes"),
+    );
+}
+
+#[tokio::test]
+async fn raw_read_never_releases_a_partial_body() {
+    let (mut client, mut peer) = client_pair();
+    peer.write_all(&4_u32.to_be_bytes()).await.unwrap();
+    peer.write_all(b"ab").await.unwrap();
+    peer.shutdown().await.unwrap();
+
+    let error = client.read_raw_frame().await.unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<std::io::Error>().unwrap().kind(),
+        std::io::ErrorKind::UnexpectedEof,
+    );
+}
+
+#[tokio::test]
 async fn matched_terminal_frame_leaves_connection_usable() {
     let (mut client, mut peer) = client_pair();
     frame(&mut peer, serde_json::json!({"topic":"stale"})).await;
