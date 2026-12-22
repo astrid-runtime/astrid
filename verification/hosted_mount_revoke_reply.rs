@@ -752,9 +752,10 @@ fn deliver_observed_mount_revoke<'wire, 'request, Payload, Bus, Receipt, Send, N
 }
 
 // Bind the first post-restart refusal to the exact mount acknowledged by
-// the correlated native client. The boot adapter supplies the actual tables.
+// the correlated native client. The verified boot constructor builds and
+// checks both fresh tables from the same source before the exact-ID lookup.
 fn restart_after_correlated_revoke<'request, 'wire, Payload, Bus, Receipt, Serialize, SerializeError,
-    Send, Notify, Decode, Pending, Table, Lease, PendingEmpty, LiveEmpty, Lookup, Authorize>(
+    Send, Notify, Decode, Source, Pending, Table, Lease, NewPending, NewLive, PendingEmpty, LiveEmpty, Lookup, Authorize>(
     requested: u128, acknowledged: u128,
     terminal: Ghost<(Option<&'request str>, Result<u128, String>, Option<()>)>,
     offered: Ghost<SyncSocketEvent<Payload>>, observed: Ghost<SyncSocketEvent<Payload>>,
@@ -762,7 +763,8 @@ fn restart_after_correlated_revoke<'request, 'wire, Payload, Bus, Receipt, Seria
     serialize: &Serialize, send: &Send, notify: &Notify,
     decoded_bytes: Ghost<&'wire [u8]>, decoded_topic: Ghost<&'wire str>,
     echoed: Ghost<Option<&'wire str>>, request_id: &str, decode: &Decode,
-    pending: Pending, live: Table, pending_empty: PendingEmpty, live_empty: LiveEmpty,
+    source: &Source, new_pending: NewPending, new_live: NewLive,
+    pending_empty: PendingEmpty, live_empty: LiveEmpty,
     lookup: Lookup, authorize: Authorize, missing: String, revoke_missing: String, stale: String,
 ) -> (out: Option<(Result<Lease, String>, Result<Lease, String>)>)
     where Serialize: FnOnce((Option<&'request str>, Result<u128, String>, Option<()>))
@@ -770,6 +772,7 @@ fn restart_after_correlated_revoke<'request, 'wire, Payload, Bus, Receipt, Seria
         Send: FnOnce(&Bus, &SyncSocketEvent<Payload>) -> Receipt,
         Notify: FnOnce(&SyncSocketEvent<Payload>, &Bus, &Receipt),
         Decode: FnOnce(&'wire [u8]) -> Result<(&'wire str, Option<&'wire str>, Result<u128, &'wire str>), ()>,
+        NewPending: FnOnce(&Source) -> Pending, NewLive: FnOnce(&Source) -> Table,
         PendingEmpty: FnOnce(&Pending) -> bool,
         LiveEmpty: FnOnce(&Table) -> bool,
         Lookup: FnOnce(&Table, &u128) -> Option<Lease>,
@@ -781,18 +784,34 @@ fn restart_after_correlated_revoke<'request, 'wire, Payload, Bus, Receipt, Seria
         echoed@ matches Some(id) && id@ == request_id@,
         decode.ensures((decoded_bytes@,), Ok((decoded_topic@, echoed@, Ok(acknowledged)))),
         acknowledged == requested,
-        pending_empty.requires((&pending,)), live_empty.requires((&live,)),
-        live_empty.ensures((&live,), true) ==> lookup.requires((&live, &requested)),
-        live_empty.ensures((&live,), true) ==> forall|entry: Lease|
-            !lookup.ensures((&live, &requested), Some(entry)),
+        new_pending.requires((source,)), new_live.requires((source,)),
+        forall|pending: Pending| #[trigger] new_pending.ensures((source,), pending)
+            ==> pending_empty.requires((&pending,)),
+        forall|live: Table| #[trigger] new_live.ensures((source,), live)
+            ==> live_empty.requires((&live,)),
+        forall|live: Table| #[trigger] new_live.ensures((source,), live)
+            && #[trigger] live_empty.ensures((&live,), true)
+            ==> lookup.requires((&live, &requested)),
+        forall|live: Table, entry: Lease| #[trigger] new_live.ensures((source,), live)
+            && #[trigger] live_empty.ensures((&live,), true)
+            ==> !#[trigger] lookup.ensures((&live, &requested), Some(entry)),
     ensures out matches Some(refused) ==>
         refused == (Err(missing), Err(revoke_missing))
-        && lookup.ensures((&live, &requested), None)
-        && pending_empty.ensures((&pending,), true) && live_empty.ensures((&live,), true),
+        && exists|pending: Pending, live: Table|
+            #[trigger] new_pending.ensures((source,), pending)
+            && #[trigger] new_live.ensures((source,), live)
+            && pending_empty.ensures((&pending,), true) && live_empty.ensures((&live,), true)
+            && lookup.ensures((&live, &requested), None),
 {
-    let selected = crate::lease_model::fresh_boot_mount_lookup(
-        pending, live, &acknowledged, pending_empty, live_empty, lookup, authorize,
+    let (pending, live) = crate::storage_lease_requester::initialize_mount_tables_from_source(
+        source, new_pending, new_live, pending_empty, live_empty,
     )?;
+    assert(new_pending.ensures((source,), pending));
+    assert(new_live.ensures((source,), live));
+    let selected = crate::storage_lease_requester::resolve_from_live_table(
+        &live, &acknowledged, lookup, authorize,
+    );
+    assert(selected == Ok(None));
     Some(crate::hosted_mount_admission::refuse_missing_mount_management(
         selected, missing, revoke_missing, stale,
     ))

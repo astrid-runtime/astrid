@@ -354,8 +354,8 @@ def defects():
         Path("verification/hosted_mount_revoke_reply.rs"),
         lambda text: replace_once(
             text,
-            "        pending, live, &acknowledged, pending_empty, live_empty, lookup, authorize,",
-            "        pending, live, &(acknowledged ^ 1), pending_empty, live_empty, lookup, authorize,",
+            "        &live, &acknowledged, lookup, authorize,",
+            "        &live, &(acknowledged ^ 1), lookup, authorize,",
         ),
     )
     yield (
