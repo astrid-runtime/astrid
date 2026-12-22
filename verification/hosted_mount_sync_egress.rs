@@ -252,7 +252,11 @@ fn deliver_observed_sync_reply<'wire, Payload, Frame, Bus, Receipt, Notify, Obse
             ==> reply == request.3,
     ensures delivery.0 matches Some(reply) ==> reply == request.3
             && (reply.is_ok() ==> reply == Ok(request.0) && request.1 == Ok(Ok(request.0))),
-        !registry_live ==> delivery.0.is_none() && delivery.1@.is_none(),
+        !registry_live ==>
+            delivery.0.is_none() && delivery.1@.is_none()
+            && final(queue).contents() == old(queue).contents()
+            && final(queue).retained() == old(queue).retained()
+            && final(queue).terminal() == old(queue).terminal(),
         delivery.1@ matches Some((bytes, used, flushed)) ==>
         registry_live && notify.ensures((&published, bus, receipt), ()) && observe.ensures((&published, bus, receipt), true)
         && published.body.0@ == "astrid.v1.admin.response.storage.mount.sync"@
