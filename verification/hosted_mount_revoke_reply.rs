@@ -839,7 +839,7 @@ fn replacements_after_correlated_revoke<'request, 'wire, Payload, Bus, Receipt, 
         crate::ObjectId, crate::ObjectId,
     )>,
     missing: String, revoke_missing: String, stale: String,
-) -> (out: Result<(Option<u128>, usize, Result<u64, String>, Result<u64, String>), u8>)
+) -> (out: Result<(Option<u128>, usize, u64, Result<u64, String>, Result<u64, String>, Ghost<bool>), u8>)
     where Serialize: FnOnce((Option<&'request str>, Result<u128, String>, Option<()>))
             -> Result<Payload, SerializeError>,
         Send: FnOnce(&Bus, &SyncSocketEvent<Payload>) -> Receipt,
@@ -882,9 +882,14 @@ fn replacements_after_correlated_revoke<'request, 'wire, Payload, Bus, Receipt, 
         forall|i: int| 0 <= i < admissions.len() ==>
             ((admissions@[i].1 & 0x3fff_ffff_ffff_ffff)
                 | (((admissions@[i].1 >> 64) & 3) << 62)) == admissions@[i].0 as u128,
-    ensures out matches Ok((first, consumed, managed, revoked)) ==>
+    ensures out matches Ok((first, consumed, floor_after_reservation, managed, revoked, committed)) ==>
         consumed <= admissions.len()
-        && managed == Err(missing) && revoked == Err(revoke_missing)
+        && floor_after_reservation >= recovered_floor
+        && (first.is_some() ==> committed@)
+        && (committed@ ==> floor_after_reservation == (observed_row.1 + 1) as u64)
+        && (!committed@ ==> floor_after_reservation == recovered_floor),
+        out matches Ok((first, consumed, floor_after_reservation, managed, revoked, committed)) ==>
+        managed == Err(missing) && revoked == Err(revoke_missing)
         && (first matches Some(id) ==> id != acknowledged && observed_row.0 == namespace
             && observed_row.1 >= recovered_floor
             && exists|expected: Vec<u8>, replacement: Vec<u8>|
@@ -917,7 +922,7 @@ fn replacements_after_correlated_revoke<'request, 'wire, Payload, Bus, Receipt, 
         },
         None => None,
     };
-    let frontier = if first.is_some() {
+    let frontier = if reserved.is_some() {
         observed_row.1.checked_add(1).ok_or(3u8)?
     } else {
         installed_floor
@@ -928,7 +933,7 @@ fn replacements_after_correlated_revoke<'request, 'wire, Payload, Bus, Receipt, 
     let (managed, revoked) = crate::hosted_mount_id_history::refuse_retired_management(
         &live, &acknowledged, missing, revoke_missing, stale,
     );
-    Ok((first, consumed, managed, revoked))
+    Ok((first, consumed, frontier, managed, revoked, Ghost(reserved.is_some())))
 }
 
 spec fn mount_reply_broadcast_evidence<Payload, Recipient, Bus, Receipt, Send>(

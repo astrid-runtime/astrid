@@ -395,6 +395,15 @@ def defects():
         ),
     )
     yield (
+        "first replacement reservation loses its committed floor when publication is skipped",
+        Path("verification/hosted_mount_revoke_reply.rs"),
+        lambda text: replace_once(
+            text,
+            "    let frontier = if reserved.is_some() {",
+            "    let frontier = if first.is_some() {",
+        ),
+    )
+    yield (
         "native revoke serializer receives an envelope without its request ID",
         Path("verification/hosted_mount_revoke_reply.rs"),
         lambda text: replace_once(
