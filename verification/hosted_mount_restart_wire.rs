@@ -105,8 +105,23 @@ pub(crate) fn dequeue_and_write_restart_reply<Payload,Bus,Guard,Receipt,Send,Obs
     Some(output)
 }
 
+fn project_restart_payload<'a: 'b,'b,Body: 'b>(
+    frame: &'b (&'a str,(Option<&'a str>,Body)), expected: &str,
+) -> (out: Option<&'b (Option<&'a str>,Body)>)
+    ensures out matches Some(payload) ==> *payload == frame.1 && frame.0@ == expected@,
+{
+    let read_topic = |parsed: &'b (&'a str,(Option<&'a str>,Body))| -> (out: Option<&'b str>)
+        ensures out matches Some(name) && name@ == parsed.0@,
+    { Some(parsed.0) };
+    let read_payload = |parsed: &'b (&'a str,(Option<&'a str>,Body))| -> (out: Option<&'b (Option<&'a str>,Body)>)
+        ensures out matches Some(payload) && *payload == parsed.1,
+    { Some(&parsed.1) };
+    let (topic,payload) = crate::native_admin_reply::frame_parts(frame,read_topic,read_payload);
+    crate::native_admin_reply::matching_payload(expected,topic,payload)
+}
+
 /// Read exactly the completed frame body before decoding and correlating it.
-pub(crate) fn read_flushed_restart_reply<'a,Body,Decode>(
+pub(crate) fn read_flushed_restart_reply<'a,Body: Copy,Decode>(
     written: (Vec<u8>,usize,usize), frame: &'a [u8], limit: usize, chunks: &[&[u8]],
     expected_topic: &str, expected_id: &str, decode: Decode,
 ) -> (out: Option<Body>)
@@ -127,10 +142,10 @@ pub(crate) fn read_flushed_restart_reply<'a,Body,Decode>(
     let body = reply_delivery::complete_mount_reply_read(body,written.0.len(),chunks)?;
     let parsed = crate::native_admin_reply::decode_frame(body,decode).ok()?;
     let (topic,id,reply) = parsed;
-    let payload = crate::native_admin_reply::matching_payload(
-        expected_topic,Some(topic),Some((id,reply)),
-    )?;
-    assert(payload == (id,reply));
+    // The decoder contract supplies the topic and bare typed payload.
+    let native_frame = (topic,(id,reply));
+    let payload = project_restart_payload(&native_frame,expected_topic)?;
+    assert(*payload == (id,reply));
     let project = |response: (Option<&'a str>,Body)| -> (fields: (Option<&'a str>,Body))
         ensures fields == response,
     { response };
@@ -138,7 +153,7 @@ pub(crate) fn read_flushed_restart_reply<'a,Body,Decode>(
         ensures out == Ok(payload),
     { Ok(payload) };
     let (echoed,decoded) = crate::native_admin_reply::decode_payload_parts(
-        payload,None,parse,project,
+        *payload,None,parse,project,
     ).ok()?;
     proof {
         let response = choose|response: (Option<&'a str>,Body)|
@@ -179,6 +194,7 @@ pub(crate) fn write_and_read_restart_reply<'a,Payload,Bus,Guard,Receipt,Send,Obs
         Match: FnOnce(&RestartBusEvent<Payload>) -> bool,
         Encode: FnOnce(&RestartBusEvent<Payload>) -> Option<Vec<u8>>,
         Decode: FnOnce(&'a [u8]) -> Result<(&'a str,Option<&'a str>,Body),()>,
+        Body: Copy,
     requires old(queue).contents().len() == ahead,
         forall|queued: RestartBusEvent<Payload>| send.requires((bus,queued)),
         forall|queued: &RestartBusEvent<Payload>| encode.requires((queued,)),
