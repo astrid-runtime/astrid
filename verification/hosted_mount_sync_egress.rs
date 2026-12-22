@@ -216,7 +216,7 @@ fn deliver_observed_sync_reply<'wire, 'request, Payload, Frame, Bus, Receipt, No
     wire: &'wire [u8], chunks: &[&[u8]], read_limit: usize, expected_id: &'request str, decode: Decode,
     payload_encoder: &PayloadEncoder,
     Ghost(request): Ghost<(u128, Result<Result<u128, u8>, u8>, Result<u128, u8>)>,
-) -> (delivery: (Option<Result<u128, u8>>, Ghost<Option<(Vec<u8>, usize, usize)>>, Ghost<(bool, bool)>))
+) -> (delivery: (Option<Result<u128, u8>>, Ghost<Option<(Vec<u8>, usize, usize, [u8; 4])>>, Ghost<(bool, bool)>))
     where Notify: FnOnce(&SyncSocketEvent<Payload>, &Bus, &Receipt),
         Observe: FnOnce(&SyncSocketEvent<Payload>, &Bus, &Receipt) -> bool,
         Match: FnOnce(&SyncSocketEvent<Payload>) -> bool,
@@ -261,7 +261,7 @@ fn deliver_observed_sync_reply<'wire, 'request, Payload, Frame, Bus, Receipt, No
         delivery.2@.1 ==> delivery.2@.0,
         delivery.2@.0 ==> registry_live && observe.ensures((&published, bus, receipt), true),
         registry_live && !delivery.2@.0 ==> observe.ensures((&published, bus, receipt), false),
-        delivery.1@ matches Some((bytes, used, flushed)) ==>
+        delivery.1@ matches Some((bytes, used, flushed, prefix)) ==>
         delivery.2@.1 && registry_live && notify.ensures((&published, bus, receipt), ()) && observe.ensures((&published, bus, receipt), true)
         && published.body.0@ == "astrid.v1.admin.response.storage.mount.sync"@
         && !final(queue).terminal() && sync_queue_recipient(published, client)
@@ -280,6 +280,7 @@ fn deliver_observed_sync_reply<'wire, 'request, Payload, Frame, Bus, Receipt, No
         && write_prefix_authorized(writes@, used as int)
         && write_prefix_segment_bounded(writes@, used as int, bytes@.len() as int + 4)
         && write_prefix_bytes(writes@, used as int) == bytes@.len() + 4
+        && crate::native_frame_segments::declared(prefix@) == bytes.len()
         && flush_completed(flushes@, flushed as int),
         match delivery.0 {
             Some(reply) => match delivery.1@ {
@@ -287,7 +288,7 @@ fn deliver_observed_sync_reply<'wire, 'request, Payload, Frame, Bus, Receipt, No
                     #[trigger] decode.ensures((bytes,), Ok((topic, echoed, reply)))
                     && topic@ == "astrid.v1.admin.response.storage.mount.sync"@
                     && (echoed matches Some(id) && id@ == expected_id@)
-                    && bytes@ == written.0@ && wire.len() >= 4 && wire@.skip(4) == bytes@
+                    && bytes@ == written.0@ && wire.len() >= 4 && wire@ == written.3@ + bytes@
                     && bytes.len() <= crate::native_frame_segments::RAW_NATIVE_BODY_LIMIT
                     && crate::native_frame_segments::declared(wire@) == bytes.len()
                     && super::sync_reply_delivery::mount_body_observed(chunks@, bytes@)
@@ -352,14 +353,14 @@ fn deliver_observed_sync_reply<'wire, 'request, Payload, Frame, Bus, Receipt, No
     let result = complete_dequeued_sync_reply(
         dequeued, owner, captured, current, require_uid, project, encode, writes, flushes,
     );
-    let ghost encoded_frame = if let Some((bytes, _, _)) = &result {
+    let ghost encoded_frame = if let Some((bytes, _, _, _)) = &result {
             let frame = choose|frame: Frame| #[trigger] project.ensures((&published,), Ok(frame))
                 && #[trigger] encode.ensures((frame,), Ok(*bytes));
             assert(build.ensures((&published.body.0, &published.body.1, published.body.5,
                 Some(&published.body.2), published.recipient.0), frame));
             Some(frame)
     } else { None };
-    let write = || -> (written: Option<(Vec<u8>,usize,usize)>)
+    let write = || -> (written: Option<(Vec<u8>,usize,usize,[u8;4])>)
         ensures written == result
     { result };
     let out = read_sync_writer_result(write, wire, chunks, read_limit, expected_id, decode, writes, flushes);
@@ -372,7 +373,7 @@ fn deliver_observed_sync_reply<'wire, 'request, Payload, Frame, Bus, Receipt, No
                 #[trigger] decode.ensures((bytes,), Ok((topic, echoed, reply)))
                 && topic@ == "astrid.v1.admin.response.storage.mount.sync"@
                 && (echoed matches Some(id) && id@ == expected_id@)
-                && bytes@ == written.0@ && wire.len() >= 4 && wire@.skip(4) == bytes@
+                && bytes@ == written.0@ && wire.len() >= 4 && wire@ == written.3@ + bytes@
                 && bytes.len() <= crate::native_frame_segments::RAW_NATIVE_BODY_LIMIT
                 && crate::native_frame_segments::declared(wire@) == bytes.len()
                 && super::sync_reply_delivery::mount_body_observed(chunks@, bytes@)
@@ -388,23 +389,24 @@ fn deliver_observed_sync_reply<'wire, 'request, Payload, Frame, Bus, Receipt, No
 
 // Accept the correlated response only from the body completed by the guarded writer.
 fn read_delivered_sync_reply<'a, Body: Copy, Decode>(
-    delivery: Option<(Vec<u8>, usize, usize)>, frame: &'a [u8],
+    delivery: Option<(Vec<u8>, usize, usize, [u8; 4])>, frame: &'a [u8],
     chunks: &[&[u8]], limit: usize, expected_id: &str, decode: Decode,
     writes: &[MountWritePoll], flushes: &[MountFlushPoll],
 ) -> (out: Option<Body>)
     where Decode: FnOnce(&'a [u8]) -> Result<(&'a str, Option<&'a str>, Body), ()>,
     requires forall|bytes: &'a [u8]| decode.requires((bytes,)),
-        delivery matches Some((bytes, used, flushed)) ==>
+        delivery matches Some((bytes, used, flushed, prefix)) ==>
             write_prefix_authorized(writes@, used as int)
             && write_prefix_segment_bounded(writes@, used as int, bytes@.len() as int + 4)
             && write_prefix_bytes(writes@, used as int) == bytes@.len() + 4
+            && crate::native_frame_segments::declared(prefix@) == bytes.len()
             && flush_completed(flushes@, flushed as int),
     ensures out matches Some(reply) ==> delivery matches Some(written)
         && exists|bytes: &'a [u8], topic: &'a str, echoed: Option<&'a str>|
             #[trigger] decode.ensures((bytes,), Ok((topic, echoed, reply)))
             && topic@ == "astrid.v1.admin.response.storage.mount.sync"@
             && (echoed matches Some(id) && id@ == expected_id@)
-            && bytes@ == written.0@ && frame.len() >= 4 && frame@.skip(4) == bytes@
+            && bytes@ == written.0@ && frame.len() >= 4 && frame@ == written.3@ + bytes@
             && bytes.len() <= crate::native_frame_segments::RAW_NATIVE_BODY_LIMIT
             && crate::native_frame_segments::declared(frame@) == bytes.len()
             && super::sync_reply_delivery::mount_body_observed(chunks@, bytes@)
@@ -415,8 +417,12 @@ fn read_delivered_sync_reply<'a, Body: Copy, Decode>(
 {
     let written = delivery?;
     let ghost completed = written;
+    if frame.len() < 4 || frame.split_at(4).0 != written.3.as_slice() {
+        return None;
+    }
+    assert(frame@.take(4) =~= written.3@);
     let out = crate::hosted_mount_registry::hosted_mount_profile_invalidation::restart_wire::read_flushed_restart_reply(
-        written, frame, limit, chunks, "astrid.v1.admin.response.storage.mount.sync", expected_id, decode,
+        (written.0, written.1, written.2), frame, limit, chunks, "astrid.v1.admin.response.storage.mount.sync", expected_id, decode,
     );
     proof {
         if let Some(reply) = &out {
@@ -428,6 +434,7 @@ fn read_delivered_sync_reply<'a, Body: Copy, Decode>(
                 && bytes.len() <= crate::native_frame_segments::RAW_NATIVE_BODY_LIMIT
                 && crate::native_frame_segments::declared(frame@) == bytes.len()
                 && super::sync_reply_delivery::mount_body_observed(chunks@, bytes@);
+            assert(frame@ =~= completed.3@ + bytes@);
             assert(write_prefix_bytes(writes@, completed.1 as int) == bytes@.len() + 4);
             assert(decode.ensures((bytes,), Ok((topic, echoed, *reply))));
         }
@@ -439,17 +446,18 @@ fn read_delivered_sync_reply<'a, Body: Copy, Decode>(
 fn read_sync_writer_result<'a, Body: Copy, Decode, Write>(
     write: Write, frame: &'a [u8], chunks: &[&[u8]], limit: usize,
     expected_id: &str, decode: Decode, writes: &[MountWritePoll], flushes: &[MountFlushPoll],
-) -> (out: (Option<Body>, Ghost<Option<(Vec<u8>, usize, usize)>>))
-    where Write: FnOnce() -> Option<(Vec<u8>, usize, usize)>,
+) -> (out: (Option<Body>, Ghost<Option<(Vec<u8>, usize, usize, [u8; 4])>>))
+    where Write: FnOnce() -> Option<(Vec<u8>, usize, usize, [u8; 4])>,
         Decode: FnOnce(&'a [u8]) -> Result<(&'a str, Option<&'a str>, Body), ()>,
     requires write.requires(()),
         forall|bytes: &'a [u8]| decode.requires((bytes,)),
-        forall|receipt: Option<(Vec<u8>,usize,usize)>| #[trigger] write.ensures((), receipt)
+        forall|receipt: Option<(Vec<u8>,usize,usize,[u8;4])>| #[trigger] write.ensures((), receipt)
             ==> match receipt {
-                Some((bytes, used, flushed)) =>
+                Some((bytes, used, flushed, prefix)) =>
                     write_prefix_authorized(writes@, used as int)
                     && write_prefix_segment_bounded(writes@, used as int, bytes@.len() as int + 4)
                     && write_prefix_bytes(writes@, used as int) == bytes@.len() + 4
+                    && crate::native_frame_segments::declared(prefix@) == bytes.len()
                     && flush_completed(flushes@, flushed as int),
                 None => true,
             },
@@ -460,7 +468,7 @@ fn read_sync_writer_result<'a, Body: Copy, Decode, Write>(
                     #[trigger] decode.ensures((bytes,), Ok((topic, echoed, reply)))
                     && topic@ == "astrid.v1.admin.response.storage.mount.sync"@
                     && (echoed matches Some(id) && id@ == expected_id@)
-                    && bytes@ == written.0@ && frame.len() >= 4 && frame@.skip(4) == bytes@
+                    && bytes@ == written.0@ && frame.len() >= 4 && frame@ == written.3@ + bytes@
                     && bytes.len() <= crate::native_frame_segments::RAW_NATIVE_BODY_LIMIT
                     && crate::native_frame_segments::declared(frame@) == bytes.len()
                     && super::sync_reply_delivery::mount_body_observed(chunks@, bytes@)

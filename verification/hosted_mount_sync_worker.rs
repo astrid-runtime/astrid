@@ -936,13 +936,13 @@ fn complete_dequeued_sync_reply<Payload, Frame, Project, Encode>(
     project: Project, encode: Encode,
     writes: &[sync_reply_delivery::MountWritePoll],
     flushes: &[sync_reply_delivery::MountFlushPoll],
-) -> (completed: Option<(Vec<u8>, usize, usize)>)
+) -> (completed: Option<(Vec<u8>, usize, usize, [u8; 4])>)
     where Project: FnOnce(&SyncSocketEvent<Payload>) -> Result<Frame, u8>,
         Encode: FnOnce(Frame) -> Result<Vec<u8>, u8>,
     requires project.requires((&event,)),
         forall|frame: Frame| #[trigger] project.ensures((&event,), Ok(frame))
             ==> encode.requires((frame,)),
-    ensures completed matches Some((bytes, used, flushed)) ==>
+    ensures completed matches Some((bytes, used, flushed, prefix)) ==>
         event.recipient.0 == Some(owner)
         && (match captured {
             Some(uid) => (current matches Some(live) && live@ == uid@)
@@ -954,6 +954,7 @@ fn complete_dequeued_sync_reply<Payload, Frame, Project, Encode>(
         && sync_reply_delivery::write_prefix_authorized(writes@, used as int)
         && sync_reply_delivery::write_prefix_segment_bounded(writes@, used as int, bytes@.len() as int + 4)
         && sync_reply_delivery::write_prefix_bytes(writes@, used as int) == bytes@.len() + 4
+        && crate::native_frame_segments::declared(prefix@) == bytes.len()
         && sync_reply_delivery::flush_completed(flushes@, flushed as int),
 {
     let selected = poll_dequeued_sync_reply(
@@ -971,7 +972,7 @@ fn complete_dequeued_sync_reply<Payload, Frame, Project, Encode>(
     let (frame, used) = sync_reply_delivery::write_scoped_mount_reply(&prefix, body, writes)?;
     let flushed = sync_reply_delivery::flush_scoped_mount_reply(&frame, flushes)?;
     assert(body@ == bytes@);
-    Some((bytes, used, flushed))
+    Some((bytes, used, flushed, prefix))
 }
 
 }
