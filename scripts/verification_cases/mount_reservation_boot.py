@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart wire encoder substitutes the response source",
+            Path("verification/hosted_mount_restart_wire.rs"),
+            lambda text: replace_once(
+                text,
+                "wire_fields(topic,&message.body.1,source,principal,message.body.2.0)",
+                "wire_fields(topic,&message.body.1,0,principal,message.body.2.0)",
+            ),
+        ),
+        (
             "restart reply admits payload from a different response topic",
             Path("verification/hosted_mount_restart_wire.rs"),
             lambda text: replace_once(
@@ -152,8 +161,8 @@ def defects():
             Path("verification/hosted_mount_restart_wire.rs"),
             lambda text: replace_once(
                 text,
-                "wire_fields(topic,&selected.body.1,source,principal,selected.body.2.0);",
-                "wire_fields(topic,&selected.body.1,source,principal,None);",
+                "wire_fields(topic,&message.body.1,source,principal,message.body.2.0)",
+                "wire_fields(topic,&message.body.1,source,principal,None)",
             ),
         ),
         (

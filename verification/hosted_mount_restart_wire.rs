@@ -24,11 +24,20 @@ pub(crate) fn encode_restart_wire_fields<'a,Payload,Object,Build,Serialize>(
     use crate::native_frame_segments::{build_wire_object,wire_fields};
     let selected = event;
     let topic = selected.body.0.as_str();
-    let fields = wire_fields(topic,&selected.body.1,source,principal,selected.body.2.0);
-    let object = build_wire_object(fields,build);
-    let result = serialize(object);
+    let project = |message: &'a RestartBusEvent<Payload>| -> (out: Result<Object,u8>)
+        requires message == event,
+        ensures out matches Ok(object)
+            && build.ensures((topic,&event.body.1,source,principal,event.body.2.0),object),
+    {
+        let fields = wire_fields(topic,&message.body.1,source,principal,message.body.2.0);
+        Ok(build_wire_object(fields,build))
+    };
+    let result = crate::native_frame_segments::encode_wire_frame(event,project,serialize);
     proof {
         if result.is_ok() {
+            let object = choose|value: Object|
+                #[trigger] project.ensures((event,),Ok(value))
+                && #[trigger] serialize.ensures((value,),result);
             assert(exists|name: &'a str,value: Object|
                 #[trigger] build.ensures((name,&event.body.1,source,principal,event.body.2.0),value)
                 && #[trigger] serialize.ensures((value,),result) && name@ == event.body.0@) by {
