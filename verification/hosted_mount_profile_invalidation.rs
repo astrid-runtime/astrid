@@ -1,6 +1,7 @@
 //! Show that cache invalidation cuts off the in-flight load for the same caller.
 
 use super::{profile_policy_snapshot, restart_begin_profile_load, restart_publish_loaded_profile};
+use crate::hosted_mount_admission::hosted_mount_registry_history::reply_delivery;
 use std::collections::BTreeMap;
 use vstd::prelude::*;
 use vstd::std_specs::btree::btree_map_inv;
@@ -713,6 +714,42 @@ pub(crate) fn dequeue_restart_reply<Payload,Bus,Guard,Receipt,Send,Observe,Match
         Selection::Event(reply) => Some(reply),
         _ => None,
     }
+}
+
+/// Encode the exact dequeued event and complete its guarded native frame.
+pub(crate) fn write_dequeued_restart_reply<Payload,Encode>(
+    event: RestartBusEvent<Payload>, owner: u128, captured_uid: Option<&[u8;32]>,
+    current_uid: Option<&[u8;32]>, require_uid: bool, encode: Encode,
+    writes: &[reply_delivery::MountWritePoll],
+    flushes: &[reply_delivery::MountFlushPoll],
+) -> (completed: Option<(Vec<u8>,usize,usize)>)
+    where Encode: FnOnce(&RestartBusEvent<Payload>) -> Option<Vec<u8>>,
+    requires encode.requires((&event,)),
+    ensures completed matches Some((bytes,used,flushed)) ==>
+        event.body.2.0 == Some(owner)
+        && (match captured_uid {
+            Some(uid) => (current_uid matches Some(current) && current@ == uid@)
+                && (event.body.2.1 matches Some(target) ==> target@ == uid@),
+            None => !require_uid && event.body.2.1.is_none(),
+        })
+        && encode.ensures((&event,),Some(bytes))
+        && reply_delivery::write_prefix_authorized(writes@,used as int)
+        && reply_delivery::write_prefix_segment_bounded(writes@,used as int,bytes@.len() as int + 4)
+        && reply_delivery::write_prefix_bytes(writes@,used as int) == bytes@.len() + 4
+        && reply_delivery::flush_completed(flushes@,flushed as int),
+{
+    use reply_delivery::{write_scoped_mount_reply,flush_scoped_mount_reply};
+    if !crate::native_recipient::management_owner(event.body.2.0,owner)
+        || !crate::native_transport_identity::allows(captured_uid,current_uid,event.body.2.1.as_ref(),require_uid)
+    {
+        return None;
+    }
+    let bytes = encode(&event)?;
+    let (prefix,body) = crate::native_frame_segments::prepare_wire_body(bytes.as_slice())?;
+    let (frame,used) = write_scoped_mount_reply(&prefix,body,writes)?;
+    let flushed = flush_scoped_mount_reply(&frame,flushes)?;
+    assert(body@ == bytes@);
+    Some((bytes,used,flushed))
 }
 
 /// Carry the request and host-selected metadata through the modeled subscription.

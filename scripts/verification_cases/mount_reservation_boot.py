@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart writer reports completion without a guarded flush",
+            Path("verification/hosted_mount_profile_invalidation.rs"),
+            lambda text: replace_once(
+                text,
+                "let flushed = flush_scoped_mount_reply(&frame,flushes)?;",
+                "let flushed = 0;",
+            ),
+        ),
+        (
             "restart queue bypasses the terminal overflow refusal",
             Path("verification/hosted_mount_profile_invalidation.rs"),
             lambda text: replace_once(
