@@ -519,20 +519,19 @@ pub(crate) fn broadcast_selected_restart_refusal<Payload,Error,Encode,Bus,Guard,
 }
 
 /// Select the same queued reply for the native connection before writer admission.
-pub(crate) fn select_restart_reply_for_socket<Payload,Bus,Receipt,Send,Observe,Match>(
-    bus: &Bus, queued: RestartBusEvent<Payload>, receipt: Receipt,
-    Ghost(send): Ghost<Send>, observe: Observe, matches: Match,
+pub(crate) fn select_restart_reply_for_socket<Payload,Receipt,Observe,Match>(
+    Ghost(queued): Ghost<RestartBusEvent<Payload>>, receipt: Receipt,
+    observe: Observe, matches: Match,
     expected_topic: &str, configured: Option<u64>, socket_owner: u128,
     captured_uid: Option<&[u8;32]>, live_uid: Option<&[u8;32]>, require_uid: bool,
 ) -> (out: Option<RestartBusEvent<Payload>>)
-    where Send: FnOnce(&Bus,RestartBusEvent<Payload>) -> Receipt,
-        Observe: FnOnce(&Receipt) -> Option<RestartBusEvent<Payload>>,
+    where Observe: FnOnce(&Receipt) -> Option<RestartBusEvent<Payload>>,
         Match: FnOnce(&RestartBusEvent<Payload>) -> bool,
-    requires send.ensures((bus,queued),receipt), observe.requires((&receipt,)),
+    requires observe.requires((&receipt,)),
         forall|observed: RestartBusEvent<Payload>| #[trigger] observe.ensures((&receipt,),Some(observed))
             ==> observed == queued && matches.requires((&observed,)),
     ensures out matches Some(event) ==> event == queued
-        && send.ensures((bus,event),receipt) && observe.ensures((&receipt,),Some(event))
+        && observe.ensures((&receipt,),Some(event))
         && matches.ensures((&event,),true) && event.body.0@ == expected_topic@
         && crate::native_topic_policy::requires_mount_reply_publisher_spec(vstd::utf8::encode_utf8(event.body.0@))
         && configured.is_some() && event.stamp == configured && event.body.2.0 == Some(socket_owner)
@@ -568,6 +567,62 @@ pub(crate) fn select_restart_reply_for_socket<Payload,Bus,Receipt,Send,Observe,M
         return None;
     }
     Some(event)
+}
+
+/// Observe the event only through the receipt returned by its guarded broadcast.
+pub(crate) fn broadcast_and_select_restart_reply<Payload,Bus,Guard,Receipt,Send,Observe,Match>(
+    bus: &Bus, event: RestartReplyEvent<Payload>, route: (Option<u64>,u64,bool,Option<Guard>,u64),
+    send: Send, observe: Observe, matches: Match, expected_topic: &str, socket_owner: u128,
+    captured_uid: Option<&[u8;32]>, live_uid: Option<&[u8;32]>, require_uid: bool,
+) -> (out: Option<RestartBusEvent<Payload>>)
+    where Send: FnOnce(&Bus,RestartBusEvent<Payload>) -> Receipt,
+        Observe: FnOnce(&Receipt) -> Option<RestartBusEvent<Payload>>,
+        Match: FnOnce(&RestartBusEvent<Payload>) -> bool,
+    requires forall|queued: RestartBusEvent<Payload>| send.requires((bus,queued)),
+        forall|queued: RestartBusEvent<Payload>,receipt: &Receipt|
+            #[trigger] send.ensures((bus,queued),*receipt) ==> observe.requires((receipt,)),
+        forall|queued: RestartBusEvent<Payload>,receipt: &Receipt,observed: RestartBusEvent<Payload>|
+            #[trigger] send.ensures((bus,queued),*receipt)
+                 && #[trigger] observe.ensures((receipt,),Some(observed))
+            ==> observed == queued && matches.requires((&observed,)),
+    ensures out matches Some(selected) ==> selected.body == event
+        && selected.stamp == route.0 && selected.sequence == route.4
+        && route.0 == Some(route.1) && route.2 && route.3.is_some()
+        && selected.body.0@ == expected_topic@ && selected.body.2.0 == Some(socket_owner)
+        && crate::native_topic_policy::requires_mount_reply_publisher_spec(vstd::utf8::encode_utf8(selected.body.0@))
+        && match captured_uid {
+            Some(uid) => (live_uid matches Some(current) && current@ == uid@)
+                && (selected.body.2.1 matches Some(target) ==> target@ == uid@),
+            None => !require_uid && selected.body.2.1.is_none(),
+        }
+        && exists|receipt: Receipt| #[trigger] send.ensures((bus,selected),receipt)
+            && #[trigger] observe.ensures((&receipt,),Some(selected))
+            && matches.ensures((&selected,),true),
+{
+    use crate::hosted_mount_revoke_reply::{MountReplyEvent,broadcast_explicit_mount_reply};
+    let (configured,publisher,public_transport,guard,sequence) = route;
+    let offered = MountReplyEvent { body: event, recipient: (), stamp: None, sequence: 0 };
+    let (receipt,Ghost(queued)) = broadcast_explicit_mount_reply(
+        bus,offered,configured,publisher,public_transport,guard,sequence,send,
+    );
+    let receipt = receipt?;
+    let ghost queued = queued->Some_0;
+    let ghost observed_receipt = receipt;
+    let selected = select_restart_reply_for_socket(
+        Ghost(queued),receipt,observe,matches,expected_topic,configured,socket_owner,
+        captured_uid,live_uid,require_uid,
+    );
+    proof {
+        if selected.is_some() {
+            let event = selected->Some_0;
+            assert(exists|receipt: Receipt| #[trigger] send.ensures((bus,event),receipt)
+                && #[trigger] observe.ensures((&receipt,),Some(event))
+                && matches.ensures((&event,),true)) by {
+                assert(send.ensures((bus,event),observed_receipt));
+            }
+        }
+    }
+    selected
 }
 
 /// Carry the request and host-selected metadata through the modeled subscription.

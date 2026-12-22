@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart bus selection drops the publication sequence",
+            Path("verification/hosted_mount_profile_invalidation.rs"),
+            lambda text: replace_once(
+                text,
+                "bus,offered,configured,publisher,public_transport,guard,sequence,send,\n    );\n    let receipt = receipt?;",
+                "bus,offered,configured,publisher,public_transport,guard,0,send,\n    );\n    let receipt = receipt?;",
+            ),
+        ),
+        (
             "native restart reply omits the requesting socket owner check",
             Path("verification/hosted_mount_profile_invalidation.rs"),
             lambda text: replace_once(
@@ -21,8 +30,8 @@ def defects():
             Path("verification/hosted_mount_profile_invalidation.rs"),
             lambda text: replace_once(
                 text,
-                "bus,offered,configured,publisher,public_transport,guard,sequence,send,",
-                "bus,offered,configured,publisher,public_transport,None::<Guard>,sequence,send,",
+                "bus,offered,configured,publisher,public_transport,guard,sequence,send,\n    );\n    proof {",
+                "bus,offered,configured,publisher,public_transport,None::<Guard>,sequence,send,\n    );\n    proof {",
             ),
         ),
         (
