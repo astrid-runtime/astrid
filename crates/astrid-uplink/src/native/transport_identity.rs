@@ -31,6 +31,23 @@ pub(super) fn ingress_authority<U,K,G>(
     IngressAuthority { alias, uid, key, generation }
 }
 
+/// Overwrite the authority fields of the envelope selected for publication.
+pub(super) fn stamp_ingress<U,K,G>(
+    authority: IngressAuthority<'_,U,K,G>,
+    principal: &mut Option<String>, uid: &mut Option<U>,
+    key: &mut Option<K>, generation: &mut Option<G>,
+)
+    ensures
+        *final(principal) matches Some(alias) && alias@ == authority.alias@,
+        *final(uid) == authority.uid, *final(key) == authority.key,
+        *final(generation) == authority.generation,
+{
+    *principal = Some(authority.alias.to_owned());
+    *uid = authority.uid;
+    *key = authority.key;
+    *generation = authority.generation;
+}
+
 pub(super) fn same_uid(expected: &[u8; 32], observed: Option<&[u8; 32]>) -> (matches: bool)
     ensures matches == (observed matches Some(uid) && uid@ == expected@),
 {

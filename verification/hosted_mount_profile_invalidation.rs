@@ -251,7 +251,14 @@ pub(super) fn route_retired_mount_event<'a>(
             let host = crate::native_transport_identity::ingress_authority(
                 selected.4,selected.1,selected.2,selected.3,
             );
-            (selected.0,host.uid,host.key,host.generation,host.alias)
+            let (mut alias,mut uid,mut key,mut generation) = (None,None,None,None);
+            crate::native_transport_identity::stamp_ingress(
+                host,&mut alias,&mut uid,&mut key,&mut generation,
+            );
+            // The modeled route retains the borrowed alias represented by
+            // the owned string stored in the native envelope.
+            assert(alias matches Some(name) && name@ == selected.4@);
+            (selected.0,uid,key,generation,selected.4)
         },
     );
     let mut stamped = 0u64;

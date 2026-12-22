@@ -461,12 +461,15 @@ async fn publish_trusted_ingress(
                 identity.registration.map(Into::into),
             )
         });
-    let mut trusted = IpcMessage::new(topic, payload, uuid::Uuid::nil())
-        .with_principal(authority.alias)
-        .with_request_owner(request_owner);
-    trusted.transport_principal_uid = authority.uid;
-    trusted.device_key_id = authority.key;
-    trusted.device_registration_id = authority.generation;
+    let mut trusted =
+        IpcMessage::new(topic, payload, uuid::Uuid::nil()).with_request_owner(request_owner);
+    transport_identity::stamp_ingress(
+        authority,
+        &mut trusted.principal,
+        &mut trusted.transport_principal_uid,
+        &mut trusted.device_key_id,
+        &mut trusted.device_registration_id,
+    );
     trusted.origin = origin;
     let mut metadata = EventMetadata::new(EVENT_SOURCE);
     if let Some(session) = device_session {

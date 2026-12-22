@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "native ingress leaves the envelope UID unstamped",
+            Path("crates/astrid-uplink/src/native/transport_identity.rs"),
+            lambda text: replace_once(
+                text,
+                "    *uid = authority.uid;",
+                "    *uid = None;",
+            ),
+        ),
+        (
             "native ingress drops the host registration while stamping the request",
             Path("crates/astrid-uplink/src/native/transport_identity.rs"),
             lambda text: replace_once(
