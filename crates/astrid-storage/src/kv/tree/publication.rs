@@ -72,16 +72,14 @@ impl KvCheckpointPublication {
 impl<P: Ord + Send + Sync> PublishCheckpoint for AssertUnwindSafe<CheckpointPublication<P>> {
     fn try_publish(self: Box<Self>, root: RootState) -> Option<RetiredKvProjection> {
         let AssertUnwindSafe(publication) = *self;
-        if root.commit != publication.commit
-            || !super::memo_projection::accepts_checkpoint(
-                &publication.projection,
-                Some((
-                    publication.validation.root(),
-                    publication.validation.certificate(),
-                )),
-                |left, right| left == right,
-            )
-        {
+        if !super::memo_projection::accepts_committed_checkpoint(
+            root,
+            publication.commit,
+            &publication.projection,
+            publication.validation.root(),
+            publication.validation.certificate(),
+            |left, right| left == right,
+        ) {
             return None;
         }
         // Existing fallback publishers acquire projections before querying

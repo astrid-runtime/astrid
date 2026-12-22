@@ -8,6 +8,16 @@ from .common import replace_once
 def defects():
     return [
         (
+            "checkpoint publisher disregards acknowledged commit",
+            Path("crates/astrid-storage/src/kv/tree/memo_projection.rs"),
+            lambda text: replace_once(
+                text,
+                "    acknowledged.commit.same(&commit)\n"
+                "        && accepts_checkpoint(projection,Some((tree,certificate)),equal)",
+                "    accepts_checkpoint(projection,Some((tree,certificate)),equal)",
+            ),
+        ),
+        (
             "owner eviction allows a late memo to keep the old epoch",
             Path("verification/hosted_checkpoint_record.rs"),
             lambda text: replace_once(

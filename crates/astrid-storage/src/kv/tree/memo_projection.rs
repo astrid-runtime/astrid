@@ -74,6 +74,20 @@ pub(super) fn empty_table<P:Ord,B>() -> (out:BTreeMap<P,Projection<B>>)
     BTreeMap::new()
 }
 
+/// Bind a checkpoint publication to the commit acknowledged by the engine.
+pub(super) fn accepts_committed_checkpoint<B:Copy,Equal:FnOnce(&B,&B)->bool>(
+    acknowledged:super::RootState, commit:ObjectId,
+    projection:&Projection<B>, tree:Option<ObjectId>, certificate:B, equal:Equal,
+) -> (accepted:bool)
+    requires forall|a:&B,b:&B| #[trigger] equal.requires((a,b)),
+        forall|a:&B,b:&B,result:bool| #[trigger] equal.ensures((a,b),result) ==> result == (*a == *b),
+    ensures accepted == (acknowledged.commit==commit
+        && projection.tree==tree && projection.boundary==Some(certificate)),
+{
+    acknowledged.commit.same(&commit)
+        && accepts_checkpoint(projection,Some((tree,certificate)),equal)
+}
+
 /// A checkpoint validation may accompany only the projection it certified.
 pub(super) fn accepts_checkpoint<B:Copy,Equal:FnOnce(&B,&B)->bool>(
     projection:&Projection<B>, checkpoint:Option<(Option<ObjectId>,B)>, equal:Equal,

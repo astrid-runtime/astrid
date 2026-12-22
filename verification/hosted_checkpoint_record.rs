@@ -260,7 +260,7 @@ fn startup_after_identity_memo_purge(
 fn replace_checkpoint_projection(
     table:&mut std::collections::BTreeMap<u64,crate::memo_projection::Projection<u64>>,
     owner:u64,projection:crate::memo_projection::Projection<u64>,
-    tree:Option<ObjectId>,certificate:u64,
+    acknowledged:crate::RootState,commit:ObjectId,tree:Option<ObjectId>,certificate:u64,
     ticket:crate::memo_admission::MemoEpoch,current:crate::memo_admission::MemoEpoch,
     projection_lock:Option<u8>,tree_lock:Option<u8>,
 ) -> (retired:Option<crate::memo_projection::Projection<u64>>)
@@ -268,14 +268,14 @@ fn replace_checkpoint_projection(
         vstd::laws_cmp::obeys_cmp::<u64>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
     ensures vstd::std_specs::btree::btree_map_inv(final(table)),
         if ticket.value()<u64::MAX && ticket.value()==current.value()
-            && projection.tree==tree && projection.boundary==Some(certificate)
+            && acknowledged.commit==commit && projection.tree==tree && projection.boundary==Some(certificate)
             && projection_lock.is_some() && tree_lock.is_some() {
             final(table)@==old(table)@.insert(owner,projection) && retired==old(table)@.get(owner)
         } else {
             final(table)@==old(table)@ && retired.is_none()
         },
 {
-    if !crate::memo_projection::accepts_checkpoint(&projection,Some((tree,certificate)),
+    if !crate::memo_projection::accepts_committed_checkpoint(acknowledged,commit,&projection,tree,certificate,
         |left:&u64,right:&u64| -> (same:bool) ensures same==(*left==*right), {*left==*right},
     ) {
         return None;
