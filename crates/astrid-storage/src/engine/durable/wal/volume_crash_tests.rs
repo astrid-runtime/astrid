@@ -336,6 +336,10 @@ async fn hosted_wal_reopens_system_watermark_at_publication_and_retirement_cuts(
     for cut in [
         "watermark-published",
         "before-retirement",
+        "after-truncate",
+        "after-rewind",
+        "before-retirement-footer",
+        "after-retirement-footer",
         "after-retirement",
     ] {
         let directory = tempfile::tempdir().unwrap();
@@ -363,6 +367,17 @@ async fn hosted_wal_reopens_system_watermark_at_publication_and_retirement_cuts(
         }
 
         let wal = VolumeRegion::new(WAL_FILE).unwrap();
+        let before_replay = HostedFileVolume::open(&path).unwrap();
+        assert_eq!(
+            before_replay.region_len(&wal).unwrap() == 0,
+            matches!(
+                cut,
+                "before-retirement-footer" | "after-retirement-footer" | "after-retirement"
+            ),
+            "{cut}: cold open must select the expected retirement boundary"
+        );
+        drop(before_replay);
+
         let mut selected = None;
         for _ in 0..2 {
             let volume: Arc<dyn AstridVolume> = HostedFileVolume::open(&path).unwrap();
