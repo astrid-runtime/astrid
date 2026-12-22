@@ -401,9 +401,9 @@ enum WalReleaseError<M> {
 /// Discharge the group's pending acknowledgement, then read the submitted extent
 /// through a positional reader on the stable image of the acknowledged target.
 fn sync_and_read_status<S:crate::group_frontier::BufferedWal,M:crate::positional_read::Media,Open:FnOnce(&S)->M>(
-    sink:S,submitted:&[u8],base:u64,reopen:Open,target:Ghost<spec_fn(M)->(int,Seq<u8>)>,
+    sink:S,count:u64,submitted:&[u8],base:u64,reopen:Open,target:Ghost<spec_fn(M)->(int,Seq<u8>)>,
     Ghost(before):Ghost<Seq<u8>>) -> (out:Result<(M,Vec<u8>),WalReleaseError<M>>)
-    requires before.len()==base,base as int+submitted.len()<=u64::MAX,sink.buffered_image()==before+submitted@,
+    requires count>0,before.len()==base,base as int+submitted.len()<=u64::MAX,sink.buffered_image()==before+submitted@,
         forall|s:&S| #[trigger] reopen.requires((s,)),
         forall|s:&S,m:M| #[trigger] reopen.ensures((s,),m) ==> m.image()==s.stable_image() && (target@)(m)==s.wal_target(),
     ensures out matches Ok((media,bytes)) ==> bytes@==submitted@ && media.image()==before+submitted@ &&
@@ -428,7 +428,7 @@ fn sync_and_read_status<S:crate::group_frontier::BufferedWal,M:crate::positional
         crate::group_frontier::publish_buffer(&mut buffered)?;
         Ok(buffered)
     };
-    let mut pending=1u64;
+    let mut pending=count;
     let mut poisoned=false;
     let synced = crate::group_frontier::sync_pending(false,&mut pending,&mut poisoned,sync);
     let (acknowledged,stable) = match synced {
@@ -440,7 +440,7 @@ fn sync_and_read_status<S:crate::group_frontier::BufferedWal,M:crate::positional
         },
         Err(_) => return Err(WalReleaseError::Unconfirmed),
     };
-    assert(acknowledged==1 && pending==0 && !poisoned);
+    assert(acknowledged==count && pending==0 && !poisoned);
     let media=reopen(&stable);
     assert((target@)(media)==original_target);
     assert(media.image().subrange(base as int,base as int+submitted.len()) =~= submitted@);
@@ -476,7 +476,7 @@ fn sync_and_read<S:crate::group_frontier::BufferedWal,M:crate::positional_read::
             && base<=at<base as int+submitted.len() ==> !#[trigger] m.io_error(at,e))
         ==> out.is_some(),
 {
-    sync_and_read_status(sink,submitted,base,reopen,target,Ghost(before)).ok()
+    sync_and_read_status(sink,1,submitted,base,reopen,target,Ghost(before)).ok()
 }
 
 /// Submit the writer's three framed records, publish the buffered WAL, and reread the

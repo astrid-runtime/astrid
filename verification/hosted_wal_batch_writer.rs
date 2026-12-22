@@ -409,7 +409,7 @@ fn acknowledge<S:crate::group_frontier::BufferedWal,M:crate::positional_read::Me
 {
     let ghost prior=sink.buffered_image();
     let wal=submit_frames(sink,stream,ends,last,base).ok_or(WalReleaseError::Unconfirmed)?;
-    sync_and_read_status(wal,stream,base,reopen,target,Ghost(prior))
+    sync_and_read_status(wal,1,stream,base,reopen,target,Ghost(prior))
 }
 
 struct SyncedWal<M> {

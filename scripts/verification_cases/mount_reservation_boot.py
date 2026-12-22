@@ -8,12 +8,17 @@ from .common import replace_once
 def defects():
     return [
         (
+            "WAL publication always counts one transaction",
+            Path("verification/hosted_wal_writer_trace.rs"),
+            lambda text: replace_once(text, "let mut pending=count;", "let mut pending=1u64;"),
+        ),
+        (
             "WAL batch checkpoint reopens before publishing buffered bytes",
             Path("verification/hosted_wal_checkpoint_readbacks.rs"),
             lambda text: replace_once(
                 text,
                 "    let (media,_)=sync_and_read_status(\n"
-                "        sink,submitted,base,reopen,Ghost(|m:M| m.target()),Ghost(before),\n"
+                "        sink,count,submitted,base,reopen,Ghost(|m:M| m.target()),Ghost(before),\n"
                 "    ).ok()?;",
                 "    let media=reopen(&sink);",
             ),

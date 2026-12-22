@@ -273,7 +273,8 @@ fn publish_and_release_checkpoint_batch<
         forall|p:&[u8]| #[trigger] finish.requires((p,)),
         forall|p:&[u8],v:[u8;32]| #[trigger] finish.ensures((p,),v) ==> v==(digest@)(p@),
     ensures out matches Some((done,rows)) ==>
-        done.len()==entries.len() && rows.len()==entries.len() && transactions.len()==entries.len()
+        0<transactions.len() && done.len()==entries.len()
+        && rows.len()==entries.len() && transactions.len()==entries.len()
         && forall|i:int| 0<=i<done.len() ==> {
             let entry=entries@[i];
             let row=rows@[i];
@@ -295,9 +296,11 @@ fn publish_and_release_checkpoint_batch<
             }
         },
 {
+    if transactions.is_empty() || transactions.len()!=entries.len() { return None; }
+    let count=transactions.len() as u64;
     let ghost target=sink.wal_target();
     let (media,_)=sync_and_read_status(
-        sink,submitted,base,reopen,Ghost(|m:M| m.target()),Ghost(before),
+        sink,count,submitted,base,reopen,Ghost(|m:M| m.target()),Ghost(before),
     ).ok()?;
     release_scanned_checkpoint_batch(
         &media,transactions,entries,writer,Ghost(target),Ghost(before+submitted@),
