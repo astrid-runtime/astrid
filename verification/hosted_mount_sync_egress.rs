@@ -330,7 +330,8 @@ fn deliver_observed_sync_reply<'wire, 'request, Payload, Frame, Bus, Receipt, No
     let write = || -> (written: Option<(Vec<u8>,usize,usize,[u8;4])>)
         ensures written == result
     { result };
-    let out = read_sync_writer_result(write, wire, chunks, read_limit, expected_id, decode, writes, flushes);
+    let out = read_mount_writer_result(write, wire, chunks, read_limit,
+        "astrid.v1.admin.response.storage.mount.sync", expected_id, decode, writes, flushes);
     assert(out.1@ == result);
     proof {
         if let Some(reply) = out.0 {
@@ -355,9 +356,9 @@ fn deliver_observed_sync_reply<'wire, 'request, Payload, Frame, Bus, Receipt, No
 }
 
 // Accept the correlated response only from the body completed by the guarded writer.
-fn read_delivered_sync_reply<'a, Body: Copy, Decode>(
+fn read_delivered_mount_reply<'a, Body: Copy, Decode>(
     delivery: Option<(Vec<u8>, usize, usize, [u8; 4])>, frame: &'a [u8],
-    chunks: &[&[u8]], limit: usize, expected_id: &str, decode: Decode,
+    chunks: &[&[u8]], limit: usize, expected_topic: &str, expected_id: &str, decode: Decode,
     writes: &[MountWritePoll], flushes: &[MountFlushPoll],
 ) -> (out: Option<Body>)
     where Decode: FnOnce(&'a [u8]) -> Result<(&'a str, Option<&'a str>, Body), ()>,
@@ -371,7 +372,7 @@ fn read_delivered_sync_reply<'a, Body: Copy, Decode>(
     ensures out matches Some(reply) ==> delivery matches Some(written)
         && exists|bytes: &'a [u8], topic: &'a str, echoed: Option<&'a str>|
             #[trigger] decode.ensures((bytes,), Ok((topic, echoed, reply)))
-            && topic@ == "astrid.v1.admin.response.storage.mount.sync"@
+            && topic@ == expected_topic@
             && (echoed matches Some(id) && id@ == expected_id@)
             && bytes@ == written.0@ && frame.len() >= 4 && frame@ == written.3@ + bytes@
             && bytes.len() <= crate::native_frame_segments::RAW_NATIVE_BODY_LIMIT
@@ -385,13 +386,13 @@ fn read_delivered_sync_reply<'a, Body: Copy, Decode>(
     let written = delivery?;
     let ghost completed = written;
     let out = crate::hosted_mount_registry::hosted_mount_profile_invalidation::restart_wire::read_flushed_restart_reply(
-        (written.0, written.1, written.2), frame, limit, chunks, "astrid.v1.admin.response.storage.mount.sync", expected_id, decode,
+        (written.0, written.1, written.2), frame, limit, chunks, expected_topic, expected_id, decode,
     );
     proof {
         if let Some(reply) = &out {
             let (bytes, topic, echoed) = choose|bytes: &'a [u8], topic: &'a str, echoed: Option<&'a str>|
                 #[trigger] decode.ensures((bytes,), Ok((topic, echoed, *reply)))
-                && topic@ == "astrid.v1.admin.response.storage.mount.sync"@
+                && topic@ == expected_topic@
                 && (echoed matches Some(id) && id@ == expected_id@)
                 && bytes@ == completed.0@ && frame.len() >= 4 && frame@.skip(4) == bytes@
                 && bytes.len() <= crate::native_frame_segments::RAW_NATIVE_BODY_LIMIT
@@ -407,9 +408,9 @@ fn read_delivered_sync_reply<'a, Body: Copy, Decode>(
 }
 
 /// Run the client reader only against the result returned by the guarded writer.
-fn read_sync_writer_result<'a, Body: Copy, Decode, Write>(
+pub(crate) fn read_mount_writer_result<'a, Body: Copy, Decode, Write>(
     write: Write, frame: &'a [u8], chunks: &[&[u8]], limit: usize,
-    expected_id: &str, decode: Decode, writes: &[MountWritePoll], flushes: &[MountFlushPoll],
+    expected_topic: &str, expected_id: &str, decode: Decode, writes: &[MountWritePoll], flushes: &[MountFlushPoll],
 ) -> (out: (Option<Body>, Ghost<Option<(Vec<u8>, usize, usize, [u8; 4])>>))
     where Write: FnOnce() -> Option<(Vec<u8>, usize, usize, [u8; 4])>,
         Decode: FnOnce(&'a [u8]) -> Result<(&'a str, Option<&'a str>, Body), ()>,
@@ -430,7 +431,7 @@ fn read_sync_writer_result<'a, Body: Copy, Decode, Write>(
             Some(reply) => match out.1@ {
                 Some(written) => exists|bytes: &'a [u8], topic: &'a str, echoed: Option<&'a str>|
                     #[trigger] decode.ensures((bytes,), Ok((topic, echoed, reply)))
-                    && topic@ == "astrid.v1.admin.response.storage.mount.sync"@
+                    && topic@ == expected_topic@
                     && (echoed matches Some(id) && id@ == expected_id@)
                     && bytes@ == written.0@ && frame.len() >= 4 && frame@ == written.3@ + bytes@
                     && bytes.len() <= crate::native_frame_segments::RAW_NATIVE_BODY_LIMIT
@@ -445,8 +446,8 @@ fn read_sync_writer_result<'a, Body: Copy, Decode, Write>(
     let written = write();
     assert(write.ensures((), written));
     let ghost completed = written;
-    let result = read_delivered_sync_reply(
-        written, frame, chunks, limit, expected_id, decode, writes, flushes,
+    let result = read_delivered_mount_reply(
+        written, frame, chunks, limit, expected_topic, expected_id, decode, writes, flushes,
     );
     (result, Ghost(completed))
 }

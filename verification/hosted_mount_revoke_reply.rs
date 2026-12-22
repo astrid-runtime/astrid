@@ -576,6 +576,43 @@ fn write_routed_mount_revoke<Payload, Registry, Route, Frame, Build, Encode>(
     )
 }
 
+// Run the client reader against the exact receipt from the guarded writer.
+fn read_written_mount_revoke<'wire, Body: Copy, Decode, Write>(
+    write: Write, frame: &'wire [u8], chunks: &[&[u8]], limit: usize,
+    expected_id: &str, decode: Decode, writes: &[MountWritePoll], flushes: &[MountFlushPoll],
+) -> (out: (Option<Body>, Ghost<Option<(Vec<u8>, usize, usize, [u8; 4])>>))
+    where Write: FnOnce() -> Option<(Vec<u8>, usize, usize, [u8; 4])>,
+        Decode: FnOnce(&'wire [u8]) -> Result<(&'wire str, Option<&'wire str>, Body), ()>,
+    requires write.requires(()),
+        forall|bytes: &'wire [u8]| decode.requires((bytes,)),
+        forall|receipt: Option<(Vec<u8>,usize,usize,[u8;4])>| #[trigger] write.ensures((), receipt)
+            ==> match receipt {
+                Some((bytes, used, flushed, prefix)) =>
+                    write_prefix_authorized(writes@, used as int)
+                    && write_prefix_segment_bounded(writes@, used as int, bytes@.len() as int + 4)
+                    && write_prefix_bytes(writes@, used as int) == bytes@.len() + 4
+                    && crate::native_frame_segments::declared(prefix@) == bytes.len()
+                    && flush_completed(flushes@, flushed as int),
+                None => true,
+            },
+    ensures write.ensures((), out.1@),
+        out.0 matches Some(reply) ==> out.1@ matches Some(written)
+            && exists|body: &'wire [u8], topic: &'wire str, echoed: Option<&'wire str>|
+                #[trigger] decode.ensures((body,), Ok((topic, echoed, reply)))
+                && topic@ == "astrid.v1.admin.response.storage.mount.revoke"@
+                && (echoed matches Some(id) && id@ == expected_id@)
+                && body@ == written.0@ && frame.len() >= 4 && frame@ == written.3@ + body@
+                && body.len() <= crate::native_frame_segments::RAW_NATIVE_BODY_LIMIT
+                && crate::native_frame_segments::declared(frame@) == body.len()
+                && crate::hosted_mount_admission::hosted_mount_registry_history::reply_delivery::mount_body_observed(chunks@, body@)
+                && flush_completed(flushes@, written.2 as int),
+{
+    super::hosted_mount_sync_worker::sync_egress::read_mount_writer_result(
+        write, frame, chunks, limit,
+        "astrid.v1.admin.response.storage.mount.revoke", expected_id, decode, writes, flushes,
+    )
+}
+
 spec fn mount_reply_broadcast_evidence<Payload, Recipient, Bus, Receipt, Send>(
     bus: &Bus, offered: MountReplyEvent<Payload, Recipient>, configured: Option<u64>,
     allocated_sequence: u64, send: Send,

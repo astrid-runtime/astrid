@@ -669,8 +669,8 @@ def consumer_defects():
         Path("verification/hosted_mount_sync_egress.rs"),
         lambda source: replace_once(
             source,
-            '        (written.0, written.1, written.2), frame, limit, chunks, "astrid.v1.admin.response.storage.mount.sync", expected_id, decode,',
-            '        (written.0, written.1, written.2), frame, limit, chunks, "astrid.v1.admin.response.storage.mount.sync", "other-request", decode,',
+            '        (written.0, written.1, written.2), frame, limit, chunks, expected_topic, expected_id, decode,',
+            '        (written.0, written.1, written.2), frame, limit, chunks, expected_topic, "other-request", decode,',
         ),
         Path("verification/hosted_mount_sync_egress.rs"),
     )
@@ -709,8 +709,8 @@ def consumer_defects():
         Path("verification/hosted_mount_sync_egress.rs"),
         lambda source: replace_once(
             source,
-            "read_sync_writer_result(write, wire, chunks, read_limit, expected_id, decode, writes, flushes)",
-            'read_sync_writer_result(write, wire, chunks, read_limit, "other-request", decode, writes, flushes)',
+            "        \"astrid.v1.admin.response.storage.mount.sync\", expected_id, decode, writes, flushes)",
+            '        "astrid.v1.admin.response.storage.mount.sync", "other-request", decode, writes, flushes)',
         ),
         Path("verification/hosted_mount_sync_egress.rs"),
     )
@@ -719,7 +719,7 @@ def consumer_defects():
         Path("verification/hosted_mount_sync_egress.rs"),
         lambda source: replace_once(
             source,
-            '        (written.0, written.1, written.2), frame, limit, chunks, "astrid.v1.admin.response.storage.mount.sync", expected_id, decode,',
+            '        (written.0, written.1, written.2), frame, limit, chunks, expected_topic, expected_id, decode,',
             '        (written.0, written.1, written.2), frame, limit, chunks, "astrid.v1.admin.response.storage.mount.status", expected_id, decode,',
         ),
         Path("verification/hosted_mount_sync_egress.rs"),

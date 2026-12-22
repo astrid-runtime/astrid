@@ -981,4 +981,4 @@ pub(crate) fn complete_dequeued_sync_reply<Payload, Frame, Project, Encode>(
 }
 
 #[path = "hosted_mount_sync_egress.rs"]
-mod sync_egress;
+pub(crate) mod sync_egress;

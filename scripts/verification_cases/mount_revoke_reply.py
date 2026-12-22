@@ -314,6 +314,15 @@ def defects():
         ),
     )
     yield (
+        "native revoke client reader uses a different request ID",
+        Path("verification/hosted_mount_revoke_reply.rs"),
+        lambda text: replace_once(
+            text,
+            '        "astrid.v1.admin.response.storage.mount.revoke", expected_id, decode, writes, flushes,',
+            '        "astrid.v1.admin.response.storage.mount.revoke", "other-request", decode, writes, flushes,',
+        ),
+    )
+    yield (
         "native revoke serializer receives an envelope without its request ID",
         Path("verification/hosted_mount_revoke_reply.rs"),
         lambda text: replace_once(
