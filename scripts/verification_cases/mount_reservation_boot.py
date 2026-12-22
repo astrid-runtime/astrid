@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "durable preparation discards the admitted checkpoint token",
+            Path("verification/hosted_wal_writer_trace.rs"),
+            lambda text: replace_once(
+                text,
+                "root_transition::publish_checkpoint(hint,replacement,",
+                "root_transition::publish_checkpoint(None,replacement,",
+            ),
+        ),
+        (
             "durable acknowledgement substitutes the checkpoint token commit",
             Path("verification/hosted_checkpoint_record.rs"),
             lambda text: replace_once(

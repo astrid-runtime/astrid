@@ -156,6 +156,39 @@ fn checkpoint_recipient<H:Fn(&ObjectRecord)->ObjectId>(update:root_declaration::
     (result,fallback)
 }
 
+/// Carry the issued checkpoint token through declaration admission, root
+/// selection, and the cache publication handoff for that replacement.
+fn prepared_checkpoint_keeps_declared_commit<H:Fn(&ObjectRecord)->ObjectId>(
+    update:root_declaration::Update<u64>,issuer:u64,receiver:u64,
+    pending:&std::collections::BTreeMap<u64,RootState>,
+    published:&std::collections::BTreeMap<u64,RootState>,hash:H,
+) -> (out:Option<(RootState,Option<(u64,ObjectId)>)>)
+    requires vstd::std_specs::btree::btree_map_inv(pending),
+        vstd::std_specs::btree::btree_map_inv(published),
+        vstd::laws_cmp::obeys_cmp::<u64>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+        forall|r:&ObjectRecord| #[trigger] hash.requires((r,)),
+    ensures out matches Some((root,hint)) ==> root.commit==update.commit
+        && hint==if issuer==receiver {Some((update.principal,update.commit))} else {None},
+{
+    let ghost subject=update.principal;
+    let ghost declared=update.commit;
+    let declaration=root_declaration::Declaration::sealed(update,issuer);
+    let mut slot=None;
+    declaration.attach_checkpoint(&mut slot,|owner:&u64,commit:ObjectId| -> (out:(u64,ObjectId))
+        ensures out==(*owner,commit), {(*owner,commit)});
+    let same=|a:&u64,b:&u64| -> (out:bool) ensures out==(*a==*b), {*a==*b};
+    let (accepted,hint)=declaration.admit_with_checkpoint(&receiver,same,hash,&mut slot).ok()?;
+    let (selected,_)=root_transition::select_update(pending,published,accepted).ok()?;
+    let replacement=selected.replacement();
+    let forwarded=root_transition::publish_checkpoint(hint,replacement,
+        |token:(u64,ObjectId),root:RootState| -> (out:Option<(u64,ObjectId)>)
+            requires token==(subject,declared), root.commit==declared,
+            ensures out==Some((token.0,root.commit)),
+        {Some((token.0,root.commit))},
+    );
+    Some((replacement,forwarded))
+}
+
 fn untrusted_hint<C>(owner:u64,commit:ObjectId,slot:&mut Option<C>,make:impl FnOnce(&u64,ObjectId)->C)
     ensures *final(slot) == *old(slot),
 {
