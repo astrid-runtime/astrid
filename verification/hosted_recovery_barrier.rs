@@ -418,6 +418,40 @@ pub(super) fn retire_live_fold<S,A,R,J,V,Seek>(initial:S,arena:A,representations
     Ok(outcome)
 }
 
+/// Reopen the canonical targets after a completed retirement and carry their
+/// exact durable images to the restart consumer.
+#[verifier::spinoff_prover]
+fn reopen_after_live_retirement<S,A,R,J,V,Seek,M,Open>(
+    initial:S,arena:A,representations:R,roots:J,volume:V,rewind:Seek,reopen:Open,
+    Ghost(targets):Ghost<spec_fn(M)->((int,Seq<u8>),(int,Seq<u8>))>,
+    Ghost(images):Ghost<spec_fn(M)->crate::group_frontier::CanonicalImages>,
+) -> (out:Option<M>)
+    where S:crate::group_frontier::ResizeWal,A:FnOnce(S)->Result<S,S::Error>,
+        R:FnOnce(S)->Result<S,S::Error>,J:FnOnce(S)->Result<S,S::Error>,
+        V:FnOnce(S)->Result<S,S::Error>,Seek:FnOnce(S)->Result<S,S::Error>,
+        Open:FnOnce(S)->Option<M>,
+    requires live_phases(initial,arena,representations,roots,volume,rewind),
+        forall|s:S| #[trigger] reopen.requires((s,)),
+        forall|s:S,m:M| #[trigger] reopen.ensures((s,),Some(m)) ==>
+            targets(m)==(s.arena_target(),s.roots_target()) && images(m)==s.canonical_stable(),
+    ensures out matches Some(m) ==> {
+        &&& targets(m)==(initial.arena_target(),initial.roots_target())
+        &&& images(m).get(Target::Arena)==initial.canonical_pending().get(Target::Arena)
+        &&& images(m).get(Target::Roots)==initial.canonical_pending().get(Target::Roots)
+        &&& (initial.canonical_pending().contains_key(Target::Representations) ==>
+            images(m).get(Target::Representations)==initial.canonical_pending().get(Target::Representations))
+        &&& exists|retired:S| #[trigger] reopen.ensures((retired,),Some(m))
+            && retired.wal_target()==initial.wal_target() && retired.stable_image()==Seq::<u8>::empty()
+    },
+{
+    let retired=retire_live_fold(initial,arena,representations,roots,volume,rewind).ok()?.ok()?;
+    let reopened=reopen(retired);
+    if let Some(m)=&reopened {
+        assert(reopen.ensures((retired,),Some(*m)));
+    }
+    reopened
+}
+
 /// Every successful live flush has reset the writer carried through the
 /// four canonical phases and published with the guard returned by that reset.
 fn finish_live_checkpoint<W,G,T,E,A,R,J,V,U,I>(

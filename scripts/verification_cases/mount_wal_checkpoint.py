@@ -8,6 +8,16 @@ from .common import replace_once
 def defects():
     return [
         (
+            "Canonical recovery reopens before WAL retirement",
+            Path("verification/hosted_recovery_barrier.rs"),
+            lambda text: replace_once(
+                text,
+                "    let retired=retire_live_fold(initial,arena,representations,roots,volume,rewind).ok()?.ok()?;\n"
+                "    let reopened=reopen(retired);",
+                "    let retired=initial;\n    let reopened=reopen(retired);",
+            ),
+        ),
+        (
             "WAL resume admits a different committed sequence",
             Path("crates/astrid-storage/src/engine/durable/wal/commit_wire.rs"),
             lambda text: replace_once(
