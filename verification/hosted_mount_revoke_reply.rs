@@ -820,7 +820,7 @@ fn restart_after_correlated_revoke<'request, 'wire, Payload, Bus, Receipt, Seria
 // Carry the acknowledged mount identity through later publications, not
 // just the first lookup in the empty table. The recovered allocator floor
 // must cover the retired mount's sequence.
-fn replacements_after_correlated_revoke<'request, 'wire, Payload, Bus, Receipt, Serialize, SerializeError, Send, Notify, Decode>(
+fn replacements_after_correlated_revoke<'request, 'wire, Payload, Bus, Receipt, Serialize, SerializeError, Send, Notify, Decode, Read>(
     acknowledged: u128,
     terminal: Ghost<(Option<&'request str>, Result<u128, String>, Option<()>)>,
     offered: Ghost<SyncSocketEvent<Payload>>, observed: Ghost<SyncSocketEvent<Payload>>,
@@ -829,14 +829,37 @@ fn replacements_after_correlated_revoke<'request, 'wire, Payload, Bus, Receipt, 
     decoded_bytes: Ghost<&'wire [u8]>, decoded_topic: Ghost<&'wire str>,
     echoed: Ghost<Option<&'wire str>>, request_id: &str, decode: &Decode,
     retired_sequence: u64, recovered_floor: u64, admissions: &[(u64, u128, u64, bool)],
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>, system: u64,
+    namespace: u64, component: crate::ObjectId, read: Read,
+    root: Ghost<crate::RootState>, committed_row: Ghost<Seq<u8>>,
+    arena: Ghost<(
+        Seq<u8>, Map<crate::ObjectId, crate::ArenaLocation>, crate::root_wire::Scheme,
+        crate::ObjectId, crate::ObjectId,
+    )>,
     missing: String, revoke_missing: String, stale: String,
-) -> (out: (Result<u64, String>, Result<u64, String>))
+) -> (out: Result<(Result<u64, String>, Result<u64, String>), u8>)
     where Serialize: FnOnce((Option<&'request str>, Result<u128, String>, Option<()>))
             -> Result<Payload, SerializeError>,
         Send: FnOnce(&Bus, &SyncSocketEvent<Payload>) -> Receipt,
         Notify: FnOnce(&SyncSocketEvent<Payload>, &Bus, &Receipt),
         Decode: FnOnce(&'wire [u8]) -> Result<(&'wire str, Option<&'wire str>, Result<u128, &'wire str>), ()>,
+        Read: FnOnce(crate::RootState, crate::ObjectId, Vec<u8>) -> Result<Option<Vec<u8>>, u8>,
     requires
+        crate::hosted_recovered_roots::retained(recovered, arena@.0, arena@.1, arena@.2),
+        crate::header_graph::state_edge(recovered.records@[root@.commit])
+            matches Some(edge) && edge.fields() == (b"state"@, arena@.3, crate::ReferenceKind::Owns),
+        crate::header_graph::kv_edge(recovered.records@[arena@.3])
+            matches Some(edge) && edge.fields() == (b"kv"@, arena@.4, crate::ReferenceKind::Owns),
+        vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+        recovered.roots@.get(system) == Some(root@), component == arena@.4,
+        crate::mount_watermark_codec::decoded_mount_watermark(committed_row@)
+            == Some((namespace, recovered_floor)),
+        recovered.history@.get(system) matches Some(entry) && entry.0 == root@,
+        forall|key: Vec<u8>| key@ == crate::hosted_mount_generation::mount_watermark_address()
+            ==> #[trigger] read.requires((root@, component, key)),
+        forall|key: Vec<u8>, row: Vec<u8>| key@ == crate::hosted_mount_generation::mount_watermark_address()
+            && #[trigger] read.ensures((root@, component, key), Ok(Some(row)))
+            ==> row@ == committed_row@,
         terminal@.0 == Some(request_id), terminal@.1 == Ok(acknowledged),
         serialized_revoke_handoff(bus, terminal@, offered@, observed@, configured, sequence,
             serialize, send, notify, *receipt),
@@ -850,11 +873,19 @@ fn replacements_after_correlated_revoke<'request, 'wire, Payload, Bus, Receipt, 
             recovered_floor < admissions@[i].0
             && ((admissions@[i].1 & 0x3fff_ffff_ffff_ffff)
                 | (((admissions@[i].1 >> 64) & 3) << 62)) == admissions@[i].0 as u128,
-    ensures out == (Err(missing), Err(revoke_missing)),
+    ensures out.is_ok() ==> out == Ok((Err(missing), Err(revoke_missing)))
+        && exists|key: Vec<u8>, row: Vec<u8>|
+            key@ == crate::hosted_mount_generation::mount_watermark_address()
+            && #[trigger] read.ensures((root@, component, key), Ok(Some(row)))
+            && row@ == committed_row@,
 {
-    crate::hosted_mount_id_history::cold_mount_publications_refuse_retired_management(
-        acknowledged, retired_sequence, recovered_floor, admissions, missing, revoke_missing, stale,
-    )
+    let floor = crate::hosted_mount_generation::read_mount_sequence_at_root(
+        recovered, system, namespace, recovered_floor, component, 1u8, 2u8, read,
+        root, committed_row, arena,
+    )?;
+    Ok(crate::hosted_mount_id_history::cold_mount_publications_refuse_retired_management(
+        acknowledged, retired_sequence, floor, admissions, missing, revoke_missing, stale,
+    ))
 }
 
 spec fn mount_reply_broadcast_evidence<Payload, Recipient, Bus, Receipt, Send>(

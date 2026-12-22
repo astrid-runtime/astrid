@@ -363,8 +363,17 @@ def defects():
         Path("verification/hosted_mount_revoke_reply.rs"),
         lambda text: replace_once(
             text,
-            "        acknowledged, retired_sequence, recovered_floor, admissions, missing, revoke_missing, stale,",
-            "        acknowledged ^ 1, retired_sequence, recovered_floor, admissions, missing, revoke_missing, stale,",
+            "        acknowledged, retired_sequence, floor, admissions, missing, revoke_missing, stale,",
+            "        acknowledged ^ 1, retired_sequence, floor, admissions, missing, revoke_missing, stale,",
+        ),
+    )
+    yield (
+        "revoked mount restart ignores failure to read its recovered watermark",
+        Path("verification/hosted_mount_revoke_reply.rs"),
+        lambda text: replace_once(
+            text,
+            "        root, committed_row, arena,\n    )?;",
+            "        root, committed_row, arena,\n    ).unwrap_or(recovered_floor);",
         ),
     )
     yield (
