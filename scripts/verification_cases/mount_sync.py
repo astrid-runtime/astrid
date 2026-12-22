@@ -605,6 +605,16 @@ def consumer_defects():
         Path("crates/astrid-uplink/src/frame_segments.rs"),
     )
     yield (
+        "sync client success loses the worker outcome in codec refinement",
+        Path("verification/hosted_mount_sync_egress.rs"),
+        lambda source: replace_once(
+            source,
+            "            ==> decoded == body && decoded_topic@ == published.body.0@",
+            "            ==> decoded_topic@ == published.body.0@",
+        ),
+        Path("verification/hosted_mount_sync_egress.rs"),
+    )
+    yield (
         "sync dispatch passes a different completion to the client reader",
         Path("verification/hosted_mount_sync_egress.rs"),
         lambda source: replace_once(

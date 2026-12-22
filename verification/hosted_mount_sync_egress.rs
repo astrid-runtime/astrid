@@ -318,4 +318,37 @@ fn read_sync_writer_result<'a, Body: Copy, Decode, Write>(
     (result, Ghost(completed))
 }
 
+/// A client success cannot name a different mount from the checked worker join.
+proof fn correlate_published_sync_outcome<Payload, Frame, Error, Encode, Build, Wire, Decode>(
+    requested: u128, joined: Result<Result<u128, u8>, u8>, request_id: u64, expected_id: &str,
+    published: SyncSocketEvent<Payload>, encoded: Frame, body: Result<u128, u8>,
+    bytes: &[u8], wire_bytes: Vec<u8>, topic: &str, echoed: Option<&str>, reply: Result<u128, u8>,
+    encode: &Encode, build: &Build, wire: &Wire, decode: &Decode,
+)
+    where Encode: FnOnce((Option<u64>, Result<u128, u8>)) -> Result<Payload, Error>,
+        Build: FnOnce(&String, &Payload, u128, Option<&Vec<u8>>, Option<u128>) -> Frame,
+        Wire: FnOnce(Frame) -> Result<Vec<u8>, u8>,
+        Decode: FnOnce(&[u8]) -> Result<(&str, Option<&str>, Result<u128, u8>), ()>,
+    requires
+        body == match joined {
+            Ok(Ok(id)) => if id == requested { Ok(id) } else { Err(1) },
+            Ok(Err(error)) => Err(error),
+            Err(_) => Err(2),
+        },
+        encode.ensures(((Some(request_id), body),), Ok(published.body.1)),
+        build.ensures((&published.body.0, &published.body.1, published.body.5,
+            Some(&published.body.2), published.recipient.0), encoded),
+        wire.ensures((encoded,), Ok(wire_bytes)), bytes@ == wire_bytes@,
+        decode.ensures((bytes,), Ok((topic, echoed, reply))),
+        forall|input: &[u8], decoded_topic: &str, decoded_id: Option<&str>, decoded: Result<u128,u8>|
+            input@ == wire_bytes@ && #[trigger] decode.ensures((input,), Ok((decoded_topic, decoded_id, decoded)))
+            ==> decoded == body && decoded_topic@ == published.body.0@
+                && (decoded_id matches Some(id) && id@ == expected_id@),
+    ensures reply == body,
+        reply.is_ok() ==> reply == Ok(requested) && joined == Ok(Ok(requested)),
+        topic@ == published.body.0@ && (echoed matches Some(id) && id@ == expected_id@),
+{
+    assert(decode.ensures((bytes,), Ok((topic, echoed, reply))));
+}
+
 }
