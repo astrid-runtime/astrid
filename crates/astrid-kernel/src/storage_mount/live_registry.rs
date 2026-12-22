@@ -264,6 +264,39 @@ mod tests {
         table.insert(id, previous).unwrap();
     }
 
+    async fn verify_foreign_removal_leaves_listener(
+        table: &LiveMounts,
+        id: StorageMountId,
+        observed: &Lease,
+    ) {
+        let foreign = super::super::requester_lifecycle::PendingMountIssues::default();
+        {
+            let mut guard = foreign.lock();
+            assert!(table.bind_writer(&mut guard).is_none());
+            assert!(table.snapshot(&guard).is_none());
+            assert!(!table.remove_selected(&guard, &id, observed));
+            let result = super::super::drain::remove_drained_lease_with_registry(
+                &super::super::drain::RetirementRegistry::Hosted(table, &guard),
+                id,
+                observed,
+            );
+            assert!(matches!(result, Err(error) if error.contains("foreign reservation guard")));
+            assert!(observed.resource_path.is_dir());
+            assert!(Arc::ptr_eq(table.get(&id).unwrap().value(), observed));
+        }
+        let callback = astrid_core::local_transport::connect_outcome(&observed.callback_path)
+            .await
+            .expect("inspect the listener after the refused removal");
+        assert!(
+            matches!(
+                callback,
+                astrid_core::local_transport::ConnectOutcome::Connected(_)
+            ),
+            "a refused removal must leave the native listener connectable"
+        );
+        drop(callback);
+    }
+
     #[tokio::test]
     async fn guarded_read_orders_removal_and_retains_its_selected_lease() {
         let temporary = tempfile::tempdir().unwrap();
@@ -315,32 +348,7 @@ mod tests {
         verify_snapshot_refuses_wrong_key(table, &kernel, id, &neighbor_state);
         let production = table.observe(&id).expect("live row is observable");
         assert!(Arc::ptr_eq(&production, &observed));
-        let foreign = super::super::requester_lifecycle::PendingMountIssues::default();
-        {
-            let mut guard = foreign.lock();
-            assert!(table.bind_writer(&mut guard).is_none());
-            assert!(table.snapshot(&guard).is_none());
-            assert!(!table.remove_selected(&guard, &id, &observed));
-            let result = super::super::drain::remove_drained_lease_with_registry(
-                &super::super::drain::RetirementRegistry::Hosted(table, &guard),
-                id,
-                &observed,
-            );
-            assert!(matches!(result, Err(error) if error.contains("foreign reservation guard")));
-            assert!(observed.resource_path.is_dir());
-            assert!(Arc::ptr_eq(table.get(&id).unwrap().value(), &observed));
-        }
-        let callback = astrid_core::local_transport::connect_outcome(&observed.callback_path)
-            .await
-            .expect("inspect the listener after the refused removal");
-        assert!(
-            matches!(
-                callback,
-                astrid_core::local_transport::ConnectOutcome::Connected(_)
-            ),
-            "a refused removal must leave the native listener connectable"
-        );
-        drop(callback);
+        verify_foreign_removal_leaves_listener(table, id, &observed).await;
 
         revoke_lease(&kernel, &caller, true, id).await.unwrap();
 
