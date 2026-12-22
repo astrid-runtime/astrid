@@ -122,6 +122,8 @@ def fixture(binary, mountpoint, phase, *, prefix=None, watermark=False, publishe
             raise RuntimeError("unexpected retired canonical byte observation from the native fixture")
         if watermark and result.stdout.splitlines().count("ASTRID_SYSTEM_WATERMARK_EXACT=true") != 1:
             raise RuntimeError("System watermark byte equality is missing from the native fixture")
+        if watermark and result.stdout.splitlines().count("ASTRID_REPRESENTATION_CATALOGUE_ACTIVE=true") != 1:
+            raise RuntimeError("active representation catalogue is missing from the native fixture")
         commits = re.findall(r"^ASTRID_SYSTEM_ROOT_COMMIT=([0-9a-f]{64})$", result.stdout, re.M)
         if watermark and len(commits) != 1:
             raise RuntimeError("System root commit is missing from the native fixture")
@@ -432,16 +434,22 @@ def check_replay_log(log_path, cases, scenario, source_system_roots=None):
         expected = [[] if case["expectation"] == "before" else [0, 1] for case in cases]
         observed = []
         commits_by_cut = []
+        catalogue_by_cut = []
         reopen = 0
         for line in log_path.read_text().splitlines():
             if line.startswith("Replay through entry "):
                 observed.append([])
                 commits_by_cut.append([])
+                catalogue_by_cut.append([])
                 reopen = 0
             if line == "ASTRID_SYSTEM_WATERMARK_EXACT=true":
                 if not observed:
                     raise RuntimeError("System watermark observation precedes its replay cut")
                 observed[-1].append(reopen)
+            if line == "ASTRID_REPRESENTATION_CATALOGUE_ACTIVE=true":
+                if not catalogue_by_cut:
+                    raise RuntimeError("representation catalogue observation precedes its replay cut")
+                catalogue_by_cut[-1].append(reopen)
             if line.startswith("ASTRID_SYSTEM_ROOT_COMMIT="):
                 if not commits_by_cut:
                     raise RuntimeError("System root commit precedes its replay cut")
@@ -452,6 +460,8 @@ def check_replay_log(log_path, cases, scenario, source_system_roots=None):
             raise RuntimeError("System watermark observations differ from the retained replay log")
         if commits_by_cut != [case.get("system_root_commits", []) for case in cases]:
             raise RuntimeError("System root commits differ from the retained replay log")
+        if catalogue_by_cut != expected:
+            raise RuntimeError("representation catalogue observations differ from the retained replay log")
     if scenario == "containment":
         observations = [int(count) for count in re.findall(
             r"^ASTRID_CONTAINMENT_RECORDS=([012])$", log_path.read_text(), re.M

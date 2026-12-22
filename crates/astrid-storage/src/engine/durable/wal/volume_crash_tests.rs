@@ -855,6 +855,7 @@ fn run_watermark_block_phase(path: &std::path::Path, requested: &str) {
         if phase.starts_with("wal-") {
             assert_block_replay_wal_retired(volume.as_ref(), phase);
             println!("ASTRID_SYSTEM_WATERMARK_EXACT=true");
+            println!("ASTRID_REPRESENTATION_CATALOGUE_ACTIVE=true");
             println!(
                 "ASTRID_SYSTEM_ROOT_COMMIT={}",
                 hex::encode(root.commit.as_bytes())

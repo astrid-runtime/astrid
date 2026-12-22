@@ -85,7 +85,7 @@ class ReplayLogTests(unittest.TestCase):
                             case["roots"] = ["predecessor", "predecessor"]
                             case["system_root_commits"] = ["1" * 64] * 2
                             case["wal_present_before_recovery"] = [False, False]
-                            lines += [f"ASTRID_SYSTEM_ROOT_COMMIT={'1' * 64}\nASTRID_SYSTEM_WATERMARK_EXACT=true\nASTRID_WAL_RECOVERED_ROOT=predecessor\nASTRID_WAL_PRESENT_BEFORE_RECOVERY=false\n"] * 2
+                            lines += [f"ASTRID_SYSTEM_ROOT_COMMIT={'1' * 64}\nASTRID_SYSTEM_WATERMARK_EXACT=true\nASTRID_REPRESENTATION_CATALOGUE_ACTIVE=true\nASTRID_WAL_RECOVERED_ROOT=predecessor\nASTRID_WAL_PRESENT_BEFORE_RECOVERY=false\n"] * 2
                         if scenario == "explicit-flush":
                             case["object_present"] = [False, False]
                             lines += ["ASTRID_EXPLICIT_FLUSH_OBJECT_PRESENT=false\n"] * 2
@@ -233,6 +233,10 @@ class ReplayLogTests(unittest.TestCase):
                 check_replay_log(log, [case], "retained-wal")
             commit = f"ASTRID_SYSTEM_ROOT_COMMIT={'1' * 64}\n"
             log.write_text(before + (marker + watermark + commit + readback) * 2 + completed)
+            with self.assertRaisesRegex(RuntimeError, "representation catalogue observations differ"):
+                check_replay_log(log, [case], "retained-wal")
+            catalogue = "ASTRID_REPRESENTATION_CATALOGUE_ACTIVE=true\n"
+            log.write_text(before + (marker + watermark + catalogue + commit + readback) * 2 + completed)
             check_replay_log(log, [case], "retained-wal")
             source = {"predecessor": "0" * 64, "successor": "1" * 64}
             with self.assertRaisesRegex(RuntimeError, "source System roots differ"):
