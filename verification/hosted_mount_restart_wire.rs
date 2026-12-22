@@ -123,7 +123,22 @@ pub(crate) fn read_flushed_restart_reply<'a,Body,Decode>(
     let body = reply_delivery::complete_mount_reply_read(body,written.0.len(),chunks)?;
     let (topic,id,reply) = crate::native_admin_reply::decode_frame(body,decode).ok()?;
     if topic != expected_topic { return None; }
-    let selected = crate::native_admin_reply::select_body(expected_id,id,reply)?;
+    let project = |response: (Option<&'a str>,Body)| -> (fields: (Option<&'a str>,Body))
+        ensures fields == response,
+    { response };
+    let parse = |payload: (Option<&'a str>,Body)| -> (out: Result<(Option<&'a str>,Body),()>)
+        ensures out == Ok(payload),
+    { Ok(payload) };
+    let (echoed,decoded) = crate::native_admin_reply::decode_payload_parts(
+        (id,reply),None,parse,project,
+    ).ok()?;
+    proof {
+        let response = choose|response: (Option<&'a str>,Body)|
+            #[trigger] parse.ensures(((id,reply),),Ok(response))
+            && #[trigger] project.ensures((response,),(echoed,decoded));
+        assert(response == (id,reply) && (echoed,decoded) == response);
+    }
+    let selected = crate::native_admin_reply::select_body(expected_id,echoed,decoded)?;
     proof {
         assert(exists|observed: &'a [u8],route: &'a str,correlation: Option<&'a str>|
             #[trigger] decode.ensures((observed,),Ok((route,correlation,selected)))

@@ -95,4 +95,36 @@ pub(super) fn decode_payload<Value, Reply, Error, Decode>(
     decode(wrapped.unwrap_or(payload))
 }
 
+
+pub(super) open spec fn selected_reply_payload<Value>(payload: Value, wrapped: Option<Value>) -> Value {
+    wrapped.unwrap_or(payload)
+}
+
+/// Project the correlation and body from the same decoded payload.
+pub(super) fn decode_payload_parts<Value,Reply,Error,Id,Body,Decode,Parts>(
+    payload: Value, wrapped: Option<Value>, decode: Decode, parts: Parts,
+) -> (out: Result<(Id,Body),Error>)
+    where Decode: FnOnce(Value) -> Result<Reply,Error>,
+        Parts: FnOnce(Reply) -> (Id,Body),
+    requires decode.requires((selected_reply_payload(payload,wrapped),)),
+        forall|reply: Reply| #[trigger] decode.ensures((selected_reply_payload(payload,wrapped),),Ok(reply))
+            ==> parts.requires((reply,)),
+    ensures out.is_ok() ==> exists|reply: Reply|
+            #[trigger] decode.ensures((selected_reply_payload(payload,wrapped),),Ok(reply))
+            && #[trigger] parts.ensures((reply,),out->Ok_0),
+        out.is_err() ==> decode.ensures((selected_reply_payload(payload,wrapped),),Err(out->Err_0)),
+{
+    let response = decode_payload(payload,wrapped,decode)?;
+    let fields = parts(response);
+    proof {
+        assert(exists|reply: Reply| #[trigger] decode.ensures((selected_reply_payload(payload,wrapped),),Ok(reply))
+            && #[trigger] parts.ensures((reply,),fields)) by {
+            assert(parts.ensures((response,),fields));
+        }
+    }
+    let out = Ok(fields);
+    assert(out.is_ok() && out->Ok_0 == fields);
+    out
+}
+
 }

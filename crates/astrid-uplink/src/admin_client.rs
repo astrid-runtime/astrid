@@ -212,16 +212,13 @@ impl AdminClient {
                 |payload| payload.get("value"),
             )
             .cloned();
-            match crate::admin_reply::decode_payload(
+            match crate::admin_reply::decode_payload_parts(
                 payload.clone(),
                 wrapped,
                 serde_json::from_value::<AdminKernelResponse>,
+                |response| (response.request_id, response.body),
             ) {
-                Ok(resp) => {
-                    let AdminKernelResponse {
-                        request_id: echoed,
-                        body,
-                    } = resp;
+                Ok((echoed, body)) => {
                     if let Some(body) =
                         crate::admin_reply::select_body(&request_id, echoed.as_deref(), body)
                     {

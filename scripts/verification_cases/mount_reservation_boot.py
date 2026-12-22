@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart reply projection drops the decoded correlation",
+            Path("verification/hosted_mount_restart_wire.rs"),
+            lambda text: replace_once(
+                text,
+                "{ response };\n    let parse",
+                "{ (None,response.1) };\n    let parse",
+            ),
+        ),
+        (
             "restart delivery substitutes another source for frame projection",
             Path("verification/hosted_mount_restart_wire.rs"),
             lambda text: replace_once(
@@ -66,8 +75,8 @@ def defects():
             Path("verification/hosted_mount_restart_wire.rs"),
             lambda text: replace_once(
                 text,
-                "let selected = crate::native_admin_reply::select_body(expected_id,id,reply)?;",
-                "let selected = reply;",
+                "let selected = crate::native_admin_reply::select_body(expected_id,echoed,decoded)?;",
+                "let selected = decoded;",
             ),
         ),
         (
