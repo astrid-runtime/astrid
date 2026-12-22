@@ -930,10 +930,9 @@ async fn native_revoke_preserves_the_registry_reply_at_the_admin_client() {
     let mut streams = std::collections::HashMap::new();
     let retired = StorageMountId::new();
 
-    for body in [
-        AdminResponseBody::Success(serde_json::json!({ "mount_id": retired })),
-        AdminResponseBody::Error(format!("storage mount lease {retired} was not found")),
-    ] {
+    let success = AdminResponseBody::Success(serde_json::json!({ "mount_id": retired }));
+    let refusal = AdminResponseBody::Error(format!("storage mount lease {retired} was not found"));
+    for (body, can_write) in [(success.clone(), true), (refusal, true), (success, false)] {
         let (mut client, mut peer) = socket_client(std::time::Duration::from_secs(5));
         let request = AdminRequestKind::StorageMountRevoke { mount_id: retired };
         let topic = response_topic(&request);
@@ -971,15 +970,27 @@ async fn native_revoke_preserves_the_registry_reply_at_the_admin_client() {
             );
 
             let frame = queue.try_recv().unwrap();
+            // Change the live authority only after dequeue, before any write.
+            *live.lock().unwrap() = can_write;
             let mut writer = ScopedWriter::new(peer, &identity, Some(&authority), Some(&device));
-            super::super::output::forward_queued(&mut writer, &frame, &binding, &mut streams)
-                .await
-                .expect("authorized revoke reply reaches the guarded writer");
+            super::super::output::forward_queued(&mut writer, &frame, &binding, &mut streams).await
         };
-        let (actual, ()) = tokio::join!(reply, server);
-        assert_eq!(
-            serde_json::to_value(actual.unwrap()).unwrap(),
-            serde_json::to_value(body).unwrap(),
-        );
+        let (actual, sent) = tokio::join!(reply, server);
+        if can_write {
+            sent.expect("authorized revoke reply reaches the guarded writer");
+            assert_eq!(
+                serde_json::to_value(actual.unwrap()).unwrap(),
+                serde_json::to_value(body).unwrap(),
+            );
+        } else {
+            assert_eq!(
+                sent.unwrap_err().kind(),
+                std::io::ErrorKind::PermissionDenied
+            );
+            let error = actual.expect_err("client must not receive the queued revoke success");
+            assert!(
+                format!("{error:#}").contains("Daemon closed the connection before responding")
+            );
+        }
     }
 }
