@@ -387,6 +387,57 @@ spec fn mount_reply_observer_evidence<Payload, Recipient, Bus, Receipt, Send, No
         && queued.stamp == configured && queued.sequence == sequence
 }
 
+// The native observer checks the envelope's topic and bus provenance before
+// upgrading the weak registry reference and forwarding that same envelope.
+fn route_observed_mount_revoke<'event, Payload, Recipient, Bus, Receipt, Notify, Registry, Route, Routed>(
+    event: &'event MountReplyEvent<(String, Payload), Recipient>,
+    bus: &Bus, receipt: &Receipt, notified: &Notify, configured: Option<u64>,
+    registry: Option<Registry>, route: Route,
+) -> (out: Option<Routed>)
+    where Notify: FnOnce(&MountReplyEvent<(String, Payload), Recipient>, &Bus, &Receipt),
+        Route: FnOnce(Registry, &'event MountReplyEvent<(String, Payload), Recipient>) -> Routed,
+    requires notified.ensures((event, bus, receipt), ()),
+        vstd::utf8::encode_utf8(event.body.0@) == b"astrid.v1.admin.response.storage.mount.revoke"@,
+        registry matches Some(live) ==> route.requires((live, event)),
+    ensures
+        out.is_some() == (configured.is_some() && event.stamp == configured && registry.is_some()),
+        out matches Some(routed) ==> notified.ensures((event, bus, receipt), ())
+            && (registry matches Some(live) && route.ensures((live, event), routed)),
+{
+    let select_registry = |selected: &'event MountReplyEvent<(String, Payload), Recipient>|
+        -> (routed: Option<Routed>)
+        requires selected == event,
+        ensures match registry {
+            Some(live) => routed matches Some(output) && route.ensures((live, event), output),
+            None => routed.is_none(),
+        },
+    {
+        crate::native_topic_policy::route_to_live_registry(selected, registry, route)
+    };
+    let result = crate::native_topic_policy::select_observed_mount_reply(
+        event,
+        |observed: &'event MountReplyEvent<(String, Payload), Recipient>|
+            -> (topic: Option<&'event [u8]>)
+            ensures topic matches Some(name) && name@ == vstd::utf8::encode_utf8(observed.body.0@),
+        { Some(observed.body.0.as_str().as_bytes()) },
+        |observed: &MountReplyEvent<(String, Payload), Recipient>| -> (allowed: bool)
+            ensures allowed == (configured.is_some() && observed.stamp == configured),
+        {
+            crate::kernel_reply_stamp::select(
+                configured.as_ref(), observed.stamp.as_ref(),
+                |expected: &u64, actual: &u64| -> (same: bool)
+                    ensures same == (*expected == *actual),
+                { *expected == *actual },
+            ).is_some()
+        },
+    );
+    assert(crate::native_topic_policy::requires_mount_reply_publisher_spec(
+        vstd::utf8::encode_utf8(event.body.0@),
+    ));
+    let Some(selected) = result else { return None; };
+    select_registry(selected)
+}
+
 spec fn mount_reply_broadcast_evidence<Payload, Recipient, Bus, Receipt, Send>(
     bus: &Bus, offered: MountReplyEvent<Payload, Recipient>, configured: Option<u64>,
     allocated_sequence: u64, send: Send,

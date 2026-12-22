@@ -268,6 +268,24 @@ def defects():
         ),
     )
     yield (
+        "native revoke observer substitutes the presented publisher stamp",
+        Path("verification/hosted_mount_revoke_reply.rs"),
+        lambda text: replace_once(
+            text,
+            "                configured.as_ref(), observed.stamp.as_ref(),",
+            "                configured.as_ref(), configured.as_ref(),",
+        ),
+    )
+    yield (
+        "native revoke observer skips an available registry",
+        Path("verification/hosted_mount_revoke_reply.rs"),
+        lambda text: replace_once(
+            text,
+            "        crate::native_topic_policy::route_to_live_registry(selected, registry, route)",
+            "        crate::native_topic_policy::route_to_live_registry(selected, None, route)",
+        ),
+    )
+    yield (
         "native revoke serializer receives an envelope without its request ID",
         Path("verification/hosted_mount_revoke_reply.rs"),
         lambda text: replace_once(
