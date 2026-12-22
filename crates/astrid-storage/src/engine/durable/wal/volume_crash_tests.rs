@@ -775,20 +775,18 @@ fn run_watermark_block_phase(path: &std::path::Path, requested: &str) {
         .build()
         .unwrap();
     runtime.block_on(async {
-        if phase == "seed" {
-            use crate::storage_model::{
-                ObjectClass, ObjectFormatVersion, ObjectKind, ObjectRecord,
-            };
+        use crate::storage_model::{ObjectClass, ObjectFormatVersion, ObjectKind, ObjectRecord};
 
-            let specification = ObjectRecord::new(
-                ObjectKind::Evidence,
-                ObjectFormatVersion::V1,
-                b"block replay physical format".to_vec(),
-                Vec::new(),
-                0,
-                ObjectClass::Metadata,
-            )
-            .unwrap();
+        let specification = ObjectRecord::new(
+            ObjectKind::Evidence,
+            ObjectFormatVersion::V1,
+            b"block replay physical format".to_vec(),
+            Vec::new(),
+            0,
+            ObjectClass::Metadata,
+        )
+        .unwrap();
+        if phase == "seed" {
             let (id, _) = engine.persist_standalone_object(&specification).unwrap();
             engine
                 .ensure_direct_representation_catalogue(id, &[id])
@@ -839,11 +837,10 @@ fn run_watermark_block_phase(path: &std::path::Path, requested: &str) {
             },
             _ => unreachable!("validated before opening the volume"),
         }
-        assert!(
-            engine
-                .direct_representation_specification()
-                .unwrap()
-                .is_some()
+        assert_eq!(
+            engine.direct_representation_specification().unwrap(),
+            Some(engine.identify(&specification)),
+            "{phase}: reopened catalogue must select the seeded specification"
         );
         if phase == "source-retired" {
             assert_block_replay_wal_retired(volume.as_ref(), phase);
