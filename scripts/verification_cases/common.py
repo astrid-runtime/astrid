@@ -475,6 +475,7 @@ INPUTS = [
     Path("crates/astrid-core/src/kernel_api/mount_admin_suffix.rs"),
     Path("verification/hosted_mount_shutdown.rs"),
     Path("verification/hosted_mount_sync_worker.rs"),
+    Path("verification/hosted_mount_sync_egress.rs"),
     Path("verification/hosted_sync_drain_trace.rs"),
     Path("verification/hosted_mount_reply_progress.rs"),
     Path("verification/hosted_mount_reply_expiry.rs"),

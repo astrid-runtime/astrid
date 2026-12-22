@@ -575,6 +575,18 @@ def consumer_defects():
         Path("verification/hosted_mount_sync_worker.rs"),
     )
     yield (
+        "sync FIFO delivery substitutes a different event before encoding",
+        Path("verification/hosted_mount_sync_egress.rs"),
+        lambda source: replace_once(
+            source,
+            "    complete_dequeued_sync_reply(\n",
+            "    let mut dequeued = dequeued;\n"
+            "    dequeued.sequence ^= 1;\n"
+            "    complete_dequeued_sync_reply(\n",
+        ),
+        Path("verification/hosted_mount_sync_egress.rs"),
+    )
+    yield (
         "native sync selection ignores the requesting connection owner",
         Path("verification/hosted_mount_sync_worker.rs"),
         lambda source: replace_once(
