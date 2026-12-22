@@ -328,9 +328,19 @@ mod tests {
             );
             assert!(matches!(result, Err(error) if error.contains("foreign reservation guard")));
             assert!(observed.resource_path.is_dir());
-            assert!(observed.callback_path.exists());
             assert!(Arc::ptr_eq(table.get(&id).unwrap().value(), &observed));
         }
+        let callback = astrid_core::local_transport::connect_outcome(&observed.callback_path)
+            .await
+            .expect("inspect the listener after the refused removal");
+        assert!(
+            matches!(
+                callback,
+                astrid_core::local_transport::ConnectOutcome::Connected(_)
+            ),
+            "a refused removal must leave the native listener connectable"
+        );
+        drop(callback);
 
         revoke_lease(&kernel, &caller, true, id).await.unwrap();
 
