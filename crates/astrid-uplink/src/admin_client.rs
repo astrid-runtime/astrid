@@ -569,6 +569,28 @@ mod tests {
                 let request: Value = serde_json::from_slice(&bytes).unwrap();
                 assert_eq!(request["topic"], topic.as_str());
                 let request_id = request["payload"]["request_id"].as_str().unwrap();
+                if wrapped_refusal {
+                    // The compatibility envelope can carry incidental fields.
+                    // Correlation must still come from the selected inner reply.
+                    let wrapped_stale = serde_json::json!({
+                        "type": "raw_json",
+                        "request_id": request_id,
+                        "status": "Success",
+                        "data": null,
+                        "value": AdminKernelResponse::for_request(
+                            Some("stale-inner-request".to_owned()),
+                            AdminResponseBody::Success(Value::Null),
+                        ),
+                    });
+                    let message = IpcMessage::new(
+                        expected_topic.clone(),
+                        IpcPayload::RawJson(wrapped_stale),
+                        Uuid::nil(),
+                    );
+                    crate::native::write_message(&mut peer, &message)
+                        .await
+                        .unwrap();
+                }
                 for (topic, id, body) in [
                     (
                         response_topic(&AdminRequestKind::AgentList),
