@@ -116,12 +116,11 @@ fn shipped_daemon_rejects_a_revoked_mount_at_first_ingress_after_restart() {
     stop(&home, &mut reopened);
 }
 
-async fn assert_native_revocation_envelope(owner: PrincipalId, mount_id: StorageMountId) {
-    let mut socket = SocketClient::connect(SessionId::new(), owner.clone())
-        .await
-        .unwrap();
-    assert!(socket.is_authenticated());
-    let kind = AdminRequestKind::StorageMountRevoke { mount_id };
+async fn request_native_mount_envelope(
+    socket: &mut SocketClient,
+    owner: &PrincipalId,
+    kind: AdminRequestKind,
+) -> (String, serde_json::Value) {
     let topic = response_topic(&kind);
     let request_id = uuid::Uuid::new_v4().to_string();
     let message = IpcMessage::new(
@@ -148,6 +147,20 @@ async fn assert_native_revocation_envelope(owner: PrincipalId, mount_id: Storage
         frame["request_owner"].as_str().is_some(),
         "native management reply must carry its captured request owner"
     );
+    (request_id, frame)
+}
+
+async fn assert_native_revocation_envelope(owner: PrincipalId, mount_id: StorageMountId) {
+    let mut socket = SocketClient::connect(SessionId::new(), owner.clone())
+        .await
+        .unwrap();
+    assert!(socket.is_authenticated());
+    let (request_id, frame) = request_native_mount_envelope(
+        &mut socket,
+        &owner,
+        AdminRequestKind::StorageMountRevoke { mount_id },
+    )
+    .await;
     assert_eq!(
         frame["payload"],
         serde_json::json!({
@@ -156,6 +169,33 @@ async fn assert_native_revocation_envelope(owner: PrincipalId, mount_id: Storage
             "data": { "mount_id": mount_id },
         })
     );
+}
+
+async fn assert_native_retired_mount_envelopes(owner: &PrincipalId, mount_id: StorageMountId) {
+    let mut socket = SocketClient::connect(SessionId::new(), owner.clone())
+        .await
+        .unwrap();
+    assert!(socket.is_authenticated());
+    let missing = format!("storage mount lease {mount_id} was not found");
+    let mut captured_owner = None;
+    for kind in [
+        AdminRequestKind::StorageMountStatus { mount_id },
+        AdminRequestKind::StorageMountSync { mount_id },
+        AdminRequestKind::StorageMountRevoke { mount_id },
+    ] {
+        let (request_id, frame) = request_native_mount_envelope(&mut socket, owner, kind).await;
+        assert_eq!(
+            frame["payload"],
+            serde_json::json!({
+                "request_id": request_id,
+                "status": "Error",
+                "data": missing,
+            })
+        );
+        let connection_owner = frame["request_owner"].as_str().unwrap();
+        let registered_owner = captured_owner.get_or_insert_with(|| connection_owner.to_owned());
+        assert_eq!(registered_owner.as_str(), connection_owner);
+    }
 }
 
 fn run_mount_client(home: &AstridHome, workspace: &Path, phase: &str) {
@@ -252,6 +292,7 @@ async fn reopen_and_replace_mount(client: &mut AdminClient, owner: PrincipalId, 
             .unwrap(),
         ConnectOutcome::Absent | ConnectOutcome::Stale
     ));
+    assert_native_retired_mount_envelopes(&owner, mount_id).await;
     assert_retired_mount_is_missing(client, mount_id).await;
     let fresh = issue_mount(client, owner).await;
     assert_ne!(fresh.mount_id, mount_id);
