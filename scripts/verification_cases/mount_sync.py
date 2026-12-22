@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "mount sync replaces the admitted worker backing",
+        Path("verification/hosted_mount_admission.rs"),
+        lambda source: replace_once(
+            source,
+            "{ (mount_id, retained.0, retained.1, retained.2) },",
+            "{ (mount_id, retained.0, retained.1, retained.3) },",
+        ),
+        Path("verification/hosted_mount_admission.rs"),
+    )
+    yield (
         "mount sync acknowledges a failed prepared footer flush",
         Path("verification/hosted_mount_admission.rs"),
         lambda source: replace_once(

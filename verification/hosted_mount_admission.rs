@@ -229,8 +229,12 @@ fn sync_receipt_for_allocation<E: Copy, Complete: FnOnce(&u64)>(
             },
                 receipt.is_ok() ==> complete.ensures((&allocation,), ()),
         {
-            crate::worker::sync_selected(mount_id, &destination.0.0,
-                destination.0.1, destination.0.2,
+            crate::worker::sync_destination(
+                destination.0,
+                |retained: (u64, u64, u64, u64)| -> (fields: (u64, u64, u64, u64))
+                    requires retained == selected,
+                    ensures fields == (mount_id, allocation, target, backing),
+                { (mount_id, retained.0, retained.1, retained.2) },
                 |actual_target: u64, actual_backing: u64| -> (flushed: Result<(), E>)
                     requires actual_target == target, actual_backing == backing
                     ensures flushed == match authority { Ok(()) => checkpoint, Err(error) => Err(error) }
@@ -247,7 +251,10 @@ fn sync_receipt_for_allocation<E: Copy, Complete: FnOnce(&u64)>(
                         { checkpoint },
                     )
                 },
-                complete,
+                |lease: &u64|
+                    requires *lease == allocation, complete.requires((&allocation,)),
+                    ensures complete.ensures((&allocation,), ()),
+                { complete(&allocation) },
             )
         },
     );

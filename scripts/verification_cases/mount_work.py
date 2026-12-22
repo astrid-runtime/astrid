@@ -484,8 +484,8 @@ def consumer_defects():
         "mount sync swaps target and backing",
         Path("verification/hosted_mount_admission.rs"),
         lambda source: replace_once(source,
-            "                destination.0.1, destination.0.2,",
-            "                destination.0.2, destination.0.1,"),
+            "{ (mount_id, retained.0, retained.1, retained.2) },",
+            "{ (mount_id, retained.0, retained.2, retained.1) },"),
         Path("verification/hosted_mount_admission.rs"),
     )
     yield (
