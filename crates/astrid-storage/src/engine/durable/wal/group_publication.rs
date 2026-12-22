@@ -97,7 +97,7 @@ fn step<'a,T,F,S,E,W:Fn(S,Action<'a,T,F>)->Result<S,E>>(write:&W,state:S,action:
     _initial:Ghost<S>,_all:Ghost<Seq<Action<'a,T,F>>>,_position:Ghost<int>) -> (out:Result<S,E>)
     requires 0<=_position@<_all@.len(),_all@[_position@]==action,write.requires((state,action)),
         applied(*write,_initial@,_all@.take(_position@),state),
-    ensures match out {Ok(s)=>applied(*write,_initial@,_all@.take(_position@+1),s),Err(e)=>stopped(*write,_initial@,_all@,e)},
+    ensures match out {Ok(s)=>applied(*write,_initial@,_all@.take(_position@+1),s) && write.ensures((state,action),Ok(s)),Err(e)=>stopped(*write,_initial@,_all@,e)},
 {
     let result=write(state,action);
     proof {
@@ -141,16 +141,30 @@ pub(crate) fn write_action<'a,T,F,S,D,E,W,C>(
     }
 }
 
-pub(super) fn publish<'a,T,F,S,E,R,W:Fn(S,Action<'a,T,F>)->Result<S,E>,Sync:FnOnce(S)->Result<R,E>>(
-    entries:&'a [Entry<'a,T,F>],initial:S,write:W,flush:Sync) -> (out:Result<R,E>)
-    requires forall|s:S,a:Action<'a,T,F>| #[trigger] write.requires((s,a)),
-        forall|s:S| #[trigger] flush.requires((s,)),
+pub(super) fn publish<'a,T,F,S,D,E,R,W,Sync>(
+    entries:&'a [Entry<'a,T,F>],initial:(S,Vec<D>),write:W,flush:Sync,
+) -> (out:Result<R,E>)
+    where W:Fn((S,Vec<D>),Action<'a,T,F>)->Result<(S,Vec<D>),E>,
+        Sync:FnOnce((S,Vec<D>))->Result<R,E>,
+    requires initial.1.len()==0,
+        forall|s:(S,Vec<D>),a:Action<'a,T,F>| #[trigger] write.requires((s,a)),
+        forall|s:(S,Vec<D>),a:Action<'a,T,F>,next:(S,Vec<D>)|
+            #[trigger] write.ensures((s,a),Ok(next)) ==> {
+                if a is Commit {
+                    next.1.len()==s.1.len()+1 && next.1@.drop_last()==s.1@
+                } else {
+                    next.1==s.1
+                }
+            },
+        forall|s:(S,Vec<D>)| #[trigger] flush.requires((s,)),
     ensures ({
         let steps=actions(entries@);
         match out {
-            Ok(receipt)=>exists|s:S| applied(write,initial,steps,s) && #[trigger] flush.ensures((s,),Ok(receipt)),
-            Err(e)=>stopped(write,initial,steps,e) ||
-                exists|s:S| applied(write,initial,steps,s) && #[trigger] flush.ensures((s,),Err(e)),
+            Ok(receipt)=>exists|s:(S,Vec<D>)| applied(write,initial,steps,s)
+                && s.1.len()==entries.len() && #[trigger] flush.ensures((s,),Ok(receipt)),
+            Err(e)=>stopped(write,initial,steps,e) || exists|s:(S,Vec<D>)|
+                applied(write,initial,steps,s) && s.1.len()==entries.len()
+                && #[trigger] flush.ensures((s,),Err(e)),
         }
     }),
 {
@@ -158,9 +172,17 @@ pub(super) fn publish<'a,T,F,S,E,R,W:Fn(S,Action<'a,T,F>)->Result<S,E>,Sync:FnOn
     let mut state=initial;
     let mut i=0usize;
     while i<entries.len()
-        invariant i<=entries.len(),applied(write,initial,all.take(4*i as int),state),
+        invariant i<=entries.len(),state.1.len()==i,applied(write,initial,all.take(4*i as int),state),
             all==actions(entries@),
-            forall|s:S,a:Action<'a,T,F>| #[trigger] write.requires((s,a)),
+            forall|s:(S,Vec<D>),a:Action<'a,T,F>| #[trigger] write.requires((s,a)),
+            forall|s:(S,Vec<D>),a:Action<'a,T,F>,next:(S,Vec<D>)|
+                #[trigger] write.ensures((s,a),Ok(next)) ==> {
+                    if a is Commit {
+                        next.1.len()==s.1.len()+1 && next.1@.drop_last()==s.1@
+                    } else {
+                        next.1==s.1
+                    }
+                },
         decreases entries.len()-i,
     {
         let e=&entries[i];
@@ -216,8 +238,8 @@ mod tests {
             let mut trace = Vec::new();
             let result = publish(
                 &entries,
-                &mut trace,
-                |trace, action| {
+                (&mut trace, Vec::new()),
+                |(trace, mut commits), action| {
                     let event = match action {
                         Action::Begin => Seen::Begin,
                         Action::Objects { first, frames } => Seen::Objects(first, *frames),
@@ -228,12 +250,16 @@ mod tests {
                         return Err(event);
                     }
                     trace.push(event);
-                    Ok(trace)
+                    if event == Seen::Commit {
+                        commits.push(trace.len());
+                    }
+                    Ok((trace, commits))
                 },
-                |trace| {
+                |(trace, commits)| {
                     if trace.len() == stop {
                         return Err(Seen::Flush);
                     }
+                    assert_eq!(commits, [4, 8]);
                     trace.push(Seen::Flush);
                     Ok(trace.len())
                 },
