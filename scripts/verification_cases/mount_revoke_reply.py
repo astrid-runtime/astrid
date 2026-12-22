@@ -251,10 +251,21 @@ def defects():
         Path("verification/hosted_mount_revoke_reply.rs"),
         lambda text: replace_once(
             text,
-            "            bus, event, configured, publisher, public_transport, guard, sequence, send,",
-            "            bus, event, configured, publisher, public_transport, guard, sequence ^ 1, send,",
+            "            bus, event, configured, publisher, public_transport, guard, sequence, send_and_notify,",
+            "            bus, event, configured, publisher, public_transport, guard, sequence ^ 1, send_and_notify,",
         ),
         Path("verification/hosted_mount_revoke_reply.rs"),
+    )
+    yield (
+        "native revoke notifies the observer with a different sequence",
+        Path("verification/hosted_mount_revoke_reply.rs"),
+        lambda text: replace_once(
+            text,
+            "            let receipt = send(publisher_bus, &stamped);",
+            "            let receipt = send(publisher_bus, &stamped);\n"
+            "            let mut stamped = stamped;\n"
+            "            stamped.sequence ^= 1;",
+        ),
     )
     yield (
         "native revoke serializer receives an envelope without its request ID",

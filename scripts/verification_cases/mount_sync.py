@@ -914,10 +914,10 @@ def consumer_defects():
         Path("verification/hosted_mount_sync_egress.rs"),
         lambda source: replace_once(
             source,
-            "            notify_permanent_sync_observer(\n                &event, selected_bus,",
+            "            crate::hosted_mount_revoke_reply::notify_permanent_mount_observer(\n                &event, selected_bus,",
             "            let mut event = event;\n"
             "            event.sequence ^= 1;\n"
-            "            notify_permanent_sync_observer(\n                &event, selected_bus,",
+            "            crate::hosted_mount_revoke_reply::notify_permanent_mount_observer(\n                &event, selected_bus,",
         ),
         Path("verification/hosted_mount_sync_egress.rs"),
     )

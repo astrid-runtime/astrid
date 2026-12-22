@@ -176,8 +176,41 @@ fn publish_explicit_mount_retirement_reply<'request, Body, Envelope, Payload, Re
     sent
 }
 
+// The permanent bus observer uses the default accept-all filter. Carry the
+// publication input through subscriber dispatch and the bus-aware callback.
+pub(super) fn notify_permanent_mount_observer<'event, 'bus, Event, Bus, Notify, Observed>(
+    event: &'event Event, bus: &'bus Bus, notify: Notify,
+) -> (out: Observed)
+    where Notify: FnOnce(&'event Event, &'bus Bus) -> Observed,
+    requires notify.requires((event, bus)),
+    ensures notify.ensures((event, bus), out),
+{
+    crate::bus_publication::notify_observers(
+        event, bus,
+        |published: &'event Event, publisher: &'bus Bus| -> (out: Observed)
+            requires published == event, publisher == bus,
+            ensures notify.ensures((event, bus), out),
+        {
+            let observed = crate::bus_publication::notify_subscriber(
+                published,
+                |_: &'event Event| -> (accepted: bool)
+                    ensures accepted
+                { true },
+                |accepted: &'event Event| -> (out: Observed)
+                    requires accepted == event,
+                    ensures notify.ensures((event, bus), out),
+                { crate::bus_publication::notify_observers(accepted, publisher, notify) },
+            );
+            match observed {
+                Some(output) => output,
+                None => { assert(false); unreached() },
+            }
+        },
+    )
+}
+
 /// Bind the selected stream's retirement outcome to its terminal reply envelope.
-fn publish_retirement_after_selected_stream_closes<'request, Close, Payload, Error, Recipient, Bus, Guard, Receipt, Encode, Make, Send>(
+fn publish_retirement_after_selected_stream_closes<'request, Close, Payload, Error, Recipient, Bus, Guard, Receipt, Encode, Make, Send, Notify>(
     callbacks: &crate::runtime_work_state::State,
     connections: &mut crate::runtime_work_state::State,
     accepted: crate::hosted_mount_listener::AcceptedMountStream,
@@ -187,12 +220,13 @@ fn publish_retirement_after_selected_stream_closes<'request, Close, Payload, Err
     drain_error: String, replaced: String, removal_error: (String, String), wrong_receipt: String, registry_guard: (u64, u64, String),
     request_id: Option<&'request str>, encode: Encode, make: Make, recipient: Recipient,
     bus: &Bus, configured: Option<u64>, publisher: u64, public_transport: bool,
-    guard: Option<Guard>, sequence: u64, send: Send,
+    guard: Option<Guard>, sequence: u64, send: Send, notify: Notify,
 ) -> (out: (bool, Ghost<(Option<&'request str>, Result<u128, String>, Option<()>)>))
     where Close: FnOnce(u64) -> u64,
         Encode: FnOnce((Option<&'request str>, Result<u128, String>, Option<()>)) -> Result<Payload, Error>,
         Make: FnOnce(Payload, Recipient) -> MountReplyEvent<Payload, Recipient>,
-        Send: FnOnce(&Bus, MountReplyEvent<Payload, Recipient>) -> Receipt,
+        Send: FnOnce(&Bus, &MountReplyEvent<Payload, Recipient>) -> Receipt,
+        Notify: FnOnce(&MountReplyEvent<Payload, Recipient>, &Bus, &Receipt),
     requires callbacks.parts().0, old(connections).parts().0, old(connections).parts().1 > 0,
         allocation.1 == accepted.binding().1, close.requires((accepted.binding().0,)),
         forall|closed: u64| #[trigger] close.ensures((accepted.binding().0,), closed)
@@ -204,13 +238,16 @@ fn publish_retirement_after_selected_stream_closes<'request, Close, Payload, Err
         forall|payload: Payload, event: MountReplyEvent<Payload, Recipient>|
             #[trigger] make.ensures((payload, recipient), event)
             ==> event.body == payload && event.recipient == recipient,
-        forall|event: MountReplyEvent<Payload, Recipient>| send.requires((bus, event)),
+        forall|event: MountReplyEvent<Payload, Recipient>| send.requires((bus, &event)),
+        forall|event: MountReplyEvent<Payload, Recipient>, receipt: Receipt|
+            #[trigger] send.ensures((bus, &event), receipt)
+            ==> notify.requires((&event, bus, &receipt)),
     ensures out.0 ==> exists|payload: Payload, event: MountReplyEvent<Payload, Recipient>|
             #[trigger] encode.ensures((out.1@,), Ok(payload))
             && #[trigger] make.ensures((payload, recipient), event)
             && event.body == payload && event.recipient == recipient
             && (configured == Some(publisher) && public_transport && guard.is_some()
-                ==> mount_reply_broadcast_evidence(bus, event, configured, sequence, send)),
+                ==> mount_reply_observer_evidence(bus, event, configured, sequence, send, notify)),
         !out.0 ==> exists|error: Error| #[trigger] encode.ensures((out.1@,), Err(error)),
         final(connections).parts().0,
         final(connections).parts().1 as int == old(connections).parts().1 as int - 1,
@@ -276,17 +313,37 @@ fn publish_retirement_after_selected_stream_closes<'request, Close, Payload, Err
             #[trigger] make.ensures((payload, recipient), event)
             && event.body == payload && event.recipient == recipient
             && (configured == Some(publisher) && public_transport && guard.is_some()
-                ==> mount_reply_broadcast_evidence(bus, event, configured, sequence, send)),
+                ==> mount_reply_observer_evidence(bus, event, configured, sequence, send, notify)),
     {
         let event = make(payload, recipient);
         let ghost offered = event;
+        let send_and_notify = |publisher_bus: &Bus, stamped: MountReplyEvent<Payload, Recipient>|
+            -> (receipt: Receipt)
+            requires publisher_bus == bus,
+            ensures send.ensures((bus, &stamped), receipt)
+                && notify.ensures((&stamped, bus, &receipt), ()),
+        {
+            let receipt = send(publisher_bus, &stamped);
+            notify_permanent_mount_observer(
+                &stamped, publisher_bus,
+                |observed: &MountReplyEvent<Payload, Recipient>, observed_bus: &Bus|
+                    requires observed == &stamped, observed_bus == bus,
+                    ensures notify.ensures((observed, observed_bus, &receipt), ()),
+                { notify(observed, observed_bus, &receipt); },
+            );
+            receipt
+        };
         let (receipt, Ghost(queued)) = broadcast_explicit_mount_reply(
-            bus, event, configured, publisher, public_transport, guard, sequence, send,
+            bus, event, configured, publisher, public_transport, guard, sequence, send_and_notify,
         );
         proof {
             if configured == Some(publisher) && public_transport && guard.is_some() {
-                assert(send.ensures((bus, queued.unwrap()), receipt.unwrap()));
-                assert(mount_reply_broadcast_evidence(bus, offered, configured, sequence, send));
+                let queued = queued.unwrap();
+                let receipt = receipt.unwrap();
+                assert(send_and_notify.ensures((bus, queued), receipt));
+                assert(send.ensures((bus, &queued), receipt));
+                assert(notify.ensures((&queued, bus, &receipt), ()));
+                assert(mount_reply_observer_evidence(bus, offered, configured, sequence, send, notify));
             }
             assert(make.ensures((payload, recipient), offered));
         }
@@ -300,7 +357,7 @@ fn publish_retirement_after_selected_stream_closes<'request, Close, Payload, Err
                 #[trigger] make.ensures((payload, recipient), event)
                 && event.body == payload && event.recipient == recipient
                 && (configured == Some(publisher) && public_transport && guard.is_some()
-                    ==> mount_reply_broadcast_evidence(bus, event, configured, sequence, send));
+                    ==> mount_reply_observer_evidence(bus, event, configured, sequence, send, notify));
             assert(make.ensures((payload, recipient), event));
         }
     }
@@ -314,6 +371,20 @@ pub(crate) struct MountReplyEvent<Body, Recipient> {
     pub(crate) recipient: Recipient,
     pub(crate) stamp: Option<u64>,
     pub(crate) sequence: u64,
+}
+
+spec fn mount_reply_observer_evidence<Payload, Recipient, Bus, Receipt, Send, Notify>(
+    bus: &Bus, offered: MountReplyEvent<Payload, Recipient>, configured: Option<u64>,
+    sequence: u64, send: Send, notify: Notify,
+) -> bool
+    where Send: FnOnce(&Bus, &MountReplyEvent<Payload, Recipient>) -> Receipt,
+        Notify: FnOnce(&MountReplyEvent<Payload, Recipient>, &Bus, &Receipt),
+{
+    exists|queued: MountReplyEvent<Payload, Recipient>, receipt: Receipt|
+        #[trigger] send.ensures((bus, &queued), receipt)
+        && #[trigger] notify.ensures((&queued, bus, &receipt), ())
+        && queued.body == offered.body && queued.recipient == offered.recipient
+        && queued.stamp == configured && queued.sequence == sequence
 }
 
 spec fn mount_reply_broadcast_evidence<Payload, Recipient, Bus, Receipt, Send>(
