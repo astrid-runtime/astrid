@@ -44,11 +44,12 @@ proof fn selected_checkpoint_watermark_at_cut<P,D,C,H>(
 
 /// Decode only the row belonging to the root selected from accepted frames.
 /// A stale read cannot return the right bytes under the wrong root identity.
+#[verifier::spinoff_prover]
 fn boot_watermark_after_checkpoint_cut<P:Ord,E,D,C,H>(
     owner:&P,prior:RootState,replacement:RootState,
     recovered:&std::collections::BTreeMap<P,(RootState,u64)>,
     point:Result<(Option<RootState>,Option<Vec<u8>>),E>,mismatch:E,malformed:E,
-    Ghost(stable):Ghost<Seq<u8>>,accepted_end:u64,limit:u64,scheme:root_wire::Scheme,
+    Ghost(stable):Ghost<Seq<u8>>,accepted_end:u64,publication_offset:u64,limit:u64,scheme:root_wire::Scheme,
     decode:D,recode:C,hash:H,
     Ghost(values):Ghost<Map<RootState,Seq<u8>>>,Ghost(folded):Ghost<Seq<u8>>,
     Ghost(publication):Ghost<crate::hosted_cold_journal::Row<P>>,
@@ -59,11 +60,9 @@ fn boot_watermark_after_checkpoint_cut<P:Ord,E,D,C,H>(
     requires
         vstd::std_specs::btree::btree_map_inv(recovered),
         vstd::laws_cmp::obeys_cmp::<P>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<P>(),
-        recovered@.contains_key(*owner),
         crate::hosted_journal_scan::recovered(recovered@,stable,accepted_end,limit,scheme,decode,recode,hash),
-        accepted_end==publication.publication_address().1 || accepted_end==publication.publication_end(),
-        accepted_end==publication.publication_address().1 ==>
-            recovered@.contains_key(*owner) && recovered@[*owner].0==prior,
+        publication_offset==publication.publication_address().1,
+        accepted_end==publication_offset || accepted_end==publication.publication_end(),
         accepted_end==publication.publication_end() ==>
             publication.binding()==(*owner,Some(prior),replacement)
             && publication.frames(stable,scheme,limit,hash)
@@ -77,11 +76,21 @@ fn boot_watermark_after_checkpoint_cut<P:Ord,E,D,C,H>(
         crate::mount_watermark_codec::decoded_mount_watermark(folded) matches Some((ns,sequence))
             && ns==namespace && minimum<=sequence,
     ensures
-        out matches Ok((root,(ns,sequence))) ==> root==recovered@[*owner].0 && ns==namespace && minimum<=sequence
+        out matches Ok((root,(ns,sequence))) ==> recovered@.contains_key(*owner)
+            && root==recovered@[*owner].0 && ns==namespace && minimum<=sequence
             && root==(if accepted_end==publication.publication_address().1 {prior} else {replacement})
             && crate::mount_watermark_codec::decoded_mount_watermark(folded)==Some((ns,sequence)),
-        point matches Ok((observed,_)) ==> (observed!=Some(recovered@[*owner].0) ==> out==Err(mismatch)),
+        !recovered@.contains_key(*owner) ==> out==Err(mismatch),
+        accepted_end==publication.publication_address().1 && recovered@.contains_key(*owner)
+            && recovered@[*owner].0!=prior ==> out==Err(mismatch),
+        point matches Ok((observed,_)) ==> (recovered@.contains_key(*owner)
+            && observed!=Some(recovered@[*owner].0) ==> out==Err(mismatch)),
 {
+    let selected=recovered.get(owner).ok_or(mismatch)?.0;
+    let expected=if accepted_end==publication_offset {prior} else {replacement};
+    if !selected.same(expected) {
+        return Err(mismatch);
+    }
     proof {
         let (calls,states)=crate::hosted_journal_scan::successful_trace(
             recovered@,stable,accepted_end,limit,scheme,decode,recode,hash,
@@ -109,7 +118,6 @@ fn boot_watermark_after_checkpoint_cut<P:Ord,E,D,C,H>(
             calls,states,recovered@,transition,values,folded,namespace,minimum,
         );
     }
-    let selected=recovered.get(owner).ok_or(mismatch)?.0;
     let (root,row)=crate::mount_watermark_codec::require_recovered_root(Some(selected),point?,mismatch)?;
     assert(root==Some(selected));
     assert(point==Ok((Some(selected),row)));
