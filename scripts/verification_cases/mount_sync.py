@@ -694,9 +694,15 @@ def consumer_defects():
         lambda source: replace_once(
             source,
             "    let Some(observed) = crate::bus_publication::matching_event(published, admit_to_registry)\n"
-            "        else { return (None, Ghost(None)); };",
+            "        else {\n"
+            "            assert(admit_to_registry.ensures((&published,), false));\n"
+            "            return (None, Ghost(None), Ghost(false));\n"
+            "        };",
             "    let Some(mut observed) = crate::bus_publication::matching_event(published, admit_to_registry)\n"
-            "        else { return (None, Ghost(None)); };\n"
+            "        else {\n"
+            "            assert(admit_to_registry.ensures((&published,), false));\n"
+            "            return (None, Ghost(None), Ghost(false));\n"
+            "        };\n"
             "    observed.sequence ^= 1;",
         ),
         Path("verification/hosted_mount_sync_egress.rs"),
@@ -708,6 +714,17 @@ def consumer_defects():
             source,
             "            ==> reply == request.3,",
             "            ==> true,",
+        ),
+        Path("verification/hosted_mount_sync_egress.rs"),
+    )
+    yield (
+        "native observer refusal removes an unrelated FIFO entry",
+        Path("verification/hosted_mount_sync_egress.rs"),
+        lambda source: replace_once(
+            source,
+            "            return (None, Ghost(None), Ghost(false));",
+            "            let _ = queue.receive();\n"
+            "            return (None, Ghost(None), Ghost(false));",
         ),
         Path("verification/hosted_mount_sync_egress.rs"),
     )

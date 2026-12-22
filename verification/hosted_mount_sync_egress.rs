@@ -216,7 +216,7 @@ fn deliver_observed_sync_reply<'wire, Payload, Frame, Bus, Receipt, Notify, Obse
     wire: &'wire [u8], chunks: &[&[u8]], read_limit: usize, expected_id: &str, decode: Decode,
     payload_encoder: &PayloadEncoder,
     Ghost(request): Ghost<(u128, Result<Result<u128, u8>, u8>, u64, Result<u128, u8>)>,
-) -> (delivery: (Option<Result<u128, u8>>, Ghost<Option<(Vec<u8>, usize, usize)>>))
+) -> (delivery: (Option<Result<u128, u8>>, Ghost<Option<(Vec<u8>, usize, usize)>>, Ghost<bool>))
     where Notify: FnOnce(&SyncSocketEvent<Payload>, &Bus, &Receipt),
         Observe: FnOnce(&SyncSocketEvent<Payload>, &Bus, &Receipt) -> bool,
         Match: FnOnce(&SyncSocketEvent<Payload>) -> bool,
@@ -252,11 +252,14 @@ fn deliver_observed_sync_reply<'wire, Payload, Frame, Bus, Receipt, Notify, Obse
             ==> reply == request.3,
     ensures delivery.0 matches Some(reply) ==> reply == request.3
             && (reply.is_ok() ==> reply == Ok(request.0) && request.1 == Ok(Ok(request.0))),
-        !registry_live ==>
+        !registry_live ==> !delivery.2@,
+        !delivery.2@ ==>
             delivery.0.is_none() && delivery.1@.is_none()
             && final(queue).contents() == old(queue).contents()
             && final(queue).retained() == old(queue).retained()
             && final(queue).terminal() == old(queue).terminal(),
+        delivery.2@ ==> registry_live && observe.ensures((&published, bus, receipt), true),
+        registry_live && !delivery.2@ ==> observe.ensures((&published, bus, receipt), false),
         delivery.1@ matches Some((bytes, used, flushed)) ==>
         registry_live && notify.ensures((&published, bus, receipt), ()) && observe.ensures((&published, bus, receipt), true)
         && published.body.0@ == "astrid.v1.admin.response.storage.mount.sync"@
@@ -295,11 +298,13 @@ fn deliver_observed_sync_reply<'wire, Payload, Frame, Bus, Receipt, Notify, Obse
 {
     let admit_to_registry = |event: &SyncSocketEvent<Payload>| -> (accepted: bool)
         requires *event == published,
-        ensures accepted ==> registry_live && observe.ensures((event, bus, receipt), true),
+        ensures accepted ==> registry_live,
+            registry_live ==> observe.ensures((event, bus, receipt), accepted),
     {
         let notify_registry = |observed: &SyncSocketEvent<Payload>, publisher: &Bus| -> (accepted: bool)
             requires observed == event, publisher == bus,
-            ensures accepted ==> registry_live && observe.ensures((event, bus, receipt), true),
+            ensures accepted ==> registry_live,
+            registry_live ==> observe.ensures((event, bus, receipt), accepted),
         {
             let registry = if registry_live { Some(()) } else { None };
             crate::native_topic_policy::route_to_live_registry(
@@ -313,13 +318,16 @@ fn deliver_observed_sync_reply<'wire, Payload, Frame, Bus, Receipt, Notify, Obse
         notify_permanent_sync_observer(event, bus, notify_registry)
     };
     let Some(observed) = crate::bus_publication::matching_event(published, admit_to_registry)
-        else { return (None, Ghost(None)); };
+        else {
+            assert(admit_to_registry.ensures((&published,), false));
+            return (None, Ghost(None), Ghost(false));
+        };
     assert(observed == published);
     assert(admit_to_registry.ensures((&published,), true));
     let Some(dequeued) = enqueue_selected_sync_reply(
         queue, observed, publisher, owner, matches, client,
         ahead, charge, slots, budget, schedule, arrivals,
-    ) else { return (None, Ghost(None)); };
+    ) else { return (None, Ghost(None), Ghost(true)); };
     let project = |event: &SyncSocketEvent<Payload>| -> (out: Result<Frame, u8>)
         requires *event == published,
         ensures out matches Ok(frame)
@@ -371,7 +379,7 @@ fn deliver_observed_sync_reply<'wire, Payload, Frame, Bus, Receipt, Notify, Obse
             assert(decode.ensures((bytes,), Ok((topic, echoed, reply))));
         }
     }
-    out
+    (out.0, out.1, Ghost(true))
 }
 
 // Accept the correlated response only from the body completed by the guarded writer.
