@@ -605,6 +605,16 @@ def consumer_defects():
         Path("crates/astrid-uplink/src/frame_segments.rs"),
     )
     yield (
+        "sync client selection accepts a different response topic",
+        Path("verification/hosted_mount_sync_egress.rs"),
+        lambda source: replace_once(
+            source,
+            '        written, frame, limit, chunks, "astrid.v1.admin.response.storage.mount.sync", expected_id, decode,',
+            '        written, frame, limit, chunks, "astrid.v1.admin.response.storage.mount.status", expected_id, decode,',
+        ),
+        Path("verification/hosted_mount_sync_egress.rs"),
+    )
+    yield (
         "sync wire projection loses the queued event source",
         Path("verification/hosted_mount_sync_egress.rs"),
         lambda source: replace_once(

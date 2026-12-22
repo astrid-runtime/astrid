@@ -208,4 +208,27 @@ fn deliver_observed_sync_reply<Payload, Frame, Bus, Receipt, Notify, Observe, Ma
     result
 }
 
+// Accept the correlated response only from the body completed by the guarded writer.
+fn read_delivered_sync_reply<'a, Body: Copy, Decode>(
+    delivery: Option<(Vec<u8>, usize, usize)>, frame: &'a [u8],
+    chunks: &[&[u8]], limit: usize, expected_id: &str, decode: Decode,
+) -> (out: Option<Body>)
+    where Decode: FnOnce(&'a [u8]) -> Result<(&'a str, Option<&'a str>, Body), ()>,
+    requires forall|bytes: &'a [u8]| decode.requires((bytes,)),
+    ensures out matches Some(reply) ==> delivery matches Some(written)
+        && exists|bytes: &'a [u8], topic: &'a str, echoed: Option<&'a str>|
+            #[trigger] decode.ensures((bytes,), Ok((topic, echoed, reply)))
+            && topic@ == "astrid.v1.admin.response.storage.mount.sync"@
+            && (echoed matches Some(id) && id@ == expected_id@)
+            && bytes@ == written.0@ && frame.len() >= 4 && frame@.skip(4) == bytes@
+            && bytes.len() <= crate::native_frame_segments::RAW_NATIVE_BODY_LIMIT
+            && crate::native_frame_segments::declared(frame@) == bytes.len()
+            && super::sync_reply_delivery::mount_body_observed(chunks@, bytes@),
+{
+    let written = delivery?;
+    crate::hosted_mount_registry::hosted_mount_profile_invalidation::restart_wire::read_flushed_restart_reply(
+        written, frame, limit, chunks, "astrid.v1.admin.response.storage.mount.sync", expected_id, decode,
+    )
+}
+
 }
