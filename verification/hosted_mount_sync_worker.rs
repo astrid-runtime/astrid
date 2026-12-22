@@ -743,15 +743,15 @@ fn offer_sync_event_to_its_kernel_bus<Payload, Recipient, Bus, Guard, Receipt, S
 
 // The subscription returns the observed event itself. Native mount egress
 // then requires that event's kernel-bus stamp and exact connection owner.
-fn select_native_sync_reply<Payload, Match>(
+fn select_native_mount_reply<Payload, Match>(
     observed: SyncSocketEvent<Payload>,
-    configured: Option<u64>, connection_owner: u128, matches: Match,
+    expected_topic: &str, configured: Option<u64>, connection_owner: u128, matches: Match,
 ) -> (selected: Option<SyncSocketEvent<Payload>>)
     where Match: FnOnce(&SyncSocketEvent<Payload>) -> bool,
     requires matches.requires((&observed,)),
     ensures selected matches Some(event) ==> event == observed
         && matches.ensures((&observed,), true)
-        && observed.body.0@ == "astrid.v1.admin.response.storage.mount.sync"@
+        && observed.body.0@ == expected_topic@
         && crate::native_topic_policy::requires_mount_reply_publisher_spec(
             vstd::utf8::encode_utf8(observed.body.0@),
         )
@@ -760,10 +760,13 @@ fn select_native_sync_reply<Payload, Match>(
 {
     let event = crate::bus_publication::matching_event(observed, matches)?;
     let topic = event.body.0.as_str();
-    if topic != "astrid.v1.admin.response.storage.mount.sync" {
+    if topic != expected_topic {
         return None;
     }
     let topic = topic.as_bytes();
+    if !crate::native_topic_policy::requires_mount_reply_publisher(topic) {
+        return None;
+    }
     let selected = crate::native_topic_policy::route_observed_mount_reply(
         &event,
         |observed: &SyncSocketEvent<Payload>| -> (out: Option<&[u8]>)
@@ -809,11 +812,11 @@ pub(crate) open spec fn sync_reply_requires_guest_ticket<Payload>(event: SyncSoc
     event.body.6 && b"astrid.v1.response."@.is_prefix_of(vstd::utf8::encode_utf8(event.body.0@))
 }
 
-fn enqueue_selected_sync_reply<Payload, Match>(
+pub(crate) fn enqueue_selected_mount_reply<Payload, Match>(
     queue: &mut crate::native_delivery_queue::DeliveryQueue<
         SyncSocketEvent<Payload>>,
     observed: SyncSocketEvent<Payload>,
-    configured: Option<u64>, connection_owner: u128, matches: Match,
+    expected_topic: &str, configured: Option<u64>, connection_owner: u128, matches: Match,
     client: &crate::native_recipient::Address<'_>,
     ahead: usize, charge: usize, slots: usize, budget: usize,
     schedule: &[bool],
@@ -825,14 +828,14 @@ fn enqueue_selected_sync_reply<Payload, Match>(
     ensures !out.1@ ==> out.0.is_none() && final(queue).contents() == old(queue).contents()
         && final(queue).retained() == old(queue).retained() && final(queue).terminal() == old(queue).terminal(),
         out.0 matches Some(reply) ==> out.1@ && reply == observed
-        && observed.body.0@ == "astrid.v1.admin.response.storage.mount.sync"@
+        && observed.body.0@ == expected_topic@
         && configured.is_some() && observed.stamp == configured
         && observed.recipient.0 == Some(connection_owner)
         && sync_queue_recipient(observed, client)
         && !sync_reply_requires_guest_ticket(observed)
         && !final(queue).terminal(),
 {
-    let Some(event) = select_native_sync_reply(observed, configured, connection_owner, matches)
+    let Some(event) = select_native_mount_reply(observed, expected_topic, configured, connection_owner, matches)
         else { return (None, Ghost(false)); };
     let Some(event) = sync_egress::prepare_admitted_sync_queue_event(event, client)
         else { return (None, Ghost(false)); };

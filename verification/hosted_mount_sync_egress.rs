@@ -1,7 +1,7 @@
 //! Carry a single observed sync reply through the native FIFO and guarded writer.
 
 use super::{
-    SyncSocketEvent, complete_dequeued_sync_reply, enqueue_selected_sync_reply,
+    SyncSocketEvent, complete_dequeued_sync_reply, enqueue_selected_mount_reply,
     offer_sync_event_to_its_kernel_bus, serialize_mount_sync_reply, sync_queue_recipient, sync_reply_requires_guest_ticket,
 };
 use super::sync_reply_delivery::{
@@ -293,8 +293,8 @@ fn deliver_observed_sync_reply<'wire, 'request, Payload, Frame, Bus, Receipt, No
         };
     assert(observed == published);
     assert(admit_to_registry.ensures((&published,), true));
-    let (dequeued, Ghost(recipient_admitted)) = enqueue_selected_sync_reply(
-        queue, observed, publisher, owner, matches, client,
+    let (dequeued, Ghost(recipient_admitted)) = enqueue_selected_mount_reply(
+        queue, observed, "astrid.v1.admin.response.storage.mount.sync", publisher, owner, matches, client,
         ahead, charge, slots, budget, schedule, arrivals,
     );
     let Some(dequeued) = dequeued else {

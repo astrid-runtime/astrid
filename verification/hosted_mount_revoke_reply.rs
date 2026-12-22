@@ -1,4 +1,5 @@
 //! Bind explicit native mount revocation results to the correlated reply.
+use super::hosted_mount_sync_worker::SyncSocketEvent;
 use vstd::prelude::*;
 
 verus! {
@@ -210,7 +211,7 @@ pub(super) fn notify_permanent_mount_observer<'event, 'bus, Event, Bus, Notify, 
 }
 
 /// Bind the selected stream's retirement outcome to its terminal reply envelope.
-fn publish_retirement_after_selected_stream_closes<'request, Close, Payload, Error, Recipient, Bus, Guard, Receipt, Encode, Make, Send, Notify, Registry, Route, Routed>(
+fn publish_retirement_after_selected_stream_closes<'request, Close, Payload, Error, Bus, Guard, Receipt, Encode, Make, Send, Notify, Registry, Route, Routed>(
     callbacks: &crate::runtime_work_state::State,
     connections: &mut crate::runtime_work_state::State,
     accepted: crate::hosted_mount_listener::AcceptedMountStream,
@@ -218,16 +219,16 @@ fn publish_retirement_after_selected_stream_closes<'request, Close, Payload, Err
     listener: u64, listener_exit: &Result<(), ()>, endpoint: Option<crate::mount_retirement::EndpointAbsent<u64>>,
     current: Option<u64>, cleanup: Result<(), String>, removed: bool, absent: bool,
     drain_error: String, replaced: String, removal_error: (String, String), wrong_receipt: String, registry_guard: (u64, u64, String),
-    request_id: Option<&'request str>, encode: Encode, make: Make, recipient: Recipient,
+    request_id: Option<&'request str>, encode: Encode, make: Make, recipient: (Option<u128>, Option<[u8; 32]>),
     bus: &Bus, configured: Option<u64>, publisher: u64, public_transport: bool,
     guard: Option<Guard>, sequence: u64, send: Send, notify: Notify, registry: Option<Registry>, route: Route,
 ) -> (out: (bool, Ghost<(Option<&'request str>, Result<u128, String>, Option<()>)>))
     where Close: FnOnce(u64) -> u64,
         Encode: FnOnce((Option<&'request str>, Result<u128, String>, Option<()>)) -> Result<Payload, Error>,
-        Make: FnOnce(Payload, Recipient) -> MountReplyEvent<(String, Payload), Recipient>,
-        Send: FnOnce(&Bus, &MountReplyEvent<(String, Payload), Recipient>) -> Receipt,
-        Notify: FnOnce(&MountReplyEvent<(String, Payload), Recipient>, &Bus, &Receipt),
-        Route: FnOnce(Registry, &MountReplyEvent<(String, Payload), Recipient>) -> Routed,
+        Make: FnOnce(Payload, (Option<u128>, Option<[u8; 32]>)) -> SyncSocketEvent<Payload>,
+        Send: FnOnce(&Bus, &SyncSocketEvent<Payload>) -> Receipt,
+        Notify: FnOnce(&SyncSocketEvent<Payload>, &Bus, &Receipt),
+        Route: FnOnce(Registry, &SyncSocketEvent<Payload>) -> Routed,
     requires callbacks.parts().0, old(connections).parts().0, old(connections).parts().1 > 0,
         allocation.1 == accepted.binding().1, close.requires((accepted.binding().0,)),
         forall|closed: u64| #[trigger] close.ensures((accepted.binding().0,), closed)
@@ -236,17 +237,17 @@ fn publish_retirement_after_selected_stream_closes<'request, Close, Payload, Err
         forall|body: Result<u128, String>, payload: Payload|
             #[trigger] encode.ensures(((request_id, body, None),), Ok(payload))
             ==> make.requires((payload, recipient)),
-        forall|payload: Payload, event: MountReplyEvent<(String, Payload), Recipient>|
+        forall|payload: Payload, event: SyncSocketEvent<Payload>|
             #[trigger] make.ensures((payload, recipient), event)
             ==> event.body.1 == payload && event.recipient == recipient
             && vstd::utf8::encode_utf8(event.body.0@) == b"astrid.v1.admin.response.storage.mount.revoke"@,
-        forall|event: MountReplyEvent<(String, Payload), Recipient>| send.requires((bus, &event)),
-        forall|event: MountReplyEvent<(String, Payload), Recipient>|
+        forall|event: SyncSocketEvent<Payload>| send.requires((bus, &event)),
+        forall|event: SyncSocketEvent<Payload>|
             registry.is_some() ==> #[trigger] route.requires((registry.unwrap(), &event)),
-        forall|event: MountReplyEvent<(String, Payload), Recipient>, receipt: Receipt|
+        forall|event: SyncSocketEvent<Payload>, receipt: Receipt|
             #[trigger] send.ensures((bus, &event), receipt)
             ==> notify.requires((&event, bus, &receipt)),
-    ensures out.0 ==> exists|payload: Payload, event: MountReplyEvent<(String, Payload), Recipient>|
+    ensures out.0 ==> exists|payload: Payload, event: SyncSocketEvent<Payload>|
             #[trigger] encode.ensures((out.1@,), Ok(payload))
             && #[trigger] make.ensures((payload, recipient), event)
             && event.body.1 == payload && event.recipient == recipient
@@ -314,7 +315,7 @@ fn publish_retirement_after_selected_stream_closes<'request, Close, Payload, Err
     let ghost published = terminal;
     let offer = |payload: Payload|
         requires make.requires((payload, recipient)),
-        ensures exists|event: MountReplyEvent<(String, Payload), Recipient>|
+        ensures exists|event: SyncSocketEvent<Payload>|
             #[trigger] make.ensures((payload, recipient), event)
             && event.body.1 == payload && event.recipient == recipient
             && vstd::utf8::encode_utf8(event.body.0@) == b"astrid.v1.admin.response.storage.mount.revoke"@
@@ -323,7 +324,7 @@ fn publish_retirement_after_selected_stream_closes<'request, Close, Payload, Err
     {
         let event = make(payload, recipient);
         let ghost offered = event;
-        let send_and_notify = |publisher_bus: &Bus, stamped: MountReplyEvent<(String, Payload), Recipient>|
+        let send_and_notify = |publisher_bus: &Bus, stamped: SyncSocketEvent<Payload>|
             -> (result: (Receipt, Option<Routed>))
             requires publisher_bus == bus,
             ensures send.ensures((bus, &stamped), result.0)
@@ -338,7 +339,7 @@ fn publish_retirement_after_selected_stream_closes<'request, Close, Payload, Err
             let receipt = send(publisher_bus, &stamped);
             let routed = notify_permanent_mount_observer(
                 &stamped, publisher_bus,
-                |observed: &MountReplyEvent<(String, Payload), Recipient>, observed_bus: &Bus|
+                |observed: &SyncSocketEvent<Payload>, observed_bus: &Bus|
                     -> (routed: Option<Routed>)
                     requires observed == &stamped, observed_bus == bus,
                     ensures notify.ensures((observed, observed_bus, &receipt), ())
@@ -380,7 +381,7 @@ fn publish_retirement_after_selected_stream_closes<'request, Close, Payload, Err
         if sent {
             let payload = choose|payload: Payload| #[trigger] encode.ensures((published,), Ok(payload))
                 && #[trigger] offer.ensures((payload,), ());
-            let event = choose|event: MountReplyEvent<(String, Payload), Recipient>|
+            let event = choose|event: SyncSocketEvent<Payload>|
                 #[trigger] make.ensures((payload, recipient), event)
                 && event.body.1 == payload && event.recipient == recipient
                 && vstd::utf8::encode_utf8(event.body.0@) == b"astrid.v1.admin.response.storage.mount.revoke"@
@@ -401,15 +402,15 @@ pub(crate) struct MountReplyEvent<Body, Recipient> {
     pub(crate) sequence: u64,
 }
 
-spec fn mount_reply_observer_evidence<Payload, Recipient, Bus, Receipt, Send, Notify, Registry, Route, Routed>(
-    bus: &Bus, offered: MountReplyEvent<(String, Payload), Recipient>, configured: Option<u64>,
+spec fn mount_reply_observer_evidence<Payload, Bus, Receipt, Send, Notify, Registry, Route, Routed>(
+    bus: &Bus, offered: SyncSocketEvent<Payload>, configured: Option<u64>,
     sequence: u64, send: Send, notify: Notify, registry: Option<Registry>, route: Route,
 ) -> bool
-    where Send: FnOnce(&Bus, &MountReplyEvent<(String, Payload), Recipient>) -> Receipt,
-        Notify: FnOnce(&MountReplyEvent<(String, Payload), Recipient>, &Bus, &Receipt),
-        Route: FnOnce(Registry, &MountReplyEvent<(String, Payload), Recipient>) -> Routed,
+    where Send: FnOnce(&Bus, &SyncSocketEvent<Payload>) -> Receipt,
+        Notify: FnOnce(&SyncSocketEvent<Payload>, &Bus, &Receipt),
+        Route: FnOnce(Registry, &SyncSocketEvent<Payload>) -> Routed,
 {
-    exists|queued: MountReplyEvent<(String, Payload), Recipient>, receipt: Receipt|
+    exists|queued: SyncSocketEvent<Payload>, receipt: Receipt|
         #[trigger] send.ensures((bus, &queued), receipt)
         && #[trigger] notify.ensures((&queued, bus, &receipt), ())
         && queued.body == offered.body && queued.recipient == offered.recipient
@@ -420,12 +421,12 @@ spec fn mount_reply_observer_evidence<Payload, Recipient, Bus, Receipt, Send, No
 
 // The native observer checks the envelope's topic and bus provenance before
 // upgrading the weak registry reference and forwarding that same envelope.
-fn route_observed_mount_revoke<'event, Payload, Recipient, Registry, Route, Routed>(
-    event: &'event MountReplyEvent<(String, Payload), Recipient>,
+fn route_observed_mount_revoke<'event, Payload, Registry, Route, Routed>(
+    event: &'event SyncSocketEvent<Payload>,
     configured: Option<u64>,
     registry: Option<Registry>, route: Route,
 ) -> (out: Option<Routed>)
-    where Route: FnOnce(Registry, &'event MountReplyEvent<(String, Payload), Recipient>) -> Routed,
+    where Route: FnOnce(Registry, &'event SyncSocketEvent<Payload>) -> Routed,
     requires crate::native_topic_policy::requires_mount_reply_publisher_spec(
         vstd::utf8::encode_utf8(event.body.0@),
     ),
@@ -434,7 +435,7 @@ fn route_observed_mount_revoke<'event, Payload, Recipient, Registry, Route, Rout
         out.is_some() == (configured.is_some() && event.stamp == configured && registry.is_some()),
         out matches Some(routed) ==> (registry matches Some(live) && route.ensures((live, event), routed)),
 {
-    let select_registry = |selected: &'event MountReplyEvent<(String, Payload), Recipient>|
+    let select_registry = |selected: &'event SyncSocketEvent<Payload>|
         -> (routed: Option<Routed>)
         requires selected == event,
         ensures match registry {
@@ -446,11 +447,11 @@ fn route_observed_mount_revoke<'event, Payload, Recipient, Registry, Route, Rout
     };
     let result = crate::native_topic_policy::select_observed_mount_reply(
         event,
-        |observed: &'event MountReplyEvent<(String, Payload), Recipient>|
+        |observed: &'event SyncSocketEvent<Payload>|
             -> (topic: Option<&'event [u8]>)
             ensures topic matches Some(name) && name@ == vstd::utf8::encode_utf8(observed.body.0@),
         { Some(observed.body.0.as_str().as_bytes()) },
-        |observed: &MountReplyEvent<(String, Payload), Recipient>| -> (allowed: bool)
+        |observed: &SyncSocketEvent<Payload>| -> (allowed: bool)
             ensures allowed == (configured.is_some() && observed.stamp == configured),
         {
             crate::kernel_reply_stamp::select(
@@ -466,6 +467,39 @@ fn route_observed_mount_revoke<'event, Payload, Recipient, Registry, Route, Rout
     ));
     let Some(selected) = result else { return None; };
     select_registry(selected)
+}
+
+// Consume a registry handoff only for the addressed native connection. The
+// queue may terminate before delivery, even after the recipient is admitted.
+fn dequeue_routed_mount_revoke<Payload, Registry, Route>(
+    queue: &mut crate::native_delivery_queue::DeliveryQueue<SyncSocketEvent<Payload>>,
+    routed: SyncSocketEvent<Payload>,
+    registry: Registry, route: &Route, topic: &str, configured: Option<u64>, owner: u128,
+    client: &crate::native_recipient::Address<'_>,
+    ahead: usize, charge: usize, slots: usize, budget: usize,
+    schedule: &[bool], arrivals: Vec<(SyncSocketEvent<Payload>, usize, bool)>,
+) -> (out: (Option<SyncSocketEvent<Payload>>, Ghost<bool>))
+    where Route: FnOnce(Registry, &SyncSocketEvent<Payload>)
+        -> SyncSocketEvent<Payload>,
+    requires route.ensures((registry, &routed), routed),
+        topic@ == "astrid.v1.admin.response.storage.mount.revoke"@,
+        old(queue).contents().len() == ahead, ahead < usize::MAX,
+    ensures out.0 matches Some(reply) ==> out.1@ && reply == routed
+            && reply.body.0@ == topic@ && route.ensures((registry, &reply), reply)
+            && configured.is_some() && reply.stamp == configured && reply.recipient.0 == Some(owner)
+            && super::hosted_mount_sync_worker::sync_queue_recipient(reply, client)
+            && !final(queue).terminal(),
+        !out.1@ ==> out.0.is_none() && final(queue).contents() == old(queue).contents()
+            && final(queue).retained() == old(queue).retained()
+            && final(queue).terminal() == old(queue).terminal(),
+{
+    super::hosted_mount_sync_worker::enqueue_selected_mount_reply(
+        queue, routed, topic, configured, owner,
+        |_: &SyncSocketEvent<Payload>| -> (matched: bool)
+            ensures matched
+        { true },
+        client, ahead, charge, slots, budget, schedule, arrivals,
+    )
 }
 
 spec fn mount_reply_broadcast_evidence<Payload, Recipient, Bus, Receipt, Send>(

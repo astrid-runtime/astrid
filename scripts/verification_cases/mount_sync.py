@@ -868,11 +868,11 @@ def consumer_defects():
         Path("crates/astrid-uplink/src/native/topic_policy.rs"),
     )
     yield (
-        "native sync selection ignores the observed reply topic",
+        "native mount selection ignores the observed reply topic",
         Path("verification/hosted_mount_sync_worker.rs"),
         lambda source: replace_once(
             source,
-            '    if topic != "astrid.v1.admin.response.storage.mount.sync" {\n'
+            '    if topic != expected_topic {\n'
             "        return None;\n"
             "    }\n",
             "",
@@ -880,7 +880,7 @@ def consumer_defects():
         Path("verification/hosted_mount_sync_worker.rs"),
     )
     yield (
-        "native sync selection ignores the requesting connection owner",
+        "native mount selection ignores the requesting connection owner",
         Path("verification/hosted_mount_sync_worker.rs"),
         lambda source: replace_once(
             source,

@@ -295,6 +295,16 @@ def defects():
         ),
     )
     yield (
+        "native revoke dequeue substitutes the observed owner for the connection owner",
+        Path("verification/hosted_mount_revoke_reply.rs"),
+        lambda text: replace_once(
+            text,
+            "    super::hosted_mount_sync_worker::enqueue_selected_mount_reply(",
+            "    let owner = routed.recipient.0.unwrap_or(owner);\n"
+            "    super::hosted_mount_sync_worker::enqueue_selected_mount_reply(",
+        ),
+    )
+    yield (
         "native revoke serializer receives an envelope without its request ID",
         Path("verification/hosted_mount_revoke_reply.rs"),
         lambda text: replace_once(
