@@ -2,7 +2,7 @@
 
 use super::{
     SyncSocketEvent, complete_dequeued_sync_reply, enqueue_selected_sync_reply,
-    offer_sync_event_to_its_kernel_bus, serialize_mount_sync_reply, sync_queue_recipient,
+    offer_sync_event_to_its_kernel_bus, serialize_mount_sync_reply, sync_queue_recipient, sync_reply_requires_guest_ticket,
 };
 use super::sync_reply_delivery::{
     MountFlushPoll, MountWritePoll, flush_completed, write_prefix_authorized,
@@ -35,7 +35,7 @@ fn publish_serialized_sync_to_kernel_bus<Payload, Bus, Guard, Receipt, Error, En
             && #[trigger] notify.ensures((&event, bus), ())
             && #[trigger] encode.ensures(((request_id, body),), Ok(event.body.1))
             && event.body.0@ == "astrid.v1.admin.response.storage.mount.sync"@
-            && event.body.2 == principal && event.body.3 == device && event.body.4 == registration && event.body.5 == source
+            && event.body.2 == principal && event.body.3 == device && event.body.4 == registration && event.body.5 == source && !event.body.6
             && event.recipient == (owner, uid) && event.stamp == configured && event.sequence == sequence
             && body == match joined {
                 Ok(Ok(id)) => if id == requested { Ok(id) } else { Err(1) },
@@ -51,12 +51,12 @@ fn publish_serialized_sync_to_kernel_bus<Payload, Bus, Guard, Receipt, Error, En
             && #[trigger] notify.ensures((&event, bus), ())
             && event.body.1 == payload
             && event.body.0@ == "astrid.v1.admin.response.storage.mount.sync"@
-            && event.body.2 == principal && event.body.3 == device && event.body.4 == registration && event.body.5 == source
+            && event.body.2 == principal && event.body.3 == device && event.body.4 == registration && event.body.5 == source && !event.body.6
             && event.recipient == recipient
             && event.stamp == configured && event.sequence == sequence,
     {
         let offered = MountReplyEvent {
-            body: ("astrid.v1.admin.response.storage.mount.sync".to_owned(), payload, principal, device, registration, source),
+            body: ("astrid.v1.admin.response.storage.mount.sync".to_owned(), payload, principal, device, registration, source, false),
             recipient,
             stamp: None,
             sequence: 0,
@@ -79,7 +79,7 @@ fn publish_serialized_sync_to_kernel_bus<Payload, Bus, Guard, Receipt, Error, En
                     #[trigger] send_and_notify.ensures((bus, event), *receipt)
                     && event.body.1 == payload
                     && event.body.0@ == "astrid.v1.admin.response.storage.mount.sync"@
-                    && event.body.2 == principal && event.body.3 == device && event.body.4 == registration && event.body.5 == source
+                    && event.body.2 == principal && event.body.3 == device && event.body.4 == registration && event.body.5 == source && !event.body.6
                     && event.recipient == recipient
                     && event.stamp == configured && event.sequence == sequence;
                 assert(send.ensures((bus, &event), *receipt));
@@ -104,7 +104,7 @@ fn publish_serialized_sync_to_kernel_bus<Payload, Bus, Guard, Receipt, Error, En
                 && #[trigger] notify.ensures((&event, bus), ())
                 && event.body.1 == payload
                 && event.body.0@ == "astrid.v1.admin.response.storage.mount.sync"@
-                && event.body.2 == principal && event.body.3 == device && event.body.4 == registration && event.body.5 == source
+                && event.body.2 == principal && event.body.3 == device && event.body.4 == registration && event.body.5 == source && !event.body.6
                 && event.recipient == (owner, uid)
                 && event.stamp == configured && event.sequence == sequence;
             assert(encode.ensures(((request_id, body),), Ok(event.body.1)));
@@ -146,6 +146,7 @@ fn deliver_observed_sync_reply<Payload, Frame, Bus, Receipt, Notify, Observe, Ma
         notify.ensures((&published, bus), ()) && observe.ensures((receipt,), Some(published))
         && published.body.0@ == "astrid.v1.admin.response.storage.mount.sync"@
         && !final(queue).terminal() && sync_queue_recipient(published, client)
+        && !sync_reply_requires_guest_ticket(published)
         && publisher.is_some() && published.stamp == publisher
         && published.recipient.0 == Some(owner)
         && (match captured {

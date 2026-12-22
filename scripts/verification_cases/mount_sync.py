@@ -566,6 +566,16 @@ def consumer_defects():
         Path("verification/hosted_mount_sync_worker.rs"),
     )
     yield (
+        "sync publication replaces the kernel origin classification",
+        Path("verification/hosted_mount_sync_egress.rs"),
+        lambda source: replace_once(
+            source,
+            "payload, principal, device, registration, source, false),",
+            "payload, principal, device, registration, source, true),",
+        ),
+        Path("verification/hosted_mount_sync_egress.rs"),
+    )
+    yield (
         "sync dequeue wrapping changes the admitted event sequence",
         Path("verification/hosted_mount_sync_worker.rs"),
         lambda source: replace_once(
@@ -712,8 +722,8 @@ def consumer_defects():
         Path("verification/hosted_mount_sync_egress.rs"),
         lambda source: replace_once(
             source,
-            '            body: ("astrid.v1.admin.response.storage.mount.sync".to_owned(), payload, principal, device, registration, source),',
-            '            body: ("astrid.v1.admin.response.storage.mount.status".to_owned(), payload, principal, device, registration, source),',
+            '            body: ("astrid.v1.admin.response.storage.mount.sync".to_owned(), payload, principal, device, registration, source, false),',
+            '            body: ("astrid.v1.admin.response.storage.mount.status".to_owned(), payload, principal, device, registration, source, false),',
         ),
         Path("verification/hosted_mount_sync_egress.rs"),
     )

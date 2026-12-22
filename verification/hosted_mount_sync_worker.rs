@@ -802,6 +802,10 @@ pub(crate) open spec fn sync_queue_recipient<Payload>(
         && stamp@ == device@) && event.body.4 == client.registration)
 }
 
+pub(crate) open spec fn sync_reply_requires_guest_ticket<Payload>(event: SyncSocketEvent<Payload>) -> bool {
+    event.body.6 && b"astrid.v1.response."@.is_prefix_of(vstd::utf8::encode_utf8(event.body.0@))
+}
+
 fn enqueue_selected_sync_reply<Payload, Match>(
     queue: &mut crate::native_delivery_queue::DeliveryQueue<
         SyncSocketEvent<Payload>>,
@@ -820,6 +824,7 @@ fn enqueue_selected_sync_reply<Payload, Match>(
         && configured.is_some() && observed.stamp == configured
         && observed.recipient.0 == Some(connection_owner)
         && sync_queue_recipient(observed, client)
+        && !sync_reply_requires_guest_ticket(observed)
         && !final(queue).terminal(),
 {
     let event = select_native_sync_reply(observed, configured, connection_owner, matches)?;
@@ -886,8 +891,12 @@ fn enqueue_selected_sync_reply<Payload, Match>(
     // Native dequeue applies the producer predicate before issuing admission.
     let selected = queue.receive_selected(
         |frame: &SyncSocketEvent<Payload>| -> (allowed: bool)
-            ensures allowed == (frame.body.0@ == "astrid.v1.admin.response.storage.mount.sync"@)
-        { frame.body.0.as_str() == "astrid.v1.admin.response.storage.mount.sync" },
+            ensures allowed == !sync_reply_requires_guest_ticket(*frame)
+        {
+            !crate::native_topic_policy::requires_guest_response_ticket(
+                frame.body.6, frame.body.0.as_str().as_bytes(),
+            )
+        },
     ).map_event(
         |frame: SyncSocketEvent<Payload>| -> (admitted: SyncSocketEvent<Payload>)
             ensures admitted == frame
@@ -928,7 +937,7 @@ fn poll_dequeued_sync_reply<Payload, R, Guard>(
     outcome
 }
 
-pub(crate) type SyncReplyBody<Payload> = (String, Payload, Vec<u8>, Option<Vec<u8>>, Option<u128>, u128);
+pub(crate) type SyncReplyBody<Payload> = (String, Payload, Vec<u8>, Option<Vec<u8>>, Option<u128>, u128, bool);
 
 pub(crate) type SyncSocketEvent<Payload> =
     crate::hosted_mount_revoke_reply::MountReplyEvent<SyncReplyBody<Payload>, (Option<u128>, Option<[u8; 32]>)>;
