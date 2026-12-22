@@ -920,4 +920,40 @@ pub(super) fn release_wal_checkpoint_tokens<R,B,W,Sync:FnOnce()->Result<u64,u8>>
 }
 
 
+/// Use the commit descriptor from verified WAL readback for the checkpoint
+/// receipt of the same prepared journal root.
+#[verifier::spinoff_prover]
+fn release_checkpoint_from_wal_readback<M:crate::positional_read::Media,R,B>(
+    readback:&Publication<M>,
+    entry:crate::hosted_acknowledged_root::CheckpointEntry<R,B>,
+    writer:BTreeMap<u64,RootState>,
+    Ghost(owner_name):Ghost<spec_fn(u64)->Seq<u8>>,
+) -> (out:Option<(R,crate::commit_outcome::Acknowledged<
+    crate::group_receipt::Publication<(),commit_wire::WalCommitDescriptor>>,
+    Option<(ObjectId,RootState)>)>)
+    requires btree_map_inv(&writer),obeys_cmp::<u64>(),obeys_cmp_concrete_eq::<u64>(),
+        vstd::pervasive::obeys_clone_eq::<u64>(),
+        wal_mount_flush_matches(readback,&entry.prepared.0,owner_name,readback.wal_target@),
+    ensures out matches Some((receipt,ack,token)) ==>
+        receipt==entry.receipt
+        && ack.binding().0.binding().0==readback.journal.replacement
+        && ack.binding().1==Some(crate::group_receipt::Publication::Wal(readback.group.descriptor))
+        && token==match entry.prepared.1 {
+            Some(commit) if commit==readback.journal.replacement.commit =>
+                Some((commit,readback.journal.replacement)),
+            _=>None,
+        },
+    out.is_some(),
+{
+    let batch=crate::group_frontier::Published::from_bound_batch(vec![entry]);
+    let descriptor=readback.group.descriptor;
+    let mut done=release_wal_checkpoint_tokens(batch,vec![descriptor],writer,
+        || -> (out:Result<u64,u8>) ensures out==Ok(1u64), {Ok(1u64)},
+    )?;
+    let (receipt,result)=done.remove(0);
+    let (ack,token)=result.ok()?;
+    Some((receipt,ack,token))
+}
+
+
 }
