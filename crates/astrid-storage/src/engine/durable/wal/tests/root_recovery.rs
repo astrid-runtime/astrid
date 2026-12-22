@@ -359,13 +359,16 @@ fn replay_exposes_exactly_the_completed_transactions_at_every_byte_cut() {
             replay::next_transaction(&mut scanner).unwrap().is_none(),
             "partial transaction at byte {end}"
         );
-        let scanned = scanner.into_scanned().unwrap();
-        assert!(scanned.matches_replayed(last_replayed), "prefix {end}");
+        let finished = scanner.into_scanned().unwrap();
+        assert!(finished.matches_replayed(last_replayed), "prefix {end}");
         if let Some(mut stale) = last_replayed {
             stale.marker.counts.sequence += 1;
-            assert!(!scanned.matches_replayed(Some(stale)), "prefix {end}");
+            assert!(!finished.matches_replayed(Some(stale)), "prefix {end}");
         }
-        assert!(scanned.bind_replayed(last_replayed).is_ok(), "prefix {end}");
+        assert!(
+            finished.bind_replayed(last_replayed).is_ok(),
+            "prefix {end}"
+        );
     }
 }
 
