@@ -67,6 +67,43 @@ async fn mount_watermark_compares_namespace_and_survives_reopen() {
     assert_eq!(watermark, Some(next));
 }
 
+#[tokio::test]
+async fn startup_watermark_rejects_stale_root_with_or_without_a_row() {
+    use crate::principal_state::StateOwner;
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = AstridHome::from_path(directory.path().join("home"));
+    let store = open_runtime_principal_store(&home, unlimited_quota())
+        .await
+        .unwrap();
+    let absent = store.startup_mount_watermark().await.unwrap();
+    assert!(absent.1.is_none());
+
+    assert!(store.initialize_mount_watermark(7).await.unwrap());
+    let present = store.startup_mount_watermark().await.unwrap();
+    let initial = present.1.unwrap();
+    assert!(
+        store
+            .advance_mount_watermark(initial)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let expected = store.engine.root(&StateOwner::System).unwrap();
+    assert_ne!(absent.0, expected);
+    assert_ne!(present.0, expected);
+
+    for stale in [absent, present] {
+        assert_eq!(
+            codec::require_recovered_root(expected, stale, "stale startup observation"),
+            Err("stale startup observation"),
+        );
+    }
+    let current = store.startup_mount_watermark().await.unwrap();
+    assert_eq!(current.0, expected);
+    assert_eq!(current.1.unwrap().sequence(), 1);
+}
+
 #[test]
 fn mount_watermark_refuses_malformed_records() {
     assert_eq!(MountWatermark::decode_row(None).unwrap(), None);
