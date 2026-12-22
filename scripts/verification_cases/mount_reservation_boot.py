@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart admission ignores the signed alias for the profile lookup",
+            Path("verification/hosted_mount_registry.rs"),
+            lambda text: replace_once(
+                text,
+                "    if *alias != signed_alias { return Err(admission.denied); }",
+                "    if false { return Err(admission.denied); }",
+            ),
+        ),
+        (
             "restart profile read accepts a document from a different entry",
             Path("verification/hosted_mount_profile_invalidation.rs"),
             lambda text: replace_once(

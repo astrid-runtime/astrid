@@ -484,7 +484,7 @@ fn route_retired_mount_event<'a, Stamp: Copy>(
 type RestartDirectory = std::collections::HashMap<u64,[u8;32]>;
 
 /// The origin metadata carried with the native management request.
-pub(super) type RestartSession<'a> = (u64,Option<[u8;32]>,Option<&'a str>,Option<u128>);
+pub(super) type RestartSession<'a> = (u64,Option<[u8;32]>,Option<&'a str>,Option<u128>,&'a str);
 
 pub(super) struct RestartDevice<'a> {
     pub(super) fingerprint: &'a str,
@@ -686,9 +686,10 @@ impl RestartMountAdmission<'_> {
     }
 
     pub(super) open spec fn permits(&self, session: RestartSession<'_>) -> bool {
-        let (caller,transport_uid,device,generation) = session;
+        let (caller,transport_uid,device,generation,signed_alias) = session;
         let uid = if transport_uid.is_some() { transport_uid } else { self.capture@.get(caller) };
-        (self.selected_profile(caller) matches Some(profile)
+        self.profile_aliases@.get(caller) matches Some(alias) && alias@ == signed_alias@
+            && (self.selected_profile(caller) matches Some(profile)
             && profile.permits(device,generation))
             && !self.retiring && match uid {
             None => true,
@@ -818,8 +819,10 @@ fn admit_restart_mount(
             session.1
         } else { admission.capture@.get(session.0) },
 {
-    let (caller,transport_uid,device,generation) = session;
+    let (caller,transport_uid,device,generation,signed_alias) = session;
     use crate::management_caller_uid::{capture_mount,check,finish_management,mount_admission_uid};
+    let Some(alias) = admission.profile_aliases.get(&caller) else { return Err(admission.denied); };
+    if *alias != signed_alias { return Err(admission.denied); }
     let captured = capture_mount(true,&caller,transport_uid,
         |alias: &u64| -> (out: Option<[u8;32]>)
             requires *alias == caller,
