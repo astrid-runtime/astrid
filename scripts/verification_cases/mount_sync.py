@@ -591,7 +591,7 @@ def consumer_defects():
         Path("verification/hosted_mount_sync_worker.rs"),
         lambda source: replace_once(
             source,
-            '    if topic != b"astrid.v1.admin.response.storage.mount.sync".as_slice() {\n'
+            '    if topic != "astrid.v1.admin.response.storage.mount.sync" {\n'
             "        return None;\n"
             "    }\n",
             "",
@@ -607,6 +607,16 @@ def consumer_defects():
             "mount_reply_owner(topic, Some(connection_owner), connection_owner)",
         ),
         Path("verification/hosted_mount_sync_worker.rs"),
+    )
+    yield (
+        "sync publication stamps the wrong mount response topic",
+        Path("verification/hosted_mount_sync_egress.rs"),
+        lambda source: replace_once(
+            source,
+            '            body: ("astrid.v1.admin.response.storage.mount.sync".to_owned(), payload),',
+            '            body: ("astrid.v1.admin.response.storage.mount.status".to_owned(), payload),',
+        ),
+        Path("verification/hosted_mount_sync_egress.rs"),
     )
     yield (
         "sync bus notification substitutes a different event sequence",
