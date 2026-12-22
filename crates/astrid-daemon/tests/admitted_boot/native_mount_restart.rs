@@ -276,6 +276,21 @@ async fn mount_client_child() {
             }
             assert_mount_sync_receipt(&mut client, lease.mount_id).await;
             assert_native_revocation_envelope(owner, lease.mount_id).await;
+            assert!(
+                matches!(
+                    local_transport::connect_outcome(&lease.callback_path)
+                        .await
+                        .unwrap(),
+                    ConnectOutcome::Absent
+                ),
+                "the successful revoke reply must follow callback endpoint removal"
+            );
+            let mount_id = lease.mount_id;
+            let expected = format!("storage mount lease {mount_id} was not found");
+            assert!(matches!(
+                client.request(AdminRequestKind::StorageMountRevoke { mount_id }).await.unwrap(),
+                AdminResponseBody::Error(actual) if actual == expected
+            ));
             let file = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
