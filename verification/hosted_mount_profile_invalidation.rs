@@ -518,6 +518,58 @@ pub(crate) fn broadcast_selected_restart_refusal<Payload,Error,Encode,Bus,Guard,
     sent
 }
 
+/// Select the same queued reply for the native connection before writer admission.
+pub(crate) fn select_restart_reply_for_socket<Payload,Bus,Receipt,Send,Observe,Match>(
+    bus: &Bus, queued: RestartBusEvent<Payload>, receipt: Receipt,
+    Ghost(send): Ghost<Send>, observe: Observe, matches: Match,
+    expected_topic: &str, configured: Option<u64>, socket_owner: u128,
+    captured_uid: Option<&[u8;32]>, live_uid: Option<&[u8;32]>, require_uid: bool,
+) -> (out: Option<RestartBusEvent<Payload>>)
+    where Send: FnOnce(&Bus,RestartBusEvent<Payload>) -> Receipt,
+        Observe: FnOnce(&Receipt) -> Option<RestartBusEvent<Payload>>,
+        Match: FnOnce(&RestartBusEvent<Payload>) -> bool,
+    requires send.ensures((bus,queued),receipt), observe.requires((&receipt,)),
+        forall|observed: RestartBusEvent<Payload>| #[trigger] observe.ensures((&receipt,),Some(observed))
+            ==> observed == queued && matches.requires((&observed,)),
+    ensures out matches Some(event) ==> event == queued
+        && send.ensures((bus,event),receipt) && observe.ensures((&receipt,),Some(event))
+        && matches.ensures((&event,),true) && event.body.0@ == expected_topic@
+        && crate::native_topic_policy::requires_mount_reply_publisher_spec(vstd::utf8::encode_utf8(event.body.0@))
+        && configured.is_some() && event.stamp == configured && event.body.2.0 == Some(socket_owner)
+        && match captured_uid {
+            Some(uid) => (live_uid matches Some(current) && current@ == uid@)
+                && (event.body.2.1 matches Some(target) ==> target@ == uid@),
+            None => !require_uid && event.body.2.1.is_none(),
+        },
+{
+    let observed = observe(&receipt)?;
+    let event = crate::bus_publication::matching_event(observed,matches)?;
+    let topic = event.body.0.as_str();
+    if topic != expected_topic || !crate::native_topic_policy::requires_mount_reply_publisher(topic.as_bytes()) {
+        return None;
+    }
+    let admitted = crate::native_topic_policy::admits_mount_reply(
+        &event,topic.as_bytes(),
+        |candidate: &RestartBusEvent<Payload>| -> (authentic: bool)
+            ensures authentic == (configured.is_some() && candidate.stamp == configured),
+        {
+            crate::kernel_reply_stamp::select(
+                configured.as_ref(),candidate.stamp.as_ref(),
+                |expected: &u64,actual: &u64| -> (same: bool)
+                    ensures same == (*expected == *actual),
+                { *expected == *actual },
+            ).is_some()
+        },
+    );
+    if !admitted || !crate::native_recipient::management_owner(event.body.2.0,socket_owner) {
+        return None;
+    }
+    if !crate::native_transport_identity::allows(captured_uid,live_uid,event.body.2.1.as_ref(),require_uid) {
+        return None;
+    }
+    Some(event)
+}
+
 /// Carry the request and host-selected metadata through the modeled subscription.
 pub(super) fn route_retired_mount_event<'a>(
     actual_topic: &'a str, expected_topic: &str, requested: u128,

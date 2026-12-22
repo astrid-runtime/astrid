@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "native restart reply omits the requesting socket owner check",
+            Path("verification/hosted_mount_profile_invalidation.rs"),
+            lambda text: replace_once(
+                text,
+                "if !admitted || !crate::native_recipient::management_owner(event.body.2.0,socket_owner) {",
+                "if !admitted {",
+            ),
+        ),
+        (
             "restart refusal drops the live publication guard",
             Path("verification/hosted_mount_profile_invalidation.rs"),
             lambda text: replace_once(
