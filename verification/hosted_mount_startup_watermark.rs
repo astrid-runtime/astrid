@@ -463,4 +463,48 @@ fn fold_replayed_system_watermark<C>(
     fold_system_watermark_projection(entries,overlay,key,update,Ghost(base));
 }
 
+/// Extract an accounted trace from the replay cursor sequence produced by
+/// the shared production projection reader and its actual value callbacks.
+#[verifier::spinoff_prover]
+proof fn account_mount_projection_replay<'a,P,S,B,V,E,Start,Lookup,Value>(
+    owner:&'a P,head:crate::ObjectId,chain:crate::delta_chain::Chain,
+    measured:crate::projection_recovery::Measured<B,V>,start:Start,lookup:Lookup,value:Value,
+    history:Seq<crate::delta_replay::Cursor<(S,crate::overlay::OverlayMap)>>,
+    pair:(crate::memo_projection::Projection<B>,V),
+    checkpoint:spec_fn(Option<crate::ObjectId>,Seq<u8>,Option<Vec<u8>>)->bool,
+    replacement:spec_fn(crate::checkpoint_value::ValueSlot,Vec<u8>)->bool,
+) -> (states:Seq<ReplayCursor<S>>)
+    where Start:FnOnce(&'a P)->S,
+        Lookup:Fn(S,Option<crate::ObjectId>,&Vec<u8>)->Result<(S,Option<Vec<u8>>),E>,
+        Value:Fn(S,&crate::checkpoint_value::ValueSlot)->Result<(S,Vec<u8>),E>,
+    requires
+        crate::projection_recovery::chain_batches(owner,head,chain,measured,start,lookup,value,history,pair),
+        forall|s:S,tree:Option<crate::ObjectId>,key:&Vec<u8>,next:S,bytes:Option<Vec<u8>>|
+            #[trigger] lookup.ensures((s,tree,key),Ok((next,bytes))) ==> checkpoint(tree,key@,bytes),
+        forall|s:S,slot:&crate::checkpoint_value::ValueSlot,next:S,bytes:Vec<u8>|
+            #[trigger] value.ensures((s,slot),Ok((next,bytes))) ==> replacement(*slot,bytes),
+    ensures states.len()==chain.newest_first.len()+1,
+        states[0].1.is_empty_snapshot(), states.last().1==pair.0.overlay,
+        forall|i:int| 0<=i<chain.newest_first.len() ==> (#[trigger] states[i]).1.accounted_batch(
+            (states[i].0,states[i].2),chain.tree,chain.newest_first@[chain.newest_first.len()-1-i].mutations@,
+            states[i+1],checkpoint,replacement),
+{
+    let states=history.map(|_:int,c:crate::delta_replay::Cursor<(S,crate::overlay::OverlayMap)>|
+        (c.state.0,c.state.1,c.totals));
+    assert(measured.root==chain.tree);
+    assert(states.last()==states[history.len()-1]);
+    assert forall|i:int| 0<=i<chain.newest_first.len() implies (#[trigger] states[i]).1.accounted_batch(
+        (states[i].0,states[i].2),chain.tree,chain.newest_first@[chain.newest_first.len()-1-i].mutations@,
+        states[i+1],checkpoint,replacement) by {
+        let before=history[i];
+        let after=history[i+1];
+        let step=chain.newest_first@[chain.newest_first.len()-1-i];
+        assert(before.state.1.recovered_batch((before.state.0,before.totals),chain.tree,step.object,
+            step.mutations@,lookup,value,states[i+1]));
+        before.state.1.account_recovered_batch((before.state.0,before.totals),chain.tree,step.object,
+            step.mutations@,lookup,value,states[i+1],checkpoint,replacement);
+    }
+    states
+}
+
 }
