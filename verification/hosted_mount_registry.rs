@@ -8,6 +8,9 @@ mod profile_policy_snapshot;
 #[path = "hosted_mount_profile_invalidation.rs"]
 pub(crate) mod hosted_mount_profile_invalidation;
 
+#[path = "hosted_mount_startup_watermark.rs"]
+mod startup_watermark;
+
 verus! {
 
 /// A returned row confirms removal only for the requested key and allocation.
@@ -383,96 +386,6 @@ fn installed_boot_registry_refuses_old_mount_management(
         Err(error) => Err(error),
     };
     refuse_absent_boot_management(lookup,missing)
-}
-
-/// Decode the startup watermark from the same System header that supplied the row.
-fn boot_watermark_from_captured_owner_point<H,Capture,Root,Read>(
-    system:u64,recovered:&crate::hosted_recovered_roots::Loaded<u64>,
-    capture:Capture,root:Root,read:Read,
-) -> (out:Result<Option<(crate::RootState,(u64,u64))>,u8>)
-    where Capture:FnOnce(u64)->Result<H,u8>,Root:FnOnce(&H)->Option<crate::RootState>,
-        Read:FnOnce(&H,&[u8])->Result<Option<Vec<u8>>,u8>,
-    requires vstd::std_specs::btree::btree_map_inv(&recovered.roots),
-        vstd::laws_cmp::obeys_cmp::<u64>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
-        forall|owner:u64| #[trigger] recovered.roots@.contains_key(owner) ==>
-            recovered.history@.contains_key(owner)
-            && recovered.roots@[owner] == recovered.history@[owner].0,
-        capture.requires((system,)),
-        forall|h:&H| #[trigger] capture.ensures((system,),Ok(*h)) ==> root.requires((h,)),
-        forall|h:&H,k:&[u8]| k@ == crate::hosted_mount_generation::mount_watermark_address()
-            ==> #[trigger] read.requires((h,k)),
-    ensures !recovered.roots@.contains_key(system) ==> out == Err(252u8),
-        out == Ok(None) ==> recovered.history@.contains_key(system)
-        && exists|h:&H,k:&[u8]|
-            #[trigger] capture.ensures((system,),Ok(*h))
-            && root.ensures((h,),Some(recovered.history@[system].0))
-            && k@ == crate::hosted_mount_generation::mount_watermark_address()
-            && #[trigger] read.ensures((h,k),Ok(None)),
-        out matches Ok(Some((selected,floor))) ==> recovered.history@.contains_key(system)
-        && selected == recovered.history@[system].0
-        && exists|h:&H,k:&[u8],bytes:Vec<u8>|
-            #[trigger] capture.ensures((system,),Ok(*h))
-            && root.ensures((h,),Some(selected))
-            && k@ == crate::hosted_mount_generation::mount_watermark_address()
-            && #[trigger] read.ensures((h,k),Ok(Some(bytes)))
-            && crate::mount_watermark_codec::decoded_mount_watermark(bytes@) == Some(floor),
-{
-    let installed = *recovered.roots.get(&system).ok_or(252u8)?;
-    assert(recovered.history@.contains_key(system) && installed == recovered.history@[system].0);
-    let (namespace,key) = crate::mount_watermark_codec::mount_watermark_location();
-    let address = crate::encoding::composite(namespace,key);
-    let key = address.as_slice();
-    assert(key@ == crate::hosted_mount_generation::mount_watermark_address());
-    assert forall|h:&H| #[trigger] capture.ensures((system,),Ok(*h))
-        implies root.requires((h,)) && read.requires((h,key)) by {};
-    let point = crate::hot_lookup::read_captured_point(system,key,capture,root,read);
-    let ghost observed = point;
-    let (selected,floor) = crate::mount_watermark_codec::decode_rooted_observation(
-        point,254u8,
-        |row:Option<Vec<u8>>| -> (out:Result<Option<(u64,u64)>,u8>)
-            ensures out == match row {
-                None => Ok(None),
-                Some(bytes) => match crate::mount_watermark_codec::decoded_mount_watermark(bytes@) {
-                    Some(value) => Ok(Some(value)),
-                    None => Err(253),
-                },
-            },
-        {crate::mount_watermark_codec::decode_mount_watermark_observation(Ok(row),253u8)},
-    )?;
-    let (_,floor) = crate::mount_watermark_codec::require_recovered_root(Some(installed),(selected,floor),254u8)?;
-    let Some(floor) = floor else {
-        proof {
-            assert(observed == Ok((Some(installed),None)));
-            let h = choose|h:&H| #[trigger] capture.ensures((system,),Ok(*h))
-                && root.ensures((h,),Some(installed)) && read.ensures((h,key),Ok(None));
-            assert(exists|header:&H,k:&[u8]|
-                #[trigger] capture.ensures((system,),Ok(*header))
-                && root.ensures((header,),Some(installed))
-                && k@ == crate::hosted_mount_generation::mount_watermark_address()
-                && #[trigger] read.ensures((header,k),Ok(None))) by {
-                assert(capture.ensures((system,),Ok(*h)));
-                assert(read.ensures((h,key),Ok(None)));
-            }
-        }
-        return Ok(None);
-    };
-    proof {
-        assert(observed is Ok);
-        let (r,row) = observed->Ok_0;
-        assert(r == Some(installed));
-        let bytes = row->Some_0;
-        let h = choose|h:&H| #[trigger] capture.ensures((system,),Ok(*h))
-            && root.ensures((h,),r) && read.ensures((h,key),Ok(row));
-        assert(read.ensures((h,key),Ok(Some(bytes))));
-        assert(crate::mount_watermark_codec::decoded_mount_watermark(bytes@) == Some(floor));
-        assert(exists|h:&H,k:&[u8],bytes:Vec<u8>|
-            #[trigger] capture.ensures((system,),Ok(*h))
-            && root.ensures((h,),Some(installed))
-            && k@ == crate::hosted_mount_generation::mount_watermark_address()
-            && #[trigger] read.ensures((h,k),Ok(Some(bytes)))
-            && crate::mount_watermark_codec::decoded_mount_watermark(bytes@) == Some(floor));
-    }
-    Ok(Some((installed,floor)))
 }
 
 type RestartDirectory = std::collections::HashMap<u64,[u8;32]>;
@@ -971,7 +884,7 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
     assert(recovery == Ok(store));
     assert forall|owner:u64| #[trigger] store.roots@.contains_key(owner)
         implies store.history@.contains_key(owner) && store.roots@[owner] == store.history@[owner].0 by {};
-    let sample = boot_watermark_from_captured_owner_point(system,store,capture,root,read);
+    let sample = startup_watermark::boot_watermark_from_captured_owner_point(system,store,capture,root,read);
     let (_,_,endpoint,watermark) = inspected.with_observation(sample)?.bind(
         |_: &u64| -> (out: Result<u64,u8>) ensures out == listener, {listener},
     )?;

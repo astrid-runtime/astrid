@@ -468,6 +468,7 @@ INPUTS = [
     Path("crates/astrid-kernel/src/runtime_work/state.rs"),
     Path("verification/hosted_runtime_work.rs"),
     Path("verification/hosted_mount_registry.rs"),
+    Path("verification/hosted_mount_startup_watermark.rs"),
     Path("verification/hosted_mount_profile_invalidation.rs"),
     Path("verification/hosted_mount_restart_wire.rs"),
     Path("crates/astrid-core/src/kernel_api/mount_admin_suffix.rs"),

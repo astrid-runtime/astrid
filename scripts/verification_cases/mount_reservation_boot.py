@@ -9,7 +9,7 @@ def defects():
     return [
         (
             "restart accepts a missing watermark before checking the recovered root",
-            Path("verification/hosted_mount_registry.rs"),
+            Path("verification/hosted_mount_startup_watermark.rs"),
             lambda text: replace_once(
                 text,
                 "    let (_,floor) = crate::mount_watermark_codec::require_recovered_root(Some(installed),(selected,floor),254u8)?;\n"
