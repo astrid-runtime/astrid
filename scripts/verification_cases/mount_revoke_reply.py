@@ -359,6 +359,15 @@ def defects():
         ),
     )
     yield (
+        "post-restart publications use a different retired mount than the revoke reply",
+        Path("verification/hosted_mount_revoke_reply.rs"),
+        lambda text: replace_once(
+            text,
+            "        acknowledged, retired_sequence, recovered_floor, admissions, missing, revoke_missing, stale,",
+            "        acknowledged ^ 1, retired_sequence, recovered_floor, admissions, missing, revoke_missing, stale,",
+        ),
+    )
+    yield (
         "native revoke serializer receives an envelope without its request ID",
         Path("verification/hosted_mount_revoke_reply.rs"),
         lambda text: replace_once(

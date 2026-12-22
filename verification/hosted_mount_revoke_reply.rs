@@ -817,6 +817,46 @@ fn restart_after_correlated_revoke<'request, 'wire, Payload, Bus, Receipt, Seria
     ))
 }
 
+// Carry the acknowledged mount identity through later publications, not
+// just the first lookup in the empty table. The recovered allocator floor
+// must cover the retired mount's sequence.
+fn replacements_after_correlated_revoke<'request, 'wire, Payload, Bus, Receipt, Serialize, SerializeError, Send, Notify, Decode>(
+    acknowledged: u128,
+    terminal: Ghost<(Option<&'request str>, Result<u128, String>, Option<()>)>,
+    offered: Ghost<SyncSocketEvent<Payload>>, observed: Ghost<SyncSocketEvent<Payload>>,
+    bus: &Bus, receipt: &Receipt, configured: Option<u64>, sequence: u64,
+    serialize: &Serialize, send: &Send, notify: &Notify,
+    decoded_bytes: Ghost<&'wire [u8]>, decoded_topic: Ghost<&'wire str>,
+    echoed: Ghost<Option<&'wire str>>, request_id: &str, decode: &Decode,
+    retired_sequence: u64, recovered_floor: u64, admissions: &[(u64, u128, u64, bool)],
+    missing: String, revoke_missing: String, stale: String,
+) -> (out: (Result<u64, String>, Result<u64, String>))
+    where Serialize: FnOnce((Option<&'request str>, Result<u128, String>, Option<()>))
+            -> Result<Payload, SerializeError>,
+        Send: FnOnce(&Bus, &SyncSocketEvent<Payload>) -> Receipt,
+        Notify: FnOnce(&SyncSocketEvent<Payload>, &Bus, &Receipt),
+        Decode: FnOnce(&'wire [u8]) -> Result<(&'wire str, Option<&'wire str>, Result<u128, &'wire str>), ()>,
+    requires
+        terminal@.0 == Some(request_id), terminal@.1 == Ok(acknowledged),
+        serialized_revoke_handoff(bus, terminal@, offered@, observed@, configured, sequence,
+            serialize, send, notify, *receipt),
+        decoded_topic@@ == "astrid.v1.admin.response.storage.mount.revoke"@,
+        echoed@ matches Some(id) && id@ == request_id@,
+        decode.ensures((decoded_bytes@,), Ok((decoded_topic@, echoed@, Ok(acknowledged)))),
+        retired_sequence <= recovered_floor,
+        (acknowledged & 0x3fff_ffff_ffff_ffff) | (((acknowledged >> 64) & 3) << 62)
+            == retired_sequence as u128,
+        forall|i: int| 0 <= i < admissions.len() ==>
+            recovered_floor < admissions@[i].0
+            && ((admissions@[i].1 & 0x3fff_ffff_ffff_ffff)
+                | (((admissions@[i].1 >> 64) & 3) << 62)) == admissions@[i].0 as u128,
+    ensures out == (Err(missing), Err(revoke_missing)),
+{
+    crate::hosted_mount_id_history::cold_mount_publications_refuse_retired_management(
+        acknowledged, retired_sequence, recovered_floor, admissions, missing, revoke_missing, stale,
+    )
+}
+
 spec fn mount_reply_broadcast_evidence<Payload, Recipient, Bus, Receipt, Send>(
     bus: &Bus, offered: MountReplyEvent<Payload, Recipient>, configured: Option<u64>,
     allocated_sequence: u64, send: Send,
