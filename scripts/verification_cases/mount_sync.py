@@ -693,8 +693,8 @@ def consumer_defects():
         Path("verification/hosted_mount_sync_egress.rs"),
         lambda source: replace_once(
             source,
-            "    let Some(observed) = observe(receipt) else { return (None, Ghost(None)); };",
-            "    let Some(mut observed) = observe(receipt) else { return (None, Ghost(None)); };\n"
+            "    let Some(observed) = observed else { return (None, Ghost(None)); };",
+            "    let Some(mut observed) = observed else { return (None, Ghost(None)); };\n"
             "    observed.sequence ^= 1;",
         ),
         Path("verification/hosted_mount_sync_egress.rs"),
@@ -740,8 +740,8 @@ def consumer_defects():
         Path("crates/astrid-uplink/src/native/topic_policy.rs"),
         lambda source: replace_once(
             source,
-            "    if requires_mount_reply_publisher(topic) { event } else { rewrite(event) }",
-            "    rewrite(event)",
+            "    let queued = if preserved { event } else { rewrite(event) };",
+            "    let queued = rewrite(event);",
         ),
         Path("crates/astrid-uplink/src/native/topic_policy.rs"),
     )
@@ -802,8 +802,8 @@ def consumer_defects():
         Path("verification/hosted_mount_sync_egress.rs"),
         lambda source: replace_once(
             source,
-            "notify.ensures((&published, bus, receipt), ()), observe.requires((receipt,)),",
-            "observe.requires((receipt,)),",
+            "notify.ensures((published, bus, receipt), ()), observe.requires((published, bus, receipt)),",
+            "observe.requires((published, bus, receipt)),",
         ),
         Path("verification/hosted_mount_sync_egress.rs"),
     )
@@ -812,10 +812,10 @@ def consumer_defects():
         Path("verification/hosted_mount_sync_egress.rs"),
         lambda source: replace_once(
             source,
-            "            crate::bus_publication::notify_observers(\n                &event, selected_bus,",
+            "            notify_permanent_sync_observer(\n                &event, selected_bus,",
             "            let mut event = event;\n"
             "            event.sequence ^= 1;\n"
-            "            crate::bus_publication::notify_observers(\n                &event, selected_bus,",
+            "            notify_permanent_sync_observer(\n                &event, selected_bus,",
         ),
         Path("verification/hosted_mount_sync_egress.rs"),
     )
