@@ -79,14 +79,16 @@ impl PrincipalProfile {
     ///
     /// See [`Self::load`].
     pub fn load_from_path(path: &Path) -> ProfileResult<Self> {
-        let content = match crate::platform_fs::read_private_file_to_string(path) {
-            Ok(c) => c,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                return Ok(Self::default());
+        super::document_io::load_or_default(
+            path,
+            |path| match crate::platform_fs::read_private_file_to_string(path) {
+                Ok(content) => Ok(Some(content)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(ProfileError::Io(error)),
             },
-            Err(e) => return Err(ProfileError::Io(e)),
-        };
-        Self::parse_document(&content)
+            Self::parse_document,
+            Self::default,
+        )
     }
 
     pub(super) fn parse_document(content: &str) -> ProfileResult<Self> {

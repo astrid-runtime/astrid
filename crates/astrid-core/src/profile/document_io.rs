@@ -36,4 +36,26 @@ pub(super) fn load<P: ?Sized, T, E, Read, Decode>(
     decode(text.as_str())
 }
 
+/// Decode an existing document, or call the compatibility constructor only
+/// when the read classified the entry as missing.
+pub(super) fn load_or_default<P:?Sized,T,E,Read,Decode,Default>(
+    path:&P, read:Read, decode:Decode, default:Default,
+) -> (out:Result<T,E>)
+    where Read:FnOnce(&P) -> Result<Option<String>,E>,
+        Decode:FnOnce(&str) -> Result<T,E>, Default:FnOnce() -> T,
+    requires read.requires((path,)),
+        read.ensures((path,),Ok(None)) ==> default.requires(()),
+        forall|text:String,input:&str| #[trigger] read.ensures((path,),Ok(Some(text)))
+            && input@ == text@ ==> #[trigger] decode.requires((input,)),
+    ensures (exists|text:String,input:&str| #[trigger] read.ensures((path,),Ok(Some(text)))
+            && text@ == input@ && #[trigger] decode.ensures((input,),out))
+        || (out matches Ok(value) && read.ensures((path,),Ok(None)) && default.ensures((),value))
+        || (out matches Err(error) && read.ensures((path,),Err(error))),
+{
+    match read(path)? {
+        Some(text) => decode(text.as_str()),
+        None => Ok(default()),
+    }
+}
+
 }

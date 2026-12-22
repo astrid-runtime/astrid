@@ -74,17 +74,78 @@ fn replace_invalidated_load(
     (stale,current)
 }
 
-/// The caller-keyed reader reports a missing profile as an error, except
-/// for the explicit compatibility identity. Other read errors still fail.
+/// The storage and codec adapters supply the bytes and their decode outcome.
+pub(super) type RestartProfileDocument<'a,P> = Result<Option<(&'a String,Result<P,u8>)>,u8>;
+
+pub(super) open spec fn document_result<P>(
+    persisted:RestartProfileDocument<'_,P>, fallback:Result<P,u8>,
+) -> Result<P,u8> {
+    match persisted {
+        Ok(Some((_,decoded))) => decoded,
+        Ok(None) => fallback,
+        Err(error) => Err(error),
+    }
+}
+
+fn read_required_document<P:Copy>(
+    path:&u64, persisted:RestartProfileDocument<'_,P>, missing:u8,
+) -> (out:Result<P,u8>)
+    ensures out == document_result(persisted,Err(missing)),
+{
+    crate::document_io::load(path,
+        |_:&u64| -> (text:Result<String,u8>)
+            ensures match persisted {
+                Ok(Some((source,_))) => text matches Ok(content) && content@ == source@,
+                Ok(None) => text == Err(missing),
+                Err(error) => text == Err(error),
+            },
+        {
+            match persisted {
+                Ok(Some((source,_))) => Ok(source.clone()),
+                Ok(None) => Err(missing),
+                Err(error) => Err(error),
+            }
+        },
+        |text:&str| -> (result:Result<P,u8>)
+            requires persisted matches Ok(Some((source,_))) && text@ == source@,
+            ensures result == document_result(persisted,Err(missing)),
+        { if let Ok(Some((_,result))) = persisted { result } else { Err(missing) } },
+    )
+}
+
+fn read_compatible_document<P:Copy>(
+    path:&u64, persisted:RestartProfileDocument<'_,P>, fallback:P, missing:u8,
+) -> (out:Result<P,u8>)
+    ensures out == document_result(persisted,Ok(fallback)),
+{
+    crate::document_io::load_or_default(path,
+        |_:&u64| -> (text:Result<Option<String>,u8>)
+            ensures match persisted {
+                Ok(Some((source,_))) => text matches Ok(Some(content)) && content@ == source@,
+                Ok(None) => text == Ok(None),
+                Err(error) => text == Err(error),
+            },
+        {
+            match persisted {
+                Ok(Some((source,_))) => Ok(Some(source.clone())),
+                Ok(None) => Ok(None),
+                Err(error) => Err(error),
+            }
+        },
+        |text:&str| -> (result:Result<P,u8>)
+            requires persisted matches Ok(Some((source,_))) && text@ == source@,
+            ensures result == document_result(persisted,Ok(fallback)),
+        { if let Ok(Some((_,result))) = persisted { result } else { Err(missing) } },
+        || -> (result:P) ensures result == fallback, { fallback },
+    )
+}
+
+/// Select the caller's reader, then decode the selected document.
 pub(super) fn restart_read_profile<P:Copy>(
-    caller:u64, default_caller:u64, persisted:Result<Option<P>,u8>,
+    caller:u64, default_caller:u64, persisted:RestartProfileDocument<'_,P>,
     fallback:P, missing:u8,
 ) -> (out:Result<P,u8>)
-    ensures out == match persisted {
-        Ok(Some(profile)) => Ok(profile),
-        Ok(None) => if caller == default_caller { Ok(fallback) } else { Err(missing) },
-        Err(error) => Err(error),
-    },
+    ensures out == document_result(persisted,if caller == default_caller { Ok(fallback) } else { Err(missing) }),
 {
     profile_policy_snapshot::read_profile_for(
         &caller,
@@ -92,40 +153,17 @@ pub(super) fn restart_read_profile<P:Copy>(
             requires *alias == caller,
             ensures is_default == (caller == default_caller),
         { *alias == default_caller },
-        |_:&u64| -> (loaded:Result<P,u8>)
-            requires caller == default_caller,
-            ensures loaded == match persisted {
-                Ok(Some(profile)) => Ok(profile),
-                Ok(None) => Ok(fallback),
-                Err(error) => Err(error),
-            },
-        {
-            match persisted {
-                Ok(Some(profile)) => Ok(profile),
-                Ok(None) => Ok(fallback),
-                Err(error) => Err(error),
-            }
-        },
-        |_:&u64| -> (loaded:Result<P,u8>)
-            requires caller != default_caller,
-            ensures loaded == match persisted {
-                Ok(Some(profile)) => Ok(profile),
-                Ok(None) => Err(missing),
-                Err(error) => Err(error),
-            },
-        {
-            match persisted {
-                Ok(Some(profile)) => Ok(profile),
-                Ok(None) => Err(missing),
-                Err(error) => Err(error),
-            }
-        },
+        |alias:&u64| -> (loaded:Result<P,u8>)
+            requires caller == default_caller, *alias == caller,
+            ensures loaded == document_result(persisted,Ok(fallback)),
+        { read_compatible_document(alias,persisted,fallback,missing) },
+        |alias:&u64| -> (loaded:Result<P,u8>)
+            requires caller != default_caller, *alias == caller,
+            ensures loaded == document_result(persisted,Err(missing)),
+        { read_required_document(alias,persisted,missing) },
         Ghost(caller == default_caller),
-        Ghost(|loaded:Result<P,u8>| loaded == match persisted {
-            Ok(Some(profile)) => Ok(profile),
-            Ok(None) => if caller == default_caller { Ok(fallback) } else { Err(missing) },
-            Err(error) => Err(error),
-        }),
+        Ghost(|loaded:Result<P,u8>| loaded ==
+            document_result(persisted,if caller == default_caller { Ok(fallback) } else { Err(missing) })),
     )
 }
 

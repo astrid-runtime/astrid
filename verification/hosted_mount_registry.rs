@@ -615,7 +615,7 @@ pub(super) struct RestartProfileLoad<'a> {
     pub(super) live_at_begin: std::collections::BTreeMap<u64,u64>,
     pub(super) allocated: u64,
     pub(super) loaded: &'a RestartProfile<'a>,
-    pub(super) persisted: Result<Option<&'a RestartProfile<'a>>,u8>,
+    pub(super) persisted: hosted_mount_profile_invalidation::RestartProfileDocument<'a,&'a RestartProfile<'a>>,
 }
 
 impl RestartProfileLoad<'_> {
@@ -655,7 +655,7 @@ impl RestartMountAdmission<'_> {
                 && vstd::std_specs::btree::btree_map_inv(&miss.loads)
                 && vstd::std_specs::btree::btree_map_inv(&miss.live_at_begin)
                 && miss.loaded.groups.ready()
-                && (miss.persisted matches Ok(Some(profile)) ==> profile.groups.ready())
+                && (miss.persisted matches Ok(Some((_,Ok(profile)))) ==> profile.groups.ready())
                 && (forall|caller:u64| #[trigger] miss.profiles@.contains_key(caller)
                     ==> miss.profiles@[caller].groups.ready()))
     }
@@ -667,7 +667,7 @@ impl RestartMountAdmission<'_> {
             match self.cache_miss {
                 Some(miss) if miss.loads@.get(caller) == Some(miss.ticket(caller)) => {
                     let loaded = match miss.persisted {
-                        Ok(Some(profile)) => Some(profile),
+                        Ok(Some((_,Ok(profile)))) => Some(profile),
                         Ok(None) if caller == self.default_caller => Some(miss.loaded),
                         _ => None,
                     };

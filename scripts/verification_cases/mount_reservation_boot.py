@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "profile compatibility reader substitutes a default for a present document",
+            Path("crates/astrid-core/src/profile/document_io.rs"),
+            lambda text: replace_once(
+                text,
+                "        Some(text) => decode(text.as_str()),",
+                "        Some(_text) => Ok(default()),",
+            ),
+        ),
+        (
             "restart profile reads allow the default fallback for every caller",
             Path("crates/astrid-capsule/src/profile_cache/policy_snapshot.rs"),
             lambda text: replace_once(
