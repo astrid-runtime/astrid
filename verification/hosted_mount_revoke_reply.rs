@@ -816,7 +816,6 @@ fn restart_after_correlated_revoke<'request, 'wire, Payload, Bus, Receipt, Seria
         selected, missing, revoke_missing, stale,
     ))
 }
-
 // Carry the acknowledged mount identity through later publications, not
 // just the first lookup in the empty table. The recovered allocator floor
 // must cover the retired mount's sequence.

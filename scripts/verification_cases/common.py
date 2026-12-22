@@ -401,6 +401,7 @@ INPUTS = [
     Path("verification/hosted_mount_cold_header.rs"),
     Path("verification/hosted_mount_indexed_header.rs"),
     Path("verification/hosted_mount_id_history.rs"),
+    Path("verification/hosted_mount_ordered_replacements.rs"),
     Path("verification/hosted_mount_restart_callbacks.rs"),
     Path("verification/hosted_retained_mount_launch.rs"),
     Path("verification/hosted_mount_generation.rs"),

@@ -387,7 +387,7 @@ def defects():
     )
     yield (
         "later replacement publication accepts a repeated sequence",
-        Path("verification/hosted_mount_id_history.rs"),
+        Path("verification/hosted_mount_ordered_replacements.rs"),
         lambda text: replace_once(
             text,
             "        if sequence <= frontier { return (index, frontier); }",
