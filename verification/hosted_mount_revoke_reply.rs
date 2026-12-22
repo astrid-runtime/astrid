@@ -177,7 +177,7 @@ fn publish_explicit_mount_retirement_reply<'request, Body, Envelope, Payload, Re
 }
 
 /// Bind the selected stream's retirement outcome to its terminal reply envelope.
-fn render_retirement_after_selected_stream_closes<'request, Close>(
+fn publish_retirement_after_selected_stream_closes<'request, Close, Payload, Error, Encode, Offer>(
     callbacks: &crate::runtime_work_state::State,
     connections: &mut crate::runtime_work_state::State,
     accepted: crate::hosted_mount_listener::AcceptedMountStream,
@@ -185,17 +185,26 @@ fn render_retirement_after_selected_stream_closes<'request, Close>(
     listener: u64, listener_exit: &Result<(), ()>, endpoint: Option<crate::mount_retirement::EndpointAbsent<u64>>,
     current: Option<u64>, cleanup: Result<(), String>, removed: bool, absent: bool,
     drain_error: String, replaced: String, removal_error: (String, String), wrong_receipt: String, registry_guard: (u64, u64, String),
-    request_id: Option<&'request str>,
-) -> (reply: (Option<&'request str>, Result<u128, String>, Option<()>))
+    request_id: Option<&'request str>, encode: Encode, offer: Offer,
+) -> (out: (bool, Ghost<(Option<&'request str>, Result<u128, String>, Option<()>)>))
     where Close: FnOnce(u64) -> u64,
+        Encode: FnOnce((Option<&'request str>, Result<u128, String>, Option<()>)) -> Result<Payload, Error>,
+        Offer: FnOnce(Payload),
     requires callbacks.parts().0, old(connections).parts().0, old(connections).parts().1 > 0,
         allocation.1 == accepted.binding().1, close.requires((accepted.binding().0,)),
         forall|closed: u64| #[trigger] close.ensures((accepted.binding().0,), closed)
             ==> closed == accepted.binding().0,
-    ensures final(connections).parts().0,
+        forall|body: Result<u128, String>| encode.requires(((request_id, body, None),)),
+        forall|body: Result<u128, String>, payload: Payload|
+            #[trigger] encode.ensures(((request_id, body, None),), Ok(payload))
+            ==> offer.requires((payload,)),
+    ensures out.0 ==> exists|payload: Payload| #[trigger] encode.ensures((out.1@,), Ok(payload))
+            && #[trigger] offer.ensures((payload,), ()),
+        !out.0 ==> exists|error: Error| #[trigger] encode.ensures((out.1@,), Err(error)),
+        final(connections).parts().0,
         final(connections).parts().1 as int == old(connections).parts().1 as int - 1,
-        reply.0 == request_id && reply.2.is_none(),
-        reply.1 == if callbacks.parts().1 != 0 || old(connections).parts().1 != 1
+        out.1@.0 == request_id && out.1@.2.is_none(),
+        out.1@.1 == if callbacks.parts().1 != 0 || old(connections).parts().1 != 1
             || listener != accepted.binding().1 || listener_exit.is_ok()
             || (endpoint matches Some(observed) && observed.subject() != allocation.1) {
             Err(drain_error)
@@ -219,7 +228,7 @@ fn render_retirement_after_selected_stream_closes<'request, Close>(
                 },
             }
         },
-        reply.1.is_ok() ==> requested == allocation.0 && registry_guard.0 == registry_guard.1
+        out.1@.1.is_ok() ==> requested == allocation.0 && registry_guard.0 == registry_guard.1
             && (endpoint matches Some(observed) ==> observed.subject() == allocation.1)
             && close.ensures((accepted.binding().0,), accepted.binding().0),
 {
@@ -240,7 +249,7 @@ fn render_retirement_after_selected_stream_closes<'request, Close>(
         listener, listener_exit, endpoint_matches, current, cleanup, removed, absent,
         drain_error, replaced, removal_error, registry_guard,
     );
-    correlate_explicit_mount_retirement_reply(
+    let terminal = correlate_explicit_mount_retirement_reply(
         requested, retired, wrong_receipt, request_id,
         |id: u128| -> (body: Result<u128, String>) ensures body == Ok(id) { Ok(id) },
         |err: String| -> (body: Result<u128, String>) ensures body == Err(err) { Err(err) },
@@ -248,7 +257,10 @@ fn render_retirement_after_selected_stream_closes<'request, Close>(
             -> (envelope: (Option<&'request str>, Result<u128, String>, Option<()>))
             ensures envelope == (id, result, self_retirement),
         { (id, result, self_retirement) },
-    )
+    );
+    let ghost published = terminal;
+    let sent = crate::kernel_reply_serialization::publish_serialized_reply(terminal, encode, offer);
+    (sent, Ghost(published))
 }
 
 // Refine the IPC reply broadcast after the audit and private-transport

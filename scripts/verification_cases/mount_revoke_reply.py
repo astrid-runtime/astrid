@@ -241,8 +241,18 @@ def defects():
         Path("verification/hosted_mount_revoke_reply.rs"),
         lambda text: replace_once(
             text,
-            "    correlate_explicit_mount_retirement_reply(\n        requested, retired, wrong_receipt, request_id,",
-            "    correlate_explicit_mount_retirement_reply(\n        requested, Ok(requested), wrong_receipt, request_id,",
+            "    let terminal = correlate_explicit_mount_retirement_reply(\n        requested, retired, wrong_receipt, request_id,",
+            "    let terminal = correlate_explicit_mount_retirement_reply(\n        requested, Ok(requested), wrong_receipt, request_id,",
+        ),
+        Path("verification/hosted_mount_revoke_reply.rs"),
+    )
+    yield (
+        "native revoke serializer receives an envelope without its request ID",
+        Path("verification/hosted_mount_revoke_reply.rs"),
+        lambda text: replace_once(
+            text,
+            "    let sent = crate::kernel_reply_serialization::publish_serialized_reply(terminal, encode, offer);",
+            "    let sent = crate::kernel_reply_serialization::publish_serialized_reply((None, terminal.1, None), encode, offer);",
         ),
         Path("verification/hosted_mount_revoke_reply.rs"),
     )
@@ -251,8 +261,8 @@ def defects():
         Path("verification/hosted_mount_revoke_reply.rs"),
         lambda text: replace_once(
             text,
-            "    correlate_explicit_mount_retirement_reply(\n        requested, retired, wrong_receipt, request_id,",
-            "    correlate_explicit_mount_retirement_reply(\n        requested, retired, wrong_receipt, None,",
+            "    let terminal = correlate_explicit_mount_retirement_reply(\n        requested, retired, wrong_receipt, request_id,",
+            "    let terminal = correlate_explicit_mount_retirement_reply(\n        requested, retired, wrong_receipt, None,",
         ),
         Path("verification/hosted_mount_revoke_reply.rs"),
     )
