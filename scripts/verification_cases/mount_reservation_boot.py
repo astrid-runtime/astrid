@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart writer changes the dequeued sequence before encoding",
+            Path("verification/hosted_mount_profile_invalidation.rs"),
+            lambda text: replace_once(
+                text,
+                "let output = write_dequeued_restart_reply(\n        dequeued,",
+                "let mut substituted = dequeued;\n    substituted.sequence = 0;\n    let output = write_dequeued_restart_reply(\n        substituted,",
+            ),
+        ),
+        (
             "restart writer reports completion without a guarded flush",
             Path("verification/hosted_mount_profile_invalidation.rs"),
             lambda text: replace_once(

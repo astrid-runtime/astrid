@@ -752,6 +752,69 @@ pub(crate) fn write_dequeued_restart_reply<Payload,Encode>(
     Some((bytes,used,flushed))
 }
 
+/// Only the exact bus event released by the native queue can complete a frame.
+pub(crate) fn dequeue_and_write_restart_reply<Payload,Bus,Guard,Receipt,Send,Observe,Match,Encode>(
+    bus: &Bus, event: RestartReplyEvent<Payload>, route: (Option<u64>,u64,bool,Option<Guard>,u64),
+    send: Send, observe: Observe, matches: Match, expected_topic: &str, socket_owner: u128,
+    captured_uid: Option<&[u8;32]>, selection_uid: Option<&[u8;32]>, dequeue_uid: Option<&[u8;32]>,
+    current_uid: Option<&[u8;32]>, require_uid: bool,
+    queue: &mut crate::native_delivery_queue::DeliveryQueue<RestartBusEvent<Payload>>,
+    ahead: usize, charge: usize, slots: usize, budget: usize, schedule: &[bool],
+    arrivals: Vec<(RestartBusEvent<Payload>,usize,bool)>, encode: Encode,
+    writes: &[reply_delivery::MountWritePoll], flushes: &[reply_delivery::MountFlushPoll],
+) -> (out: Option<(Vec<u8>,usize,usize)>)
+    where Send: FnOnce(&Bus,RestartBusEvent<Payload>) -> Receipt,
+        Observe: FnOnce(&Receipt) -> Option<RestartBusEvent<Payload>>,
+        Match: FnOnce(&RestartBusEvent<Payload>) -> bool,
+        Encode: FnOnce(&RestartBusEvent<Payload>) -> Option<Vec<u8>>,
+    requires old(queue).contents().len() == ahead,
+        forall|queued: RestartBusEvent<Payload>| send.requires((bus,queued)),
+        forall|queued: &RestartBusEvent<Payload>| encode.requires((queued,)),
+        forall|queued: RestartBusEvent<Payload>,receipt: &Receipt|
+            #[trigger] send.ensures((bus,queued),*receipt) ==> observe.requires((receipt,)),
+        forall|queued: RestartBusEvent<Payload>,receipt: &Receipt,observed: RestartBusEvent<Payload>|
+            #[trigger] send.ensures((bus,queued),*receipt)
+                 && #[trigger] observe.ensures((receipt,),Some(observed))
+            ==> observed == queued && matches.requires((&observed,)),
+    ensures final(queue).terminal() ==> out.is_none(),
+        out matches Some((bytes,used,flushed)) ==>
+        route.0 == Some(route.1) && route.2 && route.3.is_some()
+        && !final(queue).terminal()
+        && reply_delivery::write_prefix_authorized(writes@,used as int)
+        && reply_delivery::write_prefix_segment_bounded(writes@,used as int,bytes@.len() as int + 4)
+        && reply_delivery::write_prefix_bytes(writes@,used as int) == bytes@.len() + 4
+        && reply_delivery::flush_completed(flushes@,flushed as int)
+        && exists|frame: RestartBusEvent<Payload>,receipt: Receipt|
+            #[trigger] send.ensures((bus,frame),receipt)
+            && #[trigger] observe.ensures((&receipt,),Some(frame))
+            && #[trigger] encode.ensures((&frame,),Some(bytes))
+            && matches.ensures((&frame,),true)
+            && frame.body == event && frame.body.0@ == expected_topic@
+            && frame.stamp == route.0 && frame.sequence == route.4
+            && frame.body.2.0 == Some(socket_owner)
+            && match captured_uid {
+                Some(uid) => (current_uid matches Some(current) && current@ == uid@)
+                    && (frame.body.2.1 matches Some(target) ==> target@ == uid@),
+                None => !require_uid && frame.body.2.1.is_none(),
+            },
+{
+    let dequeued = dequeue_restart_reply(
+        bus,event,route,send,observe,matches,expected_topic,socket_owner,captured_uid,selection_uid,
+        dequeue_uid,require_uid,queue,ahead,charge,slots,budget,schedule,arrivals,
+    )?;
+    let ghost frame = dequeued;
+    let output = write_dequeued_restart_reply(
+        dequeued,socket_owner,captured_uid,current_uid,require_uid,encode,writes,flushes,
+    )?;
+    proof {
+        let receipt = choose|receipt: Receipt| #[trigger] send.ensures((bus,frame),receipt)
+            && #[trigger] observe.ensures((&receipt,),Some(frame))
+            && matches.ensures((&frame,),true);
+        assert(encode.ensures((&frame,),Some(output.0)));
+    }
+    Some(output)
+}
+
 /// Carry the request and host-selected metadata through the modeled subscription.
 pub(super) fn route_retired_mount_event<'a>(
     actual_topic: &'a str, expected_topic: &str, requested: u128,
