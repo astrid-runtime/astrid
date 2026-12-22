@@ -2,6 +2,8 @@
 //! verb (`[[command]]` with `kind = "cli"`) to its providing capsule over
 //! IPC as a bounded one-shot. Interactive callers may answer an approval on
 //! the owning connection; redirected callers deny approval requests.
+//! `astrid capsule run --argument-stdin` reads one command argument from
+//! stdin instead of argv, and approval prompts do not consume that stream.
 //!
 //! Flow:
 //! 1. **Daemon** — these verbs require the daemon; auto-start it if the
@@ -30,6 +32,9 @@ use astrid_core::kernel_api::{CommandInfo, CommandKind};
 use crate::commands::daemon;
 use crate::socket_client::SocketClient;
 use crate::theme::Theme;
+
+#[path = "capsule_verb/argument_stdin.rs"]
+mod argument_stdin;
 
 /// Wall-clock budget for a capsule to respond on the result topic.
 const RESULT_TIMEOUT_SECS: u64 = 70;
@@ -102,7 +107,7 @@ pub(crate) async fn run_external(tokens: Vec<String>) -> Result<ExitCode> {
     };
 
     match match_verb(&verb, &commands) {
-        VerbMatch::One { provider, .. } => execute(&provider, &verb, &args).await,
+        VerbMatch::One { provider, .. } => execute(&provider, &verb, &args, false).await,
         VerbMatch::None => {
             eprintln!(
                 "{}",
@@ -132,11 +137,27 @@ pub(crate) async fn run_external(tokens: Vec<String>) -> Result<ExitCode> {
 ///
 /// Skips ambiguity resolution but still validates that the
 /// `(provider, verb, kind=cli)` triple exists before dispatching.
+///
+/// When `argument_stdin` is set, the only command argument is read from
+/// stdin before the daemon is contacted. A read failure returns here, before
+/// dispatch, and approval prompts do not consume that stream.
 pub(crate) async fn run_explicit(
     provider: String,
     verb: String,
     args: Vec<String>,
+    argument_stdin: bool,
 ) -> Result<ExitCode> {
+    // Stdin failure is a failed command: no daemon request and no dispatch.
+    let args =
+        match argument_stdin::forwarded_command_args(argument_stdin, args, std::io::stdin().lock())
+        {
+            Ok(args) => args,
+            Err(error) => {
+                let message = error.to_string();
+                eprintln!("{}", Theme::error(&message));
+                return Ok(ExitCode::from(1));
+            },
+        };
     let commands = match resolve_commands().await {
         Ok(c) => c,
         Err(e) => {
@@ -159,7 +180,7 @@ pub(crate) async fn run_explicit(
         return Ok(ExitCode::from(1));
     }
 
-    execute(&provider, &verb, &args).await
+    execute(&provider, &verb, &args, argument_stdin).await
 }
 
 /// Ensure the daemon is up, connect, and fetch the CLI command registry.
@@ -188,7 +209,12 @@ async fn fetch_commands(client: &mut astrid_uplink::KernelClient) -> Result<Vec<
 }
 
 /// Publish the run request and await + render the result.
-async fn execute(provider: &str, verb: &str, args: &[String]) -> Result<ExitCode> {
+async fn execute(
+    provider: &str,
+    verb: &str,
+    args: &[String],
+    argument_from_stdin: bool,
+) -> Result<ExitCode> {
     let session = astrid_core::SessionId::from_uuid(Uuid::new_v4());
     let source_id = session.0;
     // Bind the connection to the active principal so the capsule verb runs
@@ -208,11 +234,7 @@ async fn execute(provider: &str, verb: &str, args: &[String]) -> Result<ExitCode
         };
 
     let req_id = Uuid::new_v4().simple().to_string();
-    let body = serde_json::json!({
-        "req_id": req_id,
-        "command": verb,
-        "args": args,
-    });
+    let body = argument_stdin::command_request_body(&req_id, verb, args);
     let run_topic = astrid_types::Topic::cli_command_run(provider);
     let result_topic = astrid_types::Topic::cli_command_result(&req_id);
 
@@ -238,6 +260,7 @@ async fn execute(provider: &str, verb: &str, args: &[String]) -> Result<ExitCode
             caller.as_str(),
             source_id,
             RESULT_TIMEOUT,
+            argument_from_stdin,
         )
         .await
         {
@@ -302,6 +325,7 @@ async fn wait_for_command_result(
     principal: &str,
     source_id: Uuid,
     timeout: Duration,
+    argument_from_stdin: bool,
 ) -> Result<CommandWait> {
     let deadline = tokio::time::Instant::now()
         .checked_add(timeout)
@@ -337,6 +361,7 @@ async fn wait_for_command_result(
                     principal,
                     deadline,
                 },
+                argument_from_stdin,
             )
             .await?
             {
@@ -403,71 +428,73 @@ async fn answer_capsule_approval(
     source_id: Uuid,
     prompt: ApprovalPrompt<'_>,
     wait: CommandWaitContext<'_>,
+    argument_from_stdin: bool,
 ) -> Result<Option<CommandWait>> {
-    let (decision, response_reason) = if std::io::stdin().is_terminal() {
-        eprintln!(
-            "Approval required: {} on {} ({})",
-            prompt.action, prompt.resource, prompt.reason
-        );
-        eprint!("Approve this operation once? [y/N] ");
-        std::io::stderr().flush()?;
+    let (decision, response_reason) = match argument_stdin::approval_stdin_decision(
+        argument_from_stdin,
+        std::io::stdin().is_terminal(),
+    ) {
+        argument_stdin::ApprovalStdinDecision::ReadTerminal => {
+            eprintln!(
+                "Approval required: {} on {} ({})",
+                prompt.action, prompt.resource, prompt.reason
+            );
+            eprint!("Approve this operation once? [y/N] ");
+            std::io::stderr().flush()?;
 
-        let (answer_tx, mut answer_rx) = tokio::sync::oneshot::channel();
-        let _input_thread = std::thread::spawn(move || {
-            let mut answer = String::new();
-            let answer = std::io::stdin().read_line(&mut answer).map(|_| answer);
-            let _ = answer_tx.send(answer);
-        });
-        let answer = loop {
-            let remaining = wait
-                .deadline
-                .saturating_duration_since(tokio::time::Instant::now());
-            if remaining.is_zero() {
-                anyhow::bail!("timed out waiting for capsule approval input");
-            }
-            tokio::select! {
-                answer = &mut answer_rx => {
-                    break answer
-                        .map_err(|_| anyhow::anyhow!("approval input channel closed"))??;
-                }
-                read = client.read_raw_frame() => {
-                    let Some(frame) = read? else {
-                        anyhow::bail!("daemon connection closed while awaiting approval input");
-                    };
-                    let Ok(raw) = serde_json::from_slice::<serde_json::Value>(&frame) else {
-                        continue;
-                    };
-                    let topic = raw.get("topic").and_then(serde_json::Value::as_str);
-                    if topic == Some(wait.result_topic) {
-                        return Ok(Some(CommandWait::Result(raw)));
-                    }
-                    if topic == Some(CAPSULES_LOADED_TOPIC)
-                        && capsules_loaded_missing_provider(&raw, wait.provider, wait.principal)
-                    {
-                        return Ok(Some(CommandWait::ProviderUnloaded));
-                    }
-                }
-                () = tokio::time::sleep(remaining) => {
+            let (answer_tx, mut answer_rx) = tokio::sync::oneshot::channel();
+            let _input_thread = std::thread::spawn(move || {
+                let mut answer = String::new();
+                let answer = std::io::stdin().read_line(&mut answer).map(|_| answer);
+                let _ = answer_tx.send(answer);
+            });
+            let answer = loop {
+                let remaining = wait
+                    .deadline
+                    .saturating_duration_since(tokio::time::Instant::now());
+                if remaining.is_zero() {
                     anyhow::bail!("timed out waiting for capsule approval input");
                 }
+                tokio::select! {
+                    answer = &mut answer_rx => {
+                        break answer
+                            .map_err(|_| anyhow::anyhow!("approval input channel closed"))??;
+                    }
+                    read = client.read_raw_frame() => {
+                        let Some(frame) = read? else {
+                            anyhow::bail!("daemon connection closed while awaiting approval input");
+                        };
+                        let Ok(raw) = serde_json::from_slice::<serde_json::Value>(&frame) else {
+                            continue;
+                        };
+                        let topic = raw.get("topic").and_then(serde_json::Value::as_str);
+                        if topic == Some(wait.result_topic) {
+                            return Ok(Some(CommandWait::Result(raw)));
+                        }
+                        if topic == Some(CAPSULES_LOADED_TOPIC)
+                            && capsules_loaded_missing_provider(&raw, wait.provider, wait.principal)
+                        {
+                            return Ok(Some(CommandWait::ProviderUnloaded));
+                        }
+                    }
+                    () = tokio::time::sleep(remaining) => {
+                        anyhow::bail!("timed out waiting for capsule approval input");
+                    }
+                }
+            };
+            if is_affirmative(&answer) {
+                (
+                    "approve",
+                    Some("approved by capsule command operator".to_owned()),
+                )
+            } else {
+                (
+                    "deny",
+                    Some("denied by capsule command operator".to_owned()),
+                )
             }
-        };
-        if is_affirmative(&answer) {
-            (
-                "approve",
-                Some("approved by capsule command operator".to_owned()),
-            )
-        } else {
-            (
-                "deny",
-                Some("denied by capsule command operator".to_owned()),
-            )
-        }
-    } else {
-        (
-            "deny",
-            Some("capsule command has no interactive approval terminal".to_owned()),
-        )
+        },
+        argument_stdin::ApprovalStdinDecision::Deny { reason } => ("deny", Some(reason.to_owned())),
     };
     client
         .send_message(astrid_types::ipc::IpcMessage::new(

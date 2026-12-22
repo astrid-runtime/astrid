@@ -431,7 +431,8 @@ async fn dispatch_capsule(command: crate::cli::CapsuleCommands) -> Result<ExitCo
             provider,
             verb,
             args,
-        } => commands::capsule_verb::run_explicit(provider, verb, args).await,
+            argument_stdin,
+        } => commands::capsule_verb::run_explicit(provider, verb, args, argument_stdin).await,
         CapsuleCommands::External(tokens) => commands::capsule_verb::run_external(tokens).await,
     }
 }
