@@ -81,6 +81,25 @@ impl<P: Ord, E: KvProjectionEngine<P>> TreeContext<'_, P, E> {
         })
     }
 
+    pub(in crate::kv::tree) fn replay_value_bytes(
+        self,
+        value: &ValueSlot,
+    ) -> StorageResult<(Self, Vec<u8>)> {
+        use super::super::spill_record::{self, ResolveError};
+        spill_record::resolve_replay_slot(
+            self,
+            value,
+            super::super::FORMAT_VERSION,
+            CHUNKED_VALUE_VERSION,
+            |context, id| context.record(id),
+            |context, id, length, record| context.read_chunked_value(id, length, record),
+        )
+        .map_err(|error| match error {
+            ResolveError::Source(e) => e,
+            ResolveError::Invalid(id) => invalid(id, "invalid spilled KV value"),
+        })
+    }
+
     pub(in crate::kv::tree) fn resolve_slot(
         &self,
         value: &ValueSlot,

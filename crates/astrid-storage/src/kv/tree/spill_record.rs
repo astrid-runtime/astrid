@@ -127,6 +127,33 @@ pub(super) fn open_value_file<T,E,Open,Describe,Mismatch,Refuse>(
 
 pub(super) enum ResolveError<E> { Source(E), Invalid(ObjectId) }
 
+/// Resolve a persisted slot without dropping the replay state. Inline bytes
+/// come from the authenticated slot, while spilled values use the owner reader.
+pub(super) fn resolve_replay_slot<C,E,L,Chunk>(
+    context:C,slot:&ValueSlot,plain:ObjectFormatVersion,chunked:ObjectFormatVersion,
+    load:L,chunk:Chunk,
+) -> (out:Result<(C,Vec<u8>),ResolveError<E>>)
+    where L:FnOnce(&C,ObjectId)->Result<ObjectRecord,E>,
+        Chunk:FnOnce(&C,ObjectId,u64,&ObjectRecord)->Result<Vec<u8>,E>,
+    requires
+        forall|state:&C,id:ObjectId| #[trigger] load.requires((state,id)),
+        forall|state:&C,id:ObjectId,n:u64,r:&ObjectRecord| #[trigger] chunk.requires((state,id,n,r)),
+    ensures
+        out matches Ok((next,bytes)) ==> next==context
+            && (slot matches ValueSlot::Inline(inline) ==> bytes@==inline@),
+{
+    let bytes = resolve(
+        slot,plain,chunked,
+        |id:ObjectId| -> (out:Result<ObjectRecord,E>)
+            ensures load.ensures((&context,id),out),
+        { load(&context,id) },
+        |id:ObjectId,n:u64,r:&ObjectRecord| -> (out:Result<Vec<u8>,E>)
+            ensures chunk.ensures((&context,id,n,r),out),
+        { chunk(&context,id,n,r) },
+    )?;
+    Ok((context,bytes))
+}
+
 pub(super) fn resolve<E,L:FnOnce(ObjectId)->Result<ObjectRecord,E>,
     C:FnOnce(ObjectId,u64,&ObjectRecord)->Result<Vec<u8>,E>>(
     value:&ValueSlot,plain:ObjectFormatVersion,chunked:ObjectFormatVersion,load:L,chunk:C,

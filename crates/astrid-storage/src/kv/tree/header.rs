@@ -398,10 +398,7 @@ where
                 let old = context.get(base, key)?;
                 Ok((context, old))
             },
-            |context: TreeContext<'_, P, E>, slot: &super::node::ValueSlot| {
-                let bytes = context.value_bytes(slot)?;
-                Ok((context, bytes))
-            },
+            TreeContext::<P, E>::replay_value_bytes,
         ),
         mutation_error,
     )
