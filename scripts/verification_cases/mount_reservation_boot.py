@@ -12,8 +12,8 @@ def defects():
             Path("verification/hosted_mount_startup_watermark.rs"),
             lambda text: replace_once(
                 text,
-                "        recovered,&system,Ok(&recovered.roots),",
-                "        recovered,&0,Ok(&recovered.roots),",
+                "        recovered,&system,",
+                "        recovered,&0,",
             ),
         ),
         (

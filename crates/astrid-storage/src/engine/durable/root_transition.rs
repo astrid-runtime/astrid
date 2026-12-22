@@ -239,6 +239,20 @@ pub(super) fn require_live_media<E>(poisoned: bool, has_files: bool, recovery: E
     if poisoned { Err(recovery) } else if !has_files { Err(closed) } else { Ok(()) }
 }
 
+/// Initialize the published view before handing the same roots to the writer.
+pub(super) fn install_open_roots<R,V,E,Publish:FnOnce(&R)->Result<V,E>>(
+    recovered:R, publish:Publish,
+) -> (out:Result<(R,V),E>)
+    requires publish.requires((&recovered,)),
+    ensures match out {
+        Ok((roots,view)) => roots == recovered && publish.ensures((&recovered,),Ok(view)),
+        Err(error) => publish.ensures((&recovered,),Err(error)),
+    },
+{
+    let view = publish(&recovered)?;
+    Ok((recovered,view))
+}
+
 /// Sample under the acquired writer guard, or propagate the acquisition error.
 pub(super) fn read_guarded<P, G, R, E, Read: FnOnce(G, &P) -> Option<R>>(
     owner: &P, acquired: Result<G, E>, read: Read,

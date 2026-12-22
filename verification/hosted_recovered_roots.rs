@@ -39,6 +39,45 @@ pub(crate) open spec fn retained<P:Ord>(v:&Loaded<P>,image:Seq<u8>,index:Map<Obj
     &&& forall|k:ObjectId| #[trigger] v.known@.contains(k) ==> exists|p:P,s:Set<ObjectId>| h.contains_key(p) && #[trigger] journal_closure::admitted(&v.records,h[p].0.commit,s) && s.contains(k)
 }
 
+/// The opening handoff exposes roots only after publishing a view from the same map.
+pub(super) fn open_and_sample_cold_root<P:Ord,V,E,Publish:FnOnce(&&BTreeMap<P,RootState>)->Result<V,E>>(
+    recovered:&Loaded<P>, owner:&P, publish:Publish,
+) -> (out:Result<Option<RootState>,E>)
+    requires obeys_cmp::<P>(),obeys_cmp_concrete_eq::<P>(),btree_map_inv(&recovered.roots),
+        publish.requires((&&recovered.roots,)),
+    ensures match out {
+        Ok(root) => root == recovered.roots@.get(*owner)
+            && exists|view:V| #[trigger] publish.ensures((&&recovered.roots,),Ok(view)),
+        Err(error) => publish.ensures((&&recovered.roots,),Err(error)),
+    },
+{
+    let (installed,view) = crate::root_transition::install_open_roots(&recovered.roots,publish)?;
+    assert(publish.ensures((&&recovered.roots,),Ok(view)));
+    sample_cold_root(recovered,owner,Ok(installed))
+}
+
+/// A failed publication leaves no usable opening result for the writer.
+fn reject_opening_without_a_published_view(
+    recovered:&Loaded<u64>, owner:&u64,
+) -> (out:Result<Option<RootState>,u8>)
+    requires btree_map_inv(&recovered.roots),obeys_cmp::<u64>(),obeys_cmp_concrete_eq::<u64>(),
+    ensures out == Err(1u8),
+{
+    let publish = |_:&&BTreeMap<u64,RootState>| -> (out:Result<(),u8>)
+        ensures out == Err(1u8), {Err(1u8)};
+    let out = open_and_sample_cold_root(recovered,owner,publish);
+    proof {
+        match out {
+            Ok(_) => {
+                let view = choose|view:()| #[trigger] publish.ensures((&&recovered.roots,),Ok(view));
+                assert(publish.ensures((&&recovered.roots,),Ok(view)));
+            },
+            Err(error) => assert(publish.ensures((&&recovered.roots,),Err(error))),
+        }
+    }
+    out
+}
+
 /// Sample the installed cold root through the production guarded root reader.
 pub(super) fn sample_cold_root<P: Ord,E>(
     recovered: &Loaded<P>, owner: &P, acquired: Result<&BTreeMap<P,RootState>,E>,

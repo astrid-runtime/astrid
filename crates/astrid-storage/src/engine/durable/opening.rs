@@ -331,7 +331,10 @@ where
         recovered: super::RecoveredStore<P>,
         wal: Option<super::DurableWal<P, I, C>>,
     ) -> Result<Self, DurableError> {
-        let published_roots = super::PublishedRoots::new(&recovered.roots_by_principal)?;
+        let (roots_by_principal, published_roots) = super::root_transition::install_open_roots(
+            recovered.roots_by_principal,
+            super::PublishedRoots::new,
+        )?;
         Ok(Self {
             directory,
             directory_capability,
@@ -357,7 +360,7 @@ where
                 super::checkpoint_worker::CheckpointArbiterState::default(),
             )),
             inner: Mutex::new(DurableInner {
-                roots_by_principal: recovered.roots_by_principal,
+                roots_by_principal,
                 index: recovered.index,
                 pending_wal: super::wal::PendingWalOverlay::default(),
                 recovery_native_wal: None,

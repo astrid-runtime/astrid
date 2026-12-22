@@ -61,8 +61,11 @@ pub(super) fn boot_watermark_from_captured_owner_point<H,Capture,Root,Read>(
     ensures !recovered.roots@.contains_key(system) && out.is_ok() ==> out == Ok(None),
         out matches Ok(watermark) ==> recovered_watermark_at(system,recovered,watermark,capture,root,read),
 {
-    let installed = crate::hosted_recovered_roots::sample_cold_root::<u64,u8>(
-        recovered,&system,Ok(&recovered.roots),
+    let installed = crate::hosted_recovered_roots::open_and_sample_cold_root(
+        recovered,&system,
+        |_:&&std::collections::BTreeMap<u64,crate::RootState>| -> (out:Result<(),u8>)
+            ensures out == Ok(()),
+        {Ok(())},
     )?;
     assert(installed == recovered.roots@.get(system));
     let (namespace,key) = crate::mount_watermark_codec::mount_watermark_location();
