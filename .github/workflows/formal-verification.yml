@@ -130,6 +130,7 @@ jobs:
             "admin_client::tests::native_retired_mount_refusal_reaches_only_the_matching_request"
             "native::tests::native_mount_management_queue_requires_its_bus_publisher"
             "native::tests::native_wire_frame_preserves_typed_mount_sync_reply"
+            "native::write_authority::tests::revoke_tests::partial_revoke_reply_cannot_resume_after_write_authority_is_withdrawn"
             "native::write_authority::tests::native_revoke_preserves_the_registry_reply_at_the_admin_client"
             "native::egress::tests::native_mount_refusal_keeps_payload_and_charge_through_a_busy_queue"
             "native::egress::tests::waiting_native_writer_observes_queue_admission_and_overflow"

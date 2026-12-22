@@ -9,6 +9,9 @@ use super::*;
 use astrid_core::profile::{DeviceKeyId, device_sessions::DeviceSessions};
 use astrid_events::{AstridEvent, ipc::RequestOwnerId};
 
+#[path = "revoke_tests.rs"]
+mod revoke_tests;
+
 struct RecordingSocket {
     live: Arc<Mutex<bool>>,
     writes: Arc<AtomicUsize>,
