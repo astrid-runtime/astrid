@@ -821,8 +821,7 @@ fn admit_restart_mount(
 {
     let (caller,transport_uid,device,generation,signed_alias) = session;
     use crate::management_caller_uid::{capture_mount,check,finish_management,mount_admission_uid};
-    let Some(alias) = admission.profile_aliases.get(&caller) else { return Err(admission.denied); };
-    if *alias != signed_alias { return Err(admission.denied); }
+    hosted_mount_profile_invalidation::resolve_routed_profile_alias(admission,caller,signed_alias)?;
     let captured = capture_mount(true,&caller,transport_uid,
         |alias: &u64| -> (out: Option<[u8;32]>)
             requires *alias == caller,

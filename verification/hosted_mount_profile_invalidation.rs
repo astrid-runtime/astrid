@@ -214,4 +214,24 @@ pub(super) fn read_and_publish_restart_entry<'a>(
     restart_publish_loaded_profile(&miss.profiles,&miss.loads,caller,ticket,profile)
 }
 
+/// Use the same caller parser boundary as the native management router.
+pub(super) fn resolve_routed_profile_alias(
+    admission:&super::RestartMountAdmission<'_>, caller:u64, signed_alias:&str,
+) -> (out:Result<(),u8>)
+    requires btree_map_inv(&admission.profile_aliases),
+        vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+    ensures out.is_ok() == (admission.profile_aliases@.get(caller) matches Some(alias) && alias@ == signed_alias@),
+{
+    crate::management_caller_uid::parse_stamped_caller(Some(signed_alias),admission.denied,
+        |raw:&str| -> (parsed:Result<(),u8>)
+            requires raw == signed_alias,
+            ensures parsed.is_ok() == (admission.profile_aliases@.get(caller) matches Some(alias) && alias@ == raw@),
+        {
+            let Some(alias) = admission.profile_aliases.get(&caller) else { return Err(admission.denied); };
+            if *alias != raw { return Err(admission.denied); }
+            Ok(())
+        },
+    )
+}
+
 }

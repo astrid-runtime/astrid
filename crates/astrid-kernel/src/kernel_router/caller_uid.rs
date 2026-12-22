@@ -2,6 +2,21 @@
 use vstd::prelude::*;
 
 verus! {
+/// Parse only the principal stamped on the incoming envelope.
+pub(super) fn parse_stamped_caller<P,E,Parse>(
+    raw:Option<&str>, missing:E, parse:Parse,
+) -> (out:Result<P,E>)
+    where Parse:FnOnce(&str) -> Result<P,E>,
+    requires raw matches Some(alias) ==> parse.requires((alias,)),
+    ensures match raw {
+        Some(alias) => parse.ensures((alias,),out),
+        None => out == Err(missing),
+    },
+{
+    let alias = raw.ok_or(missing)?;
+    parse(alias)
+}
+
 /// Preserve a captured transport UID and look up an alias only when it is absent.
 #[expect(clippy::option_option, reason = "distinguish non-mount admission from a mount without a UID")]
 pub(super) fn capture_mount<P, U, Lookup>(

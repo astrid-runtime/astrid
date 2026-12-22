@@ -31,11 +31,11 @@ impl CallerResolutionError {
 /// Once a request reaches this authority boundary, an absent or malformed
 /// principal must not acquire the bootstrap `default` principal's authority.
 pub(super) fn resolve_caller(message: &IpcMessage) -> Result<PrincipalId, CallerResolutionError> {
-    let raw = message
-        .principal
-        .as_deref()
-        .ok_or(CallerResolutionError::Missing)?;
-    PrincipalId::new(raw).map_err(|_| CallerResolutionError::Invalid)
+    super::caller_uid::parse_stamped_caller(
+        message.principal.as_deref(),
+        CallerResolutionError::Missing,
+        |raw| PrincipalId::new(raw).map_err(|_| CallerResolutionError::Invalid),
+    )
 }
 
 /// Carry the exact authenticated UID across the queue and recheck it at admission.
