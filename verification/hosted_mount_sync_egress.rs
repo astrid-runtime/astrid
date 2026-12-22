@@ -180,6 +180,9 @@ fn deliver_observed_sync_reply<'wire, Payload, Frame, Bus, Receipt, Notify, Obse
                     && topic@ == "astrid.v1.admin.response.storage.mount.sync"@
                     && (echoed matches Some(id) && id@ == expected_id@)
                     && bytes@ == written.0@ && wire.len() >= 4 && wire@.skip(4) == bytes@
+                    && bytes.len() <= crate::native_frame_segments::RAW_NATIVE_BODY_LIMIT
+                    && crate::native_frame_segments::declared(wire@) == bytes.len()
+                    && super::sync_reply_delivery::mount_body_observed(chunks@, bytes@)
                     && flush_completed(flushes@, written.2 as int),
                 None => false,
             },
@@ -303,6 +306,9 @@ fn read_sync_writer_result<'a, Body: Copy, Decode, Write>(
                     && topic@ == "astrid.v1.admin.response.storage.mount.sync"@
                     && (echoed matches Some(id) && id@ == expected_id@)
                     && bytes@ == written.0@ && frame.len() >= 4 && frame@.skip(4) == bytes@
+                    && bytes.len() <= crate::native_frame_segments::RAW_NATIVE_BODY_LIMIT
+                    && crate::native_frame_segments::declared(frame@) == bytes.len()
+                    && super::sync_reply_delivery::mount_body_observed(chunks@, bytes@)
                     && flush_completed(flushes@, written.2 as int),
                 None => false,
             },
