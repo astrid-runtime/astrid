@@ -371,6 +371,18 @@ impl<L> EndpointAbsent<L> {
     }
 }
 
+/// Check that successful native endpoint retirement belongs to this lease.
+#[cfg(any(windows, verus_keep_ghost))]
+pub(crate) fn endpoint_matches_lease<L, Match>(
+    endpoint: EndpointAbsent<L>, lease: L, matches: Match,
+) -> (matched: bool)
+    where Match: FnOnce(L, L) -> bool,
+    requires matches.requires((endpoint.subject(), lease)),
+    ensures matches.ensures((endpoint.subject(), lease), matched),
+{
+    matches(endpoint.into_lease(), lease)
+}
+
 /// Keep a failed cleanup or registry removal from becoming a receipt.
 pub(crate) fn retirement_receipt<I, E>(id: I, result: Result<bool, E>) -> (receipt: Result<I, E>)
     ensures receipt == match result { Ok(_) => Ok(id), Err(error) => Err(error) },

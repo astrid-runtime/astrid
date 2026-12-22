@@ -182,7 +182,7 @@ fn render_retirement_after_selected_stream_closes<Close>(
     connections: &mut crate::runtime_work_state::State,
     accepted: crate::hosted_mount_listener::AcceptedMountStream,
     close: Close, requested: u128, allocation: (u128, u64),
-    listener: u64, listener_exit: &Result<(), ()>, endpoint_matches: bool,
+    listener: u64, listener_exit: &Result<(), ()>, endpoint: Option<crate::mount_retirement::EndpointAbsent<u64>>,
     current: Option<u64>, cleanup: Result<(), String>, removed: bool, absent: bool,
     drain_error: String, replaced: String, removal_error: String, wrong_receipt: String,
 ) -> (reply: Result<u128, String>)
@@ -194,7 +194,8 @@ fn render_retirement_after_selected_stream_closes<Close>(
     ensures final(connections).parts().0,
         final(connections).parts().1 as int == old(connections).parts().1 as int - 1,
         reply == if callbacks.parts().1 != 0 || old(connections).parts().1 != 1
-            || listener != accepted.binding().1 || listener_exit.is_ok() || !endpoint_matches {
+            || listener != accepted.binding().1 || listener_exit.is_ok()
+            || (endpoint matches Some(observed) && observed.subject() != allocation.1) {
             Err(drain_error)
         } else {
             match current {
@@ -212,13 +213,22 @@ fn render_retirement_after_selected_stream_closes<Close>(
                 },
             }
         },
-        reply.is_ok() ==> requested == allocation.0 && endpoint_matches
+        reply.is_ok() ==> requested == allocation.0
+            && (endpoint matches Some(observed) ==> observed.subject() == allocation.1)
             && close.ensures((accepted.binding().0,), accepted.binding().0),
 {
     let (id, selected) = crate::mount_retirement::retirement_subject(
         &allocation,
         |lease: &(u128, u64)| -> (id: u128) ensures id == lease.0 { lease.0 },
     );
+    let endpoint_matches = match endpoint {
+        Some(observed) => crate::mount_retirement::endpoint_matches_lease(
+            observed, selected.1,
+            |actual: u64, expected: u64| -> (matched: bool) ensures matched == (actual == expected)
+            { actual == expected },
+        ),
+        None => true,
+    };
     let retired = crate::hosted_mount_listener::retire_after_closing_selected_mount_reply(
         callbacks, connections, accepted, close, id, selected.1, selected.1,
         listener, listener_exit, endpoint_matches, current, cleanup, removed, absent,

@@ -128,7 +128,11 @@ pub(super) fn remove_retired_lease(
     #[cfg(any(unix, windows))]
     {
         #[cfg(windows)]
-        let endpoint_matches = std::ptr::eq(drained.endpoint.into_lease(), state.as_ref());
+        let endpoint_matches = lease_authority::retirement::endpoint_matches_lease(
+            drained.endpoint,
+            state.as_ref(),
+            |observed, selected| std::ptr::eq(observed, selected),
+        );
         #[cfg(unix)]
         let endpoint_matches = true;
         lease_authority::retirement::retire_observed_drain(

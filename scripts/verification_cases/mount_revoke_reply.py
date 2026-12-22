@@ -185,6 +185,16 @@ def defects():
         Path("verification/hosted_mount_revoke_reply.rs"),
     )
     yield (
+        "explicit mount revoke accepts endpoint absence from another lease",
+        Path("verification/hosted_mount_revoke_reply.rs"),
+        lambda text: replace_once(
+            text,
+            "            { actual == expected },",
+            "            { true },",
+        ),
+        Path("verification/hosted_mount_revoke_reply.rs"),
+    )
+    yield (
         "explicit mount revoke ignores the native endpoint observation",
         Path("verification/hosted_mount_listener.rs"),
         lambda text: replace_once(
