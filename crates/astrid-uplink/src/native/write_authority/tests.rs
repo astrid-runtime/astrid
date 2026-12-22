@@ -540,6 +540,96 @@ fn private_prompt_event(identity: &AuthenticatedIdentity, request_id: uuid::Uuid
 }
 
 #[tokio::test]
+async fn guarded_mount_sync_wire_preserves_the_published_reply() {
+    use astrid_core::kernel_api::{AdminKernelResponse, AdminResponseBody, AdminRetirementReply};
+    use astrid_core::storage_provider::StorageMountId;
+    use astrid_events::{
+        EventBus, EventMetadata,
+        ipc::{IpcMessage, IpcPayload, Topic},
+    };
+    use tokio::io::AsyncReadExt;
+
+    let uid = PrincipalUid::from_bytes([1; 32]);
+    let mut identity = identity(uid);
+    identity.registration = Some("550e8400-e29b-41d4-a716-446655440000".parse().unwrap());
+    let sessions = DeviceSessions::default();
+    let device = session_for(&sessions, &identity);
+    let live = Arc::new(Mutex::new(true));
+    let authority = authority(&live, uid);
+    let (bus, publisher) = EventBus::new_hosted_kernel();
+    let bus = Arc::new(bus);
+    let registry = egress::Registry::install(&bus);
+    let subscription = registry.subscribe_bound(
+        identity.principal.to_string(),
+        Some(uid),
+        identity.device_stamp(),
+        identity.request_owner,
+    );
+    let (binding, queue) =
+        NativeDeliveryBinding::open(&identity, Some(&authority.lookup), &subscription).unwrap();
+    let topic = Topic::admin_response("storage.mount.sync");
+    let source = uuid::Uuid::new_v4();
+    let mount_id = StorageMountId::new();
+    let mut streams = std::collections::HashMap::new();
+    for body in [
+        AdminResponseBody::Success(serde_json::json!({ "mount_id": mount_id })),
+        AdminResponseBody::Error(format!("storage mount lease {mount_id} was not found")),
+    ] {
+        let request_id = "sync-\"\\é";
+        let payload = serde_json::to_value(AdminRetirementReply {
+            response: AdminKernelResponse::for_request(Some(request_id.to_owned()), body),
+            self_retirement: None,
+        })
+        .unwrap();
+        let mut message =
+            IpcMessage::new(topic.clone(), IpcPayload::RawJson(payload.clone()), source)
+                .with_principal(identity.principal.as_str())
+                .with_request_owner(identity.request_owner)
+                .with_device_key_id(identity.device_key_id.clone().unwrap());
+        message.transport_principal_uid = Some(*uid.as_bytes());
+        message.device_registration_id = identity.device_stamp().registration;
+        let _ = publisher.publish(
+            &bus,
+            AstridEvent::Ipc {
+                metadata: EventMetadata::new("kernel_router"),
+                message,
+            },
+        );
+        let frame = queue
+            .try_recv()
+            .expect("published sync reply reaches its connection");
+        let (socket, mut reader) = tokio::io::duplex(1);
+        let send = async {
+            let mut writer = ScopedWriter::new(socket, &identity, Some(&authority), Some(&device));
+            super::super::output::forward_queued(&mut writer, &frame, &binding, &mut streams)
+                .await
+                .expect("authorized reply reaches the guarded writer");
+        };
+        let receive = async {
+            let length = reader.read_u32().await.unwrap() as usize;
+            let mut bytes = Vec::new();
+            reader.read_to_end(&mut bytes).await.unwrap();
+            assert_eq!(length, bytes.len());
+            let wire: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(
+                wire,
+                serde_json::json!({
+                    "topic": topic.as_str(),
+                    "source_id": source,
+                    "principal": identity.principal.as_str(),
+                    "request_owner": identity.request_owner.to_string(),
+                    "payload": payload,
+                })
+            );
+            let decoded: AdminKernelResponse =
+                serde_json::from_value(wire["payload"].clone()).unwrap();
+            assert_eq!(decoded.request_id.as_deref(), Some(request_id));
+        };
+        tokio::join!(send, receive);
+    }
+}
+
+#[tokio::test]
 async fn broker_reply_retirement_straddles_dequeue_and_scoped_socket_write() {
     use super::super::output::forward_queued;
     use astrid_events::{EventBus, EventMetadata, RouteAdmissionGate};
