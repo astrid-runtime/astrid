@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart admin delivery ignores the canonical topic of the decoded operation",
+            Path("verification/hosted_mount_profile_invalidation.rs"),
+            lambda text: replace_once(
+                text,
+                "    if canonical.as_str() != expected_topic { return Err(wrong_route); }",
+                "    if false { return Err(wrong_route); }",
+            ),
+        ),
+        (
             "restart dispatch substitutes the submitted mount id for the decoded request",
             Path("verification/hosted_mount_profile_invalidation.rs"),
             lambda text: replace_once(
@@ -301,8 +310,8 @@ def defects():
             Path("verification/hosted_mount_profile_invalidation.rs"),
             lambda text: replace_once(
                 text,
-                "crate::admin_request_route::select(topic,expected_topic,(request,stamp,delivered))",
-                "crate::admin_request_route::select(expected_topic,expected_topic,(request,stamp,delivered))",
+                "crate::admin_request_route::select(topic,canonical.as_str(),(request,stamp,delivered))",
+                "crate::admin_request_route::select(canonical.as_str(),canonical.as_str(),(request,stamp,delivered))",
             ),
         ),
         (

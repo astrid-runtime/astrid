@@ -270,11 +270,11 @@ impl RestartPublication {
 /// Carry the request and host-selected metadata through the modeled subscription.
 pub(super) fn route_retired_mount_event<'a>(
     actual_topic: &'a str, expected_topic: &str, requested: u128,
-    session: &super::RestartSession<'a>, observed: Option<(&str,&str,Option<u128>)>, sequence: u64, subscribed: bool, device_live: bool, reserved: &RestartPublication, decoded: Result<u128,u8>, wrong_route: u8,
+    session: &super::RestartSession<'a>, observed: Option<(&str,&str,Option<u128>)>, sequence: u64, subscribed: bool, device_live: bool, reserved: &RestartPublication, decoded: Result<u128,u8>, decoded_suffix:&str, wrong_route: u8,
 ) -> (out: Result<(u128,super::RestartSession<'a>,u64),u8>)
     ensures out == if restart_device_matches(*session,observed) && (observed.is_none() || device_live)
         && reserved.ready() && subscribed && !crate::admin_request_route::response_topic(vstd::utf8::encode_utf8(actual_topic@))
-        && actual_topic@ == expected_topic@ {
+        && actual_topic@ == expected_topic@ && expected_topic@ == "astrid.v1.admin."@ + decoded_suffix@ {
         match decoded {
             Ok(id) => Ok((id,*session,sequence)),
             Err(error) => Err(error),
@@ -363,7 +363,9 @@ pub(super) fn route_retired_mount_event<'a>(
             ensures out == decoded,
         { decoded },
     );
-    let Ok((request,stamp,delivered)) = crate::admin_request_route::select(topic,expected_topic,(request,stamp,delivered))
+    let canonical = crate::admin_request_route::expected_topic(decoded_suffix);
+    if canonical.as_str() != expected_topic { return Err(wrong_route); }
+    let Ok((request,stamp,delivered)) = crate::admin_request_route::select(topic,canonical.as_str(),(request,stamp,delivered))
         else { return Err(wrong_route); };
     Ok((request?,stamp,delivered))
 }

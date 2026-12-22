@@ -30,6 +30,15 @@ pub(super) fn decode<Body: ?Sized,Request,Error,Parse>(
     parse(body)
 }
 
+/// Derive the request topic from the decoded operation's canonical suffix.
+pub(super) fn expected_topic(suffix:&str) -> (topic:String)
+    ensures topic@ == "astrid.v1.admin."@ + suffix@,
+{
+    let mut topic = "astrid.v1.admin.".to_owned();
+    topic.push_str(suffix);
+    topic
+}
+
 pub(super) fn select<T>(actual: &str, expected: &str, request: T) -> (out: Result<T, T>)
     ensures out == if actual@ == expected@ { Ok(request) } else { Err(request) },
 {
