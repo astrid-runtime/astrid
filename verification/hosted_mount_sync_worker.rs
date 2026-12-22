@@ -589,12 +589,12 @@ fn correlate_and_offer_sync_receipt<Envelope, Offer, Wrap>(
     request_id: Option<u64>, owner: Option<u64>, uid: Option<u128>,
     wrap: Wrap, offer: Offer,
 ) -> (result: bool)
-    where Wrap: FnOnce(Option<u64>, Result<u128, u8>) -> Envelope,
+    where Wrap: FnOnce(Option<u64>, Result<u128, u8>, Option<()>) -> Envelope,
         Offer: FnOnce((Option<u64>, Option<u128>), Envelope) -> bool,
     requires
-        forall|body: Result<u128,u8>| wrap.requires((request_id, body)),
+        forall|body: Result<u128,u8>| wrap.requires((request_id, body, None)),
         forall|body: Result<u128,u8>, envelope: Envelope|
-            #[trigger] wrap.ensures((request_id, body), envelope)
+            #[trigger] wrap.ensures((request_id, body, None), envelope)
             ==> offer.requires(((owner, uid), envelope)),
     ensures
         exists|envelope: Envelope| #[trigger] offer.ensures(((owner, uid), envelope), result)
@@ -602,11 +602,11 @@ fn correlate_and_offer_sync_receipt<Envelope, Offer, Wrap>(
                 Ok(Ok(id)) => if id == requested { Ok(id) } else { Err(1) },
                 Ok(Err(error)) => Err(error),
                 Err(_) => Err(2),
-            }), envelope),
+            }, None), envelope),
 {
     let recipient = crate::hosted_broker_reply::reply_recipient::capture_reply_recipient(owner, uid);
     let body = render_sync_reply_for_the_requested_mount(requested, joined);
-    let envelope = wrap(request_id, body);
+    let envelope = crate::admin_request_route::wrap_terminal_reply(request_id, body, None, wrap);
     let ghost retained = envelope;
     let result = offer(recipient, envelope);
     assert(offer.ensures(((owner, uid), retained), result));
@@ -637,7 +637,8 @@ fn serialize_mount_sync_reply<Payload, Error, Encode, Offer>(
 {
     correlate_and_offer_sync_receipt(
         requested, joined, request_id, owner, uid,
-        |id: Option<u64>, body: Result<u128,u8>| -> (envelope: (Option<u64>, Result<u128,u8>))
+        |id: Option<u64>, body: Result<u128,u8>, _: Option<()>|
+            -> (envelope: (Option<u64>, Result<u128,u8>))
             ensures envelope == (id, body)
         { (id, body) },
         |recipient: (Option<u64>, Option<u128>), envelope: (Option<u64>, Result<u128,u8>)|

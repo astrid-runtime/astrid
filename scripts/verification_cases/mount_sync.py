@@ -616,8 +616,8 @@ def consumer_defects():
         "mount sync reply loses its original request correlation",
         Path("verification/hosted_mount_sync_worker.rs"),
         lambda source: replace_once(
-            source, "    let envelope = wrap(request_id, body);",
-            "    let envelope = wrap(None, body);",
+            source, "    let envelope = crate::admin_request_route::wrap_terminal_reply(request_id, body, None, wrap);",
+            "    let envelope = crate::admin_request_route::wrap_terminal_reply(None, body, None, wrap);",
         ),
         Path("verification/hosted_mount_sync_worker.rs"),
     )
