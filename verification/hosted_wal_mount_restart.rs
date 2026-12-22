@@ -385,7 +385,7 @@ fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I,A,Sum,Read,Ope
                         crate::recovered_record::encoding(scheme, id, records@[id]), old(arena).stable(), 0))
         },
 {
-    let (_, body, objects) = scan_synced_wal(stable,chunk_size,hash,checksum,finish,digest)?;
+    let (_, body, objects) = scan_synced_wal(&stable.media,stable.descriptor,chunk_size,hash,checksum,finish,digest)?;
     if body.as_slice() != prepared.journal().as_slice() { return None; }
     let (missing, reused) = validate_scanned_mount_objects(objects.as_slice(), records, present, retained, arena_sum, scheme, limit, decode, identify)?;
     let (index, flush) = append_fresh_arena(arena, missing.as_slice(), arena_sum).ok()?;

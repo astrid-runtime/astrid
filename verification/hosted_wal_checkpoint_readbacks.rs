@@ -88,7 +88,7 @@ spec fn checkpoint_root_readback(
 /// then compare those bytes with the prepared entry before accepting it.
 #[verifier::spinoff_prover]
 fn scan_matching_checkpoint_root<M:crate::positional_read::Media,H,F>(
-    stable:&SyncedWal<M>,prepared:&crate::root_transition::PreparedRoot<u64,RootState>,
+    media:&M,descriptor:Descriptor,prepared:&crate::root_transition::PreparedRoot<u64,RootState>,
     chunk_size:usize,hash:H,checksum:Ghost<spec_fn(Seq<u8>)->[u8;32]>,
     finish:F,digest:Ghost<spec_fn(Seq<u8>)->[u8;32]>,
 ) -> (out:Option<Vec<u8>>)
@@ -100,10 +100,9 @@ fn scan_matching_checkpoint_root<M:crate::positional_read::Media,H,F>(
         forall|p:&[u8]| #[trigger] finish.requires((p,)),
         forall|p:&[u8],v:[u8;32]| #[trigger] finish.ensures((p,),v) ==> v==(digest@)(p@),
     ensures out matches Some(bytes) ==> {
-        let descriptor=stable.descriptor;
         &&& descriptor.begin<descriptor.offset
-        &&& descriptor.offset as int+descriptor.length<=stable.media.image().len()
-        &&& bytes@==stable.media.image().subrange(descriptor.begin as int,descriptor.offset as int+descriptor.length)
+        &&& descriptor.offset as int+descriptor.length<=media.image().len()
+        &&& bytes@==media.image().subrange(descriptor.begin as int,descriptor.offset as int+descriptor.length)
         &&& exists|rows:Seq<Record>,commit:Record,checked:CheckedMarker|
             #[trigger] receipt(bytes@,0,u64::MAX,checksum@,digest@,bytes.len(),checked,rows,commit)
             && checked.marker()==descriptor.marker
@@ -112,7 +111,7 @@ fn scan_matching_checkpoint_root<M:crate::positional_read::Media,H,F>(
             && selected(rows,WalRecordKind::Root)[0].body@==prepared.binding().3@
     },
 {
-    let (bytes,body,_)=scan_synced_wal(stable,chunk_size,hash,checksum,finish,digest)?;
+    let (bytes,body,_)=scan_synced_wal(media,descriptor,chunk_size,hash,checksum,finish,digest)?;
     if body.as_slice()!=prepared.journal().as_slice() { return None; }
     assert(body@==prepared.binding().3@);
     Some(bytes)
@@ -122,7 +121,7 @@ fn scan_matching_checkpoint_root<M:crate::positional_read::Media,H,F>(
 /// the transaction range validated for that position in the submitted batch.
 #[verifier::spinoff_prover]
 fn scan_checkpoint_batch<M:crate::positional_read::Media,R,B,H,F>(
-    stable:&[SyncedWal<M>],entries:&[CheckpointEntry<R,B>],
+    media:&M,transactions:&[Descriptor],entries:&[CheckpointEntry<R,B>],
     Ghost(target):Ghost<(int,Seq<u8>)>,Ghost(image):Ghost<Seq<u8>>,
     chunk_size:usize,hash:H,checksum:Ghost<spec_fn(Seq<u8>)->[u8;32]>,
     finish:F,digest:Ghost<spec_fn(Seq<u8>)->[u8;32]>,
@@ -134,34 +133,33 @@ fn scan_checkpoint_batch<M:crate::positional_read::Media,R,B,H,F>(
             ==> v==(checksum@)(p@),
         forall|p:&[u8]| #[trigger] finish.requires((p,)),
         forall|p:&[u8],v:[u8;32]| #[trigger] finish.ensures((p,),v) ==> v==(digest@)(p@),
-        forall|i:int| 0<=i<stable.len() ==> (#[trigger] stable@[i]).media.image()==image
-            && stable@[i].media.target()==target,
-    ensures out matches Some(rows) ==> stable.len()==entries.len() && rows.len()==entries.len()
+        media.image()==image,media.target()==target,
+    ensures out matches Some(rows) ==> transactions.len()==entries.len() && rows.len()==entries.len()
         && forall|i:int| 0<=i<rows.len() ==> {
             let row=#[trigger] rows@[i];
-            &&& row.0==stable@[i].descriptor
+            &&& row.0==transactions@[i]
             &&& checkpoint_root_readback(
                 &row.1,row.0,image,entries@[i].prepared.0.binding().3@,checksum@,digest@,
             )
             &&& (i>0 ==> rows@[i-1].0.offset as int+rows@[i-1].0.length<=row.0.begin)
         },
 {
-    if stable.len()!=entries.len() { return None; }
+    if transactions.len()!=entries.len() { return None; }
     let mut rows:Vec<(Descriptor,Vec<u8>)>=Vec::with_capacity(entries.len());
     let mut i=0;
     let mut last_end=0u64;
     while i<entries.len()
-        invariant i<=entries.len(),stable.len()==entries.len(),rows.len()==i,
+        invariant i<=entries.len(),transactions.len()==entries.len(),rows.len()==i,
             forall|m:[u8;8],n:u64,p:&[u8]| #[trigger] hash.requires((m,n,p)),
             forall|p:&[u8],v:[u8;32]| #[trigger] hash.ensures((physical::MAGIC,p.len() as u64,p),v)
                 ==> v==(checksum@)(p@),
             forall|p:&[u8]| #[trigger] finish.requires((p,)),
             forall|p:&[u8],v:[u8;32]| #[trigger] finish.ensures((p,),v) ==> v==(digest@)(p@),
-            forall|j:int| 0<=j<stable.len() ==> (#[trigger] stable@[j]).media.image()==image,
+            media.image()==image,
             i>0 ==> last_end as int==rows@[i-1].0.offset as int+rows@[i-1].0.length,
             forall|j:int| 0<=j<i ==> {
                 let row=#[trigger] rows@[j];
-                &&& row.0==stable@[j].descriptor
+                &&& row.0==transactions@[j]
                 &&& checkpoint_root_readback(
                     &row.1,row.0,image,entries@[j].prepared.0.binding().3@,checksum@,digest@,
                 )
@@ -169,12 +167,11 @@ fn scan_checkpoint_batch<M:crate::positional_read::Media,R,B,H,F>(
             },
         decreases entries.len()-i,
     {
-        let current=&stable[i];
-        let descriptor=current.descriptor;
+        let descriptor=transactions[i];
         if descriptor.begin<last_end { return None; }
         let end=descriptor.offset.checked_add(descriptor.length)?;
         let bytes=scan_matching_checkpoint_root(
-            current,&entries[i].prepared.0,chunk_size,hash,checksum,finish,digest,
+            media,descriptor,&entries[i].prepared.0,chunk_size,hash,checksum,finish,digest,
         )?;
         assert(checkpoint_root_readback(
             &bytes,descriptor,image,entries@[i as int].prepared.0.binding().3@,checksum@,digest@,
@@ -190,7 +187,7 @@ fn scan_checkpoint_batch<M:crate::positional_read::Media,R,B,H,F>(
 /// transaction range. Keep the readback witnesses with the completions.
 #[verifier::spinoff_prover]
 fn release_scanned_checkpoint_batch<M:crate::positional_read::Media,R,B,H,F>(
-    stable:&[SyncedWal<M>],entries:Vec<CheckpointEntry<R,B>>,
+    media:&M,transactions:&[Descriptor],entries:Vec<CheckpointEntry<R,B>>,
     writer:BTreeMap<u64,RootState>,
     Ghost(target):Ghost<(int,Seq<u8>)>,Ghost(image):Ghost<Seq<u8>>,
     chunk_size:usize,hash:H,checksum:Ghost<spec_fn(Seq<u8>)->[u8;32]>,
@@ -204,16 +201,15 @@ fn release_scanned_checkpoint_batch<M:crate::positional_read::Media,R,B,H,F>(
             ==> v==(checksum@)(p@),
         forall|p:&[u8]| #[trigger] finish.requires((p,)),
         forall|p:&[u8],v:[u8;32]| #[trigger] finish.ensures((p,),v) ==> v==(digest@)(p@),
-        forall|i:int| 0<=i<stable.len() ==> (#[trigger] stable@[i]).media.image()==image
-            && stable@[i].media.target()==target,
+        media.image()==image,media.target()==target,
     ensures out matches Some((done,rows)) ==>
-        done.len()==entries.len() && rows.len()==entries.len() && stable.len()==entries.len()
+        done.len()==entries.len() && rows.len()==entries.len() && transactions.len()==entries.len()
         && forall|i:int| 0<=i<done.len() ==> {
             let entry=entries@[i];
             let row=rows@[i];
             let completion=#[trigger] done@[i];
             let replacement=entry.prepared.0.binding().2;
-            &&& row.0==stable@[i].descriptor
+            &&& row.0==transactions@[i]
             &&& checkpoint_root_readback(
                 &row.1,row.0,image,entry.prepared.0.binding().3@,checksum@,digest@,
             )
@@ -229,7 +225,7 @@ fn release_scanned_checkpoint_batch<M:crate::positional_read::Media,R,B,H,F>(
         },
 {
     let rows=scan_checkpoint_batch(
-        stable,&entries,Ghost(target),Ghost(image),chunk_size,hash,checksum,finish,digest,
+        media,transactions,&entries,Ghost(target),Ghost(image),chunk_size,hash,checksum,finish,digest,
     )?;
     let mut descriptors=Vec::with_capacity(rows.len());
     let mut i=0;
@@ -247,6 +243,66 @@ fn release_scanned_checkpoint_batch<M:crate::positional_read::Media,R,B,H,F>(
         || -> (out:Result<u64,u8>) ensures out==Ok(count), {Ok(count)},
     )?;
     Some((done,rows))
+}
+
+/// Publish the buffered WAL, reopen that same target, and release the batch
+/// only if every receipt can be traced to a scanned transaction in the append.
+#[verifier::spinoff_prover]
+fn publish_and_release_checkpoint_batch<
+    S:crate::group_frontier::BufferedWal,M:crate::positional_read::Media,R,B,H,F,Open,
+>(
+    sink:S,submitted:&[u8],base:u64,transactions:&[Descriptor],
+    entries:Vec<CheckpointEntry<R,B>>,writer:BTreeMap<u64,RootState>,reopen:Open,
+    Ghost(before):Ghost<Seq<u8>>,chunk_size:usize,hash:H,
+    checksum:Ghost<spec_fn(Seq<u8>)->[u8;32]>,
+    finish:F,digest:Ghost<spec_fn(Seq<u8>)->[u8;32]>,
+) -> (out:Option<(Vec<Completion<R>>,Vec<(Descriptor,Vec<u8>)>)>)
+    where Open:FnOnce(&S)->M,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
+        F:FnOnce(&[u8])->[u8;32]+Copy,
+    requires before.len()==base,base as int+submitted.len()<=u64::MAX,
+        sink.buffered_image()==before+submitted@,
+        forall|s:&S| #[trigger] reopen.requires((s,)),
+        forall|s:&S,m:M| #[trigger] reopen.ensures((s,),m) ==>
+            m.image()==s.stable_image() && m.target()==s.wal_target(),
+        forall|i:int| 0<=i<transactions.len() ==> base<=(#[trigger] transactions@[i]).begin,
+        btree_map_inv(&writer),obeys_cmp::<u64>(),obeys_cmp_concrete_eq::<u64>(),
+        vstd::pervasive::obeys_clone_eq::<u64>(),
+        forall|m:[u8;8],n:u64,p:&[u8]| #[trigger] hash.requires((m,n,p)),
+        forall|p:&[u8],v:[u8;32]| #[trigger] hash.ensures((physical::MAGIC,p.len() as u64,p),v)
+            ==> v==(checksum@)(p@),
+        forall|p:&[u8]| #[trigger] finish.requires((p,)),
+        forall|p:&[u8],v:[u8;32]| #[trigger] finish.ensures((p,),v) ==> v==(digest@)(p@),
+    ensures out matches Some((done,rows)) ==>
+        done.len()==entries.len() && rows.len()==entries.len() && transactions.len()==entries.len()
+        && forall|i:int| 0<=i<done.len() ==> {
+            let entry=entries@[i];
+            let row=rows@[i];
+            let completion=#[trigger] done@[i];
+            let replacement=entry.prepared.0.binding().2;
+            &&& row.0==transactions@[i]
+            &&& base<=row.0.begin
+            &&& checkpoint_root_readback(
+                &row.1,row.0,before+submitted@,entry.prepared.0.binding().3@,checksum@,digest@,
+            )
+            &&& (i>0 ==> rows@[i-1].0.offset as int+rows@[i-1].0.length<=row.0.begin)
+            &&& completion.0==entry.receipt
+            &&& completion.1 matches Ok((ack,token))
+            &&& ack.binding().0.binding().0==replacement
+            &&& ack.binding().1==Some(crate::group_receipt::Publication::Wal(row.0))
+            &&& token==match entry.prepared.1 {
+                Some(commit) if commit==replacement.commit => Some((commit,replacement)),
+                _=>None,
+            }
+        },
+{
+    let ghost target=sink.wal_target();
+    let (media,_)=sync_and_read_status(
+        sink,submitted,base,reopen,Ghost(|m:M| m.target()),Ghost(before),
+    ).ok()?;
+    release_scanned_checkpoint_batch(
+        &media,transactions,entries,writer,Ghost(target),Ghost(before+submitted@),
+        chunk_size,hash,checksum,finish,digest,
+    )
 }
 
 }

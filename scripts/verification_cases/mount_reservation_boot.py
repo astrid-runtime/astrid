@@ -8,6 +8,17 @@ from .common import replace_once
 def defects():
     return [
         (
+            "WAL batch checkpoint reopens before publishing buffered bytes",
+            Path("verification/hosted_wal_checkpoint_readbacks.rs"),
+            lambda text: replace_once(
+                text,
+                "    let (media,_)=sync_and_read_status(\n"
+                "        sink,submitted,base,reopen,Ghost(|m:M| m.target()),Ghost(before),\n"
+                "    ).ok()?;",
+                "    let media=reopen(&sink);",
+            ),
+        ),
+        (
             "WAL batch acknowledgement reuses the first scanned descriptor",
             Path("verification/hosted_wal_checkpoint_readbacks.rs"),
             lambda text: replace_once(
