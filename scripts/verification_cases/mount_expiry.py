@@ -289,6 +289,15 @@ def consumer_defects():
         ),
     )
     yield (
+        "pending native mount reply poll advances the accepted byte count",
+        Path("verification/hosted_mount_reply_expiry.rs"),
+        lambda source: replace_once(
+            source,
+            "            assert(accepted_reply_bytes(progress@, (index + 1) as nat) == written);",
+            "            written = written.saturating_add(1);",
+        ),
+    )
+    yield (
         "mounted reply accepts a flush using a different deadline observation",
         Path("verification/hosted_mount_reply.rs"),
         lambda source: replace_once(
