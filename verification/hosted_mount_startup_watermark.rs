@@ -613,17 +613,16 @@ fn resolve_accounted_mount_slot<C,E,L,Chunk>(
 #[verifier::spinoff_prover]
 fn fold_system_watermark_after_projection<'a,P:Ord,S,B,V,E,K,Load,Measure,Start,Lookup,Value,Check>(
     entries:&mut std::collections::BTreeMap<Vec<u8>,crate::checkpoint_value::ValueSlot>,
-    key:Vec<u8>,update:Option<Option<crate::checkpoint_value::ValueSlot>>,
+    key:Vec<u8>,
     pair:&(crate::memo_projection::Projection<B>,V),owner:&'a P,head:crate::ObjectId,
-    Ghost(load):Ghost<Load>,Ghost(measure):Ghost<Measure>,Ghost(start):Ghost<Start>,
+    load:Load,Ghost(measure):Ghost<Measure>,Ghost(start):Ghost<Start>,
     Ghost(lookup):Ghost<Lookup>,Ghost(value):Ghost<Value>,Ghost(base):Ghost<Option<Seq<u8>>>,
     Ghost(checkpoint):Ghost<spec_fn(Option<crate::ObjectId>,Seq<u8>,Option<Vec<u8>>)->bool>,
-    Ghost(collected):Ghost<Seq<crate::delta_chain::Step>>,
-    Ghost(terminal):Ghost<Option<crate::ObjectId>>,Ghost(tree):Ghost<Option<crate::ObjectId>>,
+    tree:Option<crate::ObjectId>,depth:u64,
     recovered:&crate::hosted_recovered_roots::Loaded<P>,
     Ghost(image):Ghost<Seq<u8>>,Ghost(index):Ghost<Map<crate::ObjectId,crate::ArenaLocation>>,
-    scheme:crate::root_wire::Scheme,version:crate::ObjectFormatVersion,Ghost(check):Ghost<Check>,
-)
+    scheme:crate::root_wire::Scheme,version:crate::ObjectFormatVersion,check:Check,
+) -> (out:Result<(),()>)
     where Load:Fn(&P,crate::ObjectId)->Result<crate::delta_chain::Head,E>,
         Measure:FnOnce(&P,Option<crate::ObjectId>)->Result<crate::projection_recovery::Measured<B,V>,E>,
         Start:FnOnce(&'a P)->S,
@@ -632,10 +631,9 @@ fn fold_system_watermark_after_projection<'a,P:Ord,S,B,V,E,K,Load,Measure,Start,
         Check:Fn(&[u8])->Option<K>,
     requires
         crate::projection_recovery::recovered_batches(owner,head,load,measure,start,lookup,value,*pair),
-        crate::checkpoint_fold::follows(owner,Some(head),collected,terminal,load),
-        crate::checkpoint_fold::ends_at(owner,collected,terminal,tree,load),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        forall|owner_ref:&P,id:crate::ObjectId| #[trigger] load.requires((owner_ref,id)),
         crate::hosted_checkpoint_compaction::recovered_kv_head(recovered,*owner,head),
-        update.deep_view()==crate::checkpoint_fold::chain_slots(collected).get(key@),
         forall|s:S,tree:Option<crate::ObjectId>,address:&Vec<u8>,next:S,bytes:Option<Vec<u8>>|
             #[trigger] lookup.ensures((s,tree,address),Ok((next,bytes))) ==> checkpoint(tree,address@,bytes),
         forall|s:S,slot:&crate::checkpoint_value::ValueSlot,next:S,bytes:Vec<u8>|
@@ -644,17 +642,40 @@ fn fold_system_watermark_after_projection<'a,P:Ord,S,B,V,E,K,Load,Measure,Start,
             #[trigger] load.ensures((owner_ref,id),Ok(decoded))
                 ==> crate::hosted_checkpoint_compaction::authenticated_head(
                     recovered,image,index,scheme,id,version,check,decoded),
-        update.deep_view() matches Some(Some(slot)) ==> slot is Ok,
         vstd::std_specs::btree::btree_map_inv(old(entries)),
         vstd::laws_cmp::obeys_cmp::<Vec<u8>>(),vstd::laws_cmp::obeys_cmp_deep_eq::<Vec<u8>>(),
         key@==crate::hosted_mount_generation::mount_watermark_address(),
         old(entries).deep_view().get(key@)==match base { Some(bytes)=>Some(Ok(bytes)),None=>None },
     ensures crate::hosted_checkpoint_compaction::recovered_kv_head(recovered,*owner,head),
-        final(entries).deep_view().get(key@)==match
-        crate::hosted_mount_generation::projected_watermark(&pair.0.overlay,base) {
-            Some(bytes)=>Some(Ok(bytes)),None=>None,
-        },
+        out.is_err() ==> final(entries).deep_view()==old(entries).deep_view(),
+        out.is_ok() ==> final(entries).deep_view().get(key@)==match
+            crate::hosted_mount_generation::projected_watermark(&pair.0.overlay,base) {
+                Some(bytes)=>Some(Ok(bytes)),None=>None,
+            },
 {
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let updates=crate::checkpoint_fold::collect(owner,Some(head),tree,depth,load).map_err(|_| ())?;
+    let ghost address=key@;
+    assert(key.deep_view() =~= address);
+    let update=match updates.get::<Vec<u8>>(&key) {
+        None => None,
+        Some(None) => Some(None),
+        Some(Some(slot)) => {
+            let crate::checkpoint_value::ValueSlot::Inline(bytes)=slot else { return Err(()); };
+            let copy=crate::checkpoint_value::ValueSlot::Inline(bytes.clone());
+            proof {
+                slot.view_matches_slot();
+                copy.view_matches_slot();
+                assert(slot.deep_view()==copy.deep_view());
+            }
+            Some(Some(copy))
+        },
+    };
+    assert(update.deep_view()==updates.deep_view().get(address));
+    let ghost (collected,terminal)=choose|steps:Seq<crate::delta_chain::Step>,end:Option<crate::ObjectId>|
+        #[trigger] crate::checkpoint_fold::follows(owner,Some(head),steps,end,load)
+        && crate::checkpoint_fold::ends_at(owner,steps,end,tree,load)
+        && steps.len()==depth && updates.deep_view()==crate::checkpoint_fold::chain_slots(steps);
     let ghost (chain,end,measured,history)=choose|
         chain:crate::delta_chain::Chain,end:Option<crate::ObjectId>,
         measured:crate::projection_recovery::Measured<B,V>,
@@ -703,6 +724,7 @@ fn fold_system_watermark_after_projection<'a,P:Ord,S,B,V,E,K,Load,Measure,Start,
         entries,key,update,Ghost(base),Ghost(chain.newest_first@),Ghost(states),Ghost(chain.tree),
         Ghost(checkpoint),Ghost(newest),&pair.0.overlay,
     );
+    Ok(())
 }
 
 }
