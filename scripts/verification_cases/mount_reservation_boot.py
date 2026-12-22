@@ -8,6 +8,17 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart delivery detaches the writer UID from the authenticated session",
+            Path("verification/hosted_mount_restart_wire.rs"),
+            lambda text: replace_once(
+                text,
+                "    if !crate::native_transport_identity::same_captured_uid(session.1.as_ref(),captured_uid) {\n"
+                "        return Ok(None);\n"
+                "    }\n",
+                "",
+            ),
+        ),
+        (
             "restart reply wire projection omits the authenticated principal",
             Path("verification/hosted_mount_restart_wire.rs"),
             lambda text: replace_once(

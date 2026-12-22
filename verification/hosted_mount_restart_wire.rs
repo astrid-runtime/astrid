@@ -383,6 +383,10 @@ pub(crate) fn deliver_first_lookup_after_restart<'a,T,Select,Wait,H,Capture,Root
             && admission.permits(session) && admission.publication.ready()
             && registered_writer.matches(&handshake_writer) && handshake_writer.owner == socket_owner
             && handshake_writer.principal@ == session.4@
+            && (match session.1 {
+                Some(uid) => captured_uid matches Some(captured) && captured@ == uid@,
+                None => captured_uid.is_none(),
+            })
             && session.5 == Some(socket_owner)
             && (admission.decoded_mount matches Ok((op,id,Some(request_id)))
                 && id == old_id && request_id@ == expected_id@ && actual_topic@ == "astrid.v1.admin."@ + op.suffix()),
@@ -399,6 +403,9 @@ pub(crate) fn deliver_first_lookup_after_restart<'a,T,Select,Wait,H,Capture,Root
     assert(row.is_none());
     let Some(id) = reply.1.0.as_ref() else { return Ok(None); };
     if id.as_str() != expected_id || handshake_writer.principal != session.4 { return Ok(None); }
+    if !crate::native_transport_identity::same_captured_uid(session.1.as_ref(),captured_uid) {
+        return Ok(None);
+    }
     let principal = Some(session.4);
     let encode = |event: &RestartBusEvent<Payload>| -> (out: Option<Vec<u8>>)
         ensures out.is_some() ==> exists|topic: &str,object: Object|
