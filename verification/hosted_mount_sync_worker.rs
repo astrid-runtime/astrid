@@ -761,8 +761,11 @@ fn select_native_sync_reply<Payload, Match>(
         return None;
     }
     let topic = topic.as_bytes();
-    let selected = crate::native_topic_policy::select_mount_reply(
-        &event, Some(topic),
+    let selected = crate::native_topic_policy::select_observed_mount_reply(
+        &event,
+        |observed: &SyncSocketEvent<Payload>| -> (out: Option<&[u8]>)
+            ensures out matches Some(name) && name@ == vstd::utf8::encode_utf8(observed.body.0@)
+        { Some(observed.body.0.as_str().as_bytes()) },
         |candidate: &SyncSocketEvent<Payload>| -> (authentic: bool)
             ensures authentic == (configured.is_some() && candidate.stamp == configured)
         {

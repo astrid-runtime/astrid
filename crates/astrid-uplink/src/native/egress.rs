@@ -302,10 +302,11 @@ impl Registry {
             let Some(bus) = weak_bus.upgrade() else {
                 return;
             };
-            let topic = event_message(event).map(|message| message.topic.as_str().as_bytes());
-            let Some(event) = super::topic_policy::select_mount_reply(event, topic, |observed| {
-                bus.is_kernel_reply(observed)
-            }) else {
+            let Some(event) = super::topic_policy::select_observed_mount_reply(
+                event,
+                |observed| event_message(observed).map(|message| message.topic.as_str().as_bytes()),
+                |observed| bus.is_kernel_reply(observed),
+            ) else {
                 return;
             };
             if bus.has_hosted_elicitation()

@@ -587,6 +587,16 @@ def consumer_defects():
         Path("verification/hosted_mount_sync_egress.rs"),
     )
     yield (
+        "native observer ignores the routing topic projected from the event",
+        Path("crates/astrid-uplink/src/native/topic_policy.rs"),
+        lambda source: replace_once(
+            source,
+            "    let selected = select_mount_reply(event, topic, provenance);",
+            "    let selected = select_mount_reply(event, None, provenance);",
+        ),
+        Path("crates/astrid-uplink/src/native/topic_policy.rs"),
+    )
+    yield (
         "native sync selection ignores the observed reply topic",
         Path("verification/hosted_mount_sync_worker.rs"),
         lambda source: replace_once(

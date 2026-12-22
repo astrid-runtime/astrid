@@ -80,6 +80,28 @@ pub(super) fn select_mount_reply<'a,E,Provenance>(
     if admits_mount_reply(event,name,provenance) { Some(event) } else { None }
 }
 
+/// Read the routing topic from the event whose publisher is checked.
+pub(super) fn select_observed_mount_reply<'a, E, Topic, Provenance>(
+    event: &'a E, topic_of: Topic, provenance: Provenance,
+) -> (out: Option<&'a E>)
+    where Topic: FnOnce(&'a E) -> Option<&'a [u8]>,
+        Provenance: FnOnce(&E) -> bool,
+    requires topic_of.requires((event,)), provenance.requires((event,)),
+    ensures out.is_some() ==> out == Some(event),
+        exists|topic: Option<&'a [u8]>| #[trigger] topic_of.ensures((event,), topic)
+            && (topic matches Some(name) && requires_mount_reply_publisher_spec(name@)
+                ==> provenance.ensures((event,), out.is_some()))
+            && (!(topic matches Some(name) && requires_mount_reply_publisher_spec(name@))
+                ==> out == Some(event)),
+{
+    let topic = topic_of(event);
+    let selected = select_mount_reply(event, topic, provenance);
+    proof {
+        assert(topic_of.ensures((event,), topic));
+    }
+    selected
+}
+
 /// Mount replies use the connection owner, regardless of any active turn.
 pub(super) fn mount_reply_owner(
     topic: &[u8], stamp: Option<u128>, connection: u128,
