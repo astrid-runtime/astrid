@@ -146,7 +146,7 @@ pub(super) open spec fn watermark_row_advances(before: Seq<u8>, after: Seq<u8>) 
 
 /// Reads use a checkpoint only when the overlay has no entry for the key.
 /// A tombstone shadows the checkpoint just as a replacement does.
-spec fn projected_watermark(overlay: &crate::overlay::OverlayMap, checkpoint: Option<Seq<u8>>) -> Option<Seq<u8>> {
+pub(super) open spec fn projected_watermark(overlay: &crate::overlay::OverlayMap, checkpoint: Option<Seq<u8>>) -> Option<Seq<u8>> {
     match overlay.value_at(mount_watermark_address()) {
         None => checkpoint,
         Some(None) => None,
@@ -156,7 +156,7 @@ spec fn projected_watermark(overlay: &crate::overlay::OverlayMap, checkpoint: Op
 
 /// A recovered batch targeting other keys emits the identity step of the
 /// publication history, whether the row is in the overlay or checkpoint.
-proof fn unrelated_system_delta_preserves_watermark<C, E, Lookup, Value>(
+pub(super) proof fn unrelated_system_delta_preserves_watermark<C, E, Lookup, Value>(
     before: &crate::overlay::OverlayMap, initial: (C, crate::checkpoint_totals::NodeTotals),
     tree: Option<crate::ObjectId>, delta: crate::ObjectId,
     rows: Seq<crate::delta_mutation::Mutation>, lookup: Lookup, value: Value,

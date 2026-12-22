@@ -28,7 +28,18 @@ async fn mount_watermark_compares_namespace_and_survives_reopen() {
     assert_eq!((next.namespace(), next.sequence()), (7, 1));
     assert_eq!(store.advance_mount_watermark(initial).await.unwrap(), None);
     let owner = crate::principal_state::StateOwner::System;
+    let watermark_root = store.engine.root(&owner).unwrap().unwrap();
+    store
+        .kv
+        .set(
+            "system:identity",
+            "mount-recovery-test",
+            b"unrelated".to_vec(),
+        )
+        .await
+        .unwrap();
     let committed_root = store.engine.root(&owner).unwrap().unwrap();
+    assert!(committed_root.generation > watermark_root.generation);
     drop(store);
 
     let reopened = open_runtime_principal_store(&home, unlimited_quota())

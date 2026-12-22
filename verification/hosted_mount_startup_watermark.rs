@@ -226,4 +226,33 @@ fn boot_watermark_after_system_ack<H,Capture,Root,Read,D,C,Hash,W>(
     Ok(observed)
 }
 
+/// An accepted System delta over other keys supplies a preservation step
+/// for the journal suffix, including when the row lives in the checkpoint.
+proof fn unrelated_system_delta_preserves_journal_row<C,E,Lookup,Value>(
+    before_root:crate::RootState,after_root:crate::RootState,
+    rows:Map<crate::RootState,Seq<u8>>,namespace:u64,
+    before:&crate::overlay::OverlayMap,initial:(C,crate::checkpoint_totals::NodeTotals),
+    tree:Option<crate::ObjectId>,delta:crate::ObjectId,
+    changes:Seq<crate::delta_mutation::Mutation>,lookup:Lookup,value:Value,
+    after:(C,crate::overlay::OverlayMap,crate::checkpoint_totals::NodeTotals),
+    checkpoint:Option<Seq<u8>>,
+)
+    where Lookup:Fn(C,Option<crate::ObjectId>,&Vec<u8>)->Result<(C,Option<Vec<u8>>),E>,
+        Value:Fn(C,&crate::checkpoint_value::ValueSlot)->Result<(C,Vec<u8>),E>,
+    requires
+        before.recovered_batch(initial,tree,delta,changes,lookup,value,after),
+        forall|i:int| 0<=i<changes.len()
+            ==> (#[trigger] changes[i]).key@ != crate::hosted_mount_generation::mount_watermark_address(),
+        rows.get(before_root) == crate::hosted_mount_generation::projected_watermark(before,checkpoint),
+        rows.get(after_root) == crate::hosted_mount_generation::projected_watermark(&after.1,checkpoint),
+        rows.contains_key(before_root),
+    ensures
+        rows.get(after_root) == rows.get(before_root),
+        crate::hosted_journal_scan::watermark_preserved(rows,before_root,after_root,namespace),
+{
+    crate::hosted_mount_generation::unrelated_system_delta_preserves_watermark(
+        before,initial,tree,delta,changes,lookup,value,after,checkpoint,rows[before_root],
+    );
+}
+
 }
