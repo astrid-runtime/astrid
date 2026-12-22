@@ -64,10 +64,25 @@ pub(super) fn read_indexed_mount_record<M,H,I>(
     ensures out matches Ok(record) ==> recovered.records@.contains_key(id)
         && record.same_contents(&recovered.records@[id]),
 {
-    recovered.records.get(&id).ok_or(())?;
-    assert(index@.contains_key(id));
-    crate::hosted_recovered_roots::cold_read_retained(recovered,reader,index,owner,id,format,hash,identify)
-        .map_err(|_| ())?.ok_or(())
+    let indexed = |principal:&u64, address:crate::ObjectId|
+        -> (out:Result<Option<std::sync::Arc<crate::ObjectRecord>>,()>)
+        ensures out matches Ok(Some(record)) ==> recovered.records@.contains_key(address)
+            && record.same_contents(&recovered.records@[address]),
+    {
+        if recovered.records.get(&address).is_none() {
+            return Ok(None);
+        }
+        assert(index@.contains_key(address));
+        crate::hosted_recovered_roots::cold_read_retained(
+            recovered,reader,index,principal,address,format,hash,identify,
+        ).map_err(|_| ())
+    };
+    let record = crate::header_graph::require_address(owner,id,indexed,
+        |_:()| -> (out:()) ensures out == (), {()},
+        |_:crate::ObjectId| -> (out:()) ensures out == (), {()},
+    )?;
+    assert(indexed.ensures((owner,id),Ok(Some(record))));
+    Ok(record)
 }
 
 /// Resolve the mount component using the cold generation-checked arena reader.

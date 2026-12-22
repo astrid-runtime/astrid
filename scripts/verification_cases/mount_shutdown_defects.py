@@ -224,8 +224,8 @@ def defects():
             Path("verification/hosted_mount_restart_lookup.rs"),
             lambda text: replace_once(
                 text,
-                "    if !crate::hot_lookup::same_root(root, Some(installed)) {",
-                "    if !crate::hot_lookup::same_root(root, root) {",
+                "        Some(installed), (root, value), wrong_root,",
+                "        root, (root, value), wrong_root,",
             ),
         ),
         (

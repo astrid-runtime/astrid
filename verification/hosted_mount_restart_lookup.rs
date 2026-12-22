@@ -49,9 +49,9 @@ pub(super) fn cold_lookup_from_projected_row(
     };
     let (root, value) =
         crate::mount_watermark_codec::decode_rooted_observation(point, wrong_root.clone(), decode)?;
-    if !crate::hot_lookup::same_root(root, Some(installed)) {
-        return Err(wrong_root);
-    }
+    let (_, value) = crate::mount_watermark_codec::require_recovered_root(
+        Some(installed), (root, value), wrong_root,
+    )?;
     let (observed_namespace, observed_sequence) = value.ok_or(missing_row)?;
     if observed_namespace != namespace || observed_sequence != recovered {
         return Err(inconsistent_row);
