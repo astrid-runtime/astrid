@@ -3,7 +3,7 @@
 use super::*;
 
 #[tokio::test]
-async fn administrative_sync_refuses_a_different_backing_even_with_the_authorized_mutex() {
+async fn administrative_sync_requires_the_issued_backing_and_mutex() {
     let temporary = tempfile::tempdir().unwrap();
     let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
     let kernel = crate::test_kernel_with_home(home).await;
@@ -33,17 +33,24 @@ async fn administrative_sync_refuses_a_different_backing_even_with_the_authorize
         store: issued.store.clone(),
         mutations: Arc::clone(&issued.mutations),
     });
-    let guard = Arc::clone(&issued.mutations).lock_owned().await;
-    let permit = state.accept_callback().unwrap();
-    let refused = spawn_mount_worker(
-        (Arc::clone(&state), unissued, guard),
-        permit,
-        run_admin_sync,
-    )
-    .await
-    .unwrap();
-    assert_eq!(refused.unwrap_err(), STALE_LEASE);
-    assert!(state.dirty.load(Ordering::Acquire));
+    let unissued_mutex = Arc::new(tokio::sync::Mutex::new(()));
+    for (case, backing, mutex) in [
+        ("unissued backing", unissued, Arc::clone(&issued.mutations)),
+        ("unissued mutex", Arc::clone(issued), unissued_mutex),
+    ] {
+        let guard = Arc::clone(&mutex).lock_owned().await;
+        let permit = state.accept_callback().unwrap();
+        let refused =
+            spawn_mount_worker((Arc::clone(&state), backing, guard), permit, run_admin_sync)
+                .await
+                .unwrap();
+        assert_eq!(refused.unwrap_err(), STALE_LEASE, "{case}");
+        assert!(state.dirty.load(Ordering::Acquire), "{case}");
+        assert!(
+            mutex.try_lock().is_ok(),
+            "{case}: worker must release its mutex"
+        );
+    }
 
     assert_eq!(
         sync_lease(&kernel, &caller, true, lease.mount_id)
