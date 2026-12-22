@@ -23,16 +23,18 @@ fn publish_serialized_sync_to_kernel_bus<Payload, Bus, Guard, Receipt, Error, En
 ) -> (serialized: bool)
     where Encode: FnOnce((Option<u64>, Result<u128, u8>)) -> Result<Payload, Error>,
         Send: FnOnce(&Bus, &SyncSocketEvent<Payload>) -> Receipt,
-        Notify: FnOnce(&SyncSocketEvent<Payload>, &Bus),
+        Notify: FnOnce(&SyncSocketEvent<Payload>, &Bus, &Receipt),
     requires
         forall|body: Result<u128,u8>| encode.requires(((request_id, body),)),
-        forall|event: SyncSocketEvent<Payload>|
-            send.requires((bus, &event)) && notify.requires((&event, bus)),
+        forall|event: SyncSocketEvent<Payload>| send.requires((bus, &event)),
+        forall|event: SyncSocketEvent<Payload>, receipt: Receipt|
+            #[trigger] send.ensures((bus, &event), receipt)
+                ==> notify.requires((&event, bus, &receipt)),
     ensures serialized && configured == Some(publisher) && public_transport && guard.is_some()
         ==> exists|event: SyncSocketEvent<Payload>,
                    receipt: Receipt, body: Result<u128,u8>|
             #[trigger] send.ensures((bus, &event), receipt)
-            && #[trigger] notify.ensures((&event, bus), ())
+            && #[trigger] notify.ensures((&event, bus, &receipt), ())
             && #[trigger] encode.ensures(((request_id, body),), Ok(event.body.1))
             && event.body.0@ == "astrid.v1.admin.response.storage.mount.sync"@
             && event.body.2 == principal && event.body.3 == device && event.body.4 == registration && event.body.5 == source && !event.body.6
@@ -48,7 +50,7 @@ fn publish_serialized_sync_to_kernel_bus<Payload, Bus, Guard, Receipt, Error, En
     let offer = |recipient: (Option<u128>, Option<[u8; 32]>), payload: Payload|
         ensures ready ==> exists|event: SyncSocketEvent<Payload>, receipt: Receipt|
             #[trigger] send.ensures((bus, &event), receipt)
-            && #[trigger] notify.ensures((&event, bus), ())
+            && #[trigger] notify.ensures((&event, bus, &receipt), ())
             && event.body.1 == payload
             && event.body.0@ == "astrid.v1.admin.response.storage.mount.sync"@
             && event.body.2 == principal && event.body.3 == device && event.body.4 == registration && event.body.5 == source && !event.body.6
@@ -64,10 +66,16 @@ fn publish_serialized_sync_to_kernel_bus<Payload, Bus, Guard, Receipt, Error, En
         let send_and_notify = |selected_bus: &Bus, event: SyncSocketEvent<Payload>|
             -> (receipt: Receipt)
             requires selected_bus == bus,
-            ensures send.ensures((bus, &event), receipt) && notify.ensures((&event, bus), ()),
+            ensures send.ensures((bus, &event), receipt) && notify.ensures((&event, bus, &receipt), ()),
         {
             let receipt = send(selected_bus, &event);
-            crate::bus_publication::notify_observers(&event, selected_bus, notify);
+            crate::bus_publication::notify_observers(
+                &event, selected_bus,
+                |observed: &SyncSocketEvent<Payload>, observed_bus: &Bus|
+                    requires observed == &event, observed_bus == bus,
+                    ensures notify.ensures((observed, observed_bus, &receipt), ()),
+                { notify(observed, observed_bus, &receipt); },
+            );
             receipt
         };
         let result = offer_sync_event_to_its_kernel_bus(
@@ -83,7 +91,7 @@ fn publish_serialized_sync_to_kernel_bus<Payload, Bus, Guard, Receipt, Error, En
                     && event.recipient == recipient
                     && event.stamp == configured && event.sequence == sequence;
                 assert(send.ensures((bus, &event), *receipt));
-                assert(notify.ensures((&event, bus), ()));
+                assert(notify.ensures((&event, bus, receipt), ()));
             }
         }
         assert(ready ==> result.is_some());
@@ -101,7 +109,7 @@ fn publish_serialized_sync_to_kernel_bus<Payload, Bus, Guard, Receipt, Error, En
                 };
             let (event, receipt) = choose|event: SyncSocketEvent<Payload>, receipt: Receipt|
                 #[trigger] send.ensures((bus, &event), receipt)
-                && #[trigger] notify.ensures((&event, bus), ())
+                && #[trigger] notify.ensures((&event, bus, &receipt), ())
                 && event.body.1 == payload
                 && event.body.0@ == "astrid.v1.admin.response.storage.mount.sync"@
                 && event.body.2 == principal && event.body.3 == device && event.body.4 == registration && event.body.5 == source && !event.body.6
@@ -124,13 +132,13 @@ fn deliver_observed_sync_reply<Payload, Frame, Bus, Receipt, Notify, Observe, Ma
     captured: Option<&[u8; 32]>, current: Option<&[u8; 32]>, require_uid: bool,
     build: Build, encode: Encode, writes: &[MountWritePoll], flushes: &[MountFlushPoll],
 ) -> (delivery: Option<(Vec<u8>, usize, usize)>)
-    where Notify: FnOnce(&SyncSocketEvent<Payload>, &Bus),
+    where Notify: FnOnce(&SyncSocketEvent<Payload>, &Bus, &Receipt),
         Observe: FnOnce(&Receipt) -> Option<SyncSocketEvent<Payload>>,
         Match: FnOnce(&SyncSocketEvent<Payload>) -> bool,
         Build: FnOnce(&String, &Payload, u128, Option<&Vec<u8>>, Option<u128>) -> Frame,
         Encode: FnOnce(Frame) -> Result<Vec<u8>, u8>,
     requires old(queue).contents().len() == ahead, ahead < usize::MAX,
-        notify.ensures((&published, bus), ()), observe.requires((receipt,)),
+        notify.ensures((&published, bus, receipt), ()), observe.requires((receipt,)),
         forall|event: SyncSocketEvent<Payload>| #[trigger] observe.ensures((receipt,), Some(event))
             ==> event == published,
         matches.requires((&published,)),
@@ -143,7 +151,7 @@ fn deliver_observed_sync_reply<Payload, Frame, Bus, Receipt, Notify, Observe, Ma
                 Some(&event.body.2), event.recipient.0), frame)
             ==> encode.requires((frame,)),
     ensures delivery matches Some((bytes, used, flushed)) ==>
-        notify.ensures((&published, bus), ()) && observe.ensures((receipt,), Some(published))
+        notify.ensures((&published, bus, receipt), ()) && observe.ensures((receipt,), Some(published))
         && published.body.0@ == "astrid.v1.admin.response.storage.mount.sync"@
         && !final(queue).terminal() && sync_queue_recipient(published, client)
         && !sync_reply_requires_guest_ticket(published)
