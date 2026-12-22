@@ -675,6 +675,16 @@ def consumer_defects():
         Path("verification/hosted_mount_sync_egress.rs"),
     )
     yield (
+        "shared admin decoder releases a mismatched reply",
+        Path("crates/astrid-uplink/src/admin_reply.rs"),
+        lambda source: replace_once(
+            source,
+            "        let out = Ok(Err(id));",
+            "        let out = Ok(Ok(body));",
+        ),
+        Path("crates/astrid-uplink/src/admin_reply.rs"),
+    )
+    yield (
         "sync client uses a different ID than the published payload",
         Path("verification/hosted_mount_sync_egress.rs"),
         lambda source: replace_once(
