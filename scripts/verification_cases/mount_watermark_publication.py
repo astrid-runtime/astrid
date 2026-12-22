@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "mount startup substitutes the acknowledged floor for its selected System row",
+            Path("verification/hosted_mount_startup_watermark.rs"),
+            lambda text: replace_once(
+                text,
+                "    Ok(observed)\n}",
+                "    Ok((observed.0,(observed.1.0,minimum)))\n}",
+            ),
+        ),
+        (
             "mount worker loses a durable reservation when delivery is cancelled",
             Path("verification/hosted_mount_id_history.rs"),
             lambda text: replace_once(

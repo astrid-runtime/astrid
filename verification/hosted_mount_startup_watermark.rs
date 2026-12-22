@@ -145,4 +145,85 @@ pub(super) fn boot_watermark_from_captured_owner_point<H,Capture,Root,Read>(
     Ok(Some((installed,floor)))
 }
 
+/// Connect the acknowledged System frame and its later replay selection
+/// to the exact header and row consumed at boot.
+#[verifier::spinoff_prover]
+fn boot_watermark_after_system_ack<H,Capture,Root,Read,D,C,Hash,W>(
+    system:u64,recovered:&crate::hosted_recovered_roots::Loaded<u64>,
+    capture:Capture,root:Root,read:Read,
+    Ghost(calls):Ghost<Seq<crate::frame_scan::Call>>,
+    Ghost(states):Ghost<Seq<Map<u64,(crate::RootState,u64)>>>,
+    Ghost(image):Ghost<Seq<u8>>,limit:u64,scheme:crate::root_wire::Scheme,
+    decode:D,recode:C,hash:Hash,Ghost(index):Ghost<int>,
+    Ghost(ack):Ghost<crate::commit_outcome::Acknowledged<
+        crate::group_receipt::Publication<crate::ArenaLocation,W>>>,
+    frame:crate::ArenaLocation,namespace:u64,minimum:u64,
+    Ghost(rows):Ghost<Map<crate::RootState,Seq<u8>>>,
+) -> (out:Result<(crate::RootState,(u64,u64)),u8>)
+    where Capture:FnOnce(u64)->Result<H,u8>,Root:FnOnce(&H)->Option<crate::RootState>,
+        Read:FnOnce(&H,&[u8])->Result<Option<Vec<u8>>,u8>,
+        D:Fn(&[u8])->Option<u64>,C:Fn(&u64)->Vec<u8>,
+        Hash:Fn([u8;8],u64,&[u8])->[u8;32],
+    requires
+        vstd::std_specs::btree::btree_map_inv(&recovered.roots),
+        vstd::laws_cmp::obeys_cmp::<u64>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+        forall|owner:u64| #[trigger] recovered.roots@.contains_key(owner) ==>
+            recovered.history@.contains_key(owner)
+            && recovered.roots@[owner] == recovered.history@[owner].0,
+        crate::hosted_journal_scan::reconstructs(
+            calls,states,recovered.history@,image,recovered.end,limit,scheme,decode,recode,hash),
+        recovered.journal@ matches Some((_,bytes)) && bytes == image,
+        0<=index<calls.len(),calls[index].0==frame.offset,calls[index].1.len()==frame.payload_len,
+        ack.binding().1==Some(crate::group_receipt::Publication::Journal(frame)),
+        states[index+1].contains_key(system),
+        states[index+1][system]==(ack.binding().0.binding().0,frame.offset),
+        rows.contains_key(ack.binding().0.binding().0),
+        crate::mount_watermark_codec::decoded_mount_watermark(rows[ack.binding().0.binding().0])
+            ==Some((namespace,minimum)),
+        forall|i:int| index+1<=i<calls.len() ==>
+            #[trigger] crate::hosted_journal_scan::watermark_preserved(
+                rows,states[i][system].0,states[i+1][system].0,namespace),
+        image.subrange(frame.offset as int,frame.offset as int+52+frame.payload_len)
+            ==crate::arena_frame::header_bytes(crate::arena_frame::ROOT_MAGIC,
+                crate::arena_frame::FRAME_VERSION,frame.payload_len,frame.checksum)+calls[index].1,
+        capture.requires((system,)),
+        forall|h:&H| #[trigger] capture.ensures((system,),Ok(*h)) ==> root.requires((h,)),
+        forall|h:&H,k:&[u8]| k@ == crate::hosted_mount_generation::mount_watermark_address()
+            ==> #[trigger] read.requires((h,k)),
+        forall|h:&H,k:&[u8],bytes:Vec<u8>| k@ == crate::hosted_mount_generation::mount_watermark_address()
+            && capture.ensures((system,),Ok(*h)) && root.ensures((h,),Some(recovered.history@[system].0))
+            && #[trigger] read.ensures((h,k),Ok(Some(bytes)))
+            ==> bytes@ == rows[recovered.history@[system].0],
+    ensures out matches Ok((selected,(owner,sequence))) ==> {
+        let committed = ack.binding().0.binding().0;
+        &&& selected == recovered.history@[system].0
+        &&& committed.generation.value() <= selected.generation.value()
+        &&& (committed.generation.value() == selected.generation.value() ==> selected == committed)
+        &&& owner == namespace && sequence >= minimum
+        &&& recovered_watermark_at(system,recovered,Some((selected,(owner,sequence))),capture,root,read)
+    },
+{
+    proof {
+        crate::hosted_journal_scan::recover_after_owner_acknowledgement(
+            calls,states,recovered.history@,image,recovered.end,limit,scheme,decode,recode,hash,
+            system,index,ack,frame,namespace,minimum,rows,
+        );
+    }
+    let observed = boot_watermark_from_captured_owner_point(system,recovered,capture,root,read)?
+        .ok_or(254u8)?;
+    proof {
+        let (selected,floor) = observed;
+        assert(recovered_watermark_at(system,recovered,Some(observed),capture,root,read));
+        let (header,key,bytes) = choose|h:&H,k:&[u8],bytes:Vec<u8>|
+            #[trigger] capture.ensures((system,),Ok(*h))
+            && root.ensures((h,),Some(selected))
+            && k@ == crate::hosted_mount_generation::mount_watermark_address()
+            && #[trigger] read.ensures((h,k),Ok(Some(bytes)))
+            && crate::mount_watermark_codec::decoded_mount_watermark(bytes@) == Some(floor);
+        assert(read.ensures((header,key),Ok(Some(bytes))));
+        assert(bytes@ == rows[selected]);
+    }
+    Ok(observed)
+}
+
 }
