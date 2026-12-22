@@ -122,6 +122,21 @@ pub(super) fn route_observed_mount_reply<'a, E, Topic, Provenance, Route, Output
     Some(output)
 }
 
+/// Pass the selected envelope to the live registry, if it still exists.
+pub(super) fn route_to_live_registry<'a, E, Registry, Route, Output>(
+    event: &'a E, registry: Option<Registry>, route: Route,
+) -> (out: Option<Output>)
+    where Route: FnOnce(Registry, &'a E) -> Output,
+    requires registry matches Some(live) ==> route.requires((live, event)),
+    ensures match registry {
+        Some(live) => out matches Some(output) && route.ensures((live, event), output),
+        None => out.is_none(),
+    },
+{
+    let live = registry?;
+    Some(route(live, event))
+}
+
 /// Mount replies retain their authenticated envelope at queue admission.
 pub(super) fn prepare_routed_event<E, Preserve, Rewrite>(
     event: E, preserve: Preserve, rewrite: Rewrite,

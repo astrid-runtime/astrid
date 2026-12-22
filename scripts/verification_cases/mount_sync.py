@@ -710,6 +710,16 @@ def consumer_defects():
         Path("verification/hosted_mount_sync_egress.rs"),
     )
     yield (
+        "native registry routes a mount response after losing its registration",
+        Path("verification/hosted_mount_sync_egress.rs"),
+        lambda source: replace_once(
+            source,
+            "let registry = if registry_live { Some(()) } else { None };",
+            "let registry = Some(());",
+        ),
+        Path("verification/hosted_mount_sync_egress.rs"),
+    )
+    yield (
         "sync FIFO delivery substitutes a different event before encoding",
         Path("verification/hosted_mount_sync_egress.rs"),
         lambda source: replace_once(

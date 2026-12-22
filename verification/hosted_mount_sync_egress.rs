@@ -158,7 +158,7 @@ fn publish_serialized_sync_to_kernel_bus<Payload, Bus, Guard, Receipt, Error, En
 fn deliver_observed_sync_reply<'wire, Payload, Frame, Bus, Receipt, Notify, Observe, Match, Build, Encode, Decode, PayloadEncoder, PayloadError>(
     queue: &mut DeliveryQueue<SyncSocketEvent<Payload>>,
     published: &SyncSocketEvent<Payload>, bus: &Bus, receipt: &Receipt,
-    notify: &Notify, observe: Observe, publisher: Option<u64>, owner: u128,
+    notify: &Notify, observe: Observe, registry_live: bool, publisher: Option<u64>, owner: u128,
     client: &crate::native_recipient::Address<'_>,
     matches: Match, ahead: usize, charge: usize, slots: usize, budget: usize,
     schedule: &[bool], arrivals: Vec<(SyncSocketEvent<Payload>, usize, bool)>,
@@ -205,8 +205,9 @@ fn deliver_observed_sync_reply<'wire, Payload, Frame, Bus, Receipt, Notify, Obse
             ==> reply == request.3,
     ensures delivery.0 matches Some(reply) ==> reply == request.3
             && (reply.is_ok() ==> reply == Ok(request.0) && request.1 == Ok(Ok(request.0))),
+        !registry_live ==> delivery.0.is_none() && delivery.1@.is_none(),
         delivery.1@ matches Some((bytes, used, flushed)) ==>
-        notify.ensures((published, bus, receipt), ()) && observe.ensures((published, bus, receipt), Some(*published))
+        registry_live && notify.ensures((published, bus, receipt), ()) && observe.ensures((published, bus, receipt), Some(*published))
         && published.body.0@ == "astrid.v1.admin.response.storage.mount.sync"@
         && !final(queue).terminal() && sync_queue_recipient(*published, client)
         && !sync_reply_requires_guest_ticket(*published)
@@ -241,13 +242,21 @@ fn deliver_observed_sync_reply<'wire, Payload, Frame, Bus, Receipt, Notify, Obse
             None => true,
         },
 {
-    let observed = notify_permanent_sync_observer(
-        published, bus,
-        |event: &SyncSocketEvent<Payload>, publisher: &Bus| -> (out: Option<SyncSocketEvent<Payload>>)
+    let notify_registry = |event: &SyncSocketEvent<Payload>, publisher: &Bus| -> (out: Option<SyncSocketEvent<Payload>>)
             requires event == published, publisher == bus,
-            ensures observe.ensures((published, bus, receipt), out),
-        { observe(event, publisher, receipt) },
-    );
+            ensures out.is_some() ==> registry_live && observe.ensures((published, bus, receipt), out),
+        {
+            let registry = if registry_live { Some(()) } else { None };
+            crate::native_topic_policy::route_to_live_registry(
+                event, registry,
+                |_: (), selected: &SyncSocketEvent<Payload>| -> (out: Option<SyncSocketEvent<Payload>>)
+                    requires selected == published,
+                    ensures observe.ensures((published, bus, receipt), out),
+                { observe(selected, publisher, receipt) },
+            ).unwrap_or(None)
+        };
+    let observed = notify_permanent_sync_observer(published, bus, notify_registry);
+    assert(notify_registry.ensures((published, bus), observed));
     let Some(observed) = observed else { return (None, Ghost(None)); };
     assert(observed == *published);
     let Some(dequeued) = enqueue_selected_sync_reply(

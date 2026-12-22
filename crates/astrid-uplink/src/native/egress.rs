@@ -344,9 +344,11 @@ impl Registry {
                             return;
                         }
                     }
-                    if let Some(registry) = weak_registry.upgrade() {
-                        registry.route_event(event, None);
-                    }
+                    let _ = super::topic_policy::route_to_live_registry(
+                        event,
+                        weak_registry.upgrade(),
+                        |registry, event| registry.route_event(event, None),
+                    );
                 },
             );
         });
