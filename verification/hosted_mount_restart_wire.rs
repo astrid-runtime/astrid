@@ -47,6 +47,8 @@ pub(crate) fn dequeue_and_write_restart_reply<Payload,Bus,Guard,Receipt,Send,Obs
     captured_uid: Option<&[u8;32]>, selection_uid: Option<&[u8;32]>, dequeue_uid: Option<&[u8;32]>,
     current_uid: Option<&[u8;32]>, require_uid: bool,
     queue: &mut crate::native_delivery_queue::DeliveryQueue<RestartBusEvent<Payload>>,
+    registered_writer: crate::native_delivery_queue::Writer<'_>,
+    handshake_writer: crate::native_delivery_queue::Writer<'_>,
     ahead: usize, charge: usize, slots: usize, budget: usize, schedule: &[bool],
     arrivals: Vec<(RestartBusEvent<Payload>,usize,bool)>, encode: Encode,
     writes: &[reply_delivery::MountWritePoll], flushes: &[reply_delivery::MountFlushPoll],
@@ -67,7 +69,7 @@ pub(crate) fn dequeue_and_write_restart_reply<Payload,Bus,Guard,Receipt,Send,Obs
     ensures final(queue).terminal() ==> out.is_none(),
         out matches Some((bytes,used,flushed)) ==>
         route.0 == Some(route.1) && route.2 && route.3.is_some()
-        && !final(queue).terminal()
+        && !final(queue).terminal() && registered_writer.matches(&handshake_writer) && handshake_writer.owner == socket_owner
         && reply_delivery::write_prefix_authorized(writes@,used as int)
         && reply_delivery::write_prefix_segment_bounded(writes@,used as int,bytes@.len() as int + 4)
         && reply_delivery::write_prefix_bytes(writes@,used as int) == bytes@.len() + 4
@@ -88,7 +90,7 @@ pub(crate) fn dequeue_and_write_restart_reply<Payload,Bus,Guard,Receipt,Send,Obs
 {
     let dequeued = dequeue_restart_reply(
         bus,event,route,send,observe,matches,expected_topic,socket_owner,captured_uid,selection_uid,
-        dequeue_uid,require_uid,queue,ahead,charge,slots,budget,schedule,arrivals,
+        dequeue_uid,require_uid,queue,registered_writer,handshake_writer,ahead,charge,slots,budget,schedule,arrivals,
     )?;
     let ghost frame = dequeued;
     let output = write_dequeued_restart_reply(
@@ -158,6 +160,8 @@ pub(crate) fn write_and_read_restart_reply<'a,Payload,Bus,Guard,Receipt,Send,Obs
     captured_uid: Option<&[u8;32]>, selection_uid: Option<&[u8;32]>, dequeue_uid: Option<&[u8;32]>,
     current_uid: Option<&[u8;32]>, require_uid: bool,
     queue: &mut crate::native_delivery_queue::DeliveryQueue<RestartBusEvent<Payload>>,
+    registered_writer: crate::native_delivery_queue::Writer<'_>,
+    handshake_writer: crate::native_delivery_queue::Writer<'_>,
     ahead: usize, charge: usize, slots: usize, budget: usize, schedule: &[bool],
     arrivals: Vec<(RestartBusEvent<Payload>,usize,bool)>, encode: Encode,
     writes: &[reply_delivery::MountWritePoll], flushes: &[reply_delivery::MountFlushPoll],
@@ -180,6 +184,7 @@ pub(crate) fn write_and_read_restart_reply<'a,Payload,Bus,Guard,Receipt,Send,Obs
             ==> observed == queued && matches.requires((&observed,)),
     ensures final(queue).terminal() ==> out.is_none(),
         out matches Some(reply) ==> route.0 == Some(route.1) && route.2 && route.3.is_some()
+        && registered_writer.matches(&handshake_writer) && handshake_writer.owner == socket_owner
         && exists|frame: RestartBusEvent<Payload>,receipt: Receipt,bytes: Vec<u8>,
                   used: usize,flushed: usize,body: &'a [u8],topic: &'a str,id: Option<&'a str>|
             #[trigger] send.ensures((bus,frame),receipt)
@@ -198,7 +203,7 @@ pub(crate) fn write_and_read_restart_reply<'a,Payload,Bus,Guard,Receipt,Send,Obs
 {
     let written = dequeue_and_write_restart_reply(
         bus,event,route,send,observe,matches,expected_topic,socket_owner,captured_uid,selection_uid,
-        dequeue_uid,current_uid,require_uid,queue,ahead,charge,slots,budget,schedule,arrivals,encode,writes,flushes,
+        dequeue_uid,current_uid,require_uid,queue,registered_writer,handshake_writer,ahead,charge,slots,budget,schedule,arrivals,encode,writes,flushes,
     )?;
     let ghost completion = written;
     let reply = read_flushed_restart_reply(written,client_frame,limit,chunks,expected_topic,expected_id,decode)?;
@@ -229,6 +234,8 @@ pub(crate) fn deliver_selected_restart_refusal<'a,Payload,Error,Serialize,Bus,Gu
     captured_uid: Option<&[u8;32]>, selection_uid: Option<&[u8;32]>, dequeue_uid: Option<&[u8;32]>,
     current_uid: Option<&[u8;32]>, require_uid: bool,
     queue: &mut crate::native_delivery_queue::DeliveryQueue<RestartBusEvent<Payload>>,
+    registered_writer: crate::native_delivery_queue::Writer<'_>,
+    handshake_writer: crate::native_delivery_queue::Writer<'_>,
     ahead: usize, charge: usize, slots: usize, budget: usize, schedule: &[bool],
     arrivals: Vec<(RestartBusEvent<Payload>,usize,bool)>, encode: Encode,
     writes: &[reply_delivery::MountWritePoll], flushes: &[reply_delivery::MountFlushPoll],
@@ -259,6 +266,7 @@ pub(crate) fn deliver_selected_restart_refusal<'a,Payload,Error,Serialize,Bus,Gu
             && body@ == bytes@ ==> reason == denied,
     ensures final(queue).terminal() ==> out.is_none(),
         out matches Some(reason) ==> reason == denied
+            && registered_writer.matches(&handshake_writer) && handshake_writer.owner == socket_owner
             && reply.2.0 == Some(socket_owner) && route.0 == Some(route.1) && route.2 && route.3.is_some(),
 {
     let (topic,envelope,recipient) = reply;
@@ -270,7 +278,7 @@ pub(crate) fn deliver_selected_restart_refusal<'a,Payload,Error,Serialize,Bus,Gu
     let ghost serialized = event;
     let reason = write_and_read_restart_reply(
         bus,event,route,send,observe,matches,expected_topic,socket_owner,captured_uid,selection_uid,
-        dequeue_uid,current_uid,require_uid,queue,ahead,charge,slots,budget,schedule,arrivals,
+        dequeue_uid,current_uid,require_uid,queue,registered_writer,handshake_writer,ahead,charge,slots,budget,schedule,arrivals,
         encode,writes,flushes,client_frame,limit,chunks,expected_id,decode,
     )?;
     proof {
@@ -305,6 +313,8 @@ pub(crate) fn deliver_first_lookup_after_restart<'a,T,Select,Wait,H,Capture,Root
     captured_uid: Option<&[u8;32]>, selection_uid: Option<&[u8;32]>, dequeue_uid: Option<&[u8;32]>,
     current_uid: Option<&[u8;32]>, require_uid: bool,
     queue: &mut crate::native_delivery_queue::DeliveryQueue<RestartBusEvent<Payload>>,
+    registered_writer: crate::native_delivery_queue::Writer<'_>,
+    handshake_writer: crate::native_delivery_queue::Writer<'_>,
     ahead: usize, charge: usize, slots: usize, budget: usize, schedule: &[bool],
     arrivals: Vec<(RestartBusEvent<Payload>,usize,bool)>, source: u128, principal: Option<&str>,
     build: Build, wire_serialize: WireSerialize,
@@ -366,6 +376,7 @@ pub(crate) fn deliver_first_lookup_after_restart<'a,T,Select,Wait,H,Capture,Root
             && registry == guard && entries@.get(old_id) == Some(*lease)
             && listener.is_ok() && inspection.is_ok() && claimed && configured.is_ok()
             && admission.permits(session) && admission.publication.ready()
+            && registered_writer.matches(&handshake_writer) && handshake_writer.owner == socket_owner
             && session.5 == Some(socket_owner)
             && (admission.decoded_mount matches Ok((op,id,Some(request_id)))
                 && id == old_id && request_id@ == expected_id@ && actual_topic@ == "astrid.v1.admin."@ + op.suffix()),
@@ -411,7 +422,7 @@ pub(crate) fn deliver_first_lookup_after_restart<'a,T,Select,Wait,H,Capture,Root
     let reason = deliver_selected_restart_refusal(
         bus,reply,route,Ghost(admission.decoded_mount),Ghost(admission.denied),
         serialize,send,observe,matches,socket_owner,captured_uid,selection_uid,dequeue_uid,
-        current_uid,require_uid,queue,ahead,charge,slots,budget,schedule,arrivals,encode,
+        current_uid,require_uid,queue,registered_writer,handshake_writer,ahead,charge,slots,budget,schedule,arrivals,encode,
         writes,flushes,client_frame,limit,chunks,expected_id,decode,
     );
     Ok(reason)

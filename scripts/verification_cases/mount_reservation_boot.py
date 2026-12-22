@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart dequeuer bypasses binding the authenticated writer",
+            Path("verification/hosted_mount_profile_invalidation.rs"),
+            lambda text: replace_once(
+                text,
+                "let _bound = crate::native_delivery_queue::bind_writer(registered_writer,handshake_writer,&*queue)?;",
+                "let _bound = &*queue;",
+            ),
+        ),
+        (
             "restart reply projection drops the decoded correlation",
             Path("verification/hosted_mount_restart_wire.rs"),
             lambda text: replace_once(

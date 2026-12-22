@@ -632,6 +632,8 @@ pub(crate) fn dequeue_restart_reply<Payload,Bus,Guard,Receipt,Send,Observe,Match
     send: Send, observe: Observe, matches: Match, expected_topic: &str, socket_owner: u128,
     captured_uid: Option<&[u8;32]>, selection_uid: Option<&[u8;32]>, writer_uid: Option<&[u8;32]>, require_uid: bool,
     queue: &mut crate::native_delivery_queue::DeliveryQueue<RestartBusEvent<Payload>>,
+    registered_writer: crate::native_delivery_queue::Writer<'_>,
+    handshake_writer: crate::native_delivery_queue::Writer<'_>,
     ahead: usize, charge: usize, slots: usize, budget: usize, schedule: &[bool],
     mut arrivals: Vec<(RestartBusEvent<Payload>,usize,bool)>,
 ) -> (out: Option<RestartBusEvent<Payload>>)
@@ -647,11 +649,14 @@ pub(crate) fn dequeue_restart_reply<Payload,Bus,Guard,Receipt,Send,Observe,Match
                  && #[trigger] observe.ensures((receipt,),Some(observed))
             ==> observed == queued && matches.requires((&observed,)),
     ensures final(queue).terminal() ==> out.is_none(),
+        !registered_writer.matches(&handshake_writer) || handshake_writer.owner != socket_owner
+            ==> out.is_none() && final(queue).contents() == old(queue).contents(),
         out matches Some(reply) ==> reply.body == event
         && reply.body.0@ == expected_topic@ && reply.body.2.0 == Some(socket_owner)
         && reply.stamp == route.0 && reply.sequence == route.4
         && route.0 == Some(route.1) && route.2 && route.3.is_some()
-        && !final(queue).terminal()
+        && !final(queue).terminal() && registered_writer.matches(&handshake_writer)
+        && handshake_writer.owner == socket_owner
         && match captured_uid {
             Some(uid) => (writer_uid matches Some(current) && current@ == uid@)
                 && (reply.body.2.1 matches Some(target) ==> target@ == uid@),
@@ -662,6 +667,8 @@ pub(crate) fn dequeue_restart_reply<Payload,Bus,Guard,Receipt,Send,Observe,Match
             && matches.ensures((&reply,),true),
 {
     use crate::native_delivery_queue::{Receipt as QueueReceipt,Selection};
+    if handshake_writer.owner != socket_owner { return None; }
+    let _bound = crate::native_delivery_queue::bind_writer(registered_writer,handshake_writer,&*queue)?;
     let selected = broadcast_and_select_restart_reply(
         bus,event,route,send,observe,matches,expected_topic,socket_owner,captured_uid,selection_uid,require_uid,
     )?;
@@ -671,6 +678,7 @@ pub(crate) fn dequeue_restart_reply<Payload,Bus,Guard,Receipt,Send,Observe,Match
     let mut step = 0;
     while remaining > 0 || (step < schedule.len() && schedule[step])
         invariant !queue.terminal(), remaining <= ahead, step <= schedule.len(),
+            registered_writer.matches(&handshake_writer), handshake_writer.owner == socket_owner,
             remaining < queue.contents().len(), queue.contents()[remaining as int] == (target,charge),
         decreases schedule.len() - step, remaining,
     {
