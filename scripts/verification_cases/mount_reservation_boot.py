@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart raw-frame read exceeds the production receive limit",
+            Path("verification/hosted_mount_restart_wire.rs"),
+            lambda text: replace_once(
+                text,
+                "let budget = crate::native_frame_segments::raw_native_body_limit(limit);",
+                "let budget = limit;",
+            ),
+        ),
+        (
             "restart wire reply substitutes an absent startup watermark",
             Path("verification/hosted_mount_restart_wire.rs"),
             lambda text: replace_once(

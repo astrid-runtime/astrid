@@ -84,6 +84,16 @@ pub(super) fn frame_length(prefix: &[u8]) -> (length: u32)
         + u32::from(prefix[2]) * 256 + u32::from(prefix[3])
 }
 
+/// Maximum body admitted by the native raw-frame reader.
+pub(super) const RAW_NATIVE_BODY_LIMIT: usize = 50 * 1024 * 1024;
+
+/// Restrict a modeled raw-frame reader to its requested budget and the native ceiling.
+pub(super) fn raw_native_body_limit(requested: usize) -> (limit: usize)
+    ensures limit == if requested <= RAW_NATIVE_BODY_LIMIT { requested } else { RAW_NATIVE_BODY_LIMIT },
+{
+    if requested <= RAW_NATIVE_BODY_LIMIT { requested } else { RAW_NATIVE_BODY_LIMIT }
+}
+
 /// Admit a frame body length before allocating or reading it.
 pub(super) fn bounded_body_length(prefix: &[u8], limit: usize) -> (length: Result<usize, u32>)
     requires prefix.len() >= 4,

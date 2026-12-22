@@ -116,10 +116,12 @@ pub(crate) fn read_flushed_restart_reply<'a,Body,Decode>(
         #[trigger] decode.ensures((body,),Ok((topic,id,reply)))
         && topic@ == expected_topic@ && (id matches Some(value) && value@ == expected_id@)
         && frame@.skip(4) == body@ && body@ == written.0@
+        && body.len() <= crate::native_frame_segments::RAW_NATIVE_BODY_LIMIT
         && reply_delivery::mount_body_observed(chunks@,body@),
 {
     use crate::native_frame_segments::{Incoming,incoming};
-    let Incoming::Complete { body, consumed } = incoming(frame,limit) else { return None; };
+    let budget = crate::native_frame_segments::raw_native_body_limit(limit);
+    let Incoming::Complete { body, consumed } = incoming(frame,budget) else { return None; };
     if consumed != frame.len() || body != written.0.as_slice() { return None; }
     assert(body@ =~= written.0@);
     let body = reply_delivery::complete_mount_reply_read(body,written.0.len(),chunks)?;
@@ -146,6 +148,7 @@ pub(crate) fn read_flushed_restart_reply<'a,Body,Decode>(
             #[trigger] decode.ensures((observed,),Ok((route,correlation,selected)))
             && route@ == expected_topic@ && (correlation matches Some(value) && value@ == expected_id@)
             && frame@.skip(4) == observed@ && observed@ == written.0@
+            && observed.len() <= crate::native_frame_segments::RAW_NATIVE_BODY_LIMIT
             && reply_delivery::mount_body_observed(chunks@,observed@)) by {
             assert(decode.ensures((body,),Ok((topic,id,reply))));
         }
