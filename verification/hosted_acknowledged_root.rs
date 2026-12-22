@@ -1,5 +1,5 @@
 //! Compare a published root with restart replay of the same framed journal payload.
-use crate::{RootState, arena_frame, journal_history as history, journal_transition as journal,
+use crate::{ObjectId, RootState, arena_frame, journal_history as history, journal_transition as journal,
     owner_codec::{self,Owner},root_transition::PreparedRoot,root_wire};
 use std::collections::BTreeMap;
 use vstd::{prelude::*,laws_cmp::{obeys_cmp,obeys_cmp_concrete_eq},pervasive::obeys_clone_eq,std_specs::btree::btree_map_inv};
@@ -605,6 +605,95 @@ fn release_journal_acknowledgements<P:Ord+Clone,R,B>(
         }
     }
     Ok((roots,done))
+}
+
+/// Each durable queue entry may publish only its own optional checkpoint
+/// token, after descriptor pairing and before that entry's acknowledgement.
+#[verifier::spinoff_prover]
+fn release_checkpoint_tokens<R,B>(
+    group:crate::group_frontier::Published<Vec<crate::group_receipt::Accepted<
+        (PreparedRoot<u64,RootState>,Option<ObjectId>),R,B>>>,
+    locations:Vec<arena_frame::ArenaLocation>, writer:BTreeMap<u64,RootState>,
+) -> (out:Option<Vec<(R,Result<(JournalAck,Option<(ObjectId,RootState)>),()>)>>)
+    requires btree_map_inv(&writer),obeys_cmp::<u64>(),obeys_cmp_concrete_eq::<u64>(),obeys_clone_eq::<u64>(),
+    ensures out matches Some(done) ==> {
+        let entries=group.batch();
+        &&& done.len()==entries.len() && locations.len()==entries.len()
+        &&& forall|i:int| 0<=i<entries.len() ==> {
+            let entry=entries@[i];
+            let delivered=#[trigger] done@[i];
+            &&& delivered.0==entry.receipt
+            &&& delivered.1 matches Ok((ack,token))
+            &&& ack.binding().0.binding().0==entry.prepared.0.binding().2
+            &&& ack.binding().1==Some(JournalPublication::Journal(locations@[i]))
+            &&& token==match entry.prepared.1 {
+                Some(commit) if commit==entry.prepared.0.binding().2.commit =>
+                    Some((commit,entry.prepared.0.binding().2)),
+                _=>None,
+            }
+        }
+    },
+{
+    use crate::group_receipt::{self,Publications};
+    let ghost entries=group.batch();
+    let ghost frames=locations@;
+    let descriptors=Publications::<arena_frame::ArenaLocation,()>::Journal(locations).into_entries();
+    assert(descriptors@==frames.map_values(|frame:arena_frame::ArenaLocation| JournalPublication::Journal(frame)));
+    let paired=group_receipt::pair_publications(group,Some(descriptors)).ok()?;
+    let ghost bound=paired.batch();
+    let publish=|mut roots:BTreeMap<u64,RootState>,
+        ((prepared,token),publication):((PreparedRoot<u64,RootState>,Option<ObjectId>),Option<JournalPublication>)|
+        -> (out:(BTreeMap<u64,RootState>,(JournalAck,Option<(ObjectId,RootState)>)))
+        requires btree_map_inv(&roots),
+        ensures btree_map_inv(&out.0),out.1.0.binding().0.binding().0==prepared.binding().2,
+            out.1.0.binding().1==publication,
+            out.1.1==match token {
+                Some(commit) if commit==prepared.binding().2.commit => Some((commit,prepared.binding().2)),
+                _=>None,
+            },
+    {
+        let memo=|_:&BTreeMap<u64,RootState>,_:&u64,root:RootState| -> (out:Option<(ObjectId,RootState)>)
+            ensures out==match token {
+                Some(commit) if commit==root.commit => Some((commit,root)),
+                _=>None,
+            },
+        {
+            crate::root_transition::publish_checkpoint(token,root,
+                |commit:ObjectId,selected:RootState| -> (out:Option<(ObjectId,RootState)>)
+                    ensures out==if commit==selected.commit {Some((commit,selected))} else {None},
+                { if commit.same(&selected.commit) {Some((commit,selected))} else {None} },
+            )
+        };
+        let pair=prepared.acknowledge(&mut roots,0,publication,memo,|_,_,_|());
+        (roots,pair)
+    };
+    let mut done:Vec<(R,Result<(JournalAck,Option<(ObjectId,RootState)>),()>)>=Vec::new();
+    let ghost valid=|roots:BTreeMap<u64,RootState>| btree_map_inv(&roots);
+    assert(group_receipt::preserves(valid,publish));
+    let roots=group_receipt::release(paired,&mut done,writer,publish);
+    proof {
+        assert(done@.skip(0) =~= done@);
+        let states=choose|states:Seq<BTreeMap<u64,RootState>>|
+            #[trigger] group_receipt::completed(bound@,writer,states,done@,publish) && states.last()==roots;
+        assert forall|i:int| 0<=i<entries.len() implies {
+            let entry=entries@[i];
+            let delivered=#[trigger] done@[i];
+            &&& delivered.0==entry.receipt
+            &&& delivered.1 matches Ok((ack,token))
+            &&& ack.binding().0.binding().0==entry.prepared.0.binding().2
+            &&& ack.binding().1==Some(JournalPublication::Journal(frames[i]))
+            &&& token==match entry.prepared.1 {
+                Some(commit) if commit==entry.prepared.0.binding().2.commit =>
+                    Some((commit,entry.prepared.0.binding().2)),
+                _=>None,
+            }
+        } by {
+            let row=bound@[i];
+            let pair=choose|pair:(JournalAck,Option<(ObjectId,RootState)>)| done@[i].1==Ok(pair);
+            assert(publish.ensures((states[i],row.prepared),(states[i+1],pair)));
+        }
+    }
+    Some(done)
 }
 
 fn prepared_journal_payload<'a,P,R,B>(entry:&'a AcceptedJournal<P,R,B>) -> (payload:&'a [u8])
