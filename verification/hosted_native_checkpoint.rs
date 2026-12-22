@@ -715,6 +715,9 @@ pub(crate) proof fn replacement_recovery_watermark<P,D,C,H>(
         snapshot::matches_history(image,rows,table),
         table.contains_key(owner),
         prior[owner].0.generation.value()<=table[owner].0.generation.value(),
+        (!exists|i:int| 0<=i<rows.len() && (#[trigger] rows[i].binding()).0==owner)
+            ==> table[owner].0 == prior[owner].0
+                && values[table[owner].0] == values[prior[owner].0],
         values.contains_key(table[owner].0),
         exists|next:u64|
             #[trigger] crate::mount_watermark_codec::decoded_mount_watermark(values[table[owner].0])

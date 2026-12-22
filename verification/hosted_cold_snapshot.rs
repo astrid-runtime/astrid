@@ -525,6 +525,8 @@ pub(crate) proof fn watermark_after_snapshot_replacement<P>(
         forall|i:int| 0<=i<suffix.len() && (#[trigger] suffix[i].binding()).0==owner && suffix[i].binding().1.is_some()
             ==> crate::hosted_journal_scan::watermark_preserved(values,suffix[i].binding().1.unwrap(),suffix[i].binding().2,namespace),
     ensures table.contains_key(owner),prior[owner].0.generation.value()<=table[owner].0.generation.value(),
+        (!exists|i:int| 0<=i<suffix.len() && (#[trigger] suffix[i].binding()).0==owner)
+            ==> table[owner].0 == prior[owner].0,
         values.contains_key(table[owner].0),exists|next:u64|
             #[trigger] crate::mount_watermark_codec::decoded_mount_watermark(values[table[owner].0])
                 ==Some((namespace,next)) && minimum<=next,
@@ -548,6 +550,8 @@ proof fn watermark_after_snapshot_suffix<P>(
     ensures
         transitions::applied(base,suffix,count).contains_key(owner),
         base[owner].0.generation.value()<=transitions::applied(base,suffix,count)[owner].0.generation.value(),
+        (!exists|i:int| 0<=i<count && (#[trigger] suffix[i].binding()).0==owner)
+            ==> transitions::applied(base,suffix,count)[owner].0 == base[owner].0,
         values.contains_key(transitions::applied(base,suffix,count)[owner].0),
         exists|next:u64| #[trigger] crate::mount_watermark_codec::decoded_mount_watermark(
             values[transitions::applied(base,suffix,count)[owner].0])==Some((namespace,next)) && minimum<=next,
