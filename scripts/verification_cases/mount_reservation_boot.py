@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart wire reply substitutes an absent startup watermark",
+            Path("verification/hosted_mount_restart_wire.rs"),
+            lambda text: replace_once(
+                text,
+                "Some(value) => Some((value,watermark))",
+                "Some(value) => Some((value,None))",
+            ),
+        ),
+        (
             "first native lookup discards the recovered startup watermark",
             Path("verification/hosted_mount_registry.rs"),
             lambda text: replace_once(
@@ -143,8 +152,8 @@ def defects():
             Path("verification/hosted_mount_restart_wire.rs"),
             lambda text: replace_once(
                 text,
-                "    Ok(reason)\n}",
-                "    Ok(Some(reason.unwrap_or(0)))\n}",
+                "    Ok(match reason { Some(value) => Some((value,watermark)), None => None })",
+                "    Ok(Some((reason.unwrap_or(0),watermark)))",
             ),
         ),
         (

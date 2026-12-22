@@ -323,7 +323,7 @@ pub(crate) fn deliver_first_lookup_after_restart<'a,T,Select,Wait,H,Capture,Root
     build: Build, wire_serialize: WireSerialize,
     writes: &[reply_delivery::MountWritePoll], flushes: &[reply_delivery::MountFlushPoll],
     client_frame: &'a [u8], limit: usize, chunks: &[&[u8]], expected_id: &str, decode: Decode,
-) -> (out: Result<Option<u8>,u8>)
+) -> (out: Result<Option<(u8,Option<(crate::RootState,(u64,u64))>)>,u8>)
     where Send: FnOnce(&Bus,RestartBusEvent<Payload>) -> Receipt,
         Observe: FnOnce(&Receipt) -> Option<RestartBusEvent<Payload>>,
         Match: FnOnce(&RestartBusEvent<Payload>) -> bool,
@@ -375,11 +375,14 @@ pub(crate) fn deliver_first_lookup_after_restart<'a,T,Select,Wait,H,Capture,Root
             || !callback_matches || !connection_matches || callbacks.parts() != (true,0usize)
             || connections.parts() != (true,0usize)) ==> out == Err(refused),
         final(queue).terminal() ==> !(out matches Ok(Some(_))),
-        out matches Ok(Some(reason)) ==> reason == admission.denied && subscribed
+        out matches Ok(Some((reason,watermark))) ==> reason == admission.denied && subscribed
             && next.is_none() && endpoint_matches && callback_matches && connection_matches
             && callbacks.parts() == (true,0usize) && connections.parts() == (true,0usize)
             && registry == guard && entries@.get(old_id) == Some(*lease)
             && listener.is_ok() && inspection.is_ok() && claimed && configured.is_ok()
+            && (recovery matches Ok(store) && store.roots@.contains_key(system)
+                && crate::hosted_mount_registry::startup_watermark::recovered_watermark_at(
+                    system,store,watermark,capture,root,read))
             && admission.permits(session) && admission.publication.ready()
             && registered_writer.matches(&handshake_writer) && handshake_writer.owner == socket_owner
             && handshake_writer.principal@ == session.4@
@@ -401,7 +404,7 @@ pub(crate) fn deliver_first_lookup_after_restart<'a,T,Select,Wait,H,Capture,Root
         callback_matches,connection_matches,refused,replaced,entries,registry,guard,
     )?;
     assert(!retired_registry@.contains_key(retired_id));
-    let (_,row,reply) = first_lookup_after_captured_restart(
+    let (watermark,row,reply) = first_lookup_after_captured_restart(
         system,recovery,custody,home,inspection,listener,claimed,configured,no_listener,
         capture,root,read,&retired_id,actual_topic,expected_topic,requested,wrong_route,session,sequence,subscribed,admission,
     )?;
@@ -450,7 +453,7 @@ pub(crate) fn deliver_first_lookup_after_restart<'a,T,Select,Wait,H,Capture,Root
         current_uid,require_uid,queue,registered_writer,handshake_writer,ahead,measure,slots,budget,schedule,arrivals,encode,
         writes,flushes,client_frame,limit,chunks,expected_id,decode,
     );
-    Ok(reason)
+    Ok(match reason { Some(value) => Some((value,watermark)), None => None })
 }
 
 }
