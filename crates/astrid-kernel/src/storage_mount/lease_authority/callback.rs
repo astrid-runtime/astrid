@@ -915,9 +915,7 @@ impl<T, B> Issued<T, B> {
     /// Read the scope and backing from the same issued allocation.
     pub(crate) fn scope_and_backing(&self) -> (fields: (&T, &B))
         ensures *fields.0 == self.scope, *fields.1 == self.backing,
-    {
-        (&self.scope, &self.backing)
-    }
+    { (&self.scope, &self.backing) }
 
     pub(crate) fn bind<L>(&self, lease: L) -> (bound: Destinations<L, &T, &B>)
         ensures bound.parts().0 == lease, *bound.parts().1 == self.scope, *bound.parts().2 == self.backing,
