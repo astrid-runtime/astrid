@@ -656,7 +656,7 @@ pub(crate) fn dequeue_restart_reply<Payload,Bus,Guard,Receipt,Send,Observe,Match
     queue: &mut crate::native_delivery_queue::DeliveryQueue<RestartBusEvent<Payload>>,
     registered_writer: crate::native_delivery_queue::Writer<'_>,
     handshake_writer: crate::native_delivery_queue::Writer<'_>,
-    ahead: usize, payload_len: Option<usize>, principal_len: usize, slots: usize, budget: usize, schedule: &[bool],
+    ahead: usize, payload_len: Option<usize>, slots: usize, budget: usize, schedule: &[bool],
     mut arrivals: Vec<(RestartBusEvent<Payload>,usize,bool)>,
 ) -> (out: Option<RestartBusEvent<Payload>>)
     where Send: FnOnce(&Bus,RestartBusEvent<Payload>) -> Receipt,
@@ -678,7 +678,8 @@ pub(crate) fn dequeue_restart_reply<Payload,Bus,Guard,Receipt,Send,Observe,Match
         && reply.stamp == route.0 && reply.sequence == route.4
         && route.0 == Some(route.1) && route.2 && route.3.is_some()
         && (crate::native_delivery_queue::estimated_charge(
-            payload_len,vstd::utf8::encode_utf8(reply.body.0@).len() as usize,principal_len,
+            payload_len,vstd::utf8::encode_utf8(reply.body.0@).len() as usize,
+            vstd::utf8::encode_utf8(handshake_writer.principal@).len() as usize,
         ) <= budget)
         && !final(queue).terminal() && registered_writer.matches(&handshake_writer)
         && handshake_writer.owner == socket_owner
@@ -698,7 +699,7 @@ pub(crate) fn dequeue_restart_reply<Payload,Bus,Guard,Receipt,Send,Observe,Match
         bus,event,route,send,observe,matches,expected_topic,socket_owner,captured_uid,selection_uid,require_uid,
     )?;
     let charge = crate::native_delivery_queue::frame_charge(
-        payload_len,selected.body.0.as_str().as_bytes().len(),principal_len,
+        payload_len,selected.body.0.as_str().as_bytes().len(),handshake_writer.principal.as_bytes().len(),
     );
     let ghost target = selected;
     if !queue.enqueue(selected,charge,slots,budget,false) { return None; }

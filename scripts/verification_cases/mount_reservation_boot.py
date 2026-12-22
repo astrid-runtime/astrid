@@ -8,12 +8,21 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart delivery omits the authenticated principal binding",
+            Path("verification/hosted_mount_restart_wire.rs"),
+            lambda text: replace_once(
+                text,
+                "if id.as_str() != expected_id || handshake_writer.principal != session.4 {",
+                "if id.as_str() != expected_id {",
+            ),
+        ),
+        (
             "restart queue omits the payload charge",
             Path("verification/hosted_mount_profile_invalidation.rs"),
             lambda text: replace_once(
                 text,
-                "payload_len,selected.body.0.as_str().as_bytes().len(),principal_len,",
-                "Some(0),selected.body.0.as_str().as_bytes().len(),principal_len,",
+                "payload_len,selected.body.0.as_str().as_bytes().len(),handshake_writer.principal.as_bytes().len(),",
+                "Some(0),selected.body.0.as_str().as_bytes().len(),handshake_writer.principal.as_bytes().len(),",
             ),
         ),
         (
