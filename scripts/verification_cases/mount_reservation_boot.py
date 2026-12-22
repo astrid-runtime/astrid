@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart writer uses the earlier UID observation at dequeue",
+            Path("verification/hosted_mount_profile_invalidation.rs"),
+            lambda text: replace_once(
+                text,
+                "allows(captured_uid,writer_uid,reply.body.2.1.as_ref(),require_uid)",
+                "allows(captured_uid,selection_uid,reply.body.2.1.as_ref(),require_uid)",
+            ),
+        ),
+        (
             "restart bus selection drops the publication sequence",
             Path("verification/hosted_mount_profile_invalidation.rs"),
             lambda text: replace_once(
