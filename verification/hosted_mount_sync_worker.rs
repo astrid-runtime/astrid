@@ -741,68 +741,6 @@ fn offer_sync_event_to_its_kernel_bus<Payload, Recipient, Bus, Guard, Receipt, S
     receipt
 }
 
-// Compose admission with the serializer and reply constructor. The sender's
-// receipt describes its observation of the queued event, not socket delivery.
-fn publish_serialized_sync_to_kernel_bus<Payload, Bus, Guard, Receipt, Error, Encode, Send>(
-    requested: u128, joined: Result<Result<u128, u8>, u8>, request_id: Option<u64>,
-    owner: Option<u128>, uid: Option<[u8; 32]>, encode: Encode, bus: &Bus,
-    configured: Option<u64>, publisher: u64, public_transport: bool, guard: Option<Guard>,
-    sequence: u64, send: Send,
-) -> (serialized: bool)
-    where Encode: FnOnce((Option<u64>, Result<u128, u8>)) -> Result<Payload, Error>,
-        Send: FnOnce(&Bus, SyncSocketEvent<Payload>) -> Receipt,
-    requires
-        forall|body: Result<u128,u8>| encode.requires(((request_id, body),)),
-        forall|event: SyncSocketEvent<Payload>|
-            send.requires((bus, event)),
-    ensures serialized && configured == Some(publisher) && public_transport && guard.is_some()
-        ==> exists|event: SyncSocketEvent<Payload>,
-                   receipt: Receipt, body: Result<u128,u8>|
-            #[trigger] send.ensures((bus, event), receipt)
-            && #[trigger] encode.ensures(((request_id, body),), Ok(event.body))
-            && event.recipient == (owner, uid) && event.stamp == configured && event.sequence == sequence
-            && body == match joined {
-                Ok(Ok(id)) => if id == requested { Ok(id) } else { Err(1) },
-                Ok(Err(error)) => Err(error),
-                Err(_) => Err(2),
-            },
-{
-    use crate::hosted_mount_revoke_reply::MountReplyEvent;
-    let ghost ready = configured == Some(publisher) && public_transport && guard.is_some();
-    let offer = |recipient: (Option<u128>, Option<[u8; 32]>), payload: Payload|
-        ensures ready ==> exists|event: SyncSocketEvent<Payload>, receipt: Receipt|
-            #[trigger] send.ensures((bus, event), receipt)
-            && event.body == payload && event.recipient == recipient
-            && event.stamp == configured && event.sequence == sequence,
-    {
-        let offered = MountReplyEvent { body: payload, recipient, stamp: None, sequence: 0 };
-        let result = offer_sync_event_to_its_kernel_bus(
-            bus, offered, configured, publisher, public_transport, guard, sequence, send,
-        );
-        assert(ready ==> result.is_some());
-    };
-    let serialized = serialize_mount_sync_reply(requested, joined, request_id, owner, uid, encode, offer);
-    proof {
-        if serialized && ready {
-            let (payload, body) = choose|payload: Payload, body: Result<u128,u8>|
-                #[trigger] offer.ensures(((owner, uid), payload), ())
-                && #[trigger] encode.ensures(((request_id, body),), Ok(payload))
-                && body == match joined {
-                    Ok(Ok(id)) => if id == requested { Ok(id) } else { Err(1) },
-                    Ok(Err(error)) => Err(error),
-                    Err(_) => Err(2),
-                };
-            let (event, receipt) = choose|event: SyncSocketEvent<Payload>, receipt: Receipt|
-                #[trigger] send.ensures((bus, event), receipt)
-                && event.body == payload && event.recipient == (owner, uid)
-                && event.stamp == configured && event.sequence == sequence;
-            assert(encode.ensures(((request_id, body),), Ok(event.body)));
-            assert(send.ensures((bus, event), receipt));
-        }
-    }
-    serialized
-}
-
 // The subscription returns the observed event itself. Native mount egress
 // then requires that event's kernel-bus stamp and exact connection owner.
 fn select_native_sync_reply<Payload, Match>(

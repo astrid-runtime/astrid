@@ -597,6 +597,18 @@ def consumer_defects():
         Path("verification/hosted_mount_sync_worker.rs"),
     )
     yield (
+        "sync bus notification substitutes a different event sequence",
+        Path("verification/hosted_mount_sync_egress.rs"),
+        lambda source: replace_once(
+            source,
+            "            crate::bus_publication::notify_observers(&event, selected_bus, notify);",
+            "            let mut event = event;\n"
+            "            event.sequence ^= 1;\n"
+            "            crate::bus_publication::notify_observers(&event, selected_bus, notify);",
+        ),
+        Path("verification/hosted_mount_sync_egress.rs"),
+    )
+    yield (
         "sync publication loses the payload sent to the admitted bus",
         Path("verification/hosted_mount_sync_worker.rs"),
         lambda source: replace_once(
