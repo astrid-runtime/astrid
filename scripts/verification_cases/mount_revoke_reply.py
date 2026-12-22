@@ -241,8 +241,18 @@ def defects():
         Path("verification/hosted_mount_revoke_reply.rs"),
         lambda text: replace_once(
             text,
-            "    verify_explicit_mount_reply_receipt(\n        requested, retired, wrong_receipt,",
-            "    verify_explicit_mount_reply_receipt(\n        requested, Ok(requested), wrong_receipt,",
+            "    correlate_explicit_mount_retirement_reply(\n        requested, retired, wrong_receipt, request_id,",
+            "    correlate_explicit_mount_retirement_reply(\n        requested, Ok(requested), wrong_receipt, request_id,",
+        ),
+        Path("verification/hosted_mount_revoke_reply.rs"),
+    )
+    yield (
+        "explicit mount revoke discards request correlation after native cleanup",
+        Path("verification/hosted_mount_revoke_reply.rs"),
+        lambda text: replace_once(
+            text,
+            "    correlate_explicit_mount_retirement_reply(\n        requested, retired, wrong_receipt, request_id,",
+            "    correlate_explicit_mount_retirement_reply(\n        requested, retired, wrong_receipt, None,",
         ),
         Path("verification/hosted_mount_revoke_reply.rs"),
     )
