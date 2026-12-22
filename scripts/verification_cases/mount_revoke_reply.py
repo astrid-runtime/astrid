@@ -363,8 +363,8 @@ def defects():
         Path("verification/hosted_mount_revoke_reply.rs"),
         lambda text: replace_once(
             text,
-            "        &mut live, acknowledged, retired_sequence, installed_floor, admissions,",
-            "        &mut live, acknowledged ^ 1, retired_sequence, installed_floor, admissions,",
+            "        &mut live, acknowledged, retired_sequence, frontier, admissions,",
+            "        &mut live, acknowledged ^ 1, retired_sequence, frontier, admissions,",
         ),
     )
     yield (
@@ -383,6 +383,15 @@ def defects():
             text,
             "        namespace, sequence: installed_floor,",
             "        namespace, sequence: retired_sequence,",
+        ),
+    )
+    yield (
+        "later replacement publication accepts a repeated sequence",
+        Path("verification/hosted_mount_id_history.rs"),
+        lambda text: replace_once(
+            text,
+            "        if sequence <= frontier { return (index, frontier); }",
+            "        if sequence < frontier { return (index, frontier); }",
         ),
     )
     yield (
