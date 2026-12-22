@@ -347,15 +347,15 @@ pub(super) fn wrap_restart_refusal(correlation: Option<String>, body: Result<u64
 
 pub(in crate) open spec fn restart_refusal_publication<Payload,Error,Encode,Offer>(
     decoded: Result<(RestartMountOperation,u128,Option<&str>),u8>, denied: u8,
-    encode: Encode, offer: Offer, sent: bool,
+    recipient: super::RestartReplyRecipient, encode: Encode, offer: Offer, sent: bool,
 ) -> bool
     where Encode: FnOnce((Option<String>,Result<u64,u8>,Option<()>)) -> Result<Payload,Error>,
-        Offer: FnOnce(String,Payload),
+        Offer: FnOnce(String,Payload,super::RestartReplyRecipient),
 {
     exists|reply: super::RestartTerminalReply| #[trigger] restart_reply_for(decoded,denied,reply)
-        && if sent {
+        && reply.2 == recipient && if sent {
             exists|payload: Payload| #[trigger] encode.ensures((reply.1,),Ok(payload))
-                && #[trigger] offer.ensures((reply.0,payload),())
+                && #[trigger] offer.ensures((reply.0,payload,recipient),())
         } else {
             exists|error: Error| #[trigger] encode.ensures((reply.1,),Err(error))
         }
@@ -378,24 +378,24 @@ pub(in crate) fn publish_selected_restart_refusal<Payload,Error,Encode,Offer>(
     encode: Encode, offer: Offer,
 ) -> (sent: bool)
     where Encode: FnOnce((Option<String>,Result<u64,u8>,Option<()>)) -> Result<Payload,Error>,
-        Offer: FnOnce(String,Payload),
+        Offer: FnOnce(String,Payload,super::RestartReplyRecipient),
     requires restart_reply_for(decoded,denied,reply),
         encode.requires((reply.1,)),
-        forall|topic: String,payload: Payload| offer.requires((topic,payload)),
-    ensures restart_refusal_publication(decoded,denied,encode,offer,sent),
+        forall|topic: String,payload: Payload,recipient: super::RestartReplyRecipient| offer.requires((topic,payload,recipient)),
+    ensures restart_refusal_publication(decoded,denied,reply.2,encode,offer,sent),
 {
-    let (topic,envelope) = reply;
+    let (topic,envelope,recipient) = reply;
     let send = |payload: Payload|
-        ensures offer.ensures((topic,payload),()),
-    { offer(topic,payload); };
+        ensures offer.ensures((topic,payload,recipient),()),
+    { offer(topic,payload,recipient); };
     let sent = crate::kernel_reply_serialization::publish_serialized_reply(envelope,encode,send);
     proof {
         if sent {
             let payload = choose|payload: Payload| #[trigger] encode.ensures((envelope,),Ok(payload))
                 && #[trigger] send.ensures((payload,),());
-            assert(offer.ensures((topic,payload),()));
+            assert(offer.ensures((topic,payload,recipient),()));
         }
-        assert(restart_refusal_publication(decoded,denied,encode,offer,sent)) by {
+        assert(restart_refusal_publication(decoded,denied,reply.2,encode,offer,sent)) by {
             assert(restart_reply_for(decoded,denied,reply));
         }
     }
@@ -444,7 +444,7 @@ pub(super) fn route_retired_mount_event<'a>(
             // The modeled route retains the borrowed alias represented by
             // the owned string stored in the native envelope.
             assert(alias matches Some(name) && name@ == selected.4@);
-            (selected.0,uid,key,generation,selected.4)
+            (selected.0,uid,key,generation,selected.4,selected.5)
         },
     );
     if !reserved.reserved { return Err(wrong_route); }

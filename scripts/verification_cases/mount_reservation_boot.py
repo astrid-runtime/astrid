@@ -8,12 +8,21 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart reply discards the captured request owner",
+            Path("verification/hosted_mount_registry.rs"),
+            lambda text: replace_once(
+                text,
+                "capture_reply_recipient(stamp.5,stamp.1);",
+                "capture_reply_recipient(None,stamp.1);",
+            ),
+        ),
+        (
             "restart reply offers the serialized payload on a different topic",
             Path("verification/hosted_mount_profile_invalidation.rs"),
             lambda text: replace_once(
                 text,
-                "{ offer(topic,payload); };",
-                '{ offer("wrong.response".to_owned(),payload); };',
+                "{ offer(topic,payload,recipient); };",
+                '{ offer("wrong.response".to_owned(),payload,recipient); };',
             ),
         ),
         (

@@ -457,7 +457,7 @@ fn boot_watermark_from_captured_owner_point<H,Capture,Root,Read>(
 type RestartDirectory = std::collections::HashMap<u64,[u8;32]>;
 
 /// The origin metadata carried with the native management request.
-pub(super) type RestartSession<'a> = (u64,Option<[u8;32]>,Option<&'a str>,Option<u128>,&'a str);
+pub(super) type RestartSession<'a> = (u64,Option<[u8;32]>,Option<&'a str>,Option<u128>,&'a str,Option<u128>);
 
 pub(super) struct RestartDevice<'a> {
     pub(super) fingerprint: &'a str,
@@ -663,7 +663,7 @@ impl RestartMountAdmission<'_> {
     }
 
     pub(super) open spec fn permits(&self, session: RestartSession<'_>) -> bool {
-        let (caller,transport_uid,device,generation,signed_alias) = session;
+        let (caller,transport_uid,device,generation,signed_alias,_) = session;
         let uid = if transport_uid.is_some() { transport_uid } else { self.capture@.get(caller) };
         self.profile_aliases@.get(caller) matches Some(alias) && alias@ == signed_alias@
             && (self.selected_profile(caller) matches Some(profile)
@@ -796,7 +796,7 @@ fn admit_restart_mount(
             session.1
         } else { admission.capture@.get(session.0) },
 {
-    let (caller,transport_uid,device,generation,signed_alias) = session;
+    let (caller,transport_uid,device,generation,signed_alias,_) = session;
     use crate::management_caller_uid::{capture_mount,check,finish_management,mount_admission_uid};
     hosted_mount_profile_invalidation::resolve_routed_profile_alias(admission,caller,signed_alias)?;
     let captured = capture_mount(true,&caller,transport_uid,
@@ -887,7 +887,8 @@ fn admit_restart_mount(
     Ok(uid)
 }
 
-pub(super) type RestartTerminalReply = (String,(Option<String>,Result<u64,u8>,Option<()>));
+pub(super) type RestartReplyRecipient = (Option<u128>,Option<[u8;32]>);
+pub(super) type RestartTerminalReply = (String,(Option<String>,Result<u64,u8>,Option<()>),RestartReplyRecipient);
 
 pub(super) open spec fn reply_id_matches(request_id: Option<&str>, correlation: &Option<String>) -> bool {
     match request_id {
@@ -925,7 +926,7 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
         recovery.is_ok() && (inspection is Err) ==> out == Err(inspection->Err_0),
         recovery matches Ok(store) && inspection.is_ok() && !store.roots@.contains_key(system)
             ==> out == Err(252u8),
-        out matches Ok((watermark,row,handler)) ==> row.is_none() && handler.1.1 == Err(admission.denied) && handler.1.2.is_none() && inspection.is_ok() && listener.is_ok()
+        out matches Ok((watermark,row,handler)) ==> row.is_none() && handler.1.1 == Err(admission.denied) && handler.1.2.is_none() && handler.2 == (session.5,session.1) && inspection.is_ok() && listener.is_ok()
             && claimed && configured.is_ok()
             && subscribed && !crate::admin_request_route::response_topic(vstd::utf8::encode_utf8(actual_topic@)) && actual_topic@ == expected_topic@ && (admission.decoded_mount matches Ok((op,id,request_id)) && id == *old_id && expected_topic@ == "astrid.v1.admin."@ + op.suffix()
                 && handler.0@ == "astrid.v1.admin.response."@ + op.suffix() && reply_id_matches(request_id, &handler.1.0))
@@ -971,7 +972,7 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
                 && (admission.decoded_mount matches Ok((op,id,_)) && id == *old_id && expected_topic@ == "astrid.v1.admin."@ + op.suffix()) && admission.permits(session)
                 && admission.publication.ready() && (admission.device_session.is_none() || admission.device_live_at_commit)
                 && hosted_mount_profile_invalidation::restart_device_matches(session,admission.device_session)),
-                out matches Ok((mark,entry,reply)) ==> mark == selected.2 && entry.is_none() && reply.1.1 == Err(admission.denied) && reply.1.2.is_none()
+                out matches Ok((mark,entry,reply)) ==> mark == selected.2 && entry.is_none() && reply.1.1 == Err(admission.denied) && reply.1.2.is_none() && reply.2 == (session.5,session.1)
                     && (admission.decoded_mount matches Ok((op,_,request_id)) && reply.0@ == "astrid.v1.admin.response."@ + op.suffix() && reply_id_matches(request_id, &reply.1.0)),
         {
             let Ok(((operation,mount_id,request_id),stamp,delivered)) = hosted_mount_profile_invalidation::route_retired_mount_event(
@@ -986,7 +987,8 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
             let correlation = crate::admin_request_route::capture_request_id(request_id);
             let reply_topic = crate::admin_request_route::reply_topic(operation.topic_suffix());
             let envelope = hosted_mount_profile_invalidation::wrap_restart_refusal(correlation,reply);
-            Ok((watermark,entry,(reply_topic,envelope)))
+            let recipient = crate::hosted_broker_reply::reply_recipient::capture_reply_recipient(stamp.5,stamp.1);
+            Ok((watermark,entry,(reply_topic,envelope,recipient)))
         },
     );
     lookup

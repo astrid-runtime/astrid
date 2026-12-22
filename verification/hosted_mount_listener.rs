@@ -284,8 +284,8 @@ fn refuse_confirmed_mount_after_joined_restart<T,H,Select,Wait,Capture,Root,Read
     (Result<u64,u8>,Result<(u64,()),u8>,Result<crate::mount_retirement::SealedLease<u64>,u8>),bool),u8>)
     where Select: FnOnce(&u64) -> u64, Wait: FnOnce(u64) -> Result<(),()>,
         Capture: FnOnce(u64) -> Result<H,u8>, Root: FnOnce(&H) -> Option<crate::RootState>,
-        Read: FnOnce(&H,&[u8]) -> Result<Option<Vec<u8>>,u8>, Encode: FnOnce((Option<String>,Result<u64,u8>,Option<()>)) -> Result<Payload,Error>, Offer: FnOnce(String,Payload),
-    requires admission.directory_views_valid(), forall|body| encode.requires((body,)), forall|topic,payload| offer.requires((topic,payload)),
+        Read: FnOnce(&H,&[u8]) -> Result<Option<Vec<u8>>,u8>, Encode: FnOnce((Option<String>,Result<u64,u8>,Option<()>)) -> Result<Payload,Error>, Offer: FnOnce(String,Payload,crate::hosted_mount_registry::RestartReplyRecipient),
+    requires admission.directory_views_valid(), forall|body| encode.requires((body,)), forall|topic,payload,recipient| offer.requires((topic,payload,recipient)),
         vstd::std_specs::hash::obeys_key_model::<u64>(), vstd::laws_eq::obeys_concrete_eq::<u64>(),
         vstd::std_specs::btree::btree_map_inv(&entries),
         vstd::laws_cmp::obeys_cmp::<u128>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u128>(),
@@ -319,7 +319,7 @@ fn refuse_confirmed_mount_after_joined_restart<T,H,Select,Wait,Capture,Root,Read
                         && k@ == crate::hosted_mount_generation::mount_watermark_address()
                         && #[trigger] read.ensures((h,k),Ok(Some(bytes)))
                         && crate::mount_watermark_codec::decoded_mount_watermark(bytes@) == Some(floor)))
-            && crate::hosted_mount_registry::hosted_mount_profile_invalidation::restart_refusal_publication(admission.decoded_mount,admission.denied,encode,offer,sent)
+            && crate::hosted_mount_registry::hosted_mount_profile_invalidation::restart_refusal_publication(admission.decoded_mount,admission.denied,(session.5,session.1),encode,offer,sent)
             && next.is_none() && endpoint_matches && callback_matches && connection_matches
             && callbacks.parts() == (true,0usize) && connections.parts() == (true,0usize),
         (next.is_some() || old(transport).is_none() || !endpoint_matches
