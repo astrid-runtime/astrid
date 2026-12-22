@@ -696,12 +696,12 @@ def consumer_defects():
             "    let Some(observed) = crate::bus_publication::matching_event(published, admit_to_registry)\n"
             "        else {\n"
             "            assert(admit_to_registry.ensures((&published,), false));\n"
-            "            return (None, Ghost(None), Ghost(false));\n"
+            "            return (None, Ghost(None), Ghost((false, false)));\n"
             "        };",
             "    let Some(mut observed) = crate::bus_publication::matching_event(published, admit_to_registry)\n"
             "        else {\n"
             "            assert(admit_to_registry.ensures((&published,), false));\n"
-            "            return (None, Ghost(None), Ghost(false));\n"
+            "            return (None, Ghost(None), Ghost((false, false)));\n"
             "        };\n"
             "    observed.sequence ^= 1;",
         ),
@@ -722,11 +722,26 @@ def consumer_defects():
         Path("verification/hosted_mount_sync_egress.rs"),
         lambda source: replace_once(
             source,
-            "            return (None, Ghost(None), Ghost(false));",
+            "            return (None, Ghost(None), Ghost((false, false)));",
             "            let _ = queue.receive();\n"
-            "            return (None, Ghost(None), Ghost(false));",
+            "            return (None, Ghost(None), Ghost((false, false)));",
         ),
         Path("verification/hosted_mount_sync_egress.rs"),
+    )
+    yield (
+        "native recipient refusal removes an unrelated FIFO entry",
+        Path("verification/hosted_mount_sync_worker.rs"),
+        lambda source: replace_once(
+            source,
+            "    let Some(event) = sync_egress::prepare_admitted_sync_queue_event(event, client)\n"
+            "        else { return (None, Ghost(false)); };",
+            "    let Some(event) = sync_egress::prepare_admitted_sync_queue_event(event, client)\n"
+            "        else {\n"
+            "            let _ = queue.receive();\n"
+            "            return (None, Ghost(false));\n"
+            "        };",
+        ),
+        Path("verification/hosted_mount_sync_worker.rs"),
     )
     yield (
         "native registry routes a mount response after losing its registration",

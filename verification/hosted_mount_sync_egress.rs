@@ -216,7 +216,7 @@ fn deliver_observed_sync_reply<'wire, Payload, Frame, Bus, Receipt, Notify, Obse
     wire: &'wire [u8], chunks: &[&[u8]], read_limit: usize, expected_id: &str, decode: Decode,
     payload_encoder: &PayloadEncoder,
     Ghost(request): Ghost<(u128, Result<Result<u128, u8>, u8>, u64, Result<u128, u8>)>,
-) -> (delivery: (Option<Result<u128, u8>>, Ghost<Option<(Vec<u8>, usize, usize)>>, Ghost<bool>))
+) -> (delivery: (Option<Result<u128, u8>>, Ghost<Option<(Vec<u8>, usize, usize)>>, Ghost<(bool, bool)>))
     where Notify: FnOnce(&SyncSocketEvent<Payload>, &Bus, &Receipt),
         Observe: FnOnce(&SyncSocketEvent<Payload>, &Bus, &Receipt) -> bool,
         Match: FnOnce(&SyncSocketEvent<Payload>) -> bool,
@@ -252,16 +252,17 @@ fn deliver_observed_sync_reply<'wire, Payload, Frame, Bus, Receipt, Notify, Obse
             ==> reply == request.3,
     ensures delivery.0 matches Some(reply) ==> reply == request.3
             && (reply.is_ok() ==> reply == Ok(request.0) && request.1 == Ok(Ok(request.0))),
-        !registry_live ==> !delivery.2@,
-        !delivery.2@ ==>
+        !registry_live ==> !delivery.2@.0,
+        !delivery.2@.1 ==>
             delivery.0.is_none() && delivery.1@.is_none()
             && final(queue).contents() == old(queue).contents()
             && final(queue).retained() == old(queue).retained()
             && final(queue).terminal() == old(queue).terminal(),
-        delivery.2@ ==> registry_live && observe.ensures((&published, bus, receipt), true),
-        registry_live && !delivery.2@ ==> observe.ensures((&published, bus, receipt), false),
+        delivery.2@.1 ==> delivery.2@.0,
+        delivery.2@.0 ==> registry_live && observe.ensures((&published, bus, receipt), true),
+        registry_live && !delivery.2@.0 ==> observe.ensures((&published, bus, receipt), false),
         delivery.1@ matches Some((bytes, used, flushed)) ==>
-        registry_live && notify.ensures((&published, bus, receipt), ()) && observe.ensures((&published, bus, receipt), true)
+        delivery.2@.1 && registry_live && notify.ensures((&published, bus, receipt), ()) && observe.ensures((&published, bus, receipt), true)
         && published.body.0@ == "astrid.v1.admin.response.storage.mount.sync"@
         && !final(queue).terminal() && sync_queue_recipient(published, client)
         && !sync_reply_requires_guest_ticket(published)
@@ -320,14 +321,17 @@ fn deliver_observed_sync_reply<'wire, Payload, Frame, Bus, Receipt, Notify, Obse
     let Some(observed) = crate::bus_publication::matching_event(published, admit_to_registry)
         else {
             assert(admit_to_registry.ensures((&published,), false));
-            return (None, Ghost(None), Ghost(false));
+            return (None, Ghost(None), Ghost((false, false)));
         };
     assert(observed == published);
     assert(admit_to_registry.ensures((&published,), true));
-    let Some(dequeued) = enqueue_selected_sync_reply(
+    let (dequeued, Ghost(recipient_admitted)) = enqueue_selected_sync_reply(
         queue, observed, publisher, owner, matches, client,
         ahead, charge, slots, budget, schedule, arrivals,
-    ) else { return (None, Ghost(None), Ghost(true)); };
+    );
+    let Some(dequeued) = dequeued else {
+        return (None, Ghost(None), Ghost((true, recipient_admitted)));
+    };
     let project = |event: &SyncSocketEvent<Payload>| -> (out: Result<Frame, u8>)
         requires *event == published,
         ensures out matches Ok(frame)
@@ -379,7 +383,7 @@ fn deliver_observed_sync_reply<'wire, Payload, Frame, Bus, Receipt, Notify, Obse
             assert(decode.ensures((bytes,), Ok((topic, echoed, reply))));
         }
     }
-    (out.0, out.1, Ghost(true))
+    (out.0, out.1, Ghost((true, recipient_admitted)))
 }
 
 // Accept the correlated response only from the body completed by the guarded writer.

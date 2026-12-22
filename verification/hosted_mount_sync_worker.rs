@@ -818,11 +818,13 @@ fn enqueue_selected_sync_reply<Payload, Match>(
     ahead: usize, charge: usize, slots: usize, budget: usize,
     schedule: &[bool],
     mut arrivals: Vec<(SyncSocketEvent<Payload>, usize, bool)>,
-) -> (out: Option<SyncSocketEvent<Payload>>)
+) -> (out: (Option<SyncSocketEvent<Payload>>, Ghost<bool>))
     where Match: FnOnce(&SyncSocketEvent<Payload>) -> bool,
     requires old(queue).contents().len() == ahead, ahead < usize::MAX,
         matches.requires((&observed,)),
-    ensures out matches Some(reply) ==> reply == observed
+    ensures !out.1@ ==> out.0.is_none() && final(queue).contents() == old(queue).contents()
+        && final(queue).retained() == old(queue).retained() && final(queue).terminal() == old(queue).terminal(),
+        out.0 matches Some(reply) ==> out.1@ && reply == observed
         && observed.body.0@ == "astrid.v1.admin.response.storage.mount.sync"@
         && configured.is_some() && observed.stamp == configured
         && observed.recipient.0 == Some(connection_owner)
@@ -830,11 +832,13 @@ fn enqueue_selected_sync_reply<Payload, Match>(
         && !sync_reply_requires_guest_ticket(observed)
         && !final(queue).terminal(),
 {
-    let event = select_native_sync_reply(observed, configured, connection_owner, matches)?;
-    let event = sync_egress::prepare_admitted_sync_queue_event(event, client)?;
+    let Some(event) = select_native_sync_reply(observed, configured, connection_owner, matches)
+        else { return (None, Ghost(false)); };
+    let Some(event) = sync_egress::prepare_admitted_sync_queue_event(event, client)
+        else { return (None, Ghost(false)); };
     assert(event == observed);
     if !queue.enqueue(event, charge, slots, budget, false) {
-        return None;
+        return (None, Ghost(true));
     }
     let mut remaining = ahead;
     let mut step = 0;
@@ -855,10 +859,10 @@ fn enqueue_selected_sync_reply<Payload, Match>(
             false
         };
         if arrival {
-            let Some((event, bytes, overflow)) = arrivals.pop() else { return None; };
+            let Some((event, bytes, overflow)) = arrivals.pop() else { return (None, Ghost(true)); };
             if !queue.enqueue(event, bytes, slots, budget, overflow) {
                 assert(queue.terminal() && queue.contents().len() == 0);
-                return None;
+                return (None, Ghost(true));
             }
             assert(queue.contents()[remaining as int] == pending[remaining as int]);
         } else {
@@ -886,8 +890,8 @@ fn enqueue_selected_sync_reply<Payload, Match>(
         { frame },
     );
     match selected {
-        Selection::Event(reply) => Some(reply),
-        _ => None,
+        Selection::Event(reply) => (Some(reply), Ghost(true)),
+        _ => (None, Ghost(true)),
     }
 }
 
