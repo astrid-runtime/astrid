@@ -587,6 +587,16 @@ def consumer_defects():
         Path("verification/hosted_mount_sync_egress.rs"),
     )
     yield (
+        "native queue preparation rewrites the authenticated mount reply",
+        Path("crates/astrid-uplink/src/native/topic_policy.rs"),
+        lambda source: replace_once(
+            source,
+            "    if requires_mount_reply_publisher(topic) { event } else { rewrite(event) }",
+            "    rewrite(event)",
+        ),
+        Path("crates/astrid-uplink/src/native/topic_policy.rs"),
+    )
+    yield (
         "native observer ignores the routing topic projected from the event",
         Path("crates/astrid-uplink/src/native/topic_policy.rs"),
         lambda source: replace_once(

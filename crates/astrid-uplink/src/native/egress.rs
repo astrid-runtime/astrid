@@ -414,13 +414,20 @@ impl Registry {
             // Legacy kernel elicitation has principal authority but
             // no invocation owner. Bind its delivered copy to this
             // authenticated connection, never to an unrelated chat.
-            let mut delivered = connection_owned_elicitation(&event, client.queue.owner);
-            if turn_key.is_some()
-                && message.request_owner.is_none()
-                && let AstridEvent::Ipc { message, .. } = Arc::make_mut(&mut delivered)
-            {
-                super::turn_correlation::bind_terminal(message, active_owner);
-            }
+            let delivered = super::topic_policy::prepare_routed_event(
+                Arc::clone(&event),
+                message.topic.as_str().as_bytes(),
+                |event| {
+                    let mut delivered = connection_owned_elicitation(&event, client.queue.owner);
+                    if turn_key.is_some()
+                        && message.request_owner.is_none()
+                        && let AstridEvent::Ipc { message, .. } = Arc::make_mut(&mut delivered)
+                    {
+                        super::turn_correlation::bind_terminal(message, active_owner);
+                    }
+                    delivered
+                },
+            );
             client.queue.enqueue_frame(
                 QueuedFrame {
                     event: delivered,

@@ -102,6 +102,21 @@ pub(super) fn select_observed_mount_reply<'a, E, Topic, Provenance>(
     selected
 }
 
+/// Mount replies retain their authenticated envelope at queue admission.
+pub(super) fn prepare_routed_event<E, Rewrite>(
+    event: E, topic: &[u8], rewrite: Rewrite,
+) -> (queued: E)
+    where Rewrite: FnOnce(E) -> E,
+    requires !requires_mount_reply_publisher_spec(topic@) ==> rewrite.requires((event,)),
+    ensures if requires_mount_reply_publisher_spec(topic@) {
+        queued == event
+    } else {
+        rewrite.ensures((event,), queued)
+    },
+{
+    if requires_mount_reply_publisher(topic) { event } else { rewrite(event) }
+}
+
 /// Mount replies use the connection owner, regardless of any active turn.
 pub(super) fn mount_reply_owner(
     topic: &[u8], stamp: Option<u128>, connection: u128,

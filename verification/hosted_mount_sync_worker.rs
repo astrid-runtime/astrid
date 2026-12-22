@@ -806,6 +806,13 @@ fn enqueue_selected_sync_reply<Payload, Match>(
         && !final(queue).terminal(),
 {
     let event = select_native_sync_reply(observed, configured, connection_owner, matches)?;
+    let event = crate::native_topic_policy::prepare_routed_event(
+        event, b"astrid.v1.admin.response.storage.mount.sync",
+        |mut rewritten: SyncSocketEvent<Payload>| -> SyncSocketEvent<Payload> {
+            rewritten.recipient.0 = None;
+            rewritten
+        },
+    );
     if !queue.enqueue(event, charge, slots, budget, false) {
         return None;
     }
