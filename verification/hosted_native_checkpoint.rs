@@ -441,7 +441,7 @@ proof fn find_acknowledged_transition<P,D,C,H,W>(
 }
 
 #[verifier::spinoff_prover]
-proof fn certify_retained_scan_prefix<H:Fn([u8;8],u64,&[u8])->[u8;32]>(
+pub(crate) proof fn certify_retained_scan_prefix<H:Fn([u8;8],u64,&[u8])->[u8;32]>(
     prefix:Seq<frame_scan::Call>,published:Seq<u8>,image:Seq<u8>,retained_end:u64,limit:u64,hash:H,
 )
     requires retained_end as int==published.len(),retained_end<=image.len(),

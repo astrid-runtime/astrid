@@ -163,38 +163,15 @@ fn recover_checkpoint_publication_prefix<R,M,P:Ord,D,C,H>(
     };
     proof {
         let (table,accepted_end)=recovered;
-        retain_protected_scan(prefix,opened,accepted_end,protected,limit,hash);
+        assert(media.bytes().take(protected as int) =~= opened.take(protected as int));
+        crate::hosted_cold_journal::native_checkpoint::certify_retained_scan_prefix(
+            prefix,opened.take(protected as int),media.bytes(),protected,limit,hash,
+        );
         checkpoint_recovery_end_from_retained_bytes(
             table@,media.bytes(),opened,written,accepted_end,limit,scheme,decode,recode,hash,row,prefix,
         );
     }
     Ok(recovered)
-}
-
-/// Extending a certified byte prefix preserves its authenticated frames.
-#[verifier::spinoff_prover]
-proof fn retain_protected_scan<H>(
-    calls:Seq<Call>,opened:Seq<u8>,accepted:u64,protected:u64,limit:u64,hash:H,
-)
-    where H:Fn([u8;8],u64,&[u8])->[u8;32],
-    requires protected<=accepted<=opened.len(),
-        frame_scan::traversed(calls,0,protected as int,opened.take(protected as int),
-            crate::arena_frame::ROOT_MAGIC,crate::arena_frame::FRAME_VERSION,limit,hash),
-    ensures frame_scan::traversed(calls,0,protected as int,opened.take(accepted as int),
-        crate::arena_frame::ROOT_MAGIC,crate::arena_frame::FRAME_VERSION,limit,hash),
-{
-    let prefix=opened.take(protected as int);
-    let retained=opened.take(accepted as int);
-    let magic=crate::arena_frame::ROOT_MAGIC;
-    let version=crate::arena_frame::FRAME_VERSION;
-    assert forall|i:int| 0<=i<calls.len() implies
-        frame_scan::authentic(retained,(#[trigger] calls[i]).0,calls[i].1,magic,version,limit,hash) by {
-        let (at,body)=calls[i];
-        let end=at as int+52+body.len();
-        assert(frame_scan::authentic(prefix,at,body,magic,version,limit,hash));
-        assert(end<=protected);
-        assert(retained.subrange(at as int,end) =~= prefix.subrange(at as int,end));
-    }
 }
 
 /// For an arbitrary byte prefix of the prepared final frame, successful
