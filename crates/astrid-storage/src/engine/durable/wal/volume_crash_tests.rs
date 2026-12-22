@@ -888,8 +888,15 @@ fn open_block_replay_volume(
             assert_block_replay_wal_retired(volume.as_ref(), phase);
             assert_retired_block_state(volume.as_ref());
         },
-        "wal-after-publish" if !retained_wal && !settled => {
-            assert_retired_block_state(volume.as_ref());
+        "wal-after-publish" if !settled => {
+            if retained_wal {
+                let reference = std::env::var_os("ASTRID_TEST_BLOCK_REPLAY_PUBLISHED_WAL").unwrap();
+                let observed = block_region_bytes(volume.as_ref(), WAL_FILE);
+                assert_eq!(observed, std::fs::read(reference).unwrap());
+                println!("ASTRID_PUBLISHED_WAL_EXACT=true");
+            } else {
+                assert_retired_block_state(volume.as_ref());
+            }
         },
         _ => {},
     }

@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from subprocess import CompletedProcess
 
 from scripts.verify_hosted_journal_block_replay import (
     AFTER,
@@ -18,6 +19,7 @@ from scripts.verify_hosted_journal_block_replay import (
     check_coverage,
     check_replay_log,
     evidence_digest,
+    fixture,
     retired_state_path,
     trace_limits,
 )
@@ -96,6 +98,26 @@ class ReplayLogTests(unittest.TestCase):
                         path.write_text(invalid)
                         with self.assertRaisesRegex(RuntimeError, "completed cuts differ"):
                             check_replay_log(path, cases, scenario)
+
+    def test_retirement_fixture_requires_exact_bytes_for_the_available_source(self):
+        for retained, evidence in (
+            (True, "ASTRID_PUBLISHED_WAL_EXACT=true"),
+            (False, "ASTRID_RETIRED_CANONICAL_EXACT=true"),
+        ):
+            with self.subTest(retained=retained):
+                observations = (
+                    "ASTRID_WAL_RECOVERED_ROOT=successor\n"
+                    f"ASTRID_WAL_PRESENT_BEFORE_RECOVERY={str(retained).lower()}\n"
+                )
+                with patch("scripts.verify_hosted_journal_block_replay.subprocess.run") as run:
+                    run.return_value = CompletedProcess([], 0, observations)
+                    with self.assertRaisesRegex(RuntimeError, "unexpected .* byte observation"):
+                        fixture("native-test", Path("/unused"), "wal-after-publish")
+                    run.return_value = CompletedProcess([], 0, observations + evidence + "\n")
+                    self.assertEqual(
+                        fixture("native-test", Path("/unused"), "wal-after-publish"),
+                        ("successor", retained, None),
+                    )
 
     def test_retained_wal_rejects_a_root_change_or_missing_readback(self):
         with TemporaryDirectory() as scratch:

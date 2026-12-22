@@ -70,7 +70,7 @@ def log_mapping(name, device, log_device):
         run("dmsetup", "remove", name)
 
 
-def fixture(binary, mountpoint, phase, *, prefix=None, watermark=False):
+def fixture(binary, mountpoint, phase, *, prefix=None, watermark=False, published_wal=None):
     wal_observation = phase.startswith(("wal-during-publish", "wal-after-publish", "wal-publication-confirmed", "wal-retirement-confirmed"))
     source_root = watermark and phase in ("seed", "source-retired")
     observe = wal_observation or source_root or (
@@ -86,6 +86,7 @@ def fixture(binary, mountpoint, phase, *, prefix=None, watermark=False):
             ASTRID_TEST_BLOCK_REPLAY_VOLUME=str(mountpoint / "astrid.volume"),
             ASTRID_TEST_BLOCK_REPLAY_PHASE=f"watermark-{phase}" if watermark else phase,
             ASTRID_TEST_BLOCK_REPLAY_PREFIX=str(prefix) if prefix is not None else "",
+            ASTRID_TEST_BLOCK_REPLAY_PUBLISHED_WAL=str(published_wal) if published_wal is not None else "",
         ),
         stdout=subprocess.PIPE if observe else None,
         text=True,
@@ -109,10 +110,11 @@ def fixture(binary, mountpoint, phase, *, prefix=None, watermark=False):
         wal = re.findall(r"^ASTRID_WAL_PRESENT_BEFORE_RECOVERY=(true|false)$", result.stdout, re.M)
         if len(roots) != 1 or len(wal) != 1:
             raise RuntimeError(f"{phase} must report exactly one root and one WAL observation")
-        if phase == "wal-publication-confirmed" and result.stdout.splitlines().count(
-            "ASTRID_PUBLISHED_WAL_EXACT=true"
-        ) != 1:
-            raise RuntimeError("published WAL byte equality is missing from the native fixture")
+        published = phase == "wal-publication-confirmed" or (
+            phase == "wal-after-publish" and wal[0] == "true"
+        )
+        if result.stdout.splitlines().count("ASTRID_PUBLISHED_WAL_EXACT=true") != int(published):
+            raise RuntimeError("unexpected published WAL byte observation from the native fixture")
         retired = phase.startswith("wal-retirement-confirmed") or (
             phase == "wal-after-publish" and wal[0] == "false"
         )
@@ -345,7 +347,10 @@ def qualify(binary, replay_log, trace, scratch, scenario, prefix):
                     else:
                         retirement = expectation in ("wal-after-publish", "wal-retirement-confirmed")
                         reference = retired_state_path(trace) if retirement else prefix
-                        first = fixture(binary, mountpoint, expectation, prefix=reference, watermark=scenario == "retained-wal")
+                        first = fixture(
+                            binary, mountpoint, expectation, prefix=reference,
+                            watermark=scenario == "retained-wal", published_wal=prefix,
+                        )
                 if expectation in ("wal-after-publish", "wal-retirement-confirmed"):
                     reopened = "wal-retirement-confirmed-settled"
                 elif expectation == "wal-publication-confirmed":
@@ -411,7 +416,10 @@ def check_replay_log(log_path, cases, scenario, source_system_roots=None):
         raise RuntimeError("explicit flush observations differ from the retained replay log")
     if scenario == "retained-wal" and wal_observations_by_cut(log_path) != [
         (case.get("roots", []), case.get("wal_present_before_recovery", []),
-         case["expectation"] == "wal-publication-confirmed",
+         case["expectation"] == "wal-publication-confirmed" or (
+             case["expectation"] == "wal-after-publish"
+             and case.get("wal_present_before_recovery", [False])[0] is True
+         ),
          retirement_observations(case))
         for case in cases
     ]:
