@@ -113,6 +113,23 @@ fn step<'a,T,F,S,E,W:Fn(S,Action<'a,T,F>)->Result<S,E>>(write:&W,state:S,action:
     result
 }
 
+/// Keep the descriptor returned by the writer at the next batch position.
+pub(crate) fn record_commit<D,E,F:FnOnce()->Result<D,E>>(commits:&mut Vec<D>,finish:F)
+    -> (out:Result<(),E>)
+    requires finish.requires(()),
+    ensures match out {
+        Ok(())=>final(commits).len()==old(commits).len()+1
+            && final(commits)@.drop_last()==old(commits)@
+            && finish.ensures((),Ok(final(commits)@.last())),
+        Err(error)=>final(commits)@==old(commits)@ && finish.ensures((),Err(error)),
+    },
+{
+    let descriptor=finish()?;
+    commits.push(descriptor);
+    assert(commits@.drop_last() =~= old(commits)@);
+    Ok(())
+}
+
 pub(super) fn publish<'a,T,F,S,E,R,W:Fn(S,Action<'a,T,F>)->Result<S,E>,Sync:FnOnce(S)->Result<R,E>>(
     entries:&'a [Entry<'a,T,F>],initial:S,write:W,flush:Sync) -> (out:Result<R,E>)
     requires forall|s:S,a:Action<'a,T,F>| #[trigger] write.requires((s,a)),

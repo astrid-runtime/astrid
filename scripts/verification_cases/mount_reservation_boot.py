@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "WAL commit recording drops an existing descriptor",
+            Path("crates/astrid-storage/src/engine/durable/wal/group_publication.rs"),
+            lambda text: replace_once(
+                text,
+                "    commits.push(descriptor);",
+                "    commits.clear();\n    commits.push(descriptor);",
+            ),
+        ),
+        (
             "WAL publication always counts one transaction",
             Path("verification/hosted_wal_writer_trace.rs"),
             lambda text: replace_once(text, "let mut pending=count;", "let mut pending=1u64;"),

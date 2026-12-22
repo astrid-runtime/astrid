@@ -190,8 +190,8 @@ where
                             .map_err(wal_durable_error)?;
                     },
                     Action::Commit => {
-                        let commit = writer.finish_commit().map_err(wal_durable_error)?;
-                        commits.push(commit);
+                        group_publication::record_commit(&mut commits, || writer.finish_commit())
+                            .map_err(wal_durable_error)?;
                     },
                 }
                 Ok((writer, commits))
