@@ -159,7 +159,7 @@ where
         })
     }
 
-    fn resume_parts(
+    pub(super) fn resume_parts(
         mut sink: S,
         identity: I,
         codec: C,
@@ -181,11 +181,18 @@ where
             operation: "truncate ASTWAL2 stale tail",
             source,
         })?;
-        sink.seek(SeekFrom::Start(append_offset))
+        let actual = sink
+            .seek(SeekFrom::Start(append_offset))
             .map_err(|source| WalError::Io {
                 operation: "seek ASTWAL2 resume append",
                 source,
             })?;
+        if actual != append_offset {
+            return Err(WalError::Io {
+                operation: "seek ASTWAL2 resume append",
+                source: io::Error::other("WAL seek returned an unexpected position"),
+            });
+        }
         Ok(Self {
             sink,
             identity,
