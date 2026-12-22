@@ -15,7 +15,7 @@ mod checkpoint_cold_retirement;
 
 verus! {
 
-spec fn agreeing_reads<P, E, F, Left, Right>(owner: &P, left: Left, right: Right) -> bool
+pub(super) open spec fn agreeing_reads<P, E, F, Left, Right>(owner: &P, left: Left, right: Right) -> bool
     where Left: Fn(&P, ObjectId) -> Result<crate::delta_chain::Head, E>,
         Right: Fn(&P, ObjectId) -> Result<crate::delta_chain::Head, F>,
 {
@@ -975,3 +975,7 @@ pub(super) proof fn retained_leaf_encoding<P: Ord>(
     }
 }
 }
+
+#[path = "hosted_checkpoint_collect_projection.rs"]
+mod collect_projection;
+pub(crate) use collect_projection::collected_slot_for_projection;

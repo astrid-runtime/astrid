@@ -553,6 +553,8 @@ fn fold_system_watermark_after_projection<'a,P,S,B,V,E,Load,Measure,Start,Lookup
     Ghost(lookup):Ghost<Lookup>,Ghost(value):Ghost<Value>,Ghost(base):Ghost<Option<Seq<u8>>>,
     Ghost(checkpoint):Ghost<spec_fn(Option<crate::ObjectId>,Seq<u8>,Option<Vec<u8>>)->bool>,
     Ghost(newest):Ghost<Option<(int,int)>>,
+    Ghost(collected):Ghost<Seq<crate::delta_chain::Step>>,
+    Ghost(terminal):Ghost<Option<crate::ObjectId>>,Ghost(tree):Ghost<Option<crate::ObjectId>>,
 )
     where Load:Fn(&P,crate::ObjectId)->Result<crate::delta_chain::Head,E>,
         Measure:FnOnce(&P,Option<crate::ObjectId>)->Result<crate::projection_recovery::Measured<B,V>,E>,
@@ -561,6 +563,10 @@ fn fold_system_watermark_after_projection<'a,P,S,B,V,E,Load,Measure,Start,Lookup
         Value:Fn(S,&crate::checkpoint_value::ValueSlot)->Result<(S,Vec<u8>),E>,
     requires
         crate::projection_recovery::recovered_batches(owner,head,load,measure,start,lookup,value,*pair),
+        crate::checkpoint_fold::follows(owner,Some(head),collected,terminal,load),
+        crate::checkpoint_fold::ends_at(owner,collected,terminal,tree,load),
+        crate::hosted_checkpoint_cold_slot::agreeing_reads(owner,load,load),
+        update.deep_view()==crate::checkpoint_fold::chain_slots(collected).get(key@),
         forall|s:S,tree:Option<crate::ObjectId>,address:&Vec<u8>,next:S,bytes:Option<Vec<u8>>|
             #[trigger] lookup.ensures((s,tree,address),Ok((next,bytes))) ==> checkpoint(tree,address@,bytes),
         forall|s:S,slot:&crate::checkpoint_value::ValueSlot,next:S,bytes:Vec<u8>|
@@ -568,8 +574,6 @@ fn fold_system_watermark_after_projection<'a,P,S,B,V,E,Load,Measure,Start,Lookup
         forall|chain:crate::delta_chain::Chain,end:Option<crate::ObjectId>|
             #[trigger] crate::delta_chain::complete(owner,head,chain,end,load) ==> {
                 let steps=chain.newest_first@;
-                let address=crate::hosted_mount_generation::mount_watermark_address();
-                &&& update.deep_view()==crate::checkpoint_fold::chain_slots(steps).get(address)
                 &&& newest_watermark_row(steps,newest)
                 &&& (newest matches Some((i,j)) ==>
                     (steps[i].mutations@[j].value matches Some(slot) ==> slot is Inline))
@@ -590,6 +594,11 @@ fn fold_system_watermark_after_projection<'a,P,S,B,V,E,Load,Measure,Start,Lookup
             #[trigger] crate::delta_chain::complete(owner,head,chain,end,load)
             && #[trigger] measure.ensures((owner,chain.tree),Ok(measured))
             && #[trigger] crate::projection_recovery::chain_batches(owner,head,chain,measured,start,lookup,value,history,*pair);
+    proof {
+        crate::hosted_checkpoint_cold_slot::collected_slot_for_projection(
+            owner,head,tree,collected,terminal,load,key@,
+        );
+    }
     let ghost states=account_mount_projection_replay(owner,head,chain,measured,start,lookup,value,history,*pair,checkpoint);
     fold_replayed_system_watermark::<S>(
         entries,key,update,Ghost(base),Ghost(chain.newest_first@),Ghost(states),Ghost(chain.tree),

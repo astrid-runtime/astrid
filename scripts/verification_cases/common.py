@@ -579,6 +579,7 @@ INPUTS = [
     Path("verification/hosted_checkpoint_compaction.rs"),
     Path("verification/hosted_checkpoint_leaf_roundtrip.rs"),
     Path("verification/hosted_checkpoint_cold_slot.rs"),
+    Path("verification/hosted_checkpoint_collect_projection.rs"),
     Path("verification/hosted_checkpoint_cold_retirement.rs"),
     Path("crates/astrid-capsule/src/context/process_storage_mount/cleanup_guard.rs"),
     Path("crates/astrid-capsule/src/context/workspace_commit.rs"),
