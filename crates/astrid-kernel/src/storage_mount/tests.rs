@@ -45,6 +45,9 @@ mod branch_target_tests;
 mod callback_restart_tests;
 #[path = "callback_revocation_tests.rs"]
 mod callback_revocation_tests;
+
+#[path = "administrative_sync_tests.rs"]
+mod administrative_sync_tests;
 #[cfg(unix)]
 #[path = "callback_shutdown_tests.rs"]
 mod callback_shutdown_tests;
