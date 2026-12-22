@@ -24,10 +24,11 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use super::native_device_fence::{
     kill_owned_daemon, save_device_profile, seed_identity, write_signing_key,
 };
-use super::{AstridHome, failed_boot, launch, stop};
+use super::{AstridHome, daemon_command, failed_boot, launch, launch_command, stop};
 
 const PRINCIPAL: &str = "mount-restart-operator";
 const PHASE: &str = "ASTRID_BOOT_TEST_MOUNT_PHASE";
+const REPLY_SOURCE: &str = "ASTRID_BOOT_TEST_MOUNT_REPLY_SOURCE";
 const CHECKPOINT_FILE: &str = "restart-checkpoint";
 const CHECKPOINT: &[u8] = b"synced before daemon exit";
 const REPLACEMENT: &[u8] = b"synced by replacement";
@@ -105,15 +106,23 @@ fn shipped_daemon_rejects_a_revoked_mount_at_first_ingress_after_restart() {
     profile.save(&home, &owner).unwrap();
     write_signing_key(&home, &owner, &signing);
 
-    let mut original = launch(&home, &workspace, &root.path().join("original.log"), false);
-    run_mount_client(&home, &workspace, "revoke");
-    kill_owned_daemon(&home, &mut original);
-    let mut recovered = launch(&home, &workspace, &root.path().join("recovered.log"), false);
-    run_mount_client(&home, &workspace, "reopen");
-    kill_owned_daemon(&home, &mut recovered);
-    let mut reopened = launch(&home, &workspace, &root.path().join("reopened.log"), false);
-    run_mount_client(&home, &workspace, "confirm-replacement");
-    stop(&home, &mut reopened);
+    for (phase, log_name) in [
+        ("revoke", "original.log"),
+        ("reopen", "recovered.log"),
+        ("confirm-replacement", "reopened.log"),
+    ] {
+        let session = uuid::Uuid::new_v4();
+        let log = root.path().join(log_name);
+        let mut command = daemon_command(&home, &workspace, &log, false);
+        command.arg("--session").arg(session.to_string());
+        let mut daemon = launch_command(command, &home, &log);
+        run_mount_client(&home, &workspace, phase, session);
+        if phase == "confirm-replacement" {
+            stop(&home, &mut daemon);
+        } else {
+            kill_owned_daemon(&home, &mut daemon);
+        }
+    }
 }
 
 async fn request_native_mount_envelope(
@@ -143,6 +152,7 @@ async fn request_native_mount_envelope(
         .unwrap();
     assert_eq!(frame["topic"], topic.as_str());
     assert_eq!(frame["principal"], owner.as_str());
+    assert_eq!(frame["source_id"], std::env::var(REPLY_SOURCE).unwrap());
     assert!(
         frame["request_owner"].as_str().is_some(),
         "native management reply must carry its captured request owner"
@@ -217,7 +227,7 @@ async fn assert_native_retired_mount_envelopes(owner: &PrincipalId, mount_id: St
     }
 }
 
-fn run_mount_client(home: &AstridHome, workspace: &Path, phase: &str) {
+fn run_mount_client(home: &AstridHome, workspace: &Path, phase: &str, source: uuid::Uuid) {
     let child = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
@@ -228,6 +238,7 @@ fn run_mount_client(home: &AstridHome, workspace: &Path, phase: &str) {
         .env("ASTRID_HOME", home.root())
         .env_remove("ASTRID_RUN_DIR")
         .env(PHASE, phase)
+        .env(REPLY_SOURCE, source.to_string())
         .output()
         .unwrap();
     assert!(
