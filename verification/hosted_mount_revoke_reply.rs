@@ -828,7 +828,9 @@ fn replacements_after_correlated_revoke<'request, 'wire, Payload, Bus, Receipt, 
     serialize: &Serialize, send: &Send, notify: &Notify,
     decoded_bytes: Ghost<&'wire [u8]>, decoded_topic: Ghost<&'wire str>,
     echoed: Ghost<Option<&'wire str>>, request_id: &str, decode: &Decode,
-    retired_sequence: u64, recovered_floor: u64, admissions: &[(u64, u128, u64, bool)],
+    retired_sequence: u64, recovered_floor: u64,
+    watermark_history: Ghost<Seq<(u64, u64)>>, watermark_indices: Ghost<(int, int)>,
+    admissions: &[(u64, u128, u64, bool)],
     recovered: &crate::hosted_recovered_roots::Loaded<u64>, system: u64,
     namespace: u64, component: crate::ObjectId, read: Read,
     first_allocation: u64, first_pending: bool, registry_check: Result<(), u8>,
@@ -876,7 +878,13 @@ fn replacements_after_correlated_revoke<'request, 'wire, Payload, Bus, Receipt, 
         decoded_topic@@ == "astrid.v1.admin.response.storage.mount.revoke"@,
         echoed@ matches Some(id) && id@ == request_id@,
         decode.ensures((decoded_bytes@,), Ok((decoded_topic@, echoed@, Ok(acknowledged)))),
-        retired_sequence <= recovered_floor,
+        0 <= watermark_indices@.0 <= watermark_indices@.1 < watermark_history@.len(),
+        watermark_history@[watermark_indices@.0] == (namespace, retired_sequence),
+        watermark_history@[watermark_indices@.1] == (namespace, recovered_floor),
+        forall|i: int| 0 <= i < watermark_history@.len() - 1 ==> {
+            &&& (#[trigger] watermark_history@[i]).0 == watermark_history@[i + 1].0
+            &&& watermark_history@[i].1 <= watermark_history@[i + 1].1
+        },
         (acknowledged & 0x3fff_ffff_ffff_ffff) | (((acknowledged >> 64) & 3) << 62)
             == retired_sequence as u128,
         forall|i: int| 0 <= i < admissions.len() ==>
@@ -884,7 +892,7 @@ fn replacements_after_correlated_revoke<'request, 'wire, Payload, Bus, Receipt, 
                 | (((admissions@[i].1 >> 64) & 3) << 62)) == admissions@[i].0 as u128,
     ensures out matches Ok((first, consumed, floor_after_reservation, managed, revoked, committed)) ==>
         consumed <= admissions.len()
-        && floor_after_reservation >= recovered_floor
+        && floor_after_reservation >= recovered_floor >= retired_sequence
         && (first.is_some() ==> committed@)
         && (committed@ ==> floor_after_reservation == (observed_row.1 + 1) as u64)
         && (!committed@ ==> floor_after_reservation == recovered_floor),
@@ -906,7 +914,10 @@ fn replacements_after_correlated_revoke<'request, 'wire, Payload, Bus, Receipt, 
         recovered, system, namespace, recovered_floor, component, 1u8, 2u8, read,
         root, committed_row, arena,
     )?;
-    let (mut live, installed_floor) = crate::hosted_mount_id_history::install_cold_mount_table(floor);
+    let retained_floor = crate::hosted_mount_generation::recover_mount_sequence_from_history(
+        namespace, retired_sequence, floor, watermark_history, watermark_indices,
+    );
+    let (mut live, installed_floor) = crate::hosted_mount_id_history::install_cold_mount_table(retained_floor);
     registry_check?;
     let installed = crate::hosted_mount_generation::RecoveredMountFloor {
         namespace, sequence: installed_floor,

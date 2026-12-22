@@ -404,6 +404,15 @@ def defects():
         ),
     )
     yield (
+        "replacement boot floor comes from the retired sequence instead of recovered history",
+        Path("verification/hosted_mount_revoke_reply.rs"),
+        lambda text: replace_once(
+            text,
+            "install_cold_mount_table(retained_floor)",
+            "install_cold_mount_table(retired_sequence)",
+        ),
+    )
+    yield (
         "native revoke serializer receives an envelope without its request ID",
         Path("verification/hosted_mount_revoke_reply.rs"),
         lambda text: replace_once(
