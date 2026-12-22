@@ -80,6 +80,8 @@ fn boot_watermark_after_checkpoint_cut<P:Ord,E,D,C,H>(
             && root==recovered@[*owner].0 && ns==namespace && minimum<=sequence
             && root==(if accepted_end==publication.publication_address().1 {prior} else {replacement})
             && crate::mount_watermark_codec::decoded_mount_watermark(folded)==Some((ns,sequence)),
+        out matches Ok((root,_)) ==> (point matches Ok((Some(at),Some(bytes)))
+            && at==root && bytes@==folded),
         !recovered@.contains_key(*owner) ==> out==Err(mismatch),
         accepted_end==publication.publication_address().1 && recovered@.contains_key(*owner)
             && recovered@[*owner].0!=prior ==> out==Err(mismatch),
@@ -152,7 +154,10 @@ fn recover_checkpoint_publication_prefix<R,M,P:Ord,D,C,H>(
         forall|p:&P| #[trigger] recode.requires((p,)),
         forall|n:u64,b:&[u8]| #[trigger] hash.requires((crate::arena_frame::ROOT_MAGIC,n,b)),
     ensures
-        out matches Ok((table,accepted_end)) ==> protected<=accepted_end<=end
+        out matches Ok((table,accepted_end)) ==> vstd::std_specs::btree::btree_map_inv(&table)
+            && final(media).syncs_file()==old(media).syncs_file()
+            && (accepted_end==end ==> *final(media)==*old(media))
+            && protected<=accepted_end<=end
             && final(media).bytes()==old(reader).image().take(accepted_end as int)
             && crate::hosted_journal_scan::recovered(
                 table@,final(media).bytes(),accepted_end,limit,scheme,decode,recode,hash)
@@ -189,6 +194,82 @@ fn recover_checkpoint_publication_prefix<R,M,P:Ord,D,C,H>(
         }
     }
     Ok(recovered)
+}
+
+/// Recover the file-backed journal before reading a watermark. A failed
+/// recovery cannot call the reader, and only the recovered owner is sampled.
+#[verifier::spinoff_prover]
+fn recover_file_and_read_checkpoint_watermark<R,M,P:Ord,E,D,C,H,Read>(
+    reader:&mut R,media:&mut M,end:u64,protected:u64,limit:u64,
+    scheme:root_wire::Scheme,decode:D,recode:C,hash:H,
+    owner:&P,prior:RootState,replacement:RootState,read:Read,
+    unavailable:E,mismatch:E,malformed:E,
+    Ghost(written):Ghost<Seq<u8>>,Ghost(row):Ghost<crate::hosted_cold_journal::Row<P>>,
+    Ghost(prefix):Ghost<Seq<Call>>,Ghost(values):Ghost<Map<RootState,Seq<u8>>>,
+    Ghost(folded):Ghost<Seq<u8>>,namespace:u64,minimum:u64,
+) -> (out:Result<(RootState,(u64,u64)),E>)
+    where R:crate::frame_repair::FrameReader,M:crate::frame_repair::Medium,E:Copy,
+        D:Fn(&[u8])->Option<P>+Copy,C:Fn(&P)->Vec<u8>+Copy,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
+        Read:FnOnce(RootState)->Result<(Option<RootState>,Option<Vec<u8>>),E>,
+    requires old(reader).target()==old(media).target(),old(reader).image()==old(media).bytes(),
+        old(reader).position()==0,protected<=end==old(reader).image().len(),
+        old(media).syncs_file(),old(media).bytes()==old(media).durable(),
+        protected==row.publication_address().1,
+        row.frames(written,scheme,limit,hash),row.binding()==(*owner,Some(prior),replacement),
+        end<=written.len(),end<=row.publication_end(),
+        old(reader).image()==written.take(end as int),
+        frame_scan::traversed(prefix,0,protected as int,old(reader).image().take(protected as int),
+            crate::arena_frame::ROOT_MAGIC,crate::arena_frame::FRAME_VERSION,limit,hash),
+        vstd::laws_cmp::obeys_cmp::<P>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<P>(),
+        forall|b:&[u8]| #[trigger] decode.requires((b,)),
+        forall|p:&P| #[trigger] recode.requires((p,)),
+        forall|b:&[u8],p:Option<P>| b@==row.publication_address().0
+            && #[trigger] decode.ensures((b,),p) ==> p==Some(*owner),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((crate::arena_frame::ROOT_MAGIC,n,b)),
+        forall|root:RootState| #[trigger] read.requires((root,)),
+        forall|root:RootState,witness:RootState,bytes:Vec<u8>|
+            #[trigger] read.ensures((root,),Ok((Some(witness),Some(bytes))))
+            && (witness==prior || witness==replacement) ==> bytes@==values[witness],
+        values.get(prior)==Some(folded),values.get(replacement)==Some(folded),
+        crate::mount_watermark_codec::decoded_mount_watermark(folded) matches Some((ns,sequence))
+            && ns==namespace && minimum<=sequence,
+    ensures out matches Ok((root,(ns,sequence))) ==> {
+        let stable=final(media).bytes();
+        &&& stable==final(media).durable()
+        &&& final(media).target()==old(media).target()
+        &&& ns==namespace && minimum<=sequence
+        &&& crate::mount_watermark_codec::decoded_mount_watermark(folded)==Some((ns,sequence))
+        &&& (stable.len()==protected && root==prior
+            || stable.len()==row.publication_end() && root==replacement)
+        &&& exists|bytes:Vec<u8>| #[trigger] read.ensures((root,),Ok((Some(root),Some(bytes))))
+            && bytes@==folded
+    },
+{
+    let recovered=recover_checkpoint_publication_prefix(
+        reader,media,end,protected,limit,scheme,decode,recode,hash,
+        Ghost(written),Ghost(row),Ghost(prefix),
+    );
+    let (table,accepted_end)=match recovered {
+        Ok(result)=>result,
+        Err(())=>return Err(unavailable),
+    };
+    let selected=table.get(owner).ok_or(mismatch)?.0;
+    let point=read(selected);
+    let floor=boot_watermark_after_checkpoint_cut(
+        owner,prior,replacement,&table,point,mismatch,malformed,
+        Ghost(media.bytes()),accepted_end,protected,limit,scheme,decode,recode,hash,
+        Ghost(values),Ghost(folded),Ghost(row),Ghost(prefix),namespace,minimum,
+    )?;
+    proof {
+        let (root,_)=floor;
+        assert(root==selected);
+        assert(point is Ok);
+        let (at,bytes)=point->Ok_0;
+        assert(at==Some(root));
+        assert(bytes is Some);
+        assert(read.ensures((root,),Ok((Some(root),Some(bytes->Some_0)))));
+    }
+    Ok(floor)
 }
 
 /// For an arbitrary byte prefix of the prepared final frame, successful
