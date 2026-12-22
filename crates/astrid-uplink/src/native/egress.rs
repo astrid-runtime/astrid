@@ -369,11 +369,10 @@ impl Registry {
         // is intentionally not the local wire shape). The fixed overhead
         // conservatively covers topic, principal, source UUID, and JSON
         // field syntax.
-        let payload_bytes = message
-            .payload
-            .to_guest_bytes()
-            .ok()
-            .map(|bytes| bytes.len());
+        let payload_bytes = super::delivery_queue::measure_payload(
+            &message.payload,
+            astrid_types::ipc::IpcPayload::to_guest_bytes,
+        );
         let event_bytes = frame_charge(
             payload_bytes,
             message.topic.as_str().len(),

@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "native queue measurement reports an empty serialized payload",
+            Path("crates/astrid-uplink/src/native/delivery_queue.rs"),
+            lambda text: replace_once(
+                text,
+                "            let length = bytes.len();",
+                "            let length = 0;",
+            ),
+        ),
+        (
             "restart delivery omits the authenticated principal binding",
             Path("verification/hosted_mount_restart_wire.rs"),
             lambda text: replace_once(

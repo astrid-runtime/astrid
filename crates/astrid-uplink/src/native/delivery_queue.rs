@@ -5,6 +5,36 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Measure the exact payload the native queue will retain.
+pub(super) fn measure_payload<Payload,Error,Encode>(
+    payload: &Payload, encode: Encode,
+) -> (length: Option<usize>)
+    where Encode: FnOnce(&Payload) -> Result<Vec<u8>,Error>,
+    requires encode.requires((payload,)),
+    ensures length matches Some(count) ==> exists|bytes: Vec<u8>|
+            #[trigger] encode.ensures((payload,),Ok(bytes)) && count == bytes.len(),
+        length.is_none() ==> exists|err: Error| #[trigger] encode.ensures((payload,),Err(err)),
+{
+    match encode(payload) {
+        Ok(bytes) => {
+            let length = bytes.len();
+            proof {
+                assert(exists|value: Vec<u8>| #[trigger] encode.ensures((payload,),Ok(value))
+                    && length == value.len()) by { assert(encode.ensures((payload,),Ok(bytes))); }
+            }
+            Some(length)
+        },
+        Err(_error) => {
+            proof {
+                assert(exists|err: Error| #[trigger] encode.ensures((payload,),Err(err))) by {
+                    assert(encode.ensures((payload,),Err(_error)));
+                }
+            }
+            None
+        },
+    }
+}
+
 /// Charge the serialized payload and the envelope fields retained by egress.
 pub(super) open spec fn estimated_charge(payload: Option<usize>, topic: usize, principal: usize) -> int {
     match payload {

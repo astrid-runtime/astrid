@@ -227,7 +227,7 @@ pub(crate) fn write_and_read_restart_reply<'a,Payload,Bus,Guard,Receipt,Send,Obs
 
 
 // Match the terminal refusal to the wire event before any transport operation.
-pub(crate) fn deliver_selected_restart_refusal<'a,Payload,Error,Serialize,Bus,Guard,Receipt,Send,Observe,Match,Encode,Decode>(
+pub(crate) fn deliver_selected_restart_refusal<'a,Payload,Error,Serialize,Bus,Guard,Receipt,Send,Observe,Match,Encode,Measure,Decode>(
     bus: &Bus, reply: RestartTerminalReply, route: (Option<u64>,u64,bool,Option<Guard>,u64),
     Ghost(decoded): Ghost<Result<(RestartMountOperation,u128,Option<&str>),u8>>, Ghost(denied): Ghost<u8>,
     serialize: Serialize, send: Send, observe: Observe, matches: Match, socket_owner: u128,
@@ -236,7 +236,7 @@ pub(crate) fn deliver_selected_restart_refusal<'a,Payload,Error,Serialize,Bus,Gu
     queue: &mut crate::native_delivery_queue::DeliveryQueue<RestartBusEvent<Payload>>,
     registered_writer: crate::native_delivery_queue::Writer<'_>,
     handshake_writer: crate::native_delivery_queue::Writer<'_>,
-    ahead: usize, payload_len: Option<usize>, slots: usize, budget: usize, schedule: &[bool],
+    ahead: usize, measure: Measure, slots: usize, budget: usize, schedule: &[bool],
     arrivals: Vec<(RestartBusEvent<Payload>,usize,bool)>, encode: Encode,
     writes: &[reply_delivery::MountWritePoll], flushes: &[reply_delivery::MountFlushPoll],
     client_frame: &'a [u8], limit: usize, chunks: &[&[u8]], expected_id: &str, decode: Decode,
@@ -246,12 +246,14 @@ pub(crate) fn deliver_selected_restart_refusal<'a,Payload,Error,Serialize,Bus,Gu
         Match: FnOnce(&RestartBusEvent<Payload>) -> bool,
         Encode: FnOnce(&RestartBusEvent<Payload>) -> Option<Vec<u8>>,
         Serialize: FnOnce((Option<String>,Result<u64,u8>,Option<()>)) -> Result<Payload,Error>,
+        Measure: FnOnce(&Payload) -> Result<Vec<u8>,u8>,
         Decode: FnOnce(&'a [u8]) -> Result<(&'a str,Option<&'a str>,u8),()>,
     requires restart_reply_for(decoded,denied,reply),
         decoded matches Ok((_,_,Some(id))) && id@ == expected_id@,
         serialize.requires((reply.1,)), old(queue).contents().len() == ahead,
         forall|queued: RestartBusEvent<Payload>| send.requires((bus,queued)),
         forall|queued: &RestartBusEvent<Payload>| encode.requires((queued,)),
+        forall|payload: &Payload| measure.requires((payload,)),
         forall|body: &'a [u8]| decode.requires((body,)),
         forall|queued: RestartBusEvent<Payload>,receipt: &Receipt|
             #[trigger] send.ensures((bus,queued),*receipt) ==> observe.requires((receipt,)),
@@ -271,6 +273,7 @@ pub(crate) fn deliver_selected_restart_refusal<'a,Payload,Error,Serialize,Bus,Gu
 {
     let (topic,envelope,recipient) = reply;
     let payload = serialize(envelope).ok()?;
+    let payload_len = crate::native_delivery_queue::measure_payload(&payload,measure);
     let (mut owner,mut uid) = (None,None);
     crate::hosted_broker_reply::reply_recipient::stamp_reply_recipient(&mut owner,&mut uid,recipient);
     let expected_topic = topic.as_str();
@@ -296,7 +299,7 @@ pub(crate) fn deliver_selected_restart_refusal<'a,Payload,Error,Serialize,Bus,Gu
 
 
 // The fresh registry and native client use the exact lease from confirmed retirement.
-pub(crate) fn deliver_first_lookup_after_restart<'a,T,Select,Wait,H,Capture,Root,Read,Payload,Error,Serialize,Bus,Guard,Receipt,Send,Observe,Match,Object,Build,WireSerialize,Decode>(
+pub(crate) fn deliver_first_lookup_after_restart<'a,T,Select,Wait,H,Capture,Root,Read,Payload,Error,Serialize,Bus,Guard,Receipt,Send,Observe,Match,Object,Build,WireSerialize,Measure,Decode>(
     next: Option<T>, transport: &mut Option<(u64,u64)>, lease: &u64,
     select: Select, wait: Wait, old_id: u128, endpoint_matches: bool,
     callbacks: &crate::runtime_work_state::State, connections: &crate::runtime_work_state::State,
@@ -315,7 +318,7 @@ pub(crate) fn deliver_first_lookup_after_restart<'a,T,Select,Wait,H,Capture,Root
     queue: &mut crate::native_delivery_queue::DeliveryQueue<RestartBusEvent<Payload>>,
     registered_writer: crate::native_delivery_queue::Writer<'_>,
     handshake_writer: crate::native_delivery_queue::Writer<'_>,
-    ahead: usize, payload_len: Option<usize>, slots: usize, budget: usize, schedule: &[bool],
+    ahead: usize, measure: Measure, slots: usize, budget: usize, schedule: &[bool],
     arrivals: Vec<(RestartBusEvent<Payload>,usize,bool)>, source: u128, principal: Option<&str>,
     build: Build, wire_serialize: WireSerialize,
     writes: &[reply_delivery::MountWritePoll], flushes: &[reply_delivery::MountFlushPoll],
@@ -327,6 +330,7 @@ pub(crate) fn deliver_first_lookup_after_restart<'a,T,Select,Wait,H,Capture,Root
         Build: FnOnce(&str,&Payload,u128,Option<&str>,Option<u128>) -> Object,
         WireSerialize: FnOnce(Object) -> Result<Vec<u8>,u8>,
         Serialize: FnOnce((Option<String>,Result<u64,u8>,Option<()>)) -> Result<Payload,Error>,
+        Measure: FnOnce(&Payload) -> Result<Vec<u8>,u8>,
         Decode: FnOnce(&'a [u8]) -> Result<(&'a str,Option<&'a str>,u8),()>,
         Select: FnOnce(&u64) -> u64, Wait: FnOnce(u64) -> Result<(),()>,
         Capture: FnOnce(u64) -> Result<H,u8>, Root: FnOnce(&H) -> Option<crate::RootState>,
@@ -352,6 +356,7 @@ pub(crate) fn deliver_first_lookup_after_restart<'a,T,Select,Wait,H,Capture,Root
         forall|queued: RestartBusEvent<Payload>| send.requires((bus,queued)),
         forall|topic: &str,payload: &Payload,owner: Option<u128>| build.requires((topic,payload,source,principal,owner)),
         forall|object: Object| wire_serialize.requires((object,)),
+        forall|payload: &Payload| measure.requires((payload,)),
         forall|body: &'a [u8]| decode.requires((body,)),
         forall|queued: RestartBusEvent<Payload>,receipt: &Receipt|
             #[trigger] send.ensures((bus,queued),*receipt) ==> observe.requires((receipt,)),
@@ -423,7 +428,7 @@ pub(crate) fn deliver_first_lookup_after_restart<'a,T,Select,Wait,H,Capture,Root
     let reason = deliver_selected_restart_refusal(
         bus,reply,route,Ghost(admission.decoded_mount),Ghost(admission.denied),
         serialize,send,observe,matches,socket_owner,captured_uid,selection_uid,dequeue_uid,
-        current_uid,require_uid,queue,registered_writer,handshake_writer,ahead,payload_len,slots,budget,schedule,arrivals,encode,
+        current_uid,require_uid,queue,registered_writer,handshake_writer,ahead,measure,slots,budget,schedule,arrivals,encode,
         writes,flushes,client_frame,limit,chunks,expected_id,decode,
     );
     Ok(reason)
