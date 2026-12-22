@@ -125,8 +125,12 @@ pub(crate) fn read_flushed_restart_reply<'a,Body,Decode>(
     if consumed != frame.len() || body != written.0.as_slice() { return None; }
     assert(body@ =~= written.0@);
     let body = reply_delivery::complete_mount_reply_read(body,written.0.len(),chunks)?;
-    let (topic,id,reply) = crate::native_admin_reply::decode_frame(body,decode).ok()?;
-    if topic != expected_topic { return None; }
+    let parsed = crate::native_admin_reply::decode_frame(body,decode).ok()?;
+    let (topic,id,reply) = parsed;
+    let payload = crate::native_admin_reply::matching_payload(
+        expected_topic,Some(topic),Some((id,reply)),
+    )?;
+    assert(payload == (id,reply));
     let project = |response: (Option<&'a str>,Body)| -> (fields: (Option<&'a str>,Body))
         ensures fields == response,
     { response };
@@ -134,7 +138,7 @@ pub(crate) fn read_flushed_restart_reply<'a,Body,Decode>(
         ensures out == Ok(payload),
     { Ok(payload) };
     let (echoed,decoded) = crate::native_admin_reply::decode_payload_parts(
-        (id,reply),None,parse,project,
+        payload,None,parse,project,
     ).ok()?;
     proof {
         let response = choose|response: (Option<&'a str>,Body)|

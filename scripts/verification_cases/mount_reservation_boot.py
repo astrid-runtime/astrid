@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart reply admits payload from a different response topic",
+            Path("verification/hosted_mount_restart_wire.rs"),
+            lambda text: replace_once(
+                text,
+                "        expected_topic,Some(topic),Some((id,reply)),",
+                "        topic,Some(topic),Some((id,reply)),",
+            ),
+        ),
+        (
             "restart raw-frame read exceeds the production receive limit",
             Path("verification/hosted_mount_restart_wire.rs"),
             lambda text: replace_once(
