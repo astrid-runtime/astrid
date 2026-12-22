@@ -170,31 +170,44 @@ where
         group_publication::publish(
             prepared,
             (writer, Vec::with_capacity(prepared.len())),
-            |(writer, mut commits), action| -> Result<_, DurableError> {
-                match action {
-                    Action::Begin => {
-                        let sequence = writer.next_sequence().map_err(wal_durable_error)?;
-                        writer.begin(sequence, None).map_err(wal_durable_error)?;
+            |(writer, commits), action| {
+                group_publication::write_action(
+                    writer,
+                    commits,
+                    action,
+                    |writer, action| {
+                        match action {
+                            Action::Begin => {
+                                let sequence = writer.next_sequence().map_err(wal_durable_error)?;
+                                writer.begin(sequence, None).map_err(wal_durable_error)?;
+                            },
+                            Action::Objects { first, frames } => {
+                                let staged_rows = if first { staged } else { &empty };
+                                self.append_wal_rows(writer, staged_rows, frames)?;
+                            },
+                            Action::Root(entry) => {
+                                entry
+                                    .prepared
+                                    .root
+                                    .write_wal(|owner, expected, replacement, journal| {
+                                        writer.append_prepared_root(
+                                            owner,
+                                            expected,
+                                            replacement,
+                                            journal,
+                                        )
+                                    })
+                                    .map_err(wal_durable_error)?;
+                            },
+                            Action::Commit => unreachable!("commit is handled by the group writer"),
+                        }
+                        Ok(writer)
                     },
-                    Action::Objects { first, frames } => {
-                        let staged_rows = if first { staged } else { &empty };
-                        self.append_wal_rows(writer, staged_rows, frames)?;
+                    |writer| {
+                        let descriptor = writer.finish_commit().map_err(wal_durable_error)?;
+                        Ok((writer, descriptor))
                     },
-                    Action::Root(entry) => {
-                        entry
-                            .prepared
-                            .root
-                            .write_wal(|owner, expected, replacement, journal| {
-                                writer.append_prepared_root(owner, expected, replacement, journal)
-                            })
-                            .map_err(wal_durable_error)?;
-                    },
-                    Action::Commit => {
-                        group_publication::record_commit(&mut commits, || writer.finish_commit())
-                            .map_err(wal_durable_error)?;
-                    },
-                }
-                Ok((writer, commits))
+                )
             },
             |(writer, commits)| {
                 let started = Instant::now();

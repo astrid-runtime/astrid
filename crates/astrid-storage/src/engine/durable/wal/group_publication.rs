@@ -113,21 +113,32 @@ fn step<'a,T,F,S,E,W:Fn(S,Action<'a,T,F>)->Result<S,E>>(write:&W,state:S,action:
     result
 }
 
-/// Keep the descriptor returned by the writer at the next batch position.
-pub(crate) fn record_commit<D,E,F:FnOnce()->Result<D,E>>(commits:&mut Vec<D>,finish:F)
-    -> (out:Result<(),E>)
-    requires finish.requires(()),
-    ensures match out {
-        Ok(())=>final(commits).len()==old(commits).len()+1
-            && final(commits)@.drop_last()==old(commits)@
-            && finish.ensures((),Ok(final(commits)@.last())),
-        Err(error)=>final(commits)@==old(commits)@ && finish.ensures((),Err(error)),
+/// Advance the writer and collect output only at a successful commit action.
+pub(crate) fn write_action<'a,T,F,S,D,E,W,C>(
+    state:S,mut commits:Vec<D>,action:Action<'a,T,F>,write:W,finish:C,
+) -> (out:Result<(S,Vec<D>),E>)
+    where W:FnOnce(S,Action<'a,T,F>)->Result<S,E>,
+        C:FnOnce(S)->Result<(S,D),E>,
+    requires write.requires((state,action)),finish.requires((state,)),
+    ensures out matches Ok((next,written)) ==> {
+        if action is Commit {
+            written.len()==commits.len()+1 && written@.drop_last()==commits@
+                && finish.ensures((state,),Ok((next,written@.last())))
+        } else {
+            written==commits && write.ensures((state,action),Ok(next))
+        }
     },
 {
-    let descriptor=finish()?;
-    commits.push(descriptor);
-    assert(commits@.drop_last() =~= old(commits)@);
-    Ok(())
+    match action {
+        Action::Commit => {
+            let (next,descriptor)=finish(state)?;
+            let ghost before=commits@;
+            commits.push(descriptor);
+            assert(commits@.drop_last() =~= before);
+            Ok((next,commits))
+        },
+        other => Ok((write(state,other)?,commits)),
+    }
 }
 
 pub(super) fn publish<'a,T,F,S,E,R,W:Fn(S,Action<'a,T,F>)->Result<S,E>,Sync:FnOnce(S)->Result<R,E>>(
