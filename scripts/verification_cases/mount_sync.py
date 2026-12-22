@@ -693,8 +693,10 @@ def consumer_defects():
         Path("verification/hosted_mount_sync_egress.rs"),
         lambda source: replace_once(
             source,
-            "    let Some(observed) = observed else { return (None, Ghost(None)); };",
-            "    let Some(mut observed) = observed else { return (None, Ghost(None)); };\n"
+            "    let Some(observed) = crate::bus_publication::matching_event(published, admit_to_registry)\n"
+            "        else { return (None, Ghost(None)); };",
+            "    let Some(mut observed) = crate::bus_publication::matching_event(published, admit_to_registry)\n"
+            "        else { return (None, Ghost(None)); };\n"
             "    observed.sequence ^= 1;",
         ),
         Path("verification/hosted_mount_sync_egress.rs"),
@@ -822,8 +824,8 @@ def consumer_defects():
         Path("verification/hosted_mount_sync_egress.rs"),
         lambda source: replace_once(
             source,
-            "notify.ensures((published, bus, receipt), ()), observe.requires((published, bus, receipt)),",
-            "observe.requires((published, bus, receipt)),",
+            "notify.ensures((&published, bus, receipt), ()), observe.requires((&published, bus, receipt)),",
+            "observe.requires((&published, bus, receipt)),",
         ),
         Path("verification/hosted_mount_sync_egress.rs"),
     )
