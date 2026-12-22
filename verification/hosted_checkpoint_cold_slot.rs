@@ -413,7 +413,7 @@ fn read_agreeing_replayed_checkpoint<P: Ord, B, V, E, F, K, L, Left, Right, Meas
 
 /// Both adapters must authenticate successful reads against this one
 /// recovered arena index. Agreement follows from those observations.
-proof fn retained_adapters_agree<P: Ord, E, F, K, L, Left, Right, CheckLeft, CheckRight>(
+pub(crate) proof fn retained_adapters_agree<P: Ord, E, F, K, L, Left, Right, CheckLeft, CheckRight>(
     recovered: &Loaded<P>, owner: &P, image: Seq<u8>, index: Map<ObjectId, ArenaLocation>,
     scheme: Scheme, version: ObjectFormatVersion,
     left: Left, right: Right, check_left: CheckLeft, check_right: CheckRight,

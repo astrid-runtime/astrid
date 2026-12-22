@@ -611,7 +611,7 @@ fn resolve_accounted_mount_slot<C,E,L,Chunk>(
 /// Consume the replay reader's successful certificate for the same owner
 /// and head as the collector. The resulting entry is the startup value.
 #[verifier::spinoff_prover]
-fn fold_system_watermark_after_projection<'a,P,S,B,V,E,Load,Measure,Start,Lookup,Value>(
+fn fold_system_watermark_after_projection<'a,P:Ord,S,B,V,E,K,Load,Measure,Start,Lookup,Value,Check>(
     entries:&mut std::collections::BTreeMap<Vec<u8>,crate::checkpoint_value::ValueSlot>,
     key:Vec<u8>,update:Option<Option<crate::checkpoint_value::ValueSlot>>,
     pair:&(crate::memo_projection::Projection<B>,V),owner:&'a P,head:crate::ObjectId,
@@ -620,17 +620,21 @@ fn fold_system_watermark_after_projection<'a,P,S,B,V,E,Load,Measure,Start,Lookup
     Ghost(checkpoint):Ghost<spec_fn(Option<crate::ObjectId>,Seq<u8>,Option<Vec<u8>>)->bool>,
     Ghost(collected):Ghost<Seq<crate::delta_chain::Step>>,
     Ghost(terminal):Ghost<Option<crate::ObjectId>>,Ghost(tree):Ghost<Option<crate::ObjectId>>,
+    recovered:&crate::hosted_recovered_roots::Loaded<P>,
+    Ghost(image):Ghost<Seq<u8>>,Ghost(index):Ghost<Map<crate::ObjectId,crate::ArenaLocation>>,
+    scheme:crate::root_wire::Scheme,version:crate::ObjectFormatVersion,Ghost(check):Ghost<Check>,
 )
     where Load:Fn(&P,crate::ObjectId)->Result<crate::delta_chain::Head,E>,
         Measure:FnOnce(&P,Option<crate::ObjectId>)->Result<crate::projection_recovery::Measured<B,V>,E>,
         Start:FnOnce(&'a P)->S,
         Lookup:Fn(S,Option<crate::ObjectId>,&Vec<u8>)->Result<(S,Option<Vec<u8>>),E>,
         Value:Fn(S,&crate::checkpoint_value::ValueSlot)->Result<(S,Vec<u8>),E>,
+        Check:Fn(&[u8])->Option<K>,
     requires
         crate::projection_recovery::recovered_batches(owner,head,load,measure,start,lookup,value,*pair),
         crate::checkpoint_fold::follows(owner,Some(head),collected,terminal,load),
         crate::checkpoint_fold::ends_at(owner,collected,terminal,tree,load),
-        crate::hosted_checkpoint_cold_slot::agreeing_reads(owner,load,load),
+        crate::hosted_checkpoint_compaction::recovered_kv_head(recovered,*owner,head),
         update.deep_view()==crate::checkpoint_fold::chain_slots(collected).get(key@),
         forall|s:S,tree:Option<crate::ObjectId>,address:&Vec<u8>,next:S,bytes:Option<Vec<u8>>|
             #[trigger] lookup.ensures((s,tree,address),Ok((next,bytes))) ==> checkpoint(tree,address@,bytes),
@@ -638,13 +642,15 @@ fn fold_system_watermark_after_projection<'a,P,S,B,V,E,Load,Measure,Start,Lookup
             #[trigger] value.ensures((s,slot),Ok((next,bytes))) ==> inline_replay_bytes(*slot,bytes),
         forall|owner_ref:&P,id:crate::ObjectId,decoded:crate::delta_chain::Head|
             #[trigger] load.ensures((owner_ref,id),Ok(decoded))
-                ==> crate::hosted_checkpoint_compaction::ordered_decoded_delta(decoded),
+                ==> crate::hosted_checkpoint_compaction::authenticated_head(
+                    recovered,image,index,scheme,id,version,check,decoded),
         update.deep_view() matches Some(Some(slot)) ==> slot is Ok,
         vstd::std_specs::btree::btree_map_inv(old(entries)),
         vstd::laws_cmp::obeys_cmp::<Vec<u8>>(),vstd::laws_cmp::obeys_cmp_deep_eq::<Vec<u8>>(),
         key@==crate::hosted_mount_generation::mount_watermark_address(),
         old(entries).deep_view().get(key@)==match base { Some(bytes)=>Some(Ok(bytes)),None=>None },
-    ensures final(entries).deep_view().get(key@)==match
+    ensures crate::hosted_checkpoint_compaction::recovered_kv_head(recovered,*owner,head),
+        final(entries).deep_view().get(key@)==match
         crate::hosted_mount_generation::projected_watermark(&pair.0.overlay,base) {
             Some(bytes)=>Some(Ok(bytes)),None=>None,
         },
@@ -657,6 +663,12 @@ fn fold_system_watermark_after_projection<'a,P,S,B,V,E,Load,Measure,Start,Lookup
             && #[trigger] measure.ensures((owner,chain.tree),Ok(measured))
             && #[trigger] crate::projection_recovery::chain_batches(owner,head,chain,measured,start,lookup,value,history,*pair);
     proof {
+        crate::hosted_checkpoint_cold_slot::retained_adapters_agree(
+            recovered,owner,image,index,scheme,version,load,load,check,check,
+        );
+        crate::hosted_checkpoint_compaction::retained_decoder_orders_deltas(
+            recovered,image,index,scheme,version,check,load,
+        );
         crate::hosted_checkpoint_cold_slot::collected_slot_for_projection(
             owner,head,tree,collected,terminal,load,key@,
         );
