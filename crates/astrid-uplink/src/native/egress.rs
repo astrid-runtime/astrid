@@ -232,11 +232,12 @@ impl ClientQueue {
         }
         // Mount administration is independently bound to the connection.
         // An active chat turn must not affect who receives these replies.
-        if super::topic_policy::requires_mount_reply_publisher(message.topic.as_str().as_bytes()) {
-            return super::recipient::management_owner(
-                message.request_owner.map(RequestOwnerId::as_u128),
-                self.queue.owner.as_u128(),
-            );
+        if let Some(allowed) = super::topic_policy::mount_reply_owner(
+            message.topic.as_str().as_bytes(),
+            message.request_owner.map(RequestOwnerId::as_u128),
+            self.queue.owner.as_u128(),
+        ) {
+            return allowed;
         }
         super::recipient::connection_or_turn_owner(
             message,

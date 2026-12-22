@@ -156,8 +156,8 @@ def defects():
             Path("verification/hosted_mount_profile_invalidation.rs"),
             lambda text: replace_once(
                 text,
-                "if admitted.is_none() || !crate::native_recipient::management_owner(event.body.2.0,socket_owner) {",
-                "if admitted.is_none() {",
+                "|| crate::native_topic_policy::mount_reply_owner(topic.as_bytes(),event.body.2.0,socket_owner) != Some(true)",
+                "|| false",
             ),
         ),
         (

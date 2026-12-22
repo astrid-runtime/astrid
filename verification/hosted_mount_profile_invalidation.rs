@@ -581,7 +581,9 @@ pub(crate) fn select_restart_reply_for_socket<Payload,Receipt,Observe,Match>(
             ).is_some()
         },
     );
-    if admitted.is_none() || !crate::native_recipient::management_owner(event.body.2.0,socket_owner) {
+    if admitted.is_none()
+        || crate::native_topic_policy::mount_reply_owner(topic.as_bytes(),event.body.2.0,socket_owner) != Some(true)
+    {
         return None;
     }
     if !crate::native_transport_identity::allows(captured_uid,live_uid,event.body.2.1.as_ref(),require_uid) {

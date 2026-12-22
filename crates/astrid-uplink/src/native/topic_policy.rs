@@ -82,6 +82,18 @@ pub(super) fn select_mount_reply<'a,E,Provenance>(
     Some(event)
 }
 
+/// Mount replies use the connection owner, regardless of any active turn.
+pub(super) fn mount_reply_owner(
+    topic: &[u8], stamp: Option<u128>, connection: u128,
+) -> (allowed: Option<bool>)
+    ensures allowed == if requires_mount_reply_publisher_spec(topic@) {
+        Some(stamp == Some(connection))
+    } else { None },
+{
+    if !requires_mount_reply_publisher(topic) { return None; }
+    Some(stamp == Some(connection))
+}
+
 /// Only chat stream frames may enter the wire-payload reconciliation path.
 pub(super) fn reconciles_stream(topic: &[u8]) -> (reconciles: bool)
     ensures reconciles == (topic@ == b"agent.v1.response"@ || topic@ == b"agent.v1.stream.delta"@),
