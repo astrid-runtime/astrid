@@ -112,7 +112,7 @@ where
     if let Some(checkpoint) = checkpoint {
         validation.publish_if_current(
             engine,
-            owner.clone(),
+            &owner,
             root,
             projection.clone(),
             Some(checkpoint),
@@ -160,7 +160,7 @@ where
     if let (Some(root), Some(checkpoint)) = (captured_root, checkpoint) {
         validation.publish_if_current(
             engine,
-            owner.clone(),
+            owner,
             root,
             decoded.clone(),
             Some(checkpoint),

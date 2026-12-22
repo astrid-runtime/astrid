@@ -62,6 +62,10 @@ impl MemoEpoch {
         requires sample.requires((owner,)), publish.requires((owner,value)),
         ensures published ==> self.value() < u64::MAX && self.value() == observed.value()
             && sample.ensures((owner,),Ok(expected)) && publish.ensures((owner,value),()),
+            !published && self.value() < u64::MAX && self.value() == observed.value() ==>
+                (exists|observed_root:Option<RootState>| observed_root != expected
+                    && #[trigger] sample.ensures((owner,),Ok(observed_root)))
+                || (exists|error:E| #[trigger] sample.ensures((owner,),Err(error))),
     {
         if !self.admits_root(observed,owner,expected,sample) { return false; }
         publish(owner,value);

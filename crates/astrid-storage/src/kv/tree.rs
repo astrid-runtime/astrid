@@ -155,7 +155,7 @@ impl<P: Clone + Ord> KvValidationCache<P> {
     fn publish_if_current<E: KvProjectionEngine<P>>(
         &self,
         engine: &E,
-        owner: P,
+        owner: &P,
         expected: RootState,
         projection: Projection,
         checkpoint: Option<TreeValidation>,
@@ -171,17 +171,21 @@ impl<P: Clone + Ord> KvValidationCache<P> {
         // Order every cache publisher and check currency inside that guard.
         // Never hold it across graph validation or an authoritative commit.
         let mut projections = self.projections.lock();
-        if !epoch.admits_root(self.memo_epoch(), &owner, Some(expected), |principal| {
-            engine.current_kv_root(principal)
-        }) {
-            return;
-        }
-        // Nested cache order is projections -> trees. The engine root method
-        // has returned and released its own lock before either map is changed.
-        if let Some(checkpoint) = checkpoint {
-            self.trees.lock().insert(owner.clone(), checkpoint);
-        }
-        memo_projection::install(&mut projections, owner, projection);
+        epoch.publish_if_current(
+            self.memo_epoch(),
+            owner,
+            Some(expected),
+            projection,
+            |principal| engine.current_kv_root(principal),
+            |principal, projection| {
+                // Lock order is projections then trees. The root sampler has
+                // released the engine lock before either map is changed.
+                if let Some(checkpoint) = checkpoint {
+                    self.trees.lock().insert(principal.clone(), checkpoint);
+                }
+                memo_projection::install(&mut projections, principal.clone(), projection);
+            },
+        );
     }
 }
 
@@ -500,7 +504,7 @@ where
                         };
                         self.validation.publish_if_current(
                             self.engine.as_ref(),
-                            committed_owner,
+                            &committed_owner,
                             root,
                             validated_projection,
                             checkpoint,
@@ -620,7 +624,7 @@ where
                     commit_result::require_owner(&committed_owner, &owner)?;
                     self.validation.publish_if_current(
                         self.engine.as_ref(),
-                        committed_owner,
+                        &committed_owner,
                         root,
                         rebased,
                         Some(validation),
