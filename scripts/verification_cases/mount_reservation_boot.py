@@ -8,6 +8,24 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart dispatch reports successful work for an absent mount",
+            Path("verification/hosted_mount_registry.rs"),
+            lambda text: replace_once(
+                text,
+                "            Ok((watermark,entry,handler_result))",
+                "            Ok((watermark,entry,Ok(())))",
+            ),
+        ),
+        (
+            "restart dispatch loses the decoded mount operation",
+            Path("verification/hosted_mount_profile_invalidation.rs"),
+            lambda text: replace_once(
+                text,
+                "crate::admin_request_route::select(topic,canonical.as_str(),((operation,request),stamp,delivered))",
+                "crate::admin_request_route::select(topic,canonical.as_str(),((RestartMountOperation::Status,request),stamp,delivered))",
+            ),
+        ),
+        (
             "restart uses the status topic for a decoded sync operation",
             Path("verification/hosted_mount_profile_invalidation.rs"),
             lambda text: replace_once(
@@ -31,7 +49,7 @@ def defects():
             lambda text: replace_once(
                 text,
                 "    Ok((request,stamp,delivered))",
-                "    Ok((id,stamp,delivered))",
+                "    Ok(((RestartMountOperation::Status,id),stamp,delivered))",
             ),
         ),
         (
@@ -319,8 +337,8 @@ def defects():
             Path("verification/hosted_mount_profile_invalidation.rs"),
             lambda text: replace_once(
                 text,
-                "crate::admin_request_route::select(topic,canonical.as_str(),(request,stamp,delivered))",
-                "crate::admin_request_route::select(canonical.as_str(),canonical.as_str(),(request,stamp,delivered))",
+                "crate::admin_request_route::select(topic,canonical.as_str(),((operation,request),stamp,delivered))",
+                "crate::admin_request_route::select(canonical.as_str(),canonical.as_str(),((operation,request),stamp,delivered))",
             ),
         ),
         (
@@ -337,8 +355,8 @@ def defects():
             Path("verification/hosted_mount_registry.rs"),
             lambda text: replace_once(
                 text,
-                "            first_lookup_on_fresh_authority(selected,&mount_id)",
-                "            first_lookup_on_fresh_authority((selected.0,selected.1,None),&mount_id)",
+                "            let (watermark,entry) = first_lookup_on_fresh_authority(selected,&mount_id)?;",
+                "            let (watermark,entry) = first_lookup_on_fresh_authority((selected.0,selected.1,None),&mount_id)?;",
             ),
         ),
         (

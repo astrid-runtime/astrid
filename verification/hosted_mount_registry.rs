@@ -897,7 +897,7 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
     actual_topic: &str, expected_topic: &str, requested: u128, wrong_route: u8,
     session: RestartSession<'_>, sequence: u64, subscribed: bool,
     admission: &RestartMountAdmission<'_>,
-) -> (out: Result<(Option<(crate::RootState,(u64,u64))>,Option<u64>),u8>)
+) -> (out: Result<(Option<(crate::RootState,(u64,u64))>,Option<u64>,Result<(),u8>),u8>)
     where Capture: FnOnce(u64) -> Result<H,u8>,
         Root: FnOnce(&H) -> Option<crate::RootState>,
         Read: FnOnce(&H,&[u8]) -> Result<Option<Vec<u8>>,u8>,
@@ -916,7 +916,7 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
         recovery.is_ok() && (inspection is Err) ==> out == Err(inspection->Err_0),
         recovery matches Ok(store) && inspection.is_ok() && !store.roots@.contains_key(system)
             ==> out == Err(252u8),
-        out matches Ok((watermark,row)) ==> row.is_none() && inspection.is_ok() && listener.is_ok()
+        out matches Ok((watermark,row,handler)) ==> row.is_none() && handler == Err(admission.denied) && inspection.is_ok() && listener.is_ok()
             && claimed && configured.is_ok()
             && subscribed && !crate::admin_request_route::response_topic(vstd::utf8::encode_utf8(actual_topic@)) && actual_topic@ == expected_topic@ && (admission.decoded_mount matches Ok((op,id)) && id == *old_id && expected_topic@ == "astrid.v1.admin."@ + op.suffix())
             && admission.permits(session) && admission.publication.ready() && (admission.device_session.is_none() || admission.device_live_at_commit)
@@ -955,21 +955,23 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
     let (lookup,_) = ingress.start_on_bus(
         |_: &RecoveredAuthority| -> (bus: ()) ensures bus == (), {()},
         |selected: RecoveredAuthority, _: u64, _: (), _: ()|
-            -> (out: Result<(RecoveredWatermark,Option<u64>),u8>)
+            -> (out: Result<(RecoveredWatermark,Option<u64>,Result<(),u8>),u8>)
             requires selected == installed,
             ensures out.is_ok() == (subscribed && !crate::admin_request_route::response_topic(vstd::utf8::encode_utf8(actual_topic@)) && actual_topic@ == expected_topic@
                 && (admission.decoded_mount matches Ok((op,id)) && id == *old_id && expected_topic@ == "astrid.v1.admin."@ + op.suffix()) && admission.permits(session)
                 && admission.publication.ready() && (admission.device_session.is_none() || admission.device_live_at_commit)
                 && hosted_mount_profile_invalidation::restart_device_matches(session,admission.device_session)),
-                out.is_ok() ==> out == Ok((selected.2,None)),
+                out.is_ok() ==> out == Ok((selected.2,None,Err(admission.denied))),
         {
-            let Ok((mount_id,stamp,delivered)) = hosted_mount_profile_invalidation::route_retired_mount_event(
+            let Ok(((operation,mount_id),stamp,delivered)) = hosted_mount_profile_invalidation::route_retired_mount_event(
                 actual_topic,expected_topic,requested,&session,admission.device_session,sequence,subscribed,admission.device_live_at_commit,&admission.publication,admission.decoded_mount,wrong_route,
             ) else { return Err(wrong_route); };
             assert(stamp == session && delivered == sequence);
             if mount_id != *old_id { return Err(wrong_route); }
             admit_restart_mount(stamp,admission)?;
-            first_lookup_on_fresh_authority(selected,&mount_id)
+            let (watermark,entry) = first_lookup_on_fresh_authority(selected,&mount_id)?;
+            let handler_result = hosted_mount_profile_invalidation::refuse_decoded_mount(operation,Ok(entry),admission.denied);
+            Ok((watermark,entry,handler_result))
         },
     );
     lookup

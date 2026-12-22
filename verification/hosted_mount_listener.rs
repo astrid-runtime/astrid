@@ -330,7 +330,7 @@ fn refuse_confirmed_mount_after_joined_restart<T,H,Select,Wait,Capture,Root,Read
         callback_matches,connection_matches,refused,replaced,entries,registry,guard,
     )?;
     assert(retired == id && !retired_table@.contains_key(retired));
-    let (watermark,lookup) = crate::hosted_mount_registry::first_lookup_after_captured_restart(
+    let (watermark,lookup,_selected_handler) = crate::hosted_mount_registry::first_lookup_after_captured_restart(
         system,recovery,custody,home,inspection,listener,claimed,configured,no_listener,capture,root,read,&retired,
         actual_topic,expected_topic,requested,wrong_route,session,sequence,subscribed,admission,
     )?;
