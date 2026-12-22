@@ -464,6 +464,46 @@ proof fn canonical_images_after_interrupted_retirement<S,Seek>(
     assert(observed.resizes().last().0==0);
 }
 
+/// A refused truncation either stopped at the initial drain or reached the
+/// zero-length request with the matching canonical fold already durable.
+#[verifier::spinoff_prover]
+proof fn canonical_images_before_failed_truncation<S,Seek>(
+    initial:S,rewind:Seek,error:S::Error,
+)
+    where S:crate::group_frontier::ResizeWal,Seek:FnOnce(S)->Result<S,S::Error>,
+    requires retirement_refused(initial,rewind,crate::group_frontier::CheckpointError::Truncate(error)),
+    ensures exists|media:S| #[trigger] same_fold(initial,media) &&
+        media.canonical_stable().get(Target::Arena)==initial.canonical_pending().get(Target::Arena) &&
+        media.canonical_stable().get(Target::Roots)==initial.canonical_pending().get(Target::Roots) &&
+        (initial.canonical_pending().contains_key(Target::Representations) ==>
+            media.canonical_stable().get(Target::Representations)==initial.canonical_pending().get(Target::Representations)) &&
+        (media.drain_error(error) || exists|at_resize:S|
+            #[trigger] at_resize.resize_error(0,error)
+            && at_resize.wal_target()==initial.wal_target()
+            && at_resize.file_image()==initial.buffered_image()
+            && at_resize.canonical_stable().get(Target::Arena)==initial.canonical_pending().get(Target::Arena)
+            && at_resize.canonical_stable().get(Target::Roots)==initial.canonical_pending().get(Target::Roots)
+            && (initial.canonical_pending().contains_key(Target::Representations) ==>
+                at_resize.canonical_stable().get(Target::Representations)==initial.canonical_pending().get(Target::Representations))),
+{
+    let stage=crate::group_frontier::CheckpointError::Truncate(error);
+    let media=choose|media:S| same_fold(initial,media) &&
+        media.canonical_stable().get(Target::Roots)==initial.canonical_pending().get(Target::Roots) &&
+        media.canonical_stable().get(Target::Arena)==initial.canonical_pending().get(Target::Arena) &&
+        (initial.canonical_pending().contains_key(Target::Representations) ==>
+            media.canonical_stable().get(Target::Representations)==initial.canonical_pending().get(Target::Representations)) &&
+        #[trigger] stopped_retirement(media,rewind,stage);
+    reveal(stopped_retirement);
+    if !media.drain_error(error) {
+        let canonical=if media.volume_wal() {media.canonical_pending()} else {media.canonical_stable()};
+        let at_resize=choose|d:S| d.wal_target()==media.wal_target()
+            && d.file_image()==media.buffered_image() && d.canonical_stable()==canonical
+            && #[trigger] d.resize_error(0,error);
+        assert(at_resize.resize_error(0,error));
+        assert(at_resize.file_image()==initial.buffered_image());
+    }
+}
+
 /// Reopen the canonical targets after a completed retirement and carry their
 /// exact durable images to the restart consumer.
 #[verifier::spinoff_prover]
