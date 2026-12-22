@@ -126,11 +126,19 @@ fn boot_watermark_after_checkpoint_cut<P:Ord,E,D,C,H>(
 fn recover_checkpoint_publication_prefix<R,M,P:Ord,D,C,H>(
     reader:&mut R,media:&mut M,end:u64,protected:u64,limit:u64,
     scheme:root_wire::Scheme,decode:D,recode:C,hash:H,
+    Ghost(written):Ghost<Seq<u8>>,Ghost(row):Ghost<crate::hosted_cold_journal::Row<P>>,
+    Ghost(prefix):Ghost<Seq<Call>>,
 ) -> (out:Result<(std::collections::BTreeMap<P,(RootState,u64)>,u64),()>)
     where R:crate::frame_repair::FrameReader,M:crate::frame_repair::Medium,
         D:Fn(&[u8])->Option<P>+Copy,C:Fn(&P)->Vec<u8>+Copy,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
     requires old(reader).target()==old(media).target(),old(reader).image()==old(media).bytes(),
         old(reader).position()==0,protected<=end==old(reader).image().len(),
+        protected==row.publication_address().1,
+        row.frames(written,scheme,limit,hash),
+        end<=written.len(),end<=row.publication_end(),
+        old(reader).image()==written.take(end as int),
+        frame_scan::traversed(prefix,0,protected as int,old(reader).image().take(protected as int),
+            crate::arena_frame::ROOT_MAGIC,crate::arena_frame::FRAME_VERSION,limit,hash),
         vstd::laws_cmp::obeys_cmp::<P>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<P>(),
         forall|b:&[u8]| #[trigger] decode.requires((b,)),
         forall|p:&P| #[trigger] recode.requires((p,)),
@@ -141,15 +149,51 @@ fn recover_checkpoint_publication_prefix<R,M,P:Ord,D,C,H>(
             && crate::hosted_journal_scan::recovered(
                 table@,final(media).bytes(),accepted_end,limit,scheme,decode,recode,hash)
             && (accepted_end<end && final(media).syncs_file() ==> final(media).durable()==final(media).bytes()),
+        out matches Ok((_,accepted_end)) ==> accepted_end==protected || accepted_end==row.publication_end(),
         final(media).target()==old(reader).target(),
 {
-    match crate::hosted_journal_scan::recover_live(reader,media,end,protected,limit,scheme,decode,recode,hash) {
+    let ghost opened=reader.image();
+    let recovered=match crate::hosted_journal_scan::recover_live(reader,media,end,protected,limit,scheme,decode,recode,hash) {
         crate::hosted_journal_scan::Live::Complete(table) => {
             assert(media.bytes().take(end as int) =~= media.bytes());
-            Ok((table,end))
+            (table,end)
         },
-        crate::hosted_journal_scan::Live::Repaired(at,_,table) => Ok((table,at)),
-        _ => Err(()),
+        crate::hosted_journal_scan::Live::Repaired(at,_,table) => (table,at),
+        _ => return Err(()),
+    };
+    proof {
+        let (table,accepted_end)=recovered;
+        retain_protected_scan(prefix,opened,accepted_end,protected,limit,hash);
+        checkpoint_recovery_end_from_retained_bytes(
+            table@,media.bytes(),opened,written,accepted_end,limit,scheme,decode,recode,hash,row,prefix,
+        );
+    }
+    Ok(recovered)
+}
+
+/// Extending a certified byte prefix preserves its authenticated frames.
+#[verifier::spinoff_prover]
+proof fn retain_protected_scan<H>(
+    calls:Seq<Call>,opened:Seq<u8>,accepted:u64,protected:u64,limit:u64,hash:H,
+)
+    where H:Fn([u8;8],u64,&[u8])->[u8;32],
+    requires protected<=accepted<=opened.len(),
+        frame_scan::traversed(calls,0,protected as int,opened.take(protected as int),
+            crate::arena_frame::ROOT_MAGIC,crate::arena_frame::FRAME_VERSION,limit,hash),
+    ensures frame_scan::traversed(calls,0,protected as int,opened.take(accepted as int),
+        crate::arena_frame::ROOT_MAGIC,crate::arena_frame::FRAME_VERSION,limit,hash),
+{
+    let prefix=opened.take(protected as int);
+    let retained=opened.take(accepted as int);
+    let magic=crate::arena_frame::ROOT_MAGIC;
+    let version=crate::arena_frame::FRAME_VERSION;
+    assert forall|i:int| 0<=i<calls.len() implies
+        frame_scan::authentic(retained,(#[trigger] calls[i]).0,calls[i].1,magic,version,limit,hash) by {
+        let (at,body)=calls[i];
+        let end=at as int+52+body.len();
+        assert(frame_scan::authentic(prefix,at,body,magic,version,limit,hash));
+        assert(end<=protected);
+        assert(retained.subrange(at as int,end) =~= prefix.subrange(at as int,end));
     }
 }
 
