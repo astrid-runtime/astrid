@@ -610,23 +610,23 @@ fn release_journal_acknowledgements<P:Ord+Clone,R,B>(
 /// Each durable queue entry may publish only its own optional checkpoint
 /// token, after descriptor pairing and before that entry's acknowledgement.
 #[verifier::spinoff_prover]
-fn release_checkpoint_tokens<R,B>(
+fn release_checkpoint_tokens<R,B,W>(
     group:crate::group_frontier::Published<Vec<crate::group_receipt::Accepted<
         (PreparedRoot<u64,RootState>,Option<ObjectId>),R,B>>>,
-    locations:Vec<arena_frame::ArenaLocation>, writer:BTreeMap<u64,RootState>,
-) -> (out:Option<Vec<(R,Result<(JournalAck,Option<(ObjectId,RootState)>),()>)>>)
+    descriptors:Vec<W>, writer:BTreeMap<u64,RootState>,
+) -> (out:Option<Vec<(R,Result<(crate::commit_outcome::Acknowledged<W>,Option<(ObjectId,RootState)>),()>)>>)
     requires btree_map_inv(&writer),obeys_cmp::<u64>(),obeys_cmp_concrete_eq::<u64>(),obeys_clone_eq::<u64>(),
-    ensures out.is_some()==(locations.len()==group.batch().len()),
+    ensures out.is_some()==(descriptors.len()==group.batch().len()),
         out matches Some(done) ==> {
         let entries=group.batch();
-        &&& done.len()==entries.len() && locations.len()==entries.len()
+        &&& done.len()==entries.len() && descriptors.len()==entries.len()
         &&& forall|i:int| 0<=i<entries.len() ==> {
             let entry=entries@[i];
             let delivered=#[trigger] done@[i];
             &&& delivered.0==entry.receipt
             &&& delivered.1 matches Ok((ack,token))
             &&& ack.binding().0.binding().0==entry.prepared.0.binding().2
-            &&& ack.binding().1==Some(JournalPublication::Journal(locations@[i]))
+            &&& ack.binding().1==Some(descriptors@[i])
             &&& token==match entry.prepared.1 {
                 Some(commit) if commit==entry.prepared.0.binding().2.commit =>
                     Some((commit,entry.prepared.0.binding().2)),
@@ -635,16 +635,14 @@ fn release_checkpoint_tokens<R,B>(
         }
     },
 {
-    use crate::group_receipt::{self,Publications};
+    use crate::group_receipt;
     let ghost entries=group.batch();
-    let ghost frames=locations@;
-    let descriptors=Publications::<arena_frame::ArenaLocation,()>::Journal(locations).into_entries();
-    assert(descriptors@==frames.map_values(|frame:arena_frame::ArenaLocation| JournalPublication::Journal(frame)));
+    let ghost receipt_descriptors=descriptors@;
     let paired=group_receipt::pair_publications(group,Some(descriptors)).ok()?;
     let ghost bound=paired.batch();
     let publish=|mut roots:BTreeMap<u64,RootState>,
-        ((prepared,token),publication):((PreparedRoot<u64,RootState>,Option<ObjectId>),Option<JournalPublication>)|
-        -> (out:(BTreeMap<u64,RootState>,(JournalAck,Option<(ObjectId,RootState)>)))
+        ((prepared,token),publication):((PreparedRoot<u64,RootState>,Option<ObjectId>),Option<W>)|
+        -> (out:(BTreeMap<u64,RootState>,(crate::commit_outcome::Acknowledged<W>,Option<(ObjectId,RootState)>)))
         requires btree_map_inv(&roots),
         ensures btree_map_inv(&out.0),out.1.0.binding().0.binding().0==prepared.binding().2,
             out.1.0.binding().1==publication,
@@ -668,7 +666,7 @@ fn release_checkpoint_tokens<R,B>(
         let pair=prepared.acknowledge(&mut roots,0,publication,memo,|_,_,_|());
         (roots,pair)
     };
-    let mut done:Vec<(R,Result<(JournalAck,Option<(ObjectId,RootState)>),()>)>=Vec::new();
+    let mut done:Vec<(R,Result<(crate::commit_outcome::Acknowledged<W>,Option<(ObjectId,RootState)>),()>)>=Vec::new();
     let ghost valid=|roots:BTreeMap<u64,RootState>| btree_map_inv(&roots);
     assert(group_receipt::preserves(valid,publish));
     let roots=group_receipt::release(paired,&mut done,writer,publish);
@@ -682,7 +680,7 @@ fn release_checkpoint_tokens<R,B>(
             &&& delivered.0==entry.receipt
             &&& delivered.1 matches Ok((ack,token))
             &&& ack.binding().0.binding().0==entry.prepared.0.binding().2
-            &&& ack.binding().1==Some(JournalPublication::Journal(frames[i]))
+            &&& ack.binding().1==Some(receipt_descriptors[i])
             &&& token==match entry.prepared.1 {
                 Some(commit) if commit==entry.prepared.0.binding().2.commit =>
                     Some((commit,entry.prepared.0.binding().2)),
@@ -690,7 +688,7 @@ fn release_checkpoint_tokens<R,B>(
             }
         } by {
             let row=bound@[i];
-            let pair=choose|pair:(JournalAck,Option<(ObjectId,RootState)>)| done@[i].1==Ok(pair);
+            let pair=choose|pair:(crate::commit_outcome::Acknowledged<W>,Option<(ObjectId,RootState)>)| done@[i].1==Ok(pair);
             assert(publish.ensures((states[i],row.prepared),(states[i+1],pair)));
         }
     }
@@ -740,12 +738,44 @@ fn persist_and_release_checkpoint_tokens<R,B,D,Persist,Advance>(
     let ghost durable=group.binding().1;
     let (published,locations)=group.publish(advance)?;
     let ghost frontier=locations;
-    let replies=release_checkpoint_tokens(published,locations,writer);
+    let descriptors=crate::group_receipt::Publications::<arena_frame::ArenaLocation,()>::Journal(locations).into_entries();
+    let replies=release_checkpoint_tokens(published,descriptors,writer);
     proof {
         assert(persist.ensures((&batch,),Ok(durable)));
         assert(advance.ensures((durable,),Ok(frontier)));
     }
     Ok(replies)
+}
+
+/// Pair WAL descriptors without changing their transaction positions or tokens.
+#[verifier::spinoff_prover]
+fn release_wal_checkpoint_tokens<R,B,W>(
+    group:crate::group_frontier::Published<Vec<CheckpointEntry<R,B>>>,
+    wal:Vec<W>,writer:BTreeMap<u64,RootState>,
+) -> (out:Option<Vec<(R,Result<(crate::commit_outcome::Acknowledged<
+    crate::group_receipt::Publication<(),W>>,Option<(ObjectId,RootState)>),()>)>>)
+    requires btree_map_inv(&writer),obeys_cmp::<u64>(),obeys_cmp_concrete_eq::<u64>(),obeys_clone_eq::<u64>(),
+    ensures out.is_some()==(wal.len()==group.batch().len()),
+        out matches Some(done) ==> {
+            let entries=group.batch();
+            &&& done.len()==entries.len() && wal.len()==entries.len()
+            &&& forall|i:int| 0<=i<entries.len() ==> {
+                let entry=entries@[i];
+                let delivery=#[trigger] done@[i];
+                &&& delivery.0==entry.receipt
+                &&& delivery.1 matches Ok((ack,token))
+                &&& ack.binding().0.binding().0==entry.prepared.0.binding().2
+                &&& ack.binding().1==Some(crate::group_receipt::Publication::Wal(wal@[i]))
+                &&& token==match entry.prepared.1 {
+                    Some(commit) if commit==entry.prepared.0.binding().2.commit =>
+                        Some((commit,entry.prepared.0.binding().2)),
+                    _=>None,
+                }
+            }
+        },
+{
+    let descriptors=crate::group_receipt::Publications::<(),W>::Wal(wal).into_entries();
+    release_checkpoint_tokens(group,descriptors,writer)
 }
 
 fn checkpoint_journal_payload<'a,R,B>(entry:&'a CheckpointEntry<R,B>) -> (payload:&'a [u8])
@@ -810,7 +840,8 @@ fn checkpoint_at_native_journal_frame<S,H,MapError,Advance,R,B>(
     );
     assert(body==entries@[selected as int].prepared.0.binding().3@);
     let group=crate::group_frontier::Published::from_bound_batch(entries);
-    let mut done=release_checkpoint_tokens(group,frames,writer)?;
+    let descriptors=crate::group_receipt::Publications::<arena_frame::ArenaLocation,()>::Journal(frames).into_entries();
+    let mut done=release_checkpoint_tokens(group,descriptors,writer)?;
     let (receipt,result)=done.remove(selected);
     let (ack,token)=result.ok()?;
     Some(((receipt,ack,token),Ghost((target,image))))
