@@ -865,4 +865,89 @@ fn fold_system_watermark_from_retained_base<'a,P:Ord,S,B,V,E,K,R,Load,Measure,St
     Ok((entries,Ghost(base)))
 }
 
+/// Carry the exact folded watermark through the leaf encoder. The row list
+/// comes from the page builder's selected partition of the folded entries.
+fn encode_checkpoint_leaf_with_folded_watermark(
+    entries:&std::collections::BTreeMap<Vec<u8>,crate::checkpoint_value::ValueSlot>,
+    rows:&[crate::checkpoint_entries::Row],version:crate::ObjectFormatVersion,
+    Ghost(ordinal):Ghost<int>,Ghost(folded):Ghost<Seq<u8>>,
+) -> (out:Result<crate::ObjectRecord,crate::checkpoint_leaf_record::EncodeError>)
+    requires
+        entries.deep_view().get(crate::hosted_mount_generation::mount_watermark_address())==Some(Ok(folded)),
+        0<=ordinal<rows.len(),
+        rows@[ordinal].key@==crate::hosted_mount_generation::mount_watermark_address(),
+        forall|i:int| 0<=i<rows.len() ==> entries.deep_view().get((#[trigger] rows@[i]).key@)
+            ==Some(crate::checkpoint_window::image(rows@[i]).1),
+    ensures out matches Ok(record) ==>
+        crate::checkpoint_leaf_record::encoded(record,version,rows@)
+        && (rows@[ordinal].value matches crate::checkpoint_value::ValueSlot::Inline(bytes) && bytes@==folded),
+{
+    proof {
+        let row=rows@[ordinal];
+        assert(crate::checkpoint_window::image(row).1==Ok(folded));
+        assert(row.value.slot_view()==Ok(folded));
+    }
+    crate::checkpoint_leaf_record::encode(rows,version)
+}
+
+/// Reopening the selected replacement must supply the same physical leaf
+/// contents emitted by the fold, and the route must lead to that leaf.
+#[verifier::spinoff_prover]
+fn read_published_folded_checkpoint_watermark<P:Ord,E,K,Load,Validate>(
+    recovered:&crate::hosted_recovered_roots::Loaded<P>,owner:&P,root:crate::ObjectId,key:&[u8],
+    version:crate::ObjectFormatVersion,scheme:crate::root_wire::Scheme,load:Load,validate:Validate,
+    Ghost(image):Ghost<&Seq<u8>>,Ghost(index):Ghost<&Map<crate::ObjectId,crate::ArenaLocation>>,
+    Ghost(levels):Ghost<Seq<Seq<crate::checkpoint_descent::Loaded>>>,Ghost(route):Ghost<Seq<int>>,
+    Ghost(built):Ghost<Map<crate::ObjectId,crate::ObjectRecord>>,
+    Ghost(rows):Ghost<Seq<crate::checkpoint_entries::Row>>,
+    Ghost(ordinal):Ghost<int>,Ghost(folded):Ghost<Seq<u8>>,
+    namespace:u64,sequence:u64,
+) -> (out:Result<Vec<u8>,()>)
+    where Load:Fn(&P,crate::ObjectId)->Result<crate::ObjectRecord,E>+Copy,
+        Validate:Fn(&[u8])->Result<(),K>+Copy,
+    requires
+        crate::hosted_recovered_roots::retained(recovered,*image,*index,scheme),
+        key@==crate::hosted_mount_generation::mount_watermark_address(),
+        0<levels.len(),levels.last().len()==1,levels.last()[0].object==root,
+        crate::hosted_checkpoint_recovered_closure::row_route(levels,(levels.len()-1) as nat,0,route),
+        levels[0][route.first()].node is Leaf,
+        forall|p:&P,id:crate::ObjectId| #[trigger] load.requires((p,id)),
+        forall|address:&[u8]| #[trigger] validate.requires((address,)),
+        forall|p:&P,id:crate::ObjectId,record:crate::ObjectRecord|
+            #[trigger] load.ensures((p,id),Ok(record)) ==> recovered.records@.contains_key(id)
+                && crate::hosted_journal_history::media_record(*image,(id,(*index)[id]),scheme,record),
+        forall|d:int| 0<=d<route.len() ==> {
+            let page=#[trigger] levels[d][route[d]];
+            let id=page.object;
+            &&& recovered.records@.contains_key(id) && built.contains_key(id)
+            &&& recovered.records@[id].same_contents(&built[id])
+            &&& crate::checkpoint_record::parsed(&built[id],page.node,validate)
+        },
+        crate::checkpoint_leaf_record::encoded(built[levels[0][route.first()].object],version,rows),
+        0<=ordinal<rows.len(),
+        rows[ordinal].key@==crate::hosted_mount_generation::mount_watermark_address(),
+        rows[ordinal].value matches crate::checkpoint_value::ValueSlot::Inline(bytes) && bytes@==folded,
+        crate::mount_watermark_codec::decoded_mount_watermark(folded)==Some((namespace,sequence)),
+        forall|j:int| 0<=j<rows.len() && j!=ordinal
+            ==> (#[trigger] rows[j]).key@!=crate::hosted_mount_generation::mount_watermark_address(),
+    ensures out matches Ok(bytes) ==> bytes@==folded
+        && crate::hosted_checkpoint_cold_slot::retained_watermark_row(
+            recovered,*image,*index,scheme,version,levels[0][route.first()].object,bytes@),
+{
+    proof {
+        crate::hosted_checkpoint_cold_slot::certify_watermark_row(rows,ordinal,namespace,sequence);
+    }
+    let bytes=crate::hosted_checkpoint_cold_slot::read_routed_mount_bytes(
+        recovered,owner,root,key,version,scheme,load,validate,
+        Ghost(image),Ghost(index),Ghost(levels),Ghost(route),Ghost(built),Ghost(rows),namespace,sequence,
+    )?;
+    proof {
+        let (j,next)=choose|j:int,next:u64| 0<=j<rows.len()
+            && #[trigger] crate::hosted_checkpoint_cold_slot::watermark_value(rows[j],namespace,next)
+            && (rows[j].value matches crate::checkpoint_value::ValueSlot::Inline(stored) && stored@==bytes@);
+        assert(j==ordinal);
+    }
+    Ok(bytes)
+}
+
 }

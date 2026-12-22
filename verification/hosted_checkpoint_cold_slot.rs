@@ -603,6 +603,13 @@ pub(crate) open spec fn watermark_value(row: Row, namespace: u64, sequence: u64)
         && mount_watermark_codec::decoded_mount_watermark(bytes@) == Some((namespace, sequence)))
 }
 
+pub(super) proof fn certify_watermark_row(rows:Seq<Row>,i:int,namespace:u64,sequence:u64)
+    requires 0<=i<rows.len(),watermark_value(rows[i],namespace,sequence),
+    ensures contains_watermark(rows,namespace,sequence),
+{
+    assert(watermark_at(rows[i],namespace,sequence));
+}
+
 proof fn selected_watermark<E, F: Fn(&[u8]) -> Result<(), E>>(
     record: &ObjectRecord, version: ObjectFormatVersion, rows: Seq<Row>,
     handle: descent::Loaded, slot: Option<ValueSlot>, validate: F,
