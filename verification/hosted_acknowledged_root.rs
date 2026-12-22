@@ -616,7 +616,8 @@ fn release_checkpoint_tokens<R,B>(
     locations:Vec<arena_frame::ArenaLocation>, writer:BTreeMap<u64,RootState>,
 ) -> (out:Option<Vec<(R,Result<(JournalAck,Option<(ObjectId,RootState)>),()>)>>)
     requires btree_map_inv(&writer),obeys_cmp::<u64>(),obeys_cmp_concrete_eq::<u64>(),obeys_clone_eq::<u64>(),
-    ensures out matches Some(done) ==> {
+    ensures out.is_some()==(locations.len()==group.batch().len()),
+        out matches Some(done) ==> {
         let entries=group.batch();
         &&& done.len()==entries.len() && locations.len()==entries.len()
         &&& forall|i:int| 0<=i<entries.len() ==> {
@@ -694,6 +695,57 @@ fn release_checkpoint_tokens<R,B>(
         }
     }
     Some(done)
+}
+
+type CheckpointEntry<R,B> = crate::group_receipt::Accepted<
+    (PreparedRoot<u64,RootState>,Option<ObjectId>),R,B>;
+type CheckpointReplies<R> = Vec<(R,Result<(JournalAck,Option<(ObjectId,RootState)>),()>)>;
+
+/// Publication is reachable only from the successful durability frontier,
+/// with the same token-bearing batch submitted to the persistence callback.
+#[verifier::spinoff_prover]
+fn persist_and_release_checkpoint_tokens<R,B,D,Persist,Advance>(
+    batch:Vec<CheckpointEntry<R,B>>, writer:BTreeMap<u64,RootState>,
+    persist:Persist,advance:Advance,
+) -> (out:Result<Option<CheckpointReplies<R>>,(Vec<CheckpointEntry<R,B>>,u8)>)
+    where Persist:FnOnce(&Vec<CheckpointEntry<R,B>>)->Result<D,u8>,
+        Advance:FnOnce(D)->Result<Vec<arena_frame::ArenaLocation>,u8>,
+    requires btree_map_inv(&writer),obeys_cmp::<u64>(),obeys_cmp_concrete_eq::<u64>(),obeys_clone_eq::<u64>(),
+        persist.requires((&batch,)),
+        forall|durable:D| #[trigger] persist.ensures((&batch,),Ok(durable)) ==> advance.requires((durable,)),
+    ensures match out {
+        Err((original,error)) => original==batch && (persist.ensures((&batch,),Err(error))
+            || exists|durable:D| #[trigger] persist.ensures((&batch,),Ok(durable))
+                && advance.ensures((durable,),Err(error))),
+        Ok(replies) => exists|durable:D,locations:Vec<arena_frame::ArenaLocation>|
+            persist.ensures((&batch,),Ok(durable)) && #[trigger] advance.ensures((durable,),Ok(locations))
+            && replies.is_some()==(locations.len()==batch.len())
+            && (replies matches Some(done) ==> done.len()==batch.len() && locations.len()==batch.len()
+                && forall|i:int| 0<=i<batch.len() ==> {
+                    let entry=batch@[i];
+                    let delivery=#[trigger] done@[i];
+                    &&& delivery.0==entry.receipt
+                    &&& delivery.1 matches Ok((ack,token))
+                    &&& ack.binding().1==Some(JournalPublication::Journal(locations@[i]))
+                    &&& ack.binding().0.binding().0==entry.prepared.0.binding().2
+                    &&& token==match entry.prepared.1 {
+                        Some(commit) if commit==entry.prepared.0.binding().2.commit =>
+                            Some((commit,entry.prepared.0.binding().2)),
+                        _=>None,
+                    }
+                }),
+    },
+{
+    let group=crate::group_frontier::PersistedGroup::persist(batch,persist)?;
+    let ghost durable=group.binding().1;
+    let (published,locations)=group.publish(advance)?;
+    let ghost frontier=locations;
+    let replies=release_checkpoint_tokens(published,locations,writer);
+    proof {
+        assert(persist.ensures((&batch,),Ok(durable)));
+        assert(advance.ensures((durable,),Ok(frontier)));
+    }
+    Ok(replies)
 }
 
 fn prepared_journal_payload<'a,P,R,B>(entry:&'a AcceptedJournal<P,R,B>) -> (payload:&'a [u8])

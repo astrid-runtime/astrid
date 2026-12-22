@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "durable batch drops completion after persistence",
+            Path("verification/hosted_acknowledged_root.rs"),
+            lambda text: replace_once(
+                text,
+                "    Ok(replies)\n}",
+                "    Ok(None)\n}",
+            ),
+        ),
+        (
             "durable preparation discards the admitted checkpoint token",
             Path("verification/hosted_wal_writer_trace.rs"),
             lambda text: replace_once(
