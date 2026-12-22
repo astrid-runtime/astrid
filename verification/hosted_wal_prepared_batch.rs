@@ -12,6 +12,8 @@ use arena_reopen::ArenaReceipt;
 use recovered_arena::{ArenaError,append_fresh_arena,arena_contains,arena_entry,same_extent};
 #[path = "hosted_wal_mount_restart.rs"]
 mod wal_mount_restart;
+#[path = "hosted_wal_checkpoint_readbacks.rs"]
+mod checkpoint_readbacks;
 
 verus! {
 

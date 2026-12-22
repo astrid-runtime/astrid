@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "WAL readback reuses the first transaction descriptor",
+            Path("verification/hosted_wal_checkpoint_readbacks.rs"),
+            lambda text: replace_once(
+                text,
+                "out.push(rows[i].group.descriptor);",
+                "out.push(rows[0].group.descriptor);",
+            ),
+        ),
+        (
             "WAL checkpoint release discards its publication descriptors",
             Path("verification/hosted_wal_prepared_batch.rs"),
             lambda text: replace_once(

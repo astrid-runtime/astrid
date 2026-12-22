@@ -384,6 +384,7 @@ INPUTS = [
     Path("verification/hosted_wal_object_root.rs"),
     Path("verification/hosted_wal_batch_writer.rs"),
     Path("verification/hosted_wal_prepared_batch.rs"),
+    Path("verification/hosted_wal_checkpoint_readbacks.rs"),
     Path("verification/hosted_wal_mount_restart.rs"),
     Path("verification/hosted_wal_mount_startup.rs"),
     Path("verification/hosted_mount_restart_policy.rs"),
