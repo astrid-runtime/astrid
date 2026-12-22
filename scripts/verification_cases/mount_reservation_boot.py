@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart queue bypasses the terminal overflow refusal",
+            Path("verification/hosted_mount_profile_invalidation.rs"),
+            lambda text: replace_once(
+                text,
+                "assert(queue.terminal() && queue.contents().len() == 0);\n                return None;",
+                "assert(queue.terminal() && queue.contents().len() == 0);\n                continue;",
+            ),
+        ),
+        (
             "restart writer uses the earlier UID observation at dequeue",
             Path("verification/hosted_mount_profile_invalidation.rs"),
             lambda text: replace_once(

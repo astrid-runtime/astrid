@@ -631,7 +631,8 @@ pub(crate) fn dequeue_restart_reply<Payload,Bus,Guard,Receipt,Send,Observe,Match
     send: Send, observe: Observe, matches: Match, expected_topic: &str, socket_owner: u128,
     captured_uid: Option<&[u8;32]>, selection_uid: Option<&[u8;32]>, writer_uid: Option<&[u8;32]>, require_uid: bool,
     queue: &mut crate::native_delivery_queue::DeliveryQueue<RestartBusEvent<Payload>>,
-    ahead: usize, charge: usize, slots: usize, budget: usize,
+    ahead: usize, charge: usize, slots: usize, budget: usize, schedule: &[bool],
+    mut arrivals: Vec<(RestartBusEvent<Payload>,usize,bool)>,
 ) -> (out: Option<RestartBusEvent<Payload>>)
     where Send: FnOnce(&Bus,RestartBusEvent<Payload>) -> Receipt,
         Observe: FnOnce(&Receipt) -> Option<RestartBusEvent<Payload>>,
@@ -644,7 +645,8 @@ pub(crate) fn dequeue_restart_reply<Payload,Bus,Guard,Receipt,Send,Observe,Match
             #[trigger] send.ensures((bus,queued),*receipt)
                  && #[trigger] observe.ensures((receipt,),Some(observed))
             ==> observed == queued && matches.requires((&observed,)),
-    ensures out matches Some(reply) ==> reply.body == event
+    ensures final(queue).terminal() ==> out.is_none(),
+        out matches Some(reply) ==> reply.body == event
         && reply.body.0@ == expected_topic@ && reply.body.2.0 == Some(socket_owner)
         && reply.stamp == route.0 && reply.sequence == route.4
         && route.0 == Some(route.1) && route.2 && route.3.is_some()
@@ -665,17 +667,36 @@ pub(crate) fn dequeue_restart_reply<Payload,Bus,Guard,Receipt,Send,Observe,Match
     let ghost target = selected;
     if !queue.enqueue(selected,charge,slots,budget,false) { return None; }
     let mut remaining = ahead;
-    while remaining > 0
-        invariant !queue.terminal(), remaining < queue.contents().len(),
-            queue.contents()[remaining as int] == (target,charge),
-        decreases remaining,
+    let mut step = 0;
+    while remaining > 0 || (step < schedule.len() && schedule[step])
+        invariant !queue.terminal(), remaining <= ahead, step <= schedule.len(),
+            remaining < queue.contents().len(), queue.contents()[remaining as int] == (target,charge),
+        decreases schedule.len() - step, remaining,
     {
         let ghost pending = queue.contents();
-        let received = queue.receive();
-        assert(received matches QueueReceipt::Event(_));
-        assert(queue.contents()[remaining - 1] == pending[remaining as int]);
-        remaining -= 1;
+        let arrival = if step < schedule.len() {
+            let next = schedule[step];
+            step += 1;
+            next
+        } else {
+            false
+        };
+        if arrival {
+            let Some((event,bytes,overflow)) = arrivals.pop() else { return None; };
+            if !queue.enqueue(event,bytes,slots,budget,overflow) {
+                assert(queue.terminal() && queue.contents().len() == 0);
+                return None;
+            }
+            assert(queue.contents()[remaining as int] == pending[remaining as int]);
+        } else {
+            assert(remaining > 0);
+            let received = queue.receive();
+            assert(received matches QueueReceipt::Event(_));
+            assert(queue.contents()[remaining - 1] == pending[remaining as int]);
+            remaining -= 1;
+        }
     }
+    assert(remaining == 0);
     match queue.receive_selected(
         |reply: &RestartBusEvent<Payload>| -> (allowed: bool)
             ensures allowed ==> reply.body.2.0 == Some(socket_owner)
