@@ -648,7 +648,7 @@ fn fold_system_watermark_after_projection<'a,P:Ord,S,B,V,E,K,Load,Measure,Start,
         old(entries).deep_view().get(key@)==match base { Some(bytes)=>Some(Ok(bytes)),None=>None },
     ensures crate::hosted_checkpoint_compaction::recovered_kv_head(recovered,*owner,head),
         out.is_err() ==> final(entries).deep_view()==old(entries).deep_view(),
-        out.is_ok() ==> final(entries).deep_view().get(key@)==match
+        out.is_ok() ==> pair.0.tree==tree && final(entries).deep_view().get(key@)==match
             crate::hosted_mount_generation::projected_watermark(&pair.0.overlay,base) {
                 Some(bytes)=>Some(Ok(bytes)),None=>None,
             },
@@ -786,6 +786,83 @@ fn retained_checkpoint_watermark_base<P:Ord,E,K,Load,Validate>(
     proof { slot.view_matches_slot(); }
     crate::checkpoint_fold::apply_slot(&mut entries,key,Some(slot));
     Ok((entries,Ghost(row)))
+}
+
+/// Use a retained prior checkpoint as the input to folding. The shared
+/// collector and startup projection establish that it is their common base.
+#[verifier::spinoff_prover]
+fn fold_system_watermark_from_retained_base<'a,P:Ord,S,B,V,E,K,R,Load,Measure,Start,Lookup,Value,Check,ReadPage,Validate>(
+    key:Vec<u8>,pair:&(crate::memo_projection::Projection<B>,V),owner:&'a P,head:crate::ObjectId,
+    load:Load,read_page:ReadPage,validate:Validate,Ghost(measure):Ghost<Measure>,Ghost(start):Ghost<Start>,
+    Ghost(lookup):Ghost<Lookup>,Ghost(value):Ghost<Value>,
+    Ghost(checkpoint):Ghost<spec_fn(Option<crate::ObjectId>,Seq<u8>,Option<Vec<u8>>)->bool>,
+    root:crate::ObjectId,depth:u64,recovered:&crate::hosted_recovered_roots::Loaded<P>,
+    scheme:crate::root_wire::Scheme,version:crate::ObjectFormatVersion,check:Check,
+    Ghost(image):Ghost<&Seq<u8>>,Ghost(index):Ghost<&Map<crate::ObjectId,crate::ArenaLocation>>,
+    Ghost(levels):Ghost<Seq<Seq<crate::checkpoint_descent::Loaded>>>,Ghost(route):Ghost<Seq<int>>,
+    Ghost(built):Ghost<Map<crate::ObjectId,crate::ObjectRecord>>,
+    Ghost(source):Ghost<Seq<crate::checkpoint_entries::Row>>,namespace:u64,minimum:u64,
+) -> (out:Result<(std::collections::BTreeMap<Vec<u8>,crate::checkpoint_value::ValueSlot>,Ghost<Seq<u8>>),()>)
+    where Load:Fn(&P,crate::ObjectId)->Result<crate::delta_chain::Head,E>,
+        Measure:FnOnce(&P,Option<crate::ObjectId>)->Result<crate::projection_recovery::Measured<B,V>,E>,
+        Start:FnOnce(&'a P)->S,
+        Lookup:Fn(S,Option<crate::ObjectId>,&Vec<u8>)->Result<(S,Option<Vec<u8>>),E>,
+        Value:Fn(S,&crate::checkpoint_value::ValueSlot)->Result<(S,Vec<u8>),E>,
+        Check:Fn(&[u8])->Option<K>,
+        ReadPage:Fn(&P,crate::ObjectId)->Result<crate::ObjectRecord,E>+Copy,
+        Validate:Fn(&[u8])->Result<(),R>+Copy,
+    requires
+        crate::projection_recovery::recovered_batches(owner,head,load,measure,start,lookup,value,*pair),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        forall|owner_ref:&P,id:crate::ObjectId| #[trigger] load.requires((owner_ref,id)),
+        crate::hosted_checkpoint_compaction::recovered_kv_head(recovered,*owner,head),
+        forall|s:S,tree:Option<crate::ObjectId>,address:&Vec<u8>,next:S,bytes:Option<Vec<u8>>|
+            #[trigger] lookup.ensures((s,tree,address),Ok((next,bytes))) ==> checkpoint(tree,address@,bytes),
+        forall|s:S,slot:&crate::checkpoint_value::ValueSlot,next:S,bytes:Vec<u8>|
+            #[trigger] value.ensures((s,slot),Ok((next,bytes))) ==> inline_replay_bytes(*slot,bytes),
+        forall|owner_ref:&P,id:crate::ObjectId,decoded:crate::delta_chain::Head|
+            #[trigger] load.ensures((owner_ref,id),Ok(decoded))
+                ==> crate::hosted_checkpoint_compaction::authenticated_head(
+                    recovered,*image,*index,scheme,id,version,check,decoded),
+        crate::hosted_recovered_roots::retained(recovered,*image,*index,scheme),
+        vstd::laws_cmp::obeys_cmp::<Vec<u8>>(),vstd::laws_cmp::obeys_cmp_deep_eq::<Vec<u8>>(),
+        key@==crate::hosted_mount_generation::mount_watermark_address(),
+        0<levels.len(),levels.last().len()==1,levels.last()[0].object==root,
+        crate::hosted_checkpoint_recovered_closure::row_route(levels,(levels.len()-1) as nat,0,route),
+        levels[0][route.first()].node is Leaf,
+        forall|p:&P,id:crate::ObjectId| #[trigger] read_page.requires((p,id)),
+        forall|address:&[u8]| #[trigger] validate.requires((address,)),
+        forall|p:&P,id:crate::ObjectId,record:crate::ObjectRecord|
+            #[trigger] read_page.ensures((p,id),Ok(record)) ==> recovered.records@.contains_key(id)
+                && crate::hosted_journal_history::media_record(*image,(id,(*index)[id]),scheme,record),
+        forall|d:int| 0<=d<route.len() ==> {
+            let page=#[trigger] levels[d][route[d]];
+            let id=page.object;
+            &&& recovered.records@.contains_key(id) && built.contains_key(id)
+            &&& recovered.records@[id].same_contents(&built[id])
+            &&& crate::checkpoint_record::parsed(&built[id],page.node,validate)
+        },
+        crate::checkpoint_leaf_record::encoded(built[levels[0][route.first()].object],version,source),
+        crate::hosted_checkpoint_cold_slot::contains_watermark(source,namespace,minimum),
+    ensures out matches Ok((entries,base)) ==>
+        pair.0.tree==Some(root)
+        && crate::hosted_checkpoint_cold_slot::retained_watermark_row(
+            recovered,*image,*index,scheme,version,levels[0][route.first()].object,base@)
+        && entries.deep_view().get(key@)==match
+            crate::hosted_mount_generation::projected_watermark(&pair.0.overlay,Some(base@)) {
+                Some(bytes)=>Some(Ok(bytes)),None=>None,
+            },
+{
+    let base_key=key.clone();
+    let (mut entries,Ghost(base))=retained_checkpoint_watermark_base(
+        recovered,owner,root,Some(root),base_key,version,scheme,read_page,validate,
+        Ghost(image),Ghost(index),Ghost(levels),Ghost(route),Ghost(built),Ghost(source),namespace,minimum,
+    )?;
+    fold_system_watermark_after_projection::<P,S,B,V,E,K,Load,Measure,Start,Lookup,Value,Check>(
+        &mut entries,key,pair,owner,head,load,Ghost(measure),Ghost(start),Ghost(lookup),Ghost(value),
+        Ghost(Some(base)),Ghost(checkpoint),Some(root),depth,recovered,Ghost(*image),Ghost(*index),scheme,version,check,
+    )?;
+    Ok((entries,Ghost(base)))
 }
 
 }

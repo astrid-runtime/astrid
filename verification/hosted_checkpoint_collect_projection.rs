@@ -14,8 +14,9 @@ pub(crate) proof fn collected_slot_for_projection<P,E,Read>(
         agreeing_reads(owner,read,read),
     ensures forall|chain:crate::delta_chain::Chain,terminal:Option<ObjectId>|
         #[trigger] crate::delta_chain::complete(owner,head,chain,terminal,read)
-            ==> crate::checkpoint_fold::chain_slots(steps).get(key)
-                == crate::checkpoint_fold::chain_slots(chain.newest_first@).get(key),
+            ==> chain.tree==tree && terminal==end
+                && crate::checkpoint_fold::chain_slots(steps).get(key)
+                    == crate::checkpoint_fold::chain_slots(chain.newest_first@).get(key),
 {
     use crate::delta_chain::{self,Head};
     let totals=match end {
@@ -27,8 +28,9 @@ pub(crate) proof fn collected_slot_for_projection<P,E,Read>(
     assert(trace_complete(owner,head,folded,end,read));
     assert forall|chain:delta_chain::Chain,terminal:Option<ObjectId>|
         #[trigger] delta_chain::complete(owner,head,chain,terminal,read)
-            implies crate::checkpoint_fold::chain_slots(steps).get(key)
-                == crate::checkpoint_fold::chain_slots(chain.newest_first@).get(key) by {
+            implies chain.tree==tree && terminal==end
+                && crate::checkpoint_fold::chain_slots(steps).get(key)
+                    == crate::checkpoint_fold::chain_slots(chain.newest_first@).get(key) by {
         complete_replays_agree(owner,head,folded,end,read,trace(chain),terminal,read);
     }
 }
