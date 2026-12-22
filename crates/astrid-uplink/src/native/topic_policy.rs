@@ -137,6 +137,24 @@ pub(super) fn route_to_live_registry<'a, E, Registry, Route, Output>(
     Some(route(live, event))
 }
 
+/// Prepare the same envelope that passed the connection's delivery checks.
+pub(super) fn admit_queue_event<E, Admit, Prepare, Queued>(
+    event: E, admit: Admit, prepare: Prepare,
+) -> (out: Option<Queued>)
+    where Admit: FnOnce(&E) -> bool,
+        Prepare: FnOnce(E) -> Queued,
+    requires admit.requires((&event,)),
+        admit.ensures((&event,), true) ==> prepare.requires((event,)),
+    ensures out matches Some(queued) ==> admit.ensures((&event,), true)
+        && prepare.ensures((event,), queued),
+{
+    let admitted = admit(&event);
+    let ghost checked = event;
+    let out = if admitted { Some(prepare(event)) } else { None };
+    assert(admit.ensures((&checked,), admitted));
+    out
+}
+
 /// Mount replies retain their authenticated envelope at queue admission.
 pub(super) fn prepare_routed_event<E, Preserve, Rewrite>(
     event: E, preserve: Preserve, rewrite: Rewrite,

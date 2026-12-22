@@ -831,31 +831,7 @@ fn enqueue_selected_sync_reply<Payload, Match>(
         && !final(queue).terminal(),
 {
     let event = select_native_sync_reply(observed, configured, connection_owner, matches)?;
-    let target = crate::native_recipient::Address {
-        principal: Some(event.body.2.as_slice()),
-        uid: match event.recipient.1.as_ref() {
-            Some(uid) => Some(uid.as_slice()),
-            None => None,
-        },
-        device: match event.body.3.as_ref() { Some(device) => Some(device.as_slice()), None => None },
-        registration: event.body.4,
-        session: None,
-    };
-    if !crate::native_recipient::admits(
-        &target, client, true, false, crate::native_recipient::FrameKind::Ordinary,
-    ) {
-        return None;
-    }
-    let preserve = |candidate: &SyncSocketEvent<Payload>| -> (preserved: bool)
-        ensures preserved == crate::native_topic_policy::requires_mount_reply_publisher_spec(
-            vstd::utf8::encode_utf8(candidate.body.0@),
-        ),
-    { crate::native_topic_policy::requires_mount_reply_publisher(candidate.body.0.as_str().as_bytes()) };
-    let event = crate::native_topic_policy::prepare_routed_event(
-        event, preserve, |event: SyncSocketEvent<Payload>| -> (out: SyncSocketEvent<Payload>)
-            requires false
-        { event },
-    );
+    let event = sync_egress::prepare_admitted_sync_queue_event(event, client)?;
     assert(event == observed);
     if !queue.enqueue(event, charge, slots, budget, false) {
         return None;

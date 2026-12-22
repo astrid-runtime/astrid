@@ -155,6 +155,55 @@ fn publish_serialized_sync_to_kernel_bus<Payload, Bus, Guard, Receipt, Error, En
     serialized
 }
 
+pub(super) fn prepare_admitted_sync_queue_event<Payload>(
+    event: SyncSocketEvent<Payload>, client: &crate::native_recipient::Address<'_>,
+) -> (queued: Option<SyncSocketEvent<Payload>>)
+    requires crate::native_topic_policy::requires_mount_reply_publisher_spec(
+        vstd::utf8::encode_utf8(event.body.0@),
+    ),
+    ensures queued matches Some(reply) ==> reply == event && sync_queue_recipient(event, client),
+{
+    crate::native_topic_policy::admit_queue_event(
+        event,
+        |candidate: &SyncSocketEvent<Payload>| -> (admitted: bool)
+            ensures admitted ==> sync_queue_recipient(*candidate, client),
+        {
+            let target = crate::native_recipient::Address {
+                principal: Some(candidate.body.2.as_slice()),
+                uid: match candidate.recipient.1.as_ref() {
+                    Some(uid) => Some(uid.as_slice()),
+                    None => None,
+                },
+                device: match candidate.body.3.as_ref() {
+                    Some(device) => Some(device.as_slice()),
+                    None => None,
+                },
+                registration: candidate.body.4,
+                session: None,
+            };
+            crate::native_recipient::admits(
+                &target, client, true, false, crate::native_recipient::FrameKind::Ordinary,
+            )
+        },
+        |candidate: SyncSocketEvent<Payload>| -> (prepared: SyncSocketEvent<Payload>)
+            requires candidate == event,
+            ensures prepared == candidate,
+        {
+            crate::native_topic_policy::prepare_routed_event(
+                candidate,
+                |observed: &SyncSocketEvent<Payload>| -> (preserved: bool)
+                    ensures preserved == crate::native_topic_policy::requires_mount_reply_publisher_spec(
+                        vstd::utf8::encode_utf8(observed.body.0@),
+                    ),
+                { crate::native_topic_policy::requires_mount_reply_publisher(observed.body.0.as_str().as_bytes()) },
+                |event: SyncSocketEvent<Payload>| -> (out: SyncSocketEvent<Payload>)
+                    requires false
+                { event },
+            )
+        },
+    )
+}
+
 fn deliver_observed_sync_reply<'wire, Payload, Frame, Bus, Receipt, Notify, Observe, Match, Build, Encode, Decode, PayloadEncoder, PayloadError>(
     queue: &mut DeliveryQueue<SyncSocketEvent<Payload>>,
     published: SyncSocketEvent<Payload>, bus: &Bus, receipt: &Receipt,

@@ -418,26 +418,34 @@ impl Registry {
                 .session
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !routing::should_deliver_to(
-                message,
-                &client.queue.principal,
-                client.queue.principal_uid,
-                client.queue.device.as_stamp(),
-                session.as_ref().map(|turn| turn.session_id.as_str()),
-            ) {
-                continue;
-            }
+            // Chat requires the host-stamped turn owner. Autonomous completion
+            // also requires the nonce bound to that owner and its producer.
             let active_owner = session.as_ref().map(|turn| turn.request_owner);
-            // Ordinary chat frames require the host-stamped turn owner.
-            // Autonomous completion additionally needs a nonce bound by
-            // that owner and the same authenticated capsule producer.
-            let owner_allowed =
-                client.owner_allows(&mut session, message, turn_key.is_some(), completed);
-            if !owner_allowed {
+            let Some(delivered) = super::topic_policy::admit_queue_event(
+                Arc::clone(&event),
+                |candidate| {
+                    let Some(message) = event_message(candidate) else {
+                        return false;
+                    };
+                    routing::should_deliver_to(
+                        message,
+                        &client.queue.principal,
+                        client.queue.principal_uid,
+                        client.queue.device.as_stamp(),
+                        session.as_ref().map(|turn| turn.session_id.as_str()),
+                    ) && client.owner_allows(&mut session, message, turn_key.is_some(), completed)
+                },
+                |candidate| {
+                    prepare_client_event(
+                        &candidate,
+                        client.queue.owner,
+                        turn_key.is_some(),
+                        active_owner,
+                    )
+                },
+            ) else {
                 continue;
-            }
-            let delivered =
-                prepare_client_event(&event, client.queue.owner, turn_key.is_some(), active_owner);
+            };
             client.queue.enqueue_frame(
                 QueuedFrame {
                     event: delivered,
