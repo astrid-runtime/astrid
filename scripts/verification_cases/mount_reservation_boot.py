@@ -8,8 +8,17 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart readback uses an unrelated completed write",
+            Path("verification/hosted_mount_restart_wire.rs"),
+            lambda text: replace_once(
+                text,
+                "read_flushed_restart_reply(written,client_frame,limit,chunks,expected_topic,expected_id,decode)?;",
+                "read_flushed_restart_reply((Vec::new(),0,0),client_frame,limit,chunks,expected_topic,expected_id,decode)?;",
+            ),
+        ),
+        (
             "restart client accepts a frame for a different request ID",
-            Path("verification/hosted_mount_profile_invalidation.rs"),
+            Path("verification/hosted_mount_restart_wire.rs"),
             lambda text: replace_once(
                 text,
                 "let selected = crate::native_admin_reply::select_body(expected_id,id,reply)?;",
@@ -18,7 +27,7 @@ def defects():
         ),
         (
             "restart writer changes the dequeued sequence before encoding",
-            Path("verification/hosted_mount_profile_invalidation.rs"),
+            Path("verification/hosted_mount_restart_wire.rs"),
             lambda text: replace_once(
                 text,
                 "let output = write_dequeued_restart_reply(\n        dequeued,",
