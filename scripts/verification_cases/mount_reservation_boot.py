@@ -304,8 +304,8 @@ def defects():
             Path("verification/hosted_mount_restart_wire.rs"),
             lambda text: replace_once(
                 text,
-                "let selected = crate::native_admin_reply::select_body(expected_id,echoed,decoded)?;",
-                "let selected = decoded;",
+                "{ crate::native_admin_reply::matches_request(expected_id,*echoed) };",
+                "{ true };",
             ),
         ),
         (

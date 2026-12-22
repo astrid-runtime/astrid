@@ -164,16 +164,20 @@ pub(crate) fn read_flushed_restart_reply<'a,Body: Copy,Decode>(
     let parse = |payload: (Option<&'a str>,Body)| -> (out: Result<(Option<&'a str>,Body),()>)
         ensures out == Ok(payload),
     { Ok(payload) };
-    let (echoed,decoded) = crate::native_admin_reply::decode_payload_parts(
-        *payload,None,parse,project,
-    ).ok()?;
+    let matches = |echoed: &Option<&'a str>| -> (accepted: bool)
+        ensures accepted == (echoed matches Some(value) && value@ == expected_id@),
+    { crate::native_admin_reply::matches_request(expected_id,*echoed) };
+    let selected = crate::native_admin_reply::decode_correlated_payload(
+        *payload,None,parse,project,matches,
+    ).ok()?.ok()?;
     proof {
-        let response = choose|response: (Option<&'a str>,Body)|
+        let (response, echoed) = choose|response: (Option<&'a str>,Body), echoed: Option<&'a str>|
             #[trigger] parse.ensures(((id,reply),),Ok(response))
-            && #[trigger] project.ensures((response,),(echoed,decoded));
-        assert(response == (id,reply) && (echoed,decoded) == response);
+            && #[trigger] project.ensures((response,),(echoed,selected))
+            && #[trigger] matches.ensures((&echoed,),true);
+        assert(response == (id,reply) && (echoed,selected) == response);
+        assert(id matches Some(value) && value@ == expected_id@);
     }
-    let selected = crate::native_admin_reply::select_body(expected_id,echoed,decoded)?;
     proof {
         assert(exists|observed: &'a [u8],route: &'a str,correlation: Option<&'a str>|
             #[trigger] decode.ensures((observed,),Ok((route,correlation,selected)))

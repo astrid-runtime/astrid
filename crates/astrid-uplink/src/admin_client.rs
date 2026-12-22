@@ -248,17 +248,15 @@ pub(crate) fn decode_response_frame(
         |payload| payload.get("value"),
     )
     .cloned();
-    match crate::admin_reply::decode_payload_parts(
+    match crate::admin_reply::decode_correlated_payload(
         payload.clone(),
         wrapped,
         serde_json::from_value::<AdminKernelResponse>,
         |response| (response.request_id, response.body),
+        |echoed| crate::admin_reply::matches_request(request_id, echoed.as_deref()),
     ) {
-        Ok((echoed, body)) => {
-            if let Some(body) = crate::admin_reply::select_body(request_id, echoed.as_deref(), body)
-            {
-                return Some(body);
-            }
+        Ok(Ok(body)) => return Some(body),
+        Ok(Err(echoed)) => {
             tracing::debug!(
                 echoed = ?echoed,
                 expected = %request_id,

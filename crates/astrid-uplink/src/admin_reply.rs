@@ -34,6 +34,7 @@ pub(super) fn matching_payload<Payload>(
 }
 
 /// Return the decoded body unchanged, only for its own request ID.
+#[cfg(verus_keep_ghost)]
 pub(super) fn select_body<Body>(expected: &str, actual: Option<&str>, body: Body)
     -> (selected: Option<Body>)
     ensures
@@ -124,6 +125,46 @@ pub(super) fn decode_payload_parts<Value,Reply,Error,Id,Body,Decode,Parts>(
     }
     let out = Ok(fields);
     assert(out.is_ok() && out->Ok_0 == fields);
+    out
+}
+
+/// Decode and release a body only for the request ID in that decoded reply.
+pub(super) fn decode_correlated_payload<Value, Reply, Error, Id, Body, Decode, Parts, Matches>(
+    payload: Value, wrapped: Option<Value>, decode: Decode, parts: Parts, matches: Matches,
+) -> (out: Result<Result<Body, Id>, Error>)
+    where Decode: FnOnce(Value) -> Result<Reply, Error>,
+        Parts: FnOnce(Reply) -> (Id, Body),
+        Matches: FnOnce(&Id) -> bool,
+    requires decode.requires((selected_reply_payload(payload, wrapped),)),
+        forall|reply: Reply| #[trigger] decode.ensures((selected_reply_payload(payload, wrapped),), Ok(reply))
+            ==> parts.requires((reply,)),
+        forall|reply: Reply, id: Id, body: Body|
+            #[trigger] decode.ensures((selected_reply_payload(payload, wrapped),), Ok(reply))
+            && #[trigger] parts.ensures((reply,), (id, body))
+            ==> matches.requires((&id,)),
+    ensures out.is_ok() && out->Ok_0.is_ok() ==> exists|reply: Reply, id: Id|
+        #[trigger] decode.ensures((selected_reply_payload(payload, wrapped),), Ok(reply))
+        && #[trigger] parts.ensures((reply,), (id, out->Ok_0->Ok_0))
+        && #[trigger] matches.ensures((&id,), true),
+{
+    let (id, body) = decode_payload_parts(payload, wrapped, decode, parts)?;
+    if !matches(&id) {
+        return Ok(Err(id));
+    }
+    proof {
+        assert(exists|reply: Reply, correlation: Id|
+            #[trigger] decode.ensures((selected_reply_payload(payload, wrapped),), Ok(reply))
+            && #[trigger] parts.ensures((reply,), (correlation, body))
+            && #[trigger] matches.ensures((&correlation,), true)) by {
+            let decoded = choose|reply: Reply|
+                #[trigger] decode.ensures((selected_reply_payload(payload, wrapped),), Ok(reply))
+                && #[trigger] parts.ensures((reply,), (id, body));
+            assert(parts.ensures((decoded,), (id, body)));
+            assert(matches.ensures((&id,), true));
+        }
+    }
+    let out = Ok(Ok(body));
+    assert(out.is_ok() && out->Ok_0.is_ok() && out->Ok_0->Ok_0 == body);
     out
 }
 
