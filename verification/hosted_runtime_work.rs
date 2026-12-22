@@ -469,7 +469,7 @@ pub(super) fn acknowledged_mount_registry_cleanup<I>(
     let (registry, guard, foreign) = registry_guard;
     let ghost expected_error = removal_error;
     let observe = |table: &u64, guard: &u64, key: &I, allocation: &u64| -> (observation: RegistryObservation)
-        requires *guard == registry, (*key, *allocation) == (id, lease),
+        requires *table == registry, *guard == registry, (*key, *allocation) == (id, lease),
         ensures observation == match current {
             None => RegistryObservation::Absent,
             Some(other) if other == lease => RegistryObservation::Selected,
@@ -478,20 +478,20 @@ pub(super) fn acknowledged_mount_registry_cleanup<I>(
     { RegistryObservation::observe(current, allocation,
         |left: &u64, right: &u64| -> (matches: bool) ensures matches == (*left == *right) { *left == *right }) };
     let clean = |table: &u64, guard: &u64, selected: &u64| -> (out: Result<(), String>)
-        requires *guard == registry, *selected == lease, ensures out == cleanup
+        requires *table == registry, *guard == registry, *selected == lease, ensures out == cleanup
     { cleanup };
     let remove = |table: &u64, guard: &u64, receipt_id: &I, selected: &u64| -> (out: Result<(), String>)
-        requires *guard == registry, (*receipt_id, *selected) == (id, lease),
+        requires *table == registry, *guard == registry, (*receipt_id, *selected) == (id, lease),
         ensures match out { Ok(()) => removed && absent, Err(error) => !(removed && absent) && error == expected_error }
     {
         confirm_locked_registry_retirement(
-            receipt_id, guard, receipt_id, selected,
-            |table: &I, guard: &u64, key: &I, allocation: &u64| -> (observed: bool)
-                requires *table == id, *guard == registry, (*key, *allocation) == (id, lease),
+            table, guard, receipt_id, selected,
+            |table: &u64, guard: &u64, key: &I, allocation: &u64| -> (observed: bool)
+                requires *table == registry, *guard == registry, (*key, *allocation) == (id, lease),
                 ensures observed == removed,
             { removed },
-            |table: &I, guard: &u64, key: &I| -> (observed: bool)
-                requires *table == id, *guard == registry, *key == id,
+            |table: &u64, guard: &u64, key: &I| -> (observed: bool)
+                requires *table == registry, *guard == registry, *key == id,
                 ensures observed == absent,
             { absent },
             || -> (error: String) ensures error == expected_error { removal_error.clone() },

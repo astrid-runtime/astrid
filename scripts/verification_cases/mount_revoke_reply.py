@@ -185,6 +185,16 @@ def defects():
         Path("verification/hosted_mount_revoke_reply.rs"),
     )
     yield (
+        "native revoke confirms removal on a different registry",
+        Path("verification/hosted_runtime_work.rs"),
+        lambda text: replace_once(
+            text,
+            "            table, guard, receipt_id, selected,",
+            "            &0u64, guard, receipt_id, selected,",
+        ),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
         "explicit mount revoke replaces a foreign registry guard",
         Path("verification/hosted_runtime_work.rs"),
         lambda text: replace_once(
