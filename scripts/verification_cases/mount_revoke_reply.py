@@ -323,6 +323,15 @@ def defects():
         ),
     )
     yield (
+        "native revoke client delivery discards the guarded writer receipt",
+        Path("verification/hosted_mount_revoke_reply.rs"),
+        lambda text: replace_once(
+            text,
+            "    { written };\n    let (reply, Ghost(delivered)) = read_written_mount_revoke(",
+            "    { None };\n    let (reply, Ghost(delivered)) = read_written_mount_revoke(",
+        ),
+    )
+    yield (
         "native revoke serializer receives an envelope without its request ID",
         Path("verification/hosted_mount_revoke_reply.rs"),
         lambda text: replace_once(
