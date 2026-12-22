@@ -700,6 +700,16 @@ def consumer_defects():
         Path("verification/hosted_mount_sync_egress.rs"),
     )
     yield (
+        "sync delivery loses the codec guarantee for the decoded body",
+        Path("verification/hosted_mount_sync_egress.rs"),
+        lambda source: replace_once(
+            source,
+            "            ==> reply == expected_body,",
+            "            ==> true,",
+        ),
+        Path("verification/hosted_mount_sync_egress.rs"),
+    )
+    yield (
         "sync FIFO delivery substitutes a different event before encoding",
         Path("verification/hosted_mount_sync_egress.rs"),
         lambda source: replace_once(
