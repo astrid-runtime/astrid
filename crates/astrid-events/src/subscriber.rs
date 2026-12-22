@@ -157,18 +157,23 @@ impl SubscriberRegistry {
         };
 
         for (id, subscriber) in subs.iter() {
-            if subscriber.accepts(event) {
-                trace!(
-                    subscriber_name = %subscriber.name(),
-                    event_type = %event.event_type(),
-                    "Notifying subscriber"
-                );
+            let observed = crate::bus::publication::notify_subscriber(
+                event,
+                |observed| subscriber.accepts(observed),
+                |observed| {
+                    trace!(
+                        subscriber_name = %subscriber.name(),
+                        event_type = %observed.event_type(),
+                        "Notifying subscriber"
+                    );
 
-                // Catch panics to prevent one subscriber from affecting others
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    subscriber.on_event(event, bus);
-                }));
-
+                    // Catch panics to prevent one subscriber from affecting others.
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        subscriber.on_event(observed, bus);
+                    }))
+                },
+            );
+            if let Some(result) = observed {
                 if let Err(e) = result {
                     let panic_msg = if let Some(s) = e.downcast_ref::<&str>() {
                         Some(s.to_string())

@@ -24,7 +24,7 @@ pub use kernel_reply::KernelReplyPublisher;
 mod native_grant_result;
 mod native_prompt;
 pub use native_prompt::{NativePromptLease, NativePromptLifetime};
-mod publication;
+pub(crate) mod publication;
 mod receiver;
 
 pub use receiver::EventReceiver;

@@ -12,8 +12,8 @@ def defects():
             Path("verification/hosted_mount_profile_invalidation.rs"),
             lambda text: replace_once(
                 text,
-                "{ matches(exact) },",
-                "{ true },",
+                "                    exact,matches,",
+                "                    exact,|_: &RestartBusEvent<Payload>| -> (accepted: bool) ensures accepted { true },",
             ),
         ),
         (

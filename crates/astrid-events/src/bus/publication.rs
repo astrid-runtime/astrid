@@ -43,6 +43,20 @@ pub(super) fn notify_observers<'event,'bus,E,Bus,Notify,Observed>(
     notify(event,bus)
 }
 
+/// Pass the observed event to the callback only if the subscriber accepts it.
+pub(crate) fn notify_subscriber<'a,E,Accept,Notify,Output>(
+    event: &'a E, accept: Accept, notify: Notify,
+) -> (out: Option<Output>)
+    where Accept: FnOnce(&'a E) -> bool, Notify: FnOnce(&'a E) -> Output,
+    requires accept.requires((event,)),
+        accept.ensures((event,),true) ==> notify.requires((event,)),
+    ensures out matches Some(value) ==> accept.ensures((event,),true)
+        && notify.ensures((event,),value),
+        out.is_none() ==> accept.ensures((event,),false),
+{
+    if accept(event) { Some(notify(event)) } else { None }
+}
+
 /// Return the exact received event when the subscription accepts it.
 pub(super) fn matching_event<E, Match>(event: E, matches: Match) -> (out: Option<E>)
     where Match: FnOnce(&E) -> bool,

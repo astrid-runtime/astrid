@@ -552,7 +552,14 @@ pub(crate) fn select_restart_reply_for_socket<Payload,Receipt,Observe,Match>(
             |exact: &RestartBusEvent<Payload>,_: &()| -> (accept: bool)
                 requires matches.requires((exact,)),
                 ensures matches.ensures((exact,),accept),
-            { matches(exact) },
+            {
+                crate::bus_publication::notify_subscriber(
+                    exact,matches,
+                    |selected: &RestartBusEvent<Payload>| -> (observed: bool)
+                        ensures observed,
+                    { true },
+                ).is_some()
+            },
         )
     };
     let event = crate::bus_publication::matching_event(observed,observer_matches)?;
