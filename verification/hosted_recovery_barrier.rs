@@ -418,6 +418,52 @@ pub(super) fn retire_live_fold<S,A,R,J,V,Seek>(initial:S,arena:A,representations
     Ok(outcome)
 }
 
+/// Once truncation has taken effect, an interruption during rewind or
+/// final sync still leaves the prepared canonical images as recovery input.
+#[verifier::spinoff_prover]
+proof fn canonical_images_after_interrupted_retirement<S,Seek>(
+    initial:S,rewind:Seek,error:crate::group_frontier::CheckpointError<S::Error>,
+)
+    where S:crate::group_frontier::ResizeWal,Seek:FnOnce(S)->Result<S,S::Error>,
+    requires retirement_refused(initial,rewind,error),
+        !(error is Truncate),
+    ensures exists|observed:S| (#[trigger] observed.resizes()).last().0==0
+        && observed.wal_target()==initial.wal_target()
+        && observed.arena_target()==initial.arena_target()
+        && observed.roots_target()==initial.roots_target()
+        && observed.buffered_image()==Seq::<u8>::empty()
+        && observed.canonical_stable().get(Target::Arena)==initial.canonical_pending().get(Target::Arena)
+        && observed.canonical_stable().get(Target::Roots)==initial.canonical_pending().get(Target::Roots)
+        && (initial.canonical_pending().contains_key(Target::Representations) ==>
+            observed.canonical_stable().get(Target::Representations)==initial.canonical_pending().get(Target::Representations)),
+{
+    let media=choose|media:S| same_fold(initial,media) &&
+        media.canonical_stable().get(Target::Roots)==initial.canonical_pending().get(Target::Roots) &&
+        media.canonical_stable().get(Target::Arena)==initial.canonical_pending().get(Target::Arena) &&
+        (initial.canonical_pending().contains_key(Target::Representations) ==>
+            media.canonical_stable().get(Target::Representations)==initial.canonical_pending().get(Target::Representations)) &&
+        #[trigger] stopped_retirement(media,rewind,error);
+    let stable=if media.volume_wal() {media.canonical_pending()} else {media.canonical_stable()};
+    reveal(stopped_retirement);
+    let observed=match error {
+        crate::group_frontier::CheckpointError::Rewind(e)=>choose|t:S|
+            resize_observed(media,t) && t.canonical_stable()==stable
+            && t.buffered_image()==Seq::<u8>::empty() && #[trigger] rewind.ensures((t,),Err(e)),
+        crate::group_frontier::CheckpointError::Sync(e)=>{
+            let (t,r)=choose|t:S,r:S| resize_observed(media,t) && t.canonical_stable()==stable
+                && t.buffered_image()==Seq::<u8>::empty() && #[trigger] rewind.ensures((t,),Ok(r))
+                && r.canonical_stable()==stable && r.buffered_image()==Seq::<u8>::empty()
+                && (r.drain_error(e) || exists|d:S| !d.volume_wal() && d.wal_target()==media.wal_target()
+                    && d.roots_target()==media.roots_target() && d.arena_target()==media.arena_target()
+                    && d.canonical_stable()==stable && d.file_image()==Seq::<u8>::empty()
+                    && #[trigger] d.sync_error(e));
+            t
+        },
+        crate::group_frontier::CheckpointError::Truncate(_)=>{assert(false); media},
+    };
+    assert(observed.resizes().last().0==0);
+}
+
 /// Reopen the canonical targets after a completed retirement and carry their
 /// exact durable images to the restart consumer.
 #[verifier::spinoff_prover]
