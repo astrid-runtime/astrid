@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "memo publication ignores the checkpoint certificate",
+            Path("crates/astrid-storage/src/kv/tree/memo_projection.rs"),
+            lambda text: replace_once(
+                text,
+                "same_tree && equal(&boundary,&certificate)",
+                "same_tree",
+            ),
+        ),
+        (
             "startup watermark samples the guarded root for a different owner",
             Path("verification/hosted_mount_startup_watermark.rs"),
             lambda text: replace_once(

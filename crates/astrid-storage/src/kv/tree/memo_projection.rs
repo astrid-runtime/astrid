@@ -74,6 +74,27 @@ pub(super) fn empty_table<P:Ord,B>() -> (out:BTreeMap<P,Projection<B>>)
     BTreeMap::new()
 }
 
+/// A checkpoint validation may accompany only the projection it certified.
+pub(super) fn accepts_checkpoint<B:Copy,Equal:FnOnce(&B,&B)->bool>(
+    projection:&Projection<B>, checkpoint:Option<(Option<ObjectId>,B)>, equal:Equal,
+) -> (accepted:bool)
+    requires forall|a:&B,b:&B| #[trigger] equal.requires((a,b)),
+        forall|a:&B,b:&B,result:bool| #[trigger] equal.ensures((a,b),result) ==> result == (*a == *b),
+    ensures accepted == match checkpoint {
+        None => true,
+        Some((tree,certificate)) => projection.tree == tree && projection.boundary == Some(certificate),
+    },
+{
+    let Some((tree,certificate)) = checkpoint else { return true; };
+    let Some(boundary) = projection.boundary else { return false; };
+    let same_tree = match (projection.tree,tree) {
+        (Some(projected),Some(validated)) => projected.same(&validated),
+        (None,None) => true,
+        _ => false,
+    };
+    same_tree && equal(&boundary,&certificate)
+}
+
 /// Install the projection under the owner selected by the publisher.
 pub(super) fn install<P:Ord,B>(
     map: &mut BTreeMap<P,Projection<B>>, owner: P, projection: Projection<B>,

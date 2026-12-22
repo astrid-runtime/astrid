@@ -200,20 +200,28 @@ fn select_startup_projection_after_identity_read(
     epoch:crate::memo_admission::MemoEpoch,
     observed_epoch:crate::memo_admission::MemoEpoch,
     observed_root:Result<Option<crate::RootState>,u8>,
+    checked_checkpoint:Option<(Option<ObjectId>,u64)>,
 ) -> (out:Result<(crate::memo_projection::Projection<u64>,Option<u32>),u8>)
     requires identity.head == Some(component), cold.head == Some(component),
         vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
     ensures out == if epoch.value() < u64::MAX && epoch.value() == observed_epoch.value()
-        && observed_root == Ok(Some(root)) {
+        && observed_root == Ok(Some(root))
+        && (checked_checkpoint matches Some((tree,certificate)) ==>
+            identity.tree == tree && identity.boundary == Some(certificate)) {
             Ok((identity,None))
         } else {
             Ok((cold,Some(1u32)))
         },
 {
     let mut table = crate::memo_projection::empty_table::<u64,u64>();
-    let _ = select_published_owner_projection(
-        &mut table,system,root,component,identity,epoch,observed_epoch,observed_root,
-    );
+    if crate::memo_projection::accepts_checkpoint(
+        &identity,checked_checkpoint,
+        |left:&u64,right:&u64| -> (out:bool) ensures out == (*left == *right), {*left == *right},
+    ) {
+        let _ = select_published_owner_projection(
+            &mut table,system,root,component,identity,epoch,observed_epoch,observed_root,
+        );
+    }
     projection_for_root(&table,&table,system,component,Ok((cold,1u32)))
 }
 

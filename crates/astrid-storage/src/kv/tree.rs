@@ -161,10 +161,11 @@ impl<P: Clone + Ord> KvValidationCache<P> {
         checkpoint: Option<TreeValidation>,
         epoch: MemoEpoch,
     ) {
-        if let Some(checkpoint) = checkpoint
-            && (checkpoint.root() != projection.tree
-                || projection.boundary != Some(checkpoint.certificate()))
-        {
+        if !memo_projection::accepts_checkpoint(
+            &projection,
+            checkpoint.map(|value| (value.root(), value.certificate())),
+            |left, right| left == right,
+        ) {
             return;
         }
         // Order every cache publisher and check currency inside that guard.
