@@ -823,7 +823,6 @@ pub(super) fn read_captured_cold_mount_watermark<'a,F,Chunk,Load>(
         vstd::std_specs::btree::btree_map_inv(&recovered.records),
         vstd::std_specs::btree::btree_map_inv(&recovered.roots),
         vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
-        recovered.roots@.contains_key(system) ==> recovered.roots@[system] == header.root,
         vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
         forall|address: &[u8]| #[trigger] validate.requires((address,)),
         forall|id: crate::ObjectId,n: u64,r: &crate::ObjectRecord| #[trigger] chunk.requires((id,n,r)),
@@ -846,11 +845,41 @@ pub(super) fn read_captured_cold_mount_watermark<'a,F,Chunk,Load>(
         requires owner == system,
             vstd::std_specs::btree::btree_map_inv(&recovered.roots),
             vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
-        ensures out matches Ok(captured) ==> captured == header && recovered.roots@.contains_key(owner),
+        ensures out matches Ok(captured) ==> captured == header
+            && recovered.roots@.get(owner) == Some(captured.root),
             out matches Err(error) ==> error == missing_root,
     {
-        recovered.roots.get(&owner).ok_or(missing_root)?;
-        Ok(header)
+        let pin = |_:&u64| -> (out:()) ensures out == (), {()};
+        let sample = |principal:&u64| -> (out:Result<Option<crate::RootState>,String>)
+            ensures out == Ok(recovered.roots@.get(*principal)),
+        {
+            crate::hosted_recovered_roots::sample_cold_root(
+                recovered,principal,Ok(&recovered.roots),
+            )
+        };
+        let empty = |_:u64| -> (out:Option<&'a ColdMountHeader<'a>>) ensures out.is_none(), {None};
+        let decode = |_:u64, selected:crate::RootState, _:()|
+            -> (out:Result<Option<&'a ColdMountHeader<'a>>,String>)
+            ensures (selected == header.root) ==> out == Ok(Some(header)),
+                !(selected == header.root) ==> out == Err(missing_root),
+        {
+            if selected.same(header.root) { Ok(Some(header)) } else { Err(missing_root.clone()) }
+        };
+        let captured = crate::root_capture::read(owner,pin,sample,empty,decode);
+        assert(crate::root_capture::captured(owner,pin,sample,empty,decode,captured));
+        assert forall|error:String| !#[trigger] sample.ensures((&owner,),Err(error)) by {};
+        proof {
+            match &captured {
+                Ok(Some(value)) => {
+                    assert(!empty.ensures((owner,),Some(*value)));
+                    assert(recovered.roots@.get(owner)==Some(header.root));
+                    assert(*value==header);
+                },
+                Err(error) => assert(*error==missing_root),
+                Ok(None) => {},
+            }
+        }
+        captured?.ok_or(missing_root)
     };
     let root = |captured: &&ColdMountHeader<'a>| -> (out: Option<crate::RootState>)
         ensures out == Some(captured.root),
