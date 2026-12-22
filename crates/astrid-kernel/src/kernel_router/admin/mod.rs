@@ -936,13 +936,8 @@ async fn handle_admin_request(
     let scope = resolve_admin_scope(&req.kind, &caller);
     let required_cap = required_capability_for_admin_request(&req.kind, scope);
     let target = admin_target_principal(&req.kind).cloned();
-    // Capture the params field for the audit entry — clients submitting
-    // malformed JSON never reach this point, so serialization is
-    // infallible for shapes we accept. We strip the `public_key` field
-    // out of `InviteRedeem` payloads before storing because the audit
-    // shouldn't permanently embed an ed25519 key that a verifier might
-    // later mistake for a system-of-record entry — the canonical copy
-    // lives on `AuthConfig.public_keys`.
+    // Capture the audit params without duplicating the InviteRedeem key.
+    // AuthConfig.public_keys holds the canonical copy.
     let audit_params = sanitize_admin_audit_params(&req.kind);
     let context = AdminAuthorizationContext {
         caller: &caller,
