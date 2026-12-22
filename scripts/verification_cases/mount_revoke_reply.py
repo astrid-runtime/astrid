@@ -185,6 +185,16 @@ def defects():
         Path("verification/hosted_mount_revoke_reply.rs"),
     )
     yield (
+        "explicit mount revoke replaces a foreign registry guard",
+        Path("verification/hosted_runtime_work.rs"),
+        lambda text: replace_once(
+            text,
+            "            acknowledged_mount_registry_cleanup(selected,current,replaced,cleanup,removed,absent,removal_error,registry_guard)",
+            "            acknowledged_mount_registry_cleanup(selected,current,replaced,cleanup,removed,absent,removal_error,(lease,lease,String::new()))",
+        ),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
         "explicit mount revoke accepts endpoint absence from another lease",
         Path("verification/hosted_mount_revoke_reply.rs"),
         lambda text: replace_once(

@@ -184,7 +184,7 @@ fn render_retirement_after_selected_stream_closes<Close>(
     close: Close, requested: u128, allocation: (u128, u64),
     listener: u64, listener_exit: &Result<(), ()>, endpoint: Option<crate::mount_retirement::EndpointAbsent<u64>>,
     current: Option<u64>, cleanup: Result<(), String>, removed: bool, absent: bool,
-    drain_error: String, replaced: String, removal_error: String, wrong_receipt: String,
+    drain_error: String, replaced: String, removal_error: String, wrong_receipt: String, registry_guard: (u64, u64, String),
 ) -> (reply: Result<u128, String>)
     where Close: FnOnce(u64) -> u64,
     requires callbacks.parts().0, old(connections).parts().0, old(connections).parts().1 > 0,
@@ -197,6 +197,8 @@ fn render_retirement_after_selected_stream_closes<Close>(
             || listener != accepted.binding().1 || listener_exit.is_ok()
             || (endpoint matches Some(observed) && observed.subject() != allocation.1) {
             Err(drain_error)
+        } else if registry_guard.0 != registry_guard.1 {
+            Err(registry_guard.2)
         } else {
             match current {
                 None => if requested == allocation.0 { Ok(requested) } else { Err(wrong_receipt) },
@@ -213,7 +215,7 @@ fn render_retirement_after_selected_stream_closes<Close>(
                 },
             }
         },
-        reply.is_ok() ==> requested == allocation.0
+        reply.is_ok() ==> requested == allocation.0 && registry_guard.0 == registry_guard.1
             && (endpoint matches Some(observed) ==> observed.subject() == allocation.1)
             && close.ensures((accepted.binding().0,), accepted.binding().0),
 {
@@ -232,7 +234,7 @@ fn render_retirement_after_selected_stream_closes<Close>(
     let retired = crate::hosted_mount_listener::retire_after_closing_selected_mount_reply(
         callbacks, connections, accepted, close, id, selected.1, selected.1,
         listener, listener_exit, endpoint_matches, current, cleanup, removed, absent,
-        drain_error, replaced, removal_error,
+        drain_error, replaced, removal_error, registry_guard,
     );
     verify_explicit_mount_reply_receipt(
         requested, retired, wrong_receipt,

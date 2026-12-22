@@ -942,7 +942,7 @@ pub(super) fn retire_after_closing_selected_mount_reply<Close>(
     callback_lease: u64, connection_lease: u64,
     listener: u64, listener_exit: &Result<(), ()>, endpoint_matches: bool,
     current: Option<u64>, cleanup: Result<(), String>, removed: bool, absent: bool,
-    drain_error: String, replaced: String, removal_error: String,
+    drain_error: String, replaced: String, removal_error: String, registry_guard: (u64, u64, String),
 ) -> (receipt: Result<u128, String>)
     where Close: FnOnce(u64) -> u64,
     requires
@@ -960,6 +960,8 @@ pub(super) fn retire_after_closing_selected_mount_reply<Close>(
         receipt == if callbacks.parts().1 != 0 || old(connections).parts().1 != 1
             || listener != accepted.binding().1 || listener_exit.is_ok() || !endpoint_matches {
             Err(drain_error)
+        } else if registry_guard.0 != registry_guard.1 {
+            Err(registry_guard.2)
         } else {
             match current {
                 None => Ok(id),
@@ -975,10 +977,10 @@ pub(super) fn retire_after_closing_selected_mount_reply<Close>(
 {
     let (stream, lease) = accepted.into_parts();
     let closed = close_sealed_mount_reply_connection(callbacks, connections, stream, close);
-    let receipt = crate::hosted_runtime_work::native_mount_revocation_receipt(
+    let receipt = crate::hosted_runtime_work::native_mount_revocation_receipt_under_guard(
         callbacks, connections, true, true, endpoint_matches,
         id, lease, listener, listener_exit, current,
-        drain_error, replaced, cleanup, removed, absent, removal_error,
+        drain_error, replaced, cleanup, removed, absent, removal_error, registry_guard,
     );
     if receipt.is_ok() {
         assert(closed.is_some());
