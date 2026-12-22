@@ -8,6 +8,18 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart accepts a missing watermark before checking the recovered root",
+            Path("verification/hosted_mount_registry.rs"),
+            lambda text: replace_once(
+                text,
+                "    if !crate::hot_lookup::same_root(selected,Some(installed)) {return Err(254);}\n"
+                "    let Some(floor) = floor else {\n",
+                "    if floor.is_none() { return Ok(None); }\n"
+                "    if !crate::hot_lookup::same_root(selected,Some(installed)) {return Err(254);}\n"
+                "    let Some(floor) = floor else {\n",
+            ),
+        ),
+        (
             "restart delivery detaches the writer UID from the authenticated session",
             Path("verification/hosted_mount_restart_wire.rs"),
             lambda text: replace_once(

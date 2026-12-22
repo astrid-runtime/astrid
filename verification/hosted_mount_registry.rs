@@ -402,6 +402,12 @@ fn boot_watermark_from_captured_owner_point<H,Capture,Root,Read>(
         forall|h:&H,k:&[u8]| k@ == crate::hosted_mount_generation::mount_watermark_address()
             ==> #[trigger] read.requires((h,k)),
     ensures !recovered.roots@.contains_key(system) ==> out == Err(252u8),
+        out == Ok(None) ==> recovered.history@.contains_key(system)
+        && exists|h:&H,k:&[u8]|
+            #[trigger] capture.ensures((system,),Ok(*h))
+            && root.ensures((h,),Some(recovered.history@[system].0))
+            && k@ == crate::hosted_mount_generation::mount_watermark_address()
+            && #[trigger] read.ensures((h,k),Ok(None)),
         out matches Ok(Some((selected,floor))) ==> recovered.history@.contains_key(system)
         && selected == recovered.history@[system].0
         && exists|h:&H,k:&[u8],bytes:Vec<u8>|
@@ -433,8 +439,23 @@ fn boot_watermark_from_captured_owner_point<H,Capture,Root,Read>(
             },
         {crate::mount_watermark_codec::decode_mount_watermark_observation(Ok(row),253u8)},
     )?;
-    let Some(floor) = floor else {return Ok(None);};
     if !crate::hot_lookup::same_root(selected,Some(installed)) {return Err(254);}
+    let Some(floor) = floor else {
+        proof {
+            assert(observed == Ok((Some(installed),None)));
+            let h = choose|h:&H| #[trigger] capture.ensures((system,),Ok(*h))
+                && root.ensures((h,),Some(installed)) && read.ensures((h,key),Ok(None));
+            assert(exists|header:&H,k:&[u8]|
+                #[trigger] capture.ensures((system,),Ok(*header))
+                && root.ensures((header,),Some(installed))
+                && k@ == crate::hosted_mount_generation::mount_watermark_address()
+                && #[trigger] read.ensures((header,k),Ok(None))) by {
+                assert(capture.ensures((system,),Ok(*h)));
+                assert(read.ensures((h,key),Ok(None)));
+            }
+        }
+        return Ok(None);
+    };
     proof {
         assert(observed is Ok);
         let (r,row) = observed->Ok_0;
