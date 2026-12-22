@@ -175,6 +175,16 @@ def defects():
         lambda text: replace_once(text, "            false", "            true"),
     )
     yield (
+        "explicit mount revoke acknowledges a failed native retirement",
+        Path("verification/hosted_mount_revoke_reply.rs"),
+        lambda text: replace_once(
+            text,
+            "        id, retired, wrong_receipt,",
+            "        id, Ok(id), wrong_receipt,",
+        ),
+        Path("verification/hosted_mount_revoke_reply.rs"),
+    )
+    yield (
         "explicit mount revoke removes the request correlation before serialization",
         Path("verification/hosted_mount_revoke_reply.rs"),
         lambda text: replace_once(

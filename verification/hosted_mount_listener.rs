@@ -935,7 +935,7 @@ pub(super) fn close_sealed_mount_reply_connection<Close>(
 
 // Closing the selected stream is only one part of public revocation.
 // The retirement receipt also requires listener exit and exact registry cleanup.
-fn retire_after_closing_selected_mount_reply<Close>(
+pub(super) fn retire_after_closing_selected_mount_reply<Close>(
     callbacks: &crate::runtime_work_state::State,
     connections: &mut crate::runtime_work_state::State,
     accepted: AcceptedMountStream, close: Close, id: u128,
