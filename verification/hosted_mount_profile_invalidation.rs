@@ -331,6 +331,20 @@ pub(super) fn render_restart_refusal(outcome:Result<(),u8>, error:u8) -> (body:R
     )
 }
 
+/// The mount refusal is a terminal admin response with no device retirement.
+pub(super) fn wrap_restart_refusal(correlation: Option<String>, body: Result<u64,u8>)
+    -> (envelope: (Option<String>,Result<u64,u8>,Option<()>))
+    ensures envelope == (correlation,body,None),
+{
+    crate::admin_request_route::wrap_terminal_reply(
+        correlation,body,None,
+        |id: Option<String>, reply: Result<u64,u8>, retirement: Option<()>|
+            -> (out: (Option<String>,Result<u64,u8>,Option<()>))
+            ensures out == (id,reply,retirement),
+        { (id,reply,retirement) },
+    )
+}
+
 /// Carry the request and host-selected metadata through the modeled subscription.
 pub(super) fn route_retired_mount_event<'a>(
     actual_topic: &'a str, expected_topic: &str, requested: u128,

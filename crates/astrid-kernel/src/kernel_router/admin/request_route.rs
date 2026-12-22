@@ -62,6 +62,17 @@ pub(super) fn capture_request_id(request_id: Option<&str>) -> (out: Option<Strin
     }
 }
 
+/// Pass the captured correlation and dispatch result into the terminal envelope.
+pub(super) fn wrap_terminal_reply<Body, Retirement, Reply, Wrap>(
+    request_id: Option<String>, body: Body, retirement: Option<Retirement>, wrap: Wrap,
+) -> (reply: Reply)
+    where Wrap: FnOnce(Option<String>, Body, Option<Retirement>) -> Reply,
+    requires wrap.requires((request_id, body, retirement)),
+    ensures wrap.ensures((request_id, body, retirement), reply),
+{
+    wrap(request_id, body, retirement)
+}
+
 pub(super) fn select<T>(actual: &str, expected: &str, request: T) -> (out: Result<T, T>)
     ensures out == if actual@ == expected@ { Ok(request) } else { Err(request) },
 {

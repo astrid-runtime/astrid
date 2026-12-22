@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "restart refusal attaches device retirement evidence",
+            Path("verification/hosted_mount_profile_invalidation.rs"),
+            lambda text: replace_once(
+                text,
+                "correlation,body,None,",
+                "correlation,body,Some(()),",
+            ),
+        ),
+        (
             "restart refusal uses a response topic for a different operation",
             Path("verification/hosted_mount_registry.rs"),
             lambda text: replace_once(
@@ -39,8 +48,8 @@ def defects():
             Path("verification/hosted_mount_registry.rs"),
             lambda text: replace_once(
                 text,
-                "            Ok((watermark,entry,(reply_topic,correlation,reply)))",
-                "            Ok((watermark,entry,(reply_topic,correlation,Ok(0))))",
+                "wrap_restart_refusal(correlation,reply);",
+                "wrap_restart_refusal(correlation,Ok(0));",
             ),
         ),
         (

@@ -362,12 +362,8 @@ fn admin_response_topic(input_topic: &str) -> Topic {
 #[must_use]
 pub fn resolve_admin_scope(req: &AdminRequestKind, caller: &PrincipalId) -> AuthorityScope {
     match req {
-        // Host-wide shared env/secret namespaces are not principal-scoped
-        // storage: the `principal` field is ignored for `Shared` writes and
-        // every capsule falls back to `system:control:*` on miss. Require the
-        // global `env:write` form even when the caller names themselves —
-        // otherwise `self:*` (builtin agent) can poison every principal's
-        // shared secret resolution for a capsule.
+            // Shared env and secret namespaces ignore the target principal and
+        // require global env:write. Treat them as cross-tenant.
         AdminRequestKind::EnvSet {
             principal,
             scope,
@@ -984,10 +980,15 @@ async fn handle_admin_request(
         );
         return;
     }
-    let reply = astrid_core::kernel_api::AdminRetirementReply {
-        response: AdminKernelResponse::for_request(request_id, body),
+    let reply = request_route::wrap_terminal_reply(
+        request_id,
+        body,
         self_retirement,
-    };
+        |id, body, self_retirement| astrid_core::kernel_api::AdminRetirementReply {
+            response: AdminKernelResponse::for_request(id, body),
+            self_retirement,
+        },
+    );
     publish_response_for(
         kernel,
         response_topic,
