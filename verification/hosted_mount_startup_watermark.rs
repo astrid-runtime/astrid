@@ -390,6 +390,20 @@ spec fn newest_watermark_row(steps:Seq<crate::delta_chain::Step>,newest:Option<(
 }
 
 
+proof fn ordered_watermark_keys_are_distinct(rows:Seq<crate::delta_mutation::Mutation>,left:int,right:int)
+    requires crate::delta_batch::ordered(rows),0<=left<right<rows.len(),
+    ensures crate::byte_order::below(rows[left].key@,rows[right].key@),
+        rows[left].key@!=rows[right].key@,
+    decreases right-left,
+{
+    assert(crate::byte_order::below(rows[right-1].key@,rows[right].key@));
+    if left<right-1 {
+        ordered_watermark_keys_are_distinct(rows,left,right-1);
+        crate::byte_order::transitive(rows[left].key@,rows[right-1].key@,rows[right].key@);
+    }
+    crate::byte_order::strict_order(rows[left].key@,rows[right].key@);
+}
+
 /// Find the first batch that wrote the watermark, without assuming that
 /// the collector or the projection reader already exposed its position.
 proof fn first_watermark_batch(steps:Seq<crate::delta_chain::Step>,count:nat)
@@ -622,11 +636,9 @@ fn fold_system_watermark_after_projection<'a,P,S,B,V,E,Load,Measure,Start,Lookup
             #[trigger] lookup.ensures((s,tree,address),Ok((next,bytes))) ==> checkpoint(tree,address@,bytes),
         forall|s:S,slot:&crate::checkpoint_value::ValueSlot,next:S,bytes:Vec<u8>|
             #[trigger] value.ensures((s,slot),Ok((next,bytes))) ==> inline_replay_bytes(*slot,bytes),
-        forall|chain:crate::delta_chain::Chain,end:Option<crate::ObjectId>,i:int,j:int,k:int|
-            #[trigger] crate::delta_chain::complete(owner,head,chain,end,load)
-                && 0<=i<chain.newest_first.len() && 0<=j<k<chain.newest_first@[i].mutations.len()
-            ==> (#[trigger] chain.newest_first@[i].mutations@[j]).key@
-                != (#[trigger] chain.newest_first@[i].mutations@[k]).key@,
+        forall|owner_ref:&P,id:crate::ObjectId,decoded:crate::delta_chain::Head|
+            #[trigger] load.ensures((owner_ref,id),Ok(decoded))
+                ==> crate::hosted_checkpoint_compaction::ordered_decoded_delta(decoded),
         update.deep_view() matches Some(Some(slot)) ==> slot is Ok,
         vstd::std_specs::btree::btree_map_inv(old(entries)),
         vstd::laws_cmp::obeys_cmp::<Vec<u8>>(),vstd::laws_cmp::obeys_cmp_deep_eq::<Vec<u8>>(),
@@ -650,6 +662,18 @@ fn fold_system_watermark_after_projection<'a,P,S,B,V,E,Load,Measure,Start,Lookup
         );
     }
     let ghost steps=chain.newest_first@;
+    proof {
+        assert forall|i:int,j:int,k:int| 0<=i<steps.len() && 0<=j<k<steps[i].mutations.len()
+            implies (#[trigger] steps[i].mutations@[j]).key@!=(#[trigger] steps[i].mutations@[k]).key@ by {
+            crate::delta_chain::at(owner,head,steps,end,load,i);
+            let row=steps[i];
+            let previous=if i+1<steps.len() {Some(steps[i+1].object)} else {end};
+            assert(load.ensures((owner,row.object),Ok(crate::delta_chain::Head::Delta {
+                previous,depth:row.depth,delta_bytes:row.delta_bytes,mutations:row.mutations,totals:row.totals,
+            })));
+            ordered_watermark_keys_are_distinct(row.mutations@,j,k);
+        }
+    }
     let ghost newest=select_newest_watermark_row(steps);
     proof {
         if let Some((i,j))=newest {

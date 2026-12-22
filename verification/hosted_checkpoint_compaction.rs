@@ -177,6 +177,53 @@ pub(crate) closed spec fn authenticated_head<P: Ord, K, F: Fn(&[u8]) -> Option<K
         && projection_record::valid(&record, version, ROOT_LABEL, check, Ok(head))
 }
 
+/// A retained delta admitted by the production projection decoder carries
+/// the strict key order checked by the physical batch parser.
+pub(crate) proof fn authenticated_delta_order<P:Ord,K,F:Fn(&[u8])->Option<K>>(
+    recovered:&Loaded<P>,image:Seq<u8>,index:Map<ObjectId,ArenaLocation>,scheme:Scheme,
+    id:ObjectId,version:ObjectFormatVersion,check:F,head:Head,
+)
+    requires authenticated_head(recovered,image,index,scheme,id,version,check,head),
+    ensures head matches Head::Delta {mutations,..} ==> crate::delta_batch::ordered(mutations@),
+{
+    if let Head::Delta {previous,depth,delta_bytes,mutations,totals}=head {
+        let record=choose|r:ObjectRecord|
+            #[trigger] media_record(image,(id,index[id]),scheme,r)
+            && r.same_contents(&recovered.records@[id])
+            && projection_record::valid(&r,version,ROOT_LABEL,check,Ok(head));
+        let row=crate::delta_recovery::Recovered {previous,depth,delta_bytes,rows:mutations,totals};
+        let (bytes,refs,path)=choose|bytes:&[u8],refs:&[crate::ObjectReference],path:Seq<usize>|
+            #[trigger] crate::delta_recovery::admitted(&record,check,row,bytes,refs,path);
+        assert(crate::delta_recovery::admitted(&record,check,row,bytes,refs,path));
+    }
+}
+
+pub(crate) open spec fn ordered_decoded_delta(head:Head) -> bool {
+    match head {
+        Head::Delta {mutations,..} => crate::delta_batch::ordered(mutations@),
+        Head::Checkpoint {..} => true,
+    }
+}
+
+/// The decoder callback for retained heads carries canonical ordering to
+/// each successful read consumed by the production projection walker.
+pub(crate) proof fn retained_decoder_orders_deltas<P:Ord,K,E,F,Read>(
+    recovered:&Loaded<P>,image:Seq<u8>,index:Map<ObjectId,ArenaLocation>,scheme:Scheme,
+    version:ObjectFormatVersion,check:F,read:Read,
+)
+    where F:Fn(&[u8])->Option<K>,Read:Fn(&P,ObjectId)->Result<Head,E>,
+    requires forall|owner:&P,id:ObjectId,decoded:Head|
+        #[trigger] read.ensures((owner,id),Ok(decoded)) ==>
+            authenticated_head(recovered,image,index,scheme,id,version,check,decoded),
+    ensures forall|owner:&P,id:ObjectId,decoded:Head|
+        #[trigger] read.ensures((owner,id),Ok(decoded)) ==> ordered_decoded_delta(decoded),
+{
+    assert forall|owner:&P,id:ObjectId,decoded:Head|
+        #[trigger] read.ensures((owner,id),Ok(decoded)) implies ordered_decoded_delta(decoded) by {
+        authenticated_delta_order(recovered,image,index,scheme,id,version,check,decoded);
+    }
+}
+
 pub(crate) proof fn same_authenticated_head<P: Ord, E, F, Left, Right>(
     recovered: &Loaded<P>, image: Seq<u8>, index: Map<ObjectId, ArenaLocation>,
     scheme: Scheme, id: ObjectId, version: ObjectFormatVersion, left: Left, right: Right,
