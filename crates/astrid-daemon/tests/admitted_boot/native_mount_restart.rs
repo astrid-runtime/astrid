@@ -176,6 +176,10 @@ async fn assert_native_retired_mount_envelopes(owner: &PrincipalId, mount_id: St
         .await
         .unwrap();
     assert!(socket.is_authenticated());
+    let mut peer = SocketClient::connect(SessionId::new(), owner.clone())
+        .await
+        .unwrap();
+    assert!(peer.is_authenticated());
     let missing = format!("storage mount lease {mount_id} was not found");
     let mut captured_owner = None;
     for kind in [
@@ -183,7 +187,8 @@ async fn assert_native_retired_mount_envelopes(owner: &PrincipalId, mount_id: St
         AdminRequestKind::StorageMountSync { mount_id },
         AdminRequestKind::StorageMountRevoke { mount_id },
     ] {
-        let (request_id, frame) = request_native_mount_envelope(&mut socket, owner, kind).await;
+        let (request_id, frame) =
+            request_native_mount_envelope(&mut socket, owner, kind.clone()).await;
         assert_eq!(
             frame["payload"],
             serde_json::json!({
@@ -195,6 +200,20 @@ async fn assert_native_retired_mount_envelopes(owner: &PrincipalId, mount_id: St
         let connection_owner = frame["request_owner"].as_str().unwrap();
         let registered_owner = captured_owner.get_or_insert_with(|| connection_owner.to_owned());
         assert_eq!(registered_owner.as_str(), connection_owner);
+
+        // A request from the other connection must see its own response first.
+        // The observer routes synchronously, so any leak would already be queued.
+        let (peer_request_id, peer_frame) =
+            request_native_mount_envelope(&mut peer, owner, kind).await;
+        assert_eq!(
+            peer_frame["payload"],
+            serde_json::json!({
+                "request_id": peer_request_id,
+                "status": "Error",
+                "data": missing,
+            })
+        );
+        assert_ne!(peer_frame["request_owner"], frame["request_owner"]);
     }
 }
 
