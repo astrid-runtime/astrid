@@ -374,6 +374,21 @@ proof fn replay_suffix_keeps_slot<C>(
     }
 }
 
+spec fn newest_watermark_row(steps:Seq<crate::delta_chain::Step>,newest:Option<(int,int)>) -> bool {
+    match newest {
+        None => forall|i:int,j:int| 0<=i<steps.len() && 0<=j<steps[i].mutations.len()
+            ==> (#[trigger] steps[i].mutations@[j]).key@!=crate::hosted_mount_generation::mount_watermark_address(),
+        Some((i,j)) => {
+            &&& 0<=i<steps.len() && 0<=j<steps[i].mutations.len()
+            &&& steps[i].mutations@[j].key@==crate::hosted_mount_generation::mount_watermark_address()
+            &&& forall|k:int,l:int| 0<=k<i && 0<=l<steps[k].mutations.len()
+                ==> (#[trigger] steps[k].mutations@[l]).key@!=crate::hosted_mount_generation::mount_watermark_address()
+            &&& forall|l:int| 0<=l<steps[i].mutations.len() && l!=j
+                ==> (#[trigger] steps[i].mutations@[l]).key@!=crate::hosted_mount_generation::mount_watermark_address()
+        },
+    }
+}
+
 spec fn accounted_watermark_chain<C>(
     steps:Seq<crate::delta_chain::Step>,states:Seq<ReplayCursor<C>>,tree:Option<crate::ObjectId>,
     checkpoint:spec_fn(Option<crate::ObjectId>,Seq<u8>,Option<Vec<u8>>)->bool,
@@ -383,20 +398,9 @@ spec fn accounted_watermark_chain<C>(
     &&& states.len()==steps.len()+1 && states[0].1.is_empty_snapshot()
         &&& forall|i:int| 0<=i<steps.len() ==> (#[trigger] states[i]).1.accounted_batch(
             (states[i].0,states[i].2),tree,steps[steps.len()-1-i].mutations@,states[i+1],checkpoint,replacement)
-        &&& match newest {
-            None => forall|i:int,j:int| 0<=i<steps.len() && 0<=j<steps[i].mutations.len()
-                ==> (#[trigger] steps[i].mutations@[j]).key@!=crate::hosted_mount_generation::mount_watermark_address(),
-            Some((i,j)) => {
-                &&& 0<=i<steps.len() && 0<=j<steps[i].mutations.len()
-                &&& steps[i].mutations@[j].key@==crate::hosted_mount_generation::mount_watermark_address()
-                &&& forall|k:int,l:int| 0<=k<i && 0<=l<steps[k].mutations.len()
-                    ==> (#[trigger] steps[k].mutations@[l]).key@!=crate::hosted_mount_generation::mount_watermark_address()
-                &&& forall|l:int| 0<=l<steps[i].mutations.len() && l!=j
-                    ==> (#[trigger] steps[i].mutations@[l]).key@!=crate::hosted_mount_generation::mount_watermark_address()
-                &&& (steps[i].mutations@[j].value matches Some(slot) ==> slot is Inline
-                    && forall|bytes:Vec<u8>| #[trigger] replacement(slot,bytes) ==> bytes@==slot->Inline_0@)
-            },
-        }
+        &&& newest_watermark_row(steps,newest)
+        &&& (newest matches Some((i,j)) ==> (steps[i].mutations@[j].value matches Some(slot) ==> slot is Inline
+                    && forall|bytes:Vec<u8>| #[trigger] replacement(slot,bytes) ==> bytes@==slot->Inline_0@))
 }
 
 /// When the collector and replay use this same chain, the final overlay
@@ -536,6 +540,61 @@ fn resolve_accounted_mount_slot<C,E,L,Chunk>(
         }
     }
     result
+}
+
+/// Consume the replay reader's successful certificate for the same owner
+/// and head as the collector. The resulting entry is the startup value.
+#[verifier::spinoff_prover]
+fn fold_system_watermark_after_projection<'a,P,S,B,V,E,Load,Measure,Start,Lookup,Value>(
+    entries:&mut std::collections::BTreeMap<Vec<u8>,crate::checkpoint_value::ValueSlot>,
+    key:Vec<u8>,update:Option<Option<crate::checkpoint_value::ValueSlot>>,
+    pair:&(crate::memo_projection::Projection<B>,V),owner:&'a P,head:crate::ObjectId,
+    Ghost(load):Ghost<Load>,Ghost(measure):Ghost<Measure>,Ghost(start):Ghost<Start>,
+    Ghost(lookup):Ghost<Lookup>,Ghost(value):Ghost<Value>,Ghost(base):Ghost<Option<Seq<u8>>>,
+    Ghost(checkpoint):Ghost<spec_fn(Option<crate::ObjectId>,Seq<u8>,Option<Vec<u8>>)->bool>,
+    Ghost(newest):Ghost<Option<(int,int)>>,
+)
+    where Load:Fn(&P,crate::ObjectId)->Result<crate::delta_chain::Head,E>,
+        Measure:FnOnce(&P,Option<crate::ObjectId>)->Result<crate::projection_recovery::Measured<B,V>,E>,
+        Start:FnOnce(&'a P)->S,
+        Lookup:Fn(S,Option<crate::ObjectId>,&Vec<u8>)->Result<(S,Option<Vec<u8>>),E>,
+        Value:Fn(S,&crate::checkpoint_value::ValueSlot)->Result<(S,Vec<u8>),E>,
+    requires
+        crate::projection_recovery::recovered_batches(owner,head,load,measure,start,lookup,value,*pair),
+        forall|s:S,tree:Option<crate::ObjectId>,address:&Vec<u8>,next:S,bytes:Option<Vec<u8>>|
+            #[trigger] lookup.ensures((s,tree,address),Ok((next,bytes))) ==> checkpoint(tree,address@,bytes),
+        forall|s:S,slot:&crate::checkpoint_value::ValueSlot,next:S,bytes:Vec<u8>|
+            #[trigger] value.ensures((s,slot),Ok((next,bytes))) ==> inline_replay_bytes(*slot,bytes),
+        forall|chain:crate::delta_chain::Chain,end:Option<crate::ObjectId>|
+            #[trigger] crate::delta_chain::complete(owner,head,chain,end,load) ==> {
+                let steps=chain.newest_first@;
+                let address=crate::hosted_mount_generation::mount_watermark_address();
+                &&& update.deep_view()==crate::checkpoint_fold::chain_slots(steps).get(address)
+                &&& newest_watermark_row(steps,newest)
+                &&& (newest matches Some((i,j)) ==>
+                    (steps[i].mutations@[j].value matches Some(slot) ==> slot is Inline))
+            },
+        vstd::std_specs::btree::btree_map_inv(old(entries)),
+        vstd::laws_cmp::obeys_cmp::<Vec<u8>>(),vstd::laws_cmp::obeys_cmp_deep_eq::<Vec<u8>>(),
+        key@==crate::hosted_mount_generation::mount_watermark_address(),
+        old(entries).deep_view().get(key@)==match base { Some(bytes)=>Some(Ok(bytes)),None=>None },
+    ensures final(entries).deep_view().get(key@)==match
+        crate::hosted_mount_generation::projected_watermark(&pair.0.overlay,base) {
+            Some(bytes)=>Some(Ok(bytes)),None=>None,
+        },
+{
+    let ghost (chain,end,measured,history)=choose|
+        chain:crate::delta_chain::Chain,end:Option<crate::ObjectId>,
+        measured:crate::projection_recovery::Measured<B,V>,
+        history:Seq<crate::delta_replay::Cursor<(S,crate::overlay::OverlayMap)>>|
+            #[trigger] crate::delta_chain::complete(owner,head,chain,end,load)
+            && #[trigger] measure.ensures((owner,chain.tree),Ok(measured))
+            && #[trigger] crate::projection_recovery::chain_batches(owner,head,chain,measured,start,lookup,value,history,*pair);
+    let ghost states=account_mount_projection_replay(owner,head,chain,measured,start,lookup,value,history,*pair,checkpoint);
+    fold_replayed_system_watermark::<S>(
+        entries,key,update,Ghost(base),Ghost(chain.newest_first@),Ghost(states),Ghost(chain.tree),
+        Ghost(checkpoint),Ghost(newest),&pair.0.overlay,
+    );
 }
 
 }
