@@ -146,12 +146,12 @@ fn finish_prefix<'a,O,R>(origin: Origin, objects: &'a [O], roots: &'a [R],
     let end = match marker {
         Some((offset,m)) => {
             let commit=admit_marker(offset,m,observed,digest)?;
-            Event::Commit(commit)
+            Event::Commit(commit,commit.descriptor(offset,0))
         },
         None => Event::Tail,
     };
     match tx::advance(pending,end) {
-        Ok(Step::Committed(b)) => Some(b),
+        Ok(Step::Committed(b,_)) => Some(b),
         _ => None,
     }
 }

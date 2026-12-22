@@ -77,7 +77,7 @@ fn admitted_payload_reread_restores_the_same_scanner_handle() {
     )
     .unwrap();
 
-    let batch = replay::next_transaction(&mut scanner).unwrap().unwrap();
+    let (batch, _) = replay::next_transaction(&mut scanner).unwrap().unwrap();
     assert_eq!(batch.objects.len(), 1);
     let scan_handle = std::ptr::from_ref(scanner.reader());
     scanner
@@ -95,7 +95,7 @@ fn admitted_payload_reread_restores_the_same_scanner_handle() {
         scanner.reader().position(),
         u64::try_from(first.len()).unwrap()
     );
-    let batch = replay::next_transaction(&mut scanner).unwrap().unwrap();
+    let (batch, _) = replay::next_transaction(&mut scanner).unwrap().unwrap();
     assert_eq!(batch.roots[0].transition().principal(), b"bob");
 }
 
@@ -330,9 +330,10 @@ fn replay_exposes_exactly_the_completed_transactions_at_every_byte_cut() {
             if end < boundary {
                 break;
             }
-            let batch = replay::next_transaction(&mut scanner)
+            let (batch, descriptor) = replay::next_transaction(&mut scanner)
                 .unwrap()
                 .expect("complete transaction");
+            assert_eq!(descriptor, written, "prefix {end}");
             assert_eq!(batch.objects.len(), object_count, "prefix {end}");
             if let Some(object) = batch.objects.first() {
                 assert_eq!(object.id(), object_id(1));

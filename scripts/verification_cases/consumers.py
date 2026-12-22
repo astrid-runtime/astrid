@@ -751,7 +751,7 @@ def consumer_defects():
     yield (
         "stream scan loses the released descriptor batch",
         Path("crates/astrid-storage/src/engine/durable/wal/transaction.rs"),
-        lambda source: replace_once(source, "result matches Ok(Step::Committed(b)) && b == p", "result matches Ok(Step::Committed(_))"),
+        lambda source: replace_once(source, "result matches Ok(Step::Committed(b,retained)) && b == p", "result matches Ok(Step::Committed(_,retained))"),
         Path("verification/hosted_wal_stream.rs"),
     )
     yield (
@@ -965,7 +965,7 @@ def consumer_defects():
         Path("verification/hosted_wal_model.rs"),
     )
     for name, path, clause, weaker in [
-        ("committed prefix loses its ordered descriptors", "transaction.rs", "Ok(Step::Committed(b)) && b == p", "Ok(Step::Committed(b))"),
+        ("committed prefix loses its ordered descriptors", "transaction.rs", "Ok(Step::Committed(b,retained)) && b == p", "Ok(Step::Committed(b,retained))"),
         ("WAL prefix loses its terminal tail guarantee", "transaction.rs", "Event::Tail => result matches Ok(Step::End)", "Event::Tail => true"),
     ]:
         yield (

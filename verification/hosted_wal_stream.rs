@@ -344,8 +344,8 @@ fn scan_transaction<'a,H,F>(stream:&'a [u8],start:usize,limit:u64,chunk_size:usi
                 assert(compare.ensures((),checked.marker().digest));
                 assert(finish.ensures((p,),checked.marker().digest));
                 assert(receipt(stream@,start,limit,checksum@,digest@,r.next,checked,rs,r)) by {reveal(receipt);}
-                let batch = match advance(Some(batch),Event::Commit(commit)) {
-                    Ok(Step::Committed(batch)) => batch, _ => return None,
+                let batch = match advance(Some(batch),Event::Commit(commit,commit.descriptor(cursor as u64,(r.next-cursor) as u64))) {
+                    Ok(Step::Committed(batch,_)) => batch, _ => return None,
                 };
                 return Some(Scan {end:r.next,marker:checked,batch,trace:Ghost((rs,r)),commit_at:cursor});
             },

@@ -1,5 +1,5 @@
 //! Accumulate descriptors until the scanner commits this exact transaction.
-use super::commit_wire::AdmittedCommit;
+use super::commit_wire::{AdmittedCommit, WalCommitDescriptor};
 use vstd::prelude::*;
 
 verus! {
@@ -20,14 +20,14 @@ pub(super) enum Event<O,R> {
     Begin(Origin),
     Object(O),
     Root(R),
-    Commit(AdmittedCommit),
+    Commit(AdmittedCommit,WalCommitDescriptor),
     Tail,
     Eof,
 }
 
 pub(super) enum Step<O,R> {
     Pending(Batch<O,R>),
-    Committed(Batch<O,R>),
+    Committed(Batch<O,R>,WalCommitDescriptor),
     End,
 }
 
@@ -106,7 +106,7 @@ pub(super) fn reread_object<R,D:Copy,I,T,E>(
     Ok((id,value,Ghost(at_record)))
 }
 
-pub(super) type CollectedBatch<S,O,R,E> = Result<(S,Option<Batch<O,R>>,Ghost<(S,Event<O,R>)>),E>;
+pub(super) type CollectedBatch<S,O,R,E> = Result<(S,Option<(Batch<O,R>,WalCommitDescriptor)>,Ghost<(S,Event<O,R>)>),E>;
 
 /// Obtain the next complete transaction without exposing an unfinished batch.
 pub(super) fn collect_batch<S,O,R,E>(
@@ -123,7 +123,8 @@ pub(super) fn collect_batch<S,O,R,E>(
     ensures out matches Ok((scanner,batch,observed)) ==>
         next.ensures((observed@.0,),Ok((scanner,observed@.1)))
         && match batch {
-            Some(b) => observed@.1 matches Event::Commit(commit)
+            Some((b,descriptor)) => observed@.1 matches Event::Commit(commit,observed_descriptor)
+                && descriptor==observed_descriptor
                 && matches_commit(b.contents(),Origin {
                     offset:commit.begin(),sequence:commit.marker().counts.sequence,
                 },commit.marker().counts.objects,commit.marker().counts.roots),
@@ -152,7 +153,7 @@ pub(super) fn collect_batch<S,O,R,E>(
                 scanner=advanced;
                 pending=Some(batch);
             },
-            Step::Committed(batch) => return Ok((advanced,Some(batch),Ghost((before,observed)))),
+            Step::Committed(batch,descriptor) => return Ok((advanced,Some((batch,descriptor)),Ghost((before,observed)))),
             Step::End => return Ok((advanced,None,Ghost((before,observed)))),
         }
     }
@@ -176,10 +177,10 @@ pub(super) fn advance<O,R>(pending: Option<Batch<O,R>>, event: Event<O,R>)
                 Some(p) => result matches Ok(Step::Pending(b)) && b.contents() ==
                     (Contents { roots: p.contents().roots.push(root), ..p.contents() }),
             },
-            Event::Commit(commit) => match pending {
+            Event::Commit(commit,descriptor) => match pending {
                 None => result matches Err(Error::CommitBeforeBegin),
                 Some(p) => if matches_commit(p.contents(), Origin { offset:commit.begin(), sequence: commit.marker().counts.sequence }, commit.marker().counts.objects, commit.marker().counts.roots) {
-                    result matches Ok(Step::Committed(b)) && b == p
+                    result matches Ok(Step::Committed(b,retained)) && b == p && retained==descriptor
                 } else { result matches Err(Error::Mismatch) },
             },
             Event::Tail => result matches Ok(Step::End),
@@ -201,7 +202,7 @@ pub(super) fn advance<O,R>(pending: Option<Batch<O,R>>, event: Event<O,R>)
             batch.roots.push(root);
             Ok(Step::Pending(batch))
         },
-        Event::Commit(commit) => {
+        Event::Commit(commit,descriptor) => {
             let (offset,marker)=commit.parts();
             let counts = marker.counts();
             let batch = pending.ok_or(Error::CommitBeforeBegin)?;
@@ -209,7 +210,7 @@ pub(super) fn advance<O,R>(pending: Option<Batch<O,R>>, event: Event<O,R>)
                 counts.roots == 0 || batch.objects.len() as u128 != u128::from(counts.objects) || batch.roots.len() as u128 != u128::from(counts.roots) {
                 return Err(Error::Mismatch);
             }
-            Ok(Step::Committed(batch))
+            Ok(Step::Committed(batch,descriptor))
         },
         Event::Tail => Ok(Step::End),
         Event::Eof => if pending.is_some() { Err(Error::Unfinished) } else { Ok(Step::End) },

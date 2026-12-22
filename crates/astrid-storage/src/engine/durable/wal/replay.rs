@@ -44,7 +44,7 @@ type PendingTransaction = Batch<WalObjectDescriptor, WalRootDescriptor>;
 /// complete transactions. Uncommitted descriptors stay private to this call.
 pub(super) fn next_transaction<P, I, C, R: Read + Seek>(
     scanner: &mut WalScanner<R, I, C, P>,
-) -> Result<Option<PendingTransaction>, DurableError>
+) -> Result<Option<(PendingTransaction, super::commit_wire::WalCommitDescriptor)>, DurableError>
 where
     I: PersistentObjectIdentity,
     C: PrincipalCodec<P>,
@@ -56,7 +56,7 @@ where
                 Some(WalEvent::Begin(begin)) => Event::Begin(begin.origin),
                 Some(WalEvent::Object(object)) => Event::Object(object),
                 Some(WalEvent::Root(root)) => Event::Root(root),
-                Some(WalEvent::Commit(tx)) => Event::Commit(tx.commit),
+                Some(WalEvent::Commit(tx)) => Event::Commit(tx.commit, tx.descriptor),
                 Some(WalEvent::Tail(_)) => Event::Tail,
                 None => Event::Eof,
             };
@@ -84,7 +84,7 @@ pub(in crate::engine::durable) fn committed_roots_for_test(
     use crate::engine::durable::tests::{TestIdentity, Utf8Codec, limits};
     let mut scanner = WalScanner::new(wal, TestIdentity, Utf8Codec, limits()).unwrap();
     let mut roots = Vec::new();
-    while let Some(batch) = next_transaction(&mut scanner).unwrap() {
+    while let Some((batch, _)) = next_transaction(&mut scanner).unwrap() {
         for descriptor in batch.roots {
             let transition = descriptor.transition();
             roots.push((
@@ -126,7 +126,7 @@ where
         WalScanner::new(reader, identity.clone(), codec.clone(), limits).map_err(durable_error)?;
     let mut committed = BTreeSet::new();
     let mut roots = root_history.clone();
-    while let Some(transaction) = next_transaction(&mut scanner)? {
+    while let Some((transaction, _)) = next_transaction(&mut scanner)? {
         let object_ids = scanner.with_payload_reader(|payload_reader| {
             let mut object_ids = BTreeSet::new();
             for descriptor in transaction.objects() {
@@ -213,7 +213,7 @@ where
             },
             |mut scanner,
              (mut folded, arena, roots, index, validated, history, mut representations),
-             transaction| {
+             (transaction, _descriptor)| {
                 scanner.with_payload_reader(|payload_reader| {
                     replay_transaction(
                         transaction,
