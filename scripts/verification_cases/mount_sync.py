@@ -566,6 +566,16 @@ def consumer_defects():
         Path("verification/hosted_mount_sync_worker.rs"),
     )
     yield (
+        "sync dequeue wrapping changes the admitted event sequence",
+        Path("verification/hosted_mount_sync_worker.rs"),
+        lambda source: replace_once(
+            source,
+            "        { frame },\n    );\n    match selected",
+            "        { let mut frame = frame; frame.sequence ^= 1; frame },\n    );\n    match selected",
+        ),
+        Path("verification/hosted_mount_sync_worker.rs"),
+    )
+    yield (
         "sync FIFO proof loses the exact event appended by enqueue",
         Path("crates/astrid-uplink/src/native/delivery_queue.rs"),
         lambda source: replace_once(

@@ -882,8 +882,19 @@ fn enqueue_selected_sync_reply<Payload, Match>(
         }
     }
     assert(remaining == 0);
-    match queue.receive() {
-        crate::native_delivery_queue::Receipt::Event(reply) => Some(reply),
+    use crate::native_delivery_queue::Selection;
+    // Native dequeue applies the producer predicate before issuing admission.
+    let selected = queue.receive_selected(
+        |frame: &SyncSocketEvent<Payload>| -> (allowed: bool)
+            ensures allowed == (frame.body.0@ == "astrid.v1.admin.response.storage.mount.sync"@)
+        { frame.body.0.as_str() == "astrid.v1.admin.response.storage.mount.sync" },
+    ).map_event(
+        |frame: SyncSocketEvent<Payload>| -> (admitted: SyncSocketEvent<Payload>)
+            ensures admitted == frame
+        { frame },
+    );
+    match selected {
+        Selection::Event(reply) => Some(reply),
         _ => None,
     }
 }
