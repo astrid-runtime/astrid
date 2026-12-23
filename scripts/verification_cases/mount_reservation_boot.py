@@ -85,6 +85,15 @@ def defects():
             ),
         ),
         (
+            "startup memo reads a checkpoint other than the recovered projection",
+            Path("verification/hosted_checkpoint_record.rs"),
+            lambda text: replace_once(
+                text,
+                "        { checkpoint(point.tree,address) },",
+                "        { checkpoint(None,address) },",
+            ),
+        ),
+        (
             "startup watermark samples the guarded root for a different owner",
             Path("verification/hosted_mount_startup_watermark.rs"),
             lambda text: replace_once(

@@ -285,6 +285,44 @@ fn startup_point_inputs_after_memo_publication(
     ))
 }
 
+/// Read the canonical watermark key from the point projection selected during
+/// startup. Both cache paths use the same retained checkpoint reader.
+fn startup_watermark_after_memo_publication<Read>(
+    system:u64, root:crate::RootState, component:ObjectId,
+    decoded:crate::memo_projection::Projection<(Option<ObjectId>,u64)>,
+    epoch:crate::memo_admission::MemoEpoch,
+    observed_epoch:crate::memo_admission::MemoEpoch,
+    observed_root:Result<Option<crate::RootState>,u8>,
+    checkpoint:Read,
+) -> (out:Result<Option<Vec<u8>>,u8>)
+    where Read:FnOnce(Option<ObjectId>, &[u8])->Result<Option<Vec<u8>>,u8>,
+    requires decoded.head == Some(component),
+        vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+        forall|key:&[u8]| key@ == crate::hosted_mount_generation::mount_watermark_address()
+            ==> #[trigger] checkpoint.requires((decoded.tree,key)),
+    ensures match decoded.overlay.value_at(crate::hosted_mount_generation::mount_watermark_address()) {
+        Some(None) => out == Ok(None),
+        Some(Some(value)) => out matches Ok(Some(bytes)) && bytes@ == value@,
+        None => exists|key:&[u8]| key@ == crate::hosted_mount_generation::mount_watermark_address()
+            && #[trigger] checkpoint.ensures((decoded.tree,key),out),
+    },
+{
+    let point = startup_point_inputs_after_memo_publication(
+        system,root,component,decoded.snapshot(),epoch,observed_epoch,observed_root,
+    )?;
+    let (namespace,key) = crate::mount_watermark_codec::mount_watermark_location();
+    let address = crate::encoding::composite(namespace,key);
+    let key = address.as_slice();
+    assert(key@ == crate::hosted_mount_generation::mount_watermark_address());
+    crate::related_selection::read_projected(
+        &point.overlay,key,
+        |address:&[u8]| -> (out:Result<Option<Vec<u8>>,u8>)
+            requires address == key, checkpoint.requires((decoded.tree,address)),
+            ensures checkpoint.ensures((decoded.tree,address),out),
+        { checkpoint(point.tree,address) },
+    )
+}
+
 /// An eviction after publication removes the memo and fences a late retry,
 /// even if both root samples still return the same committed System root.
 fn startup_after_identity_memo_purge(
