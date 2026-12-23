@@ -165,65 +165,46 @@ fn remove_drained_lease(
     id: StorageMountId,
     state: &Arc<StorageMountLeaseState>,
 ) -> Result<MountRevocation, String> {
-    // Keep path cleanup ordered against reserving the same mount ID again.
-    let issues = kernel.map(|kernel| kernel.pending_mount_issues.lock());
-    let registry = match (kernel, issues.as_ref()) {
-        (Some(kernel), Some(guard)) => RetirementRegistry::Hosted(&kernel.storage_mounts, guard),
-        (None, None) => RetirementRegistry::Detached,
-        _ => {
-            return Err(format!(
-                "storage mount {id} retirement has no reservation guard"
-            ));
-        },
-    };
-    remove_drained_lease_with_registry(&registry, id, state)
-}
+    if let Some(kernel) = kernel {
+        // Keep path cleanup ordered against reserving the same mount ID again.
+        let guard = kernel.pending_mount_issues.lock();
+        return remove_drained_lease_with_registry(&kernel.storage_mounts, &guard, id, state);
+    }
 
-pub(super) enum RetirementRegistry<'a, 'guard> {
-    Hosted(
-        &'a super::LiveMounts,
-        &'a super::requester_lifecycle::ReservationGuard<'guard>,
-    ),
-    Detached,
+    // The listener outlived the kernel. Its private paths still need cleanup,
+    // but there is no live registry left to observe or mutate.
+    let retired = lease_authority::retirement::cleanup_and_acknowledge(
+        id,
+        state,
+        RegistryObservation::Selected,
+        String::new(),
+        |retired| cleanup_retired_paths(id, retired),
+        |_, _| Ok(()),
+    );
+    MountRevocation::from_retirement(retired)
 }
 
 pub(super) fn remove_drained_lease_with_registry(
-    registry: &RetirementRegistry<'_, '_>,
+    table: &super::LiveMounts,
+    guard: &super::requester_lifecycle::ReservationGuard<'_>,
     id: StorageMountId,
     state: &Arc<StorageMountLeaseState>,
 ) -> Result<MountRevocation, String> {
-    let guard_matches = match registry {
-        RetirementRegistry::Hosted(table, guard) => table.owns_guard(guard),
-        RetirementRegistry::Detached => true,
-    };
     let retired = lease_authority::retirement::cleanup_under_owning_registry_guard(
-        guard_matches,
-        &(),
-        registry,
+        table.owns_guard(guard),
+        table,
+        guard,
         id,
         state,
-        |(), registry, key, selected| match registry {
-            RetirementRegistry::Detached => RegistryObservation::Selected,
-            RetirementRegistry::Hosted(table, _) => {
-                let current = table.observe(key);
-                RegistryObservation::observe(current.as_ref(), &selected, |left, right| {
-                    Arc::ptr_eq(left, right)
-                })
-            },
+        |table, _, key, selected| {
+            let current = table.observe(key);
+            RegistryObservation::observe(current.as_ref(), &selected, |left, right| {
+                Arc::ptr_eq(left, right)
+            })
         },
         format!("storage mount {id} was replaced during retirement"),
-        |(), _, retired| {
-            lease_authority::retirement::remove_selected_paths(
-                retired,
-                |lease| (lease.resource_path.as_path(), lease.callback_path.as_path()),
-                remove_mount_resources,
-            )
-            .map_err(|error| format!("clean up storage mount {id}: {error}"))
-        },
-        |(), registry, id, retired| {
-            let RetirementRegistry::Hosted(table, guard) = *registry else {
-                return Ok(());
-            };
+        |_, _, retired| cleanup_retired_paths(id, retired),
+        |table, guard, id, retired| {
             lease_authority::retirement::confirm_locked_registry_retirement(
                 table,
                 guard,
@@ -238,4 +219,16 @@ pub(super) fn remove_drained_lease_with_registry(
         |id| format!("storage mount {id} retirement has a foreign reservation guard"),
     );
     MountRevocation::from_retirement(retired)
+}
+
+fn cleanup_retired_paths(
+    id: StorageMountId,
+    retired: &Arc<StorageMountLeaseState>,
+) -> Result<(), String> {
+    lease_authority::retirement::remove_selected_paths(
+        retired,
+        |lease| (lease.resource_path.as_path(), lease.callback_path.as_path()),
+        remove_mount_resources,
+    )
+    .map_err(|error| format!("clean up storage mount {id}: {error}"))
 }

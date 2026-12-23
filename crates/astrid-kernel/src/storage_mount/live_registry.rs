@@ -276,9 +276,7 @@ mod tests {
             assert!(table.snapshot(&guard).is_none());
             assert!(!table.remove_selected(&guard, &id, observed));
             let result = super::super::drain::remove_drained_lease_with_registry(
-                &super::super::drain::RetirementRegistry::Hosted(table, &guard),
-                id,
-                observed,
+                table, &guard, id, observed,
             );
             assert!(matches!(result, Err(error) if error.contains("foreign reservation guard")));
             assert!(observed.resource_path.is_dir());
