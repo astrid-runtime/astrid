@@ -269,6 +269,58 @@ fn install_restart_listener_from_pending_map<Insert,Start>(
     }
 }
 
+/// Carry the reservation result through the same pending-entry and listener
+/// gates used by kernel publication after restart.
+#[verifier::spinoff_prover]
+fn install_restart_listener_after_reservation<Insert,Start>(
+    boot:(u64,u64),attempts:&[((u64,u64),bool)],retired:u128,retired_sequence:u64,
+    request_id:u128,requester:u64,candidate:(u128,u64,u64),
+    pending:std::collections::BTreeMap<u128,crate::mount_reservation::Reservation<u64>>,
+    live_registry:u64,guard_registry:u64,request_registry:u64,
+    exit_matches:bool,shutdown_matches:bool,insert:Insert,start:Start,
+) -> (out:(std::collections::BTreeMap<u128,crate::mount_reservation::Reservation<u64>>,Result<(),u64>))
+    where Insert:FnOnce(&(u128,u64,u64)),Start:FnOnce((u128,u64,u64)),
+    requires vstd::std_specs::btree::btree_map_inv(&pending),
+        vstd::laws_cmp::obeys_cmp::<u128>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u128>(),
+        retired_sequence<=boot.1,
+        (retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62)==retired_sequence as u128,
+        insert.requires((&candidate,)),
+        insert.ensures((&candidate,),()) ==> start.requires((candidate,)),
+    ensures vstd::std_specs::btree::btree_map_inv(&out.0),
+        out.1.is_ok() ==> request_id!=retired && candidate.0==request_id && candidate.1==requester
+            && exit_matches && shutdown_matches
+            && live_registry==guard_registry && guard_registry==request_registry
+            && pending@.get(request_id)==Some(crate::mount_reservation::Reservation::Preparing(requester))
+            && out.0@==pending@.insert(request_id,crate::mount_reservation::Reservation::Closed)
+            && insert.ensures((&candidate,),()) && start.ensures((candidate,),())
+            && exists|i:int| 0<=i<attempts.len() && (#[trigger] attempts@[i]).1
+                && attempts@[i].0.0==boot.0 && attempts@[i].0.1>=boot.1
+                && (request_id & 0x3fff_ffff_ffff_ffff) | (((request_id >> 64) & 3) << 62)
+                    == attempts@[i].0.1 as int+1,
+        out.1.is_err() ==> out.0@==pending@ && out.1==Err(candidate.2),
+{
+    let reservation=crate::hosted_mount_generation::reserve_mount_above_boot_floor_after_retries(boot,attempts);
+    let reserved=match reservation { Some((id,_,_))=>Some(id),None=>None };
+    let out=install_restart_listener_from_pending_map(
+        Ok(reserved),request_id,requester,candidate,pending,live_registry,guard_registry,
+        request_registry,exit_matches,shutdown_matches,insert,start,
+    );
+    proof {
+        if out.1.is_ok() {
+            assert(reserved==Some(request_id));
+            let (id,i,next)=reservation->Some_0;
+            assert(id==request_id);
+            assert(next>retired_sequence);
+            assert(request_id!=retired);
+            assert(exists|j:int| j==i && 0<=j<attempts.len() && (#[trigger] attempts@[j]).1
+                && attempts@[j].0.0==boot.0 && attempts@[j].0.1>=boot.1
+                && (request_id & 0x3fff_ffff_ffff_ffff) | (((request_id >> 64) & 3) << 62)
+                    == attempts@[j].0.1 as int+1);
+        }
+    }
+    out
+}
+
 /// Feed a rooted advancing CAS into publication using the exact accepted successor.
 fn publish_acknowledged_restart_reservation<E: Copy, Publish>(
     live: &mut HashMap<u128, u64>, retired: u128, retired_sequence: u64,
