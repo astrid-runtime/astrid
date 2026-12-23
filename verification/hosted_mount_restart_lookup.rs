@@ -201,10 +201,10 @@ fn install_restart_mount_from_pending_map<Insert,Start>(
         insert.requires((&candidate,)),
         insert.ensures((&candidate,),()) ==> start.requires((candidate,)),
     ensures vstd::std_specs::btree::btree_map_inv(final(pending)),
-        out.is_ok() ==> live_registry == guard_registry && guard_registry == request_registry
+        out.is_ok() == (live_registry == guard_registry && guard_registry == request_registry
             && reserved == Ok(Some(request_id)) && candidate.0 == request_id && candidate.1 == requester
-            && old(pending)@.get(request_id) == Some(crate::mount_reservation::Reservation::Preparing(requester))
-            && insert.ensures((&candidate,),()) && start.ensures((candidate,),()),
+            && old(pending)@.get(request_id) == Some(crate::mount_reservation::Reservation::Preparing(requester))),
+        out.is_ok() ==> insert.ensures((&candidate,),()) && start.ensures((candidate,),()),
         final(pending)@ == if out.is_ok() {
             old(pending)@.insert(request_id,crate::mount_reservation::Reservation::Closed)
         } else { old(pending)@ },
@@ -246,11 +246,11 @@ fn install_restart_listener_from_pending_map<Insert,Start>(
         insert.requires((&candidate,)),
         insert.ensures((&candidate,),()) ==> start.requires((candidate,)),
     ensures vstd::std_specs::btree::btree_map_inv(&out.0),
-        out.1.is_ok() ==> exit_matches && shutdown_matches
+        out.1.is_ok() == (exit_matches && shutdown_matches
             && live_registry == guard_registry && guard_registry == request_registry
             && reserved == Ok(Some(request_id)) && candidate.0 == request_id && candidate.1 == requester
-            && pending@.get(request_id) == Some(crate::mount_reservation::Reservation::Preparing(requester))
-            && insert.ensures((&candidate,),()) && start.ensures((candidate,),()),
+            && pending@.get(request_id) == Some(crate::mount_reservation::Reservation::Preparing(requester))),
+        out.1.is_ok() ==> insert.ensures((&candidate,),()) && start.ensures((candidate,),()),
         out.1.is_err() ==> out.1 == Err(candidate.2),
         out.0@ == if out.1.is_ok() {
             pending@.insert(request_id,crate::mount_reservation::Reservation::Closed)

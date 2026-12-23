@@ -217,9 +217,19 @@ pub(crate) fn publish_scoped<R, L, Requester, Insert, Start>(
         insert.requires((&candidate,)),
         insert.ensures((&candidate,), ()) ==> start.requires((candidate,)),
     ensures
-        out.is_ok() ==> same_mount && same_registry && match pending {
+        out.is_ok() ==> same_mount && same_registry,
+        match pending {
             Some(entry) => match *entry {
-                Reservation::Preparing(requester) => same_requester.ensures((&requester,), true),
+                Reservation::Preparing(requester) => exists|matched:bool|
+                    #[trigger] same_requester.ensures((&requester,),matched)
+                    && out.is_ok()==(same_mount && same_registry && matched),
+                Reservation::Closed => out.is_err(),
+            },
+            None => out.is_err(),
+        },
+        out.is_ok() ==> match pending {
+            Some(entry) => match *entry {
+                Reservation::Preparing(requester) => same_requester.ensures((&requester,),true),
                 Reservation::Closed => false,
             },
             None => false,
@@ -268,8 +278,11 @@ pub(crate) fn publish_from_pending<K: Ord,R,L,Requester,Insert,Start>(
     ensures vstd::std_specs::btree::btree_map_inv(final(pending)),
         out.is_ok() ==> same_mount && same_registry
             && (old(pending)@.get(*id) matches Some(Reservation::Preparing(requester))
-                && same_requester.ensures((&requester,),true))
-            && insert.ensures((&candidate,),()) && start.ensures((candidate,),()),
+                && same_requester.ensures((&requester,),true)),
+        old(pending)@.get(*id) matches Some(Reservation::Preparing(requester)) ==>
+            (exists|matched:bool| #[trigger] same_requester.ensures((&requester,),matched)
+                && out.is_ok()==(same_mount && same_registry && matched)),
+        out.is_ok() ==> insert.ensures((&candidate,),()) && start.ensures((candidate,),()),
         out.is_err() ==> out == Err(candidate),
         final(pending)@ == if out.is_ok() {
             old(pending)@.insert(*id,Reservation::Closed)
