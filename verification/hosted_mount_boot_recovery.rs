@@ -850,9 +850,12 @@ fn first_retired_mount_sync_at_native_ingress<K, Uid: Copy, Device: Copy, Bus, T
                 None => None,
             };
             assert(admitted == captured);
-            let Some((_, mount_id, _)) =
-                crate::mount_management_authority::mutation_inputs(admitted, requested_id, grants)
-            else { return Err(unauthorized); };
+            let Some((_, mount_id, _)) = crate::mount_management_authority::start_mutation(
+                admitted, requested_id, grants,
+                |uid: Option<Uid>, id: u128, cross_owner: bool| -> (out: (Option<Uid>,u128,bool))
+                    ensures out == (uid,id,cross_owner),
+                { (uid,id,cross_owner) },
+            ) else { return Err(unauthorized); };
             let table = table_of(kernel, bus);
             assert(mount_id == retired_id);
             let selected = crate::storage_lease_requester::resolve_from_live_table(

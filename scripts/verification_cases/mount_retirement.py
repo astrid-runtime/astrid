@@ -584,6 +584,15 @@ def defects():
             ),
         ),
         (
+            "mount mutation starts without the captured requester",
+            Path("crates/astrid-kernel/src/kernel_router/admin/storage_mount_handlers/authority.rs"),
+            lambda text: replace_once(
+                text,
+                "    Some(start(uid, id, cross_owner))",
+                "    Some(start(None, id, cross_owner))",
+            ),
+        ),
+        (
             "paired native drain uses the current gate for both roles",
             Path("crates/astrid-kernel/src/runtime_work/state.rs"),
             lambda text: replace_once(

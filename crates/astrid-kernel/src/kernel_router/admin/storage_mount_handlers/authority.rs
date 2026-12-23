@@ -118,6 +118,24 @@ pub(super) fn mutation_inputs<U, K>(
     Some((uid, mount_id, grants.allows_cross_owner(true)))
 }
 
+/// Start the selected mount mutation only with a captured requester.
+#[expect(clippy::option_option, reason = "distinguish non-mount admission from a mount without a UID")]
+pub(super) fn start_mutation<U, K, H, Start>(
+    requester: Option<Option<U>>, mount_id: K, grants: &MountGrants, start: Start,
+) -> (out: Option<H>)
+    where Start: FnOnce(Option<U>, K, bool) -> H,
+    requires requester matches Some(uid)
+        ==> start.requires((uid, mount_id, grants.full || grants.write)),
+    ensures match requester {
+        Some(uid) => out matches Some(handle)
+            && start.ensures((uid, mount_id, grants.full || grants.write), handle),
+        None => out.is_none(),
+    },
+{
+    let (uid, id, cross_owner) = mutation_inputs(requester, mount_id, grants)?;
+    Some(start(uid, id, cross_owner))
+}
+
 /// Expose only the exact checked sync receipt in the response body.
 pub(super) fn sync_response<K,E,R,Success,Refuse>(
     outcome:Result<K,E>,success:Success,refuse:Refuse,
