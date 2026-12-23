@@ -199,6 +199,7 @@ jobs:
             "${outside_mount_suite[@]}"
             "storage_mount::tests::restart_tests::restart_retains_committed_mount_reservation_without_a_published_lease"
             "storage_mount::requester_lifecycle::tests::publication_checks_both_channels_against_the_selected_lease"
+            "storage_mount::requester_lifecycle::tests::occupied_live_slot_preserves_owner_and_rolls_back_replacement_listener"
             "storage_mount::tests::cleanup_tests::refused_listener_publication_rolls_back_its_socket_and_manifest"
             "storage_mount::tests::cleanup_tests::rollback_preserves_a_real_manifest_removal_error"
             "storage_mount::tests::callback_restart_tests::restart_does_not_resume_a_partially_written_callback_reply"

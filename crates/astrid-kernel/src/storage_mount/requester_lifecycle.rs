@@ -541,6 +541,98 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(unix)]
+    async fn occupied_live_slot_preserves_owner_and_rolls_back_replacement_listener() {
+        use crate::storage_mount::{
+            LEASE_MANIFEST_NAME, StorageFilesystemTargetV1, StorageProviderAccessV1,
+            StorageProviderViewV1, bind_private_listener, issue_lease, revoke_lease,
+            rollback_private_listener,
+        };
+
+        let dir = tempfile::Builder::new()
+            .prefix("mount-live-slot-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let home = astrid_core::dirs::AstridHome::from_path(dir.path().join(".astrid"));
+        let kernel = crate::test_kernel_with_home(home).await;
+        let alias = PrincipalId::default();
+        let lease = issue_lease(
+            &kernel,
+            alias.clone(),
+            false,
+            StorageProviderViewV1::Principal(alias.clone()),
+            StorageFilesystemTargetV1::OwnerRoot,
+            StorageProviderAccessV1::ReadOnly,
+            "test-provider".to_owned(),
+            dir.path().join("mount"),
+        )
+        .await
+        .unwrap();
+        let state = kernel.storage_mounts.observe(&lease.mount_id).unwrap();
+        {
+            let guard = kernel.pending_mount_issues.lock();
+            assert!(
+                kernel
+                    .storage_mounts
+                    .remove_selected(&guard, &lease.mount_id, &state)
+            );
+        }
+        let issue = Issue::begin(
+            &kernel,
+            lease.mount_id,
+            state.issued.scope.requester.clone(),
+        )
+        .unwrap();
+        // Model an occupied slot at installation without reusing its endpoint.
+        assert!(
+            kernel
+                .storage_mounts
+                .insert(lease.mount_id, Arc::clone(&state))
+                .is_none()
+        );
+
+        let resource = dir.path().join("replacement");
+        astrid_core::platform_fs::ensure_private_directory(&resource).unwrap();
+        let endpoint = resource.join("control.sock");
+        let manifest = resource.join(LEASE_MANIFEST_NAME);
+        let prepared = crate::storage_mount::lease_authority::reservation::prepare_publication(
+            bind_private_listener(&resource, &endpoint),
+            &manifest,
+            |path| std::fs::write(path, b"replacement receipt").map_err(|error| error.to_string()),
+            |listener| rollback_private_listener(listener, &resource, &endpoint),
+        )
+        .unwrap();
+        assert!(endpoint.exists());
+        assert!(manifest.exists());
+        let rejected = "publication refused".to_owned();
+        let result = crate::storage_mount::lease_authority::reservation::publish_prepared(
+            Ok(prepared),
+            |listener| {
+                issue.install(&kernel, &state, listener, |_, _| {
+                    panic!("occupied slot started the replacement listener");
+                })
+            },
+            rejected.clone(),
+            |listener| rollback_private_listener(listener, &resource, &endpoint),
+        );
+        assert_eq!(result, Err(rejected));
+        assert!(!resource.exists());
+        assert!(Arc::ptr_eq(
+            &kernel.storage_mounts.observe(&lease.mount_id).unwrap(),
+            &state
+        ));
+        assert!(matches!(
+            kernel.pending_mount_issues.lock().get(&lease.mount_id),
+            Some(Reservation::Preparing(_))
+        ));
+        drop(issue);
+        assert!(kernel.pending_mount_issues.lock().is_empty());
+        revoke_lease(&kernel, &alias, false, lease.mount_id)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn invalid_live_snapshot_still_closes_the_requesters_pending_publication() {
         use crate::storage_mount::{
             StorageFilesystemTargetV1, StorageProviderAccessV1, StorageProviderViewV1, issue_lease,
