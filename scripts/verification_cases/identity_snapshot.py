@@ -438,7 +438,7 @@ def consumer_defects():
             "        out == if actual@ == expected@ { Ok(row) } else { Err(mismatch) },",
             "ensures out.is_ok() ==> out == Ok(row),",
         ),
-        Path("verification/hosted_identity_dispatch.rs"),
+        Path("crates/astrid-storage/src/identity/snapshot_address.rs"),
     )
     yield (
         "checkpoint content can release an incomplete extent",

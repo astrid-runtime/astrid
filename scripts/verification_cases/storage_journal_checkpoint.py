@@ -186,7 +186,9 @@ def consumer_defects():
     ]:
         yield (
             f"live marker placement loses {label}", placement,
-            lambda s, a=clause, b=weaker: replace_once(s, a, b), publication,
+            lambda s, a=clause, b=weaker: replace_once(s, a, b),
+            Path("verification/hosted_kv_publication_rows.rs") if label in ("arena location", "commit identity")
+            else publication,
         )
 
     for label, clause, weaker in [
@@ -196,7 +198,8 @@ def consumer_defects():
     ]:
         yield (
             f"prepared graph row loses {label}", placement,
-            lambda s, a=clause, b=weaker: replace_once(s, a, b), publication,
+            lambda s, a=clause, b=weaker: replace_once(s, a, b),
+            Path("verification/hosted_kv_publication_rows.rs") if label == "pending equality" else publication,
         )
 
     group_publication = Path("crates/astrid-storage/src/engine/durable/wal/group_publication.rs")
