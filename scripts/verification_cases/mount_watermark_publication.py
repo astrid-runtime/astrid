@@ -596,8 +596,8 @@ def defects():
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
             lambda text: replace_once(
                 text,
-                "    if ready {\n        let _manifest = remove_manifest(root);",
-                "    if !ready {\n        let _manifest = remove_manifest(root);",
+                "    if prepare(root) {\n        let manifest = remove_manifest(root);",
+                "    if !prepare(root) {\n        let manifest = remove_manifest(root);",
             ),
         ),
         (

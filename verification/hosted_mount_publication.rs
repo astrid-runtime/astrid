@@ -586,11 +586,13 @@ fn retired_mount_rollback_attempts_exact_native_paths<Remove, Manifest, Director
                 exists|file: Result<(), u64>, dir: Result<(), u64>|
                     manifest.ensures((root,), file) && directory.ensures((root,), dir),
         {
-            crate::mount_retirement::rollback_mount_paths(
+            let (removed,files)=crate::mount_retirement::rollback_mount_paths(
                 paths.0, paths.1, remove,
                 |_: u64| -> (ready: bool) ensures ready { true },
                 manifest, directory,
             );
+            assert(removed==Err(endpoint_error));
+            assert(files is Some);
         },
     )
 }
@@ -611,7 +613,8 @@ fn rollback_with_unready_mount_directory<Remove, Prepare, Manifest, Directory>(
         exists|result: Result<(), u64>| remove.ensures((endpoint,), result),
         prepare.ensures((root,), false),
 {
-    crate::mount_retirement::rollback_mount_paths(root, endpoint, remove, prepare, manifest, directory);
+    let (_,files)=crate::mount_retirement::rollback_mount_paths(root, endpoint, remove, prepare, manifest, directory);
+    assert(files.is_none());
 }
 
 // A reservation refusal returns the exact listener even when retirement

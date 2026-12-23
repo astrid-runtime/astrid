@@ -942,7 +942,7 @@ pub(crate) fn start_connection<K, L, S, P, T, Match, Start, Refuse>(
 pub(crate) fn rollback_mount_paths<P, E, Endpoint, Prepare, Manifest, Root>(
     root: P, endpoint: P, remove_endpoint: Endpoint, prepare: Prepare,
     remove_manifest: Manifest, remove_root: Root,
-)
+) -> (out:(Result<(),E>,Option<(Result<(),E>,Result<(),E>)>))
     where Endpoint: FnOnce(P) -> Result<(), E>, Prepare: FnOnce(P) -> bool,
         Manifest: FnOnce(P) -> Result<(), E>, Root: FnOnce(P) -> Result<(), E>,
         P: Copy,
@@ -951,19 +951,18 @@ pub(crate) fn rollback_mount_paths<P, E, Endpoint, Prepare, Manifest, Root>(
         prepare.requires((root,)),
         prepare.ensures((root,), true) ==> remove_manifest.requires((root,)) && remove_root.requires((root,)),
     ensures
-        exists|result: Result<(), E>| remove_endpoint.ensures((endpoint,), result),
-        exists|ready: bool| prepare.ensures((root,), ready)
-            && (ready ==> exists|manifest: Result<(), E>, directory: Result<(), E>|
-                remove_manifest.ensures((root,), manifest) && remove_root.ensures((root,), directory)),
+        remove_endpoint.ensures((endpoint,),out.0),
+        prepare.ensures((root,),out.1.is_some()),
+        out.1 matches Some((manifest,directory)) ==>
+            remove_manifest.ensures((root,),manifest) && remove_root.ensures((root,),directory),
 {
-    let _endpoint_result = remove_endpoint(endpoint);
-    assert(remove_endpoint.ensures((endpoint,), _endpoint_result));
-    let ready = prepare(root);
-    assert(prepare.ensures((root,), ready));
-    if ready {
-        let _manifest = remove_manifest(root);
-        let _directory = remove_root(root);
-        assert(remove_manifest.ensures((root,), _manifest) && remove_root.ensures((root,), _directory));
+    let endpoint_result = remove_endpoint(endpoint);
+    if prepare(root) {
+        let manifest = remove_manifest(root);
+        let directory = remove_root(root);
+        (endpoint_result,Some((manifest,directory)))
+    } else {
+        (endpoint_result,None)
     }
 }
 

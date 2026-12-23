@@ -949,7 +949,7 @@ fn cleanup_resource(resource_path: &Path, callback_path: &Path) {
         },
         _ => |_: &Path| true,
     };
-    lease_authority::retirement::rollback_mount_paths(
+    let (endpoint, directory) = lease_authority::retirement::rollback_mount_paths(
         resource_path,
         callback_path,
         local_transport::remove_endpoint,
@@ -957,6 +957,18 @@ fn cleanup_resource(resource_path: &Path, callback_path: &Path) {
         |root| std::fs::remove_file(root.join(LEASE_MANIFEST_NAME)),
         std::fs::remove_dir,
     );
+    let report = |path: &Path, result: io::Result<()>| {
+        if let Err(error) = result
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            tracing::warn!(path = %path.display(), %error, "storage mount rollback failed");
+        }
+    };
+    report(callback_path, endpoint);
+    if let Some((manifest, root)) = directory {
+        report(&resource_path.join(LEASE_MANIFEST_NAME), manifest);
+        report(resource_path, root);
+    }
     // The parent is shared across leases (and Unix daemon processes). Another
     // creator may already hold it open before creating its UUID directory;
     // unlinking the empty parent here would make that mkdirat fail with ENOENT.
