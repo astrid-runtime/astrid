@@ -85,6 +85,13 @@ async fn exit_after_acknowledged_guest_writes() {
                 value.to_vec(),
             )
             .unwrap();
+        for key in ["drop:one", "drop:two", "delete-me", "unrelated"] {
+            state.kv_set(key.into(), value.to_vec()).unwrap();
+        }
+        if alias == "alice" {
+            state.kv_delete("delete-me".into()).unwrap();
+            assert_eq!(state.kv_clear_prefix("drop:".into()).unwrap(), 2);
+        }
     }
     // Skip engine shutdown and destructors. The parent knows which operations returned.
     std::process::exit(ACKNOWLEDGED);
@@ -134,12 +141,30 @@ async fn check_acknowledged_restart(with_wal: bool) {
         ("bob", b"bob-value".as_slice()),
         ("alice", b"alice-value".as_slice()),
     ] {
-        assert_eq!(
-            guest(&store, alias)
-                .kv_get("shared-key".into())
-                .unwrap()
-                .as_deref(),
-            Some(value)
-        );
+        let mut guest = guest(&store, alias);
+        for key in ["shared-key", "unrelated"] {
+            assert_eq!(guest.kv_get(key.into()).unwrap().as_deref(), Some(value));
+        }
+        let deleted = alias == "alice";
+        for key in ["drop:one", "drop:two", "delete-me"] {
+            assert_eq!(
+                guest.kv_get(key.into()).unwrap().as_deref(),
+                if deleted { None } else { Some(value) },
+                "{alias}/{key}",
+            );
+        }
+        let first = guest.kv_list_keys_page("drop:".into(), None, 1).unwrap();
+        if deleted {
+            assert!(first.keys.is_empty());
+            assert!(first.next_cursor.is_none());
+        } else {
+            assert_eq!(first.keys, vec!["drop:one"]);
+            assert_eq!(first.next_cursor.as_deref(), Some("drop:one"));
+            let second = guest
+                .kv_list_keys_page("drop:".into(), first.next_cursor, 1)
+                .unwrap();
+            assert_eq!(second.keys, vec!["drop:two"]);
+            assert!(second.next_cursor.is_none());
+        }
     }
 }

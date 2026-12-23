@@ -342,6 +342,8 @@ jobs:
             "engine::wasm::host::fs::retirement_tests::audit_admission_refusal_prevents_guest_filesystem_effects"
             "engine::wasm::host::fs::resolve::tests::file_reads_use_the_selected_mount_and_its_registered_handle"
             "engine::wasm::host::fs::resolve::tests::path_mutations_use_the_admitted_workspace"
+            "engine::wasm::host_state::kv_restart_tests::recovered_guest_reads_its_own_acknowledged_value"
+            "engine::wasm::host_state::kv_restart_tests::recovered_guest_reads_its_acknowledged_wal_value"
             "engine::wasm::host::http::regression::http_placeholder_streams_and_pollables_release_only_their_entries"
             "engine::wasm::host::http::regression::borrowed_http_destructors_keep_live_response_in_both_abis"
             "engine::wasm::host::http::audit_tests::stream_dropped_early_is_completed_incomplete"
