@@ -134,12 +134,12 @@ fn capture_profile_operation(
     }
 }
 
-fn capture_mount_requester(
+fn capture_mount_admission(
     kernel: &crate::Kernel,
     context: &AdminAuthorizationContext<'_>,
     kind: &AdminRequestKind,
-) -> Option<MountRequester> {
-    super::super::caller_uid::capture_mount(
+) -> (Option<MountRequester>, Option<astrid_core::PrincipalUid>) {
+    let (captured, admission_uid) = super::super::caller_uid::capture_for_management(
         matches!(
             kind,
             AdminRequestKind::StorageMountSync { .. } | AdminRequestKind::StorageMountRevoke { .. }
@@ -147,8 +147,8 @@ fn capture_mount_requester(
         context.caller,
         context.expected_uid,
         |caller| kernel.principal_directory.uid_for(caller).ok(),
-    )
-    .map(MountRequester)
+    );
+    (captured.map(MountRequester), admission_uid)
 }
 
 pub(super) async fn authorize_admin_request(
@@ -166,14 +166,11 @@ pub(super) async fn authorize_admin_request(
     }
     // Capture the requested incarnation before an asynchronous policy check.
     let profile_capture = capture_profile_operation(kernel, context, kind);
-    let mount_requester = capture_mount_requester(kernel, context, kind);
+    let (mount_requester, admission_uid) = capture_mount_admission(kernel, context, kind);
     let mut authorization = match admit_management_request(
         kernel,
         context.caller,
-        super::super::caller_uid::mount_admission_uid(
-            mount_requester.map(|requester| requester.0),
-            context.expected_uid,
-        ),
+        admission_uid,
         context.device,
         context.required_cap,
     )

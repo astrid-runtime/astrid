@@ -506,8 +506,9 @@ impl ReplayedMountStartup {
             actual_topic,expected_topic,(submitted,transport_uid),
         ) else { return Err(()); };
         if requested!=retired { return Err(()); }
-        let captured=crate::management_caller_uid::capture_mount(true,caller,transport_uid,directory);
-        let admission_uid=crate::management_caller_uid::mount_admission_uid(captured,transport_uid);
+        let (captured,admission_uid)=crate::management_caller_uid::capture_for_management(
+            true,caller,transport_uid,directory,
+        );
         proof {
             if transport_uid.is_none() {
                 assert(captured==Some(admission_uid));

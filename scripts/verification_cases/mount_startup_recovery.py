@@ -731,8 +731,8 @@ def defects():
         Path("verification/hosted_wal_mount_startup.rs"),
         lambda text: replace_once(
             text,
-            "capture_mount(true,caller,transport_uid,directory)",
-            "capture_mount(false,caller,transport_uid,directory)",
+            "            true,caller,transport_uid,directory,",
+            "            false,caller,transport_uid,directory,",
         ),
     )
     yield (

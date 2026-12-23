@@ -49,6 +49,24 @@ pub(super) fn mount_admission_uid<U>(captured:Option<Option<U>>,transport:Option
     }
 }
 
+/// Capture mount custody and derive the policy lookup's UID in one step.
+#[expect(clippy::option_option, reason = "retain admission capture for the subsequent mount effect")]
+pub(super) fn capture_for_management<P, U: Copy, Lookup>(
+    mount_operation: bool, caller: &P, expected: Option<U>, lookup: Lookup,
+) -> (out: (Option<Option<U>>, Option<U>))
+    where Lookup: FnOnce(&P) -> Option<U>,
+    requires mount_operation && expected.is_none() ==> lookup.requires((caller,)),
+    ensures
+        !mount_operation ==> out == (None, expected),
+        mount_operation && expected.is_some() ==> out == (Some(expected), expected),
+        mount_operation && expected.is_none() ==> (
+            out.0 == Some(out.1) && lookup.ensures((caller,), out.1)
+        ),
+{
+    let captured = capture_mount(mount_operation, caller, expected, lookup);
+    (captured, mount_admission_uid(captured, expected))
+}
+
 pub(super) fn check<P,U,F>(caller:&P, expected:Option<U>, observe:F) -> (accepted:bool)
     where F:FnOnce(&P,U)->bool,
     requires expected matches Some(uid) ==> observe.requires((caller,uid)),

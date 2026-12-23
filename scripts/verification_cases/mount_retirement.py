@@ -604,6 +604,15 @@ def defects():
             Path("verification/hosted_mount_revoke_reply.rs"),
         ),
         (
+            "mount policy lookup discards its captured principal incarnation",
+            Path("crates/astrid-kernel/src/kernel_router/caller_uid.rs"),
+            lambda text: replace_once(
+                text,
+                "    (captured, mount_admission_uid(captured, expected))",
+                "    (captured, expected)",
+            ),
+        ),
+        (
             "paired native drain uses the current gate for both roles",
             Path("crates/astrid-kernel/src/runtime_work/state.rs"),
             lambda text: replace_once(
