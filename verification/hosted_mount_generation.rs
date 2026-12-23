@@ -802,23 +802,21 @@ pub(crate) fn read_startup_mount_floor<H,E:Copy,Capture,Root,Read>(
             && root.ensures((header,),Some(installed)) && key@==mount_watermark_address()
             && #[trigger] read.ensures((header,key),Ok(Some(bytes))) && bytes@==row,
 {
-    let key=crate::encoding::composite(b"system:control:mount-watermark",b"sequence-v1");
+    let (namespace,key)=crate::mount_watermark_codec::mount_watermark_location();
+    let key=crate::encoding::composite(namespace,key);
     assert(key@==mount_watermark_address());
     let address=key.as_slice();
     assert(address@==mount_watermark_address());
     assert forall|header:&H| #[trigger] capture.ensures((system,),Ok(*header))
         implies root.requires((header,)) && read.requires((header,address)) by {};
     let point=crate::hot_lookup::read_captured_point(system,address,capture,root,read);
-    let (selected,floor)=crate::mount_watermark_codec::decode_rooted_observation(
-        point,corrupt,
+    let (_,floor)=crate::mount_watermark_codec::admit_startup_watermark(
+        Some(installed),point,corrupt,corrupt,
         |value:Option<Vec<u8>>| -> (out:Result<Option<RecoveredMountFloor>,E>)
             ensures out matches Ok(Some(floor)) ==> floor==expected
                 && (value matches Some(bytes) && bytes@==row),
                 out != Ok(None),
         { Ok(Some(bind_startup_mount_floor(expected,Ok(value),corrupt,Ghost(row))?)) },
-    )?;
-    let (_,floor)=crate::mount_watermark_codec::require_recovered_root(
-        Some(installed),(selected,floor),corrupt,
     )?;
     floor.ok_or(corrupt)
 }
