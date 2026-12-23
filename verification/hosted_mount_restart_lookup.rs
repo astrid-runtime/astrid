@@ -506,6 +506,27 @@ fn publish_or_rollback_restarted_listener<Close,Cleanup>(
     crate::mount_reservation::publish_prepared(Ok((candidate.2,candidate.0)),install,rejected,rollback)
 }
 
+/// Reapply the production rollback driver to the same paths after an
+/// incomplete cleanup. The returned outcomes identify the retry's effects.
+#[verifier::spinoff_prover]
+fn retry_restarted_listener_cleanup<E,First,Endpoint,Prepare,Manifest,Root>(
+    paths:(u64,u64),first:First,endpoint:Endpoint,prepare:Prepare,manifest:Manifest,root:Root,
+) -> (out:crate::mount_retirement::MountRollbackOutcomes<E>)
+    where First:FnOnce((u64,u64))->crate::mount_retirement::MountRollbackOutcomes<E>,
+        Endpoint:FnOnce(u64)->Result<(),E>,Prepare:FnOnce(u64)->bool,
+        Manifest:FnOnce(u64)->Result<(),E>,Root:FnOnce(u64)->Result<(),E>,
+    requires first.requires((paths,)),
+        endpoint.requires((paths.1,)),prepare.requires((paths.0,)),
+        prepare.ensures((paths.0,),true) ==> manifest.requires((paths.0,)) && root.requires((paths.0,)),
+    ensures endpoint.ensures((paths.1,),out.0),
+        prepare.ensures((paths.0,),out.1.is_some()),
+        out.1 matches Some((unlinked,removed)) ==>
+            manifest.ensures((paths.0,),unlinked) && root.ensures((paths.0,),removed),
+{
+    let _ = first(paths);
+    crate::mount_retirement::rollback_mount_paths(paths.0,paths.1,endpoint,prepare,manifest,root)
+}
+
 /// Feed a rooted advancing CAS into publication using the exact accepted successor.
 fn publish_acknowledged_restart_reservation<E: Copy, Publish>(
     live: &mut HashMap<u128, u64>, retired: u128, retired_sequence: u64,

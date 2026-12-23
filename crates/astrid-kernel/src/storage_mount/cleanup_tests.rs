@@ -74,6 +74,18 @@ fn rollback_preserves_a_real_manifest_removal_error() {
     assert!(!endpoint.exists());
     assert!(manifest.is_dir());
     assert!(resource.is_dir());
+
+    // Once the obstruction has been resolved, repeating cleanup must treat the
+    // already absent endpoint as success and remove only the selected resource.
+    std::fs::remove_dir(&manifest).unwrap();
+    let (endpoint_retry, directory_retry) =
+        listener_preparation::attempt_mount_rollback(&resource, &endpoint);
+    assert!(endpoint_retry.is_ok());
+    let (manifest_retry, root_retry) = directory_retry.unwrap();
+    assert_eq!(manifest_retry.unwrap_err().kind(), io::ErrorKind::NotFound);
+    assert!(root_retry.is_ok());
+    assert!(!resource.exists());
+    assert!(temporary.path().is_dir());
 }
 
 #[tokio::test]

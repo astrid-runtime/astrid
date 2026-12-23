@@ -148,6 +148,15 @@ def defects():
             ),
         ),
         (
+            "mount rollback retry inspects the resource directory as its endpoint",
+            Path("verification/hosted_mount_restart_lookup.rs"),
+            lambda text: replace_once(
+                text,
+                "    crate::mount_retirement::rollback_mount_paths(paths.0,paths.1,endpoint,prepare,manifest,root)",
+                "    crate::mount_retirement::rollback_mount_paths(paths.0,paths.0,endpoint,prepare,manifest,root)",
+            ),
+        ),
+        (
             "startup watermark samples the guarded root for a different owner",
             Path("verification/hosted_mount_startup_watermark.rs"),
             lambda text: replace_once(
