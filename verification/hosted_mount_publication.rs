@@ -597,6 +597,34 @@ fn retired_mount_rollback_attempts_exact_native_paths<Remove, Manifest, Director
     )
 }
 
+// Each cleanup error remains attributable to its operation, including
+// directory removal after a failed manifest removal.
+fn rollback_reports_distinct_cleanup_errors(
+    root:u64,endpoint:u64,endpoint_error:u8,manifest_error:u8,directory_error:u8,
+) -> (out:(Result<(),u8>,Option<(Result<(),u8>,Result<(),u8>)>))
+    ensures out==(Err(endpoint_error),Some((Err(manifest_error),Err(directory_error)))),
+{
+    crate::mount_retirement::rollback_mount_paths(
+        root,endpoint,
+        |path:u64| -> (result:Result<(),u8>)
+            requires path==endpoint,
+            ensures result==Err(endpoint_error),
+        { Err(endpoint_error) },
+        |path:u64| -> (ready:bool)
+            requires path==root,
+            ensures ready,
+        { true },
+        |path:u64| -> (result:Result<(),u8>)
+            requires path==root,
+            ensures result==Err(manifest_error),
+        { Err(manifest_error) },
+        |path:u64| -> (result:Result<(),u8>)
+            requires path==root,
+            ensures result==Err(directory_error),
+        { Err(directory_error) },
+    )
+}
+
 // If the native directory preparation fails, the production driver
 // still attempts removal of the selected endpoint. Directory and manifest
 // adapters are inadmissible in this case.
