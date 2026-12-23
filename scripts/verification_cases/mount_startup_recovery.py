@@ -176,8 +176,8 @@ def defects():
         Path("verification/hosted_mount_retirement_receipts.rs"),
         lambda text: replace_once(
             text,
-            "        endpoint_matches, (id, selected_lease),",
-            "        true, (id, selected_lease),",
+            "        listener_exit, (&lease, endpoint_matches),",
+            "        listener_exit, (&lease, true),",
         ),
     )
     yield (
@@ -185,8 +185,9 @@ def defects():
         Path("verification/hosted_mount_retirement_receipts.rs"),
         lambda text: replace_once(
             text,
-            "    let confirmed = retire_after_drain(\n        drained,",
-            "    let confirmed = retire_after_drain(\n        Some((id, lease)),",
+            "    let confirmed = retire_observed_drain(\n        listener_exit, (&lease, endpoint_matches),",
+            "    let confirmed = retire_observed_drain(\n"
+            "        ListenerExited::observe(lease, &Err::<(), ()>(())), (&lease, true),",
         ),
     )
     yield (

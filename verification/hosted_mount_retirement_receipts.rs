@@ -832,7 +832,7 @@ fn selected_retirement_receipt_carries_filesystem_effects<'lease, 'work, Table, 
         },
 {
     use crate::mount_retirement::{
-        EndpointAbsent, ListenerExited, RegistryObservation, acknowledge_observed_listener, retire_after_drain,
+        EndpointAbsent, ListenerExited, RegistryObservation, retire_observed_drain,
         endpoint_wait_result, select_endpoint_probe, select_listener_exit,
     };
     let sealed = seal_bound_explicit_retirement(
@@ -871,12 +871,12 @@ fn selected_retirement_receipt_carries_filesystem_effects<'lease, 'work, Table, 
     assert(read_connections.ensures((connection_observed_gate,), observed_connections));
     let callback_matches = callback_observed_gate == callback_gate;
     let connection_matches = connection_observed_gate == connection_gate;
-    let drained = acknowledge_observed_listener(
-        listener_exit, &lease,
+    let confirmed = retire_observed_drain(
+        listener_exit, (&lease, endpoint_matches),
         |observed: &(u64, u64, u64), expected: &&(u64, u64, u64)| -> (matched: bool)
             ensures matched == (observed == *expected),
         { observed == *expected },
-        endpoint_matches, (id, selected_lease),
+        (id, selected_lease),
         |subject: (u128, &(u64, u64, u64))| -> (out: Option<(u128, &(u64, u64, u64))>)
             ensures out == if callbacks.parts() == (true, 0usize) && connections.parts() == (true, 0usize)
                 && callback_matches && connection_matches { Some(subject) } else { None },
@@ -885,9 +885,6 @@ fn selected_retirement_receipt_carries_filesystem_effects<'lease, 'work, Table, 
                 observed_callbacks, observed_connections, callback_matches, connection_matches, subject,
             )
         },
-    );
-    let confirmed = retire_after_drain(
-        drained,
         || -> (error: String) ensures error == drain_error { drain_error },
         |subject: (u128, &(u64, u64, u64))| -> (out: Result<(u128, &(u64, u64, u64)), String>)
             ensures out == Ok(subject),
