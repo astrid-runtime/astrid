@@ -147,6 +147,11 @@ async fn native_boot_refuses_a_malformed_mount_watermark_before_binding() {
     assert_eq!(installed.root, expected_root);
     assert_eq!(installed.watermark, expected_watermark);
     assert!(kernel.storage_mounts.is_empty());
+    let listener = kernel
+        .claim_native_uplink_listener()
+        .expect("successful repaired boot must supply its listener");
+    assert!(kernel.claim_native_uplink_listener().is_none());
+    drop(listener);
     kernel.shutdown(None).await;
 }
 
