@@ -126,12 +126,12 @@ pub(crate) fn spawn_admin_router(kernel: Arc<crate::Kernel>) -> astrid_runtime::
                 continue;
             };
 
-            // Never loop back on our own response topic.
-            if request_route::is_response(message.topic.as_str()) {
-                continue;
-            }
-
-            let IpcPayload::RawJson(val) = &message.payload else {
+            let Some((actual_topic, val)) = request_route::select_envelope(message, |envelope| {
+                let IpcPayload::RawJson(body) = &envelope.payload else {
+                    return None;
+                };
+                Some((envelope.topic.as_str(), body))
+            }) else {
                 continue;
             };
 
@@ -185,7 +185,7 @@ pub(crate) fn spawn_admin_router(kernel: Arc<crate::Kernel>) -> astrid_runtime::
                     let expected = request_route::expected_topic(admin_topic_suffix(&req.kind));
                     let device = astrid_events::ipc::OwnedDeviceStamp::from(message.device_stamp());
                     let (caller, device, req) = match request_route::select(
-                        message.topic.as_str(),
+                        actual_topic,
                         expected.as_str(),
                         (caller, device, req),
                     ) {

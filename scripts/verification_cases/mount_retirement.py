@@ -566,6 +566,15 @@ def defects():
             Path("verification/hosted_mount_profile_invalidation.rs"),
         ),
         (
+            "native admin envelope accepts its own response topic",
+            Path("crates/astrid-kernel/src/kernel_router/admin/request_route.rs"),
+            lambda text: replace_once(
+                text,
+                "    if is_response(topic) { None } else { Some((topic, body)) }",
+                "    Some((topic, body))",
+            ),
+        ),
+        (
             "paired native drain uses the current gate for both roles",
             Path("crates/astrid-kernel/src/runtime_work/state.rs"),
             lambda text: replace_once(

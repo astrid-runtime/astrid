@@ -480,15 +480,6 @@ def defects():
             ),
         ),
         (
-            "restart admin route accepts a response as a request",
-            Path("verification/hosted_mount_profile_invalidation.rs"),
-            lambda text: replace_once(
-                text,
-                "    if crate::admin_request_route::is_response(topic) { return Err(wrong_route); }",
-                "    if false { return Err(wrong_route); }",
-            ),
-        ),
-        (
             "reserved publication skips the route guard for an existing delivery",
             Path("crates/astrid-events/src/admission/commit.rs"),
             lambda text: replace_once(

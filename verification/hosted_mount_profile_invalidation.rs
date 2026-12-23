@@ -898,8 +898,14 @@ pub(super) fn route_retired_mount_event<'a>(
             ensures matched == subscribed,
         { subscribed },
     ) else { return Err(wrong_route); };
-    if crate::admin_request_route::is_response(topic) { return Err(wrong_route); }
-    let request = crate::admin_request_route::decode(&id,
+    let envelope = (topic, id);
+    let (topic, body) = crate::admin_request_route::select_envelope(
+        &envelope,
+        |event: &(&str, u128)| -> (out: Option<(&str, &u128)>)
+            ensures out == Some((event.0, &event.1)),
+        { Some((event.0, &event.1)) },
+    ).ok_or(wrong_route)?;
+    let request = crate::admin_request_route::decode(body,
         |body:&u128| -> (out:Result<(RestartMountOperation,u128,Option<&'a str>),u8>)
             requires *body == requested,
             ensures out == decoded,

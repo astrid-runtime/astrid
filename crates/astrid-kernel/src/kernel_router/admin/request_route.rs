@@ -19,6 +19,24 @@ pub(super) fn is_response(topic:&str) -> (out:bool)
     true
 }
 
+/// Read the topic and body from one received administrative envelope.
+pub(super) fn select_envelope<'a, Event, Body: ?Sized, Read>(
+    event: &'a Event, read: Read,
+) -> (out: Option<(&'a str, &'a Body)>)
+    where Read: FnOnce(&'a Event) -> Option<(&'a str, &'a Body)>,
+    requires read.requires((event,)),
+    ensures match out {
+        Some((topic, body)) => !response_topic(vstd::utf8::encode_utf8(topic@))
+            && read.ensures((event,), Some((topic, body))),
+        None => read.ensures((event,), None) || exists|topic: &'a str, body: &'a Body|
+            #[trigger] read.ensures((event,), Some((topic, body)))
+            && response_topic(vstd::utf8::encode_utf8(topic@)),
+    },
+{
+    let (topic, body) = read(event)?;
+    if is_response(topic) { None } else { Some((topic, body)) }
+}
+
 /// Parse the exact body supplied by the delivered administrative envelope.
 pub(super) fn decode<Body: ?Sized,Request,Error,Parse>(
     body:&Body, parse:Parse,
