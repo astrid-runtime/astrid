@@ -238,7 +238,7 @@ fn install_restart_listener_from_pending_map<Insert,Start>(
     candidate: (u128,u64,u64),
     pending: std::collections::BTreeMap<u128,crate::mount_reservation::Reservation<u64>>,
     live_registry: u64, guard_registry: u64, request_registry: u64,
-    exit_matches: bool, shutdown_matches: bool, insert: Insert, start: Start,
+    selected_channels:(u64,u64),offered_channels:(u64,u64),insert:Insert,start:Start,
 ) -> (out: (std::collections::BTreeMap<u128,crate::mount_reservation::Reservation<u64>>,Result<(),u64>))
     where Insert: FnOnce(&(u128,u64,u64)), Start: FnOnce((u128,u64,u64)),
     requires vstd::std_specs::btree::btree_map_inv(&pending),
@@ -246,7 +246,7 @@ fn install_restart_listener_from_pending_map<Insert,Start>(
         insert.requires((&candidate,)),
         insert.ensures((&candidate,),()) ==> start.requires((candidate,)),
     ensures vstd::std_specs::btree::btree_map_inv(&out.0),
-        out.1.is_ok() == (exit_matches && shutdown_matches
+        out.1.is_ok() == (selected_channels==offered_channels
             && live_registry == guard_registry && guard_registry == request_registry
             && reserved == Ok(Some(request_id)) && candidate.0 == request_id && candidate.1 == requester
             && pending@.get(request_id) == Some(crate::mount_reservation::Reservation::Preparing(requester))),
@@ -257,6 +257,13 @@ fn install_restart_listener_from_pending_map<Insert,Start>(
         } else { pending@ },
 {
     let mut table = pending;
+    let (exit_matches,shutdown_matches)=crate::mount_reservation::observe_listener_channels(
+        &selected_channels,&offered_channels.0,&offered_channels.1,
+        |selected:&(u64,u64),offered:&u64| -> (same:bool) ensures same==(selected.0==*offered)
+        { selected.0==*offered },
+        |selected:&(u64,u64),offered:&u64| -> (same:bool) ensures same==(selected.1==*offered)
+        { selected.1==*offered },
+    );
     if !crate::mount_reservation::mount_listener_channels_match(exit_matches,shutdown_matches) {
         return (table,Err(candidate.2));
     }
@@ -303,7 +310,8 @@ fn install_restart_listener_after_reservation<Insert,Start>(
     let reserved=match reservation { Some((id,_,_))=>Some(id),None=>None };
     let out=install_restart_listener_from_pending_map(
         Ok(reserved),request_id,requester,candidate,pending,live_registry,guard_registry,
-        request_registry,exit_matches,shutdown_matches,insert,start,
+        request_registry,(1,1),(if exit_matches {1} else {0},if shutdown_matches {1} else {0}),
+        insert,start,
     );
     proof {
         if out.1.is_ok() {
@@ -351,7 +359,7 @@ fn witness_replacement_listener_after_restart() -> (replacement:u128)
     let allocation=17u64;
     let candidate=(replacement,requester,allocation);
     let (closed,started)=install_restart_listener_from_pending_map(
-        Ok(Some(replacement)),replacement,requester,candidate,pending,3,3,3,true,true,
+        Ok(Some(replacement)),replacement,requester,candidate,pending,3,3,3,(13,19),(13,19),
         |_:&(u128,u64,u64)| {},
         |_:(u128,u64,u64)| {},
     );
