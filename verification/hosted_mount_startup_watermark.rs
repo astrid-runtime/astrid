@@ -107,7 +107,8 @@ pub(super) fn boot_watermark_from_captured_owner_point<H,Capture,Root,Read>(
             && root.ensures((h,),at_root) && read.ensures((h,key),Ok(row));
         assert(!changed_since_open(system,installed,capture,root));
     }
-    let Some(floor) = floor else {
+    let rooted = crate::storage_lease_requester::require_rooted_mount_watermark(selected,floor,254u8)?;
+    let Some((installed_root,floor)) = rooted else {
         proof {
             assert(observed == Ok((installed,None)));
             let h = choose|h:&H| #[trigger] capture.ensures((system,),Ok(*h))
@@ -123,7 +124,8 @@ pub(super) fn boot_watermark_from_captured_owner_point<H,Capture,Root,Read>(
         }
         return Ok(None);
     };
-    let Some(installed) = installed else { return Err(254); };
+    assert(installed == Some(installed_root));
+    let installed = installed_root;
     proof {
         assert(recovered.roots@.get(system) == Some(installed));
         assert(recovered.history@.contains_key(system) && recovered.history@[system].0 == installed);
