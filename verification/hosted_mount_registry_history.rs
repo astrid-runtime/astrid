@@ -665,6 +665,30 @@ fn record_mount_publication<Table, L, Insert>(
     Ghost(before.insert(*key, *lease))
 }
 
+/// The publication gate returns the same listener without mutating the map
+/// when a live row already occupies the requested key.
+fn publication_requires_vacant_live_slot(
+    table:&mut std::collections::HashMap<u128,u64>,id:u128,allocation:u64,listener:u64,
+) -> (out:Result<(),u64>)
+    requires vstd::std_specs::hash::hash_map_inv(old(table)),
+    ensures vstd::std_specs::hash::hash_map_inv(final(table)),
+        if old(table)@.contains_key(id) {
+            out == Err(listener) && final(table)@ == old(table)@
+        } else {
+            out == Ok(()) && final(table)@ == old(table)@.insert(id,allocation)
+        },
+{
+    let occupied = table.contains_key(&id);
+    let probe = |key:&u128| -> (present:bool)
+        requires *key == id,
+        ensures present == occupied,
+    { let _ = key; occupied };
+    crate::mount_reservation::require_vacant_publication(&id,listener,probe)?;
+    assert(!occupied);
+    let _ = table.insert(id,allocation);
+    Ok(())
+}
+
 // Use the same binding as the native borrowed writer. A matching guard
 // retains its exact table, while a foreign guard cannot reach publication.
 fn publish_mount_under_owning_guard(

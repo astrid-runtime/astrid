@@ -237,6 +237,11 @@ impl<'a> Issue<'a> {
         let Some((reservations, live)) = kernel.storage_mounts.bind_writer(&mut pending) else {
             return Err(listener);
         };
+        let listener = super::lease_authority::reservation::require_vacant_publication(
+            &self.id,
+            listener,
+            |id| live.contains_key(id),
+        )?;
         super::lease_authority::reservation::publish_from_pending(
             reservations,
             &self.id,

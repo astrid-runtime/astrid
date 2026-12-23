@@ -238,6 +238,15 @@ def defects():
             ),
         ),
         (
+            "mount publication treats an occupied live slot as vacant",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/reservation.rs"),
+            lambda text: replace_once(
+                text,
+                "    if live(id) { Err(candidate) } else { Ok(candidate) }",
+                "    if live(id) { Ok(candidate) } else { Ok(candidate) }",
+            ),
+        ),
+        (
             "replacement issue drops without releasing its pending slot",
             Path("verification/hosted_mount_restart_lookup.rs"),
             lambda text: replace_once(

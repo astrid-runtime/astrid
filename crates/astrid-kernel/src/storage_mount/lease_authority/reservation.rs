@@ -242,6 +242,18 @@ pub(crate) fn publish_live_row<Table, I, L, Insert>(
     insert(table, id, lease);
 }
 
+/// Return a prepared candidate untouched if its live slot is occupied.
+pub(crate) fn require_vacant_publication<K, L, Live>(
+    id: &K, candidate: L, live: Live,
+) -> (out: Result<L, L>)
+    where Live: FnOnce(&K) -> bool,
+    requires live.requires((id,)),
+    ensures if out.is_ok() { out == Ok(candidate) && live.ensures((id,),false) }
+        else { out == Err(candidate) && live.ensures((id,),true) },
+{
+    if live(id) { Err(candidate) } else { Ok(candidate) }
+}
+
 /// Claim the locked pending entry for the exact candidate, then give its
 /// allocation and listener to installation and startup in that order.
 pub(crate) fn publish_scoped<R, L, Requester, Insert, Start>(
