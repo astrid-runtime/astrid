@@ -66,10 +66,12 @@ impl DrainedWork<'_> {
         first_gate: &RuntimeWork,
         subject: T,
     ) -> Option<T> {
-        self.0.observation.acknowledge_matching(
-            first.0.observation,
-            std::ptr::eq(self.0.gate, gate),
-            std::ptr::eq(first.0.gate, first_gate),
+        self.0.acknowledge_pair(
+            gate,
+            first.0,
+            first_gate,
+            |observed, expected| std::ptr::eq(observed, expected),
+            |observed, expected| std::ptr::eq(observed, expected),
             subject,
         )
     }

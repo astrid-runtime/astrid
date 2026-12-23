@@ -482,6 +482,15 @@ def defects():
             ),
         ),
         (
+            "paired native drain uses the current gate for both roles",
+            Path("crates/astrid-kernel/src/runtime_work/state.rs"),
+            lambda text: replace_once(
+                text,
+                "let first_matches = same_first(first.gate, expected_first);",
+                "let first_matches = same_first(first.gate, current);",
+            ),
+        ),
+        (
             "preserved mount drain accepts a foreign connection gate",
             Path("verification/hosted_sync_drain_trace.rs"),
             lambda text: replace_once(

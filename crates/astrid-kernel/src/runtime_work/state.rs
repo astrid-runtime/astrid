@@ -9,6 +9,34 @@ pub(super) struct ObservedDrain<'a,G> {
     pub(super) observation:DrainObservation,
 }
 
+impl<'a, G> ObservedDrain<'a, G> {
+    /// Check each observed gate against its expected role before combining drains.
+    #[cfg(any(unix, windows, verus_keep_ghost))]
+    pub(super) fn acknowledge_pair<'expected, T, Current, First>(
+        self, current: &'expected G, first: Self, expected_first: &'expected G,
+        same_current: Current, same_first: First, subject: T,
+    ) -> (out: Option<T>)
+        where Current: FnOnce(&'a G, &'expected G) -> bool, First: FnOnce(&'a G, &'expected G) -> bool,
+        requires same_current.requires((self.gate, current)),
+            same_first.requires((first.gate, expected_first)),
+        ensures exists|current_matches: bool, first_matches: bool|
+            #[trigger] same_current.ensures((self.gate, current), current_matches)
+            && #[trigger] same_first.ensures((first.gate, expected_first), first_matches)
+            && out == if current_matches && first_matches { Some(subject) } else { None },
+    {
+        let current_matches = same_current(self.gate, current);
+        let first_matches = same_first(first.gate, expected_first);
+        let out = self.observation.acknowledge_matching(
+            first.observation, current_matches, first_matches, subject,
+        );
+        proof {
+            assert(same_current.ensures((self.gate, current), current_matches));
+            assert(same_first.ensures((first.gate, expected_first), first_matches));
+        }
+        out
+    }
+}
+
 pub(super) fn register_drain<'a,G,W,Register,Observe>(
     gate:&'a G,waiter:W,register:Register,observe:Observe,
 ) -> (out:Option<ObservedDrain<'a,G>>)
