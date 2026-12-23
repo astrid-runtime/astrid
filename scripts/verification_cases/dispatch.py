@@ -172,6 +172,20 @@ def defects():
             lambda source: replace_once(source, "match invocation { Some(store) => store, None => runtime }\n}", "runtime\n}"),
         ),
         (
+            "guest KV paging loses the requested page limit",
+            Path("crates/astrid-capsule/src/engine/wasm/guest_kv.rs"),
+            lambda source: replace_once(source, "    start + count", "    length"),
+        ),
+        (
+            "guest KV paging drops the continuation from a nonterminal page",
+            Path("crates/astrid-capsule/src/engine/wasm/guest_kv.rs"),
+            lambda source: replace_once(
+                source,
+                "    if end < length { keys.last().map(clone_key) } else { None }",
+                "    None",
+            ),
+        ),
+        (
             "resolve grant authorizes identity link modification",
             Path("crates/astrid-capsule/src/security/identity.rs"),
             lambda source: replace_once(source, 'required == "resolve" && grant == "link"', 'required == "link" && grant == "resolve"'),

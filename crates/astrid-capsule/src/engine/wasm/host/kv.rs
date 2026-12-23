@@ -64,18 +64,18 @@ impl kv::Host for HostState {
             kv.list_keys_with_prefix(&prefix).await
         })?;
         keys.sort();
-        let limit = if limit == 0 { 1024 } else { limit.min(1024) } as usize;
         let start = cursor
             .as_deref()
             .map(|c| keys.partition_point(|k| k.as_str() <= c))
             .unwrap_or(0);
-        let end = (start + limit).min(keys.len());
+        let end = crate::engine::wasm::guest_kv::page_end(keys.len(), start, limit);
         let page_keys = keys[start..end].to_vec();
-        let next_cursor = if end < keys.len() {
-            page_keys.last().cloned()
-        } else {
-            None
-        };
+        let next_cursor = crate::engine::wasm::guest_kv::page_continuation(
+            &page_keys,
+            end,
+            keys.len(),
+            String::clone,
+        );
         Ok(KeyPage {
             keys: page_keys,
             next_cursor,
