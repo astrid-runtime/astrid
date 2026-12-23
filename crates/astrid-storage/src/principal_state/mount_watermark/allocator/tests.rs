@@ -112,6 +112,44 @@ async fn concurrent_reservations_from_one_startup_floor_issue_distinct_ids() {
     assert_eq!(persisted.sequence(), floor.sequence() + RESERVATIONS as u64);
 }
 
+#[tokio::test]
+async fn stale_first_observation_retries_above_the_recovered_floor() {
+    let temp = tempfile::tempdir().unwrap();
+    let registry = temp.path().join("registry");
+    ensure_private_directory(&registry).unwrap();
+    let home = AstridHome::from_path(temp.path().join("home"));
+    let store = open_runtime_principal_store(&home, unlimited_quota())
+        .await
+        .unwrap();
+    let allocator = NativeMountAllocator::open(store, &registry, &home)
+        .await
+        .unwrap();
+    allocator.enroll(7).await.unwrap();
+    allocator.reserve().await.unwrap();
+    drop(allocator);
+
+    let store = open_runtime_principal_store(&home, unlimited_quota())
+        .await
+        .unwrap();
+    let (_, floor) = store.startup_mount_watermark().await.unwrap();
+    let floor = floor.unwrap();
+    assert_eq!((floor.namespace(), floor.sequence()), (7, 1));
+    let allocator = NativeMountAllocator::open(store, &registry, &home)
+        .await
+        .unwrap();
+    let competing = allocator.reserve_from_floor(floor).await.unwrap();
+    let advanced = allocator.read_watermark().await.unwrap();
+    assert_eq!(advanced.sequence(), 2);
+    assert_eq!(competing, encode_mount_id(advanced));
+
+    // Feed the observation taken before the competing reservation into
+    // the same loop used by the public entry point. Its first CAS must miss.
+    let replacement = allocator.reserve_at_or_above(floor, floor).await.unwrap();
+    let persisted = allocator.read_watermark().await.unwrap();
+    assert_eq!((persisted.namespace(), persisted.sequence()), (7, 3));
+    assert_eq!(replacement, encode_mount_id(persisted));
+}
+
 #[test]
 fn native_mount_encoding_preserves_all_namespace_and_sequence_bits() {
     let watermark = MountWatermark {

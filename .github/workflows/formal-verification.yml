@@ -463,6 +463,7 @@ jobs:
             "principal_state::mount_watermark::tests::mount_watermark_compares_namespace_and_survives_reopen"
             "principal_state::mount_watermark::allocator::tests::native_mount_allocator_retains_sequence_and_owner_across_reopen"
             "principal_state::mount_watermark::allocator::tests::concurrent_reservations_from_one_startup_floor_issue_distinct_ids"
+            "principal_state::mount_watermark::allocator::tests::stale_first_observation_retries_above_the_recovered_floor"
             "engine::durable::group::checkpoint_publication_tests::failed_durable_admission_does_not_publish_checkpoint_validation"
             "kv::tree::validation::proof_tests::certified_and_ordinary_reads_reconstruct_the_same_chunked_checkpoint_slot"
             "engine::durable::crash_replay_tests::production_recovery_accepts_every_single_and_multi_commit_prefix"
