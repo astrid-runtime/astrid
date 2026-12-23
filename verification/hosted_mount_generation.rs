@@ -726,11 +726,11 @@ pub(super) fn reserve_mount_above_boot_floor_after_retries(
         &&& ((id & 0x3fff_ffff_ffff_ffff) | (((id >> 64) & 3) << 62))
             == attempts@[index as int].0.1 as int + 1
         &&& (((id >> 80) << 10) | ((id >> 66) & 0x3ff)) == boot.0
-        &&& forall|i: int| 0 <= i < index ==> !attempts@[i].1
+        &&& forall|i: int| 0 <= i < index ==> !attempts@[i].1 && attempts@[i].0.1 < u64::MAX
     },
 {
     use crate::mount_watermark_codec::{
-        advance_mount_floor, mount_namespaced_uuid, next_mount_watermark, resolve_mount_reservation,
+        advance_mount_floor, mount_namespaced_uuid, resolve_mount_reservation, MountWatermarkCommit,
     };
     let mut floor = boot;
     let mut index = 0usize;
@@ -738,16 +738,13 @@ pub(super) fn reserve_mount_above_boot_floor_after_retries(
         invariant
             index <= attempts.len(), floor.0 == boot.0, floor.1 >= boot.1,
             index > 0 ==> floor == attempts@[index as int - 1].0,
-            forall|i: int| 0 <= i < index ==> !attempts@[i].1,
+            forall|i: int| 0 <= i < index ==> !attempts@[i].1 && attempts@[i].0.1 < u64::MAX,
         decreases attempts.len() - index,
     {
         let (observed, committed) = attempts[index];
         let next_floor = advance_mount_floor(floor, observed)?;
-        let next = if committed {
-            Some(next_mount_watermark(observed.0, observed.1)?)
-        } else {
-            None
-        };
+        let (reservation, _, _) = MountWatermarkCommit::prepare(next_floor.0, next_floor.1)?;
+        let next = reservation.finish(committed);
         match resolve_mount_reservation(next_floor, next) {
             Ok((namespace, next)) => return Some((mount_namespaced_uuid(next, namespace), index)),
             Err(retry) => floor = retry,
