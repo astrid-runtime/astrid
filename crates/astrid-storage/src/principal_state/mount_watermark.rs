@@ -118,6 +118,21 @@ impl RuntimePrincipalStore {
         )
     }
 
+    /// Observe the live root and watermark together in kernel integration tests.
+    ///
+    /// # Errors
+    /// Returns a store or record validation error.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub async fn live_mount_watermark_for_test(
+        &self,
+    ) -> StorageResult<(
+        Option<crate::storage_model::RootState>,
+        Option<MountWatermark>,
+    )> {
+        self.read_rooted_mount_watermark().await
+    }
+
     /// Read the row from the same captured System header used to report its root.
     pub(super) async fn read_rooted_mount_watermark(
         &self,

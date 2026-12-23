@@ -1019,9 +1019,12 @@ async fn check_recovered_mount_watermark(
     old: &StorageMountLeaseV1,
 ) -> astrid_storage::principal_state::MountWatermark {
     let store = kernel.principal_store.as_ref().unwrap();
-    let recovered_watermark = store.mount_watermark().await.unwrap().unwrap();
+    // Audit activity may advance System after kernel startup. Compare one
+    // captured live header to the watermark installed before listener binding.
+    let (recovered_root, recovered_watermark) =
+        store.live_mount_watermark_for_test().await.unwrap();
+    let recovered_watermark = recovered_watermark.unwrap();
     let startup = kernel.mount_startup_watermark.as_ref().unwrap();
-    let (recovered_root, _) = store.startup_mount_watermark().await.unwrap();
     let startup_root = startup.root;
     let live_root = recovered_root.expect("reopened store retains a System root");
     assert!(startup_root.generation.get() <= live_root.generation.get());
