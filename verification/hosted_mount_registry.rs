@@ -933,7 +933,16 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
                 { (runtime, stream, permit) },
             );
             assert(selected == installed && stamp == session && delivered == sequence);
-            admit_restart_mount(stamp,admission)?;
+            let device_session = admission.device_session.as_ref();
+            crate::native_transport_identity::serve_with_session(
+                delivered, stamp, device_session, (),
+                |sequence: u64, _: (), identity: RestartSession<'_>,
+                    device: Option<&(&str, &str, Option<u128>)>| -> (out: Result<Option<[u8;32]>,u8>)
+                    requires sequence == delivered, identity == stamp,
+                        device == device_session,
+                    ensures out.is_ok() == admission.permits(stamp),
+                { admit_restart_mount(identity,admission) },
+            )?;
             let (watermark,entry) = first_lookup_on_fresh_authority(selected,&mount_id)?;
             let handler_result = hosted_mount_profile_invalidation::refuse_decoded_mount(operation,Ok(entry),admission.denied);
             let reply = hosted_mount_profile_invalidation::render_restart_refusal(handler_result,admission.denied);

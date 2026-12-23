@@ -519,6 +519,15 @@ def defects():
             Path("verification/hosted_mount_registry.rs"),
         ),
         (
+            "native serving loses its authenticated device session",
+            Path("crates/astrid-uplink/src/native/transport_identity.rs"),
+            lambda text: replace_once(
+                text,
+                "    serve(stream, permit, identity, session)",
+                "    serve(stream, permit, identity, None)",
+            ),
+        ),
+        (
             "paired native drain uses the current gate for both roles",
             Path("crates/astrid-kernel/src/runtime_work/state.rs"),
             lambda text: replace_once(

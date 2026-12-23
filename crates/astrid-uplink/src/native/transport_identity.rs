@@ -15,6 +15,16 @@ pub(super) fn handoff_connection<R, S, P, H, Start>(
     start(runtime, stream, permit)
 }
 
+/// Start serving with the stream, identity and session from the handshake.
+pub(super) fn serve_with_session<'a, S, I, D, P, R, Serve>(
+    stream: S, identity: I, session: Option<&'a D>, permit: P, serve: Serve,
+) -> (out: R)
+    where Serve: FnOnce(S, P, I, Option<&'a D>) -> R,
+    requires serve.requires((stream, permit, identity, session)),
+    ensures serve.ensures((stream, permit, identity, session), out),
+{
+    serve(stream, permit, identity, session)
+}
 
 /// Associate the client request with the provenance selected by the host.
 pub(super) fn bind_ingress<'a, Request, Session, Provenance, Stamp>(

@@ -746,8 +746,8 @@ def defects():
             Path("verification/hosted_mount_registry.rs"),
             lambda text: replace_once(
                 text,
-                "            admit_restart_mount(stamp,admission)?;\n",
-                "",
+                "                { admit_restart_mount(identity,admission) },",
+                "                { Ok(None) },",
             ),
         ),
         (

@@ -164,14 +164,17 @@ impl ConnectionRuntime {
                 }
             },
         };
-        let serve = self.serve_authenticated(
+        let device_session = session.as_ref();
+        let serve = transport_identity::serve_with_session(
             stream,
-            handshake_permit,
             identity,
-            shutdown,
-            session.as_ref(),
+            device_session,
+            handshake_permit,
+            |stream, permit, identity, session| {
+                self.serve_authenticated(stream, permit, identity, shutdown, session)
+            },
         );
-        if let Some(session) = &session {
+        if let Some(session) = device_session {
             // The serving future borrows the exact session, so the transport
             // and pending effects are dropped before its receiver can close.
             let _ = session.while_live(Box::pin(serve)).await;
