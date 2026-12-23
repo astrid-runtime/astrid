@@ -103,6 +103,15 @@ def defects():
             ),
         ),
         (
+            "memo handoff substitutes the rechecked root for the captured root",
+            Path("verification/hosted_checkpoint_record.rs"),
+            lambda text: replace_once(
+                text,
+                "        current_epoch,&owner,live_root,projection,",
+                "        current_epoch,&owner,rechecked_root.unwrap_or(live_root),projection,",
+            ),
+        ),
+        (
             "startup watermark samples the guarded root for a different owner",
             Path("verification/hosted_mount_startup_watermark.rs"),
             lambda text: replace_once(

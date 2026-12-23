@@ -95,7 +95,7 @@ impl RuntimePrincipalStore {
             engine.as_ref(),
             source_kv.as_ref(),
             runtime_kv.validation_cache(),
-            StateOwner::System,
+            &StateOwner::System,
         );
         let system_catalog_memo_rebound =
             content.seed_catalog_owner_from(source_catalogs.as_ref(), &StateOwner::System);

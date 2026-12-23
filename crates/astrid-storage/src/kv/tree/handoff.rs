@@ -32,7 +32,7 @@ impl<P: Clone + Ord> KvValidationCache<P> {
     fn try_seed_owner_if_live<E: KvProjectionEngine<P>>(
         &self,
         engine: &E,
-        owner: P,
+        owner: &P,
         projection: Projection,
         tree: TreeValidation,
         epoch: super::MemoEpoch,
@@ -44,14 +44,14 @@ impl<P: Clone + Ord> KvValidationCache<P> {
         ) {
             return false;
         }
-        let Ok(live_root) = engine.current_kv_root(&owner) else {
+        let Ok(live_root) = engine.current_kv_root(owner) else {
             return false;
         };
         let live_head = match live_root {
             None if projection.tree.is_none() => None,
             None => return false,
             Some(root) => {
-                let Ok(live_head) = live_kv_component_head(engine, &owner, root) else {
+                let Ok(live_head) = live_kv_component_head(engine, owner, root) else {
                     return false;
                 };
                 live_head
@@ -62,14 +62,17 @@ impl<P: Clone + Ord> KvValidationCache<P> {
         }
         // Mirror publish_if_current lock order: projections, then trees.
         let mut projections = self.projections.lock();
-        if !epoch.admits_root(self.memo_epoch(), &owner, live_root, |principal| {
-            engine.current_kv_root(principal)
-        }) {
-            return false;
-        }
-        self.trees.lock().insert(owner.clone(), tree);
-        super::memo_projection::install(&mut projections, owner, projection);
-        true
+        epoch.publish_if_current(
+            self.memo_epoch(),
+            owner,
+            live_root,
+            (projection, tree),
+            |principal| engine.current_kv_root(principal),
+            |principal, (projection, tree)| {
+                self.trees.lock().insert(principal.clone(), tree);
+                super::memo_projection::install(&mut projections, principal.clone(), projection);
+            },
+        )
     }
 
     /// Test-only: insert without live rebind. Used to plant stale/foreign owners.
@@ -123,14 +126,14 @@ pub(crate) fn seed_owner_memo_if_live<P, E>(
     engine: &E,
     source: &KvValidationCache<P>,
     destination: &KvValidationCache<P>,
-    owner: P,
+    owner: &P,
 ) -> bool
 where
     P: Clone + Ord,
     E: KvProjectionEngine<P>,
 {
     let epoch = destination.memo_epoch();
-    let Some((projection, tree)) = source.snapshot_owner(&owner) else {
+    let Some((projection, tree)) = source.snapshot_owner(owner) else {
         return false;
     };
     destination.try_seed_owner_if_live(engine, owner, projection, tree, epoch)

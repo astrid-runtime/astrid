@@ -327,15 +327,21 @@ fn startup_watermark_after_memo_publication<Read>(
 /// describes the recovered component and carries its matching certificate.
 fn rebind_checkpoint_projection(
     table:&mut std::collections::BTreeMap<u64,crate::memo_projection::Projection<u64>>,
-    owner:u64, live_head:Option<ObjectId>,
+    owner:u64, live_root:Option<crate::RootState>, live_head:Option<ObjectId>,
     projection:crate::memo_projection::Projection<u64>,
     tree:Option<ObjectId>, certificate:u64,
+    captured_epoch:crate::memo_admission::MemoEpoch,
+    current_epoch:crate::memo_admission::MemoEpoch,
+    rechecked_root:Result<Option<crate::RootState>,u8>,
 ) -> (accepted:bool)
     requires vstd::std_specs::btree::btree_map_inv(old(table)),
         vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
     ensures vstd::std_specs::btree::btree_map_inv(final(table)),
         accepted == (projection.head == live_head
-            && projection.tree == tree && projection.boundary == Some(certificate)),
+            && projection.tree == tree && projection.boundary == Some(certificate)
+            && captured_epoch.value() < u64::MAX
+            && captured_epoch.value() == current_epoch.value()
+            && rechecked_root == Ok(live_root)),
         final(table)@ == if accepted { old(table)@.insert(owner,projection) } else { old(table)@ },
 {
     use crate::memo_projection;
@@ -345,7 +351,20 @@ fn rebind_checkpoint_projection(
     ) || !memo_projection::matches_handoff_head(&projection,live_head) {
         return false;
     }
-    memo_projection::install(table,owner,projection);
+    let Some((selected,value)) = captured_epoch.publish_value_if_current(
+        current_epoch,&owner,live_root,projection,
+        |principal:&u64| -> (out:Result<Option<crate::RootState>,u8>)
+            requires *principal == owner,
+            ensures out == rechecked_root,
+        { rechecked_root },
+        |principal:&u64,value:crate::memo_projection::Projection<u64>|
+            -> (out:(u64,crate::memo_projection::Projection<u64>))
+            ensures out == (*principal,value),
+        { (*principal,value) },
+    ) else {
+        return false;
+    };
+    memo_projection::install(table,selected,value);
     true
 }
 
