@@ -220,6 +220,15 @@ def defects():
             ),
         ),
         (
+            "mount pending insertion accepts a different registry guard",
+            Path("verification/hosted_mount_restart_lookup.rs"),
+            lambda text: replace_once(
+                text,
+                "        (live_registry,live),guard_registry,",
+                "        (live_registry,live),live_registry,",
+            ),
+        ),
+        (
             "replacement issue drops without releasing its pending slot",
             Path("verification/hosted_mount_restart_lookup.rs"),
             lambda text: replace_once(

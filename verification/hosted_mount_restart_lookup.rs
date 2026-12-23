@@ -383,7 +383,7 @@ fn witness_replacement_listener_after_restart() -> (replacement:u128)
 fn prepare_recovered_mount_issue(
     pending:&mut std::collections::BTreeMap<u128,crate::mount_reservation::Reservation<u64>>,
     observed:(u64,u64),committed:Option<(u64,u64)>,requester:u64,retired:u128,retired_sequence:u64,
-    live:&HashMap<u128,u64>,
+    live:&HashMap<u128,u64>,live_registry:u64,guard_registry:u64,
 ) -> (out:Option<u128>)
     requires vstd::std_specs::btree::btree_map_inv(old(pending)), hash_map_inv(live),
         vstd::laws_cmp::obeys_cmp::<u128>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u128>(),
@@ -396,9 +396,19 @@ fn prepare_recovered_mount_issue(
             Some(id) => old(pending)@.insert(id,crate::mount_reservation::Reservation::Preparing(requester)),
             None => old(pending)@,
         },
-        out matches Some(id) ==> id != retired && !live@.contains_key(id)
+        out matches Some(id) ==> live_registry == guard_registry
+            && id != retired && !live@.contains_key(id)
             && !old(pending)@.contains_key(id),
 {
+    let Some((_,live)) = crate::mount_reservation::bind_registry_writer(
+        (live_registry,live),guard_registry,
+        |table:&(u64,&HashMap<u128,u64>),guard:&u64| -> (matched:bool)
+            ensures matched == (table.0 == *guard),
+        { table.0 == *guard },
+        |table:(u64,&HashMap<u128,u64>),_:u64| -> (selected:(u64,&HashMap<u128,u64>))
+            ensures selected == table,
+        { table },
+    ) else { return None; };
     let Ok((namespace,sequence)) = crate::mount_watermark_codec::confirm_mount_reservation(observed,committed)
     else { return None; };
     let id = crate::mount_watermark_codec::mount_namespaced_uuid(sequence,namespace);
@@ -445,7 +455,7 @@ fn prepare_and_install_restarted_listener<Insert,Start>(
         out.1.is_err() ==> out.1 == Err(candidate.2),
 {
     let Some(id) = prepare_recovered_mount_issue(
-        &mut pending,observed,committed,requester,retired,retired_sequence,live,
+        &mut pending,observed,committed,requester,retired,retired_sequence,live,registries.0,registries.1,
     ) else {
         return (pending,Err(candidate.2));
     };

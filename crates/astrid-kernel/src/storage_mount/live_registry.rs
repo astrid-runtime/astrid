@@ -161,6 +161,11 @@ pub(super) struct LiveMountWriter<'a> {
 }
 
 impl LiveMountWriter<'_> {
+    /// Observe the exact live slot while the matching reservation guard is held.
+    pub(super) fn contains_key(&self, id: &StorageMountId) -> bool {
+        self.table.contains_key(id)
+    }
+
     pub(super) fn publish(&self, id: StorageMountId, lease: &Lease) {
         super::lease_authority::reservation::publish_live_row(
             self.table,

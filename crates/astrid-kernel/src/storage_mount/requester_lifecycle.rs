@@ -188,11 +188,18 @@ impl<'a> Issue<'a> {
             .ok_or_else(|| "kernel lifecycle is shutting down".to_owned())?;
         let issues = &kernel.pending_mount_issues;
         let mut pending = issues.lock();
+        let (reservations, live) =
+            kernel
+                .storage_mounts
+                .bind_writer(&mut pending)
+                .ok_or_else(|| {
+                    "storage mount registries have different reservation guards".to_owned()
+                })?;
         if !super::lease_authority::reservation::reserve_pending_mount(
-            &mut pending,
+            reservations,
             id,
             requester,
-            |key| kernel.storage_mounts.contains_key(key),
+            |key| live.contains_key(key),
         ) {
             return Err("storage mount identity already allocated".to_owned());
         }
