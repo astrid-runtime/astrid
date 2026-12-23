@@ -271,9 +271,14 @@ fn publish_watermark_delta<Identify>(
             Err(_) => Err(2),
         }
     };
-    let out = acknowledge_native_watermark_cas(prior, namespace, sequence, Ok(observed), 1u8, publish);
+    let receipt = acknowledge_native_watermark_cas(prior, namespace, sequence, Ok(observed), 1u8, publish);
+    let out = match receipt {
+        Ok((ack,_)) => Ok(ack),
+        Err(error) => Err(error),
+    };
     proof {
-        if out == Ok(Some(true)) {
+        if let Ok((Some(true),successor)) = receipt {
+            assert(successor == Some((namespace, (sequence + 1) as u64)));
             assert(observed.is_some());
             let replacements = choose|replacements: Vec<Replacement>|
                 #[trigger] publish.ensures((prior, replacements), Ok(true))

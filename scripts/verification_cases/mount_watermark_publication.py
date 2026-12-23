@@ -542,8 +542,9 @@ def defects():
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(
                 text,
-                "    result\n}\n\npub(super) open spec fn contains_native_watermark",
-                "    if let Ok(None) = result { return Ok(Some(false)); }\n    result\n}\n\npub(super) open spec fn contains_native_watermark",
+                "    Ok((result?,successor))\n}\n\npub(super) open spec fn contains_native_watermark",
+                "    if let Ok(None) = result { return Ok((Some(false),None)); }\n"
+                "    Ok((result?,successor))\n}\n\npub(super) open spec fn contains_native_watermark",
             ),
         ),
         (

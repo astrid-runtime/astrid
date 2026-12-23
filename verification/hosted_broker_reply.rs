@@ -816,7 +816,7 @@ fn reserve_after_delivered_revocation<'a, P: Ord, Decode, Checkpoint, Publish>(
                     && crate::mount_watermark_codec::decoded_mount_watermark(next)
                         == Some((namespace, (frontier + 1) as u64))),
     {
-        let accepted = crate::hosted_mount_generation::acknowledge_native_watermark_cas(
+        let (accepted,_) = crate::hosted_mount_generation::acknowledge_native_watermark_cas(
             captured_root, namespace, frontier, observed, exhausted, publish,
         )?;
         Ok(matches!(accepted, Some(true)))

@@ -851,7 +851,7 @@ pub(crate) fn read_startup_mount_floor<H,E:Copy,Capture,Root,Read>(
 pub(super) fn acknowledge_native_watermark_cas<E: Copy, Publish>(
     root: crate::RootState, namespace: u64, sequence: u64,
     observed: Result<Option<Vec<u8>>, E>, exhausted: E, publish: Publish,
-) -> (out: Result<Option<bool>, E>)
+) -> (out: Result<(Option<bool>, Option<(u64,u64)>), E>)
     where Publish: FnOnce(crate::RootState, Vec<crate::kv_replacement::Replacement>) -> Result<bool, E>,
     requires namespace < (1u64 << 58),
         forall|rows: Vec<crate::kv_replacement::Replacement>|
@@ -859,9 +859,9 @@ pub(super) fn acknowledge_native_watermark_cas<E: Copy, Publish>(
             ==> #[trigger] publish.requires((root, rows)),
     ensures
         sequence == u64::MAX ==> out == Err(exhausted),
-        out == Ok(Some(false)) ==> (observed matches Ok(value)
+        out == Ok((Some(false),None)) ==> (observed matches Ok(value)
             && !contains_native_watermark(value, namespace, sequence)),
-        out == Ok(None) ==> {
+        out == Ok((None,None)) ==> {
             &&& sequence < u64::MAX
             &&& observed matches Ok(value) && contains_native_watermark(value, namespace, sequence)
             &&& exists|rows: Vec<crate::kv_replacement::Replacement>|
@@ -871,7 +871,10 @@ pub(super) fn acknowledge_native_watermark_cas<E: Copy, Publish>(
                     && crate::mount_watermark_codec::decoded_mount_watermark(next)
                         == Some((namespace, (sequence + 1) as u64)))
         },
-        out == Ok(Some(true)) ==> {
+        out matches Ok((ack,successor)) ==> successor == if ack == Some(true) {
+            Some((namespace,(sequence + 1) as u64))
+        } else { None },
+        out matches Ok((Some(true),successor)) ==> {
             &&& sequence < u64::MAX
             &&& observed matches Ok(Some(old))
                 && crate::mount_watermark_codec::decoded_mount_watermark(old@) == Some((namespace, sequence))
@@ -879,8 +882,7 @@ pub(super) fn acknowledge_native_watermark_cas<E: Copy, Publish>(
                 #[trigger] publish.ensures((root, rows), Ok(true))
                 && rows.len() == 1 && rows@[0].fields().0 == mount_watermark_address()
                 && (rows@[0].fields().1 matches Some(next)
-                    && crate::mount_watermark_codec::decoded_mount_watermark(next)
-                        == Some((namespace, (sequence + 1) as u64))
+                    && crate::mount_watermark_codec::decoded_mount_watermark(next) == successor
                     && (observed matches Ok(Some(prior)) && watermark_row_advances(prior@, next)))
         },
 {
@@ -890,7 +892,6 @@ pub(super) fn acknowledge_native_watermark_cas<E: Copy, Publish>(
     assert(expected@ != replacement@);
     let (namespace_key,address_key) = mount_watermark_location();
     let address = crate::encoding::composite(namespace_key,address_key);
-    assert(address@ == mount_watermark_address());
     let observed = observed?;
     proof {
         if let Some(value) = &observed {
@@ -909,7 +910,6 @@ pub(super) fn acknowledge_native_watermark_cas<E: Copy, Publish>(
     let ghost staged = rows;
     assert(Replacement::decision((matched, rows, changed), address@,
         bytes(observed), Some(expected@), replacement@));
-    assert(matched ==> changed);
     let result = crate::mutation_ack::finish(matched, rows, changed,
         |rows: Vec<Replacement>| -> (committed: Result<bool, E>)
             requires rows == staged, rows.len() == 1, rows@[0].fields().0 == mount_watermark_address(),
@@ -922,13 +922,11 @@ pub(super) fn acknowledge_native_watermark_cas<E: Copy, Publish>(
         assert(decoded_mount_watermark(replacement@) == successor);
         assert(publish.ensures((root, staged), Ok(true)));
     }
-    proof {
-        if result == Ok(None) {
-            assert(successor.is_none() && matched && changed);
-            assert(publish.ensures((root, staged), Ok(false)));
-        }
+    if result matches Ok(None) {
+        assert(successor.is_none() && matched && changed);
+        assert(publish.ensures((root, staged), Ok(false)));
     }
-    result
+    Ok((result?,successor))
 }
 
 pub(super) open spec fn contains_native_watermark(value: Option<Vec<u8>>, namespace: u64, sequence: u64) -> bool {

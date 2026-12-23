@@ -396,13 +396,9 @@ fn publish_acknowledged_restart_reservation<E: Copy, Publish>(
         !(out matches Ok(RestartReservation::Published(_))) ==> final(live)@ == old(live)@,
 {
     crate::mount_watermark_codec::advance_mount_floor(boot,current).ok_or(refused)?;
-    let ack = crate::hosted_mount_generation::acknowledge_native_watermark_cas(
+    let (_,next) = crate::hosted_mount_generation::acknowledge_native_watermark_cas(
         root,current.0,current.1,row,exhausted,publish,
     )?;
-    let (commit, _, _) = crate::mount_watermark_codec::MountWatermarkCommit::prepare(
-        current.0,current.1,
-    ).ok_or(exhausted)?;
-    let next = commit.finish(ack == Some(true));
     let (namespace, next) = match crate::mount_watermark_codec::resolve_mount_reservation(current,next) {
         Ok(reserved) => reserved,
         Err(observed) => return Ok(RestartReservation::Retry(observed.1)),
