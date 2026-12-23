@@ -342,10 +342,33 @@ mod tests {
         let synced = dispatch(&kernel, &caller, Some(&authorization), sync()).await;
         assert!(matches!(synced, AdminResponseBody::Success(value)
             if value["mount_id"] == serde_json::json!(lease.mount_id)));
+        let unrelated = issue_admin_mount(&kernel, &caller, temporary.path()).await;
 
         let allowed = dispatch(&kernel, &caller, Some(&authorization), request()).await;
         assert!(matches!(allowed, AdminResponseBody::Success(value)
             if value["mount_id"] == serde_json::json!(lease.mount_id)));
         assert!(!kernel.storage_mounts.contains_key(&lease.mount_id));
+        assert!(kernel.storage_mounts.contains_key(&unrelated.mount_id));
+        let unrelated_sync = dispatch(
+            &kernel,
+            &caller,
+            Some(&authorization),
+            AdminRequestKind::StorageMountSync {
+                mount_id: unrelated.mount_id,
+            },
+        )
+        .await;
+        assert!(matches!(unrelated_sync, AdminResponseBody::Success(value)
+            if value["mount_id"] == serde_json::json!(unrelated.mount_id)));
+        let cleanup = dispatch(
+            &kernel,
+            &caller,
+            Some(&authorization),
+            AdminRequestKind::StorageMountRevoke {
+                mount_id: unrelated.mount_id,
+            },
+        )
+        .await;
+        assert!(matches!(cleanup, AdminResponseBody::Success(_)));
     }
 }
