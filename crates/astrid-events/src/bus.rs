@@ -489,7 +489,7 @@ impl EventBus {
             &self.sender,
             Arc::clone(&event),
             admission,
-            broadcast::Sender::send,
+            |sender, event, _held| sender.send(event),
         );
 
         // Publish throughput by bounded event kind. `rate()` shows bus

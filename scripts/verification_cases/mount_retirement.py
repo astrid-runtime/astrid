@@ -556,6 +556,16 @@ def defects():
             Path("verification/hosted_mount_profile_invalidation.rs"),
         ),
         (
+            "broadcast callback loses the exact publisher guard contract",
+            Path("crates/astrid-events/src/bus/publication.rs"),
+            lambda text: replace_once(
+                text,
+                "    ensures send.ensures((sender, event, &guard), out),",
+                "    ensures true,",
+            ),
+            Path("verification/hosted_mount_profile_invalidation.rs"),
+        ),
+        (
             "paired native drain uses the current gate for both roles",
             Path("crates/astrid-kernel/src/runtime_work/state.rs"),
             lambda text: replace_once(

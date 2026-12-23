@@ -826,7 +826,7 @@ fn first_retired_mount_sync_at_native_ingress<K, Uid: Copy, Device: Copy, Bus, T
             let delivered = next_ordinal(next, capacity, cursor) == Some(published);
             let queued = crate::bus_publication::broadcast(
                 &bus, (sequence, envelope), (),
-                |_: &Bus, event: (u64, ((&str, u128), (Option<Option<Uid>>, Device)))|
+                |_: &Bus, event: (u64, ((&str, u128), (Option<Option<Uid>>, Device))), _: &()|
                     -> (out: Option<(u64, ((&str, u128), (Option<Option<Uid>>, Device)))>)
                     ensures out == if delivered { Some(event) } else { None },
                 { if delivered { Some(event) } else { None } },

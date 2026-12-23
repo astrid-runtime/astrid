@@ -751,9 +751,7 @@ fn deliver_observed_mount_revoke<'wire, 'request, Payload, Bus, Receipt, Send, N
     (reply, Ghost(true))
 }
 
-// Bind the first post-restart refusal to the exact mount acknowledged by
-// the correlated native client. The verified boot constructor builds and
-// checks both fresh tables from the same source before the exact-ID lookup.
+// Bind the first post-restart refusal to the exact mount acknowledged by the native client.
 fn restart_after_correlated_revoke<'request, 'wire, Payload, Bus, Receipt, Serialize, SerializeError,
     Send, Notify, Decode, Source, Pending, Table, Lease, NewPending, NewLive, PendingEmpty, LiveEmpty, Lookup, Authorize>(
     requested: u128, acknowledged: u128,
@@ -993,8 +991,10 @@ pub(crate) fn broadcast_explicit_mount_reply<Body, Recipient, Bus, Guard, Receip
     assert(guard.is_some());
     crate::bus_publication::stamp_sequence(&mut event.sequence, allocated_sequence);
     let ghost queued = event;
-    let receipt = crate::bus_publication::broadcast(bus, event, held, send);
+    let receipt = crate::bus_publication::broadcast(bus, event, held,
+        |sender: &Bus, submitted: MountReplyEvent<Body, Recipient>, _: &Guard| -> (out: Receipt)
+            requires send.requires((sender, submitted)), ensures send.ensures((sender, submitted), out),
+        { send(sender, submitted) });
     (Some(receipt), Ghost(Some(queued)))
 }
-
 }

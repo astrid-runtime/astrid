@@ -878,12 +878,15 @@ pub(super) fn route_retired_mount_event<'a>(
         {
             let Some((selected,held)) = crate::bus_publication::admit(selected,guard)
                 else { return Err(wrong_route); };
+            let _ = routes;
             let mut stamped=0u64;
             crate::bus_publication::stamp_sequence(&mut stamped,sequence);
             crate::bus_publication::broadcast(
-                &(lane,inbox),(stamped,selected),(held,routes),
-                |_: &(Option<u64>,Option<u64>), event: (u64,((&str,u128),super::RestartSession<'a>))|
+                &(lane,inbox),(stamped,selected),held,
+                |_: &(Option<u64>,Option<u64>), event: (u64,((&str,u128),super::RestartSession<'a>)),
+                    authority: &Option<((&str,&str,Option<u128>),bool)>|
                     -> (queued: Result<(u64,((&str,u128),super::RestartSession<'a>)),u8>)
+                    requires *authority == held,
                     ensures queued == if reserved.broadcast_has_receivers { Ok(event) } else { Err(wrong_route) },
                 { if reserved.broadcast_has_receivers { Ok(event) } else { Err(wrong_route) } },
             )

@@ -23,13 +23,13 @@ pub(super) fn stamp_sequence(sequence: &mut u64, allocated: u64)
 
 /// Submit the admitted event to the selected sender while retaining its guard.
 pub(super) fn broadcast<E, G, Sender, R, Send>(
-    sender: &Sender, event: E, _guard: G, send: Send,
+    sender: &Sender, event: E, guard: G, send: Send,
 ) -> (out: R)
-    where Send: FnOnce(&Sender, E) -> R,
-    requires send.requires((sender, event)),
-    ensures send.ensures((sender, event), out),
+    where Send: FnOnce(&Sender, E, &G) -> R,
+    requires send.requires((sender, event, &guard)),
+    ensures send.ensures((sender, event, &guard), out),
 {
-    send(sender, event)
+    send(sender, event, &guard)
 }
 
 /// Notify the synchronous registry with the same event and bus.
