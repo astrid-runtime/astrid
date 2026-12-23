@@ -46,6 +46,30 @@ pub(crate) fn resolve_mount_reservation<T>(
     committed.ok_or(observed)
 }
 
+/// Publish only the exact successor of the observation accepted for this attempt.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn confirm_mount_reservation(
+    observed: (u64, u64), committed: Option<(u64, u64)>,
+) -> (out: Result<(u64, u64), Option<(u64, u64)>>)
+    ensures match committed {
+        None => out == Err(Some(observed)),
+        Some(next) => out == if next.0 == observed.0
+            && next.1 as int == observed.1 as int + 1 {
+            Ok(next)
+        } else { Err(None) },
+    },
+{
+    let next = match resolve_mount_reservation(observed, committed) {
+        Ok(next) => next,
+        Err(retry) => return Err(Some(retry)),
+    };
+    if next.0 == observed.0 && observed.1.checked_add(1) == Some(next.1) {
+        Ok(next)
+    } else {
+        Err(None)
+    }
+}
+
 // UUID version 8 distinguishes this sequence from previously issued v4 IDs.
 // Put the two highest sequence bits above the RFC variant field.
 #[cfg(any(unix, windows, verus_keep_ghost))]

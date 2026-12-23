@@ -146,13 +146,24 @@ impl NativeMountAllocator {
             .await
             .map_err(storage_error)??;
             let committed = self.store.advance_mount_watermark(observed).await?;
-            match super::codec::resolve_mount_reservation((namespace, sequence), committed) {
-                Ok(next) => return Ok(encode_mount_id(next)),
-                Err((namespace, sequence)) => {
+            let committed = committed.map(|value| (value.namespace(), value.sequence()));
+            match super::codec::confirm_mount_reservation((namespace, sequence), committed) {
+                Ok((namespace, sequence)) => {
+                    return Ok(encode_mount_id(MountWatermark {
+                        namespace,
+                        sequence,
+                    }));
+                },
+                Err(Some((namespace, sequence))) => {
                     floor = MountWatermark {
                         namespace,
                         sequence,
                     }
+                },
+                Err(None) => {
+                    return Err(StorageError::Internal(
+                        "mount watermark committed an unexpected successor".to_owned(),
+                    ));
                 },
             }
             observed = self.read_watermark().await?;

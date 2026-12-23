@@ -76,8 +76,8 @@ def defects():
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(
                 text,
-                "            Err(retry) => floor = retry,",
-                "            Err(_retry) => floor = boot,",
+                "            Err(Some(retry)) => floor = retry,",
+                "            Err(Some(_retry)) => floor = boot,",
             ),
         ),
         (

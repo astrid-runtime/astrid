@@ -112,6 +112,15 @@ def defects():
             ),
         ),
         (
+            "mount reservation accepts a committed row from another namespace",
+            Path("crates/astrid-storage/src/principal_state/mount_watermark/codec.rs"),
+            lambda text: replace_once(
+                text,
+                "    if next.0 == observed.0 && observed.1.checked_add(1) == Some(next.1) {",
+                "    if observed.1.checked_add(1) == Some(next.1) {",
+            ),
+        ),
+        (
             "startup watermark samples the guarded root for a different owner",
             Path("verification/hosted_mount_startup_watermark.rs"),
             lambda text: replace_once(

@@ -739,7 +739,7 @@ pub(super) fn reserve_mount_above_boot_floor_after_retries(
     },
 {
     use crate::mount_watermark_codec::{
-        advance_mount_floor, mount_namespaced_uuid, resolve_mount_reservation, MountWatermarkCommit,
+        advance_mount_floor, confirm_mount_reservation, mount_namespaced_uuid, MountWatermarkCommit,
     };
     let ghost single_commit=attempts.len()==1 && attempts@[0]==(boot,true)
         && boot.0<(1u64<<58) && boot.1<u64::MAX;
@@ -774,9 +774,10 @@ pub(super) fn reserve_mount_above_boot_floor_after_retries(
         let next_floor = advance_mount_floor(floor, observed)?;
         let (reservation, _, _) = MountWatermarkCommit::prepare(next_floor.0, next_floor.1)?;
         let next = reservation.finish(committed);
-        match resolve_mount_reservation(next_floor, next) {
+        match confirm_mount_reservation(next_floor, next) {
             Ok((namespace, next)) => return Some((mount_namespaced_uuid(next, namespace), index, next)),
-            Err(retry) => floor = retry,
+            Err(Some(retry)) => floor = retry,
+            Err(None) => return None,
         }
         index += 1;
     }
