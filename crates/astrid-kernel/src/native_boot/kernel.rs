@@ -9,6 +9,12 @@ use astrid_core::{
 use std::{path::PathBuf, sync::Arc};
 
 impl Kernel {
+    /// The runtime home retained by this kernel after native boot.
+    #[must_use]
+    pub fn native_runtime_home(&self) -> &AstridHome {
+        &self.astrid_home
+    }
+
     /// Resolve host-call limits from the restored, admitted boot configuration.
     ///
     /// The resolver runs once after native migration, runtime-tree admission

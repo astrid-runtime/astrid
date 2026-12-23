@@ -293,7 +293,6 @@ fn start_native_uplink(
     kernel: &std::sync::Arc<astrid_kernel::Kernel>,
     listener: astrid_capsule::context::UplinkListener,
     event_bus: std::sync::Arc<astrid_events::EventBus>,
-    home: astrid_core::dirs::AstridHome,
     private_inputs: Option<
         std::sync::Arc<dyn astrid_uplink::native::private_elicit::PrivateElicitResponder>,
     >,
@@ -301,7 +300,7 @@ fn start_native_uplink(
     let native_uplink = astrid_uplink::native::NativeUplink {
         listener,
         session_token: std::sync::Arc::clone(&kernel.session_token),
-        home,
+        home: kernel.native_runtime_home().clone(),
         event_bus,
         client_lifecycle: kernel.client_lifecycle_publisher(),
         shutdown: kernel.shutdown_tx.subscribe(),
@@ -502,13 +501,7 @@ async fn run_with_args(
     let (native_uplink_task, _) = native_ingress.start_on_bus(
         |kernel| std::sync::Arc::clone(&kernel.event_bus),
         |kernel, listener, event_bus, private_inputs| {
-            start_native_uplink(
-                kernel,
-                listener,
-                event_bus,
-                astrid_home.clone(),
-                private_inputs,
-            )
+            start_native_uplink(kernel, listener, event_bus, private_inputs)
         },
     );
 
