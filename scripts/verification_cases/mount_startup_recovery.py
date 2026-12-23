@@ -191,6 +191,15 @@ def defects():
         ),
     )
     yield (
+        "mount retirement treats the connection gate as the callback gate",
+        Path("verification/hosted_mount_retirement_receipts.rs"),
+        lambda text: replace_once(
+            text,
+            "    let callback_matches = callback_observed_gate == callback_gate;",
+            "    let callback_matches = callback_observed_gate == connection_gate;",
+        ),
+    )
+    yield (
         "selected mount retirement reports an unconfirmed removal for a key still present",
         Path("verification/hosted_mount_retirement_receipts.rs"),
         lambda text: replace_once(

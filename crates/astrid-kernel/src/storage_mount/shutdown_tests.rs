@@ -347,6 +347,15 @@ async fn another_leases_drain_evidence_cannot_authorize_mount_cleanup() {
             listener: target_exit(),
             connections: peer_state.connections.close_and_drain().await,
         },
+        // Ownership by the same lease cannot substitute for the exact
+        // callback or connection gate carried by the drain witness.
+        MountDrain {
+            #[cfg(windows)]
+            endpoint: endpoint(target_state.as_ref()),
+            callbacks: target_state.connections.close_and_drain().await,
+            listener: target_exit(),
+            connections: target_state.callbacks.close_and_drain().await,
+        },
         #[cfg(windows)]
         MountDrain {
             endpoint: endpoint(peer_state.as_ref()),
