@@ -7,9 +7,6 @@ use crate::hosted_mount_admission::hosted_mount_registry_history::reply_delivery
 use vstd::prelude::*;
 
 verus! {
-
-// A delivery path can render success only for the requested mount ID.
-// An error from retirement is carried through the receipt identity check.
 fn verify_explicit_mount_reply_receipt<Reply, Render, Refuse>(
     requested: u128, retired: Result<u128, String>, wrong_receipt: String,
     render: Render, refuse: Refuse,
@@ -30,7 +27,9 @@ fn verify_explicit_mount_reply_receipt<Reply, Render, Refuse>(
         |receipt: &u128| -> (subject: u128) ensures subject == *receipt { *receipt },
         || -> (error: String) ensures error == wrong_receipt { wrong_receipt },
     );
-    crate::mount_retirement::render_management_result(checked, render, refuse)
+    crate::mount_management_authority::revoke_response(
+        checked, |id: u128| -> (out: u128) ensures out == id, { id }, render, refuse,
+    )
 }
 
 // Carry the checked management result into the same request-correlated

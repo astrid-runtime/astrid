@@ -593,6 +593,17 @@ def defects():
             ),
         ),
         (
+            "native mount revoke reply loses the acknowledged mount ID contract",
+            Path("crates/astrid-kernel/src/kernel_router/admin/storage_mount_handlers/authority.rs"),
+            lambda text: replace_once(
+                text,
+                "        Ok(receipt) => exists|selected: K| #[trigger] id.ensures((receipt,),selected)\n"
+                "            && #[trigger] success.ensures((selected,),out),",
+                "        Ok(_) => true,",
+            ),
+            Path("verification/hosted_mount_revoke_reply.rs"),
+        ),
+        (
             "paired native drain uses the current gate for both roles",
             Path("crates/astrid-kernel/src/runtime_work/state.rs"),
             lambda text: replace_once(

@@ -446,8 +446,8 @@ def defects():
         Path("verification/hosted_mount_revoke_reply.rs"),
         lambda text: replace_once(
             text,
-            "    crate::mount_retirement::render_management_result(checked, render, refuse)",
-            "    crate::mount_retirement::render_management_result(Ok(requested), render, refuse)",
+            "        checked, |id: u128| -> (out: u128) ensures out == id, { id }, render, refuse,",
+            "        Ok(requested), |id: u128| -> (out: u128) ensures out == id, { id }, render, refuse,",
         ),
     )
     yield (

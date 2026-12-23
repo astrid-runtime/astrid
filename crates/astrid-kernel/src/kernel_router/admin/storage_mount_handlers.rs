@@ -99,13 +99,10 @@ pub(super) async fn dispatch(
                     "storage mount revoke requires captured requester authorization".to_owned(),
                 );
             };
-            crate::storage_mount::render_management_result(
+            authority::revoke_response(
                 revoke.await,
-                |receipt: crate::storage_mount::MountRevocation| {
-                    AdminResponseBody::Success(
-                        serde_json::json!({ "mount_id": receipt.mount_id() }),
-                    )
-                },
+                crate::storage_mount::MountRevocation::mount_id,
+                |id| AdminResponseBody::Success(serde_json::json!({ "mount_id": id })),
                 AdminResponseBody::Error,
             )
         },

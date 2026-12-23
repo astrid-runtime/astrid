@@ -154,4 +154,35 @@ pub(super) fn sync_response<K,E,R,Success,Refuse>(
 }
 
 
+/// Project a successful retirement receipt to its exact acknowledged mount ID.
+pub(super) fn revoke_response<R,K,E,Reply,Id,Success,Refuse>(
+    outcome: Result<R,E>, id: Id, success: Success, refuse: Refuse,
+) -> (out: Reply)
+    where Id: FnOnce(R) -> K, Success: FnOnce(K) -> Reply, Refuse: FnOnce(E) -> Reply,
+    requires outcome matches Ok(receipt) ==> id.requires((receipt,)),
+        forall|receipt: R, selected: K| outcome == Ok(receipt)
+            && #[trigger] id.ensures((receipt,),selected) ==> success.requires((selected,)),
+        outcome matches Err(error) ==> refuse.requires((error,)),
+    ensures match outcome {
+        Ok(receipt) => exists|selected: K| #[trigger] id.ensures((receipt,),selected)
+            && #[trigger] success.ensures((selected,),out),
+        Err(error) => refuse.ensures((error,),out),
+    },
+{
+    let render = |receipt: R| -> (out: Reply)
+        requires outcome == Ok(receipt), id.requires((receipt,)),
+        ensures exists|selected: K| #[trigger] id.ensures((receipt,),selected)
+            && #[trigger] success.ensures((selected,),out),
+    {
+        let selected = id(receipt);
+        let out = success(selected);
+        proof {
+            assert(id.ensures((receipt,),selected));
+            assert(success.ensures((selected,),out));
+        }
+        out
+    };
+    render_management_result(outcome,render,refuse)
+}
+
 }
