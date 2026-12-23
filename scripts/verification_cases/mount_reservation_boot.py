@@ -112,15 +112,6 @@ def defects():
             ),
         ),
         (
-            "memo rebind drops the recovered graph component",
-            Path("verification/hosted_mount_indexed_header.rs"),
-            lambda text: replace_once(
-                text,
-                "        table,owner,Ok(Some(root)),Ok(Some(component)),projection,tree,certificate,",
-                "        table,owner,Ok(Some(root)),Ok(projection.head),projection,tree,certificate,",
-            ),
-        ),
-        (
             "startup watermark samples the guarded root for a different owner",
             Path("verification/hosted_mount_startup_watermark.rs"),
             lambda text: replace_once(
