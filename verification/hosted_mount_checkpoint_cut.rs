@@ -120,13 +120,28 @@ fn boot_watermark_after_checkpoint_cut<P:Ord,E,D,C,H>(
             calls,states,recovered@,transition,values,folded,namespace,minimum,
         );
     }
-    let (root,row)=crate::mount_watermark_codec::require_recovered_root(Some(selected),point?,mismatch)?;
+    // Preserve the checkpoint adapter's mismatch diagnostic even when
+    // the row at the other root is malformed.
+    let point_at_root=crate::mount_watermark_codec::require_recovered_root(Some(selected),point?,mismatch)?;
+    assert(point==Ok(point_at_root));
+    let (root,observed)=crate::mount_watermark_codec::admit_startup_watermark(
+        Some(selected),Ok(point_at_root),mismatch,mismatch,
+        |row:Option<Vec<u8>>| -> (out:Result<Option<(u64,u64)>,E>)
+            ensures out == match row {
+                None=>Ok(None),
+                Some(bytes)=>match crate::mount_watermark_codec::decoded_mount_watermark(bytes@) {
+                    Some(value)=>Ok(Some(value)),
+                    None=>Err(malformed),
+                },
+            },
+        {crate::mount_watermark_codec::decode_mount_watermark_observation(Ok(row),malformed)},
+    )?;
+    let observed=observed.ok_or(malformed)?;
     assert(root==Some(selected));
-    assert(point==Ok((Some(selected),row)));
-    let bytes=row.ok_or(malformed)?;
-    assert(bytes@==values[selected] && values[selected]==folded);
-    let observed=crate::mount_watermark_codec::decode_mount_watermark_observation(Ok(Some(bytes)),malformed)?
-        .ok_or(malformed)?;
+    assert(point is Ok);
+    let ghost (_,row)=point->Ok_0;
+    assert(row is Some);
+    assert(row->Some_0@==values[selected] && values[selected]==folded);
     Ok((selected,observed))
 }
 

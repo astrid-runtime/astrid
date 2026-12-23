@@ -153,12 +153,14 @@ async fn startup_watermark_rejects_stale_root_with_or_without_a_row() {
     let store = open_runtime_principal_store(&home, unlimited_quota())
         .await
         .unwrap();
-    let absent = store.startup_mount_watermark().await.unwrap();
+    let absent = store.read_mount_watermark_point().await.unwrap();
     assert!(absent.1.is_none());
 
     assert!(store.initialize_mount_watermark(7).await.unwrap());
-    let present = store.startup_mount_watermark().await.unwrap();
-    let initial = present.1.unwrap();
+    let present = store.read_mount_watermark_point().await.unwrap();
+    let initial = MountWatermark::decode_row(present.1.clone())
+        .unwrap()
+        .unwrap();
     assert!(
         store
             .advance_mount_watermark(initial)
@@ -172,7 +174,13 @@ async fn startup_watermark_rejects_stale_root_with_or_without_a_row() {
 
     for stale in [absent, present] {
         assert_eq!(
-            codec::require_recovered_root(expected, stale, "stale startup observation"),
+            codec::admit_startup_watermark(
+                expected,
+                Ok(stale),
+                "missing startup root",
+                "stale startup observation",
+                |row| MountWatermark::decode_row(row).map_err(|_| "malformed startup watermark"),
+            ),
             Err("stale startup observation"),
         );
     }
