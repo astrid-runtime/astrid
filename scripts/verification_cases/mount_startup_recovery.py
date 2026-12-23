@@ -71,7 +71,7 @@ def defects():
             "        aliases, principals, alias, pinned, table, id, get, copy_row, current, issued, cross_owner,\n"
             "        changed, missing_target, denied, wrong_row, seal,\n"
             "    )?;\n"
-            "    let selected_lease = sealed.into_lease();",
+            "    let selected_lease = *sealed.as_lease();",
             "    let selected_lease = lease;",
         ),
     )

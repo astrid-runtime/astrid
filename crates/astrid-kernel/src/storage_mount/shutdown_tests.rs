@@ -364,8 +364,13 @@ async fn another_leases_drain_evidence_cannot_authorize_mount_cleanup() {
             connections: target_state.connections.close_and_drain().await,
         },
     ];
+    // Seal the work gates without signaling the test listener to clean up.
+    let sealed = lease_authority::retirement::SealedLease::seal(&target_state, |state| {
+        state.callbacks.seal();
+        state.connections.seal();
+    });
     for drain in foreign_receipts {
-        let error = remove_retired_lease(Some(&kernel), &target_state, drain)
+        let error = remove_retired_lease(Some(&kernel), &sealed, drain)
             .expect_err("foreign evidence must refuse lease cleanup");
         assert!(
             error.contains("drain evidence for another lease"),

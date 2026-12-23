@@ -448,10 +448,11 @@ impl<L> SealedLease<L> {
         Self { lease }
     }
 
-    pub(crate) fn into_lease(self) -> (lease: L)
-        ensures lease == self.selected(),
+    /// Borrow the same selected allocation without discarding the seal.
+    pub(crate) fn as_lease(&self) -> (lease: &L)
+        ensures *lease == self.selected(),
     {
-        self.lease
+        &self.lease
     }
 }
 

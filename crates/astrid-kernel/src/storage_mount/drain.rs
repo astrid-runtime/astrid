@@ -27,8 +27,7 @@ pub(super) async fn drain_retired_lease(
     kernel: Option<&Kernel>,
     sealed: SealedLease<impl std::borrow::Borrow<Arc<StorageMountLeaseState>>>,
 ) -> Result<MountRevocation, String> {
-    let lease = sealed.into_lease();
-    let state = lease.borrow();
+    let state = sealed.as_lease().borrow();
     // A callback waiting for the mutation lock still owns its lease permit.
     // Drain without either the mutation lock or the issue reservation lock.
     #[cfg(any(unix, windows))]
@@ -63,7 +62,7 @@ pub(super) async fn drain_retired_lease(
     };
     remove_retired_lease(
         kernel,
-        state,
+        &sealed,
         MountDrain {
             #[cfg(windows)]
             endpoint,
@@ -118,9 +117,10 @@ pub(super) struct MountDrain<'a> {
 
 pub(super) fn remove_retired_lease(
     kernel: Option<&Kernel>,
-    state: &Arc<StorageMountLeaseState>,
+    sealed: &SealedLease<impl std::borrow::Borrow<Arc<StorageMountLeaseState>>>,
     drained: MountDrain<'_>,
 ) -> Result<MountRevocation, String> {
+    let state = sealed.as_lease().borrow();
     let subject =
         lease_authority::retirement::retirement_subject(state, |selected| selected.issued.scope.id);
     let reject = || "mount retirement received drain evidence for another lease".to_owned();

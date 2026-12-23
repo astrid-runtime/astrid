@@ -839,7 +839,7 @@ fn selected_retirement_receipt_carries_filesystem_effects<'lease, 'work, Table, 
         aliases, principals, alias, pinned, table, id, get, copy_row, current, issued, cross_owner,
         changed, missing_target, denied, wrong_row, seal,
     )?;
-    let selected_lease = sealed.into_lease();
+    let selected_lease = *sealed.as_lease();
     assert(selected_lease == lease);
     let endpoint_matches = match endpoint {
         None => true,
