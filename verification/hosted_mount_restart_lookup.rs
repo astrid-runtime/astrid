@@ -418,8 +418,7 @@ fn prepare_recovered_mount_issue(
 }
 
 /// Compose a confirmed durable successor, pending insertion, and listener
-/// handoff. Failure leaves either the original table or the new preparation
-/// to its owner for rollback.
+/// handoff, then release the issue's pending slot on either outcome.
 #[verifier::spinoff_prover]
 fn prepare_and_install_restarted_listener<Insert,Start>(
     mut pending:std::collections::BTreeMap<u128,crate::mount_reservation::Reservation<u64>>,
@@ -438,10 +437,10 @@ fn prepare_and_install_restarted_listener<Insert,Start>(
         insert.requires((&candidate,)),
         insert.ensures((&candidate,),()) ==> start.requires((candidate,)),
     ensures vstd::std_specs::btree::btree_map_inv(&out.0),!out.0@.contains_key(retired),
+        out.0@ == pending@,
         out.1 matches Ok(id) ==> id == candidate.0 && id != retired && !live@.contains_key(id)
             && selected_channels == offered_channels
             && registries.0 == registries.1 && registries.1 == registries.2
-            && out.0@ == pending@.insert(id,crate::mount_reservation::Reservation::Closed)
             && insert.ensures((&candidate,),()) && start.ensures((candidate,),()),
         out.1.is_err() ==> out.1 == Err(candidate.2),
 {
@@ -450,11 +449,12 @@ fn prepare_and_install_restarted_listener<Insert,Start>(
     ) else {
         return (pending,Err(candidate.2));
     };
-    let (closed,installed) = install_restart_listener_from_pending_map(
+    let (mut closed,installed) = install_restart_listener_from_pending_map(
         Ok(Some(id)),id,requester,candidate,pending,registries.0,registries.1,registries.2,
         selected_channels,offered_channels,insert,start,
     );
     assert(!closed@.contains_key(retired));
+    crate::mount_reservation::release_pending_mount(&mut closed,&id);
     if installed.is_ok() { (closed,Ok(id)) } else { (closed,Err(candidate.2)) }
 }
 

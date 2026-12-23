@@ -101,6 +101,18 @@ pub(crate) fn reserve_pending_mount<K: Ord + Copy, R, Live>(
     admitted
 }
 
+/// Release only the pending slot owned by the dropping issue.
+pub(crate) fn release_pending_mount<K: Ord, R>(
+    pending: &mut std::collections::BTreeMap<K, Reservation<R>>, id: &K,
+)
+    requires vstd::std_specs::btree::btree_map_inv(old(pending)),
+        vstd::laws_cmp::obeys_cmp::<K>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<K>(),
+    ensures vstd::std_specs::btree::btree_map_inv(final(pending)),
+        final(pending)@ == old(pending)@.remove(*id),
+{
+    let _ = pending.remove(id);
+}
+
 /// Continue publication only while a reservation for this ID is present.
 #[cfg(any(test, verus_keep_ghost))]
 pub(crate) fn publish_reserved<L, R, Publish>(reservation: Option<R>, candidate: L, publish: Publish)

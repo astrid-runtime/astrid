@@ -220,6 +220,15 @@ def defects():
             ),
         ),
         (
+            "replacement issue drops without releasing its pending slot",
+            Path("verification/hosted_mount_restart_lookup.rs"),
+            lambda text: replace_once(
+                text,
+                "    crate::mount_reservation::release_pending_mount(&mut closed,&id);",
+                "",
+            ),
+        ),
+        (
             "restart reservation aborts on the first comparison miss",
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(

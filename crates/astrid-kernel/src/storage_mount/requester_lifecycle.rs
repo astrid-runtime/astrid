@@ -265,7 +265,10 @@ impl<'a> Issue<'a> {
 
 impl Drop for Issue<'_> {
     fn drop(&mut self) {
-        self.issues.lock().remove(&self.id);
+        super::lease_authority::reservation::release_pending_mount(
+            &mut self.issues.lock(),
+            &self.id,
+        );
     }
 }
 
