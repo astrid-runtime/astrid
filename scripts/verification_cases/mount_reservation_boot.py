@@ -72,6 +72,19 @@ def defects():
             ),
         ),
         (
+            "startup memo point read drops the selected checkpoint boundary",
+            Path("verification/hosted_checkpoint_record.rs"),
+            lambda text: replace_once(
+                text,
+                "        |certificate:&(Option<ObjectId>,u64)| -> (out:Option<ObjectId>)\n"
+                "            ensures out == certificate.0,\n"
+                "        { certificate.0 },",
+                "        |_:&(Option<ObjectId>,u64)| -> (out:Option<ObjectId>)\n"
+                "            ensures out.is_none(),\n"
+                "        { None },",
+            ),
+        ),
+        (
             "startup watermark samples the guarded root for a different owner",
             Path("verification/hosted_mount_startup_watermark.rs"),
             lambda text: replace_once(

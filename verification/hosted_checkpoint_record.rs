@@ -230,6 +230,61 @@ fn select_startup_projection_after_identity_read(
     projection_for_root(&table,&table,system,component,Ok((cold,1u32)))
 }
 
+/// Reusing a memo published by an earlier decode of the same projection
+/// preserves all three inputs to the point reader, even if publication fails.
+fn startup_point_inputs_after_memo_publication(
+    system:u64, root:crate::RootState, component:ObjectId,
+    decoded:crate::memo_projection::Projection<(Option<ObjectId>,u64)>,
+    epoch:crate::memo_admission::MemoEpoch,
+    observed_epoch:crate::memo_admission::MemoEpoch,
+    observed_root:Result<Option<crate::RootState>,u8>,
+) -> (out:Result<crate::memo_projection::PointProjection<(Option<ObjectId>,u64)>,u8>)
+    requires decoded.head == Some(component),
+        vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+    ensures out matches Ok(point) && point.tree == decoded.tree
+        && point.overlay == decoded.overlay
+        && point.boundary == match decoded.boundary {
+            Some(certificate) if certificate.0 == decoded.tree => Some(certificate),
+            _ => None,
+        },
+{
+    use crate::memo_projection::{self,Projection};
+    let mut table = memo_projection::empty_table::<u64,(Option<ObjectId>,u64)>();
+    let publish = |owner:&u64,value:Projection<(Option<ObjectId>,u64)>|
+        -> (out:(u64,Projection<(Option<ObjectId>,u64)>))
+        ensures out == (*owner,value),
+    { (*owner,value) };
+    if let Some((owner,value)) = epoch.publish_value_if_current(
+        observed_epoch,&system,Some(root),decoded.snapshot(),
+        |principal:&u64| -> (out:Result<Option<crate::RootState>,u8>)
+            requires *principal == system,
+            ensures out == observed_root,
+        { observed_root },
+        publish,
+    ) {
+        memo_projection::install(&mut table,owner,value);
+    }
+    assert(table@.get(system) == Some(decoded) || !table@.contains_key(system));
+    let pinned = memo_projection::capture(&table,&system);
+    let lookup = |owner:&u64,id:ObjectId| -> (out:Option<Projection<(Option<ObjectId>,u64)>>)
+        ensures out == if table@.contains_key(*owner) && table@[*owner].head == Some(id) {
+            Some(table@[*owner])
+        } else { None },
+    { memo_projection::current(&table,owner,id) };
+    let replay = |_:&u64,_:ObjectId| -> (out:Result<(Projection<(Option<ObjectId>,u64)>,()),u8>)
+        ensures out == Ok((decoded,())),
+    { Ok((decoded,())) };
+    let (projection,_) = memo_projection::resolve(
+        &system,component,pinned,lookup,replay,|_:ObjectId| -> (out:u8) ensures out == 3u8, { 3u8 },
+    )?;
+    assert(projection == decoded);
+    Ok(projection.into_point_projection(
+        |certificate:&(Option<ObjectId>,u64)| -> (out:Option<ObjectId>)
+            ensures out == certificate.0,
+        { certificate.0 },
+    ))
+}
+
 /// An eviction after publication removes the memo and fences a late retry,
 /// even if both root samples still return the same committed System root.
 fn startup_after_identity_memo_purge(
