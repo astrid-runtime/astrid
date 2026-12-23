@@ -491,6 +491,15 @@ def defects():
             ),
         ),
         (
+            "listener accepts an empty join result from a nonempty task set",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
+            lambda text: replace_once(
+                text,
+                "None if empty(&source) => Ok(Self { source }),",
+                "None if true => Ok(Self { source }),",
+            ),
+        ),
+        (
             "paired native drain uses the current gate for both roles",
             Path("crates/astrid-kernel/src/runtime_work/state.rs"),
             lambda text: replace_once(

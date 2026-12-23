@@ -47,15 +47,21 @@ pub(crate) struct JoinedConnections<S> { source: S }
 impl<S> JoinedConnections<S> {
     pub(crate) closed spec fn joined_source(&self) -> S { self.source }
 
-    pub(crate) fn observe<T>(source: S, next: Option<&T>) -> (out: Result<Self, S>)
+    pub(crate) fn observe<T, Empty: FnOnce(&S) -> bool>(
+        source: S, next: Option<&T>, empty: Empty,
+    ) -> (out: Result<Self, S>)
+        requires next.is_none() ==> empty.requires((&source,)),
         ensures match out {
-            Ok(joined) => next.is_none() && joined.joined_source() == source,
-            Err(pending) => next.is_some() && pending == source,
+            Ok(joined) => next.is_none() && empty.ensures((&source,), true)
+                && joined.joined_source() == source,
+            Err(pending) => pending == source
+                && (next.is_some() || empty.ensures((&source,), false)),
         },
     {
         match next {
             Some(_) => Err(source),
-            None => Ok(Self { source }),
+            None if empty(&source) => Ok(Self { source }),
+            None => Err(source),
         }
     }
 

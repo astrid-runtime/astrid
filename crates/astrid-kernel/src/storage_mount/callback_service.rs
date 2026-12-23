@@ -153,7 +153,11 @@ pub(super) async fn serve_listener(
     );
     let joined = loop {
         let next = connections.join_next().await;
-        match lease_authority::worker::JoinedConnections::observe(connections, next.as_ref()) {
+        match lease_authority::worker::JoinedConnections::observe(
+            connections,
+            next.as_ref(),
+            tokio::task::JoinSet::is_empty,
+        ) {
             Ok(joined) => break joined,
             Err(pending) => connections = pending,
         }

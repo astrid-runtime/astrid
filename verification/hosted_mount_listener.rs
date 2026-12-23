@@ -92,7 +92,10 @@ fn joined_connections_close_the_listener<T>(
     ensures out == if next.is_none() && old(transport).is_some() {Some(*lease)} else {None},
         *final(transport) == if next.is_none() {None} else {*old(transport)},
 {
-    let joined = crate::worker::JoinedConnections::observe(*lease, next.as_ref()).ok()?;
+    let joined = crate::worker::JoinedConnections::observe(
+        *lease, next.as_ref(),
+        |source: &u64| -> (empty: bool) requires *source == *lease, ensures empty, { true },
+    ).ok()?;
     joined.close_listener(transport,
         |source: u64, socket:&mut Option<(u64,u64)>| -> (out:Option<u64>)
             requires source == *lease,
