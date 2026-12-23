@@ -220,6 +220,15 @@ def defects():
             ),
         ),
         (
+            "restart reservation aborts on the first comparison miss",
+            Path("verification/hosted_mount_generation.rs"),
+            lambda text: replace_once(
+                text,
+                "            Err(retry) => floor = retry,",
+                "            Err(_) => return None,",
+            ),
+        ),
+        (
             "cold management accepts a rooted observation from a different System root",
             Path("verification/hosted_mount_restart_lookup.rs"),
             lambda text: replace_once(

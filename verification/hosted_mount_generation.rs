@@ -265,6 +265,7 @@ fn read_mount_watermark_at_live_root<E, Capture, Read>(
 }
 
 /// Tie a decoded row to the exact root and watermark key supplied to the reader.
+#[verifier::spinoff_prover]
 pub(super) fn read_mount_sequence_at_root<E: Copy, Read>(
     recovered: &crate::hosted_recovered_roots::Loaded<u64>, system: u64,
     namespace: u64, sequence: u64, component: crate::ObjectId, missing: E, malformed: E, read: Read,
@@ -712,14 +713,18 @@ impl RecoveredMountFloor {
     }
 }
 
-/// After any number of CAS conflicts, the first committing contender
-/// still issues above the selected boot floor and the last observed row.
+/// The first successful CAS issues above the recovered floor and the retry observations.
+#[verifier::spinoff_prover]
 pub(super) fn reserve_mount_above_boot_floor_after_retries(
     boot: (u64, u64), attempts: &[((u64, u64), bool)],
 ) -> (issued: Option<(u128, usize, u64)>)
     ensures
         attempts.len()==1 && attempts@[0]==(boot,true)
             && boot.0<(1u64<<58) && boot.1<u64::MAX ==> issued.is_some(),
+        attempts.len()==2 && attempts@[0]==(boot,false)
+            && attempts@[1].1 && attempts@[1].0.0==boot.0 && attempts@[1].0.1>=boot.1
+            && boot.0<(1u64<<58) && attempts@[1].0.1<u64::MAX
+            ==> issued matches Some((_,1,_)),
         issued matches Some((id, index, successor)) ==> {
         &&& index < attempts.len()
         &&& attempts@[index as int].1
@@ -738,6 +743,9 @@ pub(super) fn reserve_mount_above_boot_floor_after_retries(
     };
     let ghost single_commit=attempts.len()==1 && attempts@[0]==(boot,true)
         && boot.0<(1u64<<58) && boot.1<u64::MAX;
+    let ghost one_retry=attempts.len()==2 && attempts@[0]==(boot,false)
+        && attempts@[1].1 && attempts@[1].0.0==boot.0 && attempts@[1].0.1>=boot.1
+        && boot.0<(1u64<<58) && attempts@[1].0.1<u64::MAX;
     let mut floor = boot;
     let mut index = 0usize;
     while index < attempts.len()
@@ -748,11 +756,21 @@ pub(super) fn reserve_mount_above_boot_floor_after_retries(
                     && boot.0<(1u64<<58) && boot.1<u64::MAX
             ),
             single_commit ==> index==0 && floor==boot,
+            one_retry == (attempts.len()==2 && attempts@[0]==(boot,false)
+                && attempts@[1].1 && attempts@[1].0.0==boot.0 && attempts@[1].0.1>=boot.1
+                && boot.0<(1u64<<58) && attempts@[1].0.1<u64::MAX),
+            one_retry ==> index<=1 && floor==boot,
             index > 0 ==> floor == attempts@[index as int - 1].0,
             forall|i: int| 0 <= i < index ==> !attempts@[i].1 && attempts@[i].0.1 < u64::MAX,
         decreases attempts.len() - index,
     {
         let (observed, committed) = attempts[index];
+        proof {
+            if one_retry {
+                if index==0 { assert((observed,committed)==(boot,false)); }
+                else { assert((observed,committed)==attempts@[1]); }
+            }
+        }
         let next_floor = advance_mount_floor(floor, observed)?;
         let (reservation, _, _) = MountWatermarkCommit::prepare(next_floor.0, next_floor.1)?;
         let next = reservation.finish(committed);

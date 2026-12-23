@@ -329,29 +329,27 @@ fn install_restart_listener_after_reservation<Insert,Start>(
     out
 }
 
-/// Exhibit one accepted replacement using the retry loop and production
-/// publication gates. Zero constructors or unconditional refusal cannot
-/// satisfy this witness.
+/// Publish a replacement after a modeled CAS miss through the production gates.
 #[verifier::spinoff_prover]
 fn witness_replacement_listener_after_restart() -> (replacement:u128)
     ensures (replacement & 0x3fff_ffff_ffff_ffff)
-            | (((replacement >> 64) & 3) << 62)==42u128,
+            | (((replacement >> 64) & 3) << 62)==43u128,
         (((replacement >> 80) << 10) | ((replacement >> 66) & 0x3ff))==7u128,
 {
     use crate::mount_reservation::Reservation;
     use std::collections::BTreeMap;
 
     let boot=(7u64,41u64);
-    let attempts=vec![(boot,true)];
+    let attempts=vec![(boot,false),((7u64,42u64),true)];
     let attempts=attempts.as_slice();
-    assert(attempts@ =~= seq![(boot,true)]);
+    assert(attempts@ =~= seq![(boot,false),((7u64,42u64),true)]);
     assert(7u64<(1u64<<58)) by (bit_vector);
     let retired=crate::mount_watermark_codec::mount_namespaced_uuid(41,7);
     let reserved=crate::hosted_mount_generation::reserve_mount_above_boot_floor_after_retries(
         boot,attempts,
     );
     assert(reserved.is_some());
-    let Some((replacement,_,_))=reserved else { assert(false); return 0 };
+    let Some((replacement,1,_))=reserved else { assert(false); return 0 };
     assert(replacement!=retired);
     let mut pending=BTreeMap::new();
     let requester=11u64;
