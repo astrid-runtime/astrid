@@ -361,6 +361,31 @@ pub(super) fn decode_rooted_observation<R,W,E,Decode>(
     Ok((root,value))
 }
 
+/// Decode the captured row and require its root to match startup recovery.
+pub(super) fn admit_startup_watermark<W,E,Decode>(
+    expected:Option<crate::storage_model::RootState>,
+    point:Result<(Option<crate::storage_model::RootState>,Option<Vec<u8>>),E>,
+    missing_root:E,mismatch:E,decode:Decode,
+) -> (out:Result<(Option<crate::storage_model::RootState>,Option<W>),E>)
+    where Decode:FnOnce(Option<Vec<u8>>)->Result<Option<W>,E>,
+    requires match point {
+        Ok((root,row)) => (root.is_some() || row.is_none()) ==> decode.requires((row,)),
+        Err(_) => true,
+    },
+    ensures match point {
+        Err(error) => out==Err(error),
+        Ok((root,row)) => if root.is_none() && row.is_some() { out==Err(missing_root) }
+            else { match out {
+                Ok((selected,value)) => selected==root && root==expected
+                    && decode.ensures((row,),Ok(value)),
+                Err(error) => decode.ensures((row,),Err(error)) || (root!=expected && error==mismatch),
+            } },
+    },
+{
+    let observation=decode_rooted_observation(point,missing_root,decode)?;
+    require_recovered_root(expected,observation,mismatch)
+}
+
 /// An absent row permits enrollment. A present malformed row must refuse it.
 pub(crate) fn read_mount_watermark_row(row: Option<&[u8]>) -> (out: Result<Option<(u64, u64)>, ()>)
     ensures out == match row {

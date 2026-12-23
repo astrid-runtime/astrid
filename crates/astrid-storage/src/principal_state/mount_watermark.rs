@@ -109,11 +109,12 @@ impl RuntimePrincipalStore {
             .map_err(|error| {
                 StorageError::Internal(format!("recover startup System root: {error}"))
             })?;
-        let observed = self.read_rooted_mount_watermark().await?;
-        codec::require_recovered_root(
+        codec::admit_startup_watermark(
             expected,
-            observed,
+            self.read_mount_watermark_point().await,
+            StorageError::Internal("mount watermark row has no System root".to_owned()),
             StorageError::Internal("System root changed during startup watermark read".to_owned()),
+            MountWatermark::decode_row,
         )
     }
 
@@ -124,16 +125,20 @@ impl RuntimePrincipalStore {
         Option<crate::storage_model::RootState>,
         Option<MountWatermark>,
     )> {
-        let (namespace, key) = mount_watermark_text_location();
-        let point = self
-            .runtime_kv
-            .read_owner_point(super::StateOwner::System, namespace, key)
-            .await;
         codec::decode_rooted_observation(
-            point,
+            self.read_mount_watermark_point().await,
             StorageError::Internal("mount watermark row has no System root".to_owned()),
             MountWatermark::decode_row,
         )
+    }
+
+    async fn read_mount_watermark_point(
+        &self,
+    ) -> StorageResult<(Option<crate::storage_model::RootState>, Option<Vec<u8>>)> {
+        let (namespace, key) = mount_watermark_text_location();
+        self.runtime_kv
+            .read_owner_point(super::StateOwner::System, namespace, key)
+            .await
     }
 
     /// Publish the initial namespace if the store has no mount watermark.

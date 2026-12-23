@@ -86,8 +86,8 @@ pub(super) fn boot_watermark_from_captured_owner_point<H,Capture,Root,Read>(
         implies root.requires((h,)) && read.requires((h,key)) by {};
     let point = crate::hot_lookup::read_captured_point(system,key,capture,root,read);
     let ghost observed = point;
-    let (selected,floor) = crate::mount_watermark_codec::decode_rooted_observation(
-        point,254u8,
+    let (selected,floor) = crate::mount_watermark_codec::admit_startup_watermark(
+        installed,point,254u8,254u8,
         |row:Option<Vec<u8>>| -> (out:Result<Option<(u64,u64)>,u8>)
             ensures out == match row {
                 None => Ok(None),
@@ -98,7 +98,7 @@ pub(super) fn boot_watermark_from_captured_owner_point<H,Capture,Root,Read>(
             },
         {crate::mount_watermark_codec::decode_mount_watermark_observation(Ok(row),253u8)},
     )?;
-    let (_,floor) = crate::mount_watermark_codec::require_recovered_root(installed,(selected,floor),254u8)?;
+    assert(selected==installed);
     proof {
         assert(observed is Ok);
         let (at_root,row) = observed->Ok_0;

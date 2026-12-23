@@ -157,9 +157,9 @@ def defects():
             Path("verification/hosted_mount_startup_watermark.rs"),
             lambda text: replace_once(
                 text,
-                "    let (_,floor) = crate::mount_watermark_codec::require_recovered_root(installed,(selected,floor),254u8)?;",
-                "    if floor.is_none() { return Ok(None); }\n"
-                "    let (_,floor) = crate::mount_watermark_codec::require_recovered_root(installed,(selected,floor),254u8)?;",
+                "    let (selected,floor) = crate::mount_watermark_codec::admit_startup_watermark(",
+                "    if point matches Ok((_,None)) { return Ok(None); }\n"
+                "    let (selected,floor) = crate::mount_watermark_codec::admit_startup_watermark(",
             ),
         ),
         (
