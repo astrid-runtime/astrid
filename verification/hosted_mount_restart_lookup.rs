@@ -353,7 +353,18 @@ fn witness_replacement_listener_after_restart() -> (replacement:u128)
     assert(replacement!=retired);
     let mut pending=BTreeMap::new();
     let requester=11u64;
-    let _=pending.insert(replacement,Reservation::Preparing(requester));
+    let live=HashMap::<u128,u64>::new();
+    let vacant = |key:&u128| -> (present:bool) ensures !present,
+        { live.contains_key(key) };
+    let available=crate::mount_reservation::reserve_pending_mount(
+        &mut pending,replacement,requester,vacant,
+    );
+    assert(available) by {
+        if !available {
+            let key = choose|key:&u128| *key == replacement && #[trigger] vacant.ensures((key,),true);
+            assert(vacant.ensures((key,),true));
+        }
+    }
     let allocation=17u64;
     let candidate=(replacement,requester,allocation);
     let (closed,started)=install_restart_listener_from_pending_map(
