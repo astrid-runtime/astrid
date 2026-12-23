@@ -130,6 +130,15 @@ def defects():
             ),
         ),
         (
+            "replacement listener returns a mount ID after installation refused",
+            Path("verification/hosted_mount_restart_lookup.rs"),
+            lambda text: replace_once(
+                text,
+                "    if installed.is_ok() { (closed,Ok(id)) } else { (closed,Err(candidate.2)) }",
+                "    (closed,Ok(id))",
+            ),
+        ),
+        (
             "startup watermark samples the guarded root for a different owner",
             Path("verification/hosted_mount_startup_watermark.rs"),
             lambda text: replace_once(

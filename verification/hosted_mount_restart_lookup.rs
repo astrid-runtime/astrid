@@ -417,6 +417,47 @@ fn prepare_recovered_mount_issue(
     } else { None }
 }
 
+/// Compose a confirmed durable successor, pending insertion, and listener
+/// handoff. Failure leaves either the original table or the new preparation
+/// to its owner for rollback.
+#[verifier::spinoff_prover]
+fn prepare_and_install_restarted_listener<Insert,Start>(
+    mut pending:std::collections::BTreeMap<u128,crate::mount_reservation::Reservation<u64>>,
+    live:&HashMap<u128,u64>, retired:u128, retired_sequence:u64,
+    observed:(u64,u64),committed:Option<(u64,u64)>,
+    requester:u64,candidate:(u128,u64,u64),
+    registries:(u64,u64,u64),selected_channels:(u64,u64),offered_channels:(u64,u64),
+    insert:Insert,start:Start,
+) -> (out:(std::collections::BTreeMap<u128,crate::mount_reservation::Reservation<u64>>,Result<u128,u64>))
+    where Insert:FnOnce(&(u128,u64,u64)), Start:FnOnce((u128,u64,u64)),
+    requires vstd::std_specs::btree::btree_map_inv(&pending),hash_map_inv(live),
+        vstd::laws_cmp::obeys_cmp::<u128>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u128>(),
+        observed.0 < (1u64 << 58), retired_sequence <= observed.1,
+        !pending@.contains_key(retired),
+        (retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62) == retired_sequence as u128,
+        insert.requires((&candidate,)),
+        insert.ensures((&candidate,),()) ==> start.requires((candidate,)),
+    ensures vstd::std_specs::btree::btree_map_inv(&out.0),!out.0@.contains_key(retired),
+        out.1 matches Ok(id) ==> id == candidate.0 && id != retired && !live@.contains_key(id)
+            && selected_channels == offered_channels
+            && registries.0 == registries.1 && registries.1 == registries.2
+            && out.0@ == pending@.insert(id,crate::mount_reservation::Reservation::Closed)
+            && insert.ensures((&candidate,),()) && start.ensures((candidate,),()),
+        out.1.is_err() ==> out.1 == Err(candidate.2),
+{
+    let Some(id) = prepare_recovered_mount_issue(
+        &mut pending,observed,committed,requester,retired,retired_sequence,live,
+    ) else {
+        return (pending,Err(candidate.2));
+    };
+    let (closed,installed) = install_restart_listener_from_pending_map(
+        Ok(Some(id)),id,requester,candidate,pending,registries.0,registries.1,registries.2,
+        selected_channels,offered_channels,insert,start,
+    );
+    assert(!closed@.contains_key(retired));
+    if installed.is_ok() { (closed,Ok(id)) } else { (closed,Err(candidate.2)) }
+}
+
 /// Feed a rooted advancing CAS into publication using the exact accepted successor.
 fn publish_acknowledged_restart_reservation<E: Copy, Publish>(
     live: &mut HashMap<u128, u64>, retired: u128, retired_sequence: u64,
