@@ -48,6 +48,33 @@ async fn failed_mount_manifest_closes_the_prepared_listener_and_cleans_its_socke
     );
 }
 
+#[test]
+fn rollback_preserves_a_real_manifest_removal_error() {
+    let temporary = tempfile::Builder::new()
+        .prefix("astrid-rollback-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let resource = temporary.path().join("mount");
+    astrid_core::platform_fs::ensure_private_directory(&resource).unwrap();
+    let endpoint = resource.join("control.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&endpoint).unwrap();
+    let manifest = resource.join(LEASE_MANIFEST_NAME);
+    std::fs::create_dir(&manifest).unwrap();
+    drop(listener);
+
+    let (endpoint_removal, directory) = attempt_mount_rollback(&resource, &endpoint);
+    let (manifest_removal, root_removal) = directory.unwrap();
+    assert!(endpoint_removal.is_ok());
+    assert!(manifest_removal.is_err());
+    assert_eq!(
+        root_removal.unwrap_err().kind(),
+        io::ErrorKind::DirectoryNotEmpty
+    );
+    assert!(!endpoint.exists());
+    assert!(manifest.is_dir());
+    assert!(resource.is_dir());
+}
+
 #[tokio::test]
 async fn refused_listener_publication_rolls_back_its_socket_and_manifest() {
     let temporary = tempfile::Builder::new()

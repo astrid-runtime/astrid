@@ -938,7 +938,9 @@ fn rollback_private_listener(listener: LocalListener, resource_path: &Path, call
     );
 }
 
-fn cleanup_resource(resource_path: &Path, callback_path: &Path) {
+type MountRollbackOutcomes = (io::Result<()>, Option<(io::Result<()>, io::Result<()>)>);
+
+fn attempt_mount_rollback(resource_path: &Path, callback_path: &Path) -> MountRollbackOutcomes {
     let prepare = cfg_select! {
         windows => |root: &Path| {
             if let Err(error) = astrid_core::platform_fs::retire_private_file_transaction_lock(root) {
@@ -949,14 +951,18 @@ fn cleanup_resource(resource_path: &Path, callback_path: &Path) {
         },
         _ => |_: &Path| true,
     };
-    let (endpoint, directory) = lease_authority::retirement::rollback_mount_paths(
+    lease_authority::retirement::rollback_mount_paths(
         resource_path,
         callback_path,
         local_transport::remove_endpoint,
         prepare,
         |root| std::fs::remove_file(root.join(LEASE_MANIFEST_NAME)),
         std::fs::remove_dir,
-    );
+    )
+}
+
+fn cleanup_resource(resource_path: &Path, callback_path: &Path) {
+    let (endpoint, directory) = attempt_mount_rollback(resource_path, callback_path);
     let report = |path: &Path, result: io::Result<()>| {
         if let Err(error) = result
             && error.kind() != io::ErrorKind::NotFound
