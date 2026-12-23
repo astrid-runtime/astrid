@@ -361,7 +361,7 @@ pub(super) fn decode_rooted_observation<R,W,E,Decode>(
     Ok((root,value))
 }
 
-/// Decode the captured row and require its root to match startup recovery.
+/// Decode the captured row only after its root matches startup recovery.
 pub(super) fn admit_startup_watermark<W,E,Decode>(
     expected:Option<crate::storage_model::RootState>,
     point:Result<(Option<crate::storage_model::RootState>,Option<Vec<u8>>),E>,
@@ -369,21 +369,27 @@ pub(super) fn admit_startup_watermark<W,E,Decode>(
 ) -> (out:Result<(Option<crate::storage_model::RootState>,Option<W>),E>)
     where Decode:FnOnce(Option<Vec<u8>>)->Result<Option<W>,E>,
     requires match point {
-        Ok((root,row)) => (root.is_some() || row.is_none()) ==> decode.requires((row,)),
+        Ok((root,row)) => (root.is_some() || row.is_none()) && root == expected
+            ==> decode.requires((row,)),
         Err(_) => true,
     },
     ensures match point {
         Err(error) => out==Err(error),
         Ok((root,row)) => if root.is_none() && row.is_some() { out==Err(missing_root) }
+            else if root != expected { out==Err(mismatch) }
             else { match out {
-                Ok((selected,value)) => selected==root && root==expected
-                    && decode.ensures((row,),Ok(value)),
-                Err(error) => decode.ensures((row,),Err(error)) || (root!=expected && error==mismatch),
+                Ok((selected,value)) => selected==root && decode.ensures((row,),Ok(value)),
+                Err(error) => decode.ensures((row,),Err(error)),
             } },
     },
 {
-    let observation=decode_rooted_observation(point,missing_root,decode)?;
-    require_recovered_root(expected,observation,mismatch)
+    let (root,row)=point?;
+    if root.is_none() && row.is_some() {
+        return Err(missing_root);
+    }
+    let (root,row)=require_recovered_root(expected,(root,row),mismatch)?;
+    let value=decode(row)?;
+    Ok((root,value))
 }
 
 /// An absent row permits enrollment. A present malformed row must refuse it.

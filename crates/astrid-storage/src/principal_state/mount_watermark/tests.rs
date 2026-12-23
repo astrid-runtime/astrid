@@ -179,7 +179,9 @@ async fn startup_watermark_rejects_stale_root_with_or_without_a_row() {
                 Ok(stale),
                 "missing startup root",
                 "stale startup observation",
-                |row| MountWatermark::decode_row(row).map_err(|_| "malformed startup watermark"),
+                |_| -> Result<Option<MountWatermark>, &str> {
+                    panic!("startup must reject a stale root before decoding its row")
+                },
             ),
             Err("stale startup observation"),
         );

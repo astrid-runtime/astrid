@@ -938,8 +938,11 @@ def defects():
         Path("crates/astrid-storage/src/principal_state/mount_watermark/codec.rs"),
         lambda text: replace_once(
             text,
-            "    if root.is_none() && row.is_some() {",
-            "    if false {",
+                "    if root.is_none() && row.is_some() {\n"
+                "        return Err(missing_root);\n"
+                "    }\n"
+                "    let value=decode(row)?;",
+                "    let value=decode(row)?;",
         ),
     )
     yield (

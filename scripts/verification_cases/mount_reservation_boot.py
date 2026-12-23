@@ -163,6 +163,15 @@ def defects():
             ),
         ),
         (
+            "startup watermark admits a row from a different recovered root",
+            Path("crates/astrid-storage/src/principal_state/mount_watermark/codec.rs"),
+            lambda text: replace_once(
+                text,
+                "    let (root,row)=require_recovered_root(expected,(root,row),mismatch)?;",
+                "    let (root,row)=require_recovered_root(root,(root,row),mismatch)?;",
+            ),
+        ),
+        (
             "restart delivery detaches the writer UID from the authenticated session",
             Path("verification/hosted_mount_restart_wire.rs"),
             lambda text: replace_once(
