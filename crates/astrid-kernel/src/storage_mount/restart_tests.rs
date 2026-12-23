@@ -890,7 +890,7 @@ async fn restart_retains_committed_mount_reservation_without_a_published_lease()
     assert!(kernel.pending_mount_issues.lock().is_empty());
     let recovered = check_recovered_mount_watermark(&kernel, &retired).await;
     let startup = kernel.mount_startup_watermark.as_ref().unwrap();
-    let recovered_identity = system_watermark_identity(startup.root.unwrap(), startup.watermark);
+    let recovered_identity = system_watermark_identity(startup.root, startup.watermark);
     let committed_identity: [u8; 56] = std::fs::read(root.path().join("reserved-system-watermark"))
         .unwrap()
         .try_into()
@@ -1022,9 +1022,7 @@ async fn check_recovered_mount_watermark(
     let recovered_watermark = store.mount_watermark().await.unwrap().unwrap();
     let startup = kernel.mount_startup_watermark.as_ref().unwrap();
     let (recovered_root, _) = store.startup_mount_watermark().await.unwrap();
-    let startup_root = startup
-        .root
-        .expect("startup watermark retains its System root");
+    let startup_root = startup.root;
     let live_root = recovered_root.expect("reopened store retains a System root");
     assert!(startup_root.generation.get() <= live_root.generation.get());
     if startup_root.generation == live_root.generation {

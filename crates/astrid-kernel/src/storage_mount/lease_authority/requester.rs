@@ -116,6 +116,22 @@ pub(crate) fn initialize_mount_tables_from_source<S,P,L,NewPending,NewLive,Pendi
     out
 }
 
+/// Carry a present watermark into startup only with its observed root.
+#[cfg(any(unix, all(windows, test), verus_keep_ghost))]
+pub(crate) fn require_rooted_mount_watermark<R,W,E>(root:Option<R>,watermark:Option<W>,missing:E)
+    -> (out:Result<Option<(R,W)>,E>)
+    ensures out == match (root,watermark) {
+        (_,None)=>Ok(None),
+        (Some(root),Some(watermark))=>Ok(Some((root,watermark))),
+        (None,Some(_))=>Err(missing),
+    },
+{
+    match watermark {
+        None=>Ok(None),
+        Some(watermark)=>Ok(Some((root.ok_or(missing)?,watermark))),
+    }
+}
+
 /// Install fresh authority together with the startup watermark it will use.
 #[cfg(any(unix, windows, verus_keep_ghost))]
 pub(crate) fn bind_fresh_mount_authority<P, L, W, E>(

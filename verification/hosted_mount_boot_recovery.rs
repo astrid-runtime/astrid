@@ -906,7 +906,18 @@ pub(crate) fn fresh_mount_ingress_denies_retired_sync(
         recovered, (), (),
         |_: &(), _: &()| -> (result: Result<(), u8>) ensures result == inspected { inspected },
     )?;
-    let sampled = match sample_failure { Some(error) => Err(error), None => Ok(*recovery.store()) };
+    let sampled = match sample_failure {
+        Some(error) => Err(error),
+        None => {
+            let (root,namespace,sequence) = *recovery.store();
+            let rooted = crate::storage_lease_requester::require_rooted_mount_watermark(
+                Some(root),Some((namespace,sequence)),no_listener,
+            );
+            assert(rooted == Ok(Some((root,(namespace,sequence)))));
+            let Some((root,(namespace,sequence))) = rooted? else { return Err(no_listener); };
+            Ok((root,namespace,sequence))
+        },
+    };
     let (recovered_root, _, bound_listener, startup_observation) = recovery.with_observation(sampled)?.bind(
         |_: &()| -> (out: Result<u64, u8>) ensures out == listener.ok_or(no_listener) {
             listener.ok_or(no_listener)
