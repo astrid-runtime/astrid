@@ -846,13 +846,6 @@ pub(super) fn route_retired_mount_event<'a>(
     let Some((delivery,handoff)) = crate::delivery_commit::recheck(
         reserved.delivery,reserved.handoff,reserved.delivery_required,reserved.inbox_required,
     ) else { return Err(wrong_route); };
-    let routes = crate::delivery_commit::route_guards(
-        delivery.as_ref(),
-        |route:&u64| -> (out:Result<Option<u64>,u8>)
-            ensures out == if reserved.route_live { Ok(Some(*route)) } else { Err(wrong_route) },
-        { if reserved.route_live { Ok(Some(*route)) } else { Err(wrong_route) } },
-        || -> (out:Option<u64>) ensures out.is_none(), { None },
-    )?;
     let guard = crate::native_transport_identity::ingress_commit_guard(
         device,
         |device:(&str,&str,Option<u128>)| -> (out:Option<((&str,&str,Option<u128>),bool)>)
@@ -870,17 +863,31 @@ pub(super) fn route_retired_mount_event<'a>(
             )
         },
     );
-    let Some((envelope,held)) = crate::bus_publication::admit(envelope,guard)
-        else { return Err(wrong_route); };
-    let mut stamped = 0u64;
-    crate::bus_publication::stamp_sequence(&mut stamped,sequence);
-    let event = crate::bus_publication::broadcast(
-        &(delivery,handoff),(stamped,envelope),(held,routes),
-        |sender: &(Option<u64>,Option<u64>), event: (u64,((&str,u128),super::RestartSession<'a>))|
-            -> (queued: Result<(u64,((&str,u128),super::RestartSession<'a>)),u8>)
-            requires *sender == (delivery,handoff),
-            ensures queued == if reserved.broadcast_has_receivers { Ok(event) } else { Err(wrong_route) },
-        { if reserved.broadcast_has_receivers { Ok(event) } else { Err(wrong_route) } },
+    let event = crate::delivery_commit::publish_with_routes(
+        envelope, delivery, handoff,
+        |route:&u64| -> (out:Result<Option<u64>,u8>)
+            ensures out == if reserved.route_live { Ok(Some(*route)) } else { Err(wrong_route) },
+        { if reserved.route_live { Ok(Some(*route)) } else { Err(wrong_route) } },
+        || -> (out:Option<u64>) ensures out.is_none(), { None },
+        |selected: ((&str,u128),super::RestartSession<'a>), lane: Option<u64>,
+            inbox: Option<u64>, routes: Option<u64>|
+            -> (out: Result<(u64,((&str,u128),super::RestartSession<'a>)),u8>)
+            requires selected == envelope, lane == delivery, inbox == handoff,
+            ensures out == if (observed.is_none() || device_live)
+                && reserved.broadcast_has_receivers { Ok((sequence,envelope)) } else { Err(wrong_route) },
+        {
+            let Some((selected,held)) = crate::bus_publication::admit(selected,guard)
+                else { return Err(wrong_route); };
+            let mut stamped=0u64;
+            crate::bus_publication::stamp_sequence(&mut stamped,sequence);
+            crate::bus_publication::broadcast(
+                &(lane,inbox),(stamped,selected),(held,routes),
+                |_: &(Option<u64>,Option<u64>), event: (u64,((&str,u128),super::RestartSession<'a>))|
+                    -> (queued: Result<(u64,((&str,u128),super::RestartSession<'a>)),u8>)
+                    ensures queued == if reserved.broadcast_has_receivers { Ok(event) } else { Err(wrong_route) },
+                { if reserved.broadcast_has_receivers { Ok(event) } else { Err(wrong_route) } },
+            )
+        },
     )?;
     let Some((delivered,((topic,id),stamp))) = crate::bus_publication::matching_event(
         event,

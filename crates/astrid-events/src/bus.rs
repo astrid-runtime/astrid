@@ -367,20 +367,24 @@ impl EventBus {
             inbox_required,
         )
         .ok_or(crate::DeliveryAdmissionError::Closed)?;
-        let guards = crate::admission::commit::route_guards(
-            delivery.as_ref(),
-            |delivery| delivery.commit_guards(),
-            Vec::new,
-        )?;
-        self.publish_reserved_guarded(
-            (publication.event, None, None),
+        crate::admission::commit::publish_with_routes(
+            publication.event,
             delivery,
             handoff,
-            guards,
-            None,
-            acquire,
+            |delivery| delivery.commit_guards(),
+            Vec::new,
+            |event, delivery, handoff, guards| {
+                self.publish_reserved_guarded(
+                    (event, None, None),
+                    delivery,
+                    handoff,
+                    guards,
+                    None,
+                    acquire,
+                )
+                .ok_or(crate::DeliveryAdmissionError::Closed)
+            },
         )
-        .ok_or(crate::DeliveryAdmissionError::Closed)
     }
 
     pub(crate) fn publish_reserved(

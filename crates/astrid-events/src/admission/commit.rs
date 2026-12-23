@@ -50,4 +50,34 @@ pub(crate) fn route_guards<R,G,E,Acquire,Empty>(
     }
 }
 
+/// Keep the event and its checked reservations together until publication.
+pub(crate) fn publish_with_routes<Ev, R, H, G, Out, Error, Acquire, Empty, Publish>(
+    event: Ev, delivery: Option<R>, handoff: Option<H>,
+    acquire: Acquire, empty: Empty, publish: Publish,
+) -> (out: Result<Out, Error>)
+    where Acquire: FnOnce(&R) -> Result<G, Error>, Empty: FnOnce() -> G,
+        Publish: FnOnce(Ev, Option<R>, Option<H>, G) -> Result<Out, Error>,
+    requires delivery matches Some(route) ==> acquire.requires((&route,)),
+        delivery.is_none() ==> empty.requires(()),
+        forall|route: R, guards: G| delivery == Some(route)
+            && #[trigger] acquire.ensures((&route,), Ok(guards))
+            ==> publish.requires((event, delivery, handoff, guards)),
+        forall|guards: G| delivery.is_none() && #[trigger] empty.ensures((), guards)
+            ==> publish.requires((event, delivery, handoff, guards)),
+    ensures match delivery {
+        Some(route) => (out matches Err(error) && acquire.ensures((&route,), Err(error)))
+            || exists|guards: G| #[trigger] acquire.ensures((&route,), Ok(guards))
+                && #[trigger] publish.ensures((event, delivery, handoff, guards), out),
+        None => exists|guards: G| #[trigger] empty.ensures((), guards)
+            && #[trigger] publish.ensures((event, delivery, handoff, guards), out),
+    },
+{
+    let guards = route_guards(delivery.as_ref(), acquire, empty)?;
+    let out = publish(event, delivery, handoff, guards);
+    proof {
+        assert(publish.ensures((event, delivery, handoff, guards), out));
+    }
+    out
+}
+
 }

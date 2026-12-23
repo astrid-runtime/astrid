@@ -537,6 +537,15 @@ def defects():
             ),
         ),
         (
+            "reserved native publication loses the original event contract",
+            Path("crates/astrid-events/src/admission/commit.rs"),
+            lambda text: text.replace(
+                "&& #[trigger] publish.ensures((event, delivery, handoff, guards), out)",
+                "&& true",
+            ),
+            Path("verification/hosted_mount_profile_invalidation.rs"),
+        ),
+        (
             "paired native drain uses the current gate for both roles",
             Path("crates/astrid-kernel/src/runtime_work/state.rs"),
             lambda text: replace_once(
