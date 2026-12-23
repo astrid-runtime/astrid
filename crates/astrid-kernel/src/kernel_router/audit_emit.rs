@@ -38,8 +38,12 @@ pub(super) async fn record_admin_audit_with_mount_requester(
         params: params.clone(),
         device_key_id: device_key_id.map(str::to_owned),
     };
-    let appended = match captured {
-        Some(MountRequester(uid)) => {
+    let (durable_attribution, live_uid) = super::caller_uid::mount_audit_attribution(
+        captured.map(|requester| requester.0),
+        caller_uid,
+    );
+    let appended = match durable_attribution {
+        Some(uid) => {
             kernel
                 .audit_log
                 .append_with_pinned_attribution(
@@ -102,7 +106,7 @@ pub(super) async fn record_admin_audit_with_mount_requester(
         &kernel.event_bus,
         astrid_events::AstridEvent::Ipc {
             metadata: astrid_events::EventMetadata::new("kernel_router::audit")
-                .with_audit_principal_uid(captured.map_or(caller_uid, |requester| requester.0)),
+                .with_audit_principal_uid(live_uid),
             message: msg,
         },
     );

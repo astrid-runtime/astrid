@@ -67,6 +67,17 @@ pub(super) fn capture_for_management<P, U: Copy, Lookup>(
     (captured, mount_admission_uid(captured, expected))
 }
 
+/// Use the captured mount attribution for both audit sinks.
+#[expect(clippy::option_option, reason = "an explicitly captured absent owner must not fall back")]
+pub(super) fn mount_audit_attribution<U: Copy>(
+    captured: Option<Option<U>>, transport: Option<U>,
+) -> (out: (Option<Option<U>>, Option<U>))
+    ensures out.0 == captured,
+        out.1 == match captured { Some(owner) => owner, None => transport },
+{
+    (captured, match captured { Some(owner) => owner, None => transport })
+}
+
 pub(super) fn check<P,U,F>(caller:&P, expected:Option<U>, observe:F) -> (accepted:bool)
     where F:FnOnce(&P,U)->bool,
     requires expected matches Some(uid) ==> observe.requires((caller,uid)),

@@ -621,4 +621,15 @@ impl ReplayedMountStartup {
 
 }
 
+/// Mount audit records preserve the same captured attribution at both sinks.
+fn captured_mount_audit_attribution(
+    capture: Option<Option<u64>>, transport: Option<u64>,
+) -> (out: (Option<Option<u64>>, Option<u64>))
+    ensures out.0 == capture,
+        capture matches Some(owner) ==> out.1 == owner,
+        capture.is_none() ==> out.1 == transport,
+{
+    crate::management_caller_uid::mount_audit_attribution(capture, transport)
+}
+
 }

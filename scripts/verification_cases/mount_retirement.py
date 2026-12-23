@@ -613,6 +613,15 @@ def defects():
             ),
         ),
         (
+            "mount audit substitutes transport attribution for captured absence",
+            Path("crates/astrid-kernel/src/kernel_router/caller_uid.rs"),
+            lambda text: replace_once(
+                text,
+                "    (captured, match captured { Some(owner) => owner, None => transport })",
+                "    (captured, mount_admission_uid(captured, transport))",
+            ),
+        ),
+        (
             "paired native drain uses the current gate for both roles",
             Path("crates/astrid-kernel/src/runtime_work/state.rs"),
             lambda text: replace_once(
