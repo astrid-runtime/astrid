@@ -1,4 +1,5 @@
-use super::{LocalListener, lease_authority, local_transport, rollback_private_listener};
+use super::{LEASE_MANIFEST_NAME, LocalListener, lease_authority, local_transport};
+use std::io;
 use std::path::Path;
 
 pub(super) fn bind_private_listener(
@@ -53,4 +54,61 @@ fn validate_private_listener(callback_path: &Path) -> Result<(), String> {
     astrid_core::platform_fs::validate_private_directory(parent)
         .map_err(|error| format!("validate private mount callback parent: {error}"))?;
     Ok(())
+}
+
+#[cfg(any(unix, windows))]
+pub(super) fn rollback_private_listener(
+    listener: LocalListener,
+    resource_path: &Path,
+    callback_path: &Path,
+) {
+    lease_authority::retirement::close_before_release(
+        listener,
+        (resource_path, callback_path),
+        drop,
+        |(root, endpoint), ()| cleanup_resource(root, endpoint),
+    );
+}
+
+pub(super) fn attempt_mount_rollback(
+    resource_path: &Path,
+    callback_path: &Path,
+) -> lease_authority::retirement::MountRollbackOutcomes<io::Error> {
+    let prepare = cfg_select! {
+        windows => |root: &Path| {
+            if let Err(error) = astrid_core::platform_fs::retire_private_file_transaction_lock(root) {
+                tracing::warn!(directory = %root.display(), %error, "storage mount transaction lock retirement deferred");
+                return false;
+            }
+            true
+        },
+        _ => |_: &Path| true,
+    };
+    lease_authority::retirement::rollback_mount_paths(
+        resource_path,
+        callback_path,
+        local_transport::remove_endpoint,
+        prepare,
+        |root| std::fs::remove_file(root.join(LEASE_MANIFEST_NAME)),
+        std::fs::remove_dir,
+    )
+}
+
+pub(super) fn cleanup_resource(resource_path: &Path, callback_path: &Path) {
+    let (endpoint, directory) = attempt_mount_rollback(resource_path, callback_path);
+    let report = |path: &Path, result: io::Result<()>| {
+        if let Err(error) = result
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            tracing::warn!(path = %path.display(), %error, "storage mount rollback failed");
+        }
+    };
+    report(callback_path, endpoint);
+    if let Some((manifest, root)) = directory {
+        report(&resource_path.join(LEASE_MANIFEST_NAME), manifest);
+        report(resource_path, root);
+    }
+    // The parent is shared across leases (and Unix daemon processes). Another
+    // creator may already hold it open before creating its UUID directory;
+    // unlinking the empty parent here would make that mkdirat fail with ENOENT.
 }

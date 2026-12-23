@@ -62,7 +62,8 @@ fn rollback_preserves_a_real_manifest_removal_error() {
     std::fs::create_dir(&manifest).unwrap();
     drop(listener);
 
-    let (endpoint_removal, directory) = attempt_mount_rollback(&resource, &endpoint);
+    let (endpoint_removal, directory) =
+        listener_preparation::attempt_mount_rollback(&resource, &endpoint);
     let (manifest_removal, root_removal) = directory.unwrap();
     assert!(endpoint_removal.is_ok());
     assert!(manifest_removal.is_err());
