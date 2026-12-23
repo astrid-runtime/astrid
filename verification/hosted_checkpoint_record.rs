@@ -325,7 +325,7 @@ fn startup_watermark_after_memo_publication<Read>(
 
 /// The retained owner projection can seed the destination only when it
 /// describes the recovered component and carries its matching certificate.
-fn rebind_checkpoint_projection(
+pub(super) fn rebind_checkpoint_projection(
     table:&mut std::collections::BTreeMap<u64,crate::memo_projection::Projection<u64>>,
     owner:u64, sampled_root:Result<Option<crate::RootState>,u8>,
     graph_head:Result<Option<ObjectId>,u8>,

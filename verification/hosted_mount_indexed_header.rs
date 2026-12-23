@@ -47,6 +47,52 @@ fn read_mount_component_with<Load>(
     Ok((graph.state_id,component))
 }
 
+/// A retained memo installed after recovery must name the component in the
+/// recovered owner graph. This composes the indexed graph and handoff gates.
+fn rebind_from_recovered_mount_graph<Load>(
+    recovered:&crate::hosted_recovered_roots::Loaded<u64>,owner:u64,
+    root:crate::RootState,version:crate::ObjectFormatVersion,load:Load,
+    table:&mut std::collections::BTreeMap<u64,crate::memo_projection::Projection<u64>>,
+    projection:crate::memo_projection::Projection<u64>,
+    tree:Option<crate::ObjectId>,certificate:u64,
+    epoch:crate::memo_admission::MemoEpoch,current_epoch:crate::memo_admission::MemoEpoch,
+    rechecked_root:Result<Option<crate::RootState>,u8>,
+) -> (accepted:bool)
+    where Load: Fn(&u64,crate::ObjectId) -> Result<std::sync::Arc<crate::ObjectRecord>, ()>,
+    requires recovered.roots@.get(owner) == Some(root),
+        vstd::std_specs::btree::btree_map_inv(old(table)),
+        vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+        forall|id:crate::ObjectId| #[trigger] load.requires((&owner,id)),
+        forall|id:crate::ObjectId,record:std::sync::Arc<crate::ObjectRecord>|
+            #[trigger] load.ensures((&owner,id),Ok(record)) ==> recovered.records@.contains_key(id)
+                && record.same_contents(&recovered.records@[id]),
+    ensures vstd::std_specs::btree::btree_map_inv(final(table)),
+        final(table)@ == if accepted { old(table)@.insert(owner,projection) } else { old(table)@ },
+        accepted ==> rechecked_root == Ok(Some(root))
+            && projection.tree == tree && projection.boundary == Some(certificate)
+            && projection.head.is_some() && exists|state:crate::ObjectId|
+                recovered.records@.contains_key(root.commit) && recovered.records@.contains_key(state)
+                && (#[trigger] crate::header_graph::state_edge(recovered.records@[root.commit]) matches Some(edge)
+                    && edge.fields() == (b"state"@,state,crate::ReferenceKind::Owns))
+                && (#[trigger] crate::header_graph::kv_edge(recovered.records@[state]) matches Some(edge)
+                    && edge.fields() == (b"kv"@,projection.head.unwrap(),crate::ReferenceKind::Owns)),
+{
+    let Ok((state,component)) = read_mount_component_with(recovered,&owner,root,version,load)
+    else { return false; };
+    let accepted = crate::hosted_checkpoint_record::rebind_checkpoint_projection(
+        table,owner,Ok(Some(root)),Ok(Some(component)),projection,tree,certificate,
+        epoch,current_epoch,rechecked_root,
+    );
+    proof {
+        if accepted {
+            assert(projection.head == Some(component));
+            assert(crate::header_graph::state_edge(recovered.records@[root.commit]) matches Some(edge)
+                && edge.fields() == (b"state"@,state,crate::ReferenceKind::Owns));
+        }
+    }
+    accepted
+}
+
 pub(super) fn read_indexed_mount_record<M,H,I>(
     recovered: &crate::hosted_recovered_roots::Loaded<u64>, owner: &u64, id: crate::ObjectId,
     reader: &crate::read_admission::Reader<M>, index: &std::collections::BTreeMap<crate::ObjectId,crate::ArenaLocation>,
