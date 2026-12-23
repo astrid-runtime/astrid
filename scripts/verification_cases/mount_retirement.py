@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from . import mount_retirement_completion
 from .common import edit_function, replace_once
 
 
@@ -927,88 +928,5 @@ def defects():
             ),
             Path("verification/hosted_lease_model.rs"),
         ),
-        (
-            "mount retirement ignores the registry slot observation",
-            Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
-            lambda text: replace_once(
-                text,
-                "let receipt=cleanup_and_acknowledge(id,lease,observation,replaced,cleanup,remove);",
-                "let receipt=cleanup_and_acknowledge(id,lease,RegistryObservation::Absent,replaced,cleanup,remove);",
-            ),
-        ),
-        (
-            "mount receipt observes a different registry key",
-            Path("verification/hosted_runtime_work.rs"),
-            lambda text: replace_once(
-                text,
-                "cleanup_under_owning_registry_guard(owns,&registry,&guard,confirmed,&retired,",
-                "cleanup_under_owning_registry_guard(owns,&registry,&guard,confirmed.wrapping_add(1),&retired,",
-            ),
-        ),
-        (
-            "mount drain disregards the observed listener identity",
-            Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
-            lambda text: replace_once(
-                text,
-                "acknowledge_listener_drain(same_lease,endpoint_matches,subject,drain)",
-                "acknowledge_listener_drain(true,endpoint_matches,subject,drain)",
-            ),
-        ),
-        (
-            "mount listener exit evidence accepts an ordinary channel value",
-            Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
-            lambda text: replace_once(
-                text,
-                "Some(Self { lease: observe_listener_exit(lease, observation)? })",
-                "Some(Self { lease })",
-            ),
-        ),
-        (
-            "mount scheduling loses the queued pair provenance",
-            Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
-            lambda text: replace_once(
-                text,
-                "        ensures exists|work: Self| work.binding() == (payload, callback)\n            && #[trigger] spawn.ensures((work,), handle),",
-                "        ensures true,",
-            ),
-            Path("verification/hosted_runtime_work.rs"),
-        ),
-        (
-            "mount revoke hands off a lease before sealing it",
-            Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
-            lambda text: replace_once(text, "        seal(&lease);", "        let _ = seal;"),
-        ),
-        (
-            "mount revoke accepts an inconsistent reverse requester binding",
-            Path("crates/astrid-storage/src/principal_directory/binding.rs"),
-            lambda text: replace_once(
-                text,
-                "            if !A::eq(owner,alias) { return None; }",
-                "            let _ = owner;",
-            ),
-        ),
-        (
-            "mount revoke ignores the captured requester binding",
-            Path("verification/hosted_mount_retirement_receipts.rs"),
-            lambda text: replace_once(
-                text,
-                "    if !crate::principal_binding::matches_pair(alias,pinned,forward,reverse) {",
-                "    if !cross_owner && !crate::principal_binding::matches_pair(alias,pinned,forward,reverse) {",
-            ),
-        ),
-        (
-            "Projection cleanup releases its permit before dropping kernel custody",
-            Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
-            lambda text: replace_once(
-                text,
-                "    if !finished {\n        record(&owner);\n    }\n    drop_owner(owner);\n    release(permit);",
-                "    if !finished {\n        record(&owner);\n    }\n    release(permit);\n    drop_owner(owner);",
-            ),
-        ),
-        (
-            "Projection cleanup interruption can be reported as success",
-            Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
-            lambda text: replace_once(text, "    if interrupted { Err(error()) } else { Ok(()) }",
-                                      "    if false { Err(error()) } else { Ok(()) }"),
-        ),
+        *mount_retirement_completion.defects(),
     ]
