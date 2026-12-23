@@ -847,8 +847,7 @@ pub(crate) fn read_startup_mount_floor<H,E:Copy,Capture,Root,Read>(
     floor.ok_or(corrupt)
 }
 
-/// A successful advancing CAS must publish exactly one replacement at the
-/// System watermark address, using the root sampled for its comparison.
+/// Publish exactly one System watermark replacement at the root sampled for CAS.
 pub(super) fn acknowledge_native_watermark_cas<E: Copy, Publish>(
     root: crate::RootState, namespace: u64, sequence: u64,
     observed: Result<Option<Vec<u8>>, E>, exhausted: E, publish: Publish,
@@ -886,11 +885,11 @@ pub(super) fn acknowledge_native_watermark_cas<E: Copy, Publish>(
         },
 {
     use crate::kv_replacement::{Replacement, bytes};
-    use crate::mount_watermark_codec::{decoded_mount_watermark, mount_watermark_update};
-
-    let (next, expected, replacement) = mount_watermark_update(namespace, sequence).ok_or(exhausted)?;
+    use crate::mount_watermark_codec::{decoded_mount_watermark, mount_watermark_location, MountWatermarkCommit};
+    let (commit, expected, replacement) = MountWatermarkCommit::prepare(namespace, sequence).ok_or(exhausted)?;
     assert(expected@ != replacement@);
-    let address = crate::encoding::composite(b"system:control:mount-watermark", b"sequence-v1");
+    let (namespace_key,address_key) = mount_watermark_location();
+    let address = crate::encoding::composite(namespace_key,address_key);
     assert(address@ == mount_watermark_address());
     let observed = observed?;
     proof {
@@ -917,14 +916,15 @@ pub(super) fn acknowledge_native_watermark_cas<E: Copy, Publish>(
             ensures publish.ensures((root, rows), committed),
         { publish(root, rows) },
     );
+    let successor = commit.finish(matches!(result, Ok(Some(true))));
     if let Ok(Some(true)) = &result {
         assert(matched && changed);
-        assert(decoded_mount_watermark(replacement@) == Some((namespace, next)));
+        assert(decoded_mount_watermark(replacement@) == successor);
         assert(publish.ensures((root, staged), Ok(true)));
     }
     proof {
         if result == Ok(None) {
-            assert(matched && changed);
+            assert(successor.is_none() && matched && changed);
             assert(publish.ensures((root, staged), Ok(false)));
         }
     }
