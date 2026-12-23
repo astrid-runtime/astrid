@@ -237,6 +237,7 @@ async fn system_content_publication_preserves_the_mount_watermark() {
 #[test]
 fn acknowledged_watermark_and_system_content_survive_process_exit() {
     const CHILD_ROOT: &str = "ASTRID_MOUNT_WATERMARK_CRASH_FIXTURE_ROOT";
+    const CHILD_CHECKPOINT: &str = "ASTRID_MOUNT_WATERMARK_CRASH_FIXTURE_CHECKPOINT";
     const ACKNOWLEDGED: i32 = 77;
     const CONTENT: &[u8] = b"acknowledged";
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -260,41 +261,70 @@ fn acknowledged_watermark_and_system_content_survive_process_exit() {
             let content = crate::AstridFilesystem::new(store.content(), crate::StateOwner::System);
             let path = crate::FilesystemPath::new("mount-crash-peer").unwrap();
             content.write(&path, CONTENT).unwrap();
+            if std::env::var_os(CHILD_CHECKPOINT).is_some() {
+                assert!(
+                    store
+                        .runtime_kv
+                        .checkpoint_before_compaction(crate::StateOwner::System)
+                        .unwrap()
+                );
+                assert_eq!(
+                    store
+                        .runtime_kv
+                        .delta_depth_for_test(crate::StateOwner::System)
+                        .unwrap(),
+                    0,
+                );
+            }
             std::process::exit(ACKNOWLEDGED);
         });
     }
 
-    let directory = tempfile::tempdir().unwrap();
-    let home = AstridHome::from_path(directory.path().join("home"));
     let test = concat!(
         module_path!(),
         "::acknowledged_watermark_and_system_content_survive_process_exit"
     )
     .strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
     .unwrap();
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", test])
-        .env(CHILD_ROOT, home.root())
-        .output()
-        .unwrap();
-    assert_eq!(
-        output.status.code(),
-        Some(ACKNOWLEDGED),
-        "subprocess stdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    );
-    runtime.block_on(async {
-        let store = open_runtime_principal_store(&home, unlimited_quota())
-            .await
-            .unwrap();
-        let recovered = store.mount_watermark().await.unwrap().unwrap();
-        assert_eq!((recovered.namespace(), recovered.sequence()), (7, 1));
-        let content = crate::AstridFilesystem::new(store.content(), crate::StateOwner::System);
-        let path = crate::FilesystemPath::new("mount-crash-peer").unwrap();
+    for checkpoint in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let home = AstridHome::from_path(directory.path().join("home"));
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args(["--exact", test])
+            .env(CHILD_ROOT, home.root())
+            .env_remove(CHILD_CHECKPOINT);
+        if checkpoint {
+            child.env(CHILD_CHECKPOINT, "1");
+        }
+        let output = child.output().unwrap();
         assert_eq!(
-            content.read(&path, 0, CONTENT.len() as u64).unwrap(),
-            CONTENT
+            output.status.code(),
+            Some(ACKNOWLEDGED),
+            "checkpoint={checkpoint}\nsubprocess stdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
         );
-    });
+        runtime.block_on(async {
+            let store = open_runtime_principal_store(&home, unlimited_quota())
+                .await
+                .unwrap();
+            let owner = crate::StateOwner::System;
+            let selected = store.engine.root(&owner).unwrap().unwrap();
+            let cache = store.runtime_kv.validation_cache();
+            cache.forget_owner(&owner, store.content.validated_catalogs());
+            let (root, recovered) = store.startup_mount_watermark().await.unwrap();
+            assert_eq!(root, Some(selected));
+            let recovered = recovered.unwrap();
+            assert_eq!((recovered.namespace(), recovered.sequence()), (7, 1));
+            let depth = store.runtime_kv.delta_depth_for_test(owner).unwrap();
+            assert_eq!(depth == 0, checkpoint);
+            let content = crate::AstridFilesystem::new(store.content(), owner);
+            let path = crate::FilesystemPath::new("mount-crash-peer").unwrap();
+            assert_eq!(
+                content.read(&path, 0, CONTENT.len() as u64).unwrap(),
+                CONTENT
+            );
+        });
+    }
 }
