@@ -437,14 +437,24 @@ mod tests {
         let own_shutdown = state.shutdown_tx.subscribe();
         let (foreign_exit, _) = watch::channel(());
         let (_, foreign_shutdown) = watch::channel(false);
-        assert_eq!(
-            listener_channels_match_lease(&state, &foreign_exit, &own_shutdown),
-            (false, true)
-        );
-        assert_eq!(
-            listener_channels_match_lease(&state, &foreign_exit, &foreign_shutdown),
-            (false, false)
-        );
+        for (shutdown, expected) in [
+            (&own_shutdown, (false, true)),
+            (&foreign_shutdown, (false, false)),
+        ] {
+            let (exit_matches, shutdown_matches) =
+                listener_channels_match_lease(&state, &foreign_exit, shutdown);
+            assert_eq!((exit_matches, shutdown_matches), expected);
+            let prepared = Box::new(73u64);
+            let prepared_identity = std::ptr::from_ref(prepared.as_ref());
+            let refused = super::super::lease_authority::reservation::install_bound_listener(
+                prepared,
+                exit_matches,
+                shutdown_matches,
+                |_| panic!("listener installation ran with foreign channels"),
+            )
+            .unwrap_err();
+            assert_eq!(std::ptr::from_ref(refused.as_ref()), prepared_identity);
+        }
         revoke_lease(&kernel, &alias, false, lease.mount_id)
             .await
             .unwrap();

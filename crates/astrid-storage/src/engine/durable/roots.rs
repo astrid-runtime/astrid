@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::storage_model::{ModelError, ObjectId, ObjectRecord, RootState};
+#[cfg(test)]
+use crate::storage_model::ObjectRecord;
+use crate::storage_model::{ModelError, ObjectId, RootState};
 
 use super::closure_load::CommitError;
 use super::journal_history::{self, Rejection};
