@@ -182,15 +182,14 @@ pub(crate) fn spawn_admin_router(kernel: Arc<crate::Kernel>) -> astrid_runtime::
                             continue;
                         },
                     };
-                    let expected = request_route::expected_topic(admin_topic_suffix(&req.kind));
                     let device = astrid_events::ipc::OwnedDeviceStamp::from(message.device_stamp());
-                    let (caller, device, req) = match request_route::select(
+                    let (caller, device, req) = match request_route::select_operation(
                         actual_topic,
-                        expected.as_str(),
                         (caller, device, req),
+                        |request| admin_topic_suffix(&request.kind),
                     ) {
                         Ok(matched) => matched,
-                        Err((caller, _, mismatched)) => {
+                        Err((expected, caller, _, mismatched)) => {
                             reject_mismatched_topic(
                                 &kernel,
                                 message,

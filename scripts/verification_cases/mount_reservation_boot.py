@@ -448,8 +448,8 @@ def defects():
             Path("verification/hosted_mount_profile_invalidation.rs"),
             lambda text: replace_once(
                 text,
-                "crate::admin_request_route::select(topic,canonical.as_str(),((operation,request,request_id),stamp,delivered))",
-                "crate::admin_request_route::select(topic,canonical.as_str(),((RestartMountOperation::Status,request,request_id),stamp,delivered))",
+                "topic, (stamp,delivered,(operation,request,request_id)),",
+                "topic, (stamp,delivered,(RestartMountOperation::Status,request,request_id)),",
             ),
         ),
         (
@@ -755,8 +755,8 @@ def defects():
             Path("verification/hosted_mount_profile_invalidation.rs"),
             lambda text: replace_once(
                 text,
-                "crate::admin_request_route::select(topic,canonical.as_str(),((operation,request,request_id),stamp,delivered))",
-                "crate::admin_request_route::select(canonical.as_str(),canonical.as_str(),((operation,request,request_id),stamp,delivered))",
+                "topic, (stamp,delivered,(operation,request,request_id)),",
+                "canonical.as_str(), (stamp,delivered,(operation,request,request_id)),",
             ),
         ),
         (

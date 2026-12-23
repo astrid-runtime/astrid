@@ -575,6 +575,15 @@ def defects():
             ),
         ),
         (
+            "native admin dispatcher ignores the decoded operation topic",
+            Path("crates/astrid-kernel/src/kernel_router/admin/request_route.rs"),
+            lambda text: replace_once(
+                text,
+                "    let routed = select(actual, expected.as_str(), selected);",
+                "    let routed = select(actual, actual, selected);",
+            ),
+        ),
+        (
             "paired native drain uses the current gate for both roles",
             Path("crates/astrid-kernel/src/runtime_work/state.rs"),
             lambda text: replace_once(

@@ -915,8 +915,12 @@ pub(super) fn route_retired_mount_event<'a>(
     let (operation,request,request_id) = request?;
     let canonical = crate::admin_request_route::expected_topic(operation.topic_suffix());
     if canonical.as_str() != expected_topic { return Err(wrong_route); }
-    let Ok((request,stamp,delivered)) = crate::admin_request_route::select(topic,canonical.as_str(),((operation,request,request_id),stamp,delivered))
-        else { return Err(wrong_route); };
+    let Ok((stamp,delivered,request)) = crate::admin_request_route::select_operation(
+        topic, (stamp,delivered,(operation,request,request_id)),
+        |decoded: &(RestartMountOperation,u128,Option<&'a str>)| -> (suffix: &str)
+            ensures suffix@ == decoded.0.suffix(),
+        { decoded.0.topic_suffix() },
+    ) else { return Err(wrong_route); };
     let selected = crate::admin_request_route::handoff_dispatch(
         delivered, topic, (stamp, (), request),
         |sequence: u64, actual: &str,

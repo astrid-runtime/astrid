@@ -97,6 +97,31 @@ pub(super) fn select<T>(actual: &str, expected: &str, request: T) -> (out: Resul
     if actual == expected { Ok(request) } else { Err(request) }
 }
 
+/// Select a management request using the canonical topic of its own operation.
+pub(super) fn select_operation<'a,C,D,R,Suffix>(
+    actual: &str, selected: (C,D,R), suffix: Suffix,
+) -> (out: Result<(C,D,R), (String,C,D,R)>)
+    where Suffix: FnOnce(&R) -> &'a str,
+    requires suffix.requires((&selected.2,)),
+    ensures exists|canonical: &'a str| #[trigger] suffix.ensures((&selected.2,),canonical)
+        && match out {
+            Ok(request) => request == selected && actual@ == "astrid.v1.admin."@ + canonical@,
+            Err((expected,caller,device,request)) =>
+                (caller,device,request) == selected && expected@ == "astrid.v1.admin."@ + canonical@
+                && actual@ != expected@,
+        },
+{
+    let canonical = suffix(&selected.2);
+    let expected = expected_topic(canonical);
+    let routed = select(actual, expected.as_str(), selected);
+    let out = match routed {
+        Ok(matched) => Ok(matched),
+        Err((caller,device,request)) => Err((expected,caller,device,request)),
+    };
+    proof { assert(suffix.ensures((&selected.2,),canonical)); }
+    out
+}
+
 /// Move the topic and the selected management context into one dispatch task.
 pub(super) fn handoff_dispatch<K, T, C, D, R, H, Start>(
     kernel: K, topic: T, selected: (C,D,R), start: Start,
