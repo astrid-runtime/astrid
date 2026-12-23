@@ -537,6 +537,39 @@ fn retry_restarted_listener_cleanup<E,First,Endpoint,Prepare,Manifest,Root>(
     crate::mount_retirement::rollback_mount_paths(paths.0,paths.1,endpoint,prepare,manifest,root)
 }
 
+/// Other preparations cannot replace an outstanding issue. Once the owning
+/// issue releases its slot, the unrelated entries are exactly as before.
+#[verifier::spinoff_prover]
+fn competing_restart_issue_preserves_owner(
+    pending:&mut std::collections::BTreeMap<u128,crate::mount_reservation::Reservation<u64>>,
+    live:&HashMap<u128,u64>,id:u128,owner:u64,competitor:u64,
+) -> (out:(bool,bool))
+    requires vstd::std_specs::btree::btree_map_inv(old(pending)), hash_map_inv(live),
+        vstd::laws_cmp::obeys_cmp::<u128>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u128>(),
+        !old(pending)@.contains_key(id),!live@.contains_key(id),
+    ensures vstd::std_specs::btree::btree_map_inv(final(pending)),
+        final(pending)@ == old(pending)@, out == (true,false),
+{
+    let vacant = |key:&u128| -> (present:bool)
+        requires *key == id,
+        ensures !present,
+    { live.contains_key(key) };
+    let first = crate::mount_reservation::reserve_pending_mount(pending,id,owner,vacant);
+    assert(first) by {
+        if !first {
+            let key = choose|key:&u128| *key == id && #[trigger] vacant.ensures((key,),true);
+            assert(vacant.ensures((key,),true));
+        }
+    }
+    let second = crate::mount_reservation::reserve_pending_mount(
+        pending,id,competitor,|_:&u128| false,
+    );
+    assert(!second);
+    assert(pending@.get(id) == Some(crate::mount_reservation::Reservation::Preparing(owner)));
+    crate::mount_reservation::release_pending_mount(pending,&id);
+    (first,second)
+}
+
 /// Feed a rooted advancing CAS into publication using the exact accepted successor.
 fn publish_acknowledged_restart_reservation<E: Copy, Publish>(
     live: &mut HashMap<u128, u64>, retired: u128, retired_sequence: u64,

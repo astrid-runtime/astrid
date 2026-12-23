@@ -229,6 +229,15 @@ def defects():
             ),
         ),
         (
+            "competing mount issue ignores the pending slot",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/reservation.rs"),
+            lambda text: replace_once(
+                text,
+                "    let admitted = mount_id_available(key, occupied, live);",
+                "    let admitted = mount_id_available(key, false, live);",
+            ),
+        ),
+        (
             "replacement issue drops without releasing its pending slot",
             Path("verification/hosted_mount_restart_lookup.rs"),
             lambda text: replace_once(
