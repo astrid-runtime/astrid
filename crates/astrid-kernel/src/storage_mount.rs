@@ -938,9 +938,10 @@ fn rollback_private_listener(listener: LocalListener, resource_path: &Path, call
     );
 }
 
-type MountRollbackOutcomes = (io::Result<()>, Option<(io::Result<()>, io::Result<()>)>);
-
-fn attempt_mount_rollback(resource_path: &Path, callback_path: &Path) -> MountRollbackOutcomes {
+fn attempt_mount_rollback(
+    resource_path: &Path,
+    callback_path: &Path,
+) -> lease_authority::retirement::MountRollbackOutcomes<io::Error> {
     let prepare = cfg_select! {
         windows => |root: &Path| {
             if let Err(error) = astrid_core::platform_fs::retire_private_file_transaction_lock(root) {

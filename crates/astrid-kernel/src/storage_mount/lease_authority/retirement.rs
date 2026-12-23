@@ -936,13 +936,15 @@ pub(crate) fn start_connection<K, L, S, P, T, Match, Start, Refuse>(
     }
 }
 
+pub(crate) type MountRollbackOutcomes<E> = (Result<(),E>,Option<(Result<(),E>,Result<(),E>)>);
+
 /// Attempt endpoint cleanup, then remove the manifest and mount directory
 /// only after the directory is ready. Keep trying the directory after a
 /// manifest removal error because the manifest may already be absent.
 pub(crate) fn rollback_mount_paths<P, E, Endpoint, Prepare, Manifest, Root>(
     root: P, endpoint: P, remove_endpoint: Endpoint, prepare: Prepare,
     remove_manifest: Manifest, remove_root: Root,
-) -> (out:(Result<(),E>,Option<(Result<(),E>,Result<(),E>)>))
+) -> (out:MountRollbackOutcomes<E>)
     where Endpoint: FnOnce(P) -> Result<(), E>, Prepare: FnOnce(P) -> bool,
         Manifest: FnOnce(P) -> Result<(), E>, Root: FnOnce(P) -> Result<(), E>,
         P: Copy,
