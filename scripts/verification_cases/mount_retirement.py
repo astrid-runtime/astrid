@@ -528,6 +528,15 @@ def defects():
             ),
         ),
         (
+            "native management takes the active chat turn owner",
+            Path("crates/astrid-uplink/src/native/transport_identity.rs"),
+            lambda text: replace_once(
+                text,
+                "    else if chat_input { turn().unwrap_or(connection) }",
+                "    else if true { turn().unwrap_or(connection) }",
+            ),
+        ),
+        (
             "paired native drain uses the current gate for both roles",
             Path("crates/astrid-kernel/src/runtime_work/state.rs"),
             lambda text: replace_once(

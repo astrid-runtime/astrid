@@ -617,13 +617,12 @@ async fn process_validated_inbound(
     // their replies must retain the connection owner throughout that interval.
     let topic = message.topic.as_str();
     let turn_scoped = topic == routing::CHAT_REQUEST_TOPIC;
-    let request_owner = if let Some(reply) = human_reply.as_ref() {
-        reply.owner
-    } else if turn_scoped {
-        receiver.turn_owner().unwrap_or(identity.request_owner)
-    } else {
-        identity.request_owner
-    };
+    let request_owner = transport_identity::ingress_request_owner(
+        identity.request_owner,
+        human_reply.as_ref().map(|reply| reply.owner),
+        turn_scoped,
+        || receiver.turn_owner(),
+    );
     let forwarding =
         publish_trusted_ingress(event_bus, identity, request_owner, message, device_session);
     let forwarding = if cancelled_session.is_some() {

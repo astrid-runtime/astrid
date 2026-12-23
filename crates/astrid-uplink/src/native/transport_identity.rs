@@ -26,6 +26,23 @@ pub(super) fn serve_with_session<'a, S, I, D, P, R, Serve>(
     serve(stream, permit, identity, session)
 }
 
+/// Select the reply owner appropriate to the admitted request.
+pub(super) fn ingress_request_owner<O: Copy>(
+    connection: O, human_reply: Option<O>, chat_input: bool, turn: impl FnOnce() -> Option<O>,
+) -> (owner: O)
+    requires human_reply.is_none() && chat_input ==> turn.requires(()),
+    ensures match human_reply {
+        Some(reply) => owner == reply,
+        None if !chat_input => owner == connection,
+        None => exists|active: Option<O>| #[trigger] turn.ensures((), active)
+            && owner == active.unwrap_or(connection),
+    },
+{
+    if let Some(reply) = human_reply { reply }
+    else if chat_input { turn().unwrap_or(connection) }
+    else { connection }
+}
+
 /// Associate the client request with the provenance selected by the host.
 pub(super) fn bind_ingress<'a, Request, Session, Provenance, Stamp>(
     request: Request, session: &'a Session, stamp: Stamp,

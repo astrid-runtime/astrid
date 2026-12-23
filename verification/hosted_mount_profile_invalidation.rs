@@ -835,7 +835,11 @@ pub(super) fn route_retired_mount_event<'a>(
             // The modeled route retains the borrowed alias represented by
             // the owned string stored in the native envelope.
             assert(alias matches Some(name) && name@ == selected.4@);
-            (selected.0,uid,key,generation,selected.4,selected.5)
+            let owner = crate::native_transport_identity::ingress_request_owner(
+                selected.5, None, false, || Some(Some(0)),
+            );
+            assert(owner == selected.5);
+            (selected.0,uid,key,generation,selected.4,owner)
         },
     );
     if !reserved.reserved { return Err(wrong_route); }
