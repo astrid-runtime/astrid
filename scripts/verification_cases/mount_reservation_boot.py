@@ -139,6 +139,15 @@ def defects():
             ),
         ),
         (
+            "restart listener rollback drops the prepared endpoint",
+            Path("verification/hosted_mount_restart_lookup.rs"),
+            lambda text: replace_once(
+                text,
+                "        crate::mount_retirement::close_before_release(listener,paths,close,cleanup);",
+                "        crate::mount_retirement::close_before_release(listener,(paths.0,paths.0),close,cleanup);",
+            ),
+        ),
+        (
             "startup watermark samples the guarded root for a different owner",
             Path("verification/hosted_mount_startup_watermark.rs"),
             lambda text: replace_once(

@@ -458,6 +458,54 @@ fn prepare_and_install_restarted_listener<Insert,Start>(
     if installed.is_ok() { (closed,Ok(id)) } else { (closed,Err(candidate.2)) }
 }
 
+/// A prepared replacement that fails the restart publication gates passes
+/// its actual listener to close, then releases the exact prepared paths.
+#[verifier::spinoff_prover]
+fn publish_or_rollback_restarted_listener<Close,Cleanup>(
+    pending:std::collections::BTreeMap<u128,crate::mount_reservation::Reservation<u64>>,
+    live:&HashMap<u128,u64>, retired:u128, retired_sequence:u64,
+    observed:(u64,u64),committed:Option<(u64,u64)>,
+    requester:u64,candidate:(u128,u64,u64),
+    registries:(u64,u64,u64),selected_channels:(u64,u64),offered_channels:(u64,u64),
+    paths:(u64,u64),rejected:u8,close:Close,cleanup:Cleanup,
+) -> (out:Result<u128,u8>)
+    where Close:FnOnce(u64)->u64, Cleanup:FnOnce((u64,u64),u64),
+    requires vstd::std_specs::btree::btree_map_inv(&pending),hash_map_inv(live),
+        vstd::laws_cmp::obeys_cmp::<u128>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u128>(),
+        observed.0 < (1u64 << 58), retired_sequence <= observed.1,
+        !pending@.contains_key(retired),
+        (retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62) == retired_sequence as u128,
+        close.requires((candidate.2,)),
+        forall|receipt:u64| #[trigger] close.ensures((candidate.2,),receipt)
+            ==> cleanup.requires((paths,receipt)),
+    ensures out matches Ok(id) ==> id == candidate.0 && id != retired
+            && selected_channels == offered_channels && registries.0 == registries.1
+            && registries.1 == registries.2,
+        out.is_err() ==> out == Err(rejected) && exists|receipt:u64|
+            #[trigger] close.ensures((candidate.2,),receipt) && cleanup.ensures((paths,receipt),()),
+{
+    let install = |listener:u64| -> (out:Result<(),u64>)
+        requires listener == candidate.2,
+        ensures out.is_err() ==> out == Err(listener),
+            out.is_ok() ==> candidate.0 != retired && selected_channels == offered_channels
+                && registries.0 == registries.1 && registries.1 == registries.2,
+    {
+        let (_,installed) = prepare_and_install_restarted_listener(
+            pending,live,retired,retired_sequence,observed,committed,requester,candidate,
+            registries,selected_channels,offered_channels,|_| {},|_| {},
+        );
+        match installed { Ok(_) => Ok(()), Err(_) => Err(listener) }
+    };
+    let rollback = |listener:u64|
+        requires listener == candidate.2,
+        ensures exists|receipt:u64| #[trigger] close.ensures((candidate.2,),receipt)
+            && cleanup.ensures((paths,receipt),()),
+    {
+        crate::mount_retirement::close_before_release(listener,paths,close,cleanup);
+    };
+    crate::mount_reservation::publish_prepared(Ok((candidate.2,candidate.0)),install,rejected,rollback)
+}
+
 /// Feed a rooted advancing CAS into publication using the exact accepted successor.
 fn publish_acknowledged_restart_reservation<E: Copy, Publish>(
     live: &mut HashMap<u128, u64>, retired: u128, retired_sequence: u64,
