@@ -276,10 +276,12 @@ pub(super) fn project<P:Ord>(history:&BTreeMap<P,(RootState,u64)>,roots:BTreeMap
     }
 }
 
+type RecoveredRoots<P> = (BTreeMap<P,RootState>,BTreeSet<ObjectId>);
+
 /// Validate the owning closures before admitting the recovered root map.
 pub(super) fn admit_recovered<P:Ord>(
     history:&BTreeMap<P,(RootState,u64)>,table:&BTreeMap<ObjectId,ObjectRecord>,candidate:BTreeMap<P,RootState>,
-) -> (out:Result<Option<(BTreeMap<P,RootState>,BTreeSet<ObjectId>)>,Failure>)
+) -> (out:Result<Option<RecoveredRoots<P>>,Failure>)
     requires btree_map_inv(history),btree_map_inv(&candidate),
         obeys_cmp::<P>(),obeys_cmp_concrete_eq::<P>(),load::Preload(table).valid(),
     ensures match out {
