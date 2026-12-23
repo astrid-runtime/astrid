@@ -54,6 +54,18 @@ impl<B> Projection<B> {
     { match self.head { Some(h) => h.same(&id),None => false } }
 }
 
+/// Rebind a retained projection only to the recovered component it describes.
+pub(super) fn matches_handoff_head<B>(
+    projection: &Projection<B>, live_head: Option<ObjectId>,
+) -> (matches: bool)
+    ensures matches == (projection.head == live_head),
+{
+    match live_head {
+        Some(head) => projection.matches(head),
+        None => projection.head.is_none(),
+    }
+}
+
 impl<B:Copy> Projection<B> {
     pub(super) fn snapshot(&self) -> (out:Self)
         ensures out == *self,

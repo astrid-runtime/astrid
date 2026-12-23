@@ -323,6 +323,32 @@ fn startup_watermark_after_memo_publication<Read>(
     )
 }
 
+/// The retained owner projection can seed the destination only when it
+/// describes the recovered component and carries its matching certificate.
+fn rebind_checkpoint_projection(
+    table:&mut std::collections::BTreeMap<u64,crate::memo_projection::Projection<u64>>,
+    owner:u64, live_head:Option<ObjectId>,
+    projection:crate::memo_projection::Projection<u64>,
+    tree:Option<ObjectId>, certificate:u64,
+) -> (accepted:bool)
+    requires vstd::std_specs::btree::btree_map_inv(old(table)),
+        vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+    ensures vstd::std_specs::btree::btree_map_inv(final(table)),
+        accepted == (projection.head == live_head
+            && projection.tree == tree && projection.boundary == Some(certificate)),
+        final(table)@ == if accepted { old(table)@.insert(owner,projection) } else { old(table)@ },
+{
+    use crate::memo_projection;
+    if !memo_projection::accepts_checkpoint(
+        &projection,Some((tree,certificate)),
+        |left:&u64,right:&u64| -> (out:bool) ensures out == (*left == *right), { *left == *right },
+    ) || !memo_projection::matches_handoff_head(&projection,live_head) {
+        return false;
+    }
+    memo_projection::install(table,owner,projection);
+    true
+}
+
 /// An eviction after publication removes the memo and fences a late retry,
 /// even if both root samples still return the same committed System root.
 fn startup_after_identity_memo_purge(

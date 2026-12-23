@@ -94,6 +94,15 @@ def defects():
             ),
         ),
         (
+            "memo handoff admits an unrelated recovered component",
+            Path("verification/hosted_checkpoint_record.rs"),
+            lambda text: replace_once(
+                text,
+                "    ) || !memo_projection::matches_handoff_head(&projection,live_head) {",
+                "    ) {",
+            ),
+        ),
+        (
             "startup watermark samples the guarded root for a different owner",
             Path("verification/hosted_mount_startup_watermark.rs"),
             lambda text: replace_once(

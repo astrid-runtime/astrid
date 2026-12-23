@@ -18,10 +18,11 @@ impl<P: Clone + Ord> KvValidationCache<P> {
     fn snapshot_owner(&self, owner: &P) -> Option<(Projection, TreeValidation)> {
         let projection = self.projections.lock().get(owner).cloned()?;
         let tree = self.trees.lock().get(owner).copied()?;
-        if tree.root() != projection.tree
-            || projection.boundary != Some(tree.certificate())
-            || !tree.certificate().matches_tree(projection.tree)
-        {
+        if !super::memo_projection::accepts_checkpoint(
+            &projection,
+            Some((tree.root(), tree.certificate())),
+            |left, right| left == right,
+        ) {
             return None;
         }
         Some((projection, tree))
@@ -36,29 +37,28 @@ impl<P: Clone + Ord> KvValidationCache<P> {
         tree: TreeValidation,
         epoch: super::MemoEpoch,
     ) -> bool {
-        if tree.root() != projection.tree
-            || projection.boundary != Some(tree.certificate())
-            || !tree.certificate().matches_tree(projection.tree)
-        {
+        if !super::memo_projection::accepts_checkpoint(
+            &projection,
+            Some((tree.root(), tree.certificate())),
+            |left, right| left == right,
+        ) {
             return false;
         }
         let Ok(live_root) = engine.current_kv_root(&owner) else {
             return false;
         };
-        match live_root {
-            None => {
-                if projection.head.is_some() || projection.tree.is_some() || tree.root().is_some() {
-                    return false;
-                }
-            },
+        let live_head = match live_root {
+            None if projection.tree.is_none() => None,
+            None => return false,
             Some(root) => {
                 let Ok(live_head) = live_kv_component_head(engine, &owner, root) else {
                     return false;
                 };
-                if projection.head != live_head {
-                    return false;
-                }
+                live_head
             },
+        };
+        if !super::memo_projection::matches_handoff_head(&projection, live_head) {
+            return false;
         }
         // Mirror publish_if_current lock order: projections, then trees.
         let mut projections = self.projections.lock();
