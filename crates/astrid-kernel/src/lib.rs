@@ -3670,7 +3670,7 @@ pub(crate) async fn test_kernel_with_home_and_limits(
     let (pending_mount_issues, storage_mounts) =
         storage_mount::new_mount_authority().expect("test kernel: fresh mount authority");
     #[cfg(any(unix, windows))]
-    let mount_startup_watermark = storage_mount::capture_startup_watermark(Some(&principal_store))
+    let mount_startup_watermark = storage_mount::capture_startup_watermark(&principal_store)
         .await
         .expect("test kernel: read recovered mount watermark");
     let kernel = Arc::new(Kernel {

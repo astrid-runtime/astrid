@@ -22,11 +22,8 @@ pub(crate) struct StartupMountWatermark {
 
 #[cfg(any(unix, all(windows, test)))]
 pub(crate) async fn capture_startup_watermark(
-    store: Option<&astrid_storage::principal_state::RuntimePrincipalStore>,
+    store: &astrid_storage::principal_state::RuntimePrincipalStore,
 ) -> io::Result<Option<StartupMountWatermark>> {
-    let Some(store) = store else {
-        return Ok(None);
-    };
     let (root, watermark) = store
         .startup_mount_watermark()
         .await

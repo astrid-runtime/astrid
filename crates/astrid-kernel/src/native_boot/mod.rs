@@ -9,9 +9,24 @@ use astrid_core::dirs::AstridHome;
 use astrid_storage::{KvQuotaResolver, PrincipalDirectory, RuntimePrincipalStore, StateOwner};
 
 use crate::legacy_migration_barrier::{self, StartupLayout};
+use crate::storage_mount::{self, StartupMountWatermark};
 
 type RecoveredNativeBoot =
     recovered_store::InspectedRecovery<RuntimePrincipalStore, std::fs::File, AstridHome>;
+
+type ObservedNativeBoot = recovered_store::ObservedRecovery<
+    RuntimePrincipalStore,
+    std::fs::File,
+    AstridHome,
+    Option<StartupMountWatermark>,
+>;
+
+impl RecoveredNativeBoot {
+    async fn observe_mount_watermark(self) -> io::Result<ObservedNativeBoot> {
+        let watermark = storage_mount::capture_startup_watermark(self.store()).await;
+        self.with_observation(watermark)
+    }
+}
 
 /// Home-bound singleton custody retained through recovery and assembly.
 struct NativeBootAdmission {

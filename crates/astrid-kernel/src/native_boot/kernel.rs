@@ -1,6 +1,6 @@
 //! Native resource acquisition feeding the single portable composition path.
 use crate::{Kernel, KernelResources, load_or_generate_runtime_key, open_audit_log};
-use crate::{native_boot, socket, storage_mount};
+use crate::{native_boot, socket};
 use astrid_capsule::profile_cache::PrincipalProfileCache;
 use astrid_core::{
     SessionId,
@@ -116,9 +116,7 @@ impl Kernel {
         let (boot, layout_origin) = boot_admission
             .open(quota, principal_directory.clone())
             .await?;
-        let mount_startup_watermark =
-            storage_mount::capture_startup_watermark(Some(boot.store())).await;
-        let boot = boot.with_observation(mount_startup_watermark)?;
+        let boot = boot.observe_mount_watermark().await?;
         let kv = boot.store().kv();
         // TODO: clear ephemeral keys (e: prefix) on boot when the key
         // lifecycle tier convention is established.
