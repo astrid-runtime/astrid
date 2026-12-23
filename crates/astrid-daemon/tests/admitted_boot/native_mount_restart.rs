@@ -125,6 +125,24 @@ fn shipped_daemon_rejects_a_revoked_mount_at_first_ingress_after_restart() {
     }
 }
 
+fn assert_next_mount_id(previous: StorageMountId, fresh: StorageMountId) {
+    let (namespace, sequence) = mount_id_parts(previous);
+    assert_eq!(
+        mount_id_parts(fresh),
+        (namespace, sequence.checked_add(1).unwrap())
+    );
+}
+
+fn mount_id_parts(id: StorageMountId) -> (u64, u64) {
+    let raw = id.as_uuid().as_u128();
+    assert_eq!((raw >> 76) & 0xf, 8);
+    assert_eq!((raw >> 62) & 3, 2);
+    (
+        u64::try_from(((raw >> 80) << 10) | ((raw >> 66) & 0x3ff)).unwrap(),
+        u64::try_from((raw & 0x3fff_ffff_ffff_ffff) | (((raw >> 64) & 3) << 62)).unwrap(),
+    )
+}
+
 async fn request_native_mount_envelope(
     socket: &mut SocketClient,
     owner: &PrincipalId,
@@ -306,7 +324,7 @@ async fn mount_client_child() {
             std::fs::remove_file(lease_path).unwrap();
             assert_retired_mount_is_missing(&mut client, previous.mount_id).await;
             let fresh = issue_mount(&mut client, owner).await;
-            assert_ne!(fresh.mount_id, previous.mount_id);
+            assert_next_mount_id(previous.mount_id, fresh.mount_id);
             assert!(matches!(
                 callback(&fresh, &fresh.lease_token, Operation::Read {
                     path: CHECKPOINT_FILE.to_owned(),
@@ -340,7 +358,7 @@ async fn reopen_and_replace_mount(client: &mut AdminClient, owner: PrincipalId, 
     assert_native_retired_mount_envelopes(&owner, mount_id).await;
     assert_retired_mount_is_missing(client, mount_id).await;
     let fresh = issue_mount(client, owner).await;
-    assert_ne!(fresh.mount_id, mount_id);
+    assert_next_mount_id(mount_id, fresh.mount_id);
     assert_ne!(fresh.callback_path, retired.callback_path);
     assert!(matches!(
         local_transport::connect_outcome(&retired.callback_path)
