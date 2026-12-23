@@ -482,6 +482,15 @@ def defects():
             ),
         ),
         (
+            "listener joins an allocation after observing a completed task",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
+            lambda text: replace_once(
+                text,
+                "Some(_) => Err(source),",
+                "Some(_) => Ok(Self { source }),",
+            ),
+        ),
+        (
             "paired native drain uses the current gate for both roles",
             Path("crates/astrid-kernel/src/runtime_work/state.rs"),
             lambda text: replace_once(

@@ -41,25 +41,29 @@ pub(crate) fn match_sync_backing<B, E, Match>(
 
 /// Witness exhaustion only when the join set reports that it has no tasks.
 #[cfg(any(unix,windows,verus_keep_ghost))]
-pub(crate) struct JoinedConnections { _private: () }
+pub(crate) struct JoinedConnections<S> { source: S }
 
 #[cfg(any(unix,windows,verus_keep_ghost))]
-impl JoinedConnections {
-    pub(crate) fn observe<T>(next:Option<&T>) -> (out:Option<Self>)
-        ensures out.is_some() == next.is_none(),
+impl<S> JoinedConnections<S> {
+    pub(crate) closed spec fn joined_source(&self) -> S { self.source }
+
+    pub(crate) fn observe<T>(source: S, next: Option<&T>) -> (out: Result<Self, S>)
+        ensures match out {
+            Ok(joined) => next.is_none() && joined.joined_source() == source,
+            Err(pending) => next.is_some() && pending == source,
+        },
     {
         match next {
-            Some(_) => None,
-            None => Some(Self {_private:()}),
+            Some(_) => Err(source),
+            None => Ok(Self { source }),
         }
     }
 
-    pub(crate) fn close_listener<L,R,Close:FnOnce(L)->R>(self,listener:L,close:Close) -> (out:R)
-        requires close.requires((listener,)),
-        ensures close.ensures((listener,),out),
+    pub(crate) fn close_listener<L,R,Close:FnOnce(S,L)->R>(self,listener:L,close:Close) -> (out:R)
+        requires close.requires((self.joined_source(),listener)),
+        ensures close.ensures((self.joined_source(),listener),out),
     {
-        let Self {_private:()} = self;
-        close(listener)
+        close(self.source,listener)
     }
 }
 
