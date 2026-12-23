@@ -590,6 +590,15 @@ async fn revoke_router_publishes_correlated_cleanup_failure_and_retry() {
         StorageProviderAccessV1::ReadOnly,
     )
     .await;
+    let other = issue(
+        &kernel,
+        root.path(),
+        true,
+        StorageProviderAccessV1::ReadOnly,
+    )
+    .await;
+    let selected = kernel.storage_mounts.observe(&lease.mount_id).unwrap();
+    let unrelated = kernel.storage_mounts.observe(&other.mount_id).unwrap();
     let retained = lease.resource_path.join("retained");
     std::fs::write(&retained, b"keep").unwrap();
 
@@ -602,7 +611,10 @@ async fn revoke_router_publishes_correlated_cleanup_failure_and_retry() {
         if message.starts_with("clean up storage mount ")),
         "{failed:?}"
     );
-    assert!(kernel.storage_mounts.contains_key(&lease.mount_id));
+    let retained_lease = kernel.storage_mounts.observe(&lease.mount_id).unwrap();
+    assert!(Arc::ptr_eq(&retained_lease, &selected));
+    assert!(!retained_lease.is_live());
+    assert_live_mount_management(&kernel, other.mount_id).await;
     assert_eq!(std::fs::read(&retained).unwrap(), b"keep");
 
     std::fs::remove_file(retained).unwrap();
@@ -613,6 +625,15 @@ async fn revoke_router_publishes_correlated_cleanup_failure_and_retry() {
         "{retried:?}"
     );
     assert!(!kernel.storage_mounts.contains_key(&lease.mount_id));
+    assert!(!lease.resource_path.exists());
+    assert_stale_mount_management(&kernel, lease.mount_id).await;
+    let live = kernel.storage_mounts.observe(&other.mount_id).unwrap();
+    assert!(Arc::ptr_eq(&live, &unrelated));
+    assert!(live.is_live());
+    assert_mount_sync_through_router(&kernel, other.mount_id).await;
+    revoke_lease(&kernel, &PrincipalId::default(), true, other.mount_id)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
