@@ -4,6 +4,18 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Hand off the accepted stream and its admission permit with the serving runtime.
+pub(super) fn handoff_connection<R, S, P, H, Start>(
+    runtime: R, stream: S, permit: P, start: Start,
+) -> (out: H)
+    where Start: FnOnce(R, S, P) -> H,
+    requires start.requires((runtime, stream, permit)),
+    ensures start.ensures((runtime, stream, permit), out),
+{
+    start(runtime, stream, permit)
+}
+
+
 /// Associate the client request with the provenance selected by the host.
 pub(super) fn bind_ingress<'a, Request, Session, Provenance, Stamp>(
     request: Request, session: &'a Session, stamp: Stamp,

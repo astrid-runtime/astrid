@@ -406,7 +406,13 @@ impl NativeUplink {
                     continue;
                 },
             };
-            connections.spawn(Arc::clone(&runtime).handle(stream, permit));
+            let connection = transport_identity::handoff_connection(
+                Arc::clone(&runtime),
+                stream,
+                permit,
+                ConnectionRuntime::handle,
+            );
+            connections.spawn(connection);
             while let Some(result) = connections.try_join_next() {
                 if let Err(error) = result {
                     tracing::warn!(%error, "native local uplink connection task failed");

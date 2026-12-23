@@ -509,6 +509,16 @@ def defects():
             ),
         ),
         (
+            "native connection handoff weakens the selected runtime contract",
+            Path("crates/astrid-uplink/src/native/transport_identity.rs"),
+            lambda text: replace_once(
+                text,
+                "    ensures start.ensures((runtime, stream, permit), out),",
+                "    ensures true,",
+            ),
+            Path("verification/hosted_mount_registry.rs"),
+        ),
+        (
             "paired native drain uses the current gate for both roles",
             Path("crates/astrid-kernel/src/runtime_work/state.rs"),
             lambda text: replace_once(

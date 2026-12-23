@@ -925,6 +925,14 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
             ) else { return Err(wrong_route); };
             assert(stamp == session && delivered == sequence);
             if mount_id != *old_id { return Err(wrong_route); }
+            let (selected, stamp, delivered) = crate::native_transport_identity::handoff_connection(
+                selected, stamp, delivered,
+                |runtime: RecoveredAuthority, stream: RestartSession<'_>, permit: u64|
+                    -> (out: (RecoveredAuthority, RestartSession<'_>, u64))
+                    ensures out == (runtime, stream, permit),
+                { (runtime, stream, permit) },
+            );
+            assert(selected == installed && stamp == session && delivered == sequence);
             admit_restart_mount(stamp,admission)?;
             let (watermark,entry) = first_lookup_on_fresh_authority(selected,&mount_id)?;
             let handler_result = hosted_mount_profile_invalidation::refuse_decoded_mount(operation,Ok(entry),admission.denied);
