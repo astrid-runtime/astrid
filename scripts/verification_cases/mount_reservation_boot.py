@@ -148,8 +148,8 @@ def defects():
             Path("verification/hosted_mount_registry.rs"),
             lambda text: replace_once(
                 text,
-                "    let authority = install_fresh_mount_authority(custody,watermark)?;",
-                "    let authority = install_fresh_mount_authority(custody,None)?;",
+                "    let authority = install_fresh_mount_authority(held,watermark)?;",
+                "    let authority = install_fresh_mount_authority(held,None)?;",
             ),
         ),
         (

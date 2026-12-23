@@ -881,10 +881,13 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
     // recovered System root. Fresh, unenrolled boot is a separate case.
     store.roots.get(&system).ok_or(252u8)?;
     let sample = startup_watermark::boot_watermark_from_captured_owner_point(system,store,capture,root,read);
-    let (_,_,endpoint,watermark) = inspected.with_observation(sample)?.bind(
+    let (bound_store,held,endpoint,watermark) = inspected.with_observation(sample)?.bind(
         |_: &u64| -> (out: Result<u64,u8>) ensures out == listener, {listener},
     )?;
-    let authority = install_fresh_mount_authority(custody,watermark)?;
+    assert(bound_store == *store);
+    assert(held == custody);
+    assert(startup_watermark::recovered_watermark_at(system,&bound_store,watermark,capture,root,read));
+    let authority = install_fresh_mount_authority(held,watermark)?;
     let ghost installed = authority;
     let boot = crate::hosted_mount_boot_recovery::claim_listener_after_mount_boot(
         Ok(authority),claimed,Some(endpoint),no_listener,
