@@ -321,6 +321,46 @@ fn install_restart_listener_after_reservation<Insert,Start>(
     out
 }
 
+/// Exhibit one accepted replacement using the retry loop and production
+/// publication gates. Zero constructors or unconditional refusal cannot
+/// satisfy this witness.
+#[verifier::spinoff_prover]
+fn witness_replacement_listener_after_restart() -> (replacement:u128)
+    ensures (replacement & 0x3fff_ffff_ffff_ffff)
+            | (((replacement >> 64) & 3) << 62)==42u128,
+        (((replacement >> 80) << 10) | ((replacement >> 66) & 0x3ff))==7u128,
+{
+    use crate::mount_reservation::Reservation;
+    use std::collections::BTreeMap;
+
+    let boot=(7u64,41u64);
+    let attempts=vec![(boot,true)];
+    let attempts=attempts.as_slice();
+    assert(attempts@ =~= seq![(boot,true)]);
+    assert(7u64<(1u64<<58)) by (bit_vector);
+    let retired=crate::mount_watermark_codec::mount_namespaced_uuid(41,7);
+    let reserved=crate::hosted_mount_generation::reserve_mount_above_boot_floor_after_retries(
+        boot,attempts,
+    );
+    assert(reserved.is_some());
+    let Some((replacement,_,_))=reserved else { assert(false); return 0 };
+    assert(replacement!=retired);
+    let mut pending=BTreeMap::new();
+    let requester=11u64;
+    let _=pending.insert(replacement,Reservation::Preparing(requester));
+    let allocation=17u64;
+    let candidate=(replacement,requester,allocation);
+    let (closed,started)=install_restart_listener_from_pending_map(
+        Ok(Some(replacement)),replacement,requester,candidate,pending,3,3,3,true,true,
+        |_:&(u128,u64,u64)| {},
+        |_:(u128,u64,u64)| {},
+    );
+    assert(started.is_ok());
+    assert(closed@.get(replacement)==Some(Reservation::Closed));
+    assert(!closed@.contains_key(retired));
+    replacement
+}
+
 /// Feed a rooted advancing CAS into publication using the exact accepted successor.
 fn publish_acknowledged_restart_reservation<E: Copy, Publish>(
     live: &mut HashMap<u128, u64>, retired: u128, retired_sequence: u64,

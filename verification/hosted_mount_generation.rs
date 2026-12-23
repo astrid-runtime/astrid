@@ -717,7 +717,10 @@ impl RecoveredMountFloor {
 pub(super) fn reserve_mount_above_boot_floor_after_retries(
     boot: (u64, u64), attempts: &[((u64, u64), bool)],
 ) -> (issued: Option<(u128, usize, u64)>)
-    ensures issued matches Some((id, index, successor)) ==> {
+    ensures
+        attempts.len()==1 && attempts@[0]==(boot,true)
+            && boot.0<(1u64<<58) && boot.1<u64::MAX ==> issued.is_some(),
+        issued matches Some((id, index, successor)) ==> {
         &&& index < attempts.len()
         &&& attempts@[index as int].1
         &&& attempts@[index as int].0.0 == boot.0
@@ -733,11 +736,18 @@ pub(super) fn reserve_mount_above_boot_floor_after_retries(
     use crate::mount_watermark_codec::{
         advance_mount_floor, mount_namespaced_uuid, resolve_mount_reservation, MountWatermarkCommit,
     };
+    let ghost single_commit=attempts.len()==1 && attempts@[0]==(boot,true)
+        && boot.0<(1u64<<58) && boot.1<u64::MAX;
     let mut floor = boot;
     let mut index = 0usize;
     while index < attempts.len()
         invariant
             index <= attempts.len(), floor.0 == boot.0, floor.1 >= boot.1,
+            single_commit==(
+                attempts.len()==1 && attempts@[0]==(boot,true)
+                    && boot.0<(1u64<<58) && boot.1<u64::MAX
+            ),
+            single_commit ==> index==0 && floor==boot,
             index > 0 ==> floor == attempts@[index as int - 1].0,
             forall|i: int| 0 <= i < index ==> !attempts@[i].1 && attempts@[i].0.1 < u64::MAX,
         decreases attempts.len() - index,
