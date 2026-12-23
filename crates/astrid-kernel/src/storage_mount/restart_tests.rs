@@ -184,7 +184,7 @@ async fn reserve_without_publishing(kernel: &Kernel, root: &Path, retired: Stora
     assert!(kernel.pending_mount_issues.lock().is_empty());
     std::fs::write(root.join("reserved-id"), reserved.to_string()).unwrap();
     let store = kernel.principal_store.as_ref().unwrap();
-    let (system_root, watermark) = store.startup_mount_watermark().await.unwrap();
+    let (system_root, watermark) = store.live_mount_watermark_for_test().await.unwrap();
     let system_root = system_root.unwrap();
     let watermark = watermark.unwrap();
     std::fs::write(
@@ -918,6 +918,10 @@ async fn restart_retains_committed_mount_reservation_without_a_published_lease()
     )
     .await;
     assert_ne!(replacement.mount_id, reserved);
+    let replacement_bits = replacement.mount_id.as_uuid().as_u128();
+    let replacement_sequence =
+        (replacement_bits & 0x3fff_ffff_ffff_ffff) | (((replacement_bits >> 64) & 3) << 62);
+    assert_eq!(replacement_sequence, reserved_sequence + 1);
     assert_replacement_mount_registration(&kernel, &retired, &replacement, recovered).await;
 }
 
