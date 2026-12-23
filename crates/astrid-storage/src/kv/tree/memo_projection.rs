@@ -66,6 +66,41 @@ pub(super) fn matches_handoff_head<B>(
     }
 }
 
+pub(super) struct HandoffRefused;
+
+/// Keep the exact sampled root with the component read from its owner graph.
+pub(super) fn observe_handoff_root<P, B, E, Sample, Head>(
+    owner: &P, projection: &Projection<B>, sample: Sample, head: Head,
+) -> (out: Result<Option<super::RootState>, HandoffRefused>)
+    where Sample: FnOnce(&P) -> Result<Option<super::RootState>, E>,
+        Head: FnOnce(&P, super::RootState) -> Result<Option<ObjectId>, E>,
+    requires sample.requires((owner,)),
+        forall|root: super::RootState| #[trigger] sample.ensures((owner,), Ok(Some(root)))
+            ==> head.requires((owner, root)),
+    ensures match out {
+        Ok(None) => sample.ensures((owner,), Ok(None))
+            && projection.head.is_none() && projection.tree.is_none(),
+        Ok(Some(root)) => sample.ensures((owner,), Ok(Some(root)))
+            && head.ensures((owner, root), Ok(projection.head)),
+        Err(_) => true,
+    },
+{
+    let Ok(sampled) = sample(owner) else { return Err(HandoffRefused); };
+    let live_head = match sampled {
+        None if projection.tree.is_none() => None,
+        None => return Err(HandoffRefused),
+        Some(root) => {
+            let Ok(component) = head(owner, root) else { return Err(HandoffRefused); };
+            component
+        },
+    };
+    if matches_handoff_head(projection, live_head) {
+        Ok(sampled)
+    } else {
+        Err(HandoffRefused)
+    }
+}
+
 impl<B:Copy> Projection<B> {
     pub(super) fn snapshot(&self) -> (out:Self)
         ensures out == *self,

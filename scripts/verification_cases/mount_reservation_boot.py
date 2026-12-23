@@ -95,11 +95,11 @@ def defects():
         ),
         (
             "memo handoff admits an unrelated recovered component",
-            Path("verification/hosted_checkpoint_record.rs"),
+            Path("crates/astrid-storage/src/kv/tree/memo_projection.rs"),
             lambda text: replace_once(
                 text,
-                "    ) || !memo_projection::matches_handoff_head(&projection,live_head) {",
-                "    ) {",
+                "    if matches_handoff_head(projection, live_head) {",
+                "    if true {",
             ),
         ),
         (

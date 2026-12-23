@@ -44,22 +44,14 @@ impl<P: Clone + Ord> KvValidationCache<P> {
         ) {
             return false;
         }
-        let Ok(live_root) = engine.current_kv_root(owner) else {
+        let Ok(live_root) = super::memo_projection::observe_handoff_root(
+            owner,
+            &projection,
+            |principal| engine.current_kv_root(principal).map_err(|_| ()),
+            |principal, root| live_kv_component_head(engine, principal, root).map_err(|_| ()),
+        ) else {
             return false;
         };
-        let live_head = match live_root {
-            None if projection.tree.is_none() => None,
-            None => return false,
-            Some(root) => {
-                let Ok(live_head) = live_kv_component_head(engine, owner, root) else {
-                    return false;
-                };
-                live_head
-            },
-        };
-        if !super::memo_projection::matches_handoff_head(&projection, live_head) {
-            return false;
-        }
         // Mirror publish_if_current lock order: projections, then trees.
         let mut projections = self.projections.lock();
         epoch.publish_if_current(

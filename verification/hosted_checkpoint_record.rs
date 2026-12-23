@@ -327,7 +327,8 @@ fn startup_watermark_after_memo_publication<Read>(
 /// describes the recovered component and carries its matching certificate.
 fn rebind_checkpoint_projection(
     table:&mut std::collections::BTreeMap<u64,crate::memo_projection::Projection<u64>>,
-    owner:u64, live_root:Option<crate::RootState>, live_head:Option<ObjectId>,
+    owner:u64, sampled_root:Result<Option<crate::RootState>,u8>,
+    graph_head:Result<Option<ObjectId>,u8>,
     projection:crate::memo_projection::Projection<u64>,
     tree:Option<ObjectId>, certificate:u64,
     captured_epoch:crate::memo_admission::MemoEpoch,
@@ -337,20 +338,36 @@ fn rebind_checkpoint_projection(
     requires vstd::std_specs::btree::btree_map_inv(old(table)),
         vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
     ensures vstd::std_specs::btree::btree_map_inv(final(table)),
-        accepted == (projection.head == live_head
-            && projection.tree == tree && projection.boundary == Some(certificate)
+        accepted ==> (projection.tree == tree && projection.boundary == Some(certificate)
             && captured_epoch.value() < u64::MAX
             && captured_epoch.value() == current_epoch.value()
-            && rechecked_root == Ok(live_root)),
+            && rechecked_root == sampled_root && match sampled_root {
+                Ok(Some(_)) => graph_head == Ok(projection.head),
+                Ok(None) => projection.head.is_none() && projection.tree.is_none(),
+                Err(_) => false,
+            }),
         final(table)@ == if accepted { old(table)@.insert(owner,projection) } else { old(table)@ },
 {
     use crate::memo_projection;
     if !memo_projection::accepts_checkpoint(
         &projection,Some((tree,certificate)),
         |left:&u64,right:&u64| -> (out:bool) ensures out == (*left == *right), { *left == *right },
-    ) || !memo_projection::matches_handoff_head(&projection,live_head) {
+    ) {
         return false;
     }
+    let Ok(live_root) = memo_projection::observe_handoff_root(
+        &owner,&projection,
+        |principal:&u64| -> (out:Result<Option<crate::RootState>,u8>)
+            requires *principal == owner,
+            ensures out == sampled_root,
+        { sampled_root },
+        |principal:&u64,root:crate::RootState| -> (out:Result<Option<ObjectId>,u8>)
+            requires *principal == owner, sampled_root == Ok(Some(root)),
+            ensures out == graph_head,
+        { graph_head },
+    ) else {
+        return false;
+    };
     let Some((selected,value)) = captured_epoch.publish_value_if_current(
         current_epoch,&owner,live_root,projection,
         |principal:&u64| -> (out:Result<Option<crate::RootState>,u8>)
