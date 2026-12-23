@@ -121,6 +121,15 @@ def defects():
             ),
         ),
         (
+            "mount preparation ignores the existing live slot",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/reservation.rs"),
+            lambda text: replace_once(
+                text,
+                "    let admitted = mount_id_available(key, occupied, live);",
+                "    let admitted = !occupied;",
+            ),
+        ),
+        (
             "startup watermark samples the guarded root for a different owner",
             Path("verification/hosted_mount_startup_watermark.rs"),
             lambda text: replace_once(

@@ -367,6 +367,45 @@ fn witness_replacement_listener_after_restart() -> (replacement:u128)
     replacement
 }
 
+/// Use the checked native pending insertion after a confirmed recovered-floor
+/// advance. A conflicting entry cannot replace either existing preparation.
+fn prepare_recovered_mount_issue(
+    pending:&mut std::collections::BTreeMap<u128,crate::mount_reservation::Reservation<u64>>,
+    observed:(u64,u64),committed:Option<(u64,u64)>,requester:u64,retired:u128,retired_sequence:u64,
+    live:&HashMap<u128,u64>,
+) -> (out:Option<u128>)
+    requires vstd::std_specs::btree::btree_map_inv(old(pending)), hash_map_inv(live),
+        vstd::laws_cmp::obeys_cmp::<u128>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u128>(),
+        observed.0 < (1u64 << 58), retired_sequence <= observed.1,
+        !old(pending)@.contains_key(retired),
+        (retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62) == retired_sequence as u128,
+    ensures vstd::std_specs::btree::btree_map_inv(final(pending)),
+        !final(pending)@.contains_key(retired),
+        final(pending)@ == match out {
+            Some(id) => old(pending)@.insert(id,crate::mount_reservation::Reservation::Preparing(requester)),
+            None => old(pending)@,
+        },
+        out matches Some(id) ==> id != retired && !live@.contains_key(id)
+            && !old(pending)@.contains_key(id),
+{
+    let Ok((namespace,sequence)) = crate::mount_watermark_codec::confirm_mount_reservation(observed,committed)
+    else { return None; };
+    let id = crate::mount_watermark_codec::mount_namespaced_uuid(sequence,namespace);
+    assert(id != retired);
+    let contains = |key:&u128| -> (present:bool)
+        requires *key == id,
+        ensures present == live@.contains_key(id),
+    { live.contains_key(key) };
+    let admitted = crate::mount_reservation::reserve_pending_mount(pending,id,requester,contains);
+    if admitted {
+        proof {
+            let observed = choose|key:&u128| *key == id && #[trigger] contains.ensures((key,),false);
+            assert(contains.ensures((observed,),false));
+        }
+        Some(id)
+    } else { None }
+}
+
 /// Feed a rooted advancing CAS into publication using the exact accepted successor.
 fn publish_acknowledged_restart_reservation<E: Copy, Publish>(
     live: &mut HashMap<u128, u64>, retired: u128, retired_sequence: u64,

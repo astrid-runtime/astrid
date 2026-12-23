@@ -70,6 +70,37 @@ pub(crate) fn mount_id_available<K, Live>(id: &K, pending: bool, live: Live)
     !pending && !live(id)
 }
 
+/// Install a preparation under the exact ID selected by the allocator.
+pub(crate) fn reserve_pending_mount<K: Ord + Copy, R, Live>(
+    pending: &mut std::collections::BTreeMap<K, Reservation<R>>, id: K, requester: R, live: Live,
+) -> (admitted: bool)
+    where Live: FnOnce(&K) -> bool,
+    requires vstd::std_specs::btree::btree_map_inv(old(pending)),
+        vstd::laws_cmp::obeys_cmp::<K>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<K>(),
+        !old(pending)@.contains_key(id) ==> forall|key: &K| *key == id ==> live.requires((key,)),
+    ensures vstd::std_specs::btree::btree_map_inv(final(pending)),
+        final(pending)@ == if admitted {
+            old(pending)@.insert(id, Reservation::Preparing(requester))
+        } else { old(pending)@ },
+        old(pending)@.contains_key(id) ==> !admitted,
+        !old(pending)@.contains_key(id) ==> exists|key: &K, present: bool| *key == id
+            && present == !admitted && #[trigger] live.ensures((key,), present),
+{
+    let key = &id;
+    let occupied = pending.contains_key(key);
+    let admitted = mount_id_available(key, occupied, live);
+    if admitted {
+        pending.insert(id, Reservation::Preparing(requester));
+    }
+    assert(!old(pending)@.contains_key(id) ==> exists|observed: &K, present: bool|
+        *observed == id && present == !admitted && #[trigger] live.ensures((observed,), present)) by {
+        if !occupied {
+            assert(live.ensures((key,), !admitted));
+        }
+    }
+    admitted
+}
+
 /// Continue publication only while a reservation for this ID is present.
 #[cfg(any(test, verus_keep_ghost))]
 pub(crate) fn publish_reserved<L, R, Publish>(reservation: Option<R>, candidate: L, publish: Publish)
