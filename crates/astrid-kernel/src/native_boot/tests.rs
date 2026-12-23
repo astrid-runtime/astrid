@@ -85,7 +85,7 @@ async fn open(
     Ok((store, singleton, origin))
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn native_boot_refuses_a_malformed_mount_watermark_before_binding() {
     let (directory, home, store, singleton, _) = fixture().await;
     store
@@ -126,8 +126,28 @@ async fn native_boot_refuses_a_malformed_mount_watermark_before_binding() {
     assert!(control.delete("sequence-v1").await.unwrap());
     drop(control);
     assert!(store.startup_mount_watermark().await.unwrap().1.is_none());
+    assert!(store.initialize_mount_watermark(17).await.unwrap());
+    let (expected_root, expected_watermark) = store.startup_mount_watermark().await.unwrap();
+    let expected_root = expected_root.unwrap();
+    let expected_watermark = expected_watermark.unwrap();
     drop(store);
     drop(singleton);
+
+    let (kernel, _) = crate::Kernel::boot_configured_in_home(
+        home,
+        astrid_core::SessionId::new(),
+        directory.path().join("workspace"),
+        std::collections::HashMap::new(),
+        WorkspaceLayout::default(),
+        |_| Ok(Default::default()),
+    )
+    .await
+    .unwrap();
+    let installed = kernel.mount_startup_watermark.as_ref().unwrap();
+    assert_eq!(installed.root, expected_root);
+    assert_eq!(installed.watermark, expected_watermark);
+    assert!(kernel.storage_mounts.is_empty());
+    kernel.shutdown(None).await;
 }
 
 #[tokio::test]
