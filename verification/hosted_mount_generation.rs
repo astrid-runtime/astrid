@@ -716,15 +716,16 @@ impl RecoveredMountFloor {
 /// still issues above the selected boot floor and the last observed row.
 pub(super) fn reserve_mount_above_boot_floor_after_retries(
     boot: (u64, u64), attempts: &[((u64, u64), bool)],
-) -> (issued: Option<(u128, usize)>)
-    ensures issued matches Some((id, index)) ==> {
+) -> (issued: Option<(u128, usize, u64)>)
+    ensures issued matches Some((id, index, successor)) ==> {
         &&& index < attempts.len()
         &&& attempts@[index as int].1
         &&& attempts@[index as int].0.0 == boot.0
         &&& attempts@[index as int].0.1 >= boot.1
         &&& index > 0 ==> attempts@[index as int].0.1 >= attempts@[index as int - 1].0.1
         &&& ((id & 0x3fff_ffff_ffff_ffff) | (((id >> 64) & 3) << 62))
-            == attempts@[index as int].0.1 as int + 1
+            == successor as u128
+        &&& successor as int == attempts@[index as int].0.1 as int + 1
         &&& (((id >> 80) << 10) | ((id >> 66) & 0x3ff)) == boot.0
         &&& forall|i: int| 0 <= i < index ==> !attempts@[i].1 && attempts@[i].0.1 < u64::MAX
     },
@@ -746,7 +747,7 @@ pub(super) fn reserve_mount_above_boot_floor_after_retries(
         let (reservation, _, _) = MountWatermarkCommit::prepare(next_floor.0, next_floor.1)?;
         let next = reservation.finish(committed);
         match resolve_mount_reservation(next_floor, next) {
-            Ok((namespace, next)) => return Some((mount_namespaced_uuid(next, namespace), index)),
+            Ok((namespace, next)) => return Some((mount_namespaced_uuid(next, namespace), index, next)),
             Err(retry) => floor = retry,
         }
         index += 1;

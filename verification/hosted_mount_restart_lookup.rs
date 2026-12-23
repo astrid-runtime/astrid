@@ -100,13 +100,11 @@ fn publish_reservation_after_cold_restart(
         out matches Some(id) ==> id != retired && final(live)@.get(id) == Some(allocation),
         out.is_none() ==> final(live)@ == old(live)@,
 {
-    let Some((issued, index)) = crate::hosted_mount_generation::reserve_mount_above_boot_floor_after_retries(
+    let Some((issued, _, next)) = crate::hosted_mount_generation::reserve_mount_above_boot_floor_after_retries(
         boot, attempts,
     ) else {
         return None;
     };
-    let (namespace, observed) = attempts[index].0;
-    let (_, next) = crate::mount_watermark_codec::next_mount_watermark(namespace, observed)?;
     if crate::hosted_mount_id_history::publish_after_recovering_mount_sequence(
         live, retired, retired_sequence, boot.1, next, issued, allocation, pending,
     ) {
