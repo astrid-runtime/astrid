@@ -392,12 +392,21 @@ async fn another_leases_drain_evidence_cannot_authorize_mount_cleanup() {
         ));
     }
 
-    let confirmed = revoke_lease(&kernel, &caller, true, target.mount_id)
+    assert_matching_drain_retires_target(&kernel, &caller, target.mount_id, &target_state).await;
+}
+
+async fn assert_matching_drain_retires_target(
+    kernel: &Kernel,
+    caller: &PrincipalId,
+    mount_id: StorageMountId,
+    state: &StorageMountLeaseState,
+) {
+    let confirmed = revoke_lease(kernel, caller, true, mount_id)
         .await
         .expect("matching evidence retires the original lease");
-    assert_eq!(confirmed.mount_id(), target.mount_id);
-    assert!(!kernel.storage_mounts.contains_key(&target.mount_id));
-    assert!(!target_state.resource_path.exists());
+    assert_eq!(confirmed.mount_id(), mount_id);
+    assert!(!kernel.storage_mounts.contains_key(&mount_id));
+    assert!(!state.resource_path.exists());
 }
 
 struct ObservePermitDuringDrop {

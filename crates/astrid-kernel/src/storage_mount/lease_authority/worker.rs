@@ -58,10 +58,10 @@ impl<S> JoinedConnections<S> {
                 && (next.is_some() || empty.ensures((&source,), false)),
         },
     {
-        match next {
-            Some(_) => Err(source),
-            None if empty(&source) => Ok(Self { source }),
-            None => Err(source),
+        if next.is_none() && empty(&source) {
+            Ok(Self { source })
+        } else {
+            Err(source)
         }
     }
 

@@ -22,6 +22,7 @@ pub(super) fn stamp_sequence(sequence: &mut u64, allocated: u64)
 }
 
 /// Submit the admitted event to the selected sender while retaining its guard.
+#[expect(clippy::needless_pass_by_value, reason = "release publisher authority after enqueue and before observers")]
 pub(super) fn broadcast<E, G, Sender, R, Send>(
     sender: &Sender, event: E, guard: G, send: Send,
 ) -> (out: R)

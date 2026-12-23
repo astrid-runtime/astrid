@@ -486,8 +486,8 @@ def defects():
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
             lambda text: replace_once(
                 text,
-                "Some(_) => Err(source),",
-                "Some(_) => Ok(Self { source }),",
+                "if next.is_none() && empty(&source) {",
+                "if empty(&source) {",
             ),
         ),
         (
@@ -495,8 +495,8 @@ def defects():
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
             lambda text: replace_once(
                 text,
-                "None if empty(&source) => Ok(Self { source }),",
-                "None if true => Ok(Self { source }),",
+                "if next.is_none() && empty(&source) {",
+                "if next.is_none() {",
             ),
         ),
         (

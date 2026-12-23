@@ -97,10 +97,12 @@ pub(super) fn select<T>(actual: &str, expected: &str, request: T) -> (out: Resul
     if actual == expected { Ok(request) } else { Err(request) }
 }
 
+pub(super) type OperationRoute<C, D, R> = Result<(C, D, R), (String, C, D, R)>;
+
 /// Select a management request using the canonical topic of its own operation.
 pub(super) fn select_operation<'a,C,D,R,Suffix>(
     actual: &str, selected: (C,D,R), suffix: Suffix,
-) -> (out: Result<(C,D,R), (String,C,D,R)>)
+) -> (out: OperationRoute<C,D,R>)
     where Suffix: FnOnce(&R) -> &'a str,
     requires suffix.requires((&selected.2,)),
     ensures exists|canonical: &'a str| #[trigger] suffix.ensures((&selected.2,),canonical)

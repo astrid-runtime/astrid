@@ -352,25 +352,36 @@ mod tests {
         assert!(matches!(allowed, AdminResponseBody::Success(value)
             if value["mount_id"] == serde_json::json!(lease.mount_id)));
         assert!(!kernel.storage_mounts.contains_key(&lease.mount_id));
-        assert!(kernel.storage_mounts.contains_key(&unrelated.mount_id));
-        let unrelated_sync = dispatch(
+        assert_unrelated_mount_survives_revoke(
             &kernel,
             &caller,
-            Some(&authorization),
-            AdminRequestKind::StorageMountSync {
-                mount_id: unrelated.mount_id,
-            },
+            &authorization,
+            unrelated.mount_id,
+        )
+        .await;
+    }
+
+    async fn assert_unrelated_mount_survives_revoke(
+        kernel: &Arc<crate::Kernel>,
+        caller: &PrincipalId,
+        authorization: &AuthorizedRequest,
+        mount_id: astrid_core::storage_provider::StorageMountId,
+    ) {
+        assert!(kernel.storage_mounts.contains_key(&mount_id));
+        let unrelated_sync = dispatch(
+            kernel,
+            caller,
+            Some(authorization),
+            AdminRequestKind::StorageMountSync { mount_id },
         )
         .await;
         assert!(matches!(unrelated_sync, AdminResponseBody::Success(value)
-            if value["mount_id"] == serde_json::json!(unrelated.mount_id)));
+            if value["mount_id"] == serde_json::json!(mount_id)));
         let cleanup = dispatch(
-            &kernel,
-            &caller,
-            Some(&authorization),
-            AdminRequestKind::StorageMountRevoke {
-                mount_id: unrelated.mount_id,
-            },
+            kernel,
+            caller,
+            Some(authorization),
+            AdminRequestKind::StorageMountRevoke { mount_id },
         )
         .await;
         assert!(matches!(cleanup, AdminResponseBody::Success(_)));
