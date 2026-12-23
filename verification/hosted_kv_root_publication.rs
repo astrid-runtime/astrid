@@ -272,10 +272,7 @@ fn publish_watermark_delta<Identify>(
         }
     };
     let receipt = acknowledge_native_watermark_cas(prior, namespace, sequence, Ok(observed), 1u8, publish);
-    let out = match receipt {
-        Ok((ack,_)) => Ok(ack),
-        Err(error) => Err(error),
-    };
+    let out = match receipt { Ok((ack,_)) => Ok(ack), Err(error) => Err(error) };
     proof {
         if let Ok((Some(true),successor)) = receipt {
             assert(successor == Some((namespace, (sequence + 1) as u64)));
