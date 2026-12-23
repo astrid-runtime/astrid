@@ -640,11 +640,11 @@ def defects():
         ),
         (
             "native mount recovery projects journal roots without validating their closure",
-            Path("verification/hosted_mount_boot_recovery.rs"),
+            Path("crates/astrid-storage/src/engine/durable/journal_closure.rs"),
             lambda text: replace_once(
                 text,
-                "    let known = crate::journal_closure::validate(history, preload).ok()?;",
-                "    let known = std::collections::BTreeSet::new();",
+                "    let known=validate(history,table)?;",
+                "    let known=BTreeSet::new();",
             ),
         ),
         (

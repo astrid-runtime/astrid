@@ -276,6 +276,29 @@ pub(super) fn project<P:Ord>(history:&BTreeMap<P,(RootState,u64)>,roots:BTreeMap
     }
 }
 
+/// Validate the owning closures before admitting the recovered root map.
+pub(super) fn admit_recovered<P:Ord>(
+    history:&BTreeMap<P,(RootState,u64)>,table:&BTreeMap<ObjectId,ObjectRecord>,candidate:BTreeMap<P,RootState>,
+) -> (out:Result<Option<(BTreeMap<P,RootState>,BTreeSet<ObjectId>)>,Failure>)
+    requires btree_map_inv(history),btree_map_inv(&candidate),
+        obeys_cmp::<P>(),obeys_cmp_concrete_eq::<P>(),load::Preload(table).valid(),
+    ensures match out {
+        Ok(Some((roots,known))) => btree_map_inv(&roots) && btree_set_inv(&known)
+            && roots@==history@.map_values(|entry:(RootState,u64)|entry.0)
+            && (forall|p:P| #[trigger] history@.contains_key(p) ==> exists|s:Set<ObjectId>|
+                #[trigger] admitted(table,history@[p].0.commit,s) && s.subset_of(known@)),
+        Ok(None) => candidate@!=history@.map_values(|entry:(RootState,u64)|entry.0),
+        Err(error) => exists|p:P| history@.contains_key(p)
+            && #[trigger] refused(table,history@[p].0.commit,history@[p].1,error),
+    },
+{
+    let known=validate(history,table)?;
+    match project(history,candidate) {
+        Some(roots)=>Ok(Some((roots,known))),
+        None=>Ok(None),
+    }
+}
+
 pub(super) fn validate<P:Ord>(history:&BTreeMap<P,(RootState,u64)>,table:&BTreeMap<ObjectId,ObjectRecord>)
     -> (out:Result<BTreeSet<ObjectId>,Failure>)
     requires btree_map_inv(history),obeys_cmp::<P>(),obeys_cmp_concrete_eq::<P>(),load::Preload(table).valid(),

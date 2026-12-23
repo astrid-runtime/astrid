@@ -111,23 +111,27 @@ where
         let root_offset = recovered.values().next().map_or(0, |(_, offset)| *offset);
         recovery_closure_error(error, root_offset)
     })?;
-    let validated = validate_preloaded(recovered, &preload)?;
     let candidate = recovered
         .iter()
         .map(|(owner, (root, _))| (owner.clone(), *root))
         .collect();
-    let roots = super::journal_closure::project(recovered, candidate)
-        .ok_or(DurableError::InvalidRootProjection)?;
-    Ok((roots, validated))
+    super::journal_closure::admit_recovered(recovered, &preload, candidate)
+        .map_err(recovered_validation_error)?
+        .ok_or(DurableError::InvalidRootProjection)
 }
 
+#[cfg(test)]
 pub(super) fn validate_preloaded<P: Ord>(
     recovered: &BTreeMap<P, (RootState, u64)>,
     preload: &BTreeMap<ObjectId, ObjectRecord>,
 ) -> Result<BTreeSet<ObjectId>, DurableError> {
+    super::journal_closure::validate(recovered, preload).map_err(recovered_validation_error)
+}
+
+fn recovered_validation_error(failure: super::journal_closure::Failure) -> DurableError {
     use super::closure_walk::Failure;
     use super::journal_closure;
-    journal_closure::validate(recovered, preload).map_err(|failure| match failure {
+    match failure {
         journal_closure::Failure::Walk(at, failure) => {
             let source = match failure {
                 Failure::Cycle(id) => ModelError::ObjectCycle(id),
@@ -146,7 +150,7 @@ pub(super) fn validate_preloaded<P: Ord>(
                 CommitError::Missing => ModelError::MissingObject(commit),
             },
         },
-    })
+    }
 }
 
 fn apply_error(offset: u64, error: journal_apply::Error) -> DurableError {

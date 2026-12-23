@@ -259,9 +259,7 @@ fn validate_mount_sync_roots<P: Ord>(
                         preload, history@[owner].0.commit, closure,
                     ) && closure.subset_of(known@),
 {
-    let known = crate::journal_closure::validate(history, preload).ok()?;
-    let roots = crate::journal_closure::project(history, candidate)?;
-    Some((roots, known))
+    crate::journal_closure::admit_recovered(history, preload, candidate).ok()?
 }
 
 /// Admit only the journal roots backed by records read from the selected arena.
