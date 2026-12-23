@@ -393,22 +393,30 @@ async fn hosted_wal_reopens_system_watermark_at_publication_and_retirement_cuts(
             );
             let store = mount_watermark_store(Arc::clone(&engine));
             let owner = SYSTEM_OWNER.to_owned();
-            let (root, row) = store
-                .read_owner_point(
-                    owner.clone(),
-                    MOUNT_WATERMARK_NAMESPACE,
-                    MOUNT_WATERMARK_KEY,
-                )
-                .await
-                .unwrap();
+            let expected = engine.root(&owner).unwrap();
+            let point = store
+                .read_owner_point(owner, MOUNT_WATERMARK_NAMESPACE, MOUNT_WATERMARK_KEY)
+                .await;
+            assert_eq!(
+                point.as_ref().unwrap().1,
+                Some(mount_watermark_row(42)),
+                "{cut}"
+            );
+            let (root, watermark) =
+                crate::principal_state::admit_startup_watermark(expected, point).unwrap();
             let root = root.unwrap();
+            let watermark = watermark.unwrap();
+            assert_eq!(
+                (watermark.namespace(), watermark.sequence()),
+                (7, 42),
+                "{cut}"
+            );
             assert_eq!(
                 root.generation,
                 previous.generation.checked_next().unwrap(),
                 "{cut}"
             );
-            assert_eq!(Some(root), engine.root(&owner).unwrap(), "{cut}");
-            assert_eq!(row, Some(mount_watermark_row(42)), "{cut}");
+            assert_eq!(Some(root), expected, "{cut}");
             if let Some(first) = selected {
                 assert_eq!(root, first, "{cut}");
             }
@@ -808,21 +816,23 @@ fn run_watermark_block_phase(path: &std::path::Path, requested: &str) {
             return;
         }
         let owner = SYSTEM_OWNER.to_owned();
-        let (root, row) = store
-            .read_owner_point(
-                owner.clone(),
-                MOUNT_WATERMARK_NAMESPACE,
-                MOUNT_WATERMARK_KEY,
-            )
-            .await
-            .unwrap();
-        let root = root.unwrap();
-        assert_eq!(Some(root), engine.root(&owner).unwrap());
-        let successor = row == Some(mount_watermark_row(42));
+        let expected = engine.root(&owner).unwrap();
+        let point = store
+            .read_owner_point(owner, MOUNT_WATERMARK_NAMESPACE, MOUNT_WATERMARK_KEY)
+            .await;
+        let row = point.as_ref().unwrap().1.as_deref();
+        let successor = row == Some(mount_watermark_row(42).as_slice());
         assert_eq!(
             row,
-            Some(mount_watermark_row(if successor { 42 } else { 41 }))
+            Some(mount_watermark_row(if successor { 42 } else { 41 }).as_slice())
         );
+        let (root, watermark) =
+            crate::principal_state::admit_startup_watermark(expected, point).unwrap();
+        let root = root.unwrap();
+        let watermark = watermark.unwrap();
+        assert_eq!(Some(root), expected);
+        assert_eq!(watermark.namespace(), 7);
+        assert_eq!(watermark.sequence(), if successor { 42 } else { 41 });
         assert_watermark_block_phase(phase, successor, root.generation);
         assert_eq!(
             engine.direct_representation_specification().unwrap(),

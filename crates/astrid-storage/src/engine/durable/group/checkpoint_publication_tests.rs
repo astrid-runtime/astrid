@@ -49,7 +49,7 @@ fn checkpoint_publication_policy(point: FaultPoint) -> DurableEnginePolicy<Strin
 
 #[tokio::test]
 async fn failed_durable_admission_does_not_publish_checkpoint_validation() {
-    let watermark = [7_u64.to_le_bytes(), 13_u64.to_le_bytes()].concat();
+    let watermark = [7_u64.to_be_bytes(), 13_u64.to_be_bytes()].concat();
     for point in [
         FaultPoint::AfterObjectAppend,
         FaultPoint::AfterCommitAppend,
@@ -163,12 +163,23 @@ async fn assert_checkpoint_watermark_recovered(
     point: FaultPoint,
     watermark: &[u8],
 ) {
-    let (selected, row) = store
+    let observation = store
         .read_owner_point(principal.to_owned(), MOUNT_NAMESPACE, MOUNT_KEY)
-        .await
-        .unwrap();
+        .await;
+    assert_eq!(
+        observation.as_ref().unwrap().1.as_deref(),
+        Some(watermark),
+        "{point:?}",
+    );
+    let (selected, decoded) =
+        crate::principal_state::admit_startup_watermark(Some(recovered_root), observation).unwrap();
     assert_eq!(selected, Some(recovered_root), "{point:?}");
-    assert_eq!(row.as_deref(), Some(watermark), "{point:?}");
+    let decoded = decoded.unwrap();
+    assert_eq!(
+        (decoded.namespace(), decoded.sequence()),
+        (7, 13),
+        "{point:?}"
+    );
     let depth = store.delta_depth_for_test(principal.to_owned()).unwrap();
     if point == FaultPoint::BeforeRootCas {
         assert_eq!(recovered_root, prior_root);

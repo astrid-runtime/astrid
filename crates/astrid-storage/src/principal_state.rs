@@ -66,6 +66,8 @@ pub use legacy_snapshot::{
 };
 mod mount_watermark;
 pub use mount_watermark::MountWatermark;
+#[cfg(test)]
+pub(crate) use mount_watermark::admit_startup_watermark;
 #[cfg(any(unix, windows))]
 pub use mount_watermark::{MountNamespaceRegistry, NativeMountAllocator};
 mod native_io;

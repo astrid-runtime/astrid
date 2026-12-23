@@ -81,6 +81,25 @@ fn mount_watermark_text_location() -> (&'static str, &'static str) {
     )
 }
 
+type WatermarkPoint = (Option<crate::storage_model::RootState>, Option<Vec<u8>>);
+
+/// Admit the decoded watermark only at the System root selected by recovery.
+pub(crate) fn admit_startup_watermark(
+    expected: Option<crate::storage_model::RootState>,
+    point: StorageResult<WatermarkPoint>,
+) -> StorageResult<(
+    Option<crate::storage_model::RootState>,
+    Option<MountWatermark>,
+)> {
+    codec::admit_startup_watermark(
+        expected,
+        point,
+        StorageError::Internal("mount watermark row has no System root".to_owned()),
+        StorageError::Internal("System root changed during startup watermark read".to_owned()),
+        MountWatermark::decode_row,
+    )
+}
+
 impl RuntimePrincipalStore {
     /// Read the host-only mount watermark, preserving absence as a separate state.
     ///
@@ -109,13 +128,7 @@ impl RuntimePrincipalStore {
             .map_err(|error| {
                 StorageError::Internal(format!("recover startup System root: {error}"))
             })?;
-        codec::admit_startup_watermark(
-            expected,
-            self.read_mount_watermark_point().await,
-            StorageError::Internal("mount watermark row has no System root".to_owned()),
-            StorageError::Internal("System root changed during startup watermark read".to_owned()),
-            MountWatermark::decode_row,
-        )
+        admit_startup_watermark(expected, self.read_mount_watermark_point().await)
     }
 
     /// Observe the live root and watermark together in kernel integration tests.
@@ -147,9 +160,7 @@ impl RuntimePrincipalStore {
         )
     }
 
-    async fn read_mount_watermark_point(
-        &self,
-    ) -> StorageResult<(Option<crate::storage_model::RootState>, Option<Vec<u8>>)> {
+    async fn read_mount_watermark_point(&self) -> StorageResult<WatermarkPoint> {
         let (namespace, key) = mount_watermark_text_location();
         self.runtime_kv
             .read_owner_point(super::StateOwner::System, namespace, key)
