@@ -79,4 +79,15 @@ pub(super) fn select<T>(actual: &str, expected: &str, request: T) -> (out: Resul
     if actual == expected { Ok(request) } else { Err(request) }
 }
 
+/// Move the topic and the selected management context into one dispatch task.
+pub(super) fn handoff_dispatch<K, T, C, D, R, H, Start>(
+    kernel: K, topic: T, selected: (C,D,R), start: Start,
+) -> (out: H)
+    where Start: FnOnce(K,T,(C,D,R)) -> H,
+    requires start.requires((kernel,topic,selected)),
+    ensures start.ensures((kernel,topic,selected),out),
+{
+    start(kernel,topic,selected)
+}
+
 }

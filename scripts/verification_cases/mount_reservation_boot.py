@@ -475,7 +475,7 @@ def defects():
             Path("verification/hosted_mount_profile_invalidation.rs"),
             lambda text: replace_once(
                 text,
-                "    Ok((request,stamp,delivered))",
+                "    Ok(selected)",
                 "    Ok(((RestartMountOperation::Status,id,None),stamp,delivered))",
             ),
         ),

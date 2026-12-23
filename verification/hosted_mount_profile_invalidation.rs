@@ -908,7 +908,16 @@ pub(super) fn route_retired_mount_event<'a>(
     if canonical.as_str() != expected_topic { return Err(wrong_route); }
     let Ok((request,stamp,delivered)) = crate::admin_request_route::select(topic,canonical.as_str(),((operation,request,request_id),stamp,delivered))
         else { return Err(wrong_route); };
-    Ok((request,stamp,delivered))
+    let selected = crate::admin_request_route::handoff_dispatch(
+        delivered, topic, (stamp, (), request),
+        |sequence: u64, actual: &str,
+            (session, _, request): (super::RestartSession<'a>, (), (RestartMountOperation,u128,Option<&'a str>))|
+            -> (out: ((RestartMountOperation,u128,Option<&'a str>),super::RestartSession<'a>,u64))
+            requires actual == topic,
+            ensures out == (request,session,sequence),
+        { (request,session,sequence) },
+    );
+    Ok(selected)
 }
 
 

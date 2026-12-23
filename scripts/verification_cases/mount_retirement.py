@@ -546,6 +546,16 @@ def defects():
             Path("verification/hosted_mount_profile_invalidation.rs"),
         ),
         (
+            "native admin dispatch loses the admitted request handoff",
+            Path("crates/astrid-kernel/src/kernel_router/admin/request_route.rs"),
+            lambda text: replace_once(
+                text,
+                "    ensures start.ensures((kernel,topic,selected),out),",
+                "    ensures true,",
+            ),
+            Path("verification/hosted_mount_profile_invalidation.rs"),
+        ),
+        (
             "paired native drain uses the current gate for both roles",
             Path("crates/astrid-kernel/src/runtime_work/state.rs"),
             lambda text: replace_once(

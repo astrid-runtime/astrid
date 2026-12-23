@@ -201,12 +201,17 @@ pub(crate) fn spawn_admin_router(kernel: Arc<crate::Kernel>) -> astrid_runtime::
                             continue;
                         },
                     };
-                    let kernel = Arc::clone(&kernel);
-                    let topic = message.topic.clone();
-                    astrid_runtime::spawn(async move {
-                        let device = device.as_stamp();
-                        handle_admin_request(&kernel, topic, caller, device, req).await;
-                    });
+                    request_route::handoff_dispatch(
+                        Arc::clone(&kernel),
+                        message.topic.clone(),
+                        (caller, device, req),
+                        |kernel, topic, (caller, device, req)| {
+                            astrid_runtime::spawn(async move {
+                                let device = device.as_stamp();
+                                handle_admin_request(&kernel, topic, caller, device, req).await;
+                            })
+                        },
+                    );
                 },
                 Err(e) => {
                     warn!(
