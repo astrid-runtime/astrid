@@ -49,6 +49,44 @@ async fn failed_mount_manifest_closes_the_prepared_listener_and_cleans_its_socke
 }
 
 #[tokio::test]
+async fn refused_listener_publication_rolls_back_its_socket_and_manifest() {
+    let temporary = tempfile::Builder::new()
+        .prefix("astrid-publish-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let resource = temporary.path().join("mount");
+    astrid_core::platform_fs::ensure_private_directory(&resource).unwrap();
+    let endpoint = resource.join("control.sock");
+    let manifest = resource.join(LEASE_MANIFEST_NAME);
+    let prepared = lease_authority::reservation::prepare_publication(
+        bind_private_listener(&resource, &endpoint),
+        &manifest,
+        |path| std::fs::write(path, b"mount receipt").map_err(|error| error.to_string()),
+        |listener| rollback_private_listener(listener, &resource, &endpoint),
+    );
+    assert!(prepared.is_ok());
+    assert!(endpoint.exists());
+    assert!(manifest.exists());
+
+    let result = lease_authority::reservation::publish_prepared(
+        prepared,
+        |listener| {
+            lease_authority::reservation::install_bound_listener(listener, true, false, |_| {
+                panic!("listener installation ran after channel refusal");
+            })
+        },
+        "publication refused".to_owned(),
+        |listener| rollback_private_listener(listener, &resource, &endpoint),
+    );
+
+    assert_eq!(result, Err("publication refused".to_owned()));
+    assert!(!endpoint.exists());
+    assert!(!manifest.exists());
+    assert!(!resource.exists());
+    assert!(temporary.path().is_dir());
+}
+
+#[tokio::test]
 async fn failed_bind_removes_empty_resource_directory_and_preserves_live_endpoint() {
     let temporary = tempfile::Builder::new()
         .prefix("astrid-bind-")
