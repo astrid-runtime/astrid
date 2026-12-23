@@ -66,7 +66,14 @@ impl kv::Host for HostState {
         keys.sort();
         let start = cursor
             .as_deref()
-            .map(|c| keys.partition_point(|k| k.as_str() <= c))
+            .map(|cursor| {
+                // The sort above makes the keys at or below the cursor a prefix.
+                crate::engine::wasm::guest_kv::page_start(
+                    &keys,
+                    |key| key.as_str() <= cursor,
+                    vstd::prelude::Ghost::assume_new(),
+                )
+            })
             .unwrap_or(0);
         let end = crate::engine::wasm::guest_kv::page_end(keys.len(), start, limit);
         let page_keys = keys[start..end].to_vec();

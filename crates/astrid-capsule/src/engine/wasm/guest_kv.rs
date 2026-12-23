@@ -9,6 +9,60 @@ pub(crate) fn select<S>(invocation: Option<S>, runtime: S) -> (selected: S)
     match invocation { Some(store) => store, None => runtime }
 }
 
+/// Find the first key outside the prefix skipped by the cursor.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "Verus checks the search interval and the midpoint bounds"
+)]
+pub(crate) fn page_start<K, Skip: Fn(&K) -> bool>(
+    keys: &[K], skip: Skip, Ghost(skipped): Ghost<spec_fn(K) -> bool>,
+) -> (start: usize)
+    requires
+        forall|i: int| 0 <= i < keys.len() ==> #[trigger] skip.requires((&keys[i],)),
+        forall|i: int, result: bool| 0 <= i < keys.len()
+            && #[trigger] skip.ensures((&keys[i],),result) ==> result == skipped(keys[i]),
+        forall|i: int, j: int| 0 <= i <= j < keys.len()
+            && #[trigger] skipped(keys[j]) ==> #[trigger] skipped(keys[i]),
+    ensures
+        start <= keys.len(),
+        forall|i: int| 0 <= i < start ==> #[trigger] skipped(keys[i]),
+        forall|i: int| start <= i < keys.len() ==> !#[trigger] skipped(keys[i]),
+{
+    let mut low = 0usize;
+    let mut high = keys.len();
+    while low < high
+        invariant
+            low <= high <= keys.len(),
+            forall|i: int| 0 <= i < keys.len() ==> #[trigger] skip.requires((&keys[i],)),
+            forall|i: int, result: bool| 0 <= i < keys.len()
+                && #[trigger] skip.ensures((&keys[i],),result) ==> result == skipped(keys[i]),
+            forall|i: int, j: int| 0 <= i <= j < keys.len()
+                && #[trigger] skipped(keys[j]) ==> #[trigger] skipped(keys[i]),
+            forall|i: int| 0 <= i < low ==> #[trigger] skipped(keys[i]),
+            forall|i: int| high <= i < keys.len() ==> !#[trigger] skipped(keys[i]),
+        decreases high - low,
+    {
+        let mid = low + (high - low) / 2;
+        assert(low <= mid < high);
+        assert(skip.requires((&keys[mid as int],)));
+        let skip_mid = skip(&keys[mid]);
+        assert(skip.ensures((&keys[mid as int],),skip_mid));
+        assert(skip_mid == skipped(keys[mid as int]));
+        if skip_mid {
+            assert forall|i: int| 0 <= i <= mid implies #[trigger] skipped(keys[i]) by {
+                if !skipped(keys[i]) {}
+            };
+            low = mid + 1;
+        } else {
+            assert forall|i: int| mid <= i < keys.len() implies !#[trigger] skipped(keys[i]) by {
+                if skipped(keys[i]) {}
+            };
+            high = mid;
+        }
+    }
+    low
+}
+
 /// Translate the guest limit and bound the selected page to its captured listing.
 #[allow(
     clippy::arithmetic_side_effects,

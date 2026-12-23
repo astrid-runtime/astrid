@@ -172,6 +172,15 @@ def defects():
             lambda source: replace_once(source, "match invocation { Some(store) => store, None => runtime }\n}", "runtime\n}"),
         ),
         (
+            "guest KV paging returns the previous page instead of skipping its cursor",
+            Path("crates/astrid-capsule/src/engine/wasm/guest_kv.rs"),
+            lambda source: replace_once(
+                source,
+                "    low\n}\n\n/// Translate the guest limit",
+                "    0\n}\n\n/// Translate the guest limit",
+            ),
+        ),
+        (
             "guest KV paging loses the requested page limit",
             Path("crates/astrid-capsule/src/engine/wasm/guest_kv.rs"),
             lambda source: replace_once(source, "    start + count", "    length"),
