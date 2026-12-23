@@ -70,4 +70,24 @@ pub(crate) fn claim_for_ingress<K, L, E, Claim: FnOnce(&K) -> Result<L, E>>(
     Ok(ClaimedIngress { kernel, listener })
 }
 
+/// Supply the selected kernel's runtime home to the native uplink constructor.
+pub(crate) fn with_runtime_home<K, H, L, B, U, Home, Build>(
+    kernel: &K, listener: L, bus: B, home: Home, build: Build,
+) -> (out: U)
+    where Home: FnOnce(&K) -> H, Build: FnOnce(&K, L, B, H) -> U,
+    requires home.requires((kernel,)),
+        forall|selected: H| #[trigger] home.ensures((kernel,), selected)
+            ==> build.requires((kernel, listener, bus, selected)),
+    ensures exists|selected: H| #[trigger] home.ensures((kernel,), selected)
+        && #[trigger] build.ensures((kernel, listener, bus, selected), out),
+{
+    let selected = home(kernel);
+    let out = build(kernel, listener, bus, selected);
+    proof {
+        assert(home.ensures((kernel,), selected));
+        assert(build.ensures((kernel, listener, bus, selected), out));
+    }
+    out
+}
+
 }

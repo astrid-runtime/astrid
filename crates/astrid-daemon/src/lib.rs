@@ -297,14 +297,20 @@ fn start_native_uplink(
         std::sync::Arc<dyn astrid_uplink::native::private_elicit::PrivateElicitResponder>,
     >,
 ) -> tokio::task::JoinHandle<()> {
-    let native_uplink = astrid_uplink::native::NativeUplink {
+    let native_uplink = native_ingress::with_runtime_home(
+        kernel,
         listener,
-        session_token: std::sync::Arc::clone(&kernel.session_token),
-        home: kernel.native_runtime_home().clone(),
         event_bus,
-        client_lifecycle: kernel.client_lifecycle_publisher(),
-        shutdown: kernel.shutdown_tx.subscribe(),
-    };
+        |kernel| kernel.native_runtime_home().clone(),
+        |kernel, listener, event_bus, home| astrid_uplink::native::NativeUplink {
+            listener,
+            session_token: std::sync::Arc::clone(&kernel.session_token),
+            home,
+            event_bus,
+            client_lifecycle: kernel.client_lifecycle_publisher(),
+            shutdown: kernel.shutdown_tx.subscribe(),
+        },
+    );
     let lookup_directory = kernel.principal_directory().clone();
     let write_kernel = std::sync::Arc::clone(kernel);
     let audit_kernel = std::sync::Arc::clone(kernel);

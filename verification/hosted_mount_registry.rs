@@ -908,6 +908,18 @@ pub(super) fn first_lookup_after_captured_restart<H,Capture,Root,Read>(
                 out matches Ok((mark,entry,reply)) ==> mark == selected.2 && entry.is_none() && reply.1.1 == Err(admission.denied) && reply.1.2.is_none() && reply.2 == (session.5,session.1)
                     && (admission.decoded_mount matches Ok((op,_,request_id)) && reply.0@ == "astrid.v1.admin.response."@ + op.suffix() && reply_id_matches(request_id, &reply.1.0)),
         {
+            let home = crate::native_ingress::with_runtime_home(
+                &selected, (), (),
+                |kernel: &RecoveredAuthority| -> (home: u64)
+                    requires *kernel == installed,
+                    ensures home == installed.0,
+                { kernel.0 },
+                |kernel: &RecoveredAuthority, _: (), _: (), resolved: u64| -> (home: u64)
+                    requires *kernel == installed, resolved == installed.0,
+                    ensures home == installed.0,
+                { resolved },
+            );
+            assert(home == installed.0);
             let Ok(((operation,mount_id,request_id),stamp,delivered)) = hosted_mount_profile_invalidation::route_retired_mount_event(
                 actual_topic,expected_topic,requested,&session,admission.device_session,sequence,subscribed,admission.device_live_at_commit,&admission.publication,admission.decoded_mount,wrong_route,
             ) else { return Err(wrong_route); };

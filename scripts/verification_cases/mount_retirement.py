@@ -500,6 +500,15 @@ def defects():
             ),
         ),
         (
+            "native ingress restart substitutes a different home",
+            Path("verification/hosted_mount_registry.rs"),
+            lambda text: replace_once(
+                text,
+                "                { resolved },\n            );\n            assert(home == installed.0);",
+                "                { 0 },\n            );\n            assert(home == installed.0);",
+            ),
+        ),
+        (
             "paired native drain uses the current gate for both roles",
             Path("crates/astrid-kernel/src/runtime_work/state.rs"),
             lambda text: replace_once(
