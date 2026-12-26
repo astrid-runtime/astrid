@@ -739,6 +739,7 @@ pub(super) fn windows_endpoint_witness_from_prefix<'a>(
         Some((_, Err(error))) => Ok(Err(error)),
         None => Err(()),
     };
+    assert(terminal.is_none() ==> wait == Err(()));
     let witness = windows_endpoint_wait_witness(lease, wait, timeout_error);
     proof {
         if let Some((j, result)) = terminal {

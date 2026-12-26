@@ -827,7 +827,16 @@ fn reopen_loaded_marker<'a,P:Ord+Copy,S,B,V,T,W,E,KE,Check,Select,Fail,M,I,K,D,A
         let label=crate::projection_record::ROOT_LABEL.as_slice();
         match crate::projection_record::decode(record,version,label,check) {
             Ok(h)=>{
-                proof {if id==writer {crate::hosted_delta_mutation::decoded_marker(record,address@,version,label,check,h);}
+                proof {
+                    if id==writer {
+                        assert(h matches crate::delta_chain::Head::Delta{mutations,..}
+                            && mutations.len()==1 && mutations@[0].key@==address@
+                            && (mutations@[0].value matches Some(crate::checkpoint_value::ValueSlot::Inline(data))
+                                && data@==seq![1u8])
+                            && crate::overlay_batch::after_rows(mutations@,1,address@,None)==Some(true)) by {
+                            crate::hosted_delta_mutation::decoded_marker(record,address@,version,label,check,h);
+                        }
+                    }
                     assert forall|i:int| 0<=i<path@.len()-1 && id==#[trigger] path@[i] implies
                         h matches crate::delta_chain::Head::Delta{previous,mutations,..} && previous==Some(path@[i+1]) &&
                         crate::overlay_batch::after_rows(mutations@,mutations.len() as nat,address@,None).is_none() by {
