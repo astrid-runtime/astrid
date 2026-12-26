@@ -915,6 +915,7 @@ fn flush_serialized_mount_write<P:Ord,V1,V2,R:crate::frame_repair::FrameReader,
     let replay = if selected == row.0 {
         match (row.1,journal,issued) {
             (Ok(receipt),Some((body,name,scheme)),Some(committed)) => {
+                assert(loaded.journal@ == Some((reader.target(),scan.2)));
                 let at = committed.offset;
                 let ghost frame_index = select_mount_scan_frame(scan.0,at,body@);
                 proof {
