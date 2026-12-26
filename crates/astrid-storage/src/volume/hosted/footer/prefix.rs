@@ -186,6 +186,7 @@ pub(in super::super) fn replay_committed_prefix<T,S,E,R,A,C>(
             if !committed {
                 return Err(PrefixError::Terminal);
             }
+            assert(committed);
         }
         let ghost old_state=state;
         state=match apply(state,record) {
