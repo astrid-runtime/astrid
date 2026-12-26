@@ -385,6 +385,7 @@ fn read_delivered_mount_reply<'a, Body: Copy, Decode>(
 {
     let written = delivery?;
     let ghost completed = written;
+    assert(flush_completed(flushes@, completed.2 as int));
     let out = crate::hosted_mount_registry::hosted_mount_profile_invalidation::restart_wire::read_flushed_restart_reply(
         (written.0, written.1, written.2), frame, limit, chunks, expected_topic, expected_id, decode,
     );
