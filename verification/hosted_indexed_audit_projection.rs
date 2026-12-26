@@ -74,6 +74,7 @@ spec fn decoded_from_capture<Check,Decode,Intent>(
 }
 
 /// Resolve the projection at the admitted owner/root before choosing the audit row.
+#[verifier::rlimit(60)]
 fn decode_projection_audit_row<D,M,H,I,Validate,Check,Decode,Intent,Translate>(
     namespace:&str,key:&str,requested:crate::RootState,recovered:Option<crate::RootState>,
     graph_version:ObjectFormatVersion,translate:Translate,validate:Validate,check:Check,decode:Decode,

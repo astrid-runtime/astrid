@@ -271,6 +271,7 @@ impl ReplayedMountStartup {
 /// Apply the single authenticated journal row if it is the exact prepared
 /// mount transition. A conflicting recovered root leaves history untouched.
 #[verifier::spinoff_prover]
+#[verifier::rlimit(60)]
 fn fold_synced_mount_root<M:crate::positional_read::Media,H,F,D,I,A,Sum,Read,Open,K,Check,Journal>(
     stable: &SyncedWal<M>, prepared: &crate::root_transition::PreparedRoot<u64,RootState>,
     history: &mut BTreeMap<u64,(RootState,u64)>, records: &BTreeMap<ObjectId,ObjectRecord>,

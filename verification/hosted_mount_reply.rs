@@ -779,6 +779,7 @@ fn reread_mount_journal_frame<R:crate::frame_repair::FrameReader,H:Fn([u8;8],u64
 }
 
 /// Build, serialize and frame a written reply before admitting its flush.
+#[verifier::rlimit(60)]
 fn flush_serialized_mount_write<P:Ord,V1,V2,R:crate::frame_repair::FrameReader,
     D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy>(
     gate:&mut crate::runtime_work_state::State,

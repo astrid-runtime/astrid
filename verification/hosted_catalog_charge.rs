@@ -159,6 +159,7 @@ spec fn observed_catalog_path<Load>(
 
 /// Continue a validated walk under the same owner and with an advancing bit.
 /// The adapter reports the branch bit and child selected by the checked decoder.
+#[verifier::rlimit(60)]
 fn catalog_walk<Load>(
     owner: &u64, root: crate::ObjectId, name: &crate::ContentName, load: Load,
 ) -> (out: Option<(crate::ObjectId,crate::ObjectId)>)

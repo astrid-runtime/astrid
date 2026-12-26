@@ -358,7 +358,7 @@ closed spec fn recovered_empty_commit<T,S,E,R,A>(
 
 /// Compose bounded prefix replay, the positioned scan, authenticated
 /// application and frontier publication for one post-barrier Commit.
-#[verifier::rlimit(20)]
+#[verifier::rlimit(80)]
 fn recover_barriered_commit<M:Media,T,S,E,R,A,C,V,D>(
     media:&M,physical_end:u64,first:u64,start:u64,end:u64,total:u64,sequence:u64,
     initial:S,name:&[u8],name_len:u16,payload:&[u8],payload_len:u64,
@@ -413,6 +413,9 @@ fn recover_barriered_commit<M:Media,T,S,E,R,A,C,V,D>(
         Ok(Some((frontier,recovered)))=>{
             assert(frontier==(end,sequence));
             assert(recovered@==payload@ && verify.ensures((&recovered,),Ok(())));
+            assert(payload.len()==0 ==> state==predecessor) by {
+                assert(published matches Ok(Some(_)));
+            }
             proof {
                 reveal(decoded_barriered_namespace);
                 if payload.len()==0 {
@@ -432,7 +435,9 @@ fn recover_barriered_commit<M:Media,T,S,E,R,A,C,V,D>(
                 }
                 assert(decoded_barriered_namespace(decode,start,sequence,recovered@,state));
             }
-            Ok(Some((state,frontier,recovered)))
+            let result = (state,frontier,recovered);
+            assert(result.1 == (end,sequence));
+            Ok(Some(result))
         },
         Ok(None)=>Ok(None),
         Err(error)=>Err(crate::hosted_volume_append_crash::BarrieredScanError::Prefix(

@@ -728,6 +728,7 @@ pub(crate) fn admit_retained_commit(
 
 /// Each trace row records the private namespace and frontier returned by
 /// one consecutive load-and-apply step of the native fallback scanner.
+#[verifier::rlimit(60)]
 pub(crate) proof fn applied_prefix_reaches_terminal_commit<S,H,P,E,L,A>(
     initial:S,first:u64,committed_end:u64,committed_sequence:u64,states:Seq<S>,frontiers:Seq<(u64,u64)>,
     headers:Seq<H>,payloads:Seq<P>,progress:Seq<crate::hosted_volume_footer::RecordProgress>,

@@ -122,6 +122,7 @@ closed spec fn terminal_prefix_application<T,S,E,A>(
 type CommittedPrefix<S,T,E> = Result<(u64,S,Ghost<Option<(u64,T,u64,S)>>),PrefixError<E>>;
 
 /// Replay each record in the committed interval into a private namespace.
+#[verifier::rlimit(60)]
 pub(in super::super) fn replay_committed_prefix<T,S,E,R,A,C>(
     first:u64,end:u64,initial:S,read:R,apply:A,is_commit:C,
 ) -> (out:CommittedPrefix<S,T,E>)

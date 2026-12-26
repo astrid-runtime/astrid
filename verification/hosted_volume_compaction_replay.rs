@@ -513,6 +513,7 @@ pub(crate) enum PrefixReplayError<I,E,V> {
 
 /// Apply the selected compaction record to the namespace obtained by
 /// replaying the committed prefix. Errors release no namespace to startup.
+#[verifier::rlimit(60)]
 pub(crate) fn replay_compaction_after_prefix<M:Media,V,T,E,F,R,A,C,Verify>(
     media:&M,physical_end:u64,first:u64,offset:u64,expected:u64,name_limit:usize,
     initial:BTreeMap<VolumeRegion,V>,read:R,apply:A,is_commit:C,verify:Verify,

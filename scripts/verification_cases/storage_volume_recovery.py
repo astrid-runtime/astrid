@@ -376,8 +376,8 @@ def consumer_defects():
     yield (
         "volume composed barriered recovery reports the previous frontier",
         Path("crates/astrid-storage/src/volume/hosted/record/readback.rs"),
-        lambda s: replace_once(s, "            Ok(Some((state,frontier,recovered)))",
-                               "            Ok(Some((state,(start,0),recovered)))"),
+        lambda s: replace_once(s, "            let result = (state,frontier,recovered);",
+                               "            let result = (state,(start,0),recovered);"),
     )
     yield (
         "volume fallback scans the barriered record without checking the replay sequence",

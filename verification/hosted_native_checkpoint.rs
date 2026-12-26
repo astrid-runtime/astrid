@@ -617,6 +617,7 @@ proof fn authenticated_frame_is_not_tail<R:scan::FrameReader,H:Fn([u8;8],u64,&[u
 
 /// Locate the next certified frame if an ordinary scan stopped too early.
 #[verifier::spinoff_prover]
+#[verifier::rlimit(60)]
 proof fn tail_stop_follows_certified_prefix<R:scan::FrameReader,H:Fn([u8;8],u64,&[u8])->[u8;32]>(
     reader:&R,at:u64,end:u64,protected:u64,limit:u64,hash:H,error:scan::TailError,
     calls:Seq<frame_scan::Call>,prefix:Seq<frame_scan::Call>,
