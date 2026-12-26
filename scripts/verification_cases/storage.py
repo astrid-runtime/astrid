@@ -901,7 +901,7 @@ def hot_point_consumers():
         yield (
             f"hot point loses {label}", path,
             lambda text, clause=clause, weaker=weaker: replace_once(text, clause, weaker),
-            Path("verification/hosted_cache_reads.rs"),
+            path if label == "ready miss binding" else Path("verification/hosted_cache_reads.rs"),
         )
 
 
