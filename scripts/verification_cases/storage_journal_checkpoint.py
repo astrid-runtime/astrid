@@ -485,11 +485,11 @@ def consumer_defects():
         ("physical offset", arena_fold, "self.index.accept(at,data,", "self.index.accept(0,data,"),
         ("first placement", arena_fold, "    {self.index.finish()}", "    {(BTreeMap::new(),None)}"),
         ("protected extent", arena_scan, "repair(media,at,end,protected,e.damage()", "repair(media,at,end,0,e.damage()"),
-        ("recovered extent", arena_scan, "Recovery::Loaded(at,(map,tail))\n", "Recovery::Loaded(end,(map,tail))\n"),
+        ("recovered extent", arena_scan, "let recovered = Recovery::Loaded(at,(map,tail));", "let recovered = Recovery::Loaded(end,(map,tail));"),
         ("measured arena end", arena_scan, "recover(scan,backing,arena_end,arena_protected", "recover(scan,backing,0,arena_protected"),
         ("positional identity", arena_scan, "a.target()==m.target() && a.image()==m.durable()", "a.image()==m.durable()"),
         ("positional image", arena_scan, "a.target()==m.target() && a.image()==m.durable()", "a.target()==m.target()"),
-        ("refusal cause", arena_scan, "return Recovery::Record(at,b,e);", "return Recovery::Record(at,b,IndexError::Collision(ObjectId::new([0;32])));"),
+        ("refusal cause", arena_scan, "let refusal = Recovery::Record(at,b,e);", "let refusal = Recovery::Record(at,b,IndexError::Collision(ObjectId::new([0;32])));"),
         ("restored index", arena_scan, "Some(Reopened{loaded,arena_end:at,index:Ghost(index@)", "Some(Reopened{loaded,arena_end:at,index:Ghost(Map::empty())"),
     ]:
         yield (

@@ -137,7 +137,9 @@ pub(crate) fn recover<R:FrameReader,M:Medium,I,C,H>(reader:&mut R,media:&mut M,e
             assert(record_failure(old(reader).image(),end,limit,at,b@,scheme,identify,checksum,hash,e));
             assert(*media==*old(media));
             assert(end>0);
-            return Recovery::Record(at,b,e);
+            let refusal = Recovery::Record(at,b,e);
+            assert(refusal matches Recovery::Record(_,_,reported) && reported == e);
+            return refusal;
         }
         Err(Stop::Frame(at,FrameError::Tail(e)))=>{
             match frame_repair::repair(media,at,end,protected,e.damage(),ARENA_MAGIC,limit) {
@@ -168,7 +170,9 @@ pub(crate) fn recover<R:FrameReader,M:Medium,I,C,H>(reader:&mut R,media:&mut M,e
             arena_history::empty(map@,tail,scheme,identify,checksum);
         }
     }
-    Recovery::Loaded(at,(map,tail))
+    let recovered = Recovery::Loaded(at,(map,tail));
+    assert(recovered matches Recovery::Loaded(extent,_) && extent == at);
+    recovered
 }
 enum VolumeIndex<E,F,V:crate::frontier::JournalContainer> {
     Clean(Index),Persisted(u64,Index,V),Frame(u64,FrameError<E>),Record(u64,Vec<u8>,IndexError),
