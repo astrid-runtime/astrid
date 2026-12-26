@@ -214,6 +214,22 @@ class Defects(unittest.TestCase):
             names,
         )
 
+    def test_hosted_matrix_covers_all_cases_within_budget(self) -> None:
+        workflow = (checks.ROOT / ".github/workflows/formal-verification.yml").read_text()
+        job = workflow.split("  defects:", 1)[1].split("    steps:", 1)[0]
+        matrix = job.split("shard: [", 1)[1].split("]", 1)[0]
+        shards = [int(value) for value in matrix.split(",") if value.strip()]
+        self.assertEqual(shards, list(range(1, len(shards) + 1)))
+        self.assertTrue(shards)
+        names = [case[0] for case in [*checks.defects(), *checks.consumer_defects()]]
+        self.assertEqual(len(set(names)), len(names))
+        partitions = [names[i::len(shards)] for i in range(len(shards))]
+        self.assertCountEqual([name for part in partitions for name in part], names)
+        minutes = int(job.split("timeout-minutes:", 1)[1].split()[0])
+        # Include the clean baseline and leave time for toolchain setup and copying.
+        calls = 1 + max(map(len, partitions))
+        self.assertLessEqual(calls * checks.VERIFIER_TIMEOUT_SECONDS, (minutes - 30) * 60)
+
     def test_shards_execute_every_registered_case_once(self) -> None:
         names = [case[0] for case in [*checks.defects(), *checks.consumer_defects()]]
         with (
