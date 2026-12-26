@@ -39,6 +39,7 @@ fn read_retired_system_watermark<P:Ord,S:crate::group_frontier::ResizeWal,Load>(
         crate::mount_watermark_codec::decoded_mount_watermark(expected)
             matches Some((ns,sequence)) && ns==namespace && sequence>=minimum,
     ensures out matches Ok((ns,sequence)) ==> ns==namespace && sequence>=minimum
+        && crate::mount_watermark_codec::decoded_mount_watermark(expected)==Some((ns,sequence))
         && index.contains_key(folded[*system].commit) && index.contains_key(graph.component)
         && exists|record:std::sync::Arc<ObjectRecord>|
             #[trigger] load.ensures((system,graph.component),Ok(record))
