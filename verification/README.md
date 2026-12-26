@@ -255,6 +255,15 @@ entry deny both token lifetimes and every other entry is preserved. Verus checks
 `is_available` and `use_checked` adapters, and the limiter's window and
 reservation counters, remain the unverified callers of these transitions.
 
+The **Formal verification** workflow verifies the complete unmodified Verus entry
+point and runs native containment, restart, and ext4 journal replay. To run its
+proof step locally, use `python3 scripts/verification_defect_checks.py --baseline-only`
+with the pinned verifier on the path.
+
+The separate **Proof mutation testing** workflow runs the entire mutation suite
+on demand for the selected ref. Its results qualify the proof's ability to
+reject the listed defects.
+
 Run `python3 scripts/verification_defect_checks.py` with the pinned verifier on
 the path. It applies deliberate defects to a scratch copy and fails unless the
 verifier exits unsuccessfully and identifies a failed proof obligation at the

@@ -150,13 +150,18 @@ def main() -> int:
     parser.add_argument("--verus", default="verus", help="path to the pinned verifier")
     parser.add_argument("--shard-index", type=int, default=0, help="zero-based shard index")
     parser.add_argument("--shard-count", type=int, default=1, help="number of disjoint shards")
+    parser.add_argument("--baseline-only", action="store_true", help="verify the unmodified sources once")
     args = parser.parse_args()
-    checks = [*defects(), *consumer_defects()]
-    if not 0 <= args.shard_index < args.shard_count <= len(checks):
-        parser.error("require 0 <= shard-index < shard-count <= number of checks")
-    total = len(checks)
-    checks = checks[args.shard_index::args.shard_count]
-    print(f"Shard {args.shard_index + 1}/{args.shard_count}: {len(checks)} of {total} checks")
+    if args.baseline_only and (args.shard_index != 0 or args.shard_count != 1):
+        parser.error("--baseline-only cannot be combined with sharding")
+    checks = []
+    if not args.baseline_only:
+        checks = [*defects(), *consumer_defects()]
+        if not 0 <= args.shard_index < args.shard_count <= len(checks):
+            parser.error("require 0 <= shard-index < shard-count <= number of checks")
+        total = len(checks)
+        checks = checks[args.shard_index::args.shard_count]
+        print(f"Shard {args.shard_index + 1}/{args.shard_count}: {len(checks)} of {total} checks")
     with tempfile.TemporaryDirectory(prefix="astrid-verification-defects-") as scratch:
         base = Path(scratch)
         copy_inputs(ROOT, base)
@@ -171,6 +176,8 @@ def main() -> int:
             print(output[-2000:])
             return 1
         print("PASS: unmodified sources verify with zero errors")
+        if args.baseline_only:
+            return 0
         try:
             passed = sum(check_defect(args.verus, base, *check) for check in checks)
         except subprocess.TimeoutExpired:

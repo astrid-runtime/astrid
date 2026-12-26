@@ -215,7 +215,7 @@ class Defects(unittest.TestCase):
         )
 
     def test_hosted_matrix_covers_all_cases_within_budget(self) -> None:
-        workflow = (checks.ROOT / ".github/workflows/formal-verification.yml").read_text()
+        workflow = (checks.ROOT / ".github/workflows/proof-mutation-testing.yml").read_text()
         job = workflow.split("  defects:", 1)[1].split("    steps:", 1)[0]
         matrix = job.split("shard: [", 1)[1].split("]", 1)[0]
         shards = [int(value) for value in matrix.split(",") if value.strip()]
@@ -229,6 +229,20 @@ class Defects(unittest.TestCase):
         # Include the clean baseline and leave time for toolchain setup and copying.
         calls = 1 + max(map(len, partitions))
         self.assertLessEqual(calls * checks.VERIFIER_TIMEOUT_SECONDS, (minutes - 30) * 60)
+
+    def test_baseline_only_verifies_the_complete_entry_once(self) -> None:
+        with (
+            patch("sys.argv", ["checks", "--baseline-only"]),
+            patch.object(checks, "copy_inputs") as copy_inputs,
+            patch.object(checks, "verify", return_value=(0, "verification results:: 1 verified, 0 errors")) as verify,
+            patch.object(checks, "defects") as defects,
+            patch.object(checks, "consumer_defects") as consumer_defects,
+        ):
+            self.assertEqual(checks.main(), 0)
+        copy_inputs.assert_called_once()
+        verify.assert_called_once()
+        defects.assert_not_called()
+        consumer_defects.assert_not_called()
 
     def test_shards_execute_every_registered_case_once(self) -> None:
         names = [case[0] for case in [*checks.defects(), *checks.consumer_defects()]]
