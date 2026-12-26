@@ -224,8 +224,8 @@ def audit_capture_cases():
         "captured audit projection may replay a different component",
         Path("verification/hosted_indexed_audit_projection.rs"),
         lambda text: replace_once(text,
-            "super::projection::replay_captured_projection(head,p,version,check,load,source,",
-            "super::projection::replay_captured_projection(ObjectId::new([0;32]),p,version,check,load,source,"),
+            "        let replay_head = head;",
+            "        let replay_head = ObjectId::new([0;32]);"),
     )
     yield (
         "captured indexed read retains an obsolete generation",

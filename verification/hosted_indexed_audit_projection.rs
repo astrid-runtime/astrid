@@ -239,7 +239,9 @@ fn decode_projection_audit_row<D,M,H,I,Validate,Check,Decode,Intent,Translate>(
         requires p == owner,
         ensures out matches Ok(projection) ==> replayed_component(owner,head,version,source@,projection,check),
     {
-        let result = super::projection::replay_captured_projection(head,p,version,check,load,source,
+        let replay_head = head;
+        assert(replay_head == head);
+        let result = super::projection::replay_captured_projection(replay_head,p,version,check,load,source,
             measure,start,(lookup,read_value),translate);
         proof {
             if let Ok(projection) = &result {
