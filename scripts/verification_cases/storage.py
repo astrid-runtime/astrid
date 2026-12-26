@@ -9,6 +9,7 @@ from .common import (
     KV_ENCODING,
     OVERLAY,
     OVERLAY_UPDATE,
+    UNCOMMITTED_DESCRIPTOR,
     edit_function,
     replace_once,
 )
@@ -259,7 +260,7 @@ def defects():
             "WAL replay releases descriptors at an uncommitted tail",
             Path("crates/astrid-storage/src/engine/durable/wal/transaction.rs"),
             lambda source: replace_once(source, "Event::Tail => Ok(Step::End),",
-                                       "Event::Tail => match pending { Some(b) => Ok(Step::Committed(b)), None => Ok(Step::End) },"),
+                                       "Event::Tail => match pending { Some(b) => Ok(Step::Committed(b," + UNCOMMITTED_DESCRIPTOR + ")), None => Ok(Step::End) },"),
         ),
         (
             "WAL record header repeats the sequence in the ordinal field",
@@ -922,7 +923,8 @@ def point_fill_consumers():
         yield (
             f"point fill loses {label}", path,
             lambda text, clause=clause, weaker=weaker: replace_once(text, clause, weaker),
-            Path("verification/hosted_cache_reads.rs"),
+            path if label in ("captured header root", "captured header value")
+            else Path("verification/hosted_cache_reads.rs"),
         )
 
 

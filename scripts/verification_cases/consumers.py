@@ -396,7 +396,7 @@ def consumer_defects():
         ("forgets submitted bytes", append, "&&& final(sink).sent() == old(sink).sent() + bytes", "&&& true", readback),
         ("allows spurious sink failure", append, "failed_chunk::<S>(old(sink).sent(),frames@,batch_size,e) &&", "true &&", readback),
         ("loses the prefix on a failed batch", append, "exists|n:int| 0 <= n <= bytes.len() && final(sink).sent() == old(sink).sent() + bytes.take(n),", "true,", readback),
-        ("drops vector ordering", vectors, "flatten(parts@,parts@.len()) == prefix(batch@,batch@.len()),", "true,", readback),
+        ("drops vector ordering", vectors, "flatten(parts@,parts@.len()) == prefix(batch@,batch@.len()),", "true,", Path("verification/hosted_arena_vectors.rs")),
         ("loses completion of short writes", vectors, "out.is_ok() ==> final(cursor).sent() == old(cursor).sent()+old(cursor).remaining()", "true", readback),
         ("overwrites the first WAL object on equal bytes", overlay, "if before != after {return Err(());}", "if before != after {return Err(());} self.record = incoming.record;", overlay),
     ]:
@@ -734,7 +734,6 @@ def consumer_defects():
         "file reader loses the confirmed payload checksum",
         Path("crates/astrid-storage/src/engine/durable/wal/read_buffer.rs"),
         lambda source: replace_once(source, "exists|p:&[u8]| p@ == final(destination)@ && #[trigger] hash.ensures((MAGIC,envelope.size,p),envelope.checksum)", "true"),
-        Path("verification/hosted_wal_physical_model.rs"),
     )
     yield (
         "file reader loses the observed file length",

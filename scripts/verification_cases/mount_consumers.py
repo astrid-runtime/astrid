@@ -150,7 +150,7 @@ def consumer_defects():
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
         lambda text: replace_once(text, "        None => result matches Err(error) && reject.ensures((), error),",
                                   "        None => true,"),
-        Path("verification/hosted_runtime_work.rs"),
+        Path("verification/hosted_mount_listener.rs"),
     )
     yield (
         "A weakened absent-slot receipt contract can lose idempotent retirement",
@@ -354,7 +354,7 @@ def consumer_defects():
             "Ok(confirmed) => confirmed == id && cleanup.ensures((lease,), Ok(()))",
             "Ok(confirmed) => cleanup.ensures((lease,), Ok(()))",
         ),
-        Path("verification/hosted_lease_model.rs"),
+        Path("verification/hosted_mount_retirement_receipts.rs"),
     )
     yield (
         "mount cleanup loses the identity confirmed by retirement",
@@ -364,7 +364,6 @@ def consumer_defects():
             "Ok(confirmed) => id == confirmed && cleanup.ensures((lease,), Ok(()))",
             "Ok(confirmed) => cleanup.ensures((lease,), Ok(()))",
         ),
-        Path("verification/hosted_runtime_work.rs"),
     )
     yield (
         "mount listener may wait on an unrelated exit receiver",
@@ -384,7 +383,7 @@ def consumer_defects():
             "ensures callbacks.ensures((lease,), ()), connections.ensures((lease,), ()),",
             "ensures callbacks.ensures((lease,), ()),",
         ),
-        Path("verification/hosted_runtime_work.rs"),
+        Path("verification/hosted_mount_shutdown.rs"),
     )
     yield (
         "mount connection can start on another lease's permit",
@@ -433,6 +432,16 @@ def consumer_defects():
             text,
             "ensures outcome == result, account.ensures((self.dirty_after(result.is_ok()),), ()),",
             "ensures outcome == result,",
+        ),
+        LEASE_CALLBACK,
+    )
+    yield (
+        "mount filesystem adapter loses dirty accounting before the lease consumer",
+        LEASE_CALLBACK,
+        lambda text: replace_once(
+            text,
+            "        account.ensures((class.dirty_after(out.is_ok()),),()),",
+            "        true,",
         ),
         Path("verification/hosted_lease_model.rs"),
     )

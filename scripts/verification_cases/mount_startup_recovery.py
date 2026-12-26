@@ -424,7 +424,7 @@ def defects():
         lambda text: replace_once(
             text,
             "    if !admit || stamp.is_none() {\n        return Ok(None);\n    }",
-            "",
+            "    let stamp = configured_publisher.as_ref();",
         ),
     )
     yield (
@@ -460,8 +460,8 @@ def defects():
         Path("verification/hosted_mount_reply_delivery.rs"),
         lambda text: replace_once(
             text,
-            "    if frame.next_write().is_some() {\n        return Ok(None);\n    }",
-            "",
+            "    if frame.next_write().is_some() { None } else { Some((frame, used)) }",
+            "    Some((frame, used))",
         ),
     )
     yield (
@@ -743,7 +743,7 @@ def defects():
             "        let snapshot=policy(caller,requested,admission_uid)?;",
             "        let snapshot=match policy(caller,requested,admission_uid) {\n"
             "            Ok(capabilities)=>capabilities,\n"
-            "            Err(())=>return Ok(((Err(false),Err(false),Err(false)),Ghost((BTreeMap::new(),None,\n"
+            "            Err(())=>return Ok(((Err(false),Err(false),Err(false)),Ghost((arbitrary(),None,\n"
             "                transport_uid,crate::mount_management_authority::MountGrants {full:false,read:false,write:false},admission_uid)))),\n"
             "        };",
         ),

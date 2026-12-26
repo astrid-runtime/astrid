@@ -46,15 +46,11 @@ def defects():
         ),
         (
             "mount retirement loses the missing-entry error",
-            Path("verification/hosted_lease_model.rs"),
+            Path("verification/hosted_shutdown_collection.rs"),
             lambda text: replace_once(
                 text,
-                "    id: &K, missing: E, authorize: Authorize,",
-                "    id: &K, missing: E, authorize: Authorize, alternate: E,",
-            ).replace(
-                "        selected, || -> (error: E) ensures error == missing { missing },",
-                "        selected, || -> (error: E) ensures error == alternate { alternate },",
-                1,
+                "            &requested, missing, authorize,",
+                "            &requested, denied, authorize,",
             ),
         ),
         (

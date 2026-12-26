@@ -150,7 +150,6 @@ def defects():
         access,
         lambda s: replace_once(s, "    ensures timestamp.0 == mtime as i64, timestamp.1 == 0,",
                                "    ensures timestamp.1 == 0,"),
-        consumer,
     )
     yield (
         "guest stat may change the backend metadata fields",

@@ -4,7 +4,7 @@ from pathlib import Path
 
 from . import mount_reservation_boot, mount_startup_recovery, mount_wal_checkpoint, mount_watermark_publication
 
-from .common import replace_once
+from .common import UNCOMMITTED_DESCRIPTOR, replace_once
 
 
 def defects():
@@ -115,7 +115,7 @@ def defects():
             lambda text: replace_once(
                 text,
                 "            Step::Pending(batch) => {\n                scanner=advanced;\n                pending=Some(batch);\n            },",
-                "            Step::Pending(batch) => return Ok((advanced,Some(batch),Ghost((before,observed)))),",
+                "            Step::Pending(batch) => return Ok((advanced,Some((batch," + UNCOMMITTED_DESCRIPTOR + ")),Ghost((before,observed)))),",
             ),
         ),
         (

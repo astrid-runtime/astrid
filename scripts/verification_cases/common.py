@@ -774,6 +774,15 @@ PROOF_ITEMS = [
     "theorem_committed_fuel_stays_within_budget",
     "witness_charged_excess_is_the_only_overshoot",
 ]
+# Both malformed WAL paths need a physical descriptor to return a batch.
+# Fabricate one so rejection tests the commit contract and the edit compiles.
+UNCOMMITTED_DESCRIPTOR = (
+    "WalCommitDescriptor::appended(0,0,0,super::commit_wire::Marker {"
+    "counts:super::commit_wire::Counts {sequence:0,logical:0,objects:0,roots:0,bytes:0},"
+    "digest:[0u8;32]})"
+)
+
+
 def replace_once(text: str, old: str, new: str) -> str:
     """Replace the one occurrence of `old` in `text`."""
     if text.count(old) != 1:

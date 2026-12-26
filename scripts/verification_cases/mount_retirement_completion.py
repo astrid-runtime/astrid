@@ -18,11 +18,11 @@ def defects():
         ),
         (
             "mount receipt observes a different registry key",
-            Path("verification/hosted_runtime_work.rs"),
+            Path("verification/hosted_mount_listener.rs"),
             lambda text: replace_once(
                 text,
-                "cleanup_under_owning_registry_guard(owns,&registry,&guard,confirmed,&retired,",
-                "cleanup_under_owning_registry_guard(owns,&registry,&guard,confirmed.wrapping_add(1),&retired,",
+                "            selected,current,replaced,cleanup,removed,absent,removal_error,registry_guard,",
+                "            (selected.0.wrapping_add(1),selected.1),current,replaced,cleanup,removed,absent,removal_error,registry_guard,",
             ),
         ),
         (

@@ -233,7 +233,7 @@ def consumer_defects():
             "&& #[trigger] read.ensures((admitted,), out)),",
             "&& (exists|different: Admitted| #[trigger] read.ensures((different,), out))),",
         ),
-        Path("verification/hosted_identity_dispatch.rs"),
+        Path("verification/hosted_audit_replay.rs"),
     )
     yield (
         "checkpoint slot authorization may drop the owner binding",

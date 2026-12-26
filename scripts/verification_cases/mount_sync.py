@@ -929,7 +929,7 @@ def consumer_defects():
             "            && event.body == offered.body && event.recipient == offered.recipient",
             "            && event.recipient == offered.recipient",
         ),
-        Path("verification/hosted_mount_sync_worker.rs"),
+        Path("verification/hosted_mount_sync_egress.rs"),
     )
     yield (
         "sync bus handoff loses the exact queued recipient",

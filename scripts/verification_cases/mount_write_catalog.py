@@ -41,7 +41,7 @@ def consumer_defects():
             "lease == bound.binding().0\n        && live == bound.binding().1.needs_live_lease(stale_message)",
             "live == bound.binding().1.needs_live_lease(stale_message)",
         ),
-        Path("verification/hosted_mount_reply.rs"),
+        Path("verification/hosted_mount_refusal.rs"),
     )
     yield (
         "mount frame marks a successful reply exempt from the lease check",

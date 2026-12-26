@@ -458,7 +458,6 @@ def audit_intent_cases():
             " && visit_position(children@,base,plan@[i]) &&",
             " &&",
         ),
-        Path("verification/hosted_chunk_tree_range.rs"),
     )
     yield (
         "native tree batch drops the binding between a visit and its returned record",

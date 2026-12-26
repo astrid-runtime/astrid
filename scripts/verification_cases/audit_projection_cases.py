@@ -585,6 +585,7 @@ def audit_projection_cases():
             """&& (exists|m:crate::projection_recovery::Measured<(),()>|
             #[trigger] measure.ensures((owner,chain.tree),Ok(m)) && m.root == chain.tree && m.totals == chain.totals),""",
         ),
+        Path("verification/hosted_audit_projection_capture.rs"),
     )
     yield (
         "audit replay row proof substitutes an empty byte pair",

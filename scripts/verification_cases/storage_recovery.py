@@ -593,7 +593,9 @@ def consumer_defects():
         yield (
             f"frontier refinement loses {label}", preload,
             lambda s, a=clause, b=weaker: replace_once(s, a, b),
-            Path("verification/hosted_arena_append.rs") if label == "request uniqueness" else Path("verification/hosted_journal_history.rs"),
+            Path("verification/hosted_arena_append.rs") if label == "request uniqueness"
+            else Path("verification/hosted_journal_preload.rs") if label == "returned record provenance"
+            else Path("verification/hosted_journal_history.rs"),
         )
     for label, clause, weaker in [
         ("indexed domain", "btree_map_inv(&t) && t@.dom().subset_of(index@.dom()) &&", "btree_map_inv(&t) &&"),
@@ -655,7 +657,9 @@ def consumer_defects():
         yield (
             f"journal closure validation loses {label}", closures,
             lambda s, a=clause, b=weaker: replace_once(s, a, b),
-            Path("verification/hosted_journal_preload.rs"),
+            Path("verification/hosted_journal_history.rs")
+            if label in ("commit kind", "acyclicity", "cycle attribution", "missing object", "kind attribution")
+            else Path("verification/hosted_journal_preload.rs"),
         )
     transition = Path("crates/astrid-storage/src/engine/durable/journal_transition.rs")
     for label, clause, weaker in [

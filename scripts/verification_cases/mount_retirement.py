@@ -59,7 +59,7 @@ def defects():
             lambda text: replace_once(
                 text,
                 "        { probe(selected, &observed) },",
-                "        { probe(selected, &missing) },",
+                "        { probe(selected, &u128::from(missing)) },",
             ),
         ),
         (

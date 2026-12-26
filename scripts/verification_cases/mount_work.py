@@ -392,7 +392,7 @@ def consumer_defects():
         lambda source: replace_once(source,
             "        None => deny.ensures((), result),",
             "        None => true,"),
-        Path("verification/hosted_mount_listener.rs"),
+        Path("verification/hosted_mount_refusal.rs"),
     )
     yield (
         "partial mount reply may bypass a later idle expiry",
