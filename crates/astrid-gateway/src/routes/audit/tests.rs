@@ -7,7 +7,14 @@ use astrid_core::{SessionId, Timestamp};
 use astrid_crypto::KeyPair;
 use chrono::TimeZone;
 
-fn admin_action(method: &str, target: Option<&str>) -> AuditAction {
+pub(super) fn audit_device() -> astrid_events::ipc::DeviceStamp<'static> {
+    astrid_events::ipc::DeviceStamp {
+        fingerprint: Some("0123456789abcdef"),
+        registration: Some(uuid::Uuid::from_u128(42)),
+    }
+}
+
+pub(super) fn admin_action(method: &str, target: Option<&str>) -> AuditAction {
     AuditAction::AdminRequest {
         method: method.into(),
         required_capability: "*".into(),
@@ -90,8 +97,7 @@ async fn pagination_narrows_live_without_hiding_the_callers_records() {
         .await
         .expect("append");
     }
-    let mut entries = log.get_session_entries(&session).await.expect("read");
-    entries.reverse();
+    let entries = log.get_session_entries(&session).await.expect("read");
 
     let checks = Arc::new(AtomicUsize::new(0));
     let checks_for_probe = Arc::clone(&checks);
@@ -102,11 +108,13 @@ async fn pagination_narrows_live_without_hiding_the_callers_records() {
     let access = AuditAccess {
         capability_probe: &capability_probe,
         caller_principal: &caller,
-        device_key_id: Some("0123456789abcdef"),
+        caller_uid: None,
+        allow_firehose: true,
+        device: audit_device(),
         requested_principal: None,
     };
 
-    let (page, _) = paginate_page(
+    let (page, _, _) = paginate_page(
         entries,
         &AuditQuery::default(),
         &access,
@@ -150,7 +158,6 @@ async fn pagination_cursor_survives_live_narrowing_with_same_second_batch() {
         .expect("append");
     }
     let mut entries = log.get_session_entries(&session).await.expect("read");
-    entries.reverse();
     let same_second = Timestamp::from_datetime(
         chrono::Utc
             .timestamp_opt(1_700_000_000, 0)
@@ -163,10 +170,10 @@ async fn pagination_cursor_survives_live_narrowing_with_same_second_batch() {
             .single()
             .unwrap(),
     );
-    for entry in &mut entries[..3] {
+    for entry in &mut entries[1..] {
         entry.timestamp = same_second;
     }
-    entries[3].timestamp = next_second;
+    entries[0].timestamp = next_second;
 
     let firehose_probe = super::super::events::CapabilityProbe::new(|_, _, _| true);
     let self_only_probe = super::super::events::CapabilityProbe::new(|_, _, _| false);
@@ -174,17 +181,21 @@ async fn pagination_cursor_survives_live_narrowing_with_same_second_batch() {
     let firehose_access = AuditAccess {
         capability_probe: &firehose_probe,
         caller_principal: &caller,
-        device_key_id: Some("0123456789abcdef"),
+        caller_uid: None,
+        allow_firehose: true,
+        device: audit_device(),
         requested_principal: None,
     };
     let self_only_access = AuditAccess {
         capability_probe: &self_only_probe,
         caller_principal: &caller,
-        device_key_id: Some("0123456789abcdef"),
+        caller_uid: None,
+        allow_firehose: true,
+        device: audit_device(),
         requested_principal: None,
     };
 
-    let (page_one, next_cursor) = paginate_page(
+    let (page_one, next_cursor, _) = paginate_page(
         entries.clone(),
         &AuditQuery::default(),
         &firehose_access,
@@ -200,7 +211,7 @@ async fn pagination_cursor_survives_live_narrowing_with_same_second_batch() {
     assert_eq!(cursor.timestamp, Some(1_700_000_000));
     assert_eq!(cursor.same_second_offset, 1);
     assert_eq!(cursor.scope, Some(CursorScope::All));
-    assert_eq!(cursor.anchor_entry_id, Some(entries[0].id.0));
+    assert_eq!(cursor.anchor_entry_id, Some(entries[3].id.0));
     cursor.scope = validate_cursor_scope(
         cursor.timestamp,
         cursor.scope.as_ref(),
@@ -208,7 +219,7 @@ async fn pagination_cursor_survives_live_narrowing_with_same_second_batch() {
         &self_only_access,
     )
     .expect("all-scope cursor may narrow to self-only");
-    let (page_two, next_cursor) = paginate_page(
+    let (page_two, next_cursor, _) = paginate_page(
         entries.clone(),
         &AuditQuery::default(),
         &self_only_access,
@@ -223,8 +234,8 @@ async fn pagination_cursor_survives_live_narrowing_with_same_second_batch() {
     let mut cursor = parse_cursor(next_cursor.as_deref()).expect("page-two cursor parses");
     assert_eq!(cursor.timestamp, Some(1_700_000_000));
     assert_eq!(cursor.same_second_offset, 3);
-    assert_eq!(cursor.scope, Some(CursorScope::Principal(caller.clone())));
-    assert_eq!(cursor.anchor_entry_id, Some(entries[2].id.0));
+    assert_eq!(cursor.scope, Some(CursorScope::SelfOnly(caller.clone())));
+    assert_eq!(cursor.anchor_entry_id, Some(entries[1].id.0));
     cursor.scope = validate_cursor_scope(
         cursor.timestamp,
         cursor.scope.as_ref(),
@@ -232,7 +243,7 @@ async fn pagination_cursor_survives_live_narrowing_with_same_second_batch() {
         &self_only_access,
     )
     .expect("self-only cursor continues under same scope");
-    let (page_three, next_cursor) = paginate_page(
+    let (page_three, next_cursor, _) = paginate_page(
         entries.clone(),
         &AuditQuery::default(),
         &self_only_access,
@@ -268,7 +279,6 @@ async fn identity_cursor_survives_same_second_append_between_pages() {
             .unwrap(),
     );
     let mut first_snapshot = log.get_session_entries(&session).await.expect("read");
-    first_snapshot.reverse();
     for entry in &mut first_snapshot {
         entry.timestamp = timestamp;
     }
@@ -278,11 +288,13 @@ async fn identity_cursor_survives_same_second_append_between_pages() {
     let access = AuditAccess {
         capability_probe: &self_only_probe,
         caller_principal: &caller,
-        device_key_id: Some("0123456789abcdef"),
+        caller_uid: None,
+        allow_firehose: true,
+        device: audit_device(),
         requested_principal: None,
     };
 
-    let (page_one, next_cursor) = paginate_page(
+    let (page_one, next_cursor, _) = paginate_page(
         first_snapshot.clone(),
         &AuditQuery::default(),
         &access,
@@ -293,7 +305,10 @@ async fn identity_cursor_survives_same_second_append_between_pages() {
     assert_eq!(page_one[0].method.as_deref(), Some("PageOne"));
 
     let mut cursor = parse_cursor(next_cursor.as_deref()).expect("identity cursor");
-    assert_eq!(cursor.anchor_entry_id, Some(first_snapshot[0].id.0));
+    assert_eq!(
+        cursor.anchor_entry_id,
+        Some(first_snapshot.last().unwrap().id.0)
+    );
     cursor.scope = validate_cursor_scope(
         cursor.timestamp,
         cursor.scope.as_ref(),
@@ -314,12 +329,11 @@ async fn identity_cursor_survives_same_second_append_between_pages() {
     .await
     .expect("append between pages");
     let mut second_snapshot = log.get_session_entries(&session).await.expect("read");
-    second_snapshot.reverse();
     for entry in &mut second_snapshot {
         entry.timestamp = timestamp;
     }
 
-    let (page_two, next_cursor) =
+    let (page_two, next_cursor, _) =
         paginate_page(second_snapshot, &AuditQuery::default(), &access, cursor, 2)
             .expect("page two");
     let methods: Vec<_> = page_two
@@ -345,15 +359,16 @@ async fn identity_cursor_missing_anchor_requires_restart() {
     )
     .await
     .expect("append");
-    let mut entries = log.get_session_entries(&session).await.expect("read");
-    entries.reverse();
+    let entries = log.get_session_entries(&session).await.expect("read");
 
     let self_only_probe = super::super::events::CapabilityProbe::new(|_, _, _| false);
     let caller = PrincipalId::new("alice").unwrap();
     let access = AuditAccess {
         capability_probe: &self_only_probe,
         caller_principal: &caller,
-        device_key_id: Some("0123456789abcdef"),
+        caller_uid: None,
+        allow_firehose: true,
+        device: audit_device(),
         requested_principal: None,
     };
     let cursor = AuditCursor {
@@ -361,6 +376,7 @@ async fn identity_cursor_missing_anchor_requires_restart() {
         same_second_offset: 1,
         scope: Some(CursorScope::Principal(caller.clone())),
         anchor_entry_id: Some(uuid::Uuid::new_v4()),
+        caller_uid: None,
     };
 
     let err = paginate_page(entries, &AuditQuery::default(), &access, cursor, 1)
@@ -388,8 +404,7 @@ async fn exact_limit_page_preserves_scope_cursor_after_hidden_row() {
         .await
         .expect("append");
     }
-    let mut entries = log.get_session_entries(&session).await.expect("read");
-    entries.reverse();
+    let entries = log.get_session_entries(&session).await.expect("read");
 
     let self_only_probe = super::super::events::CapabilityProbe::new(|_, _, _| false);
     let firehose_probe = super::super::events::CapabilityProbe::new(|_, _, _| true);
@@ -397,17 +412,21 @@ async fn exact_limit_page_preserves_scope_cursor_after_hidden_row() {
     let access = AuditAccess {
         capability_probe: &self_only_probe,
         caller_principal: &caller,
-        device_key_id: Some("0123456789abcdef"),
+        caller_uid: None,
+        allow_firehose: true,
+        device: audit_device(),
         requested_principal: None,
     };
     let widened_access = AuditAccess {
         capability_probe: &firehose_probe,
         caller_principal: &caller,
-        device_key_id: Some("0123456789abcdef"),
+        caller_uid: None,
+        allow_firehose: true,
+        device: audit_device(),
         requested_principal: None,
     };
 
-    let (page, next_cursor) = paginate_page(
+    let (page, next_cursor, _) = paginate_page(
         entries,
         &AuditQuery::default(),
         &access,
@@ -444,19 +463,20 @@ async fn exact_limit_physical_eof_has_no_continuation_cursor() {
     )
     .await
     .expect("append");
-    let mut entries = log.get_session_entries(&session).await.expect("read");
-    entries.reverse();
+    let entries = log.get_session_entries(&session).await.expect("read");
 
     let self_only_probe = super::super::events::CapabilityProbe::new(|_, _, _| false);
     let caller = PrincipalId::new("alice").unwrap();
     let access = AuditAccess {
         capability_probe: &self_only_probe,
         caller_principal: &caller,
-        device_key_id: Some("0123456789abcdef"),
+        caller_uid: None,
+        allow_firehose: true,
+        device: audit_device(),
         requested_principal: None,
     };
 
-    let (page, next_cursor) = paginate_page(
+    let (page, next_cursor, _) = paginate_page(
         entries,
         &AuditQuery::default(),
         &access,
@@ -539,7 +559,6 @@ async fn pagination_cursor_rejects_scope_widening_after_self_only_page() {
         .expect("append");
     }
     let mut entries = log.get_session_entries(&session).await.expect("read");
-    entries.reverse();
     let same_second = Timestamp::from_datetime(
         chrono::Utc
             .timestamp_opt(1_700_000_000, 0)
@@ -556,17 +575,21 @@ async fn pagination_cursor_rejects_scope_widening_after_self_only_page() {
     let self_only_access = AuditAccess {
         capability_probe: &self_only_probe,
         caller_principal: &caller,
-        device_key_id: Some("0123456789abcdef"),
+        caller_uid: None,
+        allow_firehose: true,
+        device: audit_device(),
         requested_principal: None,
     };
     let firehose_access = AuditAccess {
         capability_probe: &firehose_probe,
         caller_principal: &caller,
-        device_key_id: Some("0123456789abcdef"),
+        caller_uid: None,
+        allow_firehose: true,
+        device: audit_device(),
         requested_principal: None,
     };
 
-    let (page_one, next_cursor) = paginate_page(
+    let (page_one, next_cursor, _) = paginate_page(
         entries,
         &AuditQuery::default(),
         &self_only_access,
@@ -615,8 +638,7 @@ async fn pagination_rejects_mid_page_scope_widening_after_visible_rows() {
         .await
         .expect("append");
     }
-    let mut entries = log.get_session_entries(&session).await.expect("read");
-    entries.reverse();
+    let entries = log.get_session_entries(&session).await.expect("read");
 
     let checks = Arc::new(AtomicUsize::new(0));
     let checks_for_probe = Arc::clone(&checks);
@@ -627,7 +649,9 @@ async fn pagination_rejects_mid_page_scope_widening_after_visible_rows() {
     let access = AuditAccess {
         capability_probe: &capability_probe,
         caller_principal: &caller,
-        device_key_id: Some("0123456789abcdef"),
+        caller_uid: None,
+        allow_firehose: true,
+        device: audit_device(),
         requested_principal: None,
     };
 
@@ -665,8 +689,7 @@ async fn pagination_rejects_scope_widening_before_first_visible_row() {
         .await
         .expect("append");
     }
-    let mut entries = log.get_session_entries(&session).await.expect("read");
-    entries.reverse();
+    let entries = log.get_session_entries(&session).await.expect("read");
 
     let checks = Arc::new(AtomicUsize::new(0));
     let checks_for_probe = Arc::clone(&checks);
@@ -677,7 +700,9 @@ async fn pagination_rejects_scope_widening_before_first_visible_row() {
     let access = AuditAccess {
         capability_probe: &capability_probe,
         caller_principal: &caller,
-        device_key_id: Some("0123456789abcdef"),
+        caller_uid: None,
+        allow_firehose: true,
+        device: audit_device(),
         requested_principal: None,
     };
 
@@ -716,7 +741,6 @@ async fn identity_cursor_rejects_widening_while_seeking_anchor() {
         .expect("append");
     }
     let mut entries = log.get_session_entries(&session).await.expect("read");
-    entries.reverse();
     let cursor_ts = 1_700_000_000_u64;
     let timestamp = Timestamp::from_datetime(
         chrono::Utc
@@ -737,14 +761,17 @@ async fn identity_cursor_rejects_widening_while_seeking_anchor() {
     let access = AuditAccess {
         capability_probe: &capability_probe,
         caller_principal: &caller,
-        device_key_id: Some("0123456789abcdef"),
+        caller_uid: None,
+        allow_firehose: true,
+        device: audit_device(),
         requested_principal: None,
     };
     let mut cursor = AuditCursor {
         timestamp: Some(cursor_ts),
         same_second_offset: 1,
         scope: Some(CursorScope::Principal(caller.clone())),
-        anchor_entry_id: Some(entries[1].id.0),
+        anchor_entry_id: Some(entries[0].id.0),
+        caller_uid: None,
     };
 
     cursor.scope = validate_cursor_scope(
@@ -769,7 +796,9 @@ fn legacy_cursor_self_view_stays_compatible() {
     let access = AuditAccess {
         capability_probe: &self_only_probe,
         caller_principal: &caller,
-        device_key_id: Some("0123456789abcdef"),
+        caller_uid: None,
+        allow_firehose: true,
+        device: audit_device(),
         requested_principal: None,
     };
     let cursor = parse_cursor(Some("1700000000_3")).expect("legacy cursor parses");
@@ -781,7 +810,7 @@ fn legacy_cursor_self_view_stays_compatible() {
         &access,
     )
     .expect("legacy self-view cursor remains compatible");
-    assert_eq!(bound_scope, Some(CursorScope::Principal(caller)));
+    assert_eq!(bound_scope, Some(CursorScope::SelfOnly(caller)));
 }
 
 #[test]
@@ -795,7 +824,9 @@ fn legacy_cursor_rejects_widening_between_validation_and_pagination() {
     let access = AuditAccess {
         capability_probe: &capability_probe,
         caller_principal: &caller,
-        device_key_id: Some("0123456789abcdef"),
+        caller_uid: None,
+        allow_firehose: true,
+        device: audit_device(),
         requested_principal: None,
     };
     let mut cursor = parse_cursor(Some("1700000000_3")).expect("legacy cursor parses");
@@ -823,7 +854,9 @@ fn legacy_cursor_rejects_firehose_resume() {
     let access = AuditAccess {
         capability_probe: &firehose_probe,
         caller_principal: &caller,
-        device_key_id: Some("0123456789abcdef"),
+        caller_uid: None,
+        allow_firehose: true,
+        device: audit_device(),
         requested_principal: None,
     };
     let cursor = parse_cursor(Some("1700000000_3")).expect("legacy cursor parses");
@@ -849,7 +882,9 @@ fn legacy_cursor_rejects_explicit_principal_resume() {
     let access = AuditAccess {
         capability_probe: &firehose_probe,
         caller_principal: &caller,
-        device_key_id: Some("0123456789abcdef"),
+        caller_uid: None,
+        allow_firehose: true,
+        device: audit_device(),
         requested_principal: Some(&requested),
     };
     let cursor = parse_cursor(Some("1700000000_3")).expect("legacy cursor parses");

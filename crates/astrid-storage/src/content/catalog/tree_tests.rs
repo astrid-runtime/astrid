@@ -76,6 +76,28 @@ fn apply_order(names: &[&str]) -> (CatalogRoot, BTreeMap<ObjectId, ObjectRecord>
 }
 
 #[test]
+fn lookup_requires_the_exact_leaf_name() {
+    let (root, objects) = apply_order(&["notes/a"]);
+    let mut load = |object| {
+        objects
+            .get(&object)
+            .cloned()
+            .ok_or_else(|| invalid(object, "test object is missing"))
+    };
+
+    assert!(
+        lookup(Some(root), &ContentName::new("notes/a").unwrap(), &mut load)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        lookup(Some(root), &ContentName::new("notes/b").unwrap(), &mut load)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
 fn format_two_catalog_discriminants_are_stable() {
     assert_eq!(CATALOG_VERSION.get(), 2);
     assert_eq!(LEAF_TAG, 0);
@@ -202,6 +224,34 @@ fn lookup_and_mutation_are_bounded_by_the_key_bits() {
         .unwrap(),
         Some(value(252, 99))
     );
+}
+
+#[test]
+fn prefix_listing_preserves_v1_rename_digest_order() {
+    let (root, objects) = apply_order(&[
+        "source/é",
+        "destination/aa",
+        "source/aa",
+        "unrelated",
+        "destination/é",
+        "destination/a",
+        "source/a",
+        "source-tail",
+    ]);
+    for prefix in ["source/", "destination/"] {
+        let entries = list_prefix(Some(root), &ContentName::new(prefix).unwrap(), &mut |id| {
+            objects
+                .get(&id)
+                .cloned()
+                .ok_or_else(|| invalid(id, "test object is missing"))
+        })
+        .unwrap();
+        let suffixes: Vec<_> = entries
+            .iter()
+            .map(|entry| entry.name().as_str().strip_prefix(prefix).unwrap())
+            .collect();
+        assert_eq!(suffixes, ["a", "aa", "é"]);
+    }
 }
 
 #[test]

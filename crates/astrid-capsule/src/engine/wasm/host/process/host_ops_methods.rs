@@ -1,18 +1,19 @@
 macro_rules! host_ops_methods {
     () => {
         fn attach(&mut self, id: String) -> Result<Resource<ProcessHandle>, ErrorCode> {
-            if !self.invocation_authority_active() {
-                return Err(ErrorCode::CapabilityDenied);
+            // Resource-handle materialization is deferred. Use the ID-keyed operations.
+            let active = self.invocation_authority_active();
+            let result = spawn_admission::deferred_attach(
+                active,
+                ErrorCode::CapabilityDenied,
+                ErrorCode::Unknown(
+                    "attach: resource-handle materialisation pending — use the id-keyed ops"
+                        .to_string(),
+                ),
+            );
+            if active {
+                audit_process_id(self, "astrid:process/host.attach", &id, &result);
             }
-            // Deferred: materialising a `process-handle` resource over a registry
-            // entry needs dual-typed dispatch in the resource table. The id-keyed
-            // free functions below ARE the documented `attach(id)?.method()`
-            // equivalents, so the persistent tier is fully usable without it.
-            let result: Result<Resource<ProcessHandle>, ErrorCode> = Err(ErrorCode::Unknown(
-                "attach: resource-handle materialisation pending — use the id-keyed ops"
-                    .to_string(),
-            ));
-            audit_process_id(self, "astrid:process/host.attach", &id, &result);
             result
         }
 
@@ -99,20 +100,24 @@ macro_rules! host_ops_methods {
         }
 
         fn write_stdin(&mut self, id: String, data: Vec<u8>) -> Result<u32, ErrorCode> {
-            let _authority = self.begin_process_operation()?;
-            let principal = self.effective_principal();
-            let capsule_id = self.capsule_id.as_str().to_owned();
-            let handle = self.runtime_handle.clone();
-            let semaphore = self.io_semaphore.clone();
-            let cancel = self.effective_cancel_token();
-            let registry = self.persistent_processes.clone();
             let id_for_audit = id.clone();
-            let result = util::bounded_block_on_cancellable(&handle, &semaphore, &cancel, async move {
-                registry
-                    .write_stdin(&id, &principal, &capsule_id, &data)
-                    .await
-            })
-            .unwrap_or(Err(ErrorCode::Cancelled));
+            let (_authority, result) = spawn_admission::run_admitted_operation(
+                self.begin_process_operation(),
+                (id, data),
+                |_, (id, data)| {
+                    let principal = self.effective_principal();
+                    let capsule_id = self.capsule_id.as_str().to_owned();
+                    let cancel = self.effective_cancel_token();
+                    let registry = &self.persistent_processes;
+                    util::bounded_block_on_cancellable(
+                        &self.runtime_handle,
+                        &self.io_semaphore,
+                        &cancel,
+                        registry.write_stdin(&id, &principal, &capsule_id, &data),
+                    )
+                },
+                ErrorCode::Cancelled,
+            )?;
             audit_process_id(
                 self,
                 "astrid:process/host.write-stdin",
@@ -145,39 +150,49 @@ macro_rules! host_ops_methods {
         }
 
         fn wait(&mut self, id: String, timeout_ms: u64) -> Result<ExitInfo, ErrorCode> {
-            let _authority = self.begin_process_operation()?;
-            let principal = self.effective_principal();
-            let capsule_id = self.capsule_id.as_str().to_owned();
-            let handle = self.runtime_handle.clone();
-            let semaphore = self.blocking_semaphore.clone();
-            let cancel = self.effective_cancel_token();
-            let registry = self.persistent_processes.clone();
-            let timeout = std::time::Duration::from_millis(timeout_ms);
             let id_for_audit = id.clone();
-            let result =
-                util::bounded_block_on_cancellable(&handle, &semaphore, &cancel, async move {
-                    registry.wait(&id, &principal, &capsule_id, timeout).await
-                })
-                .unwrap_or(Err(ErrorCode::Cancelled));
+            let (_authority, result) = spawn_admission::run_admitted_operation(
+                self.begin_process_operation(),
+                (id, timeout_ms),
+                |_, (id, timeout_ms)| {
+                    let principal = self.effective_principal();
+                    let capsule_id = self.capsule_id.as_str().to_owned();
+                    let cancel = self.effective_cancel_token();
+                    let registry = &self.persistent_processes;
+                    let timeout = std::time::Duration::from_millis(timeout_ms);
+                    util::bounded_block_on_cancellable(
+                        &self.runtime_handle,
+                        &self.blocking_semaphore,
+                        &cancel,
+                        registry.wait(&id, &principal, &capsule_id, timeout),
+                    )
+                },
+                ErrorCode::Cancelled,
+            )?;
             audit_process_id(self, "astrid:process/host.wait", &id_for_audit, &result);
             result
         }
 
         fn stop(&mut self, id: String, grace_ms: Option<u64>) -> Result<ExitInfo, ErrorCode> {
-            let _authority = self.begin_process_operation()?;
-            let principal = self.effective_principal();
-            let capsule_id = self.capsule_id.as_str().to_owned();
-            let handle = self.runtime_handle.clone();
-            let semaphore = self.blocking_semaphore.clone();
-            let cancel = self.effective_cancel_token();
-            let registry = self.persistent_processes.clone();
-            let grace = grace_ms.map(std::time::Duration::from_millis);
             let id_for_audit = id.clone();
-            let result =
-                util::bounded_block_on_cancellable(&handle, &semaphore, &cancel, async move {
-                    registry.stop(&id, &principal, &capsule_id, grace).await
-                })
-                .unwrap_or(Err(ErrorCode::Cancelled));
+            let (_authority, result) = spawn_admission::run_admitted_operation(
+                self.begin_process_operation(),
+                (id, grace_ms),
+                |_, (id, grace_ms)| {
+                    let principal = self.effective_principal();
+                    let capsule_id = self.capsule_id.as_str().to_owned();
+                    let cancel = self.effective_cancel_token();
+                    let registry = &self.persistent_processes;
+                    let grace = grace_ms.map(std::time::Duration::from_millis);
+                    util::bounded_block_on_cancellable(
+                        &self.runtime_handle,
+                        &self.blocking_semaphore,
+                        &cancel,
+                        registry.stop(&id, &principal, &capsule_id, grace),
+                    )
+                },
+                ErrorCode::Cancelled,
+            )?;
             audit_process_id(self, "astrid:process/host.stop", &id_for_audit, &result);
             result
         }
@@ -198,7 +213,7 @@ macro_rules! host_ops_methods {
             // publish-authority question (manifest `[publish]` vs kernel-authored
             // topic class) tracked in RFC host_abi. `status` + bounded `wait` is
             // the working polling alternative until that resolves.
-            let result: Result<(), ErrorCode> = Err(ErrorCode::Unknown(
+            let result = spawn_admission::deferred_watch(ErrorCode::Unknown(
                 "watch: host lifecycle events deferred (publish-authority — RFC host_abi)"
                     .to_string(),
             ));
@@ -208,7 +223,7 @@ macro_rules! host_ops_methods {
 
         fn unwatch(&mut self, id: String) -> Result<(), ErrorCode> {
             // Idempotent: nothing is armed while `watch` is deferred.
-            let result: Result<(), ErrorCode> = Ok(());
+            let result = spawn_admission::deferred_unwatch();
             audit_process_id(self, "astrid:process/host.unwatch", &id, &result);
             result
         }

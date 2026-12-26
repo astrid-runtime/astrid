@@ -195,9 +195,16 @@ pub(super) fn http_response_action(
     response: &HostHttpResponse<'_>,
     actor: Option<CapsuleActor>,
 ) -> AuditAction {
+    let original = response.request.http_request.as_ref().map(|request| {
+        (
+            request.run_id.to_string(),
+            request.actor.as_ref().map(to_capsule_actor),
+        )
+    });
+    let (run_id, actor) = astrid_audit::http_response_identity(original, (String::new(), actor));
     AuditAction::HttpResponse {
         sequence: response.request.sequence.unwrap_or(0),
-        run_id: String::new(),
+        run_id,
         request_entry_id: response.request.entry_id.clone(),
         status: response.status,
         body_hash: response.body_hash,
@@ -245,7 +252,7 @@ impl KernelAuditSink {
                 *sequence = self.next_http_sequence(principal);
                 Some(*sequence)
             },
-            AuditAction::HttpResponse { run_id, .. } => {
+            AuditAction::HttpResponse { run_id, .. } if run_id.is_empty() => {
                 *run_id = self.run_id.to_string();
                 None
             },
@@ -258,21 +265,41 @@ impl KernelAuditSink {
     /// A failed append does not fail the host call: it is logged and reported
     /// as a receipt without an entry id. The sequence number stays consumed,
     /// so the lost entry shows as a gap.
-    pub(super) async fn commit_direct(
+    pub(crate) async fn commit_direct(
         &self,
         principal: &PrincipalId,
+        principal_uid: Option<astrid_core::PrincipalUid>,
         event: HostAuditEvent<'_>,
         outcome: HostAuditOutcome<'_>,
     ) -> HostAuditReceipt {
+        let observed_uid = match &event {
+            HostAuditEvent::HttpResponse(response) => {
+                astrid_audit::http_response_attribution(response.request.principal_uid)
+            },
+            _ => principal_uid.or_else(|| self.audit_log.capture_principal_attribution(principal)),
+        };
         let mut action = Self::to_action(event, self.actor.as_deref().cloned());
+        let http_request = match &action {
+            AuditAction::HttpRequest { actor, .. } => {
+                Some(astrid_capsule::HostHttpRequestIdentity {
+                    run_id: self.run_id.clone(),
+                    actor: actor.as_ref().map(|actor| HostAuditActor {
+                        capsule_id: actor.capsule_id.clone(),
+                        wasm_hash: actor.wasm_hash,
+                    }),
+                })
+            },
+            _ => None,
+        };
         let sequence = self.stamp_http_sequence(principal, &mut action);
         let (authorization, outcome) = Self::to_proof_outcome(outcome);
         let authorization = self::authorization(&action, authorization);
         let result = self
             .audit_log
-            .append_with_principal(
+            .append_with_pinned_attribution(
                 self.session_id.clone(),
                 principal.clone(),
+                observed_uid,
                 action,
                 authorization,
                 outcome,
@@ -290,6 +317,11 @@ impl KernelAuditSink {
                 None
             },
         };
-        HostAuditReceipt { sequence, entry_id }
+        HostAuditReceipt {
+            http_request,
+            sequence,
+            entry_id,
+            principal_uid: observed_uid,
+        }
     }
 }

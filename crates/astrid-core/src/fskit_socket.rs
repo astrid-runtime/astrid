@@ -3,7 +3,11 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::fskit_name::{
+    fskit_durable_filename_bytes, fskit_uuid_filename_bytes, verify_fskit_endpoint,
+};
 use crate::storage_provider::StorageMountId;
+#[cfg(test)]
 use base64::Engine as _;
 
 /// Resolve the registered extension container endpoint for this mount.
@@ -34,6 +38,7 @@ fn socket_in_home(home: &Path, mount_id: StorageMountId) -> Result<PathBuf, Stri
     }
     crate::platform_fs::validate_private_directory(&directory)
         .map_err(|error| format!("validate private FSKit callback container: {error}"))?;
+    // Preserve all UUID bits while fitting more home-directory names into sun_path.
     let socket = directory.join(callback_filename(mount_id));
     let address = nix::libc::sockaddr_un {
         sun_len: 0,
@@ -48,20 +53,13 @@ fn socket_in_home(home: &Path, mount_id: StorageMountId) -> Result<PathBuf, Stri
 
 fn callback_filename(mount_id: StorageMountId) -> String {
     let uuid = mount_id.as_uuid();
-    if uuid.get_version_num() == 8 {
-        // Use one ASCII case in case the extension container folds case.
-        // The 26-symbol spelling is disjoint from the 22-symbol legacy names.
-        let mut remaining = uuid.as_u128();
-        let alphabet = b"0123456789abcdefghijklmnopqrstuv";
-        let mut bytes = [b'0'; 26];
-        for digit in bytes.iter_mut().rev() {
-            let index = usize::try_from(remaining & 31).expect("Base32 index fits usize");
-            *digit = alphabet[index];
-            remaining >>= 5;
-        }
-        return bytes.into_iter().map(char::from).collect();
-    }
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(uuid.as_bytes())
+    let id = uuid.as_u128();
+    let name = if uuid.get_version_num() == 8 {
+        fskit_durable_filename_bytes(id)
+    } else {
+        fskit_uuid_filename_bytes(id)
+    };
+    name.into_iter().map(char::from).collect()
 }
 
 /// Validate the exact managed endpoint, including its native socket type and owner.
@@ -75,17 +73,22 @@ pub fn validate_callback_path(mount_id: StorageMountId, path: &Path) -> Result<(
 
 fn validate_endpoint(expected: &Path, path: &Path) -> Result<(), String> {
     use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
-    if path != expected {
-        return Err("FSKit callback path is not the managed mount endpoint".to_owned());
-    }
-    let metadata = std::fs::symlink_metadata(path).map_err(|error| error.to_string())?;
-    if !metadata.file_type().is_socket()
-        || metadata.uid() != nix::unistd::getuid().as_raw()
-        || metadata.mode() & 0o777 != 0o600
-    {
-        return Err("FSKit callback endpoint must be an owner-private socket".to_owned());
-    }
-    Ok(())
+    verify_fskit_endpoint(
+        expected,
+        path,
+        nix::unistd::getuid().as_raw(),
+        |expected: &Path, path: &Path| path.as_os_str() == expected.as_os_str(),
+        |path: &Path| {
+            let metadata = std::fs::symlink_metadata(path).map_err(|error| error.to_string())?;
+            Ok((
+                metadata.file_type().is_socket(),
+                metadata.uid(),
+                metadata.mode() & 0o777,
+            ))
+        },
+        || "FSKit callback path is not the managed mount endpoint".to_owned(),
+        || "FSKit callback endpoint must be an owner-private socket".to_owned(),
+    )
 }
 
 #[cfg(test)]
@@ -113,12 +116,25 @@ mod tests {
     }
 
     #[test]
-    fn durable_callback_name_preserves_uuid_under_ascii_case_folding() {
-        let version_and_variant = (8_u128 << 76) | (2_u128 << 62);
-        let legacy = callback_filename(StorageMountId::new());
-        assert_eq!(legacy.len(), 22);
+    fn callback_filenames_preserve_existing_base64_spelling() {
+        for bit in 0..128 {
+            for value in [1_u128 << bit, !(1_u128 << bit)] {
+                let id = StorageMountId::from_uuid(uuid::Uuid::from_u128(value));
+                assert_eq!(
+                    fskit_uuid_filename_bytes(value),
+                    base64::engine::general_purpose::URL_SAFE_NO_PAD
+                        .encode(id.as_uuid().as_bytes())
+                        .into_bytes(),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn durable_callback_name_round_trips_with_case_folding() {
+        let base = (8_u128 << 76) | (2_u128 << 62);
         for bit in (0..128).filter(|bit| !matches!(bit, 62 | 63 | 76..=79)) {
-            let id = version_and_variant | (1_u128 << bit);
+            let id = base | (1_u128 << bit);
             let name = callback_filename(StorageMountId::from_uuid(uuid::Uuid::from_u128(id)));
             assert_eq!(name.len(), 26);
             assert_eq!(name, name.to_ascii_lowercase());
@@ -176,9 +192,12 @@ mod tests {
         };
         let root = tempfile::tempdir_in("/private/tmp").unwrap();
         let socket = root.path().join("socket");
+        let aliased_spelling = root.path().join("./socket");
         let _listener = UnixListener::bind(&socket).unwrap();
         std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert!(validate_endpoint(&socket, &socket).is_ok());
+        assert_eq!(socket, aliased_spelling);
+        assert!(validate_endpoint(&socket, &aliased_spelling).is_err());
         assert!(validate_endpoint(&root.path().join("wrong-mount"), &socket).is_err());
         std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o666)).unwrap();
         assert!(validate_endpoint(&socket, &socket).is_err());

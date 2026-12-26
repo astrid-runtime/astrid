@@ -1,5 +1,7 @@
 use super::*;
+use astrid_audit::AuditAction;
 use astrid_core::profile::PrincipalProfile;
+use astrid_events::ipc::IpcMessage;
 
 fn send(kernel: &crate::Kernel, principal: &PrincipalId, suffix: &str, request: KernelRequest) {
     let message = IpcMessage::new(

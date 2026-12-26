@@ -3,6 +3,7 @@
 use crate::engine::wasm::bindings::astrid::uplink::host::{
     self as uplink, ErrorCode, UplinkProfile,
 };
+use crate::engine::wasm::guest_uplink::{self, MessageFields, RegistrationFields};
 use crate::engine::wasm::host::util;
 use crate::engine::wasm::host_state::HostState;
 
@@ -26,13 +27,16 @@ impl uplink::Host for HostState {
         if !self.has_uplink_capability {
             return Err(ErrorCode::CapabilityDenied);
         }
-        let _admission = self
+        let admission = self
             .begin_host_operation()
             .map_err(|()| ErrorCode::CapabilityDenied)?;
-        let platform = platform.trim().to_ascii_lowercase();
-        if name.trim().is_empty() || platform.is_empty() {
-            return Err(ErrorCode::InvalidInput);
-        }
+        let endpoint = guest_uplink::normalize_endpoint(
+            name,
+            platform,
+            ErrorCode::InvalidInput,
+            astrid_core::identity::normalize_platform,
+            |name| !name.trim().is_empty(),
+        )?;
 
         let profile = map_profile(profile);
         let capsule_id = self.capsule_id.as_str().to_owned();
@@ -40,39 +44,60 @@ impl uplink::Host for HostState {
         let handle = self.runtime_handle.clone();
         let blocking_semaphore = self.blocking_semaphore.clone();
 
-        if let Some(gate) = &security {
-            let gate = gate.clone();
-            let pid = capsule_id.clone();
-            let cname = name.clone();
-            let plat = platform.clone();
-            let check = util::bounded_block_on(&handle, &blocking_semaphore, async move {
-                gate.check_uplink_register(&pid, &cname, &plat).await
-            });
-            if check.is_err() {
-                return Err(ErrorCode::CapabilityDenied);
-            }
-        }
+        let descriptor = guest_uplink::prepare(
+            capsule_id.as_str(),
+            endpoint,
+            profile,
+            security.map(|gate| {
+                move |capsule: &str, (name, platform): &(String, String)| {
+                    util::bounded_block_on(&handle, &blocking_semaphore, async {
+                        gate.check_uplink_register(capsule, name, platform).await
+                    })
+                    .is_ok()
+                }
+            }),
+            ErrorCode::CapabilityDenied,
+            |capsule, endpoint, profile| {
+                let RegistrationFields {
+                    name,
+                    platform,
+                    source,
+                    profile,
+                } = guest_uplink::registration_fields(capsule, endpoint, profile, |capsule| {
+                    astrid_core::UplinkSource::new_wasm(capsule)
+                        .map_err(|e| ErrorCode::Unknown(format!("uplink source: {e}")))
+                })?;
+                Ok(astrid_core::UplinkDescriptor {
+                    id: astrid_core::UplinkId::new(),
+                    name,
+                    platform,
+                    source,
+                    capabilities: astrid_core::UplinkCapabilities::receive_only(),
+                    profile,
+                    registered_at: chrono::Utc::now(),
+                    metadata: std::collections::HashMap::new(),
+                })
+            },
+        )?;
 
-        let source = astrid_core::UplinkSource::new_wasm(&capsule_id)
-            .map_err(|e| ErrorCode::Unknown(format!("uplink source: {e}")))?;
-
-        let descriptor = astrid_core::UplinkDescriptor::builder(name, platform)
-            .source(source)
-            .capabilities(astrid_core::UplinkCapabilities::receive_only())
-            .profile(profile)
-            .build();
-
-        let uplink_id = descriptor.id.to_string();
-
-        self.register_uplink(descriptor).map_err(|e| {
-            if e.contains("limit") {
-                ErrorCode::Quota
-            } else {
-                ErrorCode::InvalidInput
-            }
-        })?;
-
-        Ok(uplink_id)
+        // A policy check can wait. Obtain device admission at publication.
+        let device_admission = self
+            .begin_device_operation()
+            .map_err(|()| ErrorCode::CapabilityDenied);
+        guest_uplink::publish(
+            descriptor,
+            device_admission.map(|device| (admission, device)),
+            |descriptor| descriptor.id.to_string(),
+            |_held, descriptor| {
+                self.register_uplink(descriptor).map_err(|e| {
+                    if e.contains("limit") {
+                        ErrorCode::Quota
+                    } else {
+                        ErrorCode::InvalidInput
+                    }
+                })
+            },
+        )
     }
 
     fn uplink_send(
@@ -84,7 +109,7 @@ impl uplink::Host for HostState {
         if !self.has_uplink_capability {
             return Err(ErrorCode::CapabilityDenied);
         }
-        let _admission = self
+        let admission = self
             .begin_host_operation()
             .map_err(|()| ErrorCode::CapabilityDenied)?;
         if uplink_id.len() > 64 {
@@ -92,28 +117,53 @@ impl uplink::Host for HostState {
         }
 
         let uplink_uuid: uuid::Uuid = uplink_id.parse().map_err(|_| ErrorCode::InvalidInput)?;
-        let uplink_id = astrid_core::UplinkId::from_uuid(uplink_uuid);
-
-        let inbound_tx = self.inbound_tx.clone();
-        let platform = self
-            .registered_uplinks
-            .iter()
-            .find(|c| c.id == uplink_id)
-            .map(|c| c.platform.clone())
-            .ok_or(ErrorCode::UnknownUplink)?;
-
-        let tx = inbound_tx.ok_or(ErrorCode::Quota)?;
-
-        let message =
-            astrid_core::InboundMessage::builder(uplink_id, platform, platform_user_id, content)
-                .build();
-
-        // Per WIT: a send to a principal with no active session returns
-        // `false` (intentional drop), not an error.
-        match tx.try_send(message) {
-            Ok(()) => Ok(true),
-            Err(_) => Ok(false),
-        }
+        let device = self
+            .begin_device_operation()
+            .map_err(|()| ErrorCode::CapabilityDenied)?;
+        let inbound_tx = self.inbound_tx.as_ref();
+        guest_uplink::send(
+            (admission, device),
+            &self.registered_uplinks,
+            uplink_uuid.as_u128(),
+            (platform_user_id, content),
+            |descriptor| descriptor.id.as_uuid().as_u128(),
+            |held, descriptor, event| {
+                guest_uplink::enqueue_message(
+                    held,
+                    descriptor,
+                    event,
+                    inbound_tx,
+                    ErrorCode::Quota,
+                    |descriptor, event| {
+                        let MessageFields {
+                            uplink_id,
+                            platform,
+                            platform_user_id,
+                            content,
+                        } = guest_uplink::message_fields(
+                            descriptor,
+                            event,
+                            |descriptor| descriptor.id,
+                            |descriptor| {
+                                astrid_core::identity::normalize_platform(&descriptor.platform)
+                            },
+                        );
+                        astrid_core::InboundMessage {
+                            uplink_id,
+                            platform,
+                            platform_user_id,
+                            content,
+                            context: serde_json::Value::Null,
+                            thread_id: None,
+                            timestamp: chrono::Utc::now(),
+                        }
+                    },
+                    // The WIT represents an undeliverable message as an intentional drop.
+                    |_held, tx, message| tx.try_send(message).is_ok(),
+                )
+            },
+        )
+        .ok_or(ErrorCode::UnknownUplink)?
     }
 }
 

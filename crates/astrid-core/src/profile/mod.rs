@@ -43,14 +43,24 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 mod device;
+mod device_admission;
+pub(crate) mod device_challenge;
+mod device_registration;
 pub mod device_sessions;
+mod document_io;
 mod field;
 mod io_impl;
+mod replacement;
+#[cfg(unix)]
+mod replacement_barrier;
+pub use replacement::ProfileReplacement;
+#[cfg(unix)]
+mod staged_replace;
 mod validation;
 
 pub use device::{
-    DEVICE_KEY_ID_HEX_LEN, DeviceKey, DeviceKeyId, DevicePubkey, DeviceRegistrationId, DeviceScope,
-    device_key_id_fingerprint,
+    DEVICE_KEY_ID_HEX_LEN, DeviceKey, DeviceKeyId, DevicePubkey, DeviceRegistrationId,
+    DeviceRevocationTarget, DeviceScope, device_key_id_fingerprint,
 };
 pub use field::{
     CapabilityPattern, CapsuleGrant, GroupName, ProfileFieldError, ValidatedProfileFields,
@@ -504,6 +514,52 @@ impl Default for PrincipalProfile {
 }
 
 impl PrincipalProfile {
+    /// Registered signing keys usable under this profile's current policy.
+    #[must_use]
+    pub fn active_keypair_keys(&self) -> Option<&[DeviceKey]> {
+        device_admission::enabled_keys(
+            self.enabled,
+            self.auth.methods.contains(&AuthMethod::Keypair),
+            &self.auth.public_keys,
+        )
+    }
+
+    /// Resolve a transport's device stamp under the current keypair policy.
+    ///
+    /// The match is the stable pubkey fingerprint, not the registration id.
+    /// A removed key is absent, and pairing that same key again is a new
+    /// registration under the same fingerprint. Duplicate entries for a
+    /// fingerprint confer no authority.
+    #[must_use]
+    pub fn active_device<S: AsRef<str>>(&self, id: &DeviceKeyId<S>) -> Option<&DeviceKey> {
+        device_registration::resolve_unique(self.active_keypair_keys()?, id.as_str(), |key| {
+            key.key_id.as_str()
+        })
+    }
+
+    /// Resolve a captured device registration against the current profile.
+    /// An unversioned capture only matches an unversioned live record.
+    #[must_use]
+    pub fn active_registration<S: AsRef<str>>(
+        &self,
+        id: &DeviceKeyId<S>,
+        generation: Option<uuid::Uuid>,
+    ) -> Option<&DeviceKey> {
+        device_registration::active(
+            self.enabled,
+            self.auth.methods.contains(&AuthMethod::Keypair),
+            &self.auth.public_keys,
+            id.as_str(),
+            generation.map(|g| g.as_u128()),
+            |record| record.key_id.as_str(),
+            |record| {
+                record
+                    .registration_id
+                    .map(|g| uuid::Uuid::from(g).as_u128())
+            },
+        )
+    }
+
     /// Append a device and declare the profile format required to retain its
     /// registration identity on disk.
     pub fn add_device(&mut self, device: DeviceKey) {
@@ -513,54 +569,6 @@ impl PrincipalProfile {
                 .max(DEVICE_REGISTRATION_PROFILE_VERSION);
         }
         self.auth.public_keys.push(device);
-    }
-
-    /// Registered signing keys usable under this profile's current policy.
-    #[must_use]
-    pub fn active_keypair_keys(&self) -> Option<&[DeviceKey]> {
-        (self.enabled && self.auth.methods.contains(&AuthMethod::Keypair))
-            .then_some(self.auth.public_keys.as_slice())
-    }
-
-    /// Resolve a transport's device stamp under the current keypair policy.
-    ///
-    /// The match is the stable pubkey fingerprint, not the registration id.
-    /// A removed key is absent, and pairing that same key again is a new
-    /// registration under the same fingerprint. Two entries confer no
-    /// authority.
-    #[must_use]
-    pub fn active_device<S: AsRef<str>>(&self, id: &DeviceKeyId<S>) -> Option<&DeviceKey> {
-        let mut matches = self
-            .active_keypair_keys()?
-            .iter()
-            .filter(|key| key.key_id == id.as_str());
-        let device = matches.next()?;
-        if matches.next().is_some() {
-            return None;
-        }
-        Some(device)
-    }
-
-    /// The single active key whose persisted registration matches `generation`.
-    ///
-    /// Equal `Some` values match. `None` with `None` is a legacy registration
-    /// that was persisted before generations existed. A live registration
-    /// presented without its generation, or a generation with no persisted
-    /// registration, is denied. Re-pairing the same fingerprint mints a new
-    /// registration, so an old generation cannot keep using the key.
-    #[must_use]
-    pub fn active_registration<S: AsRef<str>>(
-        &self,
-        id: &DeviceKeyId<S>,
-        generation: Option<uuid::Uuid>,
-    ) -> Option<&DeviceKey> {
-        let device = self.active_device(id)?;
-        let stored = device.registration_id.map(uuid::Uuid::from);
-        match (stored, generation) {
-            (Some(stored), Some(presented)) if stored == presented => Some(device),
-            (None, None) => Some(device),
-            _ => None,
-        }
     }
 
     /// Borrow the process-global default profile.
@@ -596,6 +604,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn registration_requires_active_policy_unique_fingerprint_and_exact_generation() {
+        let mut profile = PrincipalProfile::default();
+        let device = DeviceKey::new("a".repeat(64), DeviceScope::Full, None, 0);
+        let key = DeviceKeyId::new(device.key_id.clone()).unwrap();
+        let generation = device.registration_id.map(Into::into);
+        assert!(generation.is_some());
+        profile.add_device(device.clone());
+        assert!(profile.active_registration(&key, generation).is_none());
+
+        profile.auth.methods.push(AuthMethod::Keypair);
+        assert_eq!(profile.active_registration(&key, generation), Some(&device));
+        assert!(profile.active_registration(&key, None).is_none());
+        profile.enabled = false;
+        assert!(profile.active_registration(&key, generation).is_none());
+        profile.enabled = true;
+
+        let mut legacy = device.clone();
+        legacy.registration_id = None;
+        profile.add_device(legacy.clone());
+        assert!(profile.active_registration(&key, generation).is_none());
+        assert!(profile.active_registration(&key, None).is_none());
+        profile.auth.public_keys.remove(0);
+        assert_eq!(profile.active_registration(&key, None), Some(&legacy));
+        assert!(profile.active_registration(&key, generation).is_none());
+    }
+
+    #[test]
     fn default_is_permissive_but_fail_closed_egress() {
         let p = PrincipalProfile::default();
         assert_eq!(p.profile_version, CURRENT_PROFILE_VERSION);
@@ -626,42 +661,6 @@ mod tests {
         assert_eq!(p.quotas.max_cpu_fuel_per_sec, DEFAULT_MAX_CPU_FUEL_PER_SEC);
         assert_eq!(p.quotas.max_in_flight_calls, DEFAULT_MAX_IN_FLIGHT_CALLS);
         p.validate().expect("defaults validate");
-    }
-
-    #[test]
-    fn active_registration_matches_only_the_captured_generation() {
-        let mut profile = PrincipalProfile::default();
-        profile.auth.methods.push(AuthMethod::Keypair);
-        let legacy = DeviceKey {
-            registration_id: None,
-            ..DeviceKey::new("aa".repeat(32), DeviceScope::Full, None, 0)
-        };
-        let current = DeviceKey::new("bb".repeat(32), DeviceScope::Full, None, 0);
-        let stored = current
-            .registration_id
-            .expect("new keys carry a registration");
-        let legacy_id = DeviceKeyId::new(legacy.key_id.clone()).unwrap();
-        let current_id = DeviceKeyId::new(current.key_id.clone()).unwrap();
-        profile.add_device(legacy);
-        profile.add_device(current);
-
-        assert!(profile.active_registration(&legacy_id, None).is_some());
-        assert!(
-            profile
-                .active_registration(&legacy_id, Some(stored.into()))
-                .is_none()
-        );
-        assert!(
-            profile
-                .active_registration(&current_id, Some(stored.into()))
-                .is_some()
-        );
-        assert!(profile.active_registration(&current_id, None).is_none());
-        assert!(
-            profile
-                .active_registration(&current_id, Some(uuid::Uuid::nil()))
-                .is_none()
-        );
     }
 
     #[test]

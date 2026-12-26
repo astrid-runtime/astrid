@@ -69,11 +69,14 @@ impl Topic {
         Self("astrid.v1.elicit".to_string())
     }
 
+    /// Wire address reserved for the native private prompt handoff.
+    pub const PRIVATE_ELICIT_REQUEST: &'static str = "astrid.v1.private.elicit.request";
+
     /// Native secret-input notification, separate from legacy MCP elicitation.
     /// Carries a schema only; answers must use the authenticated private responder.
     #[must_use]
     pub fn private_elicit_request() -> Self {
-        Self("astrid.v1.private.elicit.request".to_string())
+        Self(Self::PRIVATE_ELICIT_REQUEST.to_string())
     }
 
     /// The elicit response topic for `request_id`:

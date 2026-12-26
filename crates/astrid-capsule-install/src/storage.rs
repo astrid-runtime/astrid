@@ -16,10 +16,7 @@ use anyhow::{Context, bail};
 use astrid_build::artifact::{self, ArtifactVerification};
 use astrid_capsule::manifest::CapsuleManifest;
 use astrid_core::PrincipalId;
-use astrid_storage::{
-    CapsulePackage, CapsulePackageGeneration, CapsulePackageSnapshot, RuntimePrincipalStore,
-    StateOwner,
-};
+use astrid_storage::{CapsulePackage, CapsulePackageSnapshot, RuntimePrincipalStore, StateOwner};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use tar::{Builder, EntryType, Header};
@@ -158,7 +155,41 @@ pub fn read_verified_durable_package_for_owner(
     let Some(snapshot) = registry.get_snapshot(owner, id)? else {
         return Ok(None);
     };
-    let package = snapshot.package();
+    let VerifiedPackageContents {
+        manifest,
+        manifest_bytes,
+        archive_files,
+        archive_directories,
+        metadata,
+        authority,
+    } = verify_package_contents(id, snapshot.package())?;
+    let metadata_bytes = snapshot.package().metadata.clone();
+    Ok(Some(VerifiedDurableCapsulePackage {
+        id: id.to_owned(),
+        snapshot,
+        manifest,
+        manifest_bytes,
+        archive_files,
+        archive_directories,
+        metadata,
+        metadata_bytes,
+        authority,
+    }))
+}
+
+struct VerifiedPackageContents {
+    manifest: CapsuleManifest,
+    manifest_bytes: Vec<u8>,
+    archive_files: std::collections::BTreeMap<String, Vec<u8>>,
+    archive_directories: std::collections::BTreeSet<String>,
+    metadata: CapsuleMeta,
+    authority: InstalledAuthority,
+}
+
+fn verify_package_contents(
+    id: &str,
+    package: &CapsulePackage,
+) -> anyhow::Result<VerifiedPackageContents> {
     let verification = artifact::verify_archive_bytes(&package.archive)
         .with_context(|| format!("verify durable capsule archive {id}"))?;
     let inventory = read_archive_files(&package.archive)?;
@@ -175,7 +206,6 @@ pub fn read_verified_durable_package_for_owner(
         .with_context(|| format!("decode durable capsule {id} metadata"))?;
     let authority: InstalledAuthority = serde_json::from_slice(&package.authority)
         .with_context(|| format!("decode durable capsule {id} authority"))?;
-    let metadata_bytes = package.metadata.clone();
     verify_package_identity(
         id,
         &manifest,
@@ -186,17 +216,14 @@ pub fn read_verified_durable_package_for_owner(
         &files,
     )?;
     verify_wit_files(id, &metadata, &files)?;
-    Ok(Some(VerifiedDurableCapsulePackage {
-        id: id.to_owned(),
-        snapshot,
+    Ok(VerifiedPackageContents {
         manifest,
         manifest_bytes,
         archive_files: files,
         archive_directories: directories,
         metadata,
-        metadata_bytes,
         authority,
-    }))
+    })
 }
 
 fn verify_wit_files(
@@ -400,127 +427,6 @@ fn read_archive_files(archive_bytes: &[u8]) -> anyhow::Result<ArchiveInventory> 
     Ok(ArchiveInventory { files, directories })
 }
 
-/// Publish one source directory into the target principal's durable registry.
-///
-/// The source tree is canonicalized to a deterministic gzip/tar archive. The
-/// package is committed as one content batch; a failed publication therefore
-/// leaves the prior package authoritative. Existing durable content is used as
-/// the expected generation for upgrades, so a stale installer receives a
-/// conflict instead of silently overwriting a concurrent update.
-pub fn publish_directory_package(
-    store: &Arc<RuntimePrincipalStore>,
-    principal: &PrincipalId,
-    source_dir: &Path,
-    target_dir: &Path,
-    meta: &CapsuleMeta,
-    authority: &InstalledAuthority,
-    expected_generation: Option<CapsulePackageGeneration>,
-) -> anyhow::Result<()> {
-    let uid = store
-        .principal_directory()
-        .uid_for(principal)
-        .with_context(|| format!("resolve durable uid for principal {principal}"))?;
-    let (manifest_id, manifest_version) = manifest_identity(source_dir)?;
-    if authority.capsule_id != manifest_id
-        || authority.version != manifest_version
-        || meta.version != authority.version
-    {
-        bail!("capsule metadata/authority does not match source manifest");
-    }
-    let archive = canonical_capsule_archive(source_dir)?;
-    let verification = artifact::verify_archive_bytes(&archive)
-        .context("verify canonical durable capsule archive")?;
-    let mut durable_authority = authority.clone();
-    // Directory approval binds the complete checked source tree, while the
-    // durable package intentionally omits build/VCS/cache material. Rebind the
-    // receipt to the deterministic package produced by that trusted transform;
-    // the manifest/capability/WASM pins remain unchanged and are verified
-    // again below before publication succeeds.
-    verification
-        .content_digest()
-        .clone_into(&mut durable_authority.content_digest);
-    let metadata = fs::read(target_dir.join("meta.json")).with_context(|| {
-        format!(
-            "read generated capsule metadata from {}",
-            target_dir.display()
-        )
-    })?;
-    let authority = serde_json::to_vec_pretty(&durable_authority)
-        .context("serialize installed capsule authority receipt")?;
-    let registry = store.capsules();
-    let owner = StateOwner::Principal(uid);
-    let id = authority_capsule_id(&authority)?;
-    let expected = expectation::install_expectation(
-        registry.get_snapshot(&owner, &id)?.as_ref(),
-        expected_generation,
-    );
-    let package = CapsulePackage::new(archive, metadata, authority);
-    let materialization = tempfile::Builder::new()
-        .prefix(".capsule-materialization-")
-        .tempdir_in(
-            target_dir
-                .parent()
-                .ok_or_else(|| anyhow::anyhow!("capsule target has no parent"))?,
-        )
-        .context("stage verified durable capsule materialization")?;
-    let staged_target = materialization.path().join("package");
-    materialize_capsule_package(&package, &staged_target)
-        .context("stage verified durable capsule package")?;
-
-    // Storage-backed installs initially assemble a lifecycle workspace that
-    // intentionally omits the WASM component. Replace it with the complete
-    // verified package before publication so an immediately triggered live
-    // reload sees the same bytes that a restart would rematerialize.
-    let previous_target = materialization.path().join("previous");
-    fs::rename(target_dir, &previous_target)
-        .context("stage incomplete capsule install cache for replacement")?;
-    if let Err(error) = fs::rename(&staged_target, target_dir) {
-        let _ = fs::rename(&previous_target, target_dir);
-        return Err(error).context("publish verified capsule materialization");
-    }
-
-    registry
-        .install(&owner, &id, &package, expected)
-        .with_context(|| format!("publish durable capsule package {id} for {principal}"))?;
-    read_verified_durable_package(store, uid, &id)?
-        .ok_or_else(|| anyhow::anyhow!("durable capsule {id} disappeared after publish"))?;
-    Ok(())
-}
-
-/// Publish a package when the caller already has canonical bytes.
-///
-/// This is used by archive migration and by tests that have no source
-/// directory to materialize. The caller must provide the immutable principal
-/// UID, so alias reuse cannot redirect the package to a different owner.
-pub fn publish_package(
-    store: &Arc<RuntimePrincipalStore>,
-    uid: astrid_core::identity::PrincipalUid,
-    id: &str,
-    package: &CapsulePackage,
-) -> anyhow::Result<()> {
-    publish_package_with_expected_generation(store, uid, id, package, None)
-}
-
-/// Publish a package, fail-closing when `expected_generation` no longer matches.
-pub fn publish_package_with_expected_generation(
-    store: &Arc<RuntimePrincipalStore>,
-    uid: astrid_core::identity::PrincipalUid,
-    id: &str,
-    package: &CapsulePackage,
-    expected_generation: Option<CapsulePackageGeneration>,
-) -> anyhow::Result<()> {
-    let owner = StateOwner::Principal(uid);
-    let registry = store.capsules();
-    let expected = expectation::install_expectation(
-        registry.get_snapshot(&owner, id)?.as_ref(),
-        expected_generation,
-    );
-    registry.install(&owner, id, package, expected)?;
-    read_verified_durable_package(store, uid, id)?
-        .ok_or_else(|| anyhow::anyhow!("durable capsule {id} disappeared after publish"))?;
-    Ok(())
-}
-
 /// Read authoritative installation metadata for one alias without touching
 /// the disposable materialization cache.
 pub fn read_durable_meta(
@@ -631,6 +537,12 @@ fn reject_symlink_ancestors(root: &Path, path: &Path) -> anyhow::Result<()> {
 }
 
 mod expectation;
+pub(crate) use expectation::install_expectation;
+mod publication;
+pub(crate) use publication::publish_directory_package_for_uid;
+pub use publication::{
+    publish_directory_package, publish_package, publish_package_with_expected_generation,
+};
 mod leftover;
 mod migration;
 

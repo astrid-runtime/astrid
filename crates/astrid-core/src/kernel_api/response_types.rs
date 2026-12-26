@@ -35,6 +35,29 @@ pub struct AdminKernelResponse {
     pub body: AdminResponseBody,
 }
 
+/// The subject actually retired by a successful self-revocation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelfDeviceRetirement {
+    /// The retired registration's profile owner.
+    pub principal: PrincipalId,
+    /// The durable owner identity used for the retirement.
+    pub principal_uid: crate::PrincipalUid,
+    /// The retired generation. Absence denotes a legacy generationless key.
+    pub registration_id: Option<crate::profile::DeviceRegistrationId>,
+}
+
+/// Additive retirement evidence on a correlated management reply.
+/// Existing clients can continue decoding the embedded admin response alone.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdminRetirementReply {
+    /// The original typed management response and request ID.
+    #[serde(flatten)]
+    pub response: AdminKernelResponse,
+    /// Present only after confirming retirement of the authenticated device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub self_retirement: Option<SelfDeviceRetirement>,
+}
+
 /// Durable provenance for one authenticated principal's distro installation.
 ///
 /// This is control-plane state, not an ordinary home file. The kernel stores
@@ -109,7 +132,7 @@ pub enum AdminResponseBody {
     /// Response for [`AdminRequestKind::PairDeviceIssue`].
     PairToken(PairTokenIssued),
     /// Response for [`AdminRequestKind::PairDeviceRedeem`].
-    PairTokenRedeemed(PairTokenRedeemed),
+    PairTokenRedeemed(Box<PairTokenRedeemed>),
     /// Response for [`AdminRequestKind::PairDeviceList`] — the principal's
     /// paired devices as fingerprint-level summaries (never the raw pubkey).
     PairDeviceListed(Vec<DeviceKeyInfo>),
@@ -117,6 +140,14 @@ pub enum AdminResponseBody {
     /// of the device that was removed.
     PairDeviceRevoked {
         /// The `key_id` of the revoked device.
+        key_id: String,
+        /// The retired registration was the authenticated device for this request.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        retired_calling_device: bool,
+    },
+    /// A committed pairing activation was cancelled before publishing the device.
+    PairDeviceActivationCancelled {
+        /// Device fingerprint associated with the cancelled journal entry.
         key_id: String,
     },
     /// O(1) system-wide audit accounting and retention state.
@@ -323,6 +354,9 @@ pub struct InviteRedeemed {
     /// alongside its keypair so subsequent gateway sessions can verify
     /// the binding.
     pub principal: PrincipalId,
+    /// Durable identity captured by the successful invite transaction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal_uid: Option<crate::identity::PrincipalUid>,
     /// Group the new principal is now a member of.
     pub group: String,
     /// Domain-separated `blake3:<hex>` fingerprint of the registered Ed25519 public key.
@@ -352,6 +386,9 @@ pub struct PairTokenIssued {
 pub struct PairTokenRedeemed {
     /// The principal the new device is now bound to.
     pub principal: PrincipalId,
+    /// Durable principal selected by the consumed pair token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal_uid: Option<crate::PrincipalUid>,
     /// Domain-separated `blake3:<hex>` fingerprint of the registered Ed25519 key.
     /// Lets the redeemer verify the kernel registered the key it
     /// sent rather than substituting one of its own.
@@ -361,8 +398,8 @@ pub struct PairTokenRedeemed {
     /// device's bearer scoped to THIS `key_id` so the device authenticates
     /// with — and is attenuated to — its own registered key.
     pub key_id: String,
-    /// Registration committed by this redeem. Legacy profiles omit it.
-    /// Re-pairing a removed key creates a new registration.
+    /// Registration committed by this redeem. Earlier profiles and older responders
+    /// can omit it. Re-pairing a removed key creates a new registration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registration_id: Option<crate::profile::DeviceRegistrationId>,
 }

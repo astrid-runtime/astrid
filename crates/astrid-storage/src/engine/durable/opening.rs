@@ -206,27 +206,40 @@ where
     ) -> Result<Self, DurableError> {
         let identity = super::SharedIdentity::new(identity);
         let principal_codec = super::SharedPrincipalCodec::new(principal_codec);
-        let (recovered, wal) = recover_volume(
-            &volume,
-            &principal_codec,
-            &identity,
-            limits,
-            policy.transaction_wal.is_enabled(),
-            faults.as_ref(),
+        super::recovery_barrier::assemble_recovered_volume(
+            volume,
+            |volume| {
+                super::recovery_barrier::recover_and_checkpoint(
+                    volume,
+                    |volume| {
+                        recover_volume(
+                            volume,
+                            &principal_codec,
+                            &identity,
+                            limits,
+                            policy.transaction_wal.is_enabled(),
+                            faults.as_ref(),
+                        )
+                    },
+                    |recovered| super::recovery::checkpoint_recovered_wal(recovered, Some(volume)),
+                )
+                .map(|recovery| (identity, principal_codec, policy, faults, recovery))
+            },
+            |volume, (identity, principal_codec, policy, faults, (recovered, wal))| {
+                Self::from_recovered(
+                    None,
+                    None,
+                    Some(volume),
+                    StoreLock::Volume,
+                    identity,
+                    principal_codec,
+                    limits,
+                    EngineOpenOptions { policy, faults },
+                    recovered,
+                    wal,
+                )
+            },
         )
-        .and_then(super::recovery::checkpoint_recovered_wal)?;
-        Ok(Self::from_recovered(
-            None,
-            None,
-            Some(volume),
-            StoreLock::Volume,
-            identity,
-            principal_codec,
-            limits,
-            EngineOpenOptions { policy, faults },
-            recovered,
-            wal,
-        ))
     }
 
     /// Open or create a durable store with an explicit fault injector.
@@ -286,11 +299,12 @@ where
             &identity,
             limits,
             options.policy.transaction_wal.is_enabled(),
+            None,
             options.faults.as_ref(),
         )
-        .and_then(super::recovery::checkpoint_recovered_wal)?;
+        .and_then(|recovered| super::recovery::checkpoint_recovered_wal(recovered, None))?;
 
-        Ok(Self::from_recovered(
+        Self::from_recovered(
             Some(path),
             Some(directory_capability),
             None,
@@ -301,7 +315,7 @@ where
             options,
             recovered,
             wal,
-        ))
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -316,8 +330,12 @@ where
         options: EngineOpenOptions<P>,
         recovered: super::RecoveredStore<P>,
         wal: Option<super::DurableWal<P, I, C>>,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, DurableError> {
+        let (roots_by_principal, published_roots) = super::root_transition::install_open_roots(
+            recovered.roots_by_principal,
+            super::PublishedRoots::new,
+        )?;
+        Ok(Self {
             directory,
             directory_capability,
             volume: RwLock::new(volume),
@@ -337,14 +355,15 @@ where
             commit_group: Mutex::new(CommitGroup::default()),
             transaction_wal: options.policy.transaction_wal,
             wal: Mutex::new(wal),
-            published_roots: super::PublishedRoots::new(&recovered.roots_by_principal),
+            published_roots,
             checkpoint_arbiter: std::sync::Arc::new(Mutex::new(
                 super::checkpoint_worker::CheckpointArbiterState::default(),
             )),
             inner: Mutex::new(DurableInner {
-                roots_by_principal: recovered.roots_by_principal,
+                roots_by_principal,
                 index: recovered.index,
                 pending_wal: super::wal::PendingWalOverlay::default(),
+                recovery_native_wal: None,
                 pending_index_locations: Vec::new(),
                 pending_direct_objects: BTreeMap::new(),
                 validated: recovered.validated,
@@ -356,6 +375,6 @@ where
                 poisoned: false,
                 arena_generation: 0,
             }),
-        }
+        })
     }
 }

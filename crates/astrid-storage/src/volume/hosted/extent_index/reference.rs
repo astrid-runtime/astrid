@@ -3,8 +3,8 @@
 use std::io;
 use std::num::NonZeroU64;
 
-/// Fixed reference grammar; this is independent of the number of live extents.
-pub(in crate::volume::hosted) const PAGE_REFERENCE_BYTES: usize = 80;
+pub(in crate::volume::hosted) use super::checkpoint_wire::PAGE_REFERENCE_BYTES;
+use super::checkpoint_wire::{child_summary_matches, decode_reference, reference_precedes};
 
 /// A byte inside application payload, distinct from a record-header identity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -176,13 +176,13 @@ impl PageRef {
         offset: RecordOffset,
         sequence: RecordSequence,
     ) -> io::Result<()> {
-        if self.sequence >= sequence
-            || self
-                .offset
-                .get()
-                .checked_add(super::INDEX_PAGE_RECORD_BYTES)
-                .is_none_or(|end| end > offset.get())
-        {
+        if !reference_precedes(
+            self.offset.get(),
+            self.sequence.get(),
+            super::INDEX_PAGE_RECORD_BYTES,
+            offset.get(),
+            sequence.get(),
+        ) {
             return Err(invalid("extent-index child does not precede parent"));
         }
         Ok(())
@@ -190,12 +190,20 @@ impl PageRef {
 
     pub(in crate::volume::hosted) fn require_child(self, child: Self) -> io::Result<()> {
         child.require_before(self.offset, self.sequence)?;
-        if self.level.get() == 0
-            || child.level.get().strict_add(1) != self.level.get()
-            || child.range.start < self.range.start
-            || child.range.end > self.range.end
-            || child.extent_count.get() >= self.extent_count.get()
-        {
+        if !child_summary_matches(
+            (
+                self.level.get(),
+                self.range.start,
+                self.range.end,
+                self.extent_count.get(),
+            ),
+            (
+                child.level.get(),
+                child.range.start,
+                child.range.end,
+                child.extent_count.get(),
+            ),
+        ) {
             return Err(invalid("extent-index child contradicts parent summary"));
         }
         Ok(())
@@ -214,26 +222,17 @@ impl PageRef {
     }
 
     pub(in crate::volume::hosted) fn decode(bytes: &[u8]) -> io::Result<Self> {
-        if bytes.len() != PAGE_REFERENCE_BYTES || bytes[73..].iter().any(|byte| *byte != 0) {
-            return Err(invalid("invalid extent-index reference framing"));
-        }
-        let integer = |offset: usize| -> io::Result<u64> {
-            let field = bytes[offset..offset.strict_add(8)]
-                .try_into()
-                .map_err(|_| invalid("truncated extent-index reference integer"))?;
-            Ok(u64::from_le_bytes(field))
-        };
-        let checksum = bytes[16..48]
-            .try_into()
-            .map_err(|_| invalid("truncated extent-index reference checksum"))?;
-        Self::new(
-            RecordOffset::new(integer(0)?)?,
-            RecordSequence::new(integer(8)?)?,
-            checksum,
-            ExtentRange::new(integer(48)?, integer(56)?)?,
-            ExtentCount::new(integer(64)?)?,
-            PageLevel::new(bytes[72])?,
-        )
+        decode_reference(bytes, |fields| {
+            Self::new(
+                RecordOffset::new(fields.offset)?,
+                RecordSequence::new(fields.sequence)?,
+                fields.checksum,
+                ExtentRange::new(fields.start, fields.end)?,
+                ExtentCount::new(fields.count)?,
+                PageLevel::new(fields.level)?,
+            )
+        })?
+        .ok_or_else(|| invalid("invalid extent-index reference framing"))
     }
 }
 

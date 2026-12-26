@@ -129,7 +129,6 @@ fn arena_sync_failure_preserves_wal_before_replay_publication() {
         let old_index = index.clone();
         let arena_before = snapshot(ARENA_FILE);
         let mut validated = BTreeSet::new();
-        let mut root_history = BTreeMap::new();
         failing.fail_next.store(true, Ordering::SeqCst);
         let result = super::super::replay::recover_wal(
             wal_file,
@@ -137,7 +136,7 @@ fn arena_sync_failure_preserves_wal_before_replay_publication() {
             &mut roots,
             &mut index,
             &mut validated,
-            &mut root_history,
+            BTreeMap::new(),
             Some(&mut representations),
             SharedIdentity::new(TestIdentity),
             SharedPrincipalCodec::new(Utf8Codec),
@@ -146,13 +145,12 @@ fn arena_sync_failure_preserves_wal_before_replay_publication() {
         assert!(matches!(
             result,
             Err(DurableError::Io {
-                operation: "flush WAL-replayed object arena",
-                ..
-            })
+                operation: "flush volume container",
+                source,
+            }) if source.to_string() == "injected replay arena sync failure"
         ));
         assert_eq!(index, old_index);
         assert!(validated.is_empty());
-        assert!(root_history.is_empty());
         assert_eq!(snapshot(ROOT_FILE), roots_before);
         assert_eq!(snapshot(WAL_FILE), wal);
         if indexed {

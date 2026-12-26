@@ -3,6 +3,13 @@ use astrid_core::SessionId;
 
 use crate::error::{AuditError, AuditResult};
 
+pub(super) fn entry_coordinates(row: &crate::entry::AuditEntry) -> super::binding::Coordinates {
+    super::binding::Coordinates {
+        entry: row.id.0.as_u128(),
+        session: row.session_id.0.as_u128(),
+    }
+}
+
 pub(super) fn chain_head_key(
     session_id: &SessionId,
     principal: Option<&astrid_core::PrincipalId>,

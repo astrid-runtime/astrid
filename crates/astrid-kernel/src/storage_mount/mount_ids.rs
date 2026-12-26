@@ -8,12 +8,35 @@ use astrid_core::platform_fs::{
     PrivateFileProjection, create_private_directory, verify_no_redirects,
 };
 use astrid_core::storage_provider::StorageMountId;
-use astrid_storage::principal_state::NativeMountAllocator;
+use astrid_storage::principal_state::{MountWatermark, NativeMountAllocator};
 
 use crate::Kernel;
 
 // Store enrollment is unusual. Steady-state issuance uses only the storage CAS.
 static ENROLLMENT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+pub(crate) struct StartupMountWatermark {
+    pub(crate) root: astrid_storage::storage_model::RootState,
+    pub(crate) watermark: MountWatermark,
+}
+
+#[cfg(any(unix, all(windows, test)))]
+pub(crate) async fn capture_startup_watermark(
+    store: &astrid_storage::principal_state::RuntimePrincipalStore,
+) -> io::Result<Option<StartupMountWatermark>> {
+    let (root, watermark) = store
+        .startup_mount_watermark()
+        .await
+        .map_err(|error| io::Error::other(format!("read recovered mount watermark: {error}")))?;
+    super::lease_authority::require_rooted_mount_watermark(
+        root,
+        watermark,
+        io::Error::other("recovered mount watermark has no System root"),
+    )
+    .map(|observation| {
+        observation.map(|(root, watermark)| StartupMountWatermark { root, watermark })
+    })
+}
 
 pub(super) async fn reserve(kernel: &Kernel) -> Result<StorageMountId, String> {
     let store = kernel
@@ -28,6 +51,17 @@ pub(super) async fn reserve(kernel: &Kernel) -> Result<StorageMountId, String> {
     let allocator = NativeMountAllocator::open(store, &registry, &kernel.astrid_home)
         .await
         .map_err(|error| error.to_string())?;
+    if let Some(startup) = &kernel.mount_startup_watermark {
+        return allocator
+            .reserve_from_floor(startup.watermark)
+            .await
+            .map_err(|error| {
+                format!(
+                    "reserve from startup System generation {}: {error}",
+                    startup.root.generation.get()
+                )
+            });
+    }
     if !allocator
         .is_enrolled()
         .await

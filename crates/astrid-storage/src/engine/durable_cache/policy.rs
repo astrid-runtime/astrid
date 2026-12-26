@@ -5,6 +5,9 @@ use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use vstd::prelude::*;
+
+verus! {
 /// Live byte capacity selected by the embedding runtime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObjectCacheCapacity {
@@ -40,7 +43,25 @@ impl ObjectCacheCapacity {
         }
     }
 
-    pub(super) const fn accepts(self, bytes: u64) -> bool {
+    pub(super) open spec fn ceiling(self) -> Option<u64> {
+        match self {
+            Self::Disabled => Some(0),
+            Self::Bounded(limit) => Some(limit@),
+            Self::Unbounded => None,
+        }
+    }
+
+    pub(super) open spec fn retains(self,bytes:u64) -> bool {
+        match self {
+            Self::Disabled => false,
+            Self::Bounded(limit) => bytes <= limit@,
+            Self::Unbounded => true,
+        }
+    }
+
+    pub(super) const fn accepts(self, bytes: u64) -> (out:bool)
+        ensures out == self.retains(bytes),
+    {
         match self {
             Self::Disabled => false,
             Self::Bounded(limit) => bytes <= limit.get(),
@@ -48,7 +69,9 @@ impl ObjectCacheCapacity {
         }
     }
 
-    pub(super) const fn limit(self) -> Option<u64> {
+    pub(super) const fn limit(self) -> (out:Option<u64>)
+        ensures out == self.ceiling(),
+    {
         match self {
             Self::Disabled => Some(0),
             Self::Bounded(limit) => Some(limit.get()),
@@ -56,7 +79,22 @@ impl ObjectCacheCapacity {
         }
     }
 
-    pub(super) const fn min(self, other: Self) -> Self {
+    pub(super) const fn min(self, other: Self) -> (out:Self)
+        ensures forall|bytes:u64| #[trigger] out.retains(bytes) == (self.retains(bytes) && other.retains(bytes)),
+            out.ceiling() == match (self.ceiling(),other.ceiling()) {
+                (None,None) => None,
+                (Some(left),Some(right)) => Some(if left <= right {left} else {right}),
+                (Some(limit),None) | (None,Some(limit)) => Some(limit),
+            },
+    {
+        proof {
+            if let Self::Bounded(limit) = self {
+                vstd::std_specs::nonzero::axiom_nonzero_is_not_zero(limit);
+            }
+            if let Self::Bounded(limit) = other {
+                vstd::std_specs::nonzero::axiom_nonzero_is_not_zero(limit);
+            }
+        }
         match (self.limit(), other.limit()) {
             (None, None) => Self::Unbounded,
             (Some(0), _) | (_, Some(0)) => Self::Disabled,
@@ -72,6 +110,147 @@ impl ObjectCacheCapacity {
             },
         }
     }
+}
+
+pub(super) open spec fn charged_after_credit(before:u64,credit:u64,added:u64) -> u64 {
+    let amount = (if credit <= before {before as int-credit as int} else {0int})+added as int;
+    if amount > u64::MAX {u64::MAX} else {amount as u64}
+}
+
+/// Project the two lease requests from one guarded accounting sample.
+pub(super) fn required_charge(
+    resident:u64,principal:u64,credit:u64,global_delta:u64,principal_delta:u64,
+) -> (out:(u64,u64))
+    ensures out == (charged_after_credit(resident,credit,global_delta),
+        charged_after_credit(principal,credit,principal_delta)),
+{
+    (resident.saturating_sub(credit).saturating_add(global_delta),
+     principal.saturating_sub(credit).saturating_add(principal_delta))
+}
+
+/// Read both requested charges from the same acquired accounting state.
+pub(super) fn sample_required<G,P,O,S>(
+    guard:G,principal:&P,object:O,sample:S,
+) -> (out:(u64,u64))
+    where S:FnOnce(G,&P,O)->(u64,u64),
+    requires sample.requires((guard,principal,object)),
+    ensures sample.ensures((guard,principal,object),out),
+{
+    sample(guard,principal,object)
+}
+
+/// Request each reservation for the measured charge. A disabled global
+/// reservation short-circuits the principal callback.
+pub(super) fn reserve_capacity<P,G,U>(
+    principal:&P,global_bytes:u64,principal_bytes:u64,global:G,user:U,
+) -> (out:(ObjectCacheCapacity,ObjectCacheCapacity))
+    where G:FnOnce(u64)->ObjectCacheCapacity,U:FnOnce(&P,u64)->ObjectCacheCapacity,
+    requires global.requires((global_bytes,)),
+        forall|capacity:ObjectCacheCapacity| #[trigger] global.ensures((global_bytes,),capacity)
+            && capacity != ObjectCacheCapacity::Disabled ==> user.requires((principal,principal_bytes)),
+    ensures global.ensures((global_bytes,),out.0),
+        if out.0 == ObjectCacheCapacity::Disabled {
+            out.1 == ObjectCacheCapacity::Disabled
+        } else {
+            user.ensures((principal,principal_bytes),out.1)
+        },
+{
+    let global = global(global_bytes);
+    let principal = match global {
+        ObjectCacheCapacity::Disabled => ObjectCacheCapacity::Disabled,
+        _ => user(principal,principal_bytes),
+    };
+    (global,principal)
+}
+
+/// Recheck the live limits under the acquired cache guard, then apply global
+/// and principal trimming in their production order.
+pub(super) fn prepare_capacity<G,P,L,U,T,V>(
+    guard:G,principal:&P,reserved:(ObjectCacheCapacity,ObjectCacheCapacity),
+    live_global:L,live_user:U,trim_global:T,trim_user:V,
+) -> (out:(G,ObjectCacheCapacity,ObjectCacheCapacity))
+    where L:FnOnce()->ObjectCacheCapacity,U:FnOnce(&P)->ObjectCacheCapacity,
+        T:FnOnce(G,ObjectCacheCapacity)->G,V:FnOnce(G,&P,ObjectCacheCapacity)->G,
+    requires live_global.requires(()),live_user.requires((principal,)),
+        forall|cap:ObjectCacheCapacity| #[trigger] trim_global.requires((guard,cap)),
+        forall|after:G,cap:ObjectCacheCapacity,user:ObjectCacheCapacity|
+            #[trigger] trim_global.ensures((guard,cap),after) ==> #[trigger] trim_user.requires((after,principal,user)),
+    ensures exists|global:ObjectCacheCapacity,user:ObjectCacheCapacity,after:G|
+        #![trigger live_global.ensures((),global),live_user.ensures((principal,),user),trim_global.ensures((guard,out.1),after)]
+        live_global.ensures((),global) && live_user.ensures((principal,),user)
+        && trim_global.ensures((guard,out.1),after) && trim_user.ensures((after,principal,out.2),out.0)
+        && (forall|bytes:u64| #[trigger] out.1.retains(bytes) == (reserved.0.retains(bytes) && global.retains(bytes)))
+        && (forall|bytes:u64| #[trigger] out.2.retains(bytes) == (reserved.1.retains(bytes) && user.retains(bytes))),
+{
+    let observed_global = live_global();
+    let observed_user = live_user(principal);
+    let global = reserved.0.min(observed_global);
+    let user = reserved.1.min(observed_user);
+    let after = trim_global(guard,global);
+    let result = trim_user(after,principal,user);
+    assert(exists|g:ObjectCacheCapacity,u:ObjectCacheCapacity,a:G|
+        #![trigger live_global.ensures((),g),live_user.ensures((principal,),u),trim_global.ensures((guard,global),a)]
+        live_global.ensures((),g) && live_user.ensures((principal,),u)
+        && trim_global.ensures((guard,global),a) && trim_user.ensures((a,principal,user),result)
+        && (forall|bytes:u64| #[trigger] global.retains(bytes) == (reserved.0.retains(bytes) && g.retains(bytes)))
+        && (forall|bytes:u64| #[trigger] user.retains(bytes) == (reserved.1.retains(bytes) && u.retains(bytes))));
+    (result,global,user)
+}
+
+/// Trim while the sampled resident charge exceeds the selected ceiling.
+/// A step can stop without reaching the ceiling only after exhausting victims.
+pub(super) fn trim_resident<S,M,E>(
+    state:S,capacity:ObjectCacheCapacity,measure:M,evict:E,
+    Ghost(charge):Ghost<spec_fn(S)->u64>,Ghost(remaining):Ghost<spec_fn(S)->nat>,
+    Ghost(valid):Ghost<spec_fn(S)->bool>,
+) -> (out:S)
+    where M:Fn(&S)->u64,E:Fn(S)->(S,bool),
+    requires valid(state),
+        forall|s:&S| valid(*s) ==> #[trigger] measure.requires((s,)),
+        forall|s:&S,b:u64| #[trigger] measure.ensures((s,),b) ==> b == charge(*s),
+        forall|s:S| valid(s) ==> #[trigger] evict.requires((s,)),
+        forall|s:S,next:S,removed:bool| valid(s) && #[trigger] evict.ensures((s,),(next,removed)) ==>
+            valid(next) && if removed {
+                remaining(next) < remaining(s) && charge(next) <= charge(s)
+            } else {
+                next == s && remaining(next) == 0
+            },
+    ensures valid(out),remaining(out) <= remaining(state),charge(out) <= charge(state),
+        match capacity.ceiling() {
+            None => out == state,
+            Some(limit) => charge(out) <= limit || remaining(out) == 0,
+        },
+{
+    let Some(limit) = capacity.limit() else {
+        return state;
+    };
+    let mut current = state;
+    loop
+        invariant valid(current),remaining(current) <= remaining(state),charge(current) <= charge(state),
+            capacity.ceiling() == Some(limit),
+            forall|s:&S| valid(*s) ==> #[trigger] measure.requires((s,)),
+            forall|s:&S,b:u64| #[trigger] measure.ensures((s,),b) ==> b == charge(*s),
+            forall|s:S| valid(s) ==> #[trigger] evict.requires((s,)),
+            forall|s:S,next:S,removed:bool| valid(s) && #[trigger] evict.ensures((s,),(next,removed)) ==>
+                valid(next) && if removed {
+                    remaining(next) < remaining(s) && charge(next) <= charge(s)
+                } else {
+                    next == s && remaining(next) == 0
+                },
+        decreases remaining(current),
+    {
+        let bytes = measure(&current);
+        if bytes <= limit {
+            return current;
+        }
+        let (next,removed) = evict(current);
+        if !removed {
+            return next;
+        }
+        current = next;
+    }
+}
+
 }
 
 /// External physical-memory lease behind the decoded-object cache.

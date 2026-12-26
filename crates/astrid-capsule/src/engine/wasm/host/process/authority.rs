@@ -21,6 +21,22 @@ impl HostState {
             .ok_or(ErrorCode::Cancelled)
     }
 
+    pub(super) fn process_host_refusal(&self, capsule: &str, command: &str) -> Option<String> {
+        super::spawn_admission::host_refusal(
+            self.security.as_deref(),
+            capsule,
+            command,
+            |gate, capsule, command| {
+                crate::engine::wasm::host::util::bounded_block_on(
+                    &self.runtime_handle,
+                    &self.blocking_semaphore,
+                    gate.check_host_process(capsule, command),
+                )
+                .err()
+            },
+        )
+    }
+
     pub(super) fn begin_audited_process_launch(
         &self,
         op: &'static str,

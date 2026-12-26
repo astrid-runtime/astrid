@@ -7,7 +7,7 @@
 //! match. This is Layer 4 of the production multi-tenancy work (issue #668).
 
 use crate::error::{ApprovalError, ApprovalResult};
-use astrid_core::principal::PrincipalId;
+use astrid_core::principal::{PrincipalId, retirement};
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fmt;
@@ -69,21 +69,28 @@ impl AllowanceStore {
             .retiring_principals
             .read()
             .map_err(|e| ApprovalError::Storage(e.to_string()))?;
-        if retirement.contains(&allowance.principal) {
-            return Err(ApprovalError::Storage(format!(
-                "principal {} is retiring",
-                allowance.principal
-            )));
-        }
-        let mut store = self
-            .allowances
-            .write()
-            .map_err(|e| ApprovalError::Storage(e.to_string()))?;
-        store
-            .entry(allowance.principal.clone())
-            .or_default()
-            .insert(allowance.id.clone(), allowance);
-        Ok(())
+        super::usage::insert_for_owner(
+            &retirement,
+            allowance,
+            |retirement, allowance| retirement::fenced(retirement, &allowance.principal),
+            |allowance| {
+                ApprovalError::Storage(format!("principal {} is retiring", allowance.principal))
+            },
+            |_retirement, allowance| {
+                let mut store = self
+                    .allowances
+                    .write()
+                    .map_err(|e| ApprovalError::Storage(e.to_string()))?;
+                super::usage::insert_selected(
+                    allowance,
+                    |entry| (entry.principal.clone(), entry.id.clone()),
+                    |(principal, id), entry| {
+                        store.entry(principal).or_default().insert(id, entry);
+                    },
+                );
+                Ok(())
+            },
+        )
     }
 
     /// Find the first valid allowance owned by `principal` that matches an action.
@@ -107,23 +114,26 @@ impl AllowanceStore {
         workspace_root: Option<&Path>,
     ) -> Option<Allowance> {
         // Keep retirement excluded through selection.
-        let retiring = self.retiring_principals.read().ok()?;
-        if retiring.contains(principal) {
-            return None;
-        }
-        #[cfg(test)]
-        if let Some(check) = self.before_allowance_lookup {
-            check(self);
-        }
-        let store = self.allowances.read().unwrap_or_else(|e| {
-            tracing::warn!("AllowanceStore read lock poisoned, recovering");
-            e.into_inner()
-        });
-        let principal_map = store.get(principal)?;
-        principal_map
-            .values()
-            .find(|a| allowance_matches(a, action, workspace_root))
-            .cloned()
+        super::usage::retirement_lookup(
+            principal,
+            self.retiring_principals.read().ok(),
+            |retiring, principal| retirement::fenced(retiring, principal),
+            |principal, _retiring| {
+                #[cfg(test)]
+                if let Some(check) = self.before_allowance_lookup {
+                    check(self);
+                }
+                let store = self.allowances.read().unwrap_or_else(|e| {
+                    tracing::warn!("AllowanceStore read lock poisoned, recovering");
+                    e.into_inner()
+                });
+                let principal_map = store.get(principal)?;
+                principal_map
+                    .values()
+                    .find(|a| allowance_matches(a, action, workspace_root))
+                    .cloned()
+            },
+        )
     }
 
     /// Atomically find a matching allowance for `principal` and consume one use.
@@ -144,35 +154,30 @@ impl AllowanceStore {
         workspace_root: Option<&Path>,
     ) -> Option<Allowance> {
         // Keep retirement excluded through selection and any use mutation.
-        let retiring = self.retiring_principals.read().ok()?;
-        if retiring.contains(principal) {
-            return None;
-        }
-        #[cfg(test)]
-        if let Some(check) = self.before_allowance_lookup {
-            check(self);
-        }
-        let mut store = self.allowances.write().unwrap_or_else(|e| {
-            tracing::warn!("AllowanceStore lock poisoned, recovering");
-            e.into_inner()
-        });
-        let principal_map = store.get_mut(principal)?;
-        // Clean expired entries for this principal only.
-        principal_map.retain(|_, a| !a.is_expired());
-        let id = principal_map
-            .values()
-            .find(|a| allowance_matches(a, action, workspace_root))?
-            .id
-            .clone();
-        let allowance = principal_map.get(&id)?.clone();
-        // Consume use atomically
-        if let Some(remaining) = principal_map
-            .get_mut(&id)
-            .and_then(|a| a.uses_remaining.as_mut())
-        {
-            *remaining = remaining.saturating_sub(1);
-        }
-        Some(allowance)
+        super::usage::retirement_lookup(
+            principal,
+            self.retiring_principals.read().ok(),
+            |retiring, principal| retirement::fenced(retiring, principal),
+            |principal, _retiring| {
+                #[cfg(test)]
+                if let Some(check) = self.before_allowance_lookup {
+                    check(self);
+                }
+                let mut store = self.allowances.write().unwrap_or_else(|e| {
+                    tracing::warn!("AllowanceStore lock poisoned, recovering");
+                    e.into_inner()
+                });
+                let principal_map = store.get_mut(principal)?;
+                // Clean expired entries for this principal only.
+                principal_map.retain(|_, a| !a.is_expired());
+                let selected = principal_map
+                    .values_mut()
+                    .find(|allowance| allowance_matches(allowance, action, workspace_root))?;
+                let snapshot = selected.clone();
+                super::usage::consume(&mut selected.uses_remaining);
+                Some(snapshot)
+            },
+        )
     }
 
     /// Consume one use of an allowance belonging to `principal`.
@@ -207,13 +212,8 @@ impl AllowanceStore {
             ApprovalError::Storage(format!("allowance not found: {allowance_id}"))
         })?;
 
-        if let Some(remaining) = &mut allowance.uses_remaining {
-            *remaining = remaining.saturating_sub(1);
-            Ok(*remaining > 0)
-        } else {
-            // Unlimited — always has uses remaining
-            Ok(true)
-        }
+        super::usage::consume(&mut allowance.uses_remaining);
+        Ok(allowance.has_uses_remaining())
     }
 
     /// Remove all expired allowances from the store, across every principal.
@@ -247,7 +247,7 @@ impl AllowanceStore {
             e.into_inner()
         });
         if let Some(principal_map) = store.get_mut(principal) {
-            principal_map.retain(|_, a| !a.session_only);
+            principal_map.retain(|_, a| super::usage::retain_after_session_clear(a.session_only));
             if principal_map.is_empty() {
                 store.remove(principal);
             }
@@ -277,21 +277,42 @@ impl AllowanceStore {
             .retiring_principals
             .write()
             .map_err(|e| ApprovalError::Storage(e.to_string()))?;
-        retirement.insert(principal.clone());
+        retirement::fence(&mut retirement, principal.clone());
         let mut allowances = self
             .allowances
             .write()
             .map_err(|e| ApprovalError::Storage(e.to_string()))?;
-        allowances.remove(principal);
+        retirement::purge_grants(&mut allowances, principal);
         Ok(())
+    }
+
+    /// Restore the allowance state for a capability fence before sharing either store.
+    ///
+    /// # Errors
+    ///
+    /// Returns a storage error if either allowance lock was poisoned.
+    pub fn restore_principal_retirement(
+        &mut self,
+        receipt: retirement::RecoveredCapabilityFence<PrincipalId>,
+    ) -> ApprovalResult<()> {
+        let closed = self
+            .retiring_principals
+            .get_mut()
+            .map_err(|e| ApprovalError::Storage(e.to_string()));
+        let grants = self
+            .allowances
+            .get_mut()
+            .map_err(|e| ApprovalError::Storage(e.to_string()));
+        retirement::restore_accessible_allowances(receipt, closed, grants)
     }
 
     /// Release an in-process retirement fence after durable reclamation.
     pub fn finish_principal_retirement(&self, principal: &PrincipalId) {
-        self.retiring_principals
+        let mut retirement = self
+            .retiring_principals
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(principal);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        retirement::release(&mut retirement, principal);
     }
 
     /// Remove every principal's session-only allowances.
@@ -307,7 +328,7 @@ impl AllowanceStore {
             e.into_inner()
         });
         for principal_map in store.values_mut() {
-            principal_map.retain(|_, a| !a.session_only);
+            principal_map.retain(|_, a| super::usage::retain_after_session_clear(a.session_only));
         }
         store.retain(|_, m| !m.is_empty());
     }
@@ -401,16 +422,19 @@ fn allowance_matches(
     action: &SensitiveAction,
     workspace_root: Option<&Path>,
 ) -> bool {
-    if !allowance.is_valid() {
-        return false;
-    }
-    // Workspace-scoped allowances only match when the workspace root matches.
-    if let Some(allowance_ws) = &allowance.workspace_root
-        && workspace_root != Some(allowance_ws.as_path())
-    {
-        return false;
-    }
-    allowance.action_pattern.matches(action, workspace_root)
+    super::usage::admits(
+        allowance,
+        allowance.is_expired(),
+        allowance.uses_remaining,
+        (action, workspace_root),
+        |selected, (_, requested_workspace)| {
+            selected
+                .workspace_root
+                .as_deref()
+                .is_none_or(|scope| requested_workspace == Some(scope))
+        },
+        |selected, (action, workspace)| selected.action_pattern.matches(action, workspace),
+    )
 }
 
 impl Default for AllowanceStore {

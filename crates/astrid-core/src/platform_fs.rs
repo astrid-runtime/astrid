@@ -718,32 +718,37 @@ fn validate_open_private_directory_unix(directory: &std::fs::File, path: &Path) 
 
 #[cfg(unix)]
 fn restrict_private_file_unix(path: &Path) -> io::Result<()> {
+    let file = open_file_no_follow_unix(path)?;
+    restrict_open_private_file_unix(&file, path)?;
+    drop(file);
+    validate_private_file_unix(path)
+}
+
+#[cfg(unix)]
+pub(crate) fn restrict_open_private_file_unix(file: &std::fs::File, path: &Path) -> io::Result<()> {
     use nix::sys::stat::{Mode, fchmod, fstat};
 
-    let file = open_file_no_follow_unix(path)?;
-    let metadata = fstat(&file).map_err(nix_io_error)?;
+    let metadata = fstat(file).map_err(nix_io_error)?;
     if metadata.st_mode & 0o170_000 != 0o100_000 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("private path is not a regular file: {}", path.display()),
         ));
     }
-    fchmod(&file, Mode::from_bits_truncate(0o600)).map_err(nix_io_error)?;
+    fchmod(file, Mode::from_bits_truncate(0o600)).map_err(nix_io_error)?;
     file.sync_all()?;
     #[cfg(target_os = "macos")]
-    macos_acl::restrict(&file)?;
-    drop(file);
-    validate_private_file_unix(path)
+    macos_acl::restrict(file)?;
+    Ok(())
 }
 
 #[cfg(unix)]
 fn validate_private_file_unix(path: &Path) -> io::Result<()> {
-    let file = open_file_no_follow_unix(path)?;
-    validate_open_private_file_unix(&file, path)
+    validate_open_private_file_unix(&open_file_no_follow_unix(path)?, path)
 }
 
 #[cfg(unix)]
-fn validate_open_private_file_unix(file: &std::fs::File, path: &Path) -> io::Result<()> {
+pub(crate) fn validate_open_private_file_unix(file: &std::fs::File, path: &Path) -> io::Result<()> {
     use nix::sys::stat::fstat;
 
     let metadata = fstat(file).map_err(nix_io_error)?;

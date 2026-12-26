@@ -16,6 +16,38 @@ fn windows_recovery_scanner_preserves_an_unclassified_root() {
 }
 
 #[test]
+fn reclaim_move_uses_the_written_target_and_refuses_after_write_failure() {
+    use super::super::restart_identity::persist_before_reclaim_move;
+
+    let target = String::from("retained-root");
+    let result = persist_before_reclaim_move(
+        &target,
+        |selected| {
+            assert!(std::ptr::eq(*selected, &raw const target));
+            Err("intent fence failed")
+        },
+        |_| panic!("root move must not run after an intent write failure"),
+    );
+    assert_eq!(result, Err("intent fence failed"));
+
+    let written = std::cell::Cell::new(false);
+    let result = persist_before_reclaim_move(
+        &target,
+        |selected| {
+            assert!(std::ptr::eq(*selected, &raw const target));
+            written.set(true);
+            Ok(())
+        },
+        |selected| {
+            assert!(written.get());
+            assert!(std::ptr::eq(selected, &raw const target));
+            Err("parent fence failed")
+        },
+    );
+    assert_eq!(result, Err("parent fence failed"));
+}
+
+#[test]
 fn restart_requires_a_known_exit_for_every_applicable_provider() {
     use ProcessObservation::{DifferentInstance, SameInstance, Unavailable};
     for (daemon, workspace, owner, shared, has_shared, expected) in [
@@ -85,11 +117,13 @@ fn restart_requires_a_known_exit_for_every_applicable_provider() {
         ),
     ] {
         assert_eq!(
-            all_recorded_processes_gone(daemon, workspace, owner, shared, has_shared),
+            all_recorded_processes_gone(&daemon, workspace, owner, shared, has_shared),
             expected
         );
     }
 }
+
+mod inventory;
 
 pub(super) fn prepare_test_layout(root: &Path) -> PreparedProcessMount {
     super::super::prepare_process_mount_layout(root, super::super::StateOwner::System).unwrap()
@@ -109,15 +143,19 @@ fn opening_a_record_requires_both_its_root_and_leaf_to_be_unmounted() {
         .as_bytes(),
     )
     .unwrap();
-    assert!(!may_read_launch_record(&table, root));
-    assert!(!may_read_launch_record(
-        &table,
-        Path::new("/projections/other")
-    ));
-    assert!(may_read_launch_record(
-        &table,
-        Path::new("/projections/clear")
-    ));
+    for blocked in [root, Path::new("/projections/other")] {
+        assert_eq!(
+            read_retained_record(&table, blocked, blocked, |_| {
+                panic!("blocked record must not be opened")
+            }),
+            None::<()>
+        );
+    }
+    let clear = Path::new("/projections/clear");
+    assert_eq!(
+        read_retained_record(&table, clear, clear, Path::to_path_buf),
+        Some(clear.to_path_buf())
+    );
 }
 
 /// Each mount the reclaim itself refuses on blocks the retired root's report
@@ -179,7 +217,7 @@ fn provider_receipt_is_bound_to_the_projection_and_role() {
     let reopened = read_provider_receipt(&root, &launch, ProviderRole::Workspace).unwrap();
     assert_eq!(
         observe_process(reopened.pid, &reopened.start),
-        ProcessObservation::SameInstance
+        ProcessObservation::SameInstance,
     );
 
     receipt.start.push('0');
@@ -187,7 +225,7 @@ fn provider_receipt_is_bound_to_the_projection_and_role() {
     let reopened = read_provider_receipt(&root, &launch, ProviderRole::Workspace).unwrap();
     assert_eq!(
         observe_process(reopened.pid, &reopened.start),
-        ProcessObservation::DifferentInstance
+        ProcessObservation::DifferentInstance,
     );
     write(ProviderRole::Owner.receipt_name(), &receipt);
     assert!(read_provider_receipt(&root, &launch, ProviderRole::Owner).is_err());
@@ -283,6 +321,42 @@ fn observes_only_the_original_underlying_mountpoint_directory() {
 }
 
 #[test]
+fn unavailable_parent_lookup_does_not_classify_a_replacement() {
+    assert_eq!(
+        classify_process("start-instance", None, false, false),
+        ProcessObservation::Unavailable
+    );
+}
+
+#[test]
+fn an_exit_observation_must_match_the_recorded_process() {
+    assert_eq!(
+        classify_process("recorded", Some("recorded"), false, true),
+        ProcessObservation::ExitedInstance,
+    );
+    assert_eq!(
+        classify_process("recorded", Some("replacement"), false, true),
+        ProcessObservation::DifferentInstance,
+    );
+    assert_eq!(
+        classify_process("recorded", None, false, true),
+        ProcessObservation::Unavailable,
+    );
+}
+
+#[test]
+fn observed_pid_absence_does_not_override_creation_identity_evidence() {
+    assert_eq!(
+        classify_process("recorded", None, true, false),
+        ProcessObservation::AbsentAtObservation,
+    );
+    assert_eq!(
+        classify_process("recorded", Some("replacement"), true, false),
+        ProcessObservation::DifferentInstance,
+    );
+}
+
+#[test]
 fn restart_checks_emptiness_on_the_original_mountpoint() {
     let directory = tempfile::tempdir().unwrap();
     let projection = uuid::Uuid::new_v4();
@@ -303,26 +377,6 @@ fn restart_checks_emptiness_on_the_original_mountpoint() {
         std::fs::read(root.join("retained/unrecorded-data")).unwrap(),
         b"preserve"
     );
-}
-
-#[test]
-fn restart_rejects_an_unrecorded_root_entry() {
-    let directory = tempfile::tempdir().unwrap();
-    let projection = uuid::Uuid::new_v4();
-    let root = directory.path().join(projection.simple().to_string());
-    astrid_core::platform_fs::ensure_private_directory(&root).unwrap();
-    let layout = prepare_test_layout(&root);
-    record_launch(&root, projection, 42, "daemon", &layout).unwrap();
-    let record = read_launch(&root).unwrap();
-    assert!(!record.root_inventory_matches(&root));
-    for role in [ProviderRole::Owner, ProviderRole::Workspace] {
-        std::fs::write(root.join(role.receipt_name()), b"fixture").unwrap();
-    }
-    assert!(record.root_inventory_matches(&root));
-    let extra = root.join("unrecorded");
-    std::fs::write(&extra, b"retain").unwrap();
-    assert!(!record.root_inventory_matches(&root));
-    assert_eq!(std::fs::read(extra).unwrap(), b"retain");
 }
 
 #[test]
@@ -377,6 +431,147 @@ fn observes_pid_absence_after_reaping_a_child() {
         // PID reuse between the two native observations remains possible.
         assert_ne!(observation, ProcessObservation::SameInstance);
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn startup_scan_reclaims_only_the_projection_with_exited_processes() {
+    assert_startup_scan_reclaim(|_, _, _, _| {}).await;
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn startup_scan_retries_after_reclaim_intent_write_fails() {
+    use astrid_core::platform_fs::atomic_write_private_file;
+
+    assert_startup_scan_reclaim(|run, root, workspace, intent| {
+        let conflict = b"unrecognized intent";
+        let launch = std::fs::read(root.join(RECORD_NAME)).unwrap();
+        atomic_write_private_file(intent, conflict).unwrap();
+        inspect_previous_launches(run).unwrap();
+        assert_eq!(std::fs::read(intent).unwrap(), conflict);
+        assert_eq!(std::fs::read(root.join(RECORD_NAME)).unwrap(), launch);
+        assert!(workspace.is_dir());
+        std::fs::remove_file(intent).unwrap();
+    })
+    .await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires a private mount namespace with CAP_SYS_ADMIN"]
+async fn bind_mount_restart_scan_preserves_mounted_projection() {
+    use astrid_core::platform_fs::mount_test_fixtures::{BindMount, require_private_namespace};
+
+    require_private_namespace();
+    assert_startup_scan_reclaim(|run, root, workspace, intent| {
+        let mut mount = BindMount::attach(workspace).unwrap();
+        assert_eq!(
+            MountTable::read().unwrap().at(workspace),
+            MountObservation::Mounted
+        );
+        inspect_previous_launches(run).unwrap();
+        assert!(root.join(RECORD_NAME).is_file());
+        assert!(!intent.exists());
+        mount.unmount().unwrap();
+    })
+    .await;
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn assert_startup_scan_reclaim(before_reclaim: impl FnOnce(&Path, &Path, &Path, &Path)) {
+    use astrid_core::platform_fs::{atomic_write_private_file, ensure_private_directory};
+    use astrid_core::storage_filesystem::{
+        STORAGE_FILESYSTEM_SERVICE_LAUNCH_SCHEMA_V1, StorageMountLeaseV1,
+        StorageProviderParentLifetimeV1, StorageProviderServiceLaunchV1,
+    };
+    use astrid_core::storage_provider::{
+        StorageMountId, StorageProviderAccessV1, StorageProviderViewV1,
+    };
+    use std::process::Stdio;
+
+    async fn exit(child: &mut tokio::process::Child) {
+        drop(child.stdin.take());
+        let status = tokio::time::timeout(std::time::Duration::from_secs(5), child.wait())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    let temporary = tempfile::tempdir().unwrap();
+    let run = temporary.path().canonicalize().unwrap();
+    let run = run.as_path();
+    let parent = run.join("process-storage");
+    ensure_private_directory(&parent).unwrap();
+    let spawn = || {
+        tokio::process::Command::new("/bin/cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap()
+    };
+    let mut broker = spawn();
+    let mut workspace = spawn();
+    let mut owner = spawn();
+    let pid = broker.id().unwrap();
+    let start = parent_start_identity(pid).unwrap();
+
+    let projection = uuid::Uuid::new_v4();
+    let root = parent.join(projection.simple().to_string());
+    let unrelated = parent.join("unrelated");
+    ensure_private_directory(&root).unwrap();
+    ensure_private_directory(&unrelated).unwrap();
+    atomic_write_private_file(&unrelated.join("keep"), b"untouched").unwrap();
+    let layout = prepare_test_layout(&root);
+    record_launch(&root, projection, pid, &start, &layout).unwrap();
+    let workspace_mount = layout.workspace.clone();
+    for (provider, mountpoint) in [(&workspace, layout.workspace), (&owner, layout.home)] {
+        let resource_path = run.join("unused-provider-resource");
+        let launch = StorageProviderServiceLaunchV1 {
+            schema: STORAGE_FILESYSTEM_SERVICE_LAUNCH_SCHEMA_V1,
+            lease: StorageMountLeaseV1 {
+                mount_id: StorageMountId::new(),
+                view: StorageProviderViewV1::Admin,
+                access: StorageProviderAccessV1::ReadOnly,
+                callback_path: resource_path.join("unused-callback"),
+                resource_path: resource_path.clone(),
+                lease_token: String::new(),
+                expires_at_epoch_secs: u64::MAX,
+            },
+            mountpoint,
+            control_path: resource_path.join("unused-control"),
+            parent: StorageProviderParentLifetimeV1 {
+                pid,
+                start_identity: Some(start.clone()),
+                token: String::new(),
+            },
+        };
+        record_provider(provider, &launch).unwrap();
+    }
+
+    let intent = parent.join(reclaim_intent::name(projection));
+    inspect_previous_launches(run).unwrap();
+    assert!(root.is_dir());
+    assert!(!intent.exists());
+
+    exit(&mut broker).await;
+    exit(&mut workspace).await;
+    inspect_previous_launches(run).unwrap();
+    assert!(root.is_dir(), "the owner provider is still live");
+    assert!(!intent.exists());
+
+    exit(&mut owner).await;
+    before_reclaim(run, &root, &workspace_mount, &intent);
+    inspect_previous_launches(run).unwrap();
+    assert!(
+        !root.exists(),
+        "the recorded empty projection must be reclaimed"
+    );
+    assert!(!parent.join(reclaim_intent::moved_name(projection)).exists());
+    assert!(!intent.exists());
+    assert_eq!(std::fs::read(unrelated.join("keep")).unwrap(), b"untouched");
 }
 
 #[test]
@@ -600,6 +795,23 @@ fn bind_mount_restart_detaches_only_the_held_mount_in_a_private_namespace() {
     assert_eq!(
         astrid_core::platform_fs::linux_mount_id(&held).unwrap(),
         target_id
+    );
+
+    // A retry using the old descriptor must leave a replacement mount alone.
+    let _replacement_mount = BindMount::attach(&target).unwrap();
+    let replacement = open_projection_mount(&target).unwrap();
+    let replacement_id = astrid_core::platform_fs::linux_mount_id(&replacement).unwrap();
+    assert_ne!(replacement_id, target_id);
+    assert!(CapturedProviderMount::open(target.clone(), target_id).is_err());
+    assert!(umount2(descriptor.as_str(), MntFlags::MNT_DETACH).is_err());
+    let reopened = open_projection_mount(&target).unwrap();
+    assert_eq!(
+        astrid_core::platform_fs::linux_mount_id(&reopened).unwrap(),
+        replacement_id
+    );
+    assert_eq!(
+        MountTable::read().unwrap().at(&target),
+        MountObservation::Mounted
     );
 }
 

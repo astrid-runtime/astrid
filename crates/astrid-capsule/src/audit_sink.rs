@@ -40,7 +40,7 @@ mod coverage;
 
 pub use coverage::{
     HostApprovalDecision, HostApprovalScope, HostAuditActor, HostAuditReceipt, HostHttpRequest,
-    HostHttpResponse, attribute_sink,
+    HostHttpRequestIdentity, HostHttpResponse, attribute_sink,
 };
 
 /// A sensitive host-call action being reported to the audit sink.
@@ -177,7 +177,7 @@ pub enum HostAuditOutcome<'a> {
 /// decided allow/deny by the time it reports; [`record`](Self::record) is a
 /// side effect, never a gate. The only gate is [`admit`](Self::admit), and
 /// only for classes the operator configured as fail-closed.
-pub trait HostAuditSink: Send + Sync {
+pub trait HostAuditSink: Send + Sync + 'static {
     /// Record one sensitive host call against `principal`'s audit chain.
     fn record(
         &self,
@@ -226,9 +226,7 @@ pub trait HostAuditSink: Send + Sync {
         self: std::sync::Arc<Self>,
         principal: astrid_core::PrincipalId,
         completion: DetachedHttpCompletion,
-    ) where
-        Self: 'static,
-    {
+    ) {
         match tokio::runtime::Handle::try_current() {
             Ok(handle) => {
                 handle.spawn(async move {
@@ -249,10 +247,7 @@ pub trait HostAuditSink: Send + Sync {
         self: std::sync::Arc<Self>,
         principal: astrid_core::PrincipalId,
         completion: DetachedHttpCompletion,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
-    where
-        Self: 'static,
-    {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
         Box::pin(async move {
             let (event, outcome) = completion.borrow_event();
             self.commit(&principal, event, outcome).await;
@@ -262,12 +257,11 @@ pub trait HostAuditSink: Send + Sync {
     /// Append one record and wait until it is durable.
     ///
     /// For records that must not be lost to queue pressure or must precede
-    /// an effect: the HTTP host awaits this before a request leaves the host.
-    /// A request's completion is handed to the lane instead, where capacity
-    /// pressure is accounted as a signed loss. A failed append must not fail
-    /// the caller; it returns a receipt without an `entry_id` and is logged.
-    /// The default enqueues the record through [`record`](Self::record) and
-    /// returns an empty receipt.
+    /// an effect: the HTTP host awaits this before a request leaves the host
+    /// and for the request's completion. A failed append returns a receipt
+    /// without an `entry_id`. The HTTP host refuses to send when a configured
+    /// sink cannot supply that ID. The default enqueues through
+    /// [`record`](Self::record) and returns an empty receipt.
     fn commit<'a>(
         &'a self,
         principal: &'a astrid_core::PrincipalId,

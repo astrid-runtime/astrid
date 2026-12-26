@@ -50,7 +50,7 @@ async fn direct_store_after_reopen_finishes_pending_append_before_reserving() {
     let second = entry("direct", first.content_hash());
     let faulted = KvAuditStorage {
         store: Arc::new(FailAfterAppendStageStore {
-            inner: Arc::clone(&backing),
+            inner: Arc::clone(&backing) as Arc<dyn KvStore>,
             stage: AppendFailureStage::Sequence,
             fired: AtomicBool::new(false),
         }),

@@ -96,6 +96,34 @@ pub(crate) async fn dispatch_as_operator(
         .auth
         .device_by_pubkey(&"ab".repeat(32))
         .expect("operator device must remain registered");
+    if matches!(
+        &request,
+        AdminRequestKind::StorageMountSync { .. } | AdminRequestKind::StorageMountRevoke { .. }
+    ) {
+        let context = super::request_authorization::AdminAuthorizationContext {
+            caller,
+            expected_uid: kernel.principal_directory.uid_for(caller).ok(),
+            device: astrid_events::ipc::DeviceStamp {
+                fingerprint: Some(device.key_id.as_str()),
+                registration: device.registration_id.map(Into::into),
+            },
+            method: super::admin_request_method(&request),
+            required_cap: super::required_capability_for_admin_request(
+                &request,
+                super::resolve_admin_scope(&request, caller),
+            ),
+            target_principal: None,
+            audit_params: None,
+        };
+        let admitted =
+            match super::request_authorization::authorize_admin_request(kernel, &context, &request)
+                .await
+            {
+                Ok(admitted) => admitted,
+                Err(reason) => return AdminResponseBody::Error(reason),
+            };
+        return super::handlers::dispatch_authorized(kernel, &admitted, request).await;
+    }
     super::handlers::dispatch_with_device(kernel, caller, Some(&device.key_id), request).await
 }
 

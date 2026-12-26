@@ -295,9 +295,6 @@ impl WasmHandler {
 
     /// Build a [`HostState`] with minimal permissions for hook execution.
     fn build_host_state(&self, module_path: &str) -> Result<HostState, HandlerError> {
-        use astrid_capsule::engine::wasm::host::process::{
-            PersistentProcessRegistry, ProcessTracker,
-        };
         let kv = if let Some(kv) = &self.kv {
             kv.clone()
         } else {
@@ -355,12 +352,6 @@ impl WasmHandler {
             http_limits: self.http_limits,
             event_bus: astrid_events::EventBus::with_capacity(128),
             runtime_handle: tokio::runtime::Handle::current(),
-            process_tracker: Arc::new(ProcessTracker::new()),
-            // Hooks never spawn persistent processes; a throwaway registry
-            // satisfies the field (reaped when this state drops).
-            persistent_processes: Arc::new(PersistentProcessRegistry::new(
-                tokio::runtime::Handle::current(),
-            )),
         }))
     }
 }

@@ -24,7 +24,9 @@ impl KvStore for SnapshotBackend {
         Ok(true)
     }
     async fn list_keys(&self, _: &str) -> StorageResult<Vec<String>> {
-        Ok(vec!["link/a".to_owned()])
+        Ok(["link/é", "other", "link/a", "link/aa", "link/z"]
+            .map(str::to_owned)
+            .into())
     }
     async fn list_entries_with_prefix(
         &self,
@@ -79,4 +81,29 @@ async fn default_prefix_visitor_preserves_specialized_entry_snapshot() {
             b"captured snapshot".to_vec()
         )]
     );
+}
+
+#[tokio::test]
+async fn default_prefix_page_is_bounded_and_resumes_exclusively() {
+    let page = SnapshotBackend
+        .list_keys_with_prefix_page("test", "link/", Some("link/a"), 2)
+        .await
+        .unwrap();
+    assert_eq!(page, ["link/aa", "link/z"]);
+
+    let page = SnapshotBackend
+        .list_keys_with_prefix_page("test", "link/", Some(&page[1]), 2)
+        .await
+        .unwrap();
+    assert_eq!(page, ["link/é"]);
+
+    for (after, limit) in [(Some("link/é"), 1), (None, 0)] {
+        assert!(
+            SnapshotBackend
+                .list_keys_with_prefix_page("test", "link/", after, limit)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
 }

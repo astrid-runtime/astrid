@@ -81,6 +81,8 @@ impl HostAuditSink for ApprovalSink {
                     .unwrap()
                     .push((request_id.to_owned(), entry_id.clone()));
                 HostAuditReceipt {
+                    http_request: None,
+                    principal_uid: None,
                     sequence: None,
                     entry_id: Some(entry_id),
                 }
@@ -189,14 +191,16 @@ async fn empty_session_action_commits_one_invalid_input_denial() {
 
     let result = tokio::task::spawn_blocking(move || {
         audit.requested("session-prompt");
-        let result = grant_session_approval(
+        let result = install_session_allowance(
             Some(&store),
             &principal,
             action,
             home.path(),
             "test-capsule",
-            &mut audit,
         );
+        if let Err(error) = &result {
+            record_session_denial(&mut audit, session_install_denial(error));
+        }
         assert_eq!(store.count(), 0);
         result
     })

@@ -19,7 +19,9 @@ use super::{
 use super::runtime_tree_active as active;
 mod active_receipt;
 pub(super) mod admission;
+mod edit_receipt;
 mod empty_logs;
+pub(super) mod file_edit;
 #[cfg(test)]
 mod key_recovery_tests;
 #[cfg(test)]
@@ -514,6 +516,8 @@ pub(super) fn pack_and_retire_projection(
     home: &AstridHome,
     store: &RuntimePrincipalStore,
 ) -> StorageResult<()> {
+    let _edit = store.projection_edit.lock();
+    file_edit::recover(home, store)?;
     // Reserve first so new staging ops cannot start during RETIRING. Commit
     // after the durable receipt and before host delete; Drop restores Open on
     // failure so retry keeps live staging.
@@ -596,22 +600,17 @@ fn receipt_ingest(
     ))
 }
 
-fn rotate_active_receipt(
-    home: &AstridHome,
-    store: &RuntimePrincipalStore,
-    entries: &[ActiveProjectionEntry],
-) -> StorageResult<()> {
-    let receipt = receipt_ingest(home, ReceiptPhase::Active, entries, None)?;
-    store.replace_contiguous_files_removing_exact(StateOwner::System, [receipt], &[], None)?;
-    store
-        .content()
-        .flush()
-        .map_err(|error| tree_error(home.root(), format!("flush active receipt: {error}")))
-}
-
 pub(super) fn establish_active_receipt(
     home: &AstridHome,
     store: &RuntimePrincipalStore,
+) -> StorageResult<()> {
+    establish_active_receipt_and_finish_edit(home, store, None)
+}
+
+fn establish_active_receipt_and_finish_edit(
+    home: &AstridHome,
+    store: &RuntimePrincipalStore,
+    intent: Option<(ContentName, crate::storage_model::ObjectId)>,
 ) -> StorageResult<()> {
     // ACTIVE records what was actually materialized, not everything owned by
     // System. Capsule installs can add volume-only WASM while a host projection
@@ -629,7 +628,28 @@ pub(super) fn establish_active_receipt(
                 || projection::surviving_directory(home.root(), entry.name.as_str())
         })
         .collect::<Vec<_>>();
-    rotate_active_receipt(home, store, &entries)
+    let receipt = receipt_ingest(home, ReceiptPhase::Active, &entries, None)?;
+    let replaced = if let Some((marker, file)) = intent {
+        let expectation =
+            crate::content::ContentBatchExpectation::exact([(marker.clone(), Some(file))]);
+        store
+            .replace_contiguous_files_with_expectation(
+                StateOwner::System,
+                [receipt],
+                &[marker],
+                None,
+                Some(&expectation).into(),
+            )
+            .map(|_| ())
+    } else {
+        store.replace_contiguous_files_removing_exact(StateOwner::System, [receipt], &[], None)
+    };
+    edit_receipt::flush_after_replace(replaced, || {
+        store
+            .content()
+            .flush()
+            .map_err(|error| tree_error(home.root(), format!("flush active receipt: {error}")))
+    })
 }
 
 fn publish_active_projection(
@@ -727,6 +747,8 @@ pub(super) fn reconcile_running_projection(
     store: &RuntimePrincipalStore,
     allow_receiptless_bootstrap: bool,
 ) -> StorageResult<()> {
+    let _edit = store.projection_edit.lock();
+    file_edit::recover(home, store)?;
     let layout_version = home
         .layout_version()
         .map_err(|error| tree_io_error(&error))?;
@@ -922,6 +944,8 @@ pub(super) fn publish_running_projection(
     home: &AstridHome,
     store: &RuntimePrincipalStore,
 ) -> StorageResult<()> {
+    let _edit = store.projection_edit.lock();
+    file_edit::recover(home, store)?;
     if home
         .layout_version()
         .map_err(|error| tree_io_error(&error))?

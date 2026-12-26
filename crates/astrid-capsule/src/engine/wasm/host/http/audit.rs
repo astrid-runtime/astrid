@@ -316,12 +316,22 @@ impl Precommit {
 
     /// Durably append the request entry, then return the exchange to
     /// complete once the response is known.
-    pub(super) async fn commit(self) -> HttpExchange {
+    pub(super) async fn commit(self) -> Result<HttpExchange, super::ErrorCode> {
         let receipt = self
             .sink
             .commit(&self.principal, self.event(), HostAuditOutcome::Allowed)
             .await;
-        HttpExchange {
+        let entry_id = super::hop::require_audit_entry(
+            receipt.entry_id,
+            super::ErrorCode::Unknown("HTTP audit receipt unavailable".into()),
+        )?;
+        let receipt = HostAuditReceipt {
+            http_request: receipt.http_request,
+            principal_uid: receipt.principal_uid,
+            entry_id: Some(entry_id),
+            sequence: receipt.sequence,
+        };
+        Ok(HttpExchange {
             inner: Some(ExchangeInner {
                 sink: self.sink,
                 principal: self.principal,
@@ -330,7 +340,7 @@ impl Precommit {
                 request_ids: Vec::new(),
                 body: None,
             }),
-        }
+        })
     }
 
     /// Record the request as refused before it was sent.
@@ -515,12 +525,15 @@ impl HttpExchange {
         complete: bool,
         outcome: HostAuditOutcome<'_>,
     ) -> Option<Completion> {
-        self.inner
-            .take()
-            .map(|inner| inner.into_completion(complete, outcome))
+        super::body::finish_exchange(
+            &mut self.inner,
+            complete,
+            outcome,
+            ExchangeInner::into_completion,
+        )
     }
 
-    /// Record the completion and wait until it is durable. Later calls are
+    /// Hand the completion to the sink and wait for admission. Later calls are
     /// no-ops.
     pub(super) async fn finish(&mut self, complete: bool, outcome: HostAuditOutcome<'_>) {
         if let Some(completion) = self.take_completion(complete, outcome) {

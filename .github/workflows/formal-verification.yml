@@ -1,0 +1,653 @@
+name: Formal verification
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}-attempt-{1}', github.run_id, github.run_attempt) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
+
+jobs:
+  defects:
+    name: Verify hosted authority mutations (shard ${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      # Keep runner capacity available for native checks and other PRs.
+      max-parallel: 6
+      matrix:
+        shard: [
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
+          11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+          21, 22, 23, 24, 25, 26, 27, 28, 29, 30,
+          31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
+          41, 42, 43, 44, 45, 46, 47, 48, 49, 50,
+          51, 52, 53, 54, 55, 56, 57, 58, 59, 60,
+          61, 62, 63, 64, 65, 66, 67, 68, 69, 70,
+          71, 72, 73, 74, 75, 76, 77, 78, 79, 80,
+          81, 82, 83, 84, 85, 86, 87, 88, 89, 90,
+          91, 92, 93, 94, 95, 96, 97, 98, 99, 100,
+          101, 102, 103, 104, 105, 106, 107, 108, 109, 110,
+          111, 112, 113, 114, 115, 116, 117, 118, 119, 120,
+          121, 122, 123, 124, 125, 126, 127, 128, 129, 130,
+          131, 132, 133, 134, 135, 136, 137, 138, 139, 140,
+          141, 142, 143, 144, 145, 146, 147, 148, 149, 150,
+          151, 152, 153, 154, 155, 156, 157, 158, 159, 160,
+          161, 162, 163, 164, 165, 166, 167, 168, 169, 170,
+          171, 172, 173, 174, 175, 176, 177, 178, 179, 180,
+          181, 182, 183, 184, 185, 186, 187, 188, 189, 190,
+          191, 192, 193, 194, 195, 196, 197, 198, 199, 200,
+          201, 202, 203, 204, 205, 206, 207, 208, 209, 210,
+          211, 212, 213, 214, 215, 216, 217, 218, 219, 220,
+          221, 222, 223, 224, 225, 226, 227, 228, 229, 230,
+          231, 232, 233, 234, 235, 236, 237, 238, 239, 240,
+        ]
+    runs-on: ubuntu-latest
+    # At 4,770 cases each job verifies a baseline and at most 20 edits.
+    # Even 21 full 600-second verifier budgets leave 30 minutes for setup.
+    timeout-minutes: 240
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@05e31511f85b41b11d1cf0ef85d0992719546e2c # v2.21.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned verifier
+        working-directory: ${{ runner.temp }}
+        run: |
+          version=0.2026.11.22.1ce6a59
+          archive="verus-${version}-x86-linux.zip"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/verus-lang/verus/releases/download/release/${version}/${archive}" \
+            --output "$archive"
+          echo "c955d5958877f4f907cce80aa996d4239a481984829d82e325938c7bf242b0db  $archive" | sha256sum --check
+          unzip -q "$archive"
+          rustup toolchain install 1.100.0 --profile minimal --no-self-update
+          echo "$PWD/verus-x86-linux" >> "$GITHUB_PATH"
+
+      - name: Test the edit helpers of the defect script
+        run: python3 -m unittest scripts/test_verification_defect_checks.py
+
+      - name: Verify production contracts and reject deliberate defects
+        env:
+          SHARD_INDEX: ${{ strategy.job-index }}
+          SHARD_COUNT: ${{ strategy.job-total }}
+        run: python3 -u scripts/verification_defect_checks.py --shard-index "$SHARD_INDEX" --shard-count "$SHARD_COUNT"
+
+  linux-native-containment:
+    name: Exercise Linux native containment and restart
+    # Ubuntu 26.04 provides the packaged descriptor-based Bubblewrap.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@05e31511f85b41b11d1cf0ef85d0992719546e2c # v2.21.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install distribution Bubblewrap
+        run: |
+          # Bubblewrap comes from Ubuntu. Keep unrelated runner repositories out of this step.
+          ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+          test -r "$ubuntu_sources"
+          apt_options=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o "Dir::Etc::sourceparts=-")
+          sudo apt-get "${apt_options[@]}" update
+          sudo apt-get "${apt_options[@]}" install --yes --no-install-recommends bubblewrap
+          /usr/bin/bwrap --version
+
+      - name: Check launch publication and daemon restart
+        run: |
+          cargo test --locked -p astrid-daemon --test admitted_boot \
+            reported_native_mcp_ -- --ignored --nocapture
+          cargo test --locked -p astrid-daemon --test admitted_boot \
+            shipped_native_launch_gate_reports_the_replaced_package_identity
+          cargo test --locked -p astrid-daemon --test admitted_boot \
+            shipped_sealed_gate_refuses_matching_bytes_on_an_ordinary_path
+
+      - name: Check acknowledgement waits for the recorded reaper
+        run: |
+          cargo test --locked -p astrid-mcp --lib \
+            cleanup_receipt_waits_for_bound_reaper_after_wrapper_exit
+          cargo test --locked -p astrid-mcp --lib \
+            cancellation_after_durable_publication_withholds_the_release_byte
+          cargo test --locked -p astrid-mcp --lib \
+            reinstalled_package_withholds_release_from_the_previous_installation
+
+      - name: Check native mount request and reply identity
+        run: |
+          test_binary=$(cargo test --locked -p astrid-uplink --lib --no-run --message-format=json |
+            python3 scripts/ci/cargo_test_executable.py astrid_uplink)
+          discovered=$("$test_binary" --list)
+          tests=(
+            "native::tests::native_ingress_uses_the_uid_captured_by_the_signed_connection"
+            "native::tests::native_ingress_rechecks_the_device_after_waiting_for_capacity"
+            "admin_client::tests::native_retirement_reply_reaches_only_the_matching_admin_request"
+            "admin_client::tests::native_revoke_reply_waits_for_every_fragment_before_decoding"
+            "admin_client::tests::native_retired_mount_refusal_reaches_only_the_matching_request"
+            "native::tests::native_mount_management_queue_requires_its_bus_publisher"
+            "native::tests::native_wire_frame_preserves_typed_mount_sync_reply"
+            "native::write_authority::tests::revoke_tests::interrupted_revoke_reply_cannot_resume_after_authority_is_withdrawn"
+            "native::write_authority::tests::native_revoke_preserves_the_registry_reply_at_the_admin_client"
+            "native::egress::tests::native_mount_refusal_keeps_payload_and_charge_through_a_busy_queue"
+            "native::egress::tests::waiting_native_writer_observes_queue_admission_and_overflow"
+            "native::egress::tests::cancelled_native_dequeue_leaves_notified_frame_for_its_replacement"
+            "native::write_authority::tests::contended_hosted_poll_checks_fresh_authority_once_before_touching_the_socket"
+            "native::write_authority::tests::contended_hosted_flush_rechecks_authority_before_touching_the_socket"
+            "native::write_authority::tests::guarded_mount_sync_wire_preserves_the_published_reply"
+          )
+          for test in "${tests[@]}"; do
+            if ! grep -Fxq -- "$test: test" <<< "$discovered"; then
+              echo "::error::Required native mount identity test was not discovered: $test"
+              exit 1
+            fi
+            "$test_binary" --exact "$test"
+          done
+
+      - name: Check native mount revocation, cancellation and restart
+        run: |
+          boot_tests=(
+            "tests::startup::pre_ready_mount_sync_denies_revoked_lease_after_restart"
+            "tests::startup::native_input_configuration_failure_prevents_readiness"
+          )
+          discovered=$(cargo test --locked -p astrid-daemon --lib -- --list)
+          for boot_test in "${boot_tests[@]}"; do
+            if ! grep -Fxq -- "$boot_test: test" <<< "$discovered"; then
+              echo "Missing required daemon startup test: $boot_test" >&2
+              exit 1
+            fi
+            cargo test --locked -p astrid-daemon --lib -- "$boot_test" --exact
+          done
+
+          daemon_tests=(
+            "native_mount_restart::shipped_daemon_rejects_a_revoked_mount_at_first_ingress_after_restart"
+            "native_mount_restart::malformed_mount_watermark_prevents_public_ingress_and_allows_repair"
+            "unreadable_consumption_marker_prevents_daemon_readiness_and_allows_repair"
+            "malformed_packed_policy_fails_closed_then_recovers_after_correction"
+            "unresolved_containment_refuses_boot_before_opening_shared_services"
+          )
+          discovered=$(cargo test --locked -p astrid-daemon --test admitted_boot -- --list)
+          for daemon_test in "${daemon_tests[@]}"; do
+            if ! grep -Fxq -- "$daemon_test: test" <<< "$discovered"; then
+              echo "Missing required daemon restart test: $daemon_test" >&2
+              exit 1
+            fi
+            cargo test --locked -p astrid-daemon --test admitted_boot -- "$daemon_test" --exact
+          done
+
+          test_binary=$(cargo test --locked -p astrid-kernel --lib --no-run --message-format=json |
+            python3 scripts/ci/cargo_test_executable.py astrid_kernel)
+          outside_mount_suite=(
+            "kernel_router::audit_emit::tests::mount_audit_emits_the_same_captured_uid_in_storage_and_on_the_bus"
+            "native_boot::tests::native_boot_refuses_an_uninspectable_projection_root"
+            "native_boot::tests::native_boot_refuses_a_malformed_mount_watermark_before_binding"
+            "native_boot::tests::native_boot_refuses_a_redirected_parent_of_an_absent_projection_root"
+            "native_boot::tests::native_boot_preserves_classified_and_unclassified_projection_roots"
+            "native_boot::tests::native_boot_keeps_the_recovered_principal_fences"
+            "native_boot::tests::native_boot_refuses_to_publish_authority_from_an_invalid_graph"
+            "runtime_work::tests::final_release_wakes_all_remaining_drain_waiters"
+            "runtime_work::tests::paired_drain_refuses_either_wrong_gate"
+            "runtime_work::tests::synchronous_reply_poll_holds_work_gate_until_it_returns"
+            "kernel_router::admin::storage_mount_handlers::tests::read_authority_inspects_but_cannot_manage_another_lease"
+            "kernel_router::admin::storage_mount_handlers::tests::sync_and_revoke_reject_a_changed_requester_with_cross_owner_write_authority"
+            "kernel_router::admin::storage_mount_handlers::tests::owner_revoke_reports_cleanup_failure_then_confirms_removal"
+          )
+          required=(
+            "${outside_mount_suite[@]}"
+            "storage_mount::tests::restart_tests::restart_retains_committed_mount_reservation_without_a_published_lease"
+            "storage_mount::requester_lifecycle::tests::publication_checks_both_channels_against_the_selected_lease"
+            "storage_mount::requester_lifecycle::tests::occupied_live_slot_preserves_owner_and_rolls_back_replacement_listener"
+            "storage_mount::tests::cleanup_tests::refused_listener_publication_rolls_back_its_socket_and_manifest"
+            "storage_mount::tests::cleanup_tests::rollback_preserves_a_real_manifest_removal_error"
+            "storage_mount::tests::callback_restart_tests::restart_does_not_resume_a_partially_written_callback_reply"
+            "storage_mount::tests::shutdown_tests::aborting_a_queued_mount_worker_releases_its_lock_and_permit"
+            "storage_mount::tests::shutdown_tests::dropping_the_queued_waiter_retains_the_permit_until_the_sealed_worker_exits"
+            "storage_mount::tests::shutdown_tests::mount_worker_unwind_releases_resources_before_drain"
+            "storage_mount::tests::callback_revocation_tests::cancelling_administrative_sync_before_worker_handoff_releases_admission"
+            "storage_mount::tests::callback_revocation_tests::sealing_administrative_sync_while_waiting_refuses_worker_handoff"
+            "storage_mount::tests::callback_revocation_tests::revoke_drains_administrative_sync_after_its_waiter_is_cancelled"
+            "storage_mount::tests::callback_revocation_tests::admitted_administrative_sync_finishes_before_revocation_acknowledges"
+            "storage_mount::process_broker::pending_mount::tests::claiming_a_mount_releases_only_its_own_shutdown_admission"
+            "storage_mount::process_broker::pending_mount::tests::cleanup_channel_transfers_or_returns_the_original_custody"
+            "storage_mount::process_broker::pending_mount::tests::cleanup_runtime_start_failure_keeps_fallback_counted"
+            "storage_mount::process_broker::pending_mount::tests::lost_fallback_executor_reports_interrupted_projection_cleanup"
+            "storage_mount::process_broker::pending_mount::tests::cancelled_cleanup_waiter_keeps_worker_counted_after_handoff"
+            "storage_mount::process_broker::pending_mount::tests::unsuccessful_projection_teardown_records_interruption_before_draining"
+            "storage_mount::tests::retained_shutdown_tests::foreign_lifecycle_drain_preserves_live_mount_until_own_gate_drains"
+            "storage_mount::tests::retained_shutdown_tests::endpoint_removal_failure_preserves_mount_manifest_and_root"
+            "storage_mount::tests::retained_shutdown_tests::blocked_endpoint_withholds_retirement_receipt_and_retains_lease_for_retry"
+            "storage_mount::tests::shutdown_tests::listener_exit_waiter_ignores_values_until_sender_closure"
+            "storage_mount::tests::shutdown_tests::another_leases_drain_evidence_cannot_authorize_mount_cleanup"
+            "storage_mount::tests::shutdown_tests::retired_mount_cannot_remove_a_replaced_registry_slot"
+            "storage_mount::live_registry::tests::guarded_read_orders_removal_and_retains_its_selected_lease"
+            "storage_mount::process_broker::process_cache_tests::uncounted_projection_release_does_not_wrap_or_evict"
+            "storage_mount::process_broker::process_cache_tests::saturated_projection_reference_count_refuses_another_handle"
+            "storage_mount::process_broker::process_cache_tests::cancelled_final_projection_teardown_leaves_the_selected_row_retryable"
+            "storage_mount::process_broker::process_cache_tests::cancelled_eviction_wait_marks_only_the_original_projection"
+            "storage_mount::process_broker::process_cleanup::tests::cleanup_retries_after_failed_root_removal"
+            "storage_mount::process_broker::process_cleanup::tests::failed_fleet_stop_keeps_all_projection_leases_for_retry"
+            "storage_mount::process_broker::pending_mount::tests::undelivered_mount_cleanup_survives_owning_runtime_drop"
+            "storage_mount::expiry::tests::reply_poll_holds_the_deadline_lock_and_never_renews_it"
+            "storage_mount::expiry::tests::renewal_samples_the_clock_under_the_deadline_lock"
+            "storage_mount::tests::callback_revocation_tests::expiry_refuses_to_resume_a_pending_mount_refusal_flush"
+            "storage_mount::tests::callback_revocation_tests::expiry_refuses_to_resume_a_partial_mount_refusal"
+            "storage_mount::tests::callback_revocation_tests::expiry_refuses_to_resume_a_partial_mount_refusal_body"
+            "storage_mount::tests::callback_revocation_tests::revocation_refuses_to_resume_a_partial_mount_reply_body"
+            "storage_mount::tests::callback_revocation_tests::cancelled_mount_write_reply_leaves_only_the_selected_frame_prefix"
+            "storage_mount::tests::callback_revocation_tests::revoking_a_mount_wakes_an_idle_connection"
+            "storage_mount::tests::shutdown_tests::revocation_joins_an_accepted_connection_before_acknowledging"
+            "storage_mount::callback_service::tests::aborting_a_parked_callback_closes_its_peer_and_drains_its_permit"
+            "storage_mount::tests::callback_shutdown_tests::revocation_discards_a_parked_callback_reply_before_acknowledging"
+            "storage_mount::tests::callback_shutdown_tests::revocation_closes_a_backpressured_callback_with_only_admitted_bytes"
+            "storage_mount::tests::callback_shutdown_tests::expiry_between_read_only_admission_and_renewal_returns_stale_notice"
+            "storage_mount::tests::callback_shutdown_tests::connection_reply_selection_keeps_only_its_own_lease_allocation"
+            "storage_mount::tests::callback_revocation_tests::expiry_allows_only_the_fixed_stale_notice_until_sealed"
+            "storage_mount::tests::callback_revocation_tests::dropping_the_revocation_waiter_leaves_retirement_with_the_listener"
+            "storage_mount::tests::callback_revocation_tests::admin_revocation_acknowledges_only_after_an_admitted_write_finishes"
+            "storage_mount::tests::callback_revocation_tests::admin_revocation_drains_an_admitted_write_with_a_cancelled_waiter"
+            "storage_mount::tests::callback_revocation_tests::cancelled_revocation_still_drains_an_admitted_read"
+            "storage_mount::process_broker::restart_record::tests::opening_a_record_requires_both_its_root_and_leaf_to_be_unmounted"
+            "storage_mount::tests::restart_tests::reopening_after_management_sync_recovers_bytes_without_retirement"
+            "storage_mount::tests::restart_tests::revoke_router_publishes_correlated_cleanup_failure_and_retry"
+            "storage_mount::tests::restart_tests::reopening_after_acknowledged_revocation_rejects_the_old_credential"
+            "storage_mount::tests::restart_tests::reopening_after_cancelled_revocation_rejects_the_old_credential"
+            "storage_mount::tests::restart_tests::reopening_while_revocation_was_draining_a_cancelled_worker"
+            "storage_mount::tests::projection_snapshot_tests::foreign_shared_row_refuses_retirement_before_sealing_any_lease"
+            "storage_mount::tests::projection_snapshot_tests::projection_retirement_reports_cleanup_failure_after_draining_later_roles"
+          )
+          discovered=$("$test_binary" --list)
+          for test in "${required[@]}"; do
+            if ! grep -Fxq -- "$test: test" <<< "$discovered"; then
+              echo "::error::Required mount retirement test was not discovered: $test"
+              exit 1
+            fi
+          done
+          cargo test --locked -p astrid-kernel --lib storage_mount::
+          for test in "${outside_mount_suite[@]}"; do
+            "$test_binary" --exact "$test"
+          done
+
+      - name: Check projection cleanup across worker handoff
+        run: |
+          test_binary=$(cargo test --locked -p astrid-capsule --lib --no-run --message-format=json |
+            python3 scripts/ci/cargo_test_executable.py astrid_capsule)
+          required=(
+            "context::process_storage_mount_tests::cancellation_before_worker_readiness_runs_the_guarded_drop_fallback"
+            "context::process_storage_mount_tests::disconnected_ready_worker_runs_the_original_guarded_cleanup_once"
+            "context::process_storage_mount_tests::mount_drop_cleanup_survives_a_caller_runtime_that_never_polls"
+            "context::process_storage_mount_tests::failed_drop_worker_runtime_schedules_cleanup_on_the_caller"
+            "context::process_storage_mount_tests::unavailable_drop_executors_release_guard_without_reporting_completion"
+            "context::process_storage_mount_tests::cleanup_panic_preserves_its_payload_and_drops_the_worker_runtime"
+            "context::process_storage_mount_tests::cleanup_worker_reports_incomplete_teardown"
+          )
+          discovered=$("$test_binary" --list)
+          for test in "${required[@]}"; do
+            if ! grep -Fxq -- "$test: test" <<< "$discovered"; then
+              echo "::error::Required projection cleanup test was not discovered: $test"
+              exit 1
+            fi
+          done
+          "$test_binary" context::process_storage_mount_tests::
+
+      - name: Check native guest network authority
+        run: |
+          test_binary=$(cargo test --locked -p astrid-capsule --lib --no-run --message-format=json |
+            python3 scripts/ci/cargo_test_executable.py astrid_capsule)
+          prefix="engine::wasm::host::net::tests::"
+          required=(
+            dns_live_caller_gets_addresses_and_releases_admission
+            dns_retired_principal_is_denied_before_resolver_dispatch
+            dns_cancellation_on_resolver_completion_refuses_disclosure
+            dns_alias_rebinding_stops_a_pending_resolver_before_its_next_poll
+            dns_device_retirement_wakes_the_pending_resolver_and_waits_for_drop
+            dns_native_worker_keeps_its_slot_after_guest_cancellation
+            dns_worker_refuses_to_start_if_principal_retires_after_submission
+            outbound_connect_checks_all_resolved_answers_before_dialling
+            outbound_peer_confirmation_rejects_socket_outside_offered_addresses
+            outbound_publication_failure_releases_charge_and_closes_socket
+            outbound_cancellation_after_confirmation_closes_socket_without_charging
+            outbound_deadline_refuses_a_result_ready_at_the_cutoff
+            unavailable_udp_calls_return_capability_denied
+            udp_stub_pollable_and_destructor_preserve_unrelated_resources
+            unix_listener_drop_removes_only_its_owned_slot
+            tcp_stub_halves_are_closed_and_release_their_exact_entries
+          )
+          audit_prefix="engine::wasm::host::audit_sink_tests::"
+          audit_required=(
+            lookup_host_audit_admission_and_completion_use_the_requested_hostname
+            lookup_host_audits_manifest_denial_without_requesting_admission
+            cancelled_lookup_host_does_not_wait_for_manifest_capacity
+            lookup_host_audit_records_cancelled_resolution_as_failed
+          )
+          expected_tests=("${required[@]/#/$prefix}" "${audit_required[@]/#/$audit_prefix}")
+          discovered=$("$test_binary" --list)
+          for expected in "${expected_tests[@]}"; do
+            if ! grep -Fxq -- "$expected: test" <<< "$discovered"; then
+              echo "::error::Required native network authority test was not discovered: $expected"
+              exit 1
+            fi
+            "$test_binary" --exact "$expected"
+          done
+
+      - name: Check guest poll and filesystem effects
+        run: |
+          test_binary=$(cargo test --locked -p astrid-capsule --lib --no-run --message-format=json |
+            python3 scripts/ci/cargo_test_executable.py astrid_capsule)
+          required=(
+            "engine::wasm::host::fs::retirement_tests::unsupported_guest_filesystem_calls_leave_files_and_handles_unchanged"
+            "engine::wasm::host::fs::retirement_tests::admitted_read_retains_its_principal_through_native_completion"
+            "engine::wasm::host::fs::retirement_tests::admitted_write_retains_its_principal_through_native_completion"
+            "engine::wasm::host::fs::retirement_tests::audit_admission_refusal_prevents_guest_filesystem_effects"
+            "engine::wasm::host::fs::resolve::tests::file_reads_use_the_selected_mount_and_its_registered_handle"
+            "engine::wasm::host::fs::resolve::tests::path_mutations_use_the_admitted_workspace"
+            "engine::wasm::host_state::kv_restart_tests::recovered_guest_reads_its_own_acknowledged_value"
+            "engine::wasm::host_state::kv_restart_tests::recovered_guest_reads_its_acknowledged_wal_value"
+            "engine::wasm::host::http::regression::http_placeholder_streams_and_pollables_release_only_their_entries"
+            "engine::wasm::host::http::regression::borrowed_http_destructors_keep_live_response_in_both_abis"
+            "engine::wasm::host::http::audit_tests::stream_dropped_early_is_completed_incomplete"
+            "engine::wasm::host::http::audit_tests::missing_durable_audit_receipt_refuses_http_before_connection"
+            "engine::wasm::host::identity::tests::identity_imports_dispatch_exact_operands_and_denial_has_no_write"
+            "engine::wasm::host::identity::tests::identity_write_holds_principal_and_device_until_storage_finishes_after_abort"
+            "engine::wasm::host::stubs::tests::placeholder_readiness_releases_its_parent_without_using_the_source"
+            "engine::wasm::host::stubs::tests::failed_subscription_releases_its_parent_slot"
+            "engine::wasm::host::ipc::audit_scope_tests::subscription_drop_preserves_unrelated_entries_and_quota"
+            "engine::wasm::host::stubs::tests::unavailable_capacity_returns_an_allocation_error"
+            "engine::wasm::host::process::handle::tests::retired_creator_can_drop_and_reap_their_process"
+            "engine::wasm::host::net::tcp_stream::tests::tcp_destructors_preserve_unrelated_rows_and_charge_only_owned_handles"
+            "engine::wasm::host::io::poll_retirement_tests::pending_poll_exits_when_invocation_is_cancelled"
+            "engine::wasm::host::io::poll_retirement_tests::pending_block_exits_when_invocation_is_cancelled"
+            "engine::wasm::host::net::tcp_listener::tests::readiness_allocation_failure_releases_the_watcher"
+            "engine::wasm::host::net::tcp_listener::tests::readiness_pollable_does_not_keep_listener_or_quota_alive"
+            "engine::wasm::host::net::tcp_listener_admission_tests::foreign_caller_readiness_does_not_accept"
+            "engine::wasm::host::net::tcp_listener_admission_tests::restarted_generation_readiness_does_not_accept"
+            "engine::wasm::host::net::tcp_listener_admission_tests::retired_during_readiness_drops_the_socket_without_audit"
+            "engine::wasm::host::net::tcp_listener_device_follow_tests::readiness_stop_records_the_discarded_peer"
+            "engine::wasm::host::net::tcp_listener_device_notes_tests::ready_retirement_keeps_an_earlier_poll_reservation_out_of_the_denial"
+            "engine::wasm::host::net::tcp_listener_device_notes_tests::quota_closed_accept_is_not_a_retirement_denial"
+            "engine::wasm::host::net::tcp_listener::tests::readiness_accepts_once_and_reserves_exactly_once"
+            "engine::wasm::host::net::tcp_listener::tests::dropping_unclaimed_reservation_releases_its_budget"
+            "engine::wasm::host::net::tcp_listener::tests::failed_publication_releases_reserved_stream_and_closes_peer"
+            "engine::wasm::host::net::tcp_listener_admission_tests::retired_reserved_delivery_releases_the_pending_reservation"
+          )
+          discovered=$("$test_binary" --list)
+          for test in "${required[@]}"; do
+            if ! grep -Fxq -- "$test: test" <<< "$discovered"; then
+              echo "::error::Required guest effect test was not discovered: $test"
+              exit 1
+            fi
+            "$test_binary" --exact "$test"
+          done
+
+      - name: Check detached HTTP audit drains before shutdown
+        run: |
+          test_binary=$(cargo test --locked -p astrid-kernel --lib --no-run --message-format=json |
+            python3 scripts/ci/cargo_test_executable.py astrid_kernel)
+          discovered=$("$test_binary" --list)
+          for test in \
+            audit_sink::http_tests::shutdown_drains_an_http_completion_after_writer_handoff \
+            audit_sink::http_tests::http_completion_enters_writer_before_submitting_runtime_drop \
+            audit_sink::http_tests::kernel_shutdown_persists_submitted_http_completion_before_close \
+            audit_sink::http_tests::restart_settlement::restart_page_rejects_a_result_larger_than_the_atomic_budget \
+            audit_sink::http_tests::restart_settlement::restart_cursor_requires_every_submitted_response_to_be_acknowledged \
+            audit_sink::http_tests::restart_settlement::native_boot_refuses_an_unsupported_pending_index_version \
+            audit_sink::http_tests::restart_settlement::restart_reconciles_across_pages_without_duplicating_responses \
+            audit_sink::http_tests::restart_reconciles_only_unanswered_http_requests_and_is_idempotent \
+            audit_sink::http_tests::crash::restart_recovers_http_audit_after_process_kill \
+            audit_sink::http_tests::cancelling_http_completion_wait_preserves_the_signed_response \
+            audit_sink::http_tests::http_completion_preserves_the_request_uid_after_alias_reuse \
+            audit_sink::http_tests::http_response_keeps_the_request_run_and_capsule_across_sinks \
+            audit_sink::tests::lane_behaviour::storage_failure_releases_http_waiters_and_retries_the_records \
+            audit_sink::http_tests::off_runtime_http_completion_is_committed_before_return \
+            audit_sink::http_tests::detached_http_handoff_accounts_overflow_in_the_signed_chain \
+            audit_sink::lane::tests::detached_http_completion_is_loss_accounted_at_lane_capacity; do
+            if ! grep -Fxq -- "$test: test" <<< "$discovered"; then
+              echo "::error::Required HTTP audit drain test was not discovered: $test"
+              exit 1
+            fi
+            "$test_binary" --exact "$test"
+          done
+
+      - name: Check hosted audit index replay before startup
+        run: |
+          test_binary=$(cargo test --locked -p astrid-audit --lib --no-run --message-format=json |
+            python3 scripts/ci/cargo_test_executable.py astrid_audit)
+          discovered=$("$test_binary" --list)
+          tests=(
+            "storage::tests::hosted_append_restart_tests::append_intent_survives_abrupt_exit_on_hosted_audit_projection"
+            "storage::tests::hosted_append_restart_tests::pinned_attribution_survives_abrupt_exit_on_hosted_audit_projection"
+            "storage::tests::conflicting_append_projection_blocks_pending_index_startup"
+            "storage::tests::failed_pending_index_rebuild_can_retry_before_publishing_version"
+            "storage::tests::pending_index_rebuild_replays_partial_row_update_before_publishing_version"
+            "storage::tests::pending_index_rebuild_continues_after_a_full_indexed_page"
+            "storage::tests::foreign_legacy_receipt_blocks_pending_index_publication"
+            "storage::tests::malformed_legacy_session_index_blocks_pending_index_publication"
+            "storage::tests::pending_index_rebuild_preserves_legacy_requests_in_mixed_sessions"
+          )
+          for test in "${tests[@]}"; do
+            if ! grep -Fxq -- "$test: test" <<< "$discovered"; then
+              echo "::error::Required hosted audit startup test was not discovered: $test"
+              exit 1
+            fi
+            "$test_binary" --exact "$test"
+          done
+
+      - name: Check identity snapshots and recovery after process exit
+        run: |
+          test_binary=$(cargo test --locked -p astrid-storage --lib --no-run --message-format=json |
+            python3 scripts/ci/cargo_test_executable.py astrid_storage)
+          discovered=$("$test_binary" --list)
+          for test in \
+            principal_directory::tests::captured_alias_holds_read_authority_and_refuses_rebound_alias \
+            kv::tree_tests::chunked_value_tests::named_identity_creation_survives_abrupt_exit_as_one_batch \
+            kv::tree_tests::chunked_value_tests::acknowledged_identity_link_and_unlink_survive_abrupt_exit \
+            kv::tree_tests::chunked_value_tests::identity_related_read_keeps_both_rows_at_one_root \
+            kv::tree_tests::chunked_value_tests::identity_native_snapshot_checks_the_selected_user_row; do
+            if ! grep -Fxq -- "$test: test" <<< "$discovered"; then
+              echo "::error::Required identity storage test was not discovered: $test"
+              exit 1
+            fi
+            "$test_binary" --exact "$test"
+          done
+
+      - name: Check durable root recovery across interrupted publication
+        run: |
+          test_binary=$(cargo test --locked -p astrid-storage --lib --no-run --message-format=json |
+            python3 scripts/ci/cargo_test_executable.py astrid_storage)
+          discovered=$("$test_binary" --list)
+          tests=(
+            "principal_state::lifecycle::tests::failed_enclosing_namespace_sync_withholds_custody_and_retries_under_lock"
+            "principal_state::lifecycle::native_containment::tests::abrupt_writer_exit_leaves_committed_evidence_for_the_next_owner"
+            "principal_state::lifecycle::native_containment::tests::blocked_recovery_retains_every_record_until_all_are_quiescent"
+            "principal_state::lifecycle::native_containment::tests::malformed_authority_cannot_be_replaced_by_a_new_launch"
+            "principal_state::mount_watermark::tests::acknowledged_watermark_and_system_content_survive_process_exit"
+            "principal_state::mount_watermark::tests::mount_watermark_compares_namespace_and_survives_reopen"
+            "principal_state::mount_watermark::allocator::tests::native_mount_allocator_retains_sequence_and_owner_across_reopen"
+            "principal_state::mount_watermark::allocator::tests::concurrent_reservations_from_one_startup_floor_issue_distinct_ids"
+            "principal_state::mount_watermark::allocator::tests::stale_first_observation_retries_above_the_recovered_floor"
+            "engine::durable::group::checkpoint_publication_tests::failed_durable_admission_does_not_publish_checkpoint_validation"
+            "kv::tree::validation::proof_tests::certified_and_ordinary_reads_reconstruct_the_same_chunked_checkpoint_slot"
+            "engine::durable::crash_replay_tests::production_recovery_accepts_every_single_and_multi_commit_prefix"
+            "engine::durable::crash_replay_tests::multi_principal_group_commit_uses_the_same_prefix_replayer"
+            "engine::durable::index_tests::flush_refuses_a_root_journal_from_another_volume"
+            "engine::durable::representations::checkpoint::maintenance_tests::flush_refuses_representation_files_from_another_volume"
+            "engine::durable::wal::volume_crash_tests::after_wal_publication_crash_replays_committed_visibility"
+            "engine::durable::wal::volume_crash_tests::failed_recovery_root_flush_preserves_committed_wal_for_reopen"
+            "engine::durable::wal::volume_crash_tests::flush_refuses_a_wal_from_another_volume"
+            "engine::durable::wal::volume_crash_tests::disabled_wal_volume_preserves_acknowledgements_across_append_prefixes"
+            "engine::durable::wal::volume_crash_tests::disabled_wal_policy_still_replays_published_volume_wal"
+            "engine::durable::wal::volume_crash_tests::hosted_wal_reopens_system_watermark_at_publication_and_retirement_cuts"
+            "engine::durable::wal::volume_crash_tests::hosted_wal_survives_process_exit_during_commit_and_recovery"
+            "engine::durable::wal::volume_crash_tests::hosted_wal_survives_process_exit_after_trimming_a_torn_tail"
+            "engine::durable::wal::volume_crash_tests::hosted_wal_recovers_every_prefix_of_retirement_publication"
+          )
+          for test in "${tests[@]}"; do
+            if ! grep -Fxq -- "$test: test" <<< "$discovered"; then
+              echo "::error::Required durable root recovery test was not discovered: $test"
+              exit 1
+            fi
+            "$test_binary" --exact "$test"
+          done
+
+      - name: Check native restart drains before publication
+        run: |
+          test_binary=$(cargo test --locked -p astrid-kernel --lib --no-run --message-format=json |
+            python3 scripts/ci/cargo_test_executable.py astrid_kernel)
+          required=(
+            "audit_sink::tests::lane_behaviour::acknowledged_file_write_recovers_the_same_audit_record"
+            "capsule_adversarial_tests::restart_tests::restart_waits_for_whole_runtime_work_before_replacing_it"
+            "capsule_adversarial_tests::restart_tests::restart_drain_cannot_replace_a_newly_registered_generation"
+            "capsule_adversarial_tests::restart_tests::quiescence_deadline_keeps_old_view_closed_until_retry_publishes"
+            "capsule_adversarial_tests::restart_tests::restart_deadline_also_bounds_the_final_viewer_observation"
+            "storage_mount::process_broker::restart_record::reclaim_intent::tests::boundary_replay::unix_reclaim_resumes_after_each_mount_boundary_check_fails"
+            "storage_mount::process_broker::restart_record::startup_recovery_tests::startup_reclaims_an_exited_projection_and_keeps_a_live_parent"
+          )
+          discovered=$("$test_binary" --list)
+          for test in "${required[@]}"; do
+            if ! grep -Fxq -- "$test: test" <<< "$discovered"; then
+              echo "::error::Required kernel restart test was not discovered: $test"
+              exit 1
+            fi
+            "$test_binary" --exact "$test" || exit 1
+          done
+
+      - name: Check restart mount identity in a private Linux namespace
+        shell: bash
+        run: |
+          test_binary=$(cargo test --locked -p astrid-kernel --lib --no-run --message-format=json |
+            python3 scripts/ci/cargo_test_executable.py astrid_kernel)
+          prefix=storage_mount::process_broker::restart_record::tests::bind_mount_restart_
+          discovered=$("$test_binary" "$prefix" --ignored --list)
+          for suffix in scan_preserves_mounted_projection \
+            observes_descriptor_identity_and_attachment_parent \
+            detaches_only_the_held_mount_in_a_private_namespace; do
+            expected="${prefix}${suffix}"
+            if ! grep -Fxq -- "$expected: test" <<< "$discovered"; then
+              echo "::error::Required Linux restart test was not discovered: $expected"
+              exit 1
+            fi
+          done
+          sudo unshare --mount --propagation private -- "$test_binary" \
+            "$prefix" --ignored --nocapture --test-threads=1
+          for origin in projection launch_record; do
+            mounted_callback="storage_mount::tests::restart_tests::reopening_with_a_mounted_${origin}_denies_old_callback_authority"
+            discovered=$("$test_binary" --exact "$mounted_callback" --ignored --list)
+            if ! grep -Fxq -- "$mounted_callback: test" <<< "$discovered"; then
+              echo "::error::Required mounted callback restart test was not discovered: $mounted_callback"
+              exit 1
+            fi
+            sudo unshare --mount --propagation private -- "$test_binary" \
+              --exact "$mounted_callback" --ignored --nocapture --test-threads=1
+          done
+
+  linux-journal-block-replay:
+    name: Replay hosted journal block cuts on ext4 (${{ matrix.scenario }})
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [default, retained-wal, explicit-flush, torn-wal-tail, containment]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@05e31511f85b41b11d1cf0ef85d0992719546e2c # v2.21.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Confirm the runner can capture block writes
+        run: |
+          sudo modprobe dm-log-writes
+          sudo dmsetup targets | awk '
+            $1 == "log-writes" { found = 1 }
+            END { if (!found) exit 1 }
+          '
+
+      - name: Build pinned xfstests replay tool
+        working-directory: ${{ runner.temp }}
+        run: |
+          mkdir journal-replay-tool
+          cd journal-replay-tool
+          source=https://raw.githubusercontent.com/kdave/xfstests/71641219a506ac62bfa231592394265ca812670e/src/log-writes
+          for file in replay-log.c log-writes.c log-writes.h; do
+            curl --fail --silent --show-error --location --retry 3 "$source/$file" --output "$file"
+          done
+          sha256sum --check <<'EOF'
+          4199c2398acdaa4ae23b6355222069b5e82cfdbf42ff643918394a245202f3c3  replay-log.c
+          158c62d45e751b6376a7ba7829db52e9fbf8db56c70dd941cee82906c0528abd  log-writes.c
+          56d491aacac35c827cea5933b99371bcfe2605985c1e513b39e8fcf6883ae3d8  log-writes.h
+          EOF
+          cc -O2 -o replay-log replay-log.c log-writes.c
+
+      - name: Check the replay evidence validator
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest scripts.test_verify_hosted_journal_block_replay
+
+      - name: Capture and check durability trace
+        env:
+          JOURNAL_REPLAY_SCENARIO: ${{ matrix.scenario }}
+        run: |
+          test_binary=$(cargo test --locked -p astrid-storage --lib --no-run --message-format=json |
+            python3 scripts/ci/cargo_test_executable.py astrid_storage)
+          fixture=engine::durable::wal::volume_crash_tests::hosted_default_journal_block_replay
+          if [[ "$JOURNAL_REPLAY_SCENARIO" == containment ]]; then
+            fixture=principal_state::lifecycle::native_containment::tests::containment_journal_block_replay
+          fi
+          "$test_binary" --list | grep -Fx "${fixture}: test"
+          mkdir "$RUNNER_TEMP/journal-replay-evidence"
+          sudo python3 scripts/verify_hosted_journal_block_replay.py \
+            "$test_binary" "$RUNNER_TEMP/journal-replay-tool/replay-log" \
+            "$RUNNER_TEMP/journal-replay-evidence/trace.img" --scenario "$JOURNAL_REPLAY_SCENARIO" \
+            2>&1 | tee "$RUNNER_TEMP/journal-replay-evidence/replay.log"
+
+          python3 scripts/verify_hosted_journal_block_replay.py \
+            "$test_binary" "$RUNNER_TEMP/journal-replay-tool/replay-log" \
+            "$RUNNER_TEMP/journal-replay-evidence/trace.img" --scenario "$JOURNAL_REPLAY_SCENARIO" \
+            --check-coverage "$RUNNER_TEMP/journal-replay-evidence/trace.img.coverage.json" \
+            --check-replay-log "$RUNNER_TEMP/journal-replay-evidence/replay.log"
+
+      - name: Retain journal replay evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: journal-block-replay-${{ matrix.scenario }}
+          path: ${{ runner.temp }}/journal-replay-evidence
+          retention-days: 7
+          if-no-files-found: ignore
+
+  fuel-ledger:
+    name: Verify hosted authority transitions
+    needs: [defects, linux-native-containment, linux-journal-block-replay]
+    # Report dependency failures while allowing superseded workflow runs to stop.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require verifier shards, native containment and journal replay
+        env:
+          SHARDS_RESULT: ${{ needs.defects.result }}
+          LINUX_NATIVE_RESULT: ${{ needs.linux-native-containment.result }}
+          JOURNAL_REPLAY_RESULT: ${{ needs.linux-journal-block-replay.result }}
+        run: |
+          test "$SHARDS_RESULT" = success &&
+            test "$LINUX_NATIVE_RESULT" = success &&
+            test "$JOURNAL_REPLAY_RESULT" = success

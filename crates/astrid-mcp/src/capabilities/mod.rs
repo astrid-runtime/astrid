@@ -13,7 +13,7 @@ mod handler;
 mod roots;
 mod sampling;
 
-pub(crate) use client::{AstridClientHandler, ConnectionIdentity, ServerNotice};
+pub(crate) use client::{AstridClientHandler, ConnectionIdentity, ToolRefresh};
 #[cfg(test)]
 pub(crate) use elicitation::ElicitationHandler;
 pub(crate) use handler::CapabilitiesHandler;

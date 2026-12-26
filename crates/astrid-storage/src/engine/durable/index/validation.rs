@@ -1,6 +1,6 @@
 //! Bounds invariants for a validated object-index prefix.
 
-use super::{ArenaLocation, DurableError, FRAME_HEADER_LEN, IndexState, corrupt};
+use super::{ArenaLocation, DurableError, IndexState, corrupt};
 
 #[cfg(test)]
 thread_local! {
@@ -45,10 +45,6 @@ pub(super) fn validate_tail(
     }
 }
 
-pub(super) fn location_end(location: &ArenaLocation) -> Result<u64, DurableError> {
-    location
-        .offset
-        .checked_add(FRAME_HEADER_LEN)
-        .and_then(|end| end.checked_add(location.payload_len))
-        .ok_or(DurableError::EncodingOverflow)
+fn location_end(location: &ArenaLocation) -> Result<u64, DurableError> {
+    location.end().ok_or(DurableError::EncodingOverflow)
 }

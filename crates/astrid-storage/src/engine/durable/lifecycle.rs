@@ -1,6 +1,7 @@
 //! Explicit flush and close lifecycle for the durable engine.
 
 use crate::storage_model::{ObjectId, RootState};
+use crate::volume::AstridVolume;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -11,6 +12,33 @@ use super::{
     PrincipalCodec, ROOT_MAGIC, StoreLock, append_frames, io_error, live_files_mut,
     read_indexed_object_with_payload,
 };
+
+#[path = "lifecycle/flush.rs"]
+mod flush;
+
+type WalGuard<'a, P, I, C> = parking_lot::MutexGuard<'a, Option<super::DurableWal<P, I, C>>>;
+
+pub(super) fn validate_flush_backing(
+    files: &super::DurableFiles,
+    representations: Option<&super::representations::RepresentationStore>,
+    volume: Option<&Arc<dyn AstridVolume>>,
+) -> Result<(), DurableError> {
+    flush::validate_authority_backing(
+        files.arena.matches_volume(volume),
+        files.roots.matches_volume(volume),
+        representations
+            .is_none_or(|store| store.authority_files_match(|file| file.matches_volume(volume))),
+        DurableError::InvalidRepresentationState("authority files disagree with the engine volume"),
+    )
+}
+
+fn flush_volume(volume: Option<Arc<dyn AstridVolume>>) -> Result<(), DurableError> {
+    flush::flush_selected_volume(volume, |selected| {
+        selected
+            .sync()
+            .map_err(|source| io_error("flush volume container", source))
+    })
+}
 
 impl<P, I, C> DurableEngine<P, I, C>
 where
@@ -88,6 +116,7 @@ where
         // Common teardown always runs: prepare failure, publish uncertainty, and
         // every other close error still release owned handles.
         drop(self.wal.lock().take());
+        drop(inner.recovery_native_wal.take());
         drop(inner.representations.take());
         drop(inner.files.take());
         drop(self.arena_reader.write().take());
@@ -120,7 +149,7 @@ where
             _direct_objects: std::mem::take(&mut inner.pending_direct_objects),
             _locations: std::mem::take(&mut inner.pending_index_locations),
             _wal: inner.pending_wal.take(),
-            _published_roots: self.published_roots.entries.swap(Arc::new(BTreeMap::new())),
+            _published_roots: self.published_roots.entries.swap(None),
         }
     }
 
@@ -196,10 +225,14 @@ where
         &self,
         inner: &mut DurableInner<P>,
     ) -> Result<(), DurableError> {
-        if let Err(error) = self
-            .flush_authority(inner)
-            .and_then(|()| self.checkpoint_index(inner, VolumeIndexPersist::RetainDeltas))
-        {
+        if let Err(error) = flush::flush_then_checkpoint(
+            &mut *inner,
+            |state| {
+                self.flush_authority(state)?;
+                Ok(state)
+            },
+            |state| self.checkpoint_index(state, VolumeIndexPersist::RetainDeltas),
+        ) {
             self.mark_requires_recovery(inner);
             return Err(error);
         }
@@ -217,78 +250,56 @@ where
             )?;
             let mut poison =
                 super::checkpoint_worker::PublicationPoison::armed(self.lifecycle.as_ref());
-            let representation_update =
-                match self.append_pending_direct_update(inner, representations.as_deref_mut(), &[])
-                {
-                    Ok(update) => update,
-                    Err(error) => {
-                        self.mark_requires_recovery(inner);
-                        poison.disarm();
-                        return Err(error);
+            let volume = self.volume.read().as_ref().cloned();
+            // Validate the complete backing before staging a representation update.
+            // Keep the representation guard through the container barrier.
+            let result = (|| {
+                let volume = flush::retain_flush_backing(volume, |selected| {
+                    validate_flush_backing(
+                        live_files_mut(&mut inner.files)?,
+                        representations.as_deref(),
+                        selected.as_ref(),
+                    )
+                })?;
+                let representation_update =
+                    self.append_pending_direct_update(inner, representations.as_deref_mut(), &[])?;
+                let files = live_files_mut(&mut inner.files)?;
+                flush::flush_direct_authority(
+                    || {
+                        files
+                            .arena
+                            .sync_data()
+                            .map_err(|source| io_error("flush object arena", source))
                     },
-                };
-            let files = match live_files_mut(&mut inner.files) {
-                Ok(files) => files,
-                Err(error) => {
-                    self.mark_requires_recovery(inner);
-                    poison.disarm();
-                    return Err(error);
-                },
-            };
-            if let Err(error) = files
-                .arena
-                .sync_data()
-                .map_err(|source| io_error("flush object arena", source))
-            {
+                    || {
+                        if let Some(store) = representations.as_mut() {
+                            if let Some(update) = representation_update {
+                                store.publish_direct_update(update)?;
+                            }
+                            store.flush()?;
+                        }
+                        Ok(())
+                    },
+                    || {
+                        files
+                            .roots
+                            .sync_data()
+                            .map_err(|source| io_error("flush root journal", source))
+                    },
+                    || flush_volume(volume),
+                )
+            })();
+            if result.is_err() {
                 self.mark_requires_recovery(inner);
-                poison.disarm();
-                return Err(error);
             }
-            if let Some(store) = representations.as_mut() {
-                if let Some(update) = representation_update
-                    && let Err(error) = store.publish_direct_update(update)
-                {
-                    self.mark_requires_recovery(inner);
-                    poison.disarm();
-                    return Err(error);
-                }
-                if let Err(error) = store.flush() {
-                    self.mark_requires_recovery(inner);
-                    poison.disarm();
-                    return Err(error);
-                }
-            }
-            if let Err(error) = files
-                .roots
-                .sync_data()
-                .map_err(|source| io_error("flush root journal", source))
-            {
-                self.mark_requires_recovery(inner);
-                poison.disarm();
-                return Err(error);
-            }
-            // Hold the physical guard through volume durability.
-            match self.sync_volume() {
-                Ok(()) => {
-                    poison.disarm();
-                    Ok(())
-                },
-                Err(error) => {
-                    self.mark_requires_recovery(inner);
-                    poison.disarm();
-                    Err(error)
-                },
-            }
+            poison.disarm();
+            result
         }
     }
 
     pub(super) fn sync_volume(&self) -> Result<(), DurableError> {
-        let Some(volume) = self.volume.read().as_ref().cloned() else {
-            return Ok(());
-        };
-        volume
-            .sync()
-            .map_err(|source| io_error("flush volume container", source))
+        let volume = self.volume.read().as_ref().cloned();
+        flush_volume(volume)
     }
 
     pub(in crate::engine::durable) fn checkpoint_transaction_wal(
@@ -306,13 +317,18 @@ where
         let mut poison =
             super::checkpoint_worker::PublicationPoison::armed(self.lifecycle.as_ref());
         let result = (|| {
-            self.fold_pending_wal(inner, representations.as_deref_mut())?;
-            let mut wal = self.wal.lock();
-            if let Some(writer) = wal.as_mut() {
-                writer.checkpoint().map_err(wal_durable_error)?;
-            }
-            self.checkpoint_index(inner, VolumeIndexPersist::RetainDeltas)?;
-            Ok(())
+            let folded = self.fold_pending_wal(inner, representations.as_deref_mut())?;
+            folded.checkpoint(
+                |mut guard| {
+                    guard
+                        .as_mut()
+                        .ok_or(DurableError::RequiresRecovery)?
+                        .checkpoint()
+                        .map_err(wal_durable_error)?;
+                    Ok(guard)
+                },
+                |_guard| self.checkpoint_index(inner, VolumeIndexPersist::RetainDeltas),
+            )
         })();
         if result.is_err() {
             self.mark_requires_recovery(inner);
@@ -322,11 +338,25 @@ where
         result
     }
 
-    fn fold_pending_wal(
-        &self,
+    fn fold_pending_wal<'a>(
+        &'a self,
         inner: &mut DurableInner<P>,
         mut representations: Option<&mut super::representations::RepresentationStore>,
-    ) -> Result<(), DurableError> {
+    ) -> Result<super::recovery_barrier::Prepared<WalGuard<'a, P, I, C>>, DurableError> {
+        let volume = self.volume.read().as_ref().cloned();
+        validate_flush_backing(
+            live_files_mut(&mut inner.files)?,
+            representations.as_deref(),
+            volume.as_ref(),
+        )?;
+        let wal = self.wal.lock();
+        let writer = wal.as_ref().ok_or(DurableError::RequiresRecovery)?;
+        flush::validate_wal_backing(
+            writer.backing().get_ref().matches_volume(volume.as_ref()),
+            DurableError::InvalidRepresentationState(
+                "transaction WAL disagrees with the engine volume",
+            ),
+        )?;
         let pending = inner.pending_wal.take();
         let mut new_ids = Vec::new();
         let mut new_payloads = Vec::new();
@@ -354,23 +384,20 @@ where
             }
             if !new_payloads.is_empty() {
                 let appended = append_frames(&mut files.arena, ARENA_MAGIC, &new_payloads)?;
-                if appended.len() != new_ids.len() {
+                if !super::arena_index::publish_batch(
+                    &mut inner.index,
+                    &mut inner.pending_index_locations,
+                    &new_ids,
+                    &appended,
+                ) {
                     return Err(DurableError::Corrupt {
                         file: super::ARENA_FILE,
                         offset: 0,
                         detail: "WAL overlay fold returned the wrong object count",
                     });
                 }
-                for (id, location) in new_ids.iter().copied().zip(appended) {
-                    inner.index.insert(id, location);
-                    inner.pending_index_locations.push((id, location));
-                }
             }
-            let journals = pending
-                .roots()
-                .iter()
-                .map(super::wal::PendingWalRoot::journal)
-                .collect::<Vec<_>>();
+            let journals = pending.journals();
             if !journals.is_empty() {
                 append_frames(&mut files.roots, ROOT_MAGIC, &journals)?;
             }
@@ -386,22 +413,36 @@ where
             &staged_direct,
         )?;
         let files = live_files_mut(&mut inner.files)?;
-        files
-            .arena
-            .sync_data()
-            .map_err(|source| io_error("flush WAL checkpoint object arena", source))?;
-        if let Some(store) = representations.as_mut() {
-            if let Some(update) = representation_update {
-                store.publish_direct_update(update)?;
-            }
-            store.flush()?;
-        }
-        files
-            .roots
-            .sync_data()
-            .map_err(|source| io_error("flush WAL checkpoint root journal", source))?;
-        self.sync_volume()?;
-        Ok(())
+        super::recovery_barrier::stabilize_fold(
+            wal,
+            |wal| {
+                files
+                    .arena
+                    .sync_data()
+                    .map_err(|source| io_error("flush WAL checkpoint object arena", source))?;
+                Ok(wal)
+            },
+            |wal| {
+                if let Some(store) = representations {
+                    if let Some(update) = representation_update {
+                        store.publish_direct_update(update)?;
+                    }
+                    store.flush()?;
+                }
+                Ok(wal)
+            },
+            |wal| {
+                files
+                    .roots
+                    .sync_data()
+                    .map_err(|source| io_error("flush WAL checkpoint root journal", source))?;
+                Ok(wal)
+            },
+            |wal| {
+                flush_volume(volume)?;
+                Ok(wal)
+            },
+        )
     }
 
     fn checkpoint_index(
@@ -547,7 +588,7 @@ struct RetiredMetadata<P: Ord> {
     _direct_objects: BTreeMap<ObjectId, super::representations::DirectArenaObject>,
     _locations: Vec<(ObjectId, super::ArenaLocation)>,
     _wal: super::wal::PendingWalOverlay<P>,
-    _published_roots: Arc<BTreeMap<P, Arc<super::PublishedRoot>>>,
+    _published_roots: Option<Arc<BTreeMap<P, Arc<super::PublishedRoot>>>>,
 }
 
 #[cfg(test)]

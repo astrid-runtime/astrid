@@ -743,7 +743,7 @@ fn group_commit_scale_probe() {
     }
 }
 
-fn wal_policy() -> DurableEnginePolicy<String> {
+pub(super) fn wal_policy() -> DurableEnginePolicy<String> {
     DurableEnginePolicy::new(
         GroupCommitPolicy::immediate(),
         RecoveryRetryPolicy::immediate(),
@@ -790,6 +790,50 @@ fn transaction_wal_serves_committed_state_before_canonical_fold() {
 }
 
 #[test]
+fn live_recovery_rejects_a_replaced_wal_on_every_attempt() {
+    let directory = tempfile::tempdir().unwrap();
+    let engine = DurableEngine::open_with_policy(
+        directory.path(),
+        TestIdentity,
+        Utf8Codec,
+        limits(),
+        wal_policy(),
+    )
+    .unwrap();
+    let (_, transaction) = transaction("alice", None, b"wal-backing");
+    engine.commit(transaction).unwrap();
+
+    let wal = directory.path().join(WAL_FILE);
+    let original = directory.path().join("original.wal");
+    std::fs::rename(&wal, &original).unwrap();
+    std::fs::copy(&original, &wal).unwrap();
+    engine
+        .lifecycle
+        .store(LIFECYCLE_REQUIRES_RECOVERY, Ordering::Release);
+    for _ in 0..2 {
+        assert!(matches!(
+            engine.recover_if_required(),
+            Err(DurableError::InvalidRepresentationState(
+                "native WAL backing changed before recovery"
+            ))
+        ));
+    }
+
+    std::fs::remove_file(&wal).unwrap();
+    assert!(matches!(
+        engine.recover_if_required(),
+        Err(DurableError::InvalidRepresentationState(
+            "native WAL disappeared before recovery"
+        ))
+    ));
+    assert!(!wal.exists());
+
+    std::fs::rename(&original, &wal).unwrap();
+    assert!(engine.recover_if_required().unwrap());
+    assert!(engine.root(&"alice".to_owned()).unwrap().is_some());
+}
+
+#[test]
 fn transaction_wal_lives_on_an_astrid_volume_region() {
     let directory = tempfile::tempdir().unwrap();
     let volume_path = directory.path().join("astrid.volume");
@@ -811,6 +855,42 @@ fn transaction_wal_lives_on_an_astrid_volume_region() {
     let engine =
         DurableEngine::open_volume(volume, TestIdentity, Utf8Codec, limits(), wal_policy())
             .unwrap();
+    assert_eq!(
+        engine.root(&"alice".to_owned()).unwrap().unwrap().commit,
+        commit
+    );
+}
+
+#[test]
+fn hosted_volume_recovery_rejects_a_detached_container() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("astrid.volume");
+    let volume = crate::volume::HostedFileVolume::open(&path).unwrap();
+    let engine =
+        DurableEngine::open_volume(volume, TestIdentity, Utf8Codec, limits(), wal_policy())
+            .unwrap();
+    let (commit, transaction) = transaction("alice", None, b"hosted-wal-backing");
+    engine.commit(transaction).unwrap();
+
+    let detached = directory.path().join("original.volume");
+    std::fs::rename(&path, &detached).unwrap();
+    std::fs::copy(&detached, &path).unwrap();
+    engine
+        .lifecycle
+        .store(LIFECYCLE_REQUIRES_RECOVERY, Ordering::Release);
+    for _ in 0..2 {
+        assert!(matches!(
+            engine.recover_if_required(),
+            Err(DurableError::Io {
+                operation: "validate recovery volume backing",
+                ..
+            })
+        ));
+    }
+
+    std::fs::remove_file(&path).unwrap();
+    std::fs::rename(&detached, &path).unwrap();
+    assert!(engine.recover_if_required().unwrap());
     assert_eq!(
         engine.root(&"alice".to_owned()).unwrap().unwrap().commit,
         commit
@@ -865,14 +945,27 @@ fn transaction_wal_shared_batch_reads_match_single_before_fold() {
         "shared read publication rejects a committed WAL-only object"
     );
     let unknown = ObjectId::new([255; 32]);
-    let ids = [commit, expected[0].0, unknown, commit, arena_id];
+    let ids = [
+        commit,
+        expected[0].0,
+        unknown,
+        commit,
+        arena_id,
+        arena_id,
+        unknown,
+    ];
+    let batch = engine.shared_objects_for(&principal, &ids).unwrap();
     let singles = ids
         .iter()
         .map(|id| engine.shared_object_for(&principal, *id).unwrap())
         .collect::<Vec<_>>();
     assert!(singles[0].is_some());
     assert!(singles[2].is_none());
-    let batch = engine.shared_objects_for(&principal, &ids).unwrap();
+    assert!(Arc::ptr_eq(
+        batch[4].as_ref().unwrap(),
+        batch[5].as_ref().unwrap()
+    ));
+    assert!(batch[6].is_none());
     assert_eq!(batch, singles, "batch lost committed pending-WAL objects");
     assert!(Arc::ptr_eq(
         batch[0].as_ref().unwrap(),

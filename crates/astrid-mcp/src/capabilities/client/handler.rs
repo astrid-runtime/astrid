@@ -1,7 +1,8 @@
 //! `AstridClientHandler` — bridges astrid capability handlers with rmcp.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
+use crate::server::ServerManager;
 use astrid_core::{
     InboundMessage, UplinkCapabilities, UplinkDescriptor, UplinkId, UplinkProfile, UplinkSource,
 };
@@ -16,7 +17,7 @@ use super::helpers::{
 };
 use super::notice::{
     ConnectionIdentity, MAX_CONTEXT_BYTES, MAX_NOTIFICATION_PAYLOAD_BYTES,
-    MAX_PLATFORM_USER_ID_BYTES, ServerNotice,
+    MAX_PLATFORM_USER_ID_BYTES,
 };
 
 /// Bridge between astrid capability handlers and the rmcp `ClientHandler` trait.
@@ -28,8 +29,8 @@ pub(crate) struct AstridClientHandler {
     pub(super) server_name: String,
     pub(super) inner: Arc<CapabilitiesHandler>,
     pub(super) connection: ConnectionIdentity,
-    /// Channel for pushing notifications back to the `McpClient`.
-    pub(super) notice_tx: Option<mpsc::UnboundedSender<ServerNotice>>,
+    /// Weak reference to the manager that owns this connection’s catalog.
+    pub(super) catalog: Option<Weak<ServerManager>>,
     /// Capsule ID for anti-spoofing validation on inbound notifications.
     pub(super) capsule_id: String,
     /// Channel for inbound messages from the bridge.
@@ -51,7 +52,7 @@ impl AstridClientHandler {
             server_name: server_name.into(),
             inner,
             connection: ConnectionIdentity::default(),
-            notice_tx: None,
+            catalog: None,
             capsule_id: String::new(),
             inbound_tx: None,
             registered_uplinks: Arc::new(Mutex::new(Vec::new())),
@@ -62,11 +63,8 @@ impl AstridClientHandler {
         &self.connection
     }
 
-    /// Attach a notice sender so that notifications (tool refreshes,
-    /// uplink registrations) can be forwarded to the caller.
-    #[must_use]
-    pub(crate) fn with_notice_tx(mut self, tx: mpsc::UnboundedSender<ServerNotice>) -> Self {
-        self.notice_tx = Some(tx);
+    pub(crate) fn with_catalog(mut self, catalog: Weak<ServerManager>) -> Self {
+        self.catalog = Some(catalog);
         self
     }
 

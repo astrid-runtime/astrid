@@ -28,6 +28,7 @@ mod agent_delete;
 mod agent_derive;
 mod audit_anchor_handlers;
 mod audit_handlers;
+mod audit_release;
 mod caps_tokens;
 mod distro_handlers;
 #[cfg(test)]
@@ -36,16 +37,25 @@ mod distro_self_grant_tests;
 mod enforcement_tests;
 mod group;
 pub(crate) mod handlers;
+mod ingress;
 mod inheritance;
 mod invite_handlers;
 mod pair_device_handlers;
 #[cfg(test)]
 mod pair_device_tests;
+mod pair_issue_result;
+mod pair_profile_effect;
 #[cfg(test)]
 mod principal_ownership;
 pub(super) mod profile_state;
 mod quota;
+mod redeem_audit;
 mod request_authorization;
+pub(crate) use ingress::spawn_admin_router;
+mod request_route;
+#[cfg(test)]
+mod request_route_tests;
+mod self_device_revocation;
 #[cfg(test)]
 mod state_tests;
 #[cfg(test)]
@@ -83,114 +93,88 @@ mod tests;
 use std::sync::Arc;
 
 use astrid_audit::{AuditOutcome, AuthorizationProof};
+pub use astrid_core::kernel_api::admin_request_method;
 use astrid_core::principal::PrincipalId;
-use astrid_events::ipc::{IpcPayload, Topic};
+use astrid_events::ipc::Topic;
 use astrid_events::kernel_api::{
     AdminKernelRequest, AdminKernelResponse, AdminRequestKind, AdminResponseBody, EnvStorageScope,
 };
 use tracing::warn;
 
 use super::caller::{CallerResolutionError, MANAGEMENT_CALLER_REQUIRED};
-use super::response::{ResponseRecipient, publish_response_for};
 use super::{
-    AdminAuditEntry, AuthorityScope, record_admin_audit, resolve_caller, resolve_device_key_id,
+    AdminAuditEntry, AuthorityScope, ResponseRecipient, publish_response_for, record_admin_audit,
 };
+use redeem_audit::redeem_audit_proof;
 use request_authorization::{
     AdminAuthorizationContext, authorize_admin_request, record_admin_request_failure,
 };
 
 /// Admin IPC input topic prefix.
 const ADMIN_TOPIC_PREFIX: &str = "astrid.v1.admin.";
-/// Admin IPC response topic prefix. Used only as a loop-back guard (the
-/// outbound response topic is built through [`Topic::admin_response`]).
-const ADMIN_RESPONSE_PREFIX: &str = "astrid.v1.admin.response.";
 
-/// Spawn the admin dispatcher task. Mirrors [`super::spawn_kernel_router`]
-/// but listens on `astrid.v1.admin.*` and parses
-/// [`AdminKernelRequest`] payloads.
-pub(crate) fn spawn_admin_router(kernel: Arc<crate::Kernel>) -> astrid_runtime::JoinHandle<()> {
-    let mut receiver = kernel
-        .event_bus
-        .subscribe_topic_as("astrid.v1.admin.*", "admin_router");
-
+fn reject_mismatched_topic(
+    kernel: &Arc<crate::Kernel>,
+    message: &astrid_events::IpcMessage,
+    expected: &Topic,
+    caller: super::ManagementCaller,
+    req: AdminKernelRequest,
+) {
+    const REASON: &str = "admin request topic does not match its operation";
+    const AUDITED_TOPIC_CHARS: usize = 256;
+    let recipient = ResponseRecipient::from_caller(&caller);
+    let super::ManagementCaller {
+        principal: caller,
+        expected_uid,
+        ..
+    } = caller;
+    warn!(
+        security_event = true,
+        topic = %message.topic,
+        expected = %expected,
+        "Rejected admin request on a topic for a different operation"
+    );
+    let actual_topic: String = message
+        .topic
+        .as_str()
+        .chars()
+        .take(AUDITED_TOPIC_CHARS)
+        .collect();
+    let expected_topic = expected.as_str().to_owned();
+    let response_topic = admin_response_topic(&message.topic);
+    let device = astrid_events::ipc::OwnedDeviceStamp::from(message.device_stamp());
+    let kernel = Arc::clone(kernel);
     astrid_runtime::spawn(async move {
-        while let Some(event) = receiver.recv().await {
-            let astrid_events::AstridEvent::Ipc { message, .. } = &*event else {
-                continue;
-            };
-
-            // Never loop back on our own response topic.
-            if message.topic.starts_with(ADMIN_RESPONSE_PREFIX) {
-                continue;
-            }
-
-            let IpcPayload::RawJson(val) = &message.payload else {
-                continue;
-            };
-
-            if agent_derive::try_dispatch(&kernel, message, val) {
-                continue;
-            }
-
-            match serde_json::from_value::<AdminKernelRequest>(val.clone()) {
-                Ok(req) => {
-                    // Spawn a fresh task per request so reads
-                    // (AgentList, GroupList, QuotaGet, …) run in
-                    // parallel. Writes still serialize through
-                    // `kernel.admin_write_lock` inside the handler.
-                    // Without this, a single in-flight admin
-                    // request blocked every other admin request —
-                    // the dispatcher was the bottleneck pinning
-                    // gateway admin throughput at ~120 RPS even on
-                    // pure-read endpoints. (For an HTTP front that
-                    // hosts thousands of agents the serial loop is
-                    // unworkable.)
-                    let caller = match resolve_caller(message) {
-                        Ok(caller) => caller,
-                        Err(error) => {
-                            warn!(
-                                security_event = true,
-                                topic = %message.topic,
-                                reason = error.reason(),
-                                "Rejected admin management request without a valid principal"
-                            );
-                            let kernel = Arc::clone(&kernel);
-                            let response_topic = admin_response_topic(&message.topic);
-                            let device_key_id = resolve_device_key_id(message);
-                            let recipient = ResponseRecipient::from_message(message);
-                            astrid_runtime::spawn(async move {
-                                reject_admin_request_without_caller(
-                                    &kernel,
-                                    response_topic,
-                                    device_key_id,
-                                    recipient,
-                                    req,
-                                    error,
-                                )
-                                .await;
-                            });
-                            continue;
-                        },
-                    };
-                    let kernel = Arc::clone(&kernel);
-                    let topic = message.topic.clone();
-                    let device_key_id = resolve_device_key_id(message);
-                    let recipient = ResponseRecipient::from_message(message);
-                    astrid_runtime::spawn(async move {
-                        handle_admin_request(&kernel, topic, caller, device_key_id, recipient, req)
-                            .await;
-                    });
+        let device = device.as_stamp();
+        if let Some(_work) = kernel.runtime_work.admit() {
+            record_admin_audit(
+                &kernel,
+                AdminAuditEntry {
+                    caller: &caller,
+                    caller_uid: expected_uid,
+                    method: admin_request_method(&req.kind),
+                    required_cap: required_capability_for_admin_request(&req.kind, resolve_admin_scope(&req.kind, &caller)),
+                    device_key_id: device.fingerprint,
+                    target_principal: admin_target_principal(&req.kind).cloned(),
+                    params: Some(serde_json::json!({ "topic": actual_topic, "expected_topic": expected_topic })),
+                    authorization: AuthorizationProof::Denied { reason: REASON.to_owned() },
+                    outcome: AuditOutcome::failure(REASON),
                 },
-                Err(e) => {
-                    warn!(
-                        error = %e,
-                        topic = %message.topic,
-                        "Failed to parse AdminKernelRequest from IPC"
-                    );
-                },
-            }
+            )
+            .await;
         }
-    })
+        publish_response_for(
+            &kernel,
+            response_topic,
+            caller.as_str(),
+            device,
+            recipient,
+            AdminKernelResponse::for_request(
+                req.request_id,
+                AdminResponseBody::Error(REASON.into()),
+            ),
+        );
+    });
 }
 
 /// Record and reject an admin request that crossed the IPC boundary without a
@@ -199,7 +183,7 @@ pub(crate) fn spawn_admin_router(kernel: Arc<crate::Kernel>) -> astrid_runtime::
 async fn reject_admin_request_without_caller(
     kernel: &Arc<crate::Kernel>,
     response_topic: Topic,
-    device_key_id: Option<String>,
+    device: astrid_events::ipc::DeviceStamp<'_>,
     recipient: ResponseRecipient,
     req: AdminKernelRequest,
     error: CallerResolutionError,
@@ -210,7 +194,7 @@ async fn reject_admin_request_without_caller(
             kernel,
             response_topic,
             caller.as_str(),
-            device_key_id.as_deref(),
+            device,
             recipient,
             AdminKernelResponse::for_request(
                 req.request_id,
@@ -227,9 +211,10 @@ async fn reject_admin_request_without_caller(
         kernel,
         AdminAuditEntry {
             caller: &caller,
+            caller_uid: None,
             method,
             required_cap,
-            device_key_id: device_key_id.as_deref(),
+            device_key_id: device.fingerprint,
             target_principal: admin_target_principal(&req.kind).cloned(),
             params: sanitize_admin_audit_params(&req.kind),
             authorization: AuthorizationProof::Denied {
@@ -243,7 +228,7 @@ async fn reject_admin_request_without_caller(
         kernel,
         response_topic,
         caller.as_str(),
-        device_key_id.as_deref(),
+        device,
         recipient,
         AdminKernelResponse::for_request(
             req.request_id,
@@ -254,9 +239,10 @@ async fn reject_admin_request_without_caller(
 
 /// Compute the response topic for an incoming admin request topic.
 fn admin_response_topic(input_topic: &str) -> Topic {
-    input_topic
-        .strip_prefix(ADMIN_TOPIC_PREFIX)
-        .map_or_else(|| Topic::from_raw(input_topic), Topic::admin_response)
+    input_topic.strip_prefix(ADMIN_TOPIC_PREFIX).map_or_else(
+        || Topic::from_raw(input_topic),
+        |suffix| Topic::from_raw(request_route::reply_topic(suffix)),
+    )
 }
 
 /// Return the authority scope `req` exercises for `caller`.
@@ -269,12 +255,8 @@ fn admin_response_topic(input_topic: &str) -> Topic {
 #[must_use]
 pub fn resolve_admin_scope(req: &AdminRequestKind, caller: &PrincipalId) -> AuthorityScope {
     match req {
-        // Host-wide shared env/secret namespaces are not principal-scoped
-        // storage: the `principal` field is ignored for `Shared` writes and
-        // every capsule falls back to `system:control:*` on miss. Require the
-        // global `env:write` form even when the caller names themselves —
-        // otherwise `self:*` (builtin agent) can poison every principal's
-        // shared secret resolution for a capsule.
+            // Shared env and secret namespaces ignore the target principal and
+        // require global env:write. Treat them as cross-tenant.
         AdminRequestKind::EnvSet {
             principal,
             scope,
@@ -285,11 +267,7 @@ pub fn resolve_admin_scope(req: &AdminRequestKind, caller: &PrincipalId) -> Auth
             scope,
             ..
         } => {
-            if *scope == EnvStorageScope::Shared || principal != caller {
-                AuthorityScope::Global
-            } else {
-                AuthorityScope::Self_
-            }
+            AuthorityScope::for_target(caller.as_str().as_bytes(), principal.as_str().as_bytes(), *scope == EnvStorageScope::Shared)
         }
         AdminRequestKind::QuotaGet { principal }
         | AdminRequestKind::QuotaSet { principal, .. }
@@ -307,11 +285,7 @@ pub fn resolve_admin_scope(req: &AdminRequestKind, caller: &PrincipalId) -> Auth
             view: astrid_core::storage_provider::StorageProviderViewV1::Principal(principal),
             ..
         } => {
-            if principal == caller {
-                AuthorityScope::Self_
-            } else {
-                AuthorityScope::Global
-            }
+            AuthorityScope::for_target(caller.as_str().as_bytes(), principal.as_str().as_bytes(), false)
         },
         // `GroupList` is read-only over system config and carries no
         // target principal; every agent legitimately needs to read it
@@ -574,62 +548,6 @@ fn storage_mount_required_capability(
     }
 }
 
-/// Stable wire-name identifier for an [`AdminRequestKind`] — used as
-/// the `method` field on every [`AuditAction::AdminRequest`] entry.
-#[must_use]
-pub fn admin_request_method(req: &AdminRequestKind) -> &'static str {
-    match req {
-        AdminRequestKind::AgentCreate { .. } => "admin.agent.create",
-        AdminRequestKind::AgentDelete { .. } => "admin.agent.delete",
-        AdminRequestKind::AgentEnable { .. } => "admin.agent.enable",
-        AdminRequestKind::AgentDisable { .. } => "admin.agent.disable",
-        AdminRequestKind::AgentModify { .. } => "admin.agent.modify",
-        AdminRequestKind::AgentList => "admin.agent.list",
-        AdminRequestKind::UserPrincipalList => "admin.user.principals",
-        AdminRequestKind::UserPrincipalClaim { .. } => "admin.user.principal.claim",
-        AdminRequestKind::QuotaSet { .. } => "admin.quota.set",
-        AdminRequestKind::QuotaUserList => "admin.quota.user_list",
-        AdminRequestKind::QuotaAssignUser { .. } => "admin.quota.assign_user",
-        AdminRequestKind::QuotaGet { .. } => "admin.quota.get",
-        AdminRequestKind::UsageGet { .. } => "admin.usage.get",
-        AdminRequestKind::EnvSet { .. } => "admin.env.set",
-        AdminRequestKind::EnvSetIfAbsent { .. } => "admin.env.set_if_absent",
-        AdminRequestKind::EnvList { .. } => "admin.env.list",
-        AdminRequestKind::EnvDelete { .. } => "admin.env.delete",
-        AdminRequestKind::DistroLockGet { .. } => "admin.distro.lock.get",
-        AdminRequestKind::DistroLockSet { .. } => "admin.distro.lock.set",
-        AdminRequestKind::DistroSelfGrant => "admin.distro.self.grant",
-        AdminRequestKind::GroupCreate { .. } => "admin.group.create",
-        AdminRequestKind::GroupDelete { .. } => "admin.group.delete",
-        AdminRequestKind::GroupModify { .. } => "admin.group.modify",
-        AdminRequestKind::GroupList => "admin.group.list",
-        AdminRequestKind::CapsGrant { .. } => "admin.caps.grant",
-        AdminRequestKind::CapsRevoke { .. } => "admin.caps.revoke",
-        AdminRequestKind::CapsTokenMint { .. } => "admin.caps.token.mint",
-        AdminRequestKind::CapsTokenRevoke { .. } => "admin.caps.token.revoke",
-        AdminRequestKind::CapsTokenList { .. } => "admin.caps.token.list",
-        AdminRequestKind::InviteIssue { .. } => "admin.invite.issue",
-        AdminRequestKind::InviteRedeem { .. } => "admin.invite.redeem",
-        AdminRequestKind::InviteList => "admin.invite.list",
-        AdminRequestKind::InviteRevoke { .. } => "admin.invite.revoke",
-        AdminRequestKind::PairDeviceIssue { .. } => "admin.auth.pair.issue",
-        AdminRequestKind::PairDeviceRedeem { .. } => "admin.auth.pair.redeem",
-        AdminRequestKind::PairDeviceList { .. } => "admin.auth.pair.list",
-        AdminRequestKind::PairDeviceRevoke { .. } => "admin.auth.pair.revoke",
-        AdminRequestKind::AuditStats => "admin.audit.stats",
-        AdminRequestKind::AuditPrune { .. } => "admin.audit.prune",
-        AdminRequestKind::AuditHealth => "admin.audit.health",
-        AdminRequestKind::AuditHeads => "admin.audit.heads",
-        AdminRequestKind::AuditExport(_) => "admin.audit.export",
-        AdminRequestKind::AuditAnchorMark(_) => "admin.audit.anchor_mark",
-        AdminRequestKind::AuditAnchorStatus => "admin.audit.anchor_status",
-        AdminRequestKind::StorageMountIssue { .. } => "admin.storage.mount.issue",
-        AdminRequestKind::StorageMountStatus { .. } => "admin.storage.mount.status",
-        AdminRequestKind::StorageMountSync { .. } => "admin.storage.mount.sync",
-        AdminRequestKind::StorageMountRevoke { .. } => "admin.storage.mount.revoke",
-    }
-}
-
 /// Serialise an [`AdminRequestKind`] for audit storage with sensitive
 /// fields redacted. Keeps the wire-name shape so audit consumers can
 /// still discriminate variants — only the secret-bearing fields are
@@ -786,29 +704,6 @@ pub fn admin_target_principal(req: &AdminRequestKind) -> Option<&PrincipalId> {
     }
 }
 
-/// Map a redeem handler's response to the audit `(authorization, outcome)`
-/// pair. Redeems bypass the capability preamble (the token is the auth),
-/// so the outcome can only be known *after* the handler runs: a rejected
-/// token (`Error`) must record a `Denied` / `Failure` row so brute-force
-/// or forged-token attempts are visible in the audit log itself, not only
-/// in tracing; a mint records the `System` / `Success` row.
-fn redeem_audit_proof(body: &AdminResponseBody) -> (AuthorizationProof, AuditOutcome) {
-    match body {
-        AdminResponseBody::Error(reason) => (
-            AuthorizationProof::Denied {
-                reason: reason.clone(),
-            },
-            AuditOutcome::failure(reason.clone()),
-        ),
-        _ => (
-            AuthorizationProof::System {
-                reason: "redeem (invite or pair-device): token is the auth".to_string(),
-            },
-            AuditOutcome::success(),
-        ),
-    }
-}
-
 /// Redeem requests use the token as authorization, so dispatch must complete
 /// before the audit row can record the real allow-or-deny outcome.
 async fn handle_redeem_admin_request(
@@ -816,7 +711,7 @@ async fn handle_redeem_admin_request(
     response_topic: Topic,
     request_id: Option<String>,
     caller: PrincipalId,
-    device_key_id: Option<String>,
+    device: astrid_events::ipc::DeviceStamp<'_>,
     recipient: ResponseRecipient,
     kind: AdminRequestKind,
 ) {
@@ -830,9 +725,10 @@ async fn handle_redeem_admin_request(
         kernel,
         AdminAuditEntry {
             caller: &caller,
+            caller_uid: None,
             method,
             required_cap,
-            device_key_id: device_key_id.as_deref(),
+            device_key_id: device.fingerprint,
             target_principal: None,
             params: audit_params,
             authorization,
@@ -844,33 +740,61 @@ async fn handle_redeem_admin_request(
         kernel,
         response_topic,
         caller.as_str(),
-        device_key_id.as_deref(),
+        device,
         recipient,
         AdminKernelResponse::for_request(request_id, body),
     );
 }
 
+fn publish_shutdown_reply(
+    kernel: &Arc<crate::Kernel>,
+    response_topic: Topic,
+    caller: &PrincipalId,
+    device: astrid_events::ipc::DeviceStamp<'_>,
+    recipient: ResponseRecipient,
+    request_id: Option<String>,
+) {
+    publish_response_for(
+        kernel,
+        response_topic,
+        caller.as_str(),
+        device,
+        recipient,
+        AdminKernelResponse::for_request(
+            request_id,
+            AdminResponseBody::Error("runtime is shutting down".to_owned()),
+        ),
+    );
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "keep authorization, retirement, and the captured reply recipient in one owner lifetime"
+)]
 async fn handle_admin_request(
     kernel: &Arc<crate::Kernel>,
     topic: Topic,
-    caller: PrincipalId,
-    device_key_id: Option<String>,
-    recipient: ResponseRecipient,
+    caller: super::ManagementCaller,
+    device: astrid_events::ipc::DeviceStamp<'_>,
     req: AdminKernelRequest,
 ) {
+    let recipient = ResponseRecipient::from_caller(&caller);
+    let super::ManagementCaller {
+        principal: caller,
+        expected_uid,
+        request_owner,
+        ..
+    } = caller;
     let response_topic = admin_response_topic(&topic);
-    let request_id = req.request_id.clone();
+    let request_id = request_route::capture_request_id(req.request_id.as_deref());
     let Some(_work) = kernel.runtime_work.admit() else {
-        publish_response_for(
+        publish_shutdown_reply(
             kernel,
             response_topic,
-            caller.as_str(),
-            device_key_id.as_deref(),
+            &caller,
+            device,
             recipient,
-            AdminKernelResponse::for_request(
-                request_id,
-                AdminResponseBody::Error("runtime is shutting down".to_owned()),
-            ),
+            request_id,
         );
         return;
     };
@@ -883,7 +807,7 @@ async fn handle_admin_request(
             response_topic,
             request_id,
             caller,
-            device_key_id,
+            device,
             recipient,
             req.kind,
         )
@@ -891,21 +815,24 @@ async fn handle_admin_request(
         return;
     }
 
+    let protected_audit =
+        kernel.event_bus.has_hosted_elicitation() && audit_release::protects(&req.kind);
+    let expected_uid = if protected_audit {
+        expected_uid.or_else(|| kernel.principal_directory.uid_for(&caller).ok())
+    } else {
+        expected_uid
+    };
     let method = admin_request_method(&req.kind);
     let scope = resolve_admin_scope(&req.kind, &caller);
     let required_cap = required_capability_for_admin_request(&req.kind, scope);
     let target = admin_target_principal(&req.kind).cloned();
-    // Capture the params field for the audit entry — clients submitting
-    // malformed JSON never reach this point, so serialization is
-    // infallible for shapes we accept. We strip the `public_key` field
-    // out of `InviteRedeem` payloads before storing because the audit
-    // shouldn't permanently embed an ed25519 key that a verifier might
-    // later mistake for a system-of-record entry — the canonical copy
-    // lives on `AuthConfig.public_keys`.
+    // Capture the audit params without duplicating the InviteRedeem key.
+    // AuthConfig.public_keys holds the canonical copy.
     let audit_params = sanitize_admin_audit_params(&req.kind);
     let context = AdminAuthorizationContext {
         caller: &caller,
-        device_key_id: device_key_id.as_deref(),
+        expected_uid,
+        device,
         method,
         required_cap,
         target_principal: target.as_ref(),
@@ -918,7 +845,7 @@ async fn handle_admin_request(
                 kernel,
                 response_topic,
                 caller.as_str(),
-                device_key_id.as_deref(),
+                device,
                 recipient,
                 AdminKernelResponse::for_request(request_id, AdminResponseBody::Error(error)),
             );
@@ -927,37 +854,40 @@ async fn handle_admin_request(
     };
 
     let success_row_skipped = audit_handlers::omit_success_admin_audit(&req.kind);
-    let body = match req.kind {
-        AdminRequestKind::PairDeviceRevoke { principal, key_id } => {
-            pair_device_handlers::revoke_and_audit(
-                kernel,
-                &authorization,
-                &principal,
-                &key_id,
-                &context,
-            )
-            .await
-        },
-        AdminRequestKind::PairDeviceList { principal } => {
-            pair_device_handlers::pair_device_list(
-                kernel,
-                Some(&authorization),
-                &principal,
-                Some(&context),
-            )
-            .await
-        },
-        kind => handlers::dispatch_authorized(kernel, &authorization, kind).await,
-    };
+    let (body, self_retirement) =
+        handlers::dispatch_terminal(kernel, &authorization, &context, req.kind).await;
     if success_row_skipped && let Some(error) = audit_handlers::skipped_row_failure(&body) {
         record_admin_request_failure(kernel, &context, &error).await;
     }
+    if protected_audit {
+        audit_release::publish(
+            kernel,
+            &authorization,
+            audit_release::Reply {
+                topic: response_topic,
+                device,
+                request_owner,
+                required_capability: required_cap,
+                response: AdminKernelResponse::for_request(request_id, body),
+            },
+        );
+        return;
+    }
+    let reply = request_route::wrap_terminal_reply(
+        request_id,
+        body,
+        self_retirement,
+        |id, body, self_retirement| astrid_core::kernel_api::AdminRetirementReply {
+            response: AdminKernelResponse::for_request(id, body),
+            self_retirement,
+        },
+    );
     publish_response_for(
         kernel,
         response_topic,
         caller.as_str(),
-        device_key_id.as_deref(),
+        device,
         recipient,
-        AdminKernelResponse::for_request(request_id, body),
+        reply,
     );
 }

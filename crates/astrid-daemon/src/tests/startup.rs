@@ -4,7 +4,9 @@ use super::super::{Args, claim_daemon_listener, run_to_completion_with_args};
 use anyhow::{Context, Result, ensure};
 use astrid_core::PrincipalId;
 use astrid_core::dirs::AstridHome;
-use astrid_core::kernel_api::{KernelRequest, KernelResponse};
+use astrid_core::kernel_api::{AdminRequestKind, AdminResponseBody, KernelRequest, KernelResponse};
+use astrid_core::storage_provider::{StorageProviderAccessV1, StorageProviderViewV1};
+use astrid_uplink::AdminClient;
 use astrid_uplink::kernel_client::KernelClient;
 use clap::Parser;
 use std::process::{Child, Command, Stdio};
@@ -19,6 +21,7 @@ use tracing_subscriber::{Layer, Registry};
 
 const CHILD: &str = "ASTRID_TEST_PRE_READY_SOCKET_CHILD";
 const TEST: &str = "tests::startup::pre_ready_status_disconnect_preserves_host_handoff";
+const MOUNT_TEST: &str = "tests::startup::pre_ready_mount_sync_denies_revoked_lease_after_restart";
 
 #[derive(Default)]
 struct BootObservation {
@@ -28,6 +31,7 @@ struct BootObservation {
     handoff_completed: Notify,
     shutdown_requested: AtomicBool,
     listener_ephemeral: AtomicBool,
+    skip_pause: AtomicBool,
     released: Mutex<bool>,
     release: Condvar,
 }
@@ -104,7 +108,10 @@ impl<S: tracing::Subscriber> Layer<S> for BootObserver {
                     .listener_ephemeral
                     .store(fields.ephemeral == Some(true), Ordering::Release);
             },
-            "astrid_kernel" if fields.message.starts_with("Agent chat is not configured") => {
+            "astrid_kernel"
+                if fields.message.starts_with("Agent chat is not configured")
+                    && !self.0.skip_pause.load(Ordering::Acquire) =>
+            {
                 // This existing diagnostic runs after native accept is spawned,
                 // before Ready. The boot thread holds a shared registry read;
                 // GetStatus can take another read, and the fresh empty fixture
@@ -334,6 +341,193 @@ fn pre_ready_status_disconnect_preserves_host_handoff() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn native_input_configuration_failure_prevents_readiness() -> Result<()> {
+    const POLICY_TEST: &str =
+        "tests::startup::native_input_configuration_failure_prevents_readiness";
+    if std::env::var(CHILD).ok().as_deref() != Some(POLICY_TEST) {
+        return isolated_child(POLICY_TEST);
+    }
+    let home = AstridHome::resolve()?;
+    ensure!(
+        home.root() == std::env::current_dir()?.join("home") && !home.root().exists(),
+        "native input refusal requires its own absent fixture home"
+    );
+    let observation = Arc::new(BootObservation::default());
+    observation.skip_pause.store(true, Ordering::Release);
+    Registry::default()
+        .with(BootObserver(Arc::clone(&observation)))
+        .try_init()?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let running = start_observed_daemon();
+        tokio::time::timeout(Duration::from_secs(15), observation.ready.notified()).await?;
+        let wrote_config = std::fs::write(
+            home.config_path(),
+            "[native_input.responders]\nalice = '0123456789abcdef'\n\n[rate_limits]\nmax_pending_requests = 0\n",
+        );
+        shutdown_observed_daemon(running).await?;
+        wrote_config.context("write native input boot policy")
+    })?;
+    drop(runtime);
+
+    let error = run_to_completion_with_args(Args::parse_from(["astrid-daemon"]))
+        .expect_err("boot must refuse a configured responder with no pending-request capacity");
+    ensure!(
+        error.to_string() == "native input needs a positive pending-request limit",
+        "boot failed at an unexpected boundary: {error:#}"
+    );
+    ensure!(!home.ready_path().exists(), "refused boot published Ready");
+    Ok(())
+}
+
+#[test]
+fn pre_ready_mount_sync_denies_revoked_lease_after_restart() -> Result<()> {
+    if std::env::var(CHILD).ok().as_deref() != Some(MOUNT_TEST) {
+        return isolated_child(MOUNT_TEST);
+    }
+    let observation = Arc::new(BootObservation::default());
+    observation.skip_pause.store(true, Ordering::Release);
+    Registry::default()
+        .with(BootObserver(Arc::clone(&observation)))
+        .with(tracing_subscriber::filter::LevelFilter::DEBUG)
+        .try_init()?;
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()?
+        .block_on(check_mount_restart(observation))
+}
+
+fn start_observed_daemon() -> oneshot::Receiver<Result<()>> {
+    let (finished, completion) = oneshot::channel();
+    std::thread::spawn(move || {
+        let args = Args::parse_from(["astrid-daemon"]);
+        let _ = finished.send(run_to_completion_with_args(args));
+    });
+    completion
+}
+
+async fn shutdown_observed_daemon(completion: oneshot::Receiver<Result<()>>) -> Result<()> {
+    let mut client = status_client().await?;
+    let reply = client
+        .request(KernelRequest::Shutdown { reason: None })
+        .await?;
+    ensure!(
+        !matches!(reply, KernelResponse::Error { .. }),
+        "shutdown refused: {reply:?}"
+    );
+    drop(client);
+    tokio::time::timeout(Duration::from_secs(10), completion)
+        .await
+        .context("daemon did not finalize")???;
+    Ok(())
+}
+
+async fn check_mount_restart(observation: Arc<BootObservation>) -> Result<()> {
+    let _release_on_error = ReleaseBoot(Arc::clone(&observation));
+    let home = AstridHome::resolve()?;
+    ensure!(
+        home.root() == std::env::current_dir()?.join("home") && !home.root().exists(),
+        "mount restart requires its own absent fixture home"
+    );
+    let first = start_observed_daemon();
+    tokio::time::timeout(Duration::from_secs(15), observation.ready.notified()).await?;
+    let owner = PrincipalId::default();
+    let mut client = AdminClient::connect(owner.clone())
+        .await?
+        .with_timeout(Duration::from_secs(5));
+    let lease = client
+        .request(AdminRequestKind::StorageMountIssue {
+            view: StorageProviderViewV1::Principal(owner.clone()),
+            access: StorageProviderAccessV1::ReadWrite,
+            provider: "test-provider".to_owned(),
+            mountpoint: std::env::current_dir()?.join("mount"),
+        })
+        .await?;
+    let AdminResponseBody::StorageMountLease(lease) = lease else {
+        anyhow::bail!("mount issue refused: {lease:?}");
+    };
+    let mount_id = lease.mount_id;
+    let reply = client
+        .request(AdminRequestKind::StorageMountSync { mount_id })
+        .await?;
+    ensure!(
+        matches!(reply, AdminResponseBody::Success(ref value) if value["mount_id"] == serde_json::json!(mount_id)),
+        "live mount sync refused: {reply:?}"
+    );
+    let reply = client
+        .request(AdminRequestKind::StorageMountRevoke { mount_id })
+        .await?;
+    ensure!(
+        matches!(reply, AdminResponseBody::Success(ref value) if value["mount_id"] == serde_json::json!(mount_id)),
+        "mount revocation refused: {reply:?}"
+    );
+    drop(client);
+    shutdown_observed_daemon(first).await?;
+    ensure!(!home.ready_path().exists(), "old Ready survived shutdown");
+
+    observation.skip_pause.store(false, Ordering::Release);
+    let restarted = start_observed_daemon();
+    tokio::time::timeout(Duration::from_secs(15), observation.entered.notified()).await?;
+    ensure!(
+        !home.ready_path().exists(),
+        "Ready preceded the boot barrier"
+    );
+    let mut client = AdminClient::connect(owner.clone())
+        .await?
+        .with_timeout(Duration::from_secs(5));
+    let reply = client
+        .request(AdminRequestKind::StorageMountSync { mount_id })
+        .await?;
+    ensure!(
+        matches!(reply, AdminResponseBody::Error(ref error)
+        if error == &format!("storage mount lease {mount_id} was not found")),
+        "revoked sync returned an unexpected response: {reply:?}"
+    );
+    ensure!(!home.ready_path().exists(), "sync completed after Ready");
+    observation.resume();
+    tokio::time::timeout(Duration::from_secs(10), observation.ready.notified()).await?;
+    let replacement = client
+        .request(AdminRequestKind::StorageMountIssue {
+            view: StorageProviderViewV1::Principal(owner),
+            access: StorageProviderAccessV1::ReadWrite,
+            provider: "test-provider".to_owned(),
+            mountpoint: std::env::current_dir()?.join("mount"),
+        })
+        .await?;
+    let AdminResponseBody::StorageMountLease(replacement) = replacement else {
+        anyhow::bail!("replacement mount issue refused: {replacement:?}");
+    };
+    let replacement_id = replacement.mount_id;
+    ensure!(
+        replacement_id != mount_id,
+        "restart reissued the retired mount ID"
+    );
+    let reply = client
+        .request(AdminRequestKind::StorageMountSync {
+            mount_id: replacement_id,
+        })
+        .await?;
+    ensure!(
+        matches!(reply, AdminResponseBody::Success(ref value) if value["mount_id"] == serde_json::json!(replacement_id)),
+        "replacement mount sync refused: {reply:?}"
+    );
+    let retired_reply = client
+        .request(AdminRequestKind::StorageMountSync { mount_id })
+        .await?;
+    ensure!(
+        matches!(retired_reply, AdminResponseBody::Error(ref error)
+        if error == &format!("storage mount lease {mount_id} was not found")),
+        "replacement mount revived a retired ID: {retired_reply:?}"
+    );
+    drop(client);
+    shutdown_observed_daemon(restarted).await
+}
+
 // The socket test proves production behavior at its boot barrier. This narrower
 // check also protects the listener helper's contract: ephemeral mode must be
 // enabled and an early disconnect must be protected at the handoff itself.
@@ -357,6 +551,10 @@ fn listener_handoff_enables_protected_ephemeral_mode() -> Result<()> {
         )
         .await?;
         let _listener = claim_daemon_listener(&kernel, true)?;
+        ensure!(
+            claim_daemon_listener(&kernel, false).is_err(),
+            "a second handoff must not receive the native listener"
+        );
         ensure!(
             kernel.ephemeral.load(Ordering::Relaxed),
             "listener handoff did not enable ephemeral mode"

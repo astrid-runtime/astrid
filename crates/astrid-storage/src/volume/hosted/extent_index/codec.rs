@@ -2,15 +2,17 @@
 
 use std::io;
 
+pub(in crate::volume::hosted) use super::checkpoint_wire::PAGE_BYTES;
+use super::checkpoint_wire::{
+    EXTENT_BYTES, HEADER_BYTES, OrderedSpanError, PAGE_MAGIC, PageFrameError, decode_page_entries,
+    extent_payload_end, ordered_page_span, page_frame, read_extent_fields,
+};
+use super::checkpoint_wire::{branch_extent_count, common_child_level};
 use super::reference::{
     ExtentCount, ExtentRange, PAGE_REFERENCE_BYTES, PageLevel, PageRef, PayloadOffset,
     RecordOffset, RecordSequence,
 };
 
-pub(in crate::volume::hosted) const PAGE_BYTES: usize = 4096;
-const HEADER_BYTES: usize = 16;
-const EXTENT_BYTES: usize = 24;
-const PAGE_MAGIC: [u8; 8] = *b"ASTXPG1\0";
 pub(in crate::volume::hosted) const LEAF_CAPACITY: usize =
     (PAGE_BYTES - HEADER_BYTES) / EXTENT_BYTES;
 pub(in crate::volume::hosted) const BRANCH_CAPACITY: usize =
@@ -26,9 +28,7 @@ impl IndexedExtent {
     pub(in crate::volume::hosted) fn new(start: u64, end: u64, physical: u64) -> io::Result<Self> {
         let range = ExtentRange::new(start, end)?;
         let physical = PayloadOffset::new(physical)?;
-        physical
-            .get()
-            .checked_add(end.strict_sub(start))
+        extent_payload_end(start, end, physical.get())
             .ok_or_else(|| invalid("extent-index physical range overflow"))?;
         Ok(Self { range, physical })
     }
@@ -41,10 +41,7 @@ impl IndexedExtent {
     }
 
     fn require_before(self, offset: RecordOffset) -> io::Result<()> {
-        let end = self
-            .physical
-            .get()
-            .checked_add(self.range.end().strict_sub(self.range.start()))
+        let end = extent_payload_end(self.range.start(), self.range.end(), self.physical.get())
             .ok_or_else(|| invalid("extent-index physical range overflow"))?;
         if end > offset.get() {
             return Err(invalid("extent-index data follows its page"));
@@ -98,43 +95,21 @@ impl Page {
     }
 
     pub(in crate::volume::hosted) fn decode(bytes: &[u8]) -> io::Result<Self> {
-        if bytes.len() != PAGE_BYTES
-            || bytes[..8] != PAGE_MAGIC
-            || bytes[9..12] != [0; 3]
-            || bytes[14..16] != [0; 2]
-        {
-            return Err(invalid("invalid extent-index page header"));
-        }
-        let level = PageLevel::new(bytes[8])?;
-        let count = usize::from(u16::from_le_bytes([bytes[12], bytes[13]]));
-        let width = if level.get() == 0 {
-            EXTENT_BYTES
-        } else {
-            PAGE_REFERENCE_BYTES
-        };
-        let capacity = PAGE_BYTES.strict_sub(HEADER_BYTES).strict_div(width);
-        if count == 0 || count > capacity || (level.get() != 0 && count < 2) {
-            return Err(invalid("invalid extent-index page count"));
-        }
-        let end = HEADER_BYTES.strict_add(count.strict_mul(width));
-        if bytes[end..].iter().any(|byte| *byte != 0) {
-            return Err(invalid("extent-index page padding is not zero"));
-        }
-        let entries = bytes[HEADER_BYTES..end].chunks_exact(width);
+        let (level, count, width, entries) = page_frame(bytes).map_err(|error| match error {
+            PageFrameError::Header => invalid("invalid extent-index page header"),
+            PageFrameError::Level => invalid("extent-index level exceeds logical key space"),
+            PageFrameError::Count => invalid("invalid extent-index page count"),
+            PageFrameError::Padding => invalid("extent-index page padding is not zero"),
+        })?;
+        let level = PageLevel::new(level)?;
         let page = if level.get() == 0 {
-            Self::Leaf(
-                entries
-                    .map(|entry| {
-                        IndexedExtent::new(
-                            integer(&entry[..8])?,
-                            integer(&entry[8..16])?,
-                            integer(&entry[16..24])?,
-                        )
-                    })
-                    .collect::<io::Result<_>>()?,
-            )
+            Self::Leaf(decode_page_entries(entries, width, count, |entry| {
+                let (start, end, physical) = read_extent_fields(entry)
+                    .ok_or_else(|| invalid("invalid extent-index integer width"))?;
+                IndexedExtent::new(start, end, physical)
+            })?)
         } else {
-            Self::Branch(entries.map(PageRef::decode).collect::<io::Result<_>>()?)
+            Self::Branch(decode_page_entries(entries, width, count, PageRef::decode)?)
         };
         if page.summary()?.0 != level {
             return Err(invalid("extent-index page level mismatch"));
@@ -186,8 +161,7 @@ impl Page {
                 if entries.is_empty() || entries.len() > LEAF_CAPACITY {
                     return Err(invalid("invalid extent-index leaf size"));
                 }
-                let ranges = entries.iter().map(|entry| entry.range);
-                let range = ordered_range(ranges)?;
+                let range = ordered_range(entries, |entry| entry.range)?;
                 let count = ExtentCount::new(
                     u64::try_from(entries.len()).map_err(|_| invalid("leaf count overflow"))?,
                 )?;
@@ -197,52 +171,28 @@ impl Page {
                 if children.len() < 2 || children.len() > BRANCH_CAPACITY {
                     return Err(invalid("invalid extent-index branch size"));
                 }
-                let first = children
-                    .first()
-                    .ok_or_else(|| invalid("missing branch child"))?;
-                let child_level = first.level().get();
-                if children
-                    .iter()
-                    .any(|child| child.level().get() != child_level)
-                {
-                    return Err(invalid("mixed extent-index child levels"));
-                }
-                let level = PageLevel::new(
-                    child_level
-                        .checked_add(1)
-                        .ok_or_else(|| invalid("page level overflow"))?,
-                )?;
-                let range = ordered_range(children.iter().map(|child| child.range()))?;
-                let count = children.iter().try_fold(0_u64, |sum, child| {
-                    sum.checked_add(child.extent_count().get())
-                        .ok_or_else(|| invalid("branch count overflow"))
-                })?;
+                let level = common_child_level(children, |child| child.level().get())
+                    .ok_or_else(|| invalid("invalid extent-index branch child levels"))?;
+                let level = PageLevel::new(level)?;
+                let range = ordered_range(children, |child| child.range())?;
+                let count = branch_extent_count(children, |child| child.extent_count().get())
+                    .ok_or_else(|| invalid("branch count overflow"))?;
                 Ok((level, range, ExtentCount::new(count)?))
             },
         }
     }
 }
 
-fn ordered_range(mut ranges: impl Iterator<Item = ExtentRange>) -> io::Result<ExtentRange> {
-    let first = ranges
-        .next()
-        .ok_or_else(|| invalid("empty extent-index page"))?;
-    let mut end = first.end();
-    for range in ranges {
-        if range.start() < end {
-            return Err(invalid("extent-index entries overlap or are unordered"));
-        }
-        end = range.end();
-    }
-    ExtentRange::new(first.start(), end)
-}
-
-fn integer(bytes: &[u8]) -> io::Result<u64> {
-    Ok(u64::from_le_bytes(
-        bytes
-            .try_into()
-            .map_err(|_| invalid("invalid extent-index integer"))?,
-    ))
+fn ordered_range<T>(entries: &[T], range: impl Fn(&T) -> ExtentRange) -> io::Result<ExtentRange> {
+    let (start, end) = ordered_page_span(entries, |entry| {
+        let range = range(entry);
+        (range.start(), range.end())
+    })
+    .map_err(|error| match error {
+        OrderedSpanError::Empty => invalid("empty extent-index page"),
+        OrderedSpanError::Overlap => invalid("extent-index entries overlap or are unordered"),
+    })?;
+    ExtentRange::new(start, end)
 }
 
 fn invalid(message: &'static str) -> io::Error {

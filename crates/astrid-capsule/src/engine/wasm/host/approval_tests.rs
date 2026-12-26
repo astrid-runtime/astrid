@@ -1,5 +1,19 @@
 use super::*;
 
+fn response_identity_matches(
+    principal: &str,
+    owner: astrid_events::ipc::RequestOwnerId,
+    event: &AstridEvent,
+) -> bool {
+    let AstridEvent::Ipc { message, .. } = event else {
+        return false;
+    };
+    let IpcPayload::ApprovalResponse { request_id, .. } = &message.payload else {
+        return false;
+    };
+    checked_response(principal, owner, request_id, event).is_some()
+}
+
 pub(super) fn persistent_test_state(home: &std::path::Path) -> HostState {
     let mut state =
         crate::engine::wasm::test_fixtures::minimal_host_state(tokio::runtime::Handle::current());
@@ -183,8 +197,8 @@ async fn hosted_approval_does_not_authorize_native_workspace() {
 }
 
 #[tokio::test]
-async fn once_and_session_are_not_saved_as_always() {
-    for decision in ["approve", "approve_session"] {
+async fn only_persistent_approval_can_change_the_saved_profile() {
+    for decision in ["approve", "approve_session", "deny", "unknown", ""] {
         let home = tempfile::tempdir().unwrap();
         let mut state = persistent_test_state(home.path());
         state.allowance_store = Some(std::sync::Arc::new(AllowanceStore::new()));
@@ -607,7 +621,7 @@ fn approve_once_does_not_create_allowance() {
     ));
 }
 
-fn approval_response_event(
+pub(super) fn approval_response_event(
     request_id: &str,
     principal: Option<&str>,
     request_owner: Option<astrid_events::ipc::RequestOwnerId>,
@@ -651,7 +665,10 @@ fn approval_response_identity_match_is_exact() {
     );
     let none = approval_response_event(request_id, Some("agent-alice"), None, "approve");
 
-    assert!(response_identity_matches("agent-alice", owner, &same));
+    let accepted =
+        checked_response("agent-alice", owner, request_id, &same).expect("matching reply");
+    assert!(std::ptr::eq(accepted, &same));
+    assert!(checked_response("agent-alice", owner, "different-request", &same).is_none());
     assert!(!response_identity_matches(
         "agent-alice",
         owner,
@@ -892,7 +909,7 @@ pub(super) fn install_request_owner(state: &mut HostState) -> astrid_events::ipc
     owner
 }
 
-async fn await_approval_request(
+pub(super) async fn await_approval_request(
     rx: astrid_events::EventReceiver,
 ) -> (String, Option<String>, astrid_events::ipc::RequestOwnerId) {
     let (request_id, principal, owner, _) = await_approval_prompt(rx).await;

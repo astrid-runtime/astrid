@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use super::{AuditPublisher, EventBus, PermanentObserver};
+use super::{AuditPublisher, EventBus, KernelReplyPublisher, PermanentObserver};
 use crate::event::{AstridEvent, EventMetadata};
 use crate::ipc::IpcMessage;
 use crate::subscriber::SubscriberRegistry;
@@ -37,13 +37,13 @@ impl ClientLifecyclePublisher {
             return false;
         }
         let event = AstridEvent::Ipc { metadata, message };
-        bus.publish_authorized(
-            event,
+        let _ = bus.publish_reserved_guarded(
+            (event, None, Some(&bus.client_lifecycle)),
             None,
             None,
             Vec::new(),
             None,
-            Some(&bus.client_lifecycle),
+            || Some(()),
         );
         true
     }
@@ -99,6 +99,34 @@ impl EventBus {
         let (mut bus, audit) = Self::new_with_audit_publisher();
         let (publisher, registration) = issue_client_lifecycle(&mut bus);
         (bus, audit, publisher, registration)
+    }
+
+    /// Mint listener lifecycle, audit, and reply authority before sharing the bus.
+    #[must_use]
+    pub fn new_kernel_with_lifecycle() -> (
+        Self,
+        KernelReplyPublisher,
+        AuditPublisher,
+        Arc<ClientLifecyclePublisher>,
+        ClientLifecycleRegistration,
+    ) {
+        let (mut bus, reply, audit) = Self::new_kernel_with_audit();
+        let (publisher, registration) = issue_client_lifecycle(&mut bus);
+        (bus, reply, audit, publisher, registration)
+    }
+
+    /// Mint listener lifecycle alongside the hosted kernel's private authorities.
+    #[must_use]
+    pub fn new_hosted_kernel_with_lifecycle() -> (
+        Self,
+        KernelReplyPublisher,
+        AuditPublisher,
+        Arc<ClientLifecyclePublisher>,
+        ClientLifecycleRegistration,
+    ) {
+        let (mut bus, reply, audit) = Self::new_hosted_kernel_with_audit();
+        let (publisher, registration) = issue_client_lifecycle(&mut bus);
+        (bus, reply, audit, publisher, registration)
     }
 
     /// Create a bus that reserves listener lifecycle and not the audit topic.

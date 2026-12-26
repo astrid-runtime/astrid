@@ -5,20 +5,6 @@ use crate::engine::wasm::bindings::astrid::sys::host::Host as SysHost;
 use crate::engine::wasm::test_fixtures::{minimal_host_state, register_stream_caller};
 
 #[tokio::test]
-async fn unsigned_caller_context_stays_available() {
-    let mut state = minimal_host_state(tokio::runtime::Handle::current());
-    state.caller_context = Some(astrid_events::ipc::IpcMessage::new(
-        astrid_events::ipc::Topic::from_raw("stream.test"),
-        astrid_events::ipc::IpcPayload::RawJson(serde_json::Value::Null),
-        uuid::Uuid::new_v4(),
-    ));
-    let context = state
-        .get_caller()
-        .expect("unsigned caller is not a device effect");
-    assert!(context.principal.is_none());
-}
-
-#[tokio::test]
 async fn device_retirement_denies_caller_context_disclosure() {
     let home = tempfile::tempdir().expect("device profile home");
     let principal = astrid_core::PrincipalId::new("caller-context-reader").unwrap();
@@ -35,7 +21,7 @@ async fn device_retirement_denies_caller_context_disclosure() {
     let cache = state.profile_cache.as_ref().expect("live profile cache");
     assert!(matches!(
         cache.remove_paired_device(&principal, &key).unwrap(),
-        crate::profile_cache::DeviceRemoval::Removed
+        crate::profile_cache::DeviceRemoval::Removed(_)
     ));
     state
         .device_sessions
@@ -46,6 +32,20 @@ async fn device_retirement_denies_caller_context_disclosure() {
         state.get_caller(),
         Err(ErrorCode::CapabilityDenied)
     ));
+}
+
+#[tokio::test]
+async fn unsigned_caller_context_stays_available() {
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    state.caller_context = Some(astrid_events::ipc::IpcMessage::new(
+        astrid_events::ipc::Topic::from_raw("stream.test"),
+        astrid_events::ipc::IpcPayload::RawJson(serde_json::Value::Null),
+        uuid::Uuid::new_v4(),
+    ));
+    let context = state
+        .get_caller()
+        .expect("unsigned caller is not a device effect");
+    assert!(context.principal.is_none());
 }
 
 #[tokio::test]

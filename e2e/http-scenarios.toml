@@ -6,289 +6,348 @@
 #
 # status = "mapped" means the route is assigned to a planned scenario family.
 # status = "covered" means the current runtime harness executes an assertion for
-# that route path. This file is not yet the full semantic sweep from #1068.
+# that route path. Each effect field describes an outstanding target or
+# disclosure obligation; a covered scenario alone does not establish mediation.
+# This file is not yet the full semantic sweep from #1068.
 
 [routes."GET /api/distribution"]
+effect = "Release only public distribution metadata to the requesting connection."
 scenario = "public_distribution"
 status = "covered"
 auth = "public"
 
 [routes."GET /api/distribution/onboarding"]
+effect = "Release the configured public onboarding fields for this distribution."
 scenario = "public_distribution"
 status = "covered"
 auth = "public"
 
 [routes."POST /api/auth/redeem"]
+effect = "Bind invite consumption, principal creation or assignment, and the returned bearer to the same redeem request and source rate-limit bucket."
 scenario = "invite_lifecycle"
 status = "covered"
 auth = "public_token"
 
 [routes."GET /api/auth/me"]
+effect = "Return the identity derived from the verified bearer to its holder."
 scenario = "bearer_session"
 status = "covered"
 auth = "bearer"
 
 [routes."POST /api/auth/refresh"]
+effect = "Bind the replacement bearer to the authenticated principal, device registration and request owner across refresh."
 scenario = "bearer_session"
 status = "covered"
 auth = "bearer"
 
 [routes."POST /api/auth/pair-device"]
+effect = "Bind the pairing token and requested scope to the authorized issuing principal and device."
 scenario = "pair_device_lifecycle"
 status = "covered"
 auth = "bearer"
 
 [routes."POST /api/auth/pair-device/redeem"]
+effect = "Bind token consumption, registered device key and generation, and issued bearer to the same redemption."
 scenario = "pair_device_lifecycle"
 status = "covered"
 auth = "public_token"
 
 [routes."GET /api/sys/principals"]
+effect = "Restrict the principal records disclosed to the caller's authorized visibility."
 scenario = "principal_visibility"
 status = "covered"
 auth = "bearer"
 
 [routes."POST /api/sys/principals"]
+effect = "Bind creation to the authorized principal name, policy and resulting identity."
 scenario = "principal_crud"
 status = "covered"
 auth = "bearer"
 
 [routes."GET /api/sys/principals/{id}"]
+effect = "Read the selected principal and authorize disclosure to this caller."
 scenario = "principal_crud"
 status = "covered"
 auth = "bearer"
 
 [routes."PATCH /api/sys/principals/{id}"]
+effect = "Apply only the authorized changes to the principal selected by the path."
 scenario = "principal_crud"
 status = "covered"
 auth = "bearer"
 
 [routes."DELETE /api/sys/principals/{id}"]
+effect = "Bind retirement and durable deletion to the selected principal generation."
 scenario = "principal_crud"
 status = "covered"
 auth = "bearer"
 
 [routes."POST /api/sys/principals/{id}/enable"]
+effect = "Enable only the selected principal under the caller's authority."
 scenario = "principal_lifecycle"
 status = "covered"
 auth = "bearer"
 
 [routes."POST /api/sys/principals/{id}/disable"]
+effect = "Fence admissions for the selected principal and bind acknowledgement to that disable operation."
 scenario = "principal_lifecycle"
 status = "covered"
 auth = "bearer"
 
 [routes."POST /api/sys/principals/{id}/caps"]
+effect = "Grant only the submitted capability patterns to the selected principal."
 scenario = "capability_grants"
 status = "covered"
 auth = "bearer"
 
 [routes."DELETE /api/sys/principals/{id}/caps"]
+effect = "Revoke the specified capabilities from the selected principal and fence later admissions."
 scenario = "capability_grants"
 status = "covered"
 auth = "bearer"
 
 [routes."GET /api/sys/principals/{id}/quotas"]
+effect = "Return quota configuration only for an authorized subject and recipient."
 scenario = "quota_scope"
 status = "covered"
 auth = "bearer"
 
 [routes."PUT /api/sys/principals/{id}/quotas"]
+effect = "Apply the requested limits to the selected principal's quota policy."
 scenario = "quota_scope"
 status = "covered"
 auth = "bearer"
 
 [routes."GET /api/sys/principals/{id}/usage"]
+effect = "Attribute the reported counters to the selected principal and authorize disclosure."
 scenario = "quota_scope"
 status = "covered"
 auth = "bearer"
 
 [routes."GET /api/sys/principals/{id}/devices"]
+effect = "Disclose only the authorized principal's registered device records."
 scenario = "pair_device_lifecycle"
 status = "covered"
 auth = "bearer"
 
 [routes."DELETE /api/sys/principals/{id}/devices/{key_id}"]
+effect = "Bind profile publication, live session drain and acknowledgement to the selected owner and fingerprint."
 scenario = "pair_device_lifecycle"
 status = "covered"
 auth = "bearer"
 
 [routes."GET /api/sys/groups"]
+effect = "Restrict disclosure of group definitions to the authorized caller."
 scenario = "group_crud"
 status = "covered"
 auth = "bearer"
 
 [routes."POST /api/sys/groups"]
+effect = "Create the authorized group definition with its requested name and policy."
 scenario = "group_crud"
 status = "covered"
 auth = "bearer"
 
 [routes."PATCH /api/sys/groups/{name}"]
+effect = "Bind changed group policy and consequent authority to the selected group."
 scenario = "group_crud"
 status = "covered"
 auth = "bearer"
 
 [routes."DELETE /api/sys/groups/{name}"]
+effect = "Delete only the authorized group and account for changes to derived permissions."
 scenario = "group_crud"
 status = "covered"
 auth = "bearer"
 
 [routes."POST /api/sys/invites"]
+effect = "Bind invite authority, scope and token delivery to the issuer and intended recipient."
 scenario = "invite_lifecycle"
 status = "covered"
 auth = "bearer"
 
 [routes."GET /api/sys/invites"]
+effect = "Filter invite metadata for the caller and exclude reusable token material from the reply."
 scenario = "invite_lifecycle"
 status = "covered"
 auth = "bearer"
 
 [routes."DELETE /api/sys/invites/{fingerprint}"]
+effect = "Fence redemption of the invite identified by the authorized fingerprint."
 scenario = "invite_lifecycle"
 status = "covered"
 auth = "bearer"
 
 [routes."GET /api/sys/capabilities"]
+effect = "Authorize disclosure of the capability catalog to the caller."
 scenario = "capability_catalog"
 status = "covered"
 auth = "bearer"
 
 [routes."GET /api/capsules"]
+effect = "Disclose only the capsule inventory visible to the caller."
 scenario = "capsule_live_load_lifecycle"
 status = "covered"
 auth = "bearer"
 
 [routes."POST /api/capsules"]
+effect = "Bind the GitHub release lookup, artifact download and temporary file to the requested source; bind the path, workspace mode and installed identity to the authorized kernel request."
 scenario = "capsule_installability"
 status = "covered"
 auth = "bearer"
 
 [routes."GET /api/capsules/{id}"]
+effect = "Authorize disclosure of the selected capsule's details."
 scenario = "capsule_metadata"
 status = "covered"
 auth = "bearer"
 
 [routes."GET /api/capsules/{id}/topics"]
+effect = "Bind disclosed IPC topics to the selected capsule and recipient."
 scenario = "capsule_metadata"
 status = "covered"
 auth = "bearer"
 
 [routes."GET /api/capsules/{id}/env"]
+effect = "Resolve the selected capsule in the configured workspace and disclose its permitted environment schema."
 scenario = "capsule_env_config"
 status = "covered"
 auth = "bearer"
 
 [routes."POST /api/capsules/{id}/env/{field}"]
+effect = "Bind the environment write to the authorized workspace, capsule, field and supplied value."
 scenario = "capsule_env_config"
 status = "covered"
 auth = "bearer"
 
 [routes."GET /api/events"]
+effect = "Authorize each event disclosed to the connection under its visibility and capability policy."
 scenario = "audit_event_stream"
 status = "covered"
 auth = "bearer"
 
 [routes."GET /api/sys/audit"]
+effect = "Restrict audit records and pagination to the caller's authorized principal scope."
 scenario = "audit_history"
 status = "covered"
 auth = "bearer"
 
 [routes."POST /api/agent/prompt"]
+effect = "Bind prompt publication and streamed replies to the caller's principal and request."
 scenario = "prompt_fake_openai_compat"
 status = "covered"
 auth = "bearer"
 
 [routes."GET /api/agent/requests"]
+effect = "Disclose pending approval or elicitation requests only to their authorized responder."
 scenario = "approval_flow"
 status = "covered"
 auth = "bearer"
 
 [routes."GET /api/agent/stream"]
+effect = "Bind conversation stream events and recipient to the authenticated principal."
 scenario = "agent_stream"
 status = "covered"
 auth = "bearer"
 
 [routes."GET /api/agent/sessions"]
+effect = "Bind the session listing request and response to the caller's workspace and principal."
 scenario = "session_lifecycle"
 status = "covered"
 auth = "bearer"
 
 [routes."GET /api/agent/sessions/search"]
+effect = "Restrict matched sessions and query results to the authorized principal."
 scenario = "session_lifecycle"
 status = "covered"
 auth = "bearer"
 
 [routes."GET /api/agent/sessions/{id}"]
+effect = "Disclose the selected conversation thread only within its authorized scope."
 scenario = "session_lifecycle"
 status = "covered"
 auth = "bearer"
 
 [routes."PATCH /api/agent/sessions/{id}"]
+effect = "Bind the requested update to the selected session under its owner."
 scenario = "session_lifecycle"
 status = "covered"
 auth = "bearer"
 
 [routes."DELETE /api/agent/sessions/{id}"]
+effect = "Bind deletion to the selected session under its owner."
 scenario = "session_lifecycle"
 status = "covered"
 auth = "bearer"
 
 [routes."GET /api/agent/sessions/{id}/messages"]
+effect = "Authorize disclosure of messages for the selected session and recipient."
 scenario = "session_lifecycle"
 status = "covered"
 auth = "bearer"
 
 [routes."POST /api/agent/elicit-response"]
+effect = "Deliver the elicitation response only to the matching pending request and owner."
 scenario = "elicitation_flow"
 status = "covered"
 auth = "bearer"
 
 [routes."POST /api/agent/approval-response"]
+effect = "Bind responder, approval decision and reply destination to the matching pending request."
 scenario = "approval_flow"
 status = "covered"
 auth = "bearer"
 
 [routes."GET /api/models"]
+effect = "Bind the model registry query and returned catalog to the caller's principal."
 scenario = "model_principal_isolation"
 status = "covered"
 auth = "bearer"
 
 [routes."GET /api/models/active"]
+effect = "Disclose the active model selected for the caller's principal."
 scenario = "model_principal_isolation"
 status = "covered"
 auth = "bearer"
 
 [routes."PUT /api/models/active"]
+effect = "Bind the selected model, principal-scoped registry and correlated acknowledgement."
 scenario = "model_principal_isolation"
 status = "covered"
 auth = "bearer"
 
 [routes."GET /api/sys/status"]
+effect = "Authorize the kernel status information returned to the caller."
 scenario = "system_status"
 status = "covered"
 auth = "bearer"
 
 [routes."GET /api/sys/readiness"]
+effect = "Bind the readiness report to the authorized caller and runtime being queried."
 scenario = "system_readiness"
 status = "covered"
 auth = "bearer"
 
 [routes."POST /api/sys/capsules/reload"]
+effect = "Bind reload authority, affected capsules and acknowledgement to the authenticated request."
 scenario = "capsule_live_load_lifecycle"
 status = "covered"
 auth = "bearer"
 
 [routes."GET /healthz"]
+effect = "Expose the public health probe and its bounded response."
 scenario = "ops_health"
 status = "covered"
 auth = "public"
 
 [routes."GET /metrics"]
+effect = "Account for public disclosure of exported metrics on the served listener."
 scenario = "ops_metrics"
 status = "covered"
 auth = "public"
 
 [routes."GET /api/openapi.json"]
+effect = "Return the published API description without caller-specific state."
 scenario = "openapi_contract"
 status = "covered"
 auth = "public"
