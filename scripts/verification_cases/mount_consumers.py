@@ -7,11 +7,20 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "native owner write reopens the publication at a substituted journal offset",
+        Path("verification/hosted_owner_overwrite.rs"),
+        lambda source: replace_once(
+            source,
+            "reader, publication.offset, recovered.end, limit, hash,",
+            "reader, 0, recovered.end, limit, hash,",
+        ),
+    )
+    yield (
         "native owner write reads another owner's recovered root",
         Path("verification/hosted_owner_overwrite.rs"),
         lambda source: replace_once(
             source,
-            "recovered.roots.get(&owner)",
+            "recovered.roots.get(&journal_owner)",
             "recovered.roots.get(&backing)",
         ),
     )

@@ -89,9 +89,53 @@ spec fn write_publication<Publish>(
     }
 }
 
+/// Read the publication's frame from the same journal used by cold startup.
+fn reread_owner_publication<R,H>(
+    reader: &mut R, recovered: &crate::hosted_recovered_roots::Loaded<u64>,
+    publication: &crate::hosted_acknowledged_root::JournalCommit,
+    name: &[u8], scheme: crate::root_wire::Scheme, predecessor: crate::RootState,
+    limit: u64, hash: H,
+) -> (out: Result<crate::journal_transition::Record,crate::frame_repair::FrameError<R::Error>>)
+    where R: crate::frame_repair::FrameReader,
+        H: Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
+    requires
+        old(reader).target() == publication.target@,
+        recovered.journal@ == Some((old(reader).target(), old(reader).image())),
+        recovered.end == old(reader).image().len(),
+        old(reader).position() == publication.offset,
+        name.len() < u64::MAX,
+        publication.payload@ == crate::journal_transition::wire(
+            name@, scheme, Some(predecessor), publication.outcome.binding().0,
+        ),
+        crate::frame_scan::authentic(
+            old(reader).image(), publication.offset, publication.payload@,
+            crate::arena_frame::ROOT_MAGIC, crate::arena_frame::FRAME_VERSION, limit, hash,
+        ),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((crate::arena_frame::ROOT_MAGIC,n,b)),
+        forall|a:&[u8],b:&[u8],d:[u8;32],e:[u8;32]| a@ == b@
+            && #[trigger] hash.ensures((crate::arena_frame::ROOT_MAGIC,publication.payload@.len() as u64,a),d)
+            && #[trigger] hash.ensures((crate::arena_frame::ROOT_MAGIC,publication.payload@.len() as u64,b),e)
+            ==> d == e,
+    ensures
+        final(reader).target() == old(reader).target(),
+        final(reader).image() == old(reader).image(),
+        out matches Ok(record) ==> record.principal@ == name@
+            && record.expected == Some(predecessor)
+            && record.replacement == publication.outcome.binding().0,
+        out matches Err(error) ==> error is Io,
+{
+    let frame = crate::hosted_mount_reply::reread_mount_journal_frame(
+        reader, publication.offset, recovered.end, limit, hash,
+        Ghost((publication.offset, publication.payload@)),
+    )?;
+    Ok(crate::hosted_acknowledged_root::parse_written(
+        frame.body.as_slice(), name, scheme, Some(predecessor), publication.outcome.root(),
+    ))
+}
+
 /// A successful replacement acknowledgement is evidence of publication for
 /// the admitted principal, backing, path, prior object, and exact write bytes.
-fn selected_owner_write_publication<Publish>(
+fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
     request: u64, token: u64, expected: u64,
     issued: Destinations<u64, crate::mount_destination::Target<u64, u64, u64>, u64>,
     operation: StorageFilesystemOperationV1,
@@ -102,10 +146,40 @@ fn selected_owner_write_publication<Publish>(
     stale: &str, prefix: &[u8;4], body: &[u8], counts: &[usize],
     recovered: &crate::hosted_recovered_roots::Loaded<u64>,
     predecessor: crate::RootState, observed_file: Option<crate::ObjectId>,
+    reader: &mut R, journal: &crate::hosted_acknowledged_root::JournalCommit,
+    journal_name: &[u8], scheme: crate::root_wire::Scheme, journal_limit: u64, hash: H,
+    decode: Decode, encode: Encode,
 ) -> (out: Option<(CommitOutcome,(u64,u64,crate::RootState,u64),Ghost<Seq<u8>>,Option<crate::root_transition::Replay>)>)
     where Publish: FnOnce(&(u64, u64, String, crate::ObjectId), u64, u64, u64, &[u8])
         -> Result<CommitOutcome, u8>,
+        R: crate::frame_repair::FrameReader,
+        H: Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
+        Decode: FnOnce(&[u8])->Option<u64>, Encode: FnOnce(&u64)->Vec<u8>,
     requires
+        forall|name:&[u8]| #[trigger] decode.requires((name,)),
+        forall|owner:&u64| #[trigger] encode.requires((owner,)),
+        forall|name:&[u8],key:u64| #[trigger] decode.ensures((name,),Some(key)) && name@ == journal_name@
+            ==> key == issued.parts().1->OwnerRoot_0->Principal_0,
+        old(reader).target() == journal.target@,
+        recovered.journal@ == Some((old(reader).target(), old(reader).image())),
+        recovered.end == old(reader).image().len(),
+        old(reader).position() == journal.offset,
+        journal_name.len() < u64::MAX,
+        journal.payload@ == crate::journal_transition::wire(
+            journal_name@, scheme, Some(predecessor), journal.outcome.binding().0,
+        ),
+        crate::frame_scan::authentic(
+            old(reader).image(), journal.offset, journal.payload@,
+            crate::arena_frame::ROOT_MAGIC, crate::arena_frame::FRAME_VERSION, journal_limit, hash,
+        ),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((crate::arena_frame::ROOT_MAGIC,n,b)),
+        forall|a:&[u8],b:&[u8],d:[u8;32],e:[u8;32]| a@ == b@
+            && #[trigger] hash.ensures((crate::arena_frame::ROOT_MAGIC,journal.payload@.len() as u64,a),d)
+            && #[trigger] hash.ensures((crate::arena_frame::ROOT_MAGIC,journal.payload@.len() as u64,b),e)
+            ==> d == e,
+        forall|target: &(u64,u64,String,crate::ObjectId), old: u64, extent: u64, at: u64, bytes: &[u8], receipt: CommitOutcome|
+            #[trigger] publish.ensures((target, old, extent, at, bytes), Ok(receipt))
+                ==> receipt == journal.outcome,
         operation.canonical_paths(), !operation.publication_mutation(),
         vstd::std_specs::btree::btree_map_inv(&recovered.roots),
         vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
@@ -126,7 +200,7 @@ fn selected_owner_write_publication<Publish>(
         (delivery.0 || !delivery.1 || gate.parts().0) ==> out.is_none(),
         out matches Some((commit, ack, sent, _)) ==>
             ack.0 == issued.parts().0 && ack.1 == request
-            && sent@ == prefix@ + body@ && ack.2 == commit.binding().0,
+            && sent@ == prefix@ + body@ && ack.2 == commit.binding().0 && commit == journal.outcome,
         out.is_some() ==> live && writable && token == expected && live_after_wait
             && guard == Some(issued.parts().2)
             && retained == Some(issued.parts().0) && fresh == Some(issued.parts().0),
@@ -211,18 +285,24 @@ fn selected_owner_write_publication<Publish>(
             bytes@ == overwrite_bytes(original@, data@, offset as int) && length == bytes@.len()
             && #[trigger] publish.ensures((&selected, old, length, offset, bytes), Ok(commit));
         assert(old == original@.len());
+        assert(commit == journal.outcome);
         assert(publish.ensures((&selected, old, length, offset, bytes), Ok(commit)));
         assert(write_publication(
             publish, (issued.parts().1->OwnerRoot_0->Principal_0, issued.parts().2),
             operation, held, original@, ack.3, commit,
         ));
     }
-    let recovered_root = match recovered.roots.get(&owner) {
+    let record = reread_owner_publication(
+        reader, recovered, journal, journal_name, scheme, predecessor, journal_limit, hash,
+    ).ok()?;
+    let journal_owner = crate::journal_history::principal(record.principal.as_slice(), decode, encode)?;
+    assert(journal_owner == owner);
+    let recovered_root = match recovered.roots.get(&journal_owner) {
         Some(root) => Some(*root),
         None => None,
     };
     let replay = crate::lease_model::replay::mount_root_replay_preserves_the_admitted_transition(
-        held, observed_file, predecessor, commit, recovered_root,
+        held, observed_file, record.expected.unwrap(), commit, recovered_root,
     );
     Some((commit, ack, sent, replay))
 }

@@ -742,7 +742,7 @@ proof fn select_mount_scan_frame(calls:Seq<crate::frame_scan::Call>,at:u64,body:
 }
 
 // Re-read the selected startup frame at its recorded physical offset.
-fn reread_mount_journal_frame<R:crate::frame_repair::FrameReader,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy>(
+pub(super) fn reread_mount_journal_frame<R:crate::frame_repair::FrameReader,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy>(
     reader:&mut R,at:u64,end:u64,limit:u64,hash:H,
     Ghost(call):Ghost<crate::frame_scan::Call>,
 ) -> (out:Result<crate::frame_repair::ScannedFrame,crate::frame_repair::FrameError<R::Error>>)
