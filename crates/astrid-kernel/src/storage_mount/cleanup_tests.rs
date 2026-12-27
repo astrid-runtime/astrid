@@ -61,3 +61,47 @@ async fn failed_listener_validation_removes_owned_endpoint_and_resource_director
     assert!(!callback.exists());
     assert!(!resource.exists());
 }
+
+#[test]
+fn rollback_reports_endpoint_failure_and_continues_cleanup() {
+    #[derive(Clone, Default)]
+    struct Warnings(Arc<AtomicU64>);
+
+    impl tracing::Subscriber for Warnings {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            *metadata.level() == tracing::Level::WARN
+        }
+
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            if self.enabled(event.metadata()) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    let temporary = tempfile::tempdir().unwrap();
+    let resource = temporary.path().join("mount");
+    let callback = temporary.path().join("callback-directory");
+    std::fs::create_dir(&resource).unwrap();
+    std::fs::create_dir(&callback).unwrap();
+    std::fs::write(resource.join(LEASE_MANIFEST_NAME), b"test lease").unwrap();
+
+    let warnings = Warnings::default();
+    tracing::subscriber::with_default(warnings.clone(), || {
+        cleanup_resource(&resource, &callback);
+        cleanup_resource(&resource, &temporary.path().join("absent"));
+    });
+
+    assert_eq!(warnings.0.load(Ordering::Relaxed), 1);
+    assert!(callback.is_dir());
+    assert!(!resource.exists());
+}
