@@ -92,7 +92,7 @@ spec fn write_publication<Publish>(
 /// Read the publication's frame from the same journal used by cold startup.
 fn reread_owner_publication<R,H>(
     reader: &mut R, recovered: &crate::hosted_recovered_roots::Loaded<u64>,
-    publication: &crate::hosted_acknowledged_root::JournalCommit,
+    publication: &crate::hosted_acknowledged_root::JournalCommit, acknowledged_offset: u64,
     name: &[u8], scheme: crate::root_wire::Scheme, predecessor: crate::RootState,
     limit: u64, hash: H,
 ) -> (out: Result<crate::journal_transition::Record,crate::frame_repair::FrameError<R::Error>>)
@@ -102,7 +102,8 @@ fn reread_owner_publication<R,H>(
         old(reader).target() == publication.target@,
         recovered.journal@ == Some((old(reader).target(), old(reader).image())),
         recovered.end == old(reader).image().len(),
-        old(reader).position() == publication.offset,
+        old(reader).position() == acknowledged_offset,
+        acknowledged_offset == publication.offset,
         name.len() < u64::MAX,
         publication.payload@ == crate::journal_transition::wire(
             name@, scheme, Some(predecessor), publication.outcome.binding().0,
@@ -125,7 +126,7 @@ fn reread_owner_publication<R,H>(
         out matches Err(error) ==> error is Io,
 {
     let frame = crate::hosted_mount_reply::reread_mount_journal_frame(
-        reader, publication.offset, recovered.end, limit, hash,
+        reader, acknowledged_offset, recovered.end, limit, hash,
         Ghost((publication.offset, publication.payload@)),
     )?;
     Ok(crate::hosted_acknowledged_root::parse_written(
@@ -421,7 +422,7 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
         ));
     }
     let record = reread_owner_publication(
-        reader, recovered, journal, journal_name, scheme, predecessor, journal_limit, hash,
+        reader, recovered, journal, completed_offset, journal_name, scheme, predecessor, journal_limit, hash,
     ).ok()?;
     let journal_owner = crate::journal_history::principal(record.principal.as_slice(), decode, encode)?;
     assert(journal_owner == owner);

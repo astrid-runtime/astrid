@@ -164,7 +164,7 @@ def consumer_defects():
         Path("verification/hosted_owner_overwrite.rs"),
         lambda source: replace_once(
             source,
-            "reader, publication.offset, recovered.end, limit, hash,",
+            "reader, acknowledged_offset, recovered.end, limit, hash,",
             "reader, 0, recovered.end, limit, hash,",
         ),
     )
