@@ -17,7 +17,7 @@ test-support = []
 # store; this remains only so existing downstream feature selections compile.
 kv = []
 legacy-surrealkv = ["dep:surrealkv"]
-keychain = ["dep:keyring"]
+keychain = ["dep:keyring", "dep:secret-service"]
 full = ["kv", "legacy-surrealkv"]
 
 [dependencies]
@@ -31,7 +31,6 @@ fastcdc = { workspace = true }
 fastcdc-v4 = { workspace = true }
 hex = { workspace = true }
 lz4_flex = { workspace = true }
-keyring = { workspace = true, optional = true }
 parking_lot = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -63,6 +62,13 @@ harness = false
 [[bench]]
 name = "cache_membership"
 harness = false
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+keyring = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Keep Secret Service sessions encrypted with the Rust crypto backend.
+secret-service = { version = "6", features = ["crypto-rust"], optional = true }
 
 # Astrid's wasm-capable crates use getrandom 0.4 with its `wasm_js` backend.
 # surrealkv still pulls a separate getrandom 0.3 edge; its backend is configured
