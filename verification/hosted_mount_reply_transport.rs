@@ -168,4 +168,16 @@ pub(super) fn bound_credential_refusal_samples_deadline<R, Poll, Deny>(
 }
 
 
+fn callback_frame_prefix_round_trips(length: usize, limit: usize) -> (accepted: Option<usize>)
+    ensures accepted == if length <= limit && length as int <= u32::MAX as int {
+        Some(length)
+    } else { None },
+{
+    let Ok(prefix) = storage_callback::reply_frame_prefix(length, limit) else { return None; };
+    let accepted = storage_callback::request_frame_length(prefix, limit);
+    assert(storage_callback::frame_prefix(length as u32) == prefix@);
+    assert((length as u32) as usize == length);
+    accepted
+}
+
 }
