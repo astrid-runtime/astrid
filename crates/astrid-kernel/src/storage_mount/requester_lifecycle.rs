@@ -159,7 +159,7 @@ impl<'a> Issue<'a> {
         kernel: &Kernel,
         state: &Arc<StorageMountLeaseState>,
         start_listener: impl FnOnce(),
-    ) -> bool {
+    ) -> Result<(), &'static str> {
         #[cfg(test)]
         {
             let pause = self.issues.1.lock().unwrap().take();
@@ -177,18 +177,21 @@ impl<'a> Issue<'a> {
         self.publish(|| {
             let dashmap::mapref::entry::Entry::Vacant(slot) = kernel.storage_mounts.entry(id)
             else {
-                return false;
+                return Err("storage mount identity already allocated");
             };
             drop(slot.insert(Arc::clone(state)));
             start_listener();
-            true
+            Ok(())
         })
     }
 
-    fn publish(self, install: impl FnOnce() -> bool) -> bool {
+    fn publish(
+        self,
+        install: impl FnOnce() -> Result<(), &'static str>,
+    ) -> Result<(), &'static str> {
         let pending = self.issues.lock();
         if !matches!(pending.get(&self.id), Some(Some(_))) {
-            return false;
+            return Err("storage mount requester retired during issuance");
         }
         let published = install();
         drop(pending);
@@ -310,8 +313,12 @@ mod tests {
         .unwrap();
         retire_requester(&kernel, &renamed, Some(uid)).await;
         assert!(Issue::begin(&kernel, id, Requester::Registered(uid)).is_err());
-        assert!(!prepared.publish(|| panic!("retired issue published")));
-        assert!(other.publish(|| true));
+        assert!(
+            prepared
+                .publish(|| panic!("retired issue published"))
+                .is_err()
+        );
+        assert_eq!(other.publish(|| Ok(())), Ok(()));
         assert!(kernel.pending_mount_issues.lock().is_empty());
         let abandoned = Issue::begin(&kernel, id, Requester::Registered(uid)).unwrap();
         drop(abandoned);
@@ -350,9 +357,12 @@ mod tests {
                 .is_none()
         );
 
-        assert!(!issue.install(&kernel, &state, || {
-            panic!("occupied slot started the replacement listener");
-        }));
+        assert_eq!(
+            issue.install(&kernel, &state, || {
+                panic!("occupied slot started the replacement listener");
+            }),
+            Err("storage mount identity already allocated"),
+        );
         assert!(Arc::ptr_eq(
             kernel.storage_mounts.get(&lease.mount_id).unwrap().value(),
             &state,
