@@ -17,7 +17,7 @@ test-support = []
 # store; this remains only so existing downstream feature selections compile.
 kv = []
 legacy-surrealkv = ["dep:surrealkv"]
-keychain = ["dep:keyring", "dep:dbus", "dep:dbus-secret-service"]
+keychain = ["dep:keyring", "dep:secret-service"]
 full = ["kv", "legacy-surrealkv"]
 
 [dependencies]
@@ -67,9 +67,8 @@ harness = false
 keyring = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# Unify libdbus features so the build needs no system D-Bus headers.
-dbus = { version = "0.9", features = ["vendored"], optional = true }
-dbus-secret-service = { version = "4", features = ["crypto-rust"], optional = true }
+# Keep Secret Service sessions encrypted with the Rust crypto backend.
+secret-service = { version = "6", features = ["crypto-rust"], optional = true }
 
 # Astrid's wasm-capable crates use getrandom 0.4 with its `wasm_js` backend.
 # surrealkv still pulls a separate getrandom 0.3 edge; its backend is configured

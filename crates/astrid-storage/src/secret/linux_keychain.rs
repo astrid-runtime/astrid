@@ -1,7 +1,8 @@
 //! Linux Secret Service lookup with the credential attributes used by keyring v3.
 use std::collections::HashMap;
 
-use dbus_secret_service::{EncryptionType, Item, SecretService};
+use secret_service::EncryptionType;
+use secret_service::blocking::{Item, SecretService};
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum Error {
@@ -10,7 +11,7 @@ pub(super) enum Error {
     #[error("{0} matching credentials")]
     Ambiguous(usize),
     #[error("Secret Service: {0}")]
-    Platform(#[from] dbus_secret_service::Error),
+    Platform(#[from] secret_service::Error),
     #[error("stored password is not valid UTF-8")]
     Encoding,
 }
@@ -19,6 +20,8 @@ pub(super) struct Entry<'a> {
     service: &'a str,
     username: &'a str,
 }
+
+const SESSION_ENCRYPTION: EncryptionType = EncryptionType::Dh;
 
 impl<'a> Entry<'a> {
     pub(super) fn new(service: &'a str, username: &'a str) -> Self {
@@ -35,28 +38,28 @@ impl<'a> Entry<'a> {
         .collect()
     }
 
-    fn lookup<'s>(&self, session: &'s SecretService) -> Result<Item<'s>, Error> {
+    fn with_item<T>(
+        &self,
+        session: &SecretService<'_>,
+        use_item: impl FnOnce(Item<'_>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         let mut attributes = self.attributes();
         let found = session.search_items(attributes.clone())?;
         let mut items = found.unlocked;
         items.extend(found.locked);
         if items.is_empty() {
             attributes.remove("target");
-            // Preserve keyring's lookup for older items in the default collection.
+            // Older credentials were written without a target in the default collection.
             let default = session.get_default_collection()?;
-            return match default.search_items(attributes)?.as_slice() {
-                [] => Err(Error::NoEntry),
-                [item] => Self::unlock(Item::new(session, item.path.clone())),
-                items => Err(Error::Ambiguous(items.len())),
-            };
+            return use_item(Self::unique(default.search_items(attributes)?)?);
         }
-        Self::unique(items)
+        use_item(Self::unique(items)?)
     }
 
-    fn unique(mut items: Vec<Item<'_>>) -> Result<Item<'_>, Error> {
+    fn unique<T>(mut items: Vec<T>) -> Result<T, Error> {
         match items.len() {
             0 => Err(Error::NoEntry),
-            1 => Self::unlock(items.remove(0)),
+            1 => Ok(items.remove(0)),
             count => Err(Error::Ambiguous(count)),
         }
     }
@@ -69,9 +72,11 @@ impl<'a> Entry<'a> {
     }
 
     pub(super) fn set_password(&self, password: &str) -> Result<(), Error> {
-        let session = SecretService::connect(EncryptionType::Dh)?;
-        match self.lookup(&session) {
-            Ok(item) => item.set_secret(password.as_bytes(), "text/plain")?,
+        let session = SecretService::connect(SESSION_ENCRYPTION)?;
+        match self.with_item(&session, |item| {
+            Ok(Self::unlock(item)?.set_secret(password.as_bytes(), "text/plain")?)
+        }) {
+            Ok(()) => {},
             Err(Error::NoEntry) => {
                 let collection = session.get_default_collection()?;
                 if collection.is_locked()? {
@@ -94,12 +99,42 @@ impl<'a> Entry<'a> {
     }
 
     pub(super) fn get_password(&self) -> Result<String, Error> {
-        let session = SecretService::connect(EncryptionType::Dh)?;
-        String::from_utf8(self.lookup(&session)?.get_secret()?).map_err(|_| Error::Encoding)
+        let session = SecretService::connect(SESSION_ENCRYPTION)?;
+        self.with_item(&session, |item| {
+            String::from_utf8(Self::unlock(item)?.get_secret()?).map_err(|_| Error::Encoding)
+        })
     }
 
     pub(super) fn delete_credential(&self) -> Result<(), Error> {
-        let session = SecretService::connect(EncryptionType::Dh)?;
-        Ok(self.lookup(&session)?.delete()?)
+        let session = SecretService::connect(SESSION_ENCRYPTION)?;
+        self.with_item(&session, |item| Ok(Self::unlock(item)?.delete()?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keychain_sessions_require_encryption() {
+        assert!(matches!(SESSION_ENCRYPTION, EncryptionType::Dh));
+    }
+
+    #[test]
+    fn lookup_uses_existing_attributes_and_rejects_ambiguity() {
+        let entry = Entry::new("astrid:fixture", "fixture-key");
+        let attrs = entry.attributes();
+        assert_eq!(attrs["service"], "astrid:fixture");
+        assert_eq!(attrs["username"], "fixture-key");
+        assert_eq!(attrs["target"], "default");
+        assert!(matches!(
+            Entry::unique(Vec::<u8>::new()),
+            Err(Error::NoEntry)
+        ));
+        assert_eq!(Entry::unique(vec![3u8]).unwrap(), 3);
+        assert!(matches!(
+            Entry::unique(vec![1u8, 2]),
+            Err(Error::Ambiguous(2))
+        ));
     }
 }
