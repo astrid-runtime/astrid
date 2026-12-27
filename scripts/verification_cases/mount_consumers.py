@@ -7,8 +7,17 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "native owner write acknowledges a different request than the published write",
+        Path("verification/hosted_owner_overwrite.rs"),
+        lambda source: replace_once(
+            source,
+            "gate, lease, request, (request, Ok(commit)), request,",
+            "gate, lease, 0, (request, Ok(commit)), request,",
+        ),
+    )
+    yield (
         "native owner write publishes only the patch instead of the complete overwrite",
-        Path("verification/hosted_lease_model.rs"),
+        Path("verification/hosted_owner_overwrite.rs"),
         lambda source: replace_once(
             source,
             "            publish(target, prior, extent, at, stream)",
@@ -41,7 +50,7 @@ def consumer_defects():
             "            result.0 == backing,\n",
             "",
         ),
-        Path("verification/hosted_lease_model.rs"),
+        Path("verification/hosted_owner_overwrite.rs"),
     )
     yield (
         "queued mount worker loses the no-effect guarantee after fresh admission refuses",

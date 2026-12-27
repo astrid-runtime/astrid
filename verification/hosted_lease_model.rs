@@ -12,7 +12,6 @@ use crate::storage_filesystem::StorageFilesystemOperationV1;
 mod hosted_mount_publication;
 #[path = "hosted_owner_overwrite.rs"]
 mod hosted_owner_overwrite;
-use hosted_owner_overwrite::{overwrite_bytes, owner_overwrite_stream};
 
 verus! {
 
@@ -222,7 +221,7 @@ fn decoded_mount_effect_uses_issued_destination<L, T, B, Compare>(
 
 // The admission-selected effect reaches the worker only if its fresh permit
 // belongs to the original lease. The original callback permit stays retained.
-fn decoded_mount_path_runs_with_its_own_permit<T: Copy>(
+pub(super) fn decoded_mount_path_runs_with_its_own_permit<T: Copy>(
     request: u64, token: u64, expected: u64,
     lease: Destinations<u64, T, u64>, operation: StorageFilesystemOperationV1,
     live: bool, writable: bool, guard: Option<u64>, live_after_wait: bool,
@@ -268,92 +267,6 @@ fn decoded_mount_path_runs_with_its_own_permit<T: Copy>(
     )
 }
 
-/// A successful replacement acknowledgement is evidence of publication for
-/// the admitted principal, backing, path, prior object, and exact write bytes.
-fn selected_owner_write_publication<Publish>(
-    request: u64, token: u64, expected: u64,
-    issued: Destinations<u64, crate::mount_destination::Target<u64, u64, u64>, u64>,
-    operation: StorageFilesystemOperationV1,
-    live: bool, writable: bool, guard: Option<u64>, live_after_wait: bool,
-    retained: Option<u64>, fresh: Option<u64>,
-    held: crate::ObjectId, original: &[u8], budget: u64, publish: Publish,
-) -> (out: Option<Result<(crate::RootState, u64), u8>>)
-    where Publish: FnOnce(&(u64, u64, String, crate::ObjectId), u64, u64, u64, &[u8])
-        -> Result<crate::RootState, u8>,
-    requires
-        operation.canonical_paths(), !operation.publication_mutation(),
-        issued.parts().1 is OwnerRoot,
-        issued.parts().1->OwnerRoot_0 is Principal,
-        operation matches StorageFilesystemOperationV1::Write { path, offset, data } ==>
-            forall|length: u64, bytes: &[u8]|
-                0 < data@.len() <= budget && offset < original@.len()
-                && offset as int + data@.len() <= i64::MAX && original@.len() <= i64::MAX
-                && bytes@ == overwrite_bytes(original@, data@, offset as int)
-                && length == bytes@.len()
-                ==> #[trigger] publish.requires((
-                    &(issued.parts().1->OwnerRoot_0->Principal_0, issued.parts().2, path, held),
-                    original@.len() as u64, length, offset, bytes,
-                )),
-    ensures
-        out matches Some(Ok((root, length))) ==> {
-            &&& live && writable && token == expected && live_after_wait
-            &&& guard == Some(issued.parts().2)
-            &&& retained == Some(issued.parts().0) && fresh == Some(issued.parts().0)
-            &&& operation matches StorageFilesystemOperationV1::Write { path, offset, data }
-            &&& 0 < data@.len() <= budget && offset < original@.len()
-            &&& exists|bytes: &[u8]|
-                bytes@ == overwrite_bytes(original@, data@, offset as int)
-                && length == bytes@.len()
-                && #[trigger] publish.ensures((
-                    &(issued.parts().1->OwnerRoot_0->Principal_0, issued.parts().2, path, held),
-                    original@.len() as u64, length, offset, bytes,
-                ), Ok(root))
-        },
-{
-    use crate::mount_destination::{Target, Backend};
-    use crate::storage_subtree::Owner;
-    let (_, _, target, backing, effect, _) = decoded_mount_path_runs_with_its_own_permit(
-        request, token, expected, issued, operation, live, writable, guard,
-        live_after_wait, retained, fresh,
-    )?;
-    let (backing, backend) = target.backend_on(backing, effect);
-    let Backend::Filesystem(Target::OwnerRoot(Owner::Principal(owner)), effect) = backend
-        else { return None; };
-    let StorageFilesystemOperationV1::Write { path, offset, data } = effect
-        else { return None; };
-    let old = original.len() as u64;
-    if data.len() == 0 || data.len() as u64 > budget || offset >= old { return None; }
-    let (_, length) = storage_callback::write_extent(old, offset, data.len() as u64)?;
-    if offset.checked_add(data.len() as u64)? > usize::MAX as u64 { return None; }
-    let selected = (owner, backing, path, held);
-    let data_ref = data.as_slice();
-    let publication = storage_callback::publish_replacement(
-        &selected, (old, length, offset), data_ref, budget,
-        || -> (error: u8) ensures error == 1 { 1 },
-        |target: &(u64,u64,String,crate::ObjectId), prior: u64, extent: u64, at: u64, patch: &[u8]|
-            -> (result: Result<crate::RootState, u8>)
-            requires *target == selected, prior == old, extent == length, at == offset, patch@ == data@,
-                at as int + patch@.len() <= usize::MAX,
-            ensures exists|bytes: &[u8]|
-                bytes@ == overwrite_bytes(original@, patch@, at as int)
-                && extent == bytes@.len()
-                && #[trigger] publish.ensures((target, prior, extent, at, bytes), result),
-        {
-            let bytes = owner_overwrite_stream(original, patch, at as usize, 1);
-            let stream = bytes.as_slice();
-            proof {
-                reveal(overwrite_bytes);
-                assert(stream@.len() == extent);
-            }
-            publish(target, prior, extent, at, stream)
-        },
-    );
-    Some(storage_callback::acknowledge_write(publication, length,
-        |root: crate::RootState, extent: u64| -> (ack: (crate::RootState, u64))
-            ensures ack == (root, extent)
-        { (root, extent) },
-    ))
-}
 
 fn mount_operation_completion_updates_dirty_state(operation: StorageFilesystemOperationV1,
     succeeded: bool) -> (update: Option<bool>)

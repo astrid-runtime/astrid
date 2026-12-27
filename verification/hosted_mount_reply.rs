@@ -654,7 +654,7 @@ fn expired_mount_notice_flushes_only_if_fixed(
 }
 
 /// A committed receipt still needs a bound, live flush after the full frame.
-fn flush_committed_mount_reply(
+pub(super) fn flush_committed_mount_reply(
     gate:&crate::runtime_work_state::State, lease:u64, request:u64,
     row:(u64,Result<crate::commit_outcome::CommitOutcome,u64>), selected:u64,
     interrupted:bool, live_at_flush:bool, extent:u64, stale_message:&str,
