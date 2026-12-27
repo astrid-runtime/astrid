@@ -227,17 +227,13 @@ async fn acknowledge_owner_overwrite_and_revoke(
     let position = store.root_journal_end_for_test().unwrap();
     let (owner, previous) = owner_file_state(kernel);
     let length = u64::try_from(OVERWRITTEN_BYTES.len()).unwrap();
+    let overwrite = || StorageFilesystemOperationV1::Write {
+        path: FILE.to_owned(),
+        offset: 13,
+        data: b"write survived process exit".to_vec(),
+    };
     assert_eq!(
-        callback(
-            lease,
-            &lease.lease_token,
-            StorageFilesystemOperationV1::Write {
-                path: FILE.to_owned(),
-                offset: 13,
-                data: b"write survived process exit".to_vec(),
-            },
-        )
-        .await,
+        callback(lease, &lease.lease_token, overwrite(),).await,
         StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Written(length))
     );
     let (_, acknowledged) = owner_file_state(kernel);
@@ -248,6 +244,13 @@ async fn acknowledge_owner_overwrite_and_revoke(
             .unwrap(),
         "the acknowledged overwrite must publish this exact owner transition"
     );
+    let acknowledged_end = store.root_journal_end_for_test().unwrap();
+    assert_eq!(
+        callback(lease, &lease.lease_token, overwrite()).await,
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Written(length))
+    );
+    assert_eq!(owner_file_state(kernel).1, acknowledged);
+    assert_eq!(store.root_journal_end_for_test().unwrap(), acknowledged_end);
     std::fs::write(
         root.join("acknowledged-root"),
         encode_owner_root(acknowledged),
