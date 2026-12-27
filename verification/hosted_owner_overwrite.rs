@@ -137,8 +137,7 @@ struct OwnerRestart<'a> {
     retired: u128,
     retired_sequence: u64,
     system: u64,
-    watermark_root: crate::RootState,
-    recovered_watermark: &'a [u8],
+    watermark_point: Result<(Option<crate::RootState>, Option<Vec<u8>>), ()>,
     allocator_observed: (u64, u64),
     allocator_committed: Option<(u64, u64)>,
     next_sequence: u64,
@@ -161,21 +160,23 @@ struct OwnerRestart<'a> {
 }
 
 impl OwnerRestart<'_> {
-    spec fn reservation_succeeded(self) -> bool {
-        match crate::mount_watermark_codec::decoded_mount_watermark(self.recovered_watermark@) {
-            None => false,
-            Some(floor) => {
-                &&& floor.0 < (1u64 << 58)
-                &&& self.retired_sequence <= floor.1
-                &&& (((self.retired >> 80) << 10) | ((self.retired >> 66) & 0x3ff)) == floor.0 as u128
-                &&& self.allocator_observed.0 == floor.0
-                &&& self.allocator_observed.1 >= floor.1
-                &&& self.allocator_committed == Some((floor.0, self.next_sequence))
-                &&& self.next_sequence as int == self.allocator_observed.1 as int + 1
-                &&& (((self.replacement >> 80) << 10) | ((self.replacement >> 66) & 0x3ff))
-                    == floor.0 as u128
-            },
-        }
+    spec fn reservation_succeeded(self, system_root: Option<crate::RootState>) -> bool {
+        self.watermark_point matches Ok((Some(root), Some(bytes)))
+            && system_root == Some(root)
+            && (crate::mount_watermark_codec::decoded_mount_watermark(bytes@) matches Some(floor)
+                && self.confirms_reservation(floor))
+    }
+
+    spec fn confirms_reservation(self, floor: (u64, u64)) -> bool {
+        &&& floor.0 < (1u64 << 58)
+        &&& self.retired_sequence <= floor.1
+        &&& (((self.retired >> 80) << 10) | ((self.retired >> 66) & 0x3ff)) == floor.0 as u128
+        &&& self.allocator_observed.0 == floor.0
+        &&& self.allocator_observed.1 >= floor.1
+        &&& self.allocator_committed == Some((floor.0, self.next_sequence))
+        &&& self.next_sequence as int == self.allocator_observed.1 as int + 1
+        &&& (((self.replacement >> 80) << 10) | ((self.replacement >> 66) & 0x3ff))
+            == floor.0 as u128
     }
 
     // For a principal mounting its own OwnerRoot with write access, the
@@ -311,8 +312,7 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
                 && caller@ == issued.parts().1.1@
                 && restart.retirement_succeeded(issued.parts().0)
                 && restart.replacement_permitted()
-                && restart.reservation_succeeded()
-                && recovered.roots@.get(restart.system) == Some(restart.watermark_root)
+                && restart.reservation_succeeded(recovered.roots@.get(restart.system))
                 && (replay matches Some(decision) && decision is AlreadyPublished))
             &&& admissions matches Some((old, new)) ==> {
                 &&& old is Unauthorized
@@ -434,7 +434,7 @@ fn authorize_replacement_after_owner_recovery(
         out.is_some() == (retirement.parts() == (true, 0usize)
             && connections.parts() == (true, 0usize) && caller@ == requester@
             && restart.retirement_succeeded(lease) && restart.replacement_permitted()
-            && restart.reservation_succeeded() && system_root == Some(restart.watermark_root)),
+            && restart.reservation_succeeded(system_root)),
         out matches Some((old, new)) ==> {
             &&& old is Unauthorized
             &&& new matches crate::storage_callback::Admission::Accepted(grant)
@@ -459,10 +459,30 @@ fn authorize_replacement_after_owner_recovery(
     {
         return None;
     }
-    let (_, row) = crate::mount_watermark_codec::require_recovered_root(
-        system_root, (Some(restart.watermark_root), Some(restart.recovered_watermark)), (),
-    ).ok()?;
-    let floor = crate::mount_watermark_codec::read_mount_watermark_bytes(row?)?;
+    let ghost evidence = restart.watermark_point;
+    let decode = |row: Option<Vec<u8>>| -> (result: Result<Option<(u64, u64)>, ()>)
+        ensures result == match row {
+            None => Ok(None),
+            Some(bytes) => match crate::mount_watermark_codec::decoded_mount_watermark(bytes@) {
+                Some(value) => Ok(Some(value)),
+                None => Err(()),
+            },
+        },
+    {
+        match row {
+            Some(bytes) => match crate::mount_watermark_codec::read_mount_watermark_bytes(bytes.as_slice()) {
+                Some(value) => Ok(Some(value)),
+                None => Err(()),
+            },
+            None => Ok(None),
+        }
+    };
+    let point = crate::mount_watermark_codec::admit_startup_watermark(
+        system_root, restart.watermark_point, (), (), decode,
+    );
+    assert(evidence == restart.watermark_point);
+    let (_, floor) = point.ok()?;
+    let floor = floor?;
     if floor.1 < restart.retired_sequence
         || (((retired >> 80) << 10) | ((retired >> 66) & 0x3ff)) != floor.0 as u128
         || !crate::mount_watermark_codec::mount_watermark_covers(floor, restart.allocator_observed)

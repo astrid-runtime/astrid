@@ -11,8 +11,8 @@ def consumer_defects():
         Path("verification/hosted_owner_overwrite.rs"),
         lambda source: replace_once(
             source,
-            "system_root, (Some(restart.watermark_root), Some(restart.recovered_watermark)), (),",
-            "Some(restart.watermark_root), (Some(restart.watermark_root), Some(restart.recovered_watermark)), (),",
+            "system_root, restart.watermark_point, (), (), decode,",
+            "match &restart.watermark_point { Ok((root, _)) => *root, Err(()) => None }, restart.watermark_point, (), (), decode,",
         ),
     )
     yield (
