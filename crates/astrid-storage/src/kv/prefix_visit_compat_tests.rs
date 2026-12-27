@@ -98,12 +98,13 @@ async fn default_prefix_page_is_bounded_and_resumes_exclusively() {
     assert_eq!(page, ["link/é"]);
 
     for (after, limit) in [(Some("link/é"), 1), (None, 0)] {
-        assert!(
+        assert_eq!(
             SnapshotBackend
                 .list_keys_with_prefix_page("test", "link/", after, limit)
                 .await
                 .unwrap()
-                .is_empty()
+                .len(),
+            0
         );
     }
 }

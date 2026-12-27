@@ -542,7 +542,7 @@ pub(super) fn clear_on_return(state: &mut HostState, reset_resources: bool) {
         let local_streams = state.local_net_stream_count.swap(0, Ordering::AcqRel);
         state.net_stream_count = 0;
         if local_streams != 0 {
-            let decremented = state.capsule_net_stream_count.fetch_update(
+            let decremented = state.capsule_net_stream_count.try_update(
                 Ordering::AcqRel,
                 Ordering::Acquire,
                 |count| count.checked_sub(local_streams),

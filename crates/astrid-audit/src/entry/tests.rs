@@ -345,6 +345,6 @@ fn new_actions_round_trip_and_describe() {
         let json = serde_json::to_string(&action).unwrap();
         let parsed: AuditAction = serde_json::from_str(&json).unwrap();
         assert_eq!(serde_json::to_string(&parsed).unwrap(), json);
-        assert!(!action.description().is_empty());
+        assert_ne!(action.description(), "");
     }
 }

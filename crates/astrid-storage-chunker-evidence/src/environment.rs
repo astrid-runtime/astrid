@@ -82,11 +82,11 @@ mod tests {
     #[test]
     fn compiled_environment_is_explicit() {
         let environment = current();
-        assert!(!environment.operating_system.is_empty());
-        assert!(!environment.architecture.is_empty());
-        assert!(!environment.host_triple.is_empty());
-        assert!(!environment.target_triple.is_empty());
-        assert!(!environment.rustc.is_empty());
-        assert!(!environment.build_profile.is_empty());
+        assert_ne!(environment.operating_system, "");
+        assert_ne!(environment.architecture, "");
+        assert_ne!(environment.host_triple, "");
+        assert_ne!(environment.target_triple, "");
+        assert_ne!(environment.rustc, "");
+        assert_ne!(environment.build_profile, "");
     }
 }

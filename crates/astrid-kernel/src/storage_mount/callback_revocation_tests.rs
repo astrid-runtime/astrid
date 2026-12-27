@@ -366,7 +366,7 @@ async fn mount_reply_stops_writing_after_expiry_or_revocation() {
         drop(writer);
         let mut body = Vec::new();
         reader.read_to_end(&mut body).await.unwrap();
-        assert!(body.is_empty());
+        assert_eq!(body.len(), 0);
         revoke_lease_if_present(&kernel, &caller, false, lease.mount_id)
             .await
             .unwrap();
@@ -502,7 +502,7 @@ async fn expiry_allows_only_the_fixed_stale_notice_until_sealed() {
         .await
         .unwrap_err();
         assert_eq!(failure.kind(), io::ErrorKind::PermissionDenied);
-        assert!(arbitrary.is_empty());
+        assert_eq!(arbitrary.len(), 0);
 
         let mut fixed = Vec::new();
         write_response(
@@ -541,7 +541,7 @@ async fn expiry_allows_only_the_fixed_stale_notice_until_sealed() {
     .await
     .unwrap_err();
     assert_eq!(failure.kind(), io::ErrorKind::PermissionDenied);
-    assert!(sealed.is_empty());
+    assert_eq!(sealed.len(), 0);
     revoke_lease_if_present(&kernel, &caller, false, lease.mount_id)
         .await
         .unwrap();

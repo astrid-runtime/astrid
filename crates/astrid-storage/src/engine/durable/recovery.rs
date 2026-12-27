@@ -460,14 +460,14 @@ impl super::recovery_barrier::Files for CanonicalFiles<'_> {
         use super::recovery_barrier::Target;
         let (file, replay_label, recovery_label, point, injected) = match target {
             Target::Arena => (
-                &mut self.arena,
+                &mut *self.arena,
                 "flush WAL-replayed object arena",
                 "flush recovered object arena",
                 FaultPoint::BeforeInProcessRecoveryArenaFlush,
                 "injected recovery arena-flush I/O failure",
             ),
             Target::Roots => (
-                &mut self.roots,
+                &mut *self.roots,
                 "flush WAL-replayed root journal",
                 "flush recovered root journal",
                 FaultPoint::BeforeInProcessRecoveryRootFlush,

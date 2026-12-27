@@ -210,7 +210,7 @@ mod tests {
         // A still-owned reservation commits by deleting exactly that value.
         assert!(store.reserve_if_unchanged(&replacement).await.unwrap());
         assert!(store.consume_reservation(&replacement).await.unwrap());
-        assert!(store.list().await.unwrap().is_empty());
+        assert_eq!(store.list().await.unwrap().len(), 0);
     }
 
     #[tokio::test]
@@ -330,12 +330,13 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert!(
+        assert_eq!(
             backend
                 .list_keys(super::super::SYSTEM_KV_NAMESPACE)
                 .await
                 .unwrap()
-                .is_empty()
+                .len(),
+            0
         );
 
         fs::remove_file(&path).unwrap();
@@ -347,12 +348,13 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert!(
+        assert_eq!(
             backend
                 .list_keys(super::super::SYSTEM_KV_NAMESPACE)
                 .await
                 .unwrap()
-                .is_empty()
+                .len(),
+            0
         );
 
         fs::remove_file(&path).unwrap();
@@ -363,12 +365,13 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert!(
+        assert_eq!(
             backend
                 .list_keys(super::super::SYSTEM_KV_NAMESPACE)
                 .await
                 .unwrap()
-                .is_empty()
+                .len(),
+            0
         );
     }
 }

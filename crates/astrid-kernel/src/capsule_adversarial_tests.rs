@@ -524,10 +524,11 @@ async fn durable_activation_remains_principal_scoped_after_upgrade() {
             )
             .unwrap()
     );
-    assert!(
+    assert_eq!(
         kernel
             .durable_principal_capsule_paths(&principal_a, None)
-            .is_empty()
+            .len(),
+        0
     );
     let after_removal_b = store
         .capsules()
@@ -566,7 +567,7 @@ async fn fresh_discovery_preserves_admitted_owner_after_alias_reassignment() {
         .ensure_principal_loaded_for_owner(&alias, Some(a_uid))
         .await;
     let wrong_paths = kernel.durable_principal_capsule_paths(&alias, Some(a_uid));
-    assert!(wrong_paths.is_empty());
+    assert_eq!(wrong_paths.len(), 0);
     let error = kernel
         .load_capsule_for_owner(b_paths[0].clone(), &alias, Some(a_uid))
         .await
@@ -686,10 +687,11 @@ async fn purged_removal_erases_only_the_callers_capsule_kv_and_is_retryable() {
         Some(b"keep-peer".to_vec())
     );
 
-    assert!(
+    assert_eq!(
         kernel
             .durable_principal_capsule_paths(&principal, None)
-            .is_empty()
+            .len(),
+        0
     );
 }
 

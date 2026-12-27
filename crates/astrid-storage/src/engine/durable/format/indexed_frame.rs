@@ -211,7 +211,7 @@ pub(super) fn ordered(rows:&[Row]) -> (sorted:Vec<Row>)
         assert(entries@ =~= rows@.take(entries.len() as int));
     }
     assert(entries@ =~= rows@);
-    entries.as_mut_slice().sort_unstable_by_key(offset);
+    entries.sort_unstable_by_key(offset);
     proof {
         assert(entries@.to_multiset() == rows@.to_multiset());
         rows@.to_multiset_ensures();

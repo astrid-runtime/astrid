@@ -76,6 +76,7 @@ fn hash_and_write<S:StreamOutput>(sink:&mut S,bytes:&[u8])
 }
 
 /// Read exactly the next bounded logical interval and advance only on success.
+#[allow(clippy::question_mark, reason = "Verus uses the explicit Result branch facts")]
 pub(in super::super) fn read_next<E,F>(offset:&mut u64,end:u64,capacity:usize,read:F)
     -> (out:Result<usize,E>)
     where F:FnOnce(u64,usize)->Result<(),E>,

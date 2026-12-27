@@ -91,7 +91,7 @@ impl<P> OpenFile<P> {
             final(self).can_write() == old(self).can_write(),
             final(self).changed() == old(self).changed(),
     {
-        let (_, remaining) = self.bytes.as_slice().split_at(self.offset);
+        let (_, remaining) = self.bytes.split_at(self.offset);
         let mut bytes = Vec::with_capacity(remaining.len());
         bytes.extend_from_slice(remaining);
         self.offset = self.bytes.len();
@@ -126,7 +126,7 @@ impl<P> OpenFile<P> {
             other => return other,
         };
         if end > self.bytes.len() { self.bytes.resize(end, 0); }
-        let (_, tail) = self.bytes.as_mut_slice().split_at_mut(self.offset);
+        let (_, tail) = self.bytes.split_at_mut(self.offset);
         let (destination, _) = tail.split_at_mut(content.len());
         destination.copy_from_slice(content);
         self.offset = end;

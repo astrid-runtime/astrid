@@ -406,6 +406,10 @@ struct RecordingExtensionMetadataSource {
 }
 
 impl ExtensionMetadataSource for RecordingExtensionMetadataSource {
+    #[allow(
+        clippy::unused_async_trait_impl,
+        reason = "keep the implementation deferred until the trait future is polled"
+    )]
     async fn download(&self, url: &str, _limit: usize, _label: &str) -> anyhow::Result<Vec<u8>> {
         self.downloads.lock().unwrap().push(url.to_owned());
         if url.ends_with(".sigstore.json") {

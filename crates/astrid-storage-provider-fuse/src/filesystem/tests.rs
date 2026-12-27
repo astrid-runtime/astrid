@@ -132,7 +132,9 @@ fn fake_operation(
                 return Err(failure_detail("not-found", "file does not exist"));
             };
             let start = usize::try_from(offset).unwrap_or(data.len());
-            let end = start.saturating_add(usize::try_from(length).unwrap_or(0));
+            let end = start
+                .saturating_add(usize::try_from(length).unwrap_or(0))
+                .min(data.len());
             let bytes = data.get(start..end).unwrap_or(&[]).to_vec();
             Ok(StorageFilesystemSuccessV1::Data(bytes))
         },

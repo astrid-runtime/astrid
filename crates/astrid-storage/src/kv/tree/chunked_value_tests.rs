@@ -205,7 +205,7 @@ async fn checkpoint_reuses_unchanged_chunked_values() {
     assert!(store.checkpoint_for_test("alice".to_owned()).unwrap());
     assert_eq!(store.get(namespace, "large").await.unwrap(), None);
     assert_eq!(store.get(namespace, "updated").await.unwrap(), None);
-    assert!(store.list_keys(namespace).await.unwrap().is_empty());
+    assert_eq!(store.list_keys(namespace).await.unwrap().len(), 0);
     store.close().await.unwrap();
 }
 
@@ -388,7 +388,7 @@ fn acknowledged_identity_link_and_unlink_survive_abrupt_exit() {
     runtime.block_on(async {
         let store = open_durable_identity(temp.path());
         assert!(store.resolve("Matrix", "same-id").await.unwrap().is_none());
-        assert!(store.list_links(subject).await.unwrap().is_empty());
+        assert_eq!(store.list_links(subject).await.unwrap().len(), 0);
         assert!(store.get_user(subject).await.unwrap().is_some());
         let other = store
             .get_user_by_name("other subject")

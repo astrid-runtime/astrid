@@ -1,4 +1,4 @@
-use std::io::{Seek as _, SeekFrom, Write as _};
+use std::io::SeekFrom;
 
 use super::runtime_tests::*;
 use super::store_open_volume_tests::install_legacy_catalog_fixtures;
@@ -236,7 +236,7 @@ async fn native_stage_acknowledges_before_ingest_and_publishes_on_a_blocking_wor
             .any(|(_, record)| record.kind() == ObjectKind::Chunk),
         "archival snapshots must materialize canonical chunk records"
     );
-    assert!(store.staging().ready().unwrap().is_empty());
+    assert_eq!(store.staging().ready().unwrap().len(), 0);
     drop(store);
 
     let reopened = open_runtime_principal_store(&home, unlimited_quota())
@@ -279,7 +279,7 @@ async fn native_staging_batch_publishes_one_atomic_root_and_reaps_together() {
 
     assert_eq!(outcome.principal_root().generation, RootGeneration::INITIAL);
     assert_eq!(outcome.entries().len(), values.len());
-    assert!(store.staging().ready().unwrap().is_empty());
+    assert_eq!(store.staging().ready().unwrap().len(), 0);
     for (name, value) in values {
         assert_eq!(
             store
@@ -401,7 +401,7 @@ async fn staged_publication_retries_after_root_commit_before_cleanup() {
         0,
         "retry must not count immutable objects admitted by the first publication"
     );
-    assert!(store.staging().ready().unwrap().is_empty());
+    assert_eq!(store.staging().ready().unwrap().len(), 0);
 }
 
 #[tokio::test]

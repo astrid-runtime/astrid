@@ -45,7 +45,7 @@ pub(crate) fn batch_install_budget_exhausted(error: &anyhow::Error) -> bool {
 
 fn reserve_batch_install_request() -> bool {
     BATCH_INSTALL_REQUESTS
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
             (count < MAX_BATCH_INSTALL_REQUESTS)
                 .then(|| count.checked_add(1))
                 .flatten()

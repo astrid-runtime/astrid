@@ -179,7 +179,7 @@ async fn queued_revocation_cannot_remove_a_new_registration_of_the_same_key() {
         }
     ));
     assert!(!previous.is_retired());
-    assert!(load(&kernel, &target).auth.public_keys.is_empty());
+    assert_eq!(load(&kernel, &target).auth.public_keys.len(), 0);
 }
 
 #[tokio::test]
@@ -474,7 +474,7 @@ async fn confirmed_revocation_identifies_the_calling_registration() {
             retired_calling_device: true,
         } if key_id == key
     ));
-    assert!(load(&kernel, &caller).auth.public_keys.is_empty());
+    assert_eq!(load(&kernel, &caller).auth.public_keys.len(), 0);
 }
 
 async fn stage_activation(

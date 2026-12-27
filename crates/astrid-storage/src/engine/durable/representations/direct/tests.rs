@@ -74,7 +74,7 @@ fn direct_publication_reuses_authenticated_node_identities() {
             "a successful append must retain its closed-subtree proof"
         );
     }
-    assert!(extra_frames.is_empty());
+    assert_eq!(extra_frames.len(), 0);
     assert_eq!(
         encodings,
         identifies + evidence.appended_map_nodes.len(),

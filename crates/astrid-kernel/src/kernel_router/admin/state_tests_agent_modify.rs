@@ -224,7 +224,7 @@ async fn agent_modify_rejects_a_different_delta_or_a_rebound_target() {
         matches!(stale, AdminResponseBody::Error(error) if error.contains("target binding changed"))
     );
     let profile = PrincipalProfile::load_required(&kernel.astrid_home, &target).unwrap();
-    assert!(profile.groups.is_empty());
+    assert_eq!(profile.groups.len(), 0);
 
     let fresh = request_authorization::authorize_admin_request(&kernel, &context, &kind)
         .await

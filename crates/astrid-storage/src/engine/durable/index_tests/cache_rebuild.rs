@@ -99,7 +99,7 @@ impl Fixture {
             let mut original = Vec::new();
             std::io::Read::read_to_end(&mut reader, &mut original).unwrap();
             let current = std::fs::read(self.directory.path().join(INDEX_FILE)).unwrap();
-            assert!(!current.is_empty());
+            assert_ne!(current.len(), 0);
             assert_eq!(
                 original, current,
                 "empty-cache repair replaced the live file"

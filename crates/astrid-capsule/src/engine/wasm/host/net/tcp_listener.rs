@@ -187,7 +187,7 @@ impl TcpListenerReadiness {
         let update =
             pending
                 .stream_count
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
                     super::reservation::reserve(count, MAX_ACTIVE_STREAMS)
                 });
         *slot = super::reservation::reserve_readiness(

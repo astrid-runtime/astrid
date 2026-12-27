@@ -565,15 +565,15 @@ This proof assumes the media and hash adapters implement their contracts.
 This ordering relies on a successful host flush persisting the record prefix;
 the filesystem and device refinement remains open.
 
-The pinned Rust 1.95.0 implementation of `File::sync_all` calls
+The pinned Rust 1.101.0 implementation of `File::sync_all` calls
 `F_FULLFSYNC` on macOS, `fsync` on Linux, and `FlushFileBuffers` on
 Windows. On macOS the operation requests a drive-cache flush. On Linux
 the file barrier includes file metadata, and directory publication has
 its own barrier. On Windows the hosted swap path separately flushes the
 published file handle. The file-flush API documentation by itself does
 not establish persistence of that namespace change.
-[Rust Unix implementation](https://github.com/rust-lang/rust/blob/59807616e1fa2540724bfbac14d7976d7e4a3860/library/std/src/sys/fs/unix.rs#L1293-L1303)
-[Rust Windows implementation](https://github.com/rust-lang/rust/blob/59807616e1fa2540724bfbac14d7976d7e4a3860/library/std/src/sys/fs/windows.rs#L377-L384)
+[Rust Unix implementation](https://github.com/rust-lang/rust/blob/1.101.0/library/std/src/sys/fs/unix.rs#L1268-L1279)
+[Rust Windows implementation](https://github.com/rust-lang/rust/blob/1.101.0/library/std/src/sys/fs/windows.rs#L394-L401)
 [Apple cache-flush semantics](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/fsync.2.html)
 [Linux file and directory flush semantics](https://man7.org/linux/man-pages/man2/fsync.2.html)
 [Windows file flush semantics](https://learn.microsoft.com/en-us/windows/win32/fileio/flushing-system-buffered-i-o-data-to-disk)

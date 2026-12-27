@@ -106,7 +106,7 @@ async fn cancelled_final_projection_teardown_leaves_the_selected_row_retryable()
                     &key,
                     &projection,
                     |selected| {
-                        selected.refs.fetch_update(
+                        selected.refs.try_update(
                             Ordering::AcqRel,
                             Ordering::Acquire,
                             projection_release::decrement_refs,
@@ -171,7 +171,7 @@ async fn cancelled_eviction_wait_marks_only_the_original_projection() {
         &key,
         &original,
         |selected| {
-            selected.refs.fetch_update(
+            selected.refs.try_update(
                 Ordering::AcqRel,
                 Ordering::Acquire,
                 projection_release::decrement_refs,

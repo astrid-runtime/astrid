@@ -411,7 +411,6 @@ impl Version {
         )?;
         let elapsed = started.elapsed();
         let output = outputs
-            .as_slice()
             .first()
             .filter(|_| outputs.len() == 1)
             .ok_or_else(|| anyhow::anyhow!("bottom-k pass emitted an unexpected output count"))?

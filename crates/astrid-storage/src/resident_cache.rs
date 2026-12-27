@@ -169,7 +169,7 @@ mod tests {
             ObjectCacheCapacity::Disabled
         );
         assert!(cache.inner.logical.lock().is_empty());
-        assert!(authority.snapshot().logical_leases.is_empty());
+        assert_eq!(authority.snapshot().logical_leases.len(), 0);
     }
 
     #[test]
@@ -188,7 +188,7 @@ mod tests {
         PrincipalObjectCacheBudget::release_unused_all(&cache, &BTreeMap::new());
 
         assert!(cache.inner.logical.lock().is_empty());
-        assert!(authority.snapshot().logical_leases.is_empty());
+        assert_eq!(authority.snapshot().logical_leases.len(), 0);
         authority.remove_principal(&owner).unwrap();
     }
 }

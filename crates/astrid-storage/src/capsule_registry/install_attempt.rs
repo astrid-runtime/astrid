@@ -294,8 +294,9 @@ fn validate_custody(
 }
 
 fn exact_files(files: &[Option<CatalogObservation>], expected: &[u8], count: usize) -> bool {
-    let mut expected = expected.chunks_exact(DIGEST_SIZE);
-    if expected.len() != count || !expected.remainder().is_empty() {
+    let (digests, remainder) = expected.as_chunks::<DIGEST_SIZE>();
+    let mut expected = digests.iter();
+    if expected.len() != count || !remainder.is_empty() {
         return false;
     }
     files.iter().all(|file| match (expected.next(), file) {

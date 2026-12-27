@@ -579,7 +579,7 @@ impl DeviceSession {
     ///
     /// The original session stays with the caller. `DeviceSessions::retire`
     /// finishes only after that session and this future have both been dropped.
-    #[must_use]
+    #[must_use = "the retirement watch must be polled to observe retirement"]
     pub fn watch_retired(&self) -> Pin<Box<dyn Future<Output = ()> + Send>> {
         let mut signal = self.signal.retirement.clone();
         Box::pin(async move {

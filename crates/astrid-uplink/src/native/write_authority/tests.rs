@@ -155,7 +155,7 @@ async fn revoked_frame_leaves_only_the_accepted_prefix() {
     }
     let mut remainder = Vec::new();
     peer.read_to_end(&mut remainder).await.unwrap();
-    assert!(remainder.is_empty());
+    assert_eq!(remainder.len(), 0);
 }
 
 #[test]

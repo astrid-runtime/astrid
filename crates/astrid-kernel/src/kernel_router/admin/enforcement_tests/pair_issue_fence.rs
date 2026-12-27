@@ -83,5 +83,5 @@ async fn queued_pair_issue_denies_a_caller_whose_retirement_began_while_waiting(
         kernel.principal_store.as_ref().unwrap().kv(),
     )
     .unwrap();
-    assert!(store.list().await.unwrap().is_empty());
+    assert_eq!(store.list().await.unwrap().len(), 0);
 }

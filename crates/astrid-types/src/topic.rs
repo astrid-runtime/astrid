@@ -488,8 +488,8 @@ mod tests {
     #[test]
     fn partial_eq_against_str() {
         let topic = Topic::elicit_request();
-        assert!(topic == "astrid.v1.elicit");
-        assert!("astrid.v1.elicit" == topic);
+        assert_eq!(topic, "astrid.v1.elicit");
+        assert_eq!("astrid.v1.elicit", topic);
         assert!(topic != "astrid.v1.approval");
     }
 }

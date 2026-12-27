@@ -69,13 +69,9 @@ fn has_partial_unsentinelled_projection(home: &AstridHome) -> io::Result<bool> {
         home.ensure()?;
         return Ok(false);
     }
-    if entries
+    Ok(entries
         .iter()
-        .any(|entry| entry.file_name() != "astrid.volume")
-    {
-        return Ok(true);
-    }
-    Ok(false)
+        .any(|entry| entry.file_name() != "astrid.volume"))
 }
 
 pub(crate) fn validate_recovery(

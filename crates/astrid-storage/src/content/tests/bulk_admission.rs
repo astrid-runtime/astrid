@@ -212,7 +212,7 @@ fn parallel_appender_failure_publishes_no_root() {
             if detail == "injected bulk appender failure"
     ));
     assert_eq!(engine.inner.root(&owner), None);
-    assert!(store.list(&owner).unwrap().is_empty());
+    assert_eq!(store.list(&owner).unwrap().len(), 0);
 }
 
 #[test]
@@ -249,7 +249,7 @@ fn parallel_source_failure_cancels_without_publishing_or_deadlocking() {
 
     assert!(matches!(error, PrincipalContentError::ContentSource(_)));
     assert_eq!(engine.root(&owner), None);
-    assert!(store.list(&owner).unwrap().is_empty());
+    assert_eq!(store.list(&owner).unwrap().len(), 0);
 }
 
 #[test]

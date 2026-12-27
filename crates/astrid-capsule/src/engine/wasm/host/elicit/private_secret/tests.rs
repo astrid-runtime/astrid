@@ -718,7 +718,7 @@ async fn hosted_answer_release_requires_scope_after_the_reply_arrives() {
             assert_eq!(stamp.fingerprint, Some(expected_key.as_str()));
             assert_eq!(stamp.registration, registration);
             if remaining
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
                 .is_ok()
             {
                 release();

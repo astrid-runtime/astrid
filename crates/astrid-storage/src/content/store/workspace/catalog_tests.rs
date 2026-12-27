@@ -38,7 +38,7 @@ fn workspace_file_rename_resolves_pending_catalog_nodes() {
             name.as_bytes()
         );
     }
-    assert!(content.list_prefix(&owner, "").unwrap().is_empty());
+    assert_eq!(content.list_prefix(&owner, "").unwrap().len(), 0);
     fs.promote().unwrap();
     assert_eq!(
         content

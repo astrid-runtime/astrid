@@ -742,15 +742,15 @@ async fn anchoring_reads_skip_the_success_row_but_failures_and_denials_are_recor
         .await;
         assert_eq!(page["status"], "AuditExport", "{page}");
     }
-    assert!(
-        admin_rows(&kernel, &admin, "admin.audit.heads")
-            .await
-            .is_empty()
+    assert_eq!(
+        admin_rows(&kernel, &admin, "admin.audit.heads").await.len(),
+        0
     );
-    assert!(
+    assert_eq!(
         admin_rows(&kernel, &admin, "admin.audit.export")
             .await
-            .is_empty()
+            .len(),
+        0
     );
 
     // An authorized read that its handler rejects is recorded as a failure.

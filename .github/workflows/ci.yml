@@ -60,7 +60,6 @@ on:
       - '.github/workflows/ci.yml'
       - '.github/workflows/native-storage-certification.yml'
       - '.github/workflows/release.yml'
-  # Required build/test checks must also run for stacked and docs-only PRs.
   pull_request:
 permissions:
   contents: read
@@ -114,7 +113,6 @@ jobs:
         if: matrix.libc == 'gnu'
         env:
           TARGET: ${{ matrix.target }}
-          # Keep this digest synchronized with release.yml.
           RUST_BUILD_IMAGE: docker.io/library/rust@sha256:646e8ceea789b00c5cfa339816a3ed44940dbf1651dc167b78f3c0aefcae0025
         run: |
           SOURCE_SHA=$(git rev-parse --short=12 HEAD)
@@ -126,6 +124,7 @@ jobs:
             --workdir /workspace \
             "$RUST_BUILD_IMAGE" \
             bash -ceu '
+              rustup toolchain install 1.101.0 --profile minimal
               packages=(cmake)
               if [[ "$TARGET" == aarch64-unknown-linux-gnu ]]; then
                 rustup target add "$TARGET"
@@ -162,7 +161,6 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
           PLATFORM: ${{ matrix.platform }}
-          # Platform manifest from the official Rust 1.95.0 Alpine 3.23 image.
           RUST_BUILD_IMAGE: ${{ matrix.image }}
         run: |
           SOURCE_SHA=$(git rev-parse --short=12 HEAD)
@@ -175,6 +173,7 @@ jobs:
             --workdir /workspace \
             "$RUST_BUILD_IMAGE" \
             sh -ceu '
+              rustup toolchain install 1.101.0 --profile minimal
               apk add --no-cache binutils build-base cmake git perl pkgconf python3
               git config --global --add safe.directory /workspace
               [ "$(git rev-parse --short=12 HEAD)" = "$SOURCE_SHA" ]
@@ -233,7 +232,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
-          toolchain: "1.95.0"
+          toolchain: "1.101.0"
 
       - name: Cache Rust artifacts
         uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae # v2
@@ -270,7 +269,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
-          toolchain: "1.95.0"
+          toolchain: "1.101.0"
 
       - name: Install and require native FUSE support
         run: |
@@ -312,7 +311,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
-          toolchain: "1.95"
+          toolchain: "1.101.0"
 
       - name: Cache Rust artifacts
         uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae # v2
@@ -342,7 +341,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
-          toolchain: "1.95.0"
+          toolchain: "1.101.0"
           targets: wasm32-unknown-unknown
 
       - name: Cache Rust artifacts
@@ -378,7 +377,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
-          toolchain: "1.95"
+          toolchain: "1.101.0"
           targets: ${{ matrix.target }}
 
       - name: Cache Rust artifacts
@@ -586,7 +585,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
-          toolchain: "1.95"
+          toolchain: "1.101.0"
           components: rustfmt
 
       - name: Run cargo fmt
@@ -608,7 +607,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
-          toolchain: "1.95"
+          toolchain: "1.101.0"
           components: clippy
 
       - name: Cache Rust artifacts
@@ -649,7 +648,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
-          toolchain: "1.95"
+          toolchain: "1.101.0"
           targets: wasm32-unknown-unknown
 
       - name: Cache Rust artifacts
@@ -736,10 +735,10 @@ jobs:
           cache-on-failure: true
 
       - name: Check MSRV compiles
-        run: cargo check --workspace --locked
+        run: cargo +1.95 check --workspace --locked
 
   api-compatibility:
-    # Keep this check name stable for branch-protection compatibility.
+    # Keep this check name stable for branch protection.
     name: Public API compatibility
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -761,7 +760,7 @@ jobs:
         run: |
           git diff --name-only "$BASE_SHA"...HEAD | tee changed-files.txt
 
-          if grep -Eq '(^Cargo\.toml$|^crates/[^/]+/Cargo\.toml$|^crates/[^/]+/src/.*\.rs$|^crates/[^/]+/build\.rs$|^crates/[^/]+/wit/|^wit/)' changed-files.txt; then
+          if grep -Eq '(^\.github/workflows/ci\.yml$|^scripts/ci/report-core-api-compatibility\.sh$|^Cargo\.toml$|^crates/[^/]+/Cargo\.toml$|^crates/[^/]+/src/.*\.rs$|^crates/[^/]+/build\.rs$|^crates/[^/]+/wit/|^wit/)' changed-files.txt; then
             echo "run=true" >> "$GITHUB_OUTPUT"
             echo "Core Rust API inputs changed; running cargo-semver-checks."
           else
@@ -789,7 +788,7 @@ jobs:
         if: steps.api-inputs.outputs.run == 'true'
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
-          toolchain: "1.95"
+          toolchain: "1.97.1"
 
       - name: Cache Rust artifacts
         if: steps.api-inputs.outputs.run == 'true'
@@ -832,7 +831,7 @@ jobs:
           EOF
 
   public-rust-api-diff:
-    # Keep this check name stable for branch-protection compatibility.
+    # Keep this check name stable for branch protection.
     name: Public Rust API diff
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -923,7 +922,7 @@ jobs:
         if: steps.gateway-inputs.outputs.run == 'true'
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
-          toolchain: "1.95"
+          toolchain: "1.101.0"
 
       - name: Cache Rust artifacts
         if: steps.gateway-inputs.outputs.run == 'true'

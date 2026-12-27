@@ -30,6 +30,10 @@ impl AgentHandler {
     ///
     /// Returns an error if the handler configuration is invalid.
     #[expect(clippy::unused_async)]
+    #[allow(
+        clippy::unused_async_trait_impl,
+        reason = "keep hook execution deferred until the future is polled"
+    )]
     pub(crate) async fn execute(
         &self,
         handler: &HookHandler,

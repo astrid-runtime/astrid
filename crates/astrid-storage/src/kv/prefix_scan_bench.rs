@@ -122,12 +122,13 @@ async fn prefix_key_clear_measurement() {
             let start = Instant::now();
             assert_eq!(store.clear_prefix(NS, "link/").await.unwrap(), 128);
             clear_us.push(start.elapsed().as_micros());
-            assert!(
+            assert_eq!(
                 store
                     .list_keys_with_prefix(NS, "link/")
                     .await
                     .unwrap()
-                    .is_empty()
+                    .len(),
+                0
             );
         }
         println!("prefix_key_scan_{name}_128_queries_us={keys_us:?}");
@@ -157,12 +158,13 @@ async fn prefix_fresh_clear_measurement() {
             let start = Instant::now();
             assert_eq!(store.clear_prefix(NS, "link/").await.unwrap(), 128);
             clear_us.push(start.elapsed().as_micros());
-            assert!(
+            assert_eq!(
                 store
                     .list_keys_with_prefix(NS, "link/")
                     .await
                     .unwrap()
-                    .is_empty()
+                    .len(),
+                0
             );
         }
         println!("prefix_fresh_clear_{name}_128_rows_us={clear_us:?}");

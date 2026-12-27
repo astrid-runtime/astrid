@@ -505,13 +505,14 @@ mod tests {
             PrincipalProfile::load_required(home, alias).unwrap(),
             *updated
         );
-        assert!(
+        assert_eq!(
             store
                 .backend
                 .list_keys_with_prefix(SYSTEM_KV_NAMESPACE, ACTIVATION_PREFIX)
                 .await
                 .unwrap()
-                .is_empty()
+                .len(),
+            0
         );
     }
 

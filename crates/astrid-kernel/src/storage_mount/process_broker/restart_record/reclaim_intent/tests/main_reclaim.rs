@@ -502,7 +502,7 @@ fn retired_root_report_distinguishes_each_state() {
 
     // With a clear boundary it is a relocation in progress.
     let events = report(false);
-    assert!(events.at(tracing::Level::WARN).is_empty());
+    assert_eq!(events.at(tracing::Level::WARN).len(), 0);
     assert_eq!(
         events.at(tracing::Level::DEBUG),
         ["Retired projection root has a recorded reclaim intent"]

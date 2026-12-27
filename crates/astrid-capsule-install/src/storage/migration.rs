@@ -638,11 +638,12 @@ mod tests {
                 .unwrap();
         assert_eq!(preserved.package.version, version);
         // Retry cannot reimport the preserved cache or create a new generation.
-        assert!(
+        assert_eq!(
             migrate_native_capsules_with_report(store, home, principal, &[])
                 .unwrap()
                 .retired_authorities
-                .is_empty()
+                .len(),
+            0
         );
         assert_eq!(
             store
@@ -812,11 +813,12 @@ mod tests {
             &[],
         )
         .unwrap();
-        assert!(
+        assert_eq!(
             legacy_capsule_authority_status(&fixture.home, &[])
                 .unwrap()
                 .unknown_active
-                .is_empty()
+                .len(),
+            0
         );
         let after = fixture
             .store

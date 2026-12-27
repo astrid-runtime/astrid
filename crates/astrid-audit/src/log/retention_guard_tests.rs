@@ -46,7 +46,7 @@ async fn mark(log: &AuditLog, session: &SessionId, position: u64) {
         .chain_entries_page(session, None, None, 10_000)
         .await
         .unwrap();
-    assert!(u64::try_from(entries.len()).unwrap() == stats.count);
+    assert_eq!(u64::try_from(entries.len()).unwrap(), stats.count);
     let hash = entries[usize::try_from(index).unwrap()].1.content_hash();
     log.mark_anchored(session, None, position, hash, serde_json::json!({}))
         .await

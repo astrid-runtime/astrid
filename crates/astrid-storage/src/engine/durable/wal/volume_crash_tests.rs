@@ -185,7 +185,7 @@ fn failed_recovery_root_flush_preserves_committed_wal_for_reopen() {
         bytes
     };
     let before = read_wal();
-    assert!(!before.is_empty());
+    assert_ne!(before.len(), 0);
     engine.mark_requires_recovery(&mut engine.inner.lock());
     assert!(matches!(
         engine.recover_if_required(),
@@ -1082,7 +1082,7 @@ fn run_tail_trim_block_phase(path: &std::path::Path, phase: &str) {
         assert_eq!(volume.region_len(&wal).unwrap(), 0);
     } else {
         let prefix = std::fs::read(prefix_path).unwrap();
-        assert!(!prefix.is_empty());
+        assert_ne!(prefix.len(), 0);
         let mut retained = vec![0; prefix.len()];
         assert_eq!(
             volume.read_region_at(&wal, 0, &mut retained).unwrap(),

@@ -526,7 +526,7 @@ fn canonical_proof_keeps_only_active_ids_and_borrows_sorted_leaf_values() {
     );
     let empty = prove_root(&Identity, PhysicalMapDomain::Placement, None, map.nodes()).unwrap();
     assert!(empty.visited().is_empty());
-    assert!(empty.entries().is_empty());
+    assert_eq!(empty.entries().len(), 0);
 }
 
 #[test]

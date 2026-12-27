@@ -1,3 +1,7 @@
+#![allow(
+    clippy::byte_char_slices,
+    reason = "retain the explicit Verus byte-array proof terms"
+)]
 //! Fixed fields between the KV delta tag and its first mutation.
 use super::{ObjectId, ObjectReference, ReferenceLabel, reference_lookup};
 use crate::storage_fields::{ReadError, fixed};

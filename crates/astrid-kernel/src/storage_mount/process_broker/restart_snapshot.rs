@@ -186,6 +186,7 @@ pub(super) fn terminated_mount_bytes(field: &[i8]) -> (out: Option<Vec<u8>>)
 
 /// Classify the decoded mount row before it can carry an `FSKit` source.
 #[cfg(any(target_os = "macos", verus_keep_ghost))]
+#[allow(clippy::byte_char_slices, reason = "retain the explicit Verus proof terms")]
 pub(super) fn classify_row(
     path: &[u8], source: &[u8], filesystem: &[u8],
 ) -> (out: Option<bool>)
@@ -262,6 +263,7 @@ pub(super) fn decode_darwin_mount_row(path: &[i8], source: &[i8], filesystem: &[
 
 /// Only the mount namespace root of an exact FUSE kind carries source evidence.
 #[cfg(any(target_os = "linux", test, verus_keep_ghost))]
+#[allow(clippy::byte_char_slices, reason = "retain the explicit Verus proof terms")]
 pub(super) fn linux_fuse_root(root: &[u8], filesystem: &[u8]) -> (out: bool)
     ensures out == (root@ == seq![47u8] && (
         filesystem@ == seq![102u8,117u8,115u8,101u8]

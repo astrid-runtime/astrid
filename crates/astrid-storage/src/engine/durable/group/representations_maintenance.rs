@@ -82,13 +82,9 @@ where
                 poison.disarm();
                 return Ok(());
             }
-            match CapturedCheckpoint::capture_from_media(&mut store, media) {
-                Ok(capture) => {
-                    poison.disarm();
-                    capture
-                },
-                Err(error) => return Err(error),
-            }
+            let capture = CapturedCheckpoint::capture_from_media(&mut store, media)?;
+            poison.disarm();
+            capture
         };
         let control = Arc::new(CheckpointControl::running());
         let worker_control = Arc::clone(&control);

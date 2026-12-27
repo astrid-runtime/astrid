@@ -428,7 +428,7 @@ fn temporary_cleanup_failure_blocks_next_write_until_sync_recovers() {
     set_temporary_cleanup_failures(0);
     projection.sync().unwrap();
     assert!(!projection.test_has_pending_temporary());
-    assert!(scoped_temporary_paths(&projection_root, scope).is_empty());
+    assert_eq!(scoped_temporary_paths(&projection_root, scope).len(), 0);
     assert_no_private_file_journal_residue(&projection_root);
 
     projection
@@ -561,7 +561,7 @@ fn snapshot_to_missing_nested_parent_returns_none_after_root_validate() {
             .unwrap(),
         None
     );
-    assert!(out.is_empty());
+    assert_eq!(out.len(), 0);
     projection.sync().unwrap();
 }
 

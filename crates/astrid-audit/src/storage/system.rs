@@ -198,12 +198,13 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(second, ["é/z"]);
-        assert!(
+        assert_eq!(
             store
                 .list_keys_with_prefix_page("événements", "é/", Some(&second[0]), 1)
                 .await
                 .unwrap()
-                .is_empty()
+                .len(),
+            0
         );
     }
 }

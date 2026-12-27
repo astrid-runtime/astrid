@@ -803,7 +803,7 @@ async fn queued_pair_denial(update: impl FnOnce(&mut PrincipalProfile), reason: 
         matches!(&result, AdminResponseBody::Error(message) if message.contains(reason)),
         "{result:?}"
     );
-    assert!(store.list().await.unwrap().is_empty());
+    assert_eq!(store.list().await.unwrap().len(), 0);
 }
 
 // ── Criterion 1 (socket/kernel path): use-only denied, use cap allowed ─
@@ -992,7 +992,7 @@ async fn list_and_revoke_round_trip_and_fail_closed() {
     .await;
     assert!(matches!(resp, AdminResponseBody::PairDeviceRevoked { .. }));
     let profile = load(&kernel, &caller);
-    assert!(profile.auth.public_keys.is_empty());
+    assert_eq!(profile.auth.public_keys.len(), 0);
     assert!(
         !profile.auth.methods.contains(&AuthMethod::Keypair),
         "last keypair removal drops the Keypair auth method"

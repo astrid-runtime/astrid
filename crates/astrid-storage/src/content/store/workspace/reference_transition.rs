@@ -242,7 +242,7 @@ pub(super) fn rewrite(references: &mut Vec<ObjectReference>, id: [u8;16], receip
         let ghost survivors = prefix.filter(|r:ObjectReference| keep(r,id));
         if retain {
             assert(survivors == kept.push(before[read as int])) by { reveal(Seq::filter); }
-            if write != read { references.as_mut_slice().swap(write,read); }
+            if write != read { references.swap(write,read); }
             assert(references@[write as int] == before[read as int]);
             assert(references@.take(write as int+1) =~= kept.push(before[read as int]));
             write += 1;

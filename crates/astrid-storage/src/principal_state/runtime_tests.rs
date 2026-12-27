@@ -254,7 +254,7 @@ async fn closing_a_governed_cache_releases_physical_and_logical_leases() {
 
     let closed = authority.snapshot();
     assert_eq!(closed.physical_reserved_bytes, 0);
-    assert!(closed.logical_leases.is_empty());
+    assert_eq!(closed.logical_leases.len(), 0);
     authority.remove_principal(&owner).unwrap();
 }
 

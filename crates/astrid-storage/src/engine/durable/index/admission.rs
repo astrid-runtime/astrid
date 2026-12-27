@@ -91,7 +91,7 @@ fn physical_order(map:&BTreeMap<ObjectId,ArenaLocation>) -> (out:Vec<(ObjectId,A
     assert(items@ =~= sequence.unref());
     let ghost before = items@;
     assert(vstd::std_specs::slice::key_fn_deterministic_on(offset,before));
-    items.as_mut_slice().sort_by_key(offset);
+    items.sort_by_key(offset);
     proof {
         broadcast use vstd::seq_lib::to_multiset_contains;
         items@.to_set_ensures();

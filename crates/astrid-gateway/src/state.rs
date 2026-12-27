@@ -318,7 +318,10 @@ impl std::fmt::Debug for GatewayState {
             .field("revoked_key_ids", &self.revoked_key_ids)
             .field("kernel_device_fences", &self.kernel_device_fences)
             .field("kernel_principal_fences", &self.kernel_principal_fences)
-            .field("active_registration", &self.active_registration.as_ref().map(|_| "<probe>"))
+            .field(
+                "active_registration",
+                &self.active_registration.as_ref().map(|_| "<probe>"),
+            )
             .field("response_authority", &self.response_authority.is_some())
             .field("principal_directory", &self.principal_directory.is_some())
             .field("audit_log", &self.audit_log)

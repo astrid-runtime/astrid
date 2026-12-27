@@ -496,12 +496,13 @@ mod tests {
         assert!(get_env(&bob_scope, "OWNER").await.unwrap().is_none());
 
         let guest = ScopedKvStore::new(backend, "agent-alice:capsule:runner").unwrap();
-        assert!(
+        assert_eq!(
             guest
                 .list_keys_with_prefix(ENV_KEY_PREFIX)
                 .await
                 .unwrap()
-                .is_empty()
+                .len(),
+            0
         );
         assert!(guest.get(&env_key("OWNER")).await.unwrap().is_none());
     }
@@ -659,12 +660,13 @@ mod tests {
         assert_eq!(copied, 1);
 
         let guest = ScopedKvStore::new(backend, "agent-destination:capsule:runner").unwrap();
-        assert!(
+        assert_eq!(
             guest
                 .list_keys_with_prefix(SECRET_KEY_PREFIX)
                 .await
                 .unwrap()
-                .is_empty()
+                .len(),
+            0
         );
     }
 

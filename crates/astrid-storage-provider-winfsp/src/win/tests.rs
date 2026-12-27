@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::io::Write as _;
 use std::sync::{Arc, Mutex};
 
 use astrid_core::storage_filesystem::{
@@ -100,7 +99,7 @@ fn native_winfsp_translates_filesystem_operations() {
         .write(true)
         .open(mountpoint.join("notes").join("greeting.txt"))
         .expect("open for append");
-    file.write_all(b" filesystem").expect("append");
+    std::io::Write::write_all(&mut file, b" filesystem").expect("append");
     file.set_len(20).expect("truncate through WinFsp");
     file.sync_all().expect("sync through WinFsp");
     drop(file);

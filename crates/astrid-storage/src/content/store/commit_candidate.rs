@@ -123,7 +123,7 @@ pub(super) fn sort_metadata_references(mut refs: Vec<ObjectReference>)
     requires obeys_cmp::<ObjectReference>(),
     ensures sorted@.to_multiset() == refs@.to_multiset(),
 {
-    refs.as_mut_slice().sort();
+    refs.sort();
     refs
 }
 

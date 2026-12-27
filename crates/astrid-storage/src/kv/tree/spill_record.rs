@@ -1,3 +1,7 @@
+#![allow(
+    clippy::byte_char_slices,
+    reason = "retain the explicit Verus byte-array proof terms"
+)]
 //! Persisted KV spill payloads and their owning content-DAG links.
 use super::checkpoint_value::{INLINE_VALUE_MAX, ValueSlot};
 use super::{

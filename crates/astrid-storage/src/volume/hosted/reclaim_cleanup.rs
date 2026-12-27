@@ -29,6 +29,7 @@ pub(super) fn finish_rollback<E,R,S,C>(state:&mut RestoreState,restore:R,sync:S,
 
 /// Return the retained source only after the active name resolves to that
 /// same locked handle. Each phase may require the preceding checks to succeed.
+#[allow(clippy::question_mark, reason = "Verus uses the explicit Result branch facts")]
 pub(super) fn promote_locked<T,E,L,C,P,A>(
     file:T,lock:L,check_source:C,promote:P,check_active:A,
 ) -> (out:Result<T,E>)

@@ -902,7 +902,7 @@ async fn concurrent_accepted_stoppers_receive_the_same_final_ack() {
             std::process::id(),
         ))
         .await;
-    timeout(Duration::from_secs(1), accepting)
+    let _ = timeout(Duration::from_secs(1), accepting)
         .await
         .expect("accept loop drains all stoppers")
         .expect("accept loop task")

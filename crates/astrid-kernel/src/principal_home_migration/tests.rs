@@ -593,7 +593,7 @@ async fn unbound_leftover_is_adopted_into_the_operator_fleet() {
         )
         .await
         .expect("idempotent leftover reconcile");
-    assert!(second.adopted().is_empty());
+    assert_eq!(second.adopted().len(), 0);
     assert_eq!(
         ownership
             .load()

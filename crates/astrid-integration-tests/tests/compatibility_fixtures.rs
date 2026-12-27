@@ -78,7 +78,7 @@ fn legacy_sha_pair_token_is_invalidated_in_a_working_copy() {
     let loaded = PairTokenStore::new(path.clone())
         .load()
         .expect("legacy SHA pair-token store migrates");
-    assert!(loaded.is_empty());
+    assert_eq!(loaded, [] as [astrid_kernel::pair_token::PairToken; 0]);
 
     let rewritten = std::fs::read_to_string(path).expect("read migrated store");
     assert!(rewritten.contains("schema_version = 1"));

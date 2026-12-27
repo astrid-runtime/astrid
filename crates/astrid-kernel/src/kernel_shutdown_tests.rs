@@ -102,7 +102,7 @@ async fn shutdown_seals_mcp_admission_before_durable_close() {
         .await
         .unwrap();
     kernel.shutdown(Some("MCP shutdown barrier".into())).await;
-    assert!(manager.list_running().await.is_empty());
+    assert_eq!(manager.list_running().await.len(), 0);
     let error = manager
         .add_server("late", astrid_mcp::ServerConfig::stdio("late", "unused"))
         .await

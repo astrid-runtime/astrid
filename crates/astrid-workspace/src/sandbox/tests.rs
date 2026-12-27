@@ -490,9 +490,9 @@ fn test_sandbox_config_builder() {
 fn test_sandbox_config_defaults() {
     let config = ProcessSandboxConfig::new("/project");
     assert!(config.allow_network);
-    assert!(config.extra_read_paths.is_empty());
-    assert!(config.extra_write_paths.is_empty());
-    assert!(config.hidden_paths.is_empty());
+    assert_eq!(config.extra_read_paths, [] as [std::path::PathBuf; 0]);
+    assert_eq!(config.extra_write_paths, [] as [std::path::PathBuf; 0]);
+    assert_eq!(config.hidden_paths, [] as [std::path::PathBuf; 0]);
 }
 
 // --- SandboxPolicy tests ---

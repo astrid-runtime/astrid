@@ -114,7 +114,7 @@ fn arena_sync_failure_preserves_wal_before_replay_publication() {
         bytes
     };
     let wal = snapshot(WAL_FILE);
-    assert!(!wal.is_empty());
+    assert_ne!(wal.len(), 0);
     let roots_before = snapshot(ROOT_FILE);
 
     for indexed in [false, true] {

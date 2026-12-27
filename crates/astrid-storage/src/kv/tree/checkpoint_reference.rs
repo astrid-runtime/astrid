@@ -1,3 +1,7 @@
+#![allow(
+    clippy::byte_char_slices,
+    reason = "retain the explicit Verus byte-array proof terms"
+)]
 //! Position-labelled owning edges in persistent KV leaf and branch pages.
 use super::{ObjectId, ObjectReference, ReferenceLabel, encoding};
 use vstd::prelude::*;

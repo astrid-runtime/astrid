@@ -309,11 +309,12 @@ async fn admits_runtime_tree_and_reopens_from_preclose_volume_copy() {
     std::fs::write(&relocated_layout, b"host-bootstrap-not-authority").unwrap();
     std::fs::write(&relocated_key, b"host-key-not-authority").unwrap();
     let volume = HostedFileVolume::open(copied_home.storage_volume_path()).unwrap();
-    assert!(
+    assert_eq!(
         volume
             .list_regions("representations/blobs/loose")
             .unwrap()
-            .is_empty()
+            .len(),
+        0
     );
     drop(volume);
 

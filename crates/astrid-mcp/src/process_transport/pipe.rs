@@ -149,7 +149,7 @@ mod tests {
         drop(writer);
         let mut after = Vec::new();
         reader.read_to_end(&mut after).await.unwrap();
-        assert!(after.is_empty());
+        assert_eq!(after.len(), 0);
     }
 
     #[cfg(unix)]

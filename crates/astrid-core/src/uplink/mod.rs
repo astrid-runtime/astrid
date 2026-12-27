@@ -315,8 +315,8 @@ mod tests {
     fn inbound_message_empty_content() {
         let id = UplinkId::new();
         let msg = InboundMessage::builder(id, "cli", "", "").build();
-        assert!(msg.platform_user_id.is_empty());
-        assert!(msg.content.is_empty());
+        assert_eq!(msg.platform_user_id.len(), 0);
+        assert_eq!(msg.content.len(), 0);
     }
 
     // -- UplinkError --

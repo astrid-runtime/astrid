@@ -251,7 +251,7 @@ async fn identical_artifacts_do_not_create_cross_principal_authority_or_storage(
     let profile_a = PrincipalProfile::load_required(&kernel.astrid_home, &principal_a).unwrap();
     let profile_b = PrincipalProfile::load_required(&kernel.astrid_home, &principal_b).unwrap();
     assert_eq!(profile_a.capsules, ["shared-tool"].map(str::to_owned));
-    assert!(profile_b.capsules.is_empty());
+    assert_eq!(profile_b.capsules.len(), 0);
     assert_eq!(
         b_store.get("state").await.unwrap().as_deref(),
         Some(b"tenant-b".as_slice())

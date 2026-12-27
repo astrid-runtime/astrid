@@ -704,13 +704,7 @@ mod tests {
                 .exists(),
             "invite redemption must not recreate the released native home tree"
         );
-        assert!(
-            store
-                .list()
-                .await
-                .expect("reload consumed store")
-                .is_empty()
-        );
+        assert_eq!(store.list().await.expect("reload consumed store").len(), 0);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -835,6 +829,6 @@ mod tests {
         ));
 
         let store = invite_store(&kernel).expect("open invite storage");
-        assert!(store.list().await.expect("reload revoked store").is_empty());
+        assert_eq!(store.list().await.expect("reload revoked store").len(), 0);
     }
 }

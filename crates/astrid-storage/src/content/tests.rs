@@ -813,7 +813,7 @@ fn unmetered_streaming_source_failure_stages_only_unreachable_objects() {
     );
     assert_eq!(engine.root(&owner), None);
     assert!(engine.object_count() > 0);
-    assert!(store.list(&owner).unwrap().is_empty());
+    assert_eq!(store.list(&owner).unwrap().len(), 0);
 }
 
 #[test]
@@ -834,7 +834,7 @@ fn metered_streaming_source_failure_stages_no_objects() {
     assert!(matches!(&error, PrincipalContentError::ContentSource(_)));
     assert_eq!(engine.root(&owner), None);
     assert_eq!(engine.object_count(), 0);
-    assert!(store.list(&owner).unwrap().is_empty());
+    assert_eq!(store.list(&owner).unwrap().len(), 0);
 }
 
 #[test]
@@ -1393,7 +1393,7 @@ fn streaming_batch_source_failure_publishes_nothing() {
 
     assert!(matches!(error, PrincipalContentError::ContentSource(_)));
     assert_eq!(engine.root(&owner), None);
-    assert!(store.list(&owner).unwrap().is_empty());
+    assert_eq!(store.list(&owner).unwrap().len(), 0);
 }
 
 #[test]

@@ -1002,7 +1002,7 @@ fn multi_target_config_does_not_guess_a_single_target() {
     let (target, flags) =
         cargo_config_target_and_rustflags_with_home(project.path(), None).unwrap();
     assert_eq!(target, None);
-    assert!(flags.is_empty());
+    assert_eq!(flags, [] as [std::string::String; 0]);
 }
 
 #[test]
@@ -1010,7 +1010,7 @@ fn missing_config_yields_no_target_or_flags() {
     let dir = tempfile::tempdir().unwrap();
     let (target, flags) = cargo_config_target_and_rustflags_with_home(dir.path(), None).unwrap();
     assert_eq!(target, None);
-    assert!(flags.is_empty());
+    assert_eq!(flags, [] as [std::string::String; 0]);
 }
 
 #[test]

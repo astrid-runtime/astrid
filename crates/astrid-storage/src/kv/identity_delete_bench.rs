@@ -40,7 +40,7 @@ async fn identity_deletion_measurement() {
             assert!(store.delete_user(user).await.unwrap());
         }
         samples.push(started.elapsed().as_micros());
-        assert!(store.list_users().await.unwrap().is_empty());
+        assert_eq!(store.list_users().await.unwrap().len(), 0);
     }
     println!("identity_delete_128_users_1024_links_us={samples:?}");
 }

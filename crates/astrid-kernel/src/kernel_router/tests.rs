@@ -1082,8 +1082,8 @@ async fn get_agent_readiness_returns_readiness_response() {
     match resp {
         KernelResponse::AgentReadiness(r) => {
             assert!(!r.ready, "empty capsule set must not be ready");
-            assert!(r.prompt_subscribers.is_empty());
-            assert!(r.response_publishers.is_empty());
+            assert_eq!(r.prompt_subscribers.len(), 0);
+            assert_eq!(r.response_publishers.len(), 0);
         },
         other => panic!("expected AgentReadiness, got {other:?}"),
     }
@@ -1970,7 +1970,7 @@ async fn capsule_service_probe_accepts_only_one_compatible_interface_provider() 
         !probe.is_subscribed(&service_key).await,
         "ambiguous providers must fail closed"
     );
-    assert!(probe.subscriber_source_ids(&service_key).await.is_empty());
+    assert_eq!(probe.subscriber_source_ids(&service_key).await.len(), 0);
 }
 
 mod retirement;

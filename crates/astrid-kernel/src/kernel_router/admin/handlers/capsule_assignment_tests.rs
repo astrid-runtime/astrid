@@ -211,7 +211,7 @@ async fn failed_publication_rolls_back_multiple_batches() {
             .unwrap_err(),
         "publication failed"
     );
-    assert!(kv.list_keys("test:control:env").await.unwrap().is_empty());
+    assert_eq!(kv.list_keys("test:control:env").await.unwrap().len(), 0);
     apply_inheritance(&kv, &batches, false, || Ok(()))
         .await
         .unwrap();

@@ -1,3 +1,7 @@
+#![allow(
+    clippy::byte_char_slices,
+    reason = "retain the explicit Verus byte-array proof terms"
+)]
 //! Check the shared propagation evidence in Linux mountinfo optional fields.
 #[cfg(not(verus_keep_ghost))]
 use super::restart_identity::record_bytes_equal;

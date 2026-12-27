@@ -367,6 +367,6 @@ mod tests {
             "name": "binary.tar.gz",
             "browser_download_url": "https://example.com/binary.tar.gz"
         })];
-        assert!(capsule_assets(&assets).is_empty());
+        assert_eq!(capsule_assets(&assets).len(), 0);
     }
 }

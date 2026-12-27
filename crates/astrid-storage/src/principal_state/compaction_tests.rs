@@ -353,7 +353,7 @@ async fn deterministic_runtime_compaction_reclaims_and_delivers_receipt() {
     reopened
         .acknowledge_compaction_evidence(report.gc_commit())
         .unwrap();
-    assert!(reopened.pending_compaction_evidence().unwrap().is_empty());
+    assert_eq!(reopened.pending_compaction_evidence().unwrap().len(), 0);
     assert!(
         reopened
             .engine

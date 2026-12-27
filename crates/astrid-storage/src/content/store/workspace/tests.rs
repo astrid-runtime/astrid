@@ -411,7 +411,7 @@ fn prefix_attachment_accepts_preexisting_empty_directory_marker() {
     let branch = branches
         .begin_with_uid_at(&owner, WorkspaceUid::from_bytes([23; 16]), prefix.clone())
         .unwrap();
-    assert!(branches.list(&owner, branch.id()).unwrap().is_empty());
+    assert_eq!(branches.list(&owner, branch.id()).unwrap().len(), 0);
     branches.promote(&owner, branch.id()).unwrap();
     assert_eq!(content.read(&owner, &marker).unwrap(), Some(Vec::new()));
 }

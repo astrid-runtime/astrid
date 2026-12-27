@@ -130,7 +130,7 @@ fn paged_roots_follow_namespace_rename_replace_and_durable_removal() {
     checkpoint(&reopened);
     drop(reopened);
     let reopened = HostedFileVolume::open(&path).unwrap();
-    assert!(reopened.list_regions("").unwrap().is_empty());
+    assert_eq!(reopened.list_regions("").unwrap().len(), 0);
     assert_eq!(
         reopened.state.lock().checkpoint_format,
         CheckpointFormat::Paged
@@ -151,7 +151,7 @@ fn empty_paged_reclaim_preserves_format_across_restart() {
     volume.reclaim().unwrap();
     drop(volume);
     let reopened = HostedFileVolume::open(&path).unwrap();
-    assert!(reopened.list_regions("").unwrap().is_empty());
+    assert_eq!(reopened.list_regions("").unwrap().len(), 0);
     assert_eq!(
         reopened.state.lock().checkpoint_format,
         CheckpointFormat::Paged
@@ -240,7 +240,10 @@ fn catalogue_failure_before_any_append_preserves_confirmed_footer() {
     assert_eq!(read_locked_file(&mut state.file), before);
     drop(state);
     drop(volume);
-    assert!(read(&HostedFileVolume::open(&path).unwrap(), &region).is_empty());
+    assert_eq!(
+        read(&HostedFileVolume::open(&path).unwrap(), &region).len(),
+        0
+    );
 }
 
 #[test]

@@ -104,7 +104,7 @@ pub(super) fn deterministic_bytes(length: usize) -> Vec<u8> {
 }
 
 fn manual_content(profile: ChunkingProfile, chunks: &[Vec<u8>]) -> (ObjectId, MapSource) {
-    assert!(!chunks.is_empty());
+    assert_ne!(chunks.len(), 0);
     assert!(chunks.len() <= 128);
     let identity = TestIdentity;
     let mut records = BTreeMap::new();
@@ -214,11 +214,12 @@ fn opened_content_reuses_the_validated_file_descriptor() {
     let opened = open_content(&source, built.descriptor().file()).unwrap();
 
     assert_eq!(source.loads.get(), 1);
-    assert!(read_opened_content(&source, opened).unwrap().is_empty());
-    assert!(
+    assert_eq!(read_opened_content(&source, opened).unwrap().len(), 0);
+    assert_eq!(
         read_opened_content_range(&source, opened, 0, 0)
             .unwrap()
-            .is_empty()
+            .len(),
+        0
     );
     assert_eq!(
         source.loads.get(),

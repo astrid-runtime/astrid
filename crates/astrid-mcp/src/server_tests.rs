@@ -25,6 +25,10 @@ impl rmcp::ServerHandler for ModernMrtrServer {
         .with_protocol_version(ProtocolVersion::V_2026_07_28)
     }
 
+    #[allow(
+        clippy::unused_async_trait_impl,
+        reason = "keep the implementation deferred until the trait future is polled"
+    )]
     async fn call_tool(
         &self,
         request: rmcp::model::CallToolRequestParams,
@@ -106,6 +110,10 @@ impl crate::capabilities::ElicitationHandler for TestElicitationHandler {
 struct LegacyLifecycleServer;
 
 impl rmcp::ServerHandler for LegacyLifecycleServer {
+    #[allow(
+        clippy::unused_async_trait_impl,
+        reason = "keep the implementation deferred until the trait future is polled"
+    )]
     async fn discover(
         &self,
         _context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
@@ -150,12 +158,12 @@ where
         .clone();
     // Discovery is a bootstrap probe in current rmcp. Exercise the first
     // ordinary request before expecting the server's serve future to finish.
-    assert!(
+    assert_eq!(
         client
             .list_all_tools()
             .await
-            .expect("tools/list should work after negotiation")
-            .is_empty()
+            .expect("tools/list should work after negotiation"),
+        [] as [rmcp::model::Tool; 0]
     );
     server_ready_rx
         .await
@@ -305,7 +313,10 @@ async fn live_catalog_connection(name: &str) -> (McpService, tokio::task::JoinHa
         .serve_with_lifecycle(client_transport, mcp_client_lifecycle())
         .await
         .unwrap();
-    assert!(service.list_all_tools().await.unwrap().is_empty());
+    assert_eq!(
+        service.list_all_tools().await.unwrap(),
+        [] as [rmcp::model::Tool; 0]
+    );
     (service, server_task)
 }
 
@@ -345,12 +356,13 @@ async fn live_notification_refreshes_the_installed_catalog_directly() {
     .await
     .expect("client should negotiate")
     .unwrap();
-    assert!(
+    assert_eq!(
         tokio::time::timeout(deadline, client.list_all_tools())
             .await
             .expect("initial discovery should complete")
             .unwrap()
-            .is_empty()
+            .len(),
+        0
     );
     let mut row = RunningServer::new(ServerConfig::stdio(name, "fixture"));
     row.tools.push(ToolDefinition::new("before", name));
@@ -854,8 +866,8 @@ async fn test_server_manager_creation() {
     let configs = ServersConfig::default();
     let manager = ServerManager::new(configs);
 
-    assert!(manager.list_configured().is_empty());
-    assert!(manager.list_running().await.is_empty());
+    assert_eq!(manager.list_configured(), [] as [&str; 0]);
+    assert_eq!(manager.list_running().await, [] as [std::string::String; 0]);
 }
 
 #[tokio::test]

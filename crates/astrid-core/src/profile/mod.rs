@@ -635,12 +635,12 @@ mod tests {
         let p = PrincipalProfile::default();
         assert_eq!(p.profile_version, CURRENT_PROFILE_VERSION);
         assert!(p.enabled);
-        assert!(p.groups.is_empty());
-        assert!(p.grants.is_empty());
-        assert!(p.revokes.is_empty());
+        assert_eq!(p.groups.len(), 0);
+        assert_eq!(p.grants.len(), 0);
+        assert_eq!(p.revokes.len(), 0);
         assert!(p.capsules.is_empty(), "capsule grants must default empty");
-        assert!(p.auth.methods.is_empty());
-        assert!(p.auth.public_keys.is_empty());
+        assert_eq!(p.auth.methods.len(), 0);
+        assert_eq!(p.auth.public_keys.len(), 0);
         assert!(p.network.egress.is_empty(), "egress must fail-closed");
         assert!(
             p.approvals.command_always.is_empty(),

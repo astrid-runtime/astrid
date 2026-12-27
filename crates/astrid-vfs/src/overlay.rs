@@ -604,7 +604,7 @@ mod tests {
         assert_eq!(content, b"data");
 
         // Dirty set is empty
-        assert!(overlay.dirty_paths().is_empty());
+        assert_eq!(overlay.dirty_paths(), [] as [std::string::String; 0]);
     }
 
     #[tokio::test]
@@ -622,14 +622,14 @@ mod tests {
         // Never reached lower
         assert!(!lower_dir.path().join("discarded.txt").exists());
         // Dirty set is empty
-        assert!(overlay.dirty_paths().is_empty());
+        assert_eq!(overlay.dirty_paths(), [] as [std::string::String; 0]);
     }
 
     #[tokio::test]
     async fn dirty_paths_tracked() {
         let (overlay, handle, _lower_dir, _upper_dir) = setup().await;
 
-        assert!(overlay.dirty_paths().is_empty());
+        assert_eq!(overlay.dirty_paths(), [] as [std::string::String; 0]);
 
         write_through_overlay(&overlay, &handle, "a.txt", b"1").await;
         write_through_overlay(&overlay, &handle, "b.txt", b"2").await;
@@ -647,7 +647,7 @@ mod tests {
         assert_eq!(overlay.dirty_paths().len(), 1);
 
         overlay.unlink(&handle, "temp.txt").await.unwrap();
-        assert!(overlay.dirty_paths().is_empty());
+        assert_eq!(overlay.dirty_paths(), [] as [std::string::String; 0]);
     }
 
     #[tokio::test]
@@ -733,7 +733,7 @@ mod tests {
 
         assert_eq!(content, b"from lower");
         // No dirty paths - read-only access
-        assert!(overlay.dirty_paths().is_empty());
+        assert_eq!(overlay.dirty_paths(), [] as [std::string::String; 0]);
     }
 
     #[tokio::test]
@@ -772,7 +772,7 @@ mod tests {
 
         // Dir now exists in lower
         assert!(lower_dir.path().join("newdir").is_dir());
-        assert!(overlay.dirty_paths().is_empty());
+        assert_eq!(overlay.dirty_paths(), [] as [std::string::String; 0]);
     }
 
     #[tokio::test]
@@ -806,7 +806,7 @@ mod tests {
 
         overlay.rollback(&handle).await.unwrap();
 
-        assert!(overlay.dirty_paths().is_empty());
+        assert_eq!(overlay.dirty_paths(), [] as [std::string::String; 0]);
         // The file should be gone from upper
         assert!(!upper_dir.path().join("deep/nested/file.txt").exists());
     }

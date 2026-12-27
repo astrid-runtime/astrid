@@ -212,10 +212,10 @@ fn parse_messages_response_missing_field_is_empty_not_error() {
     // never 404 / leak thread existence.
     let body = serde_json::json!({ "correlation_id": "corr-1" });
     let messages = parse_messages_response(&body).expect("missing messages → empty");
-    assert!(messages.is_empty());
+    assert_eq!(messages.len(), 0);
     // Explicit null is treated the same way.
     let body = serde_json::json!({ "correlation_id": "corr-1", "messages": null });
-    assert!(parse_messages_response(&body).unwrap().is_empty());
+    assert_eq!(parse_messages_response(&body).unwrap().len(), 0);
 }
 
 #[test]

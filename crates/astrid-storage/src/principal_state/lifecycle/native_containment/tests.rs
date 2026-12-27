@@ -301,14 +301,14 @@ fn containment_journal_block_replay() {
             }
             match expectation {
                 "containment-empty" => {
-                    assert!(records.is_empty());
+                    assert_eq!(records.len(), 0);
                     assert_eq!(
                         journal.directory.symlink_metadata(LIVE).unwrap_err().kind(),
                         io::ErrorKind::NotFound
                     );
                 },
                 "containment-cleared" => {
-                    assert!(records.is_empty());
+                    assert_eq!(records.len(), 0);
                     assert_eq!(journal.directory.read(LIVE).unwrap(), HEADER);
                 },
                 "containment-during-first" => {

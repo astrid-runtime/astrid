@@ -433,7 +433,7 @@ mod tests {
         let client = McpClient::with_config(config);
 
         assert!(client.list_tools().await.unwrap().is_empty());
-        assert!(client.list_servers().await.is_empty());
+        assert_eq!(client.list_servers().await, [] as [std::string::String; 0]);
     }
 
     #[tokio::test]

@@ -455,11 +455,11 @@ impl SandboxCommand {
             let path = bwrap::packaged_bwrap_path().unwrap_or("/usr/bin/bwrap");
             let mut bwrap = Command::new(path);
             bwrap
-                .arg("--ro-bind").arg("/").arg("/") // Read-only access to host OS (for binaries like /usr/bin/node)
-                .arg("--dev").arg("/dev")           // Standard dev mounts
-                .arg("--proc").arg("/proc")         // Standard proc mounts
-                .arg("--bind").arg(worktree_path).arg(worktree_path) // Write access to the worktree
-                .arg("--tmpfs").arg("/tmp"); // Disposable tmpfs
+                .args(["--ro-bind", "/", "/"]) // Read-only access to host OS (for binaries like /usr/bin/node)
+                .args(["--dev", "/dev"]) // Standard dev mounts
+                .args(["--proc", "/proc"]) // Standard proc mounts
+                .args([Path::new("--bind"), worktree_path, worktree_path]) // Write access to the worktree
+                .args(["--tmpfs", "/tmp"]); // Disposable tmpfs
 
             // Read-only file injections: bind each host-owned verified snapshot
             // at its in-sandbox target. Placed AFTER the writable worktree

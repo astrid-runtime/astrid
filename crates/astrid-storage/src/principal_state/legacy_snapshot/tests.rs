@@ -184,7 +184,7 @@ async fn source_writer_excluded_through_operation_without_rewriting_lock() {
 async fn empty_source_stays_empty_and_nonempty_without_lock_is_refused() {
     let directory = super::test_directory::temporary().unwrap();
     with_legacy_kv_snapshot(directory.path(), async |store, _| {
-        assert!(store.list_keys("test").await.unwrap().is_empty());
+        assert_eq!(store.list_keys("test").await.unwrap().len(), 0);
     })
     .await
     .unwrap();

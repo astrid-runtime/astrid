@@ -73,11 +73,12 @@ fn unready_payload_ready_report_reports_no_missing() {
     let payload = unready_payload(&report);
     assert_eq!(payload["missing"]["prompt_subscriber"], false);
     assert_eq!(payload["missing"]["response_publisher"], false);
-    assert!(
+    assert_eq!(
         payload["missing"]["unsatisfied_imports"]
             .as_array()
             .unwrap()
-            .is_empty()
+            .len(),
+        0
     );
 }
 

@@ -175,7 +175,7 @@ mod tests {
         assert_eq!(store.list().await.unwrap(), persisted);
 
         assert!(store.consume_if_unchanged(&persisted[0]).await.unwrap());
-        assert!(store.list().await.unwrap().is_empty());
+        assert_eq!(store.list().await.unwrap().len(), 0);
     }
 
     #[cfg(unix)]
@@ -222,46 +222,50 @@ mod tests {
         let backend: Arc<dyn KvStore> = Arc::new(MemoryKvStore::new());
         let store = DurableInviteStore::new(Arc::clone(&backend)).unwrap();
         assert!(store.ensure_legacy_import(&home).await.is_err());
-        assert!(
+        assert_eq!(
             backend
                 .list_keys(super::super::SYSTEM_KV_NAMESPACE)
                 .await
                 .unwrap()
-                .is_empty()
+                .len(),
+            0
         );
 
         fs::remove_file(&path).unwrap();
         private_write(&path, "schema_version = 1\n[[invite]]\n");
         assert!(store.ensure_legacy_import(&home).await.is_err());
-        assert!(
+        assert_eq!(
             backend
                 .list_keys(super::super::SYSTEM_KV_NAMESPACE)
                 .await
                 .unwrap()
-                .is_empty()
+                .len(),
+            0
         );
 
         fs::remove_file(&path).unwrap();
         fs::write(&path, "schema_version = 1\n").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         assert!(store.ensure_legacy_import(&home).await.is_err());
-        assert!(
+        assert_eq!(
             backend
                 .list_keys(super::super::SYSTEM_KV_NAMESPACE)
                 .await
                 .unwrap()
-                .is_empty()
+                .len(),
+            0
         );
 
         fs::remove_file(&path).unwrap();
         private_write(&path, &"x".repeat(4 * 1024 * 1024 + 1));
         assert!(store.ensure_legacy_import(&home).await.is_err());
-        assert!(
+        assert_eq!(
             backend
                 .list_keys(super::super::SYSTEM_KV_NAMESPACE)
                 .await
                 .unwrap()
-                .is_empty()
+                .len(),
+            0
         );
     }
 }

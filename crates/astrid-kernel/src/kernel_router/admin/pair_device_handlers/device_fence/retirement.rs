@@ -72,6 +72,7 @@ impl<T> NativeDurable<T> {
 }
 
 /// Authorize removal only with the alias and UID that completed the fences.
+#[allow(clippy::ifs_as_logical_ops, reason = "retain the explicit Verus proof terms")]
 pub(super) fn same_owner<'a, P, U, A, B>(
     fenced: (&'a P, &'a U), admitted: Option<&'a (P,U)>, alias_eq: A, uid_eq: B,
 ) -> (allowed: bool)

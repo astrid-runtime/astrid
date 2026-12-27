@@ -39,7 +39,7 @@ impl WitSchemas {
 
         // Check if there are any .wit files before calling push_dir
         // (push_dir errors on directories with no WIT package).
-        let has_wit = std::fs::read_dir(wit_dir).ok().is_some_and(|entries| {
+        let has_wit = std::fs::read_dir(wit_dir).is_ok_and(|entries| {
             entries
                 .filter_map(Result::ok)
                 .any(|e| e.path().extension().and_then(|ext| ext.to_str()) == Some("wit"))

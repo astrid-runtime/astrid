@@ -497,7 +497,7 @@ async fn handle_pending_actions(
     session_id: &SessionId,
     terminal: &mut Term,
 ) -> anyhow::Result<()> {
-    let actions: Vec<PendingAction> = app.pending_actions.drain(..).collect();
+    let actions: Vec<PendingAction> = std::mem::take(&mut app.pending_actions);
 
     for action in actions {
         match action {

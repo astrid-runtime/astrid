@@ -182,7 +182,7 @@ pub(crate) fn select(staged:BTreeMap<ObjectId,ObjectRecord>,root:ObjectId) -> (r
     assert(pending_ids(stack@) =~= Set::empty());
     let ghost before=rows@;
     proof { reveal(vstd::laws_cmp::obeys_cmp_ord); }
-    rows.as_mut_slice().sort_unstable_by_key(key);
+    rows.sort_unstable_by_key(key);
     proof {
         permutation_members(before,rows@);
         assert forall|i:int,j:int| #![trigger rows@[i],rows@[j]] 0<=i<j<rows.len() implies
@@ -249,7 +249,7 @@ mod tests {
         for n in 3..=6 {
             staged.insert(ObjectId::new([n; 32]), record(&[(Owns, 6)]));
         }
-        assert!(select(staged.clone(), ObjectId::new([8; 32])).is_empty());
+        assert_eq!(select(staged.clone(), ObjectId::new([8; 32])).len(), 0);
         let expected = vec![
             (child, staged[&child].clone()),
             (root, staged[&root].clone()),

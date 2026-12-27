@@ -40,7 +40,7 @@ fn metadata(mut refs:Vec<ObjectReference>,kind:ObjectKind,v:ObjectFormatVersion)
     ensures out matches Some(r) ==> header_graph::structural(r,kind,v) &&
         ObjectRecord::labels_ordered(r.contents().3) && r.contents().3.to_multiset()==refs@.to_multiset(),
 {
-    refs.as_mut_slice().sort();
+    refs.sort();
     sorted_metadata(refs,kind,v)
 }
 
