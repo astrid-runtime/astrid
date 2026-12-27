@@ -576,7 +576,7 @@ mod tests {
         assert!(agent_caps.contains(&"self:quota:get".to_string()));
         assert!(agent_caps.contains(&"self:agent:list".to_string()));
         assert!(agent_caps.contains(&"delegate:self:*".to_string()));
-        assert!(cfg.get(BUILTIN_RESTRICTED).unwrap().capabilities.is_empty());
+        assert_eq!(cfg.get(BUILTIN_RESTRICTED).unwrap().capabilities.len(), 0);
     }
 
     #[test]

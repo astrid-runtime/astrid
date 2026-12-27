@@ -80,7 +80,7 @@ impl HostState {
     pub(in crate::engine::wasm) fn reserve_net_stream(&mut self) -> bool {
         let reserved = self
             .capsule_net_stream_count
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
                 (count < MAX_ACTIVE_STREAMS).then_some(count + 1)
             })
             .is_ok();
@@ -92,17 +92,17 @@ impl HostState {
     }
 
     pub(in crate::engine::wasm) fn release_net_stream(&mut self) {
-        let decremented = self.capsule_net_stream_count.fetch_update(
+        let decremented = self.capsule_net_stream_count.try_update(
             Ordering::AcqRel,
             Ordering::Acquire,
             |count| count.checked_sub(1),
         );
         debug_assert!(decremented.is_ok(), "network stream quota underflow");
-        let local = self.local_net_stream_count.fetch_update(
-            Ordering::AcqRel,
-            Ordering::Acquire,
-            |count| count.checked_sub(1),
-        );
+        let local =
+            self.local_net_stream_count
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                    count.checked_sub(1)
+                });
         debug_assert!(local.is_ok(), "local network stream quota underflow");
         self.net_stream_count = self.net_stream_count.saturating_sub(1);
     }
@@ -112,17 +112,17 @@ impl HostState {
     /// Readiness increments the shared stream counters before `accept` claims
     /// the socket. `net_stream_count` stays unchanged until that claim.
     pub(in crate::engine::wasm) fn release_pending_net_stream(&mut self) {
-        let decremented = self.capsule_net_stream_count.fetch_update(
+        let decremented = self.capsule_net_stream_count.try_update(
             Ordering::AcqRel,
             Ordering::Acquire,
             |count| count.checked_sub(1),
         );
         debug_assert!(decremented.is_ok(), "network stream quota underflow");
-        let local = self.local_net_stream_count.fetch_update(
-            Ordering::AcqRel,
-            Ordering::Acquire,
-            |count| count.checked_sub(1),
-        );
+        let local =
+            self.local_net_stream_count
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                    count.checked_sub(1)
+                });
         debug_assert!(local.is_ok(), "local network stream quota underflow");
     }
 
@@ -193,7 +193,7 @@ impl TcpListenerShare {
     fn release(self) {
         match self.registry.entry(self.key) {
             dashmap::mapref::entry::Entry::Occupied(occupied) => {
-                let previous = occupied.get().holders.fetch_update(
+                let previous = occupied.get().holders.try_update(
                     Ordering::AcqRel,
                     Ordering::Acquire,
                     |count| count.checked_sub(1),
@@ -203,7 +203,7 @@ impl TcpListenerShare {
                         occupied.remove();
                         let released =
                             self.quota
-                                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                                .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
                                     count.checked_sub(1)
                                 });
                         debug_assert!(released.is_ok(), "TCP listener quota underflow");
@@ -236,15 +236,15 @@ impl Drop for PendingTcpConnection {
         if self.connection.get_mut().is_some() {
             let decremented =
                 self.stream_count
-                    .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                    .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
                         count.checked_sub(1)
                     });
             debug_assert!(decremented.is_ok(), "pending TCP quota underflow");
-            let local = self.local_stream_count.fetch_update(
-                Ordering::AcqRel,
-                Ordering::Acquire,
-                |count| count.checked_sub(1),
-            );
+            let local =
+                self.local_stream_count
+                    .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                        count.checked_sub(1)
+                    });
             debug_assert!(local.is_ok(), "pending local TCP quota underflow");
         }
     }
@@ -259,10 +259,9 @@ impl Drop for TcpListenerSlot {
         let Some(listener_count) = self.listener_count.as_ref() else {
             return;
         };
-        let decremented =
-            listener_count.fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                count.checked_sub(1)
-            });
+        let decremented = listener_count.try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+            count.checked_sub(1)
+        });
         debug_assert!(decremented.is_ok(), "TCP listener quota underflow");
     }
 }
@@ -641,7 +640,7 @@ impl net::Host for HostState {
                 Ok(l) => {
                     if self
                         .tcp_listener_count
-                        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                        .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
                             (count < MAX_ACTIVE_TCP_LISTENERS).then_some(count + 1)
                         })
                         .is_err()
@@ -693,7 +692,7 @@ impl net::Host for HostState {
                             // clone a socket that then fails the quota gate.
                             if self
                                 .tcp_listener_count
-                                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                                .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
                                     (count < MAX_ACTIVE_TCP_LISTENERS).then_some(count + 1)
                                 })
                                 .is_err()
@@ -743,7 +742,7 @@ impl net::Host for HostState {
                     share.release();
                 } else if let Some(listener_count) = listener_count.as_ref() {
                     let _ =
-                        listener_count.fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                        listener_count.try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
                             count.checked_sub(1)
                         });
                 }
@@ -757,7 +756,7 @@ impl net::Host for HostState {
                     share.release();
                 } else if let Some(listener_count) = listener_count.as_ref() {
                     let _ =
-                        listener_count.fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                        listener_count.try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
                             count.checked_sub(1)
                         });
                 }

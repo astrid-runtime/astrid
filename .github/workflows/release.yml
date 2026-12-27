@@ -179,13 +179,13 @@ jobs:
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
           # MUST match rust-toolchain.toml's channel EXACTLY (incl. patch).
-          # rustup treats "1.95" and "1.95.0" as distinct toolchains: the
+          # rustup treats "1.101" and "1.101.0" as distinct toolchains: the
           # action adds `targets` to the toolchain it installs, but the build
           # uses the one rust-toolchain.toml pins. A mismatch installs the
           # cross-target std onto the wrong toolchain, so cross builds fail with
           # `error[E0463]: can't find crate for core/std`. Native builds escape
           # it because the host std ships with every toolchain by default.
-          toolchain: "1.95.0"
+          toolchain: "1.101.0"
           targets: ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
@@ -258,7 +258,7 @@ jobs:
         if: matrix.libc == 'gnu'
         env:
           TARGET: ${{ matrix.target }}
-          # Official Rust 1.95.0 Bullseye image, linux/amd64 manifest.
+          # Digest-pinned Bullseye build environment for linux/amd64.
           RUST_BUILD_IMAGE: docker.io/library/rust@sha256:646e8ceea789b00c5cfa339816a3ed44940dbf1651dc167b78f3c0aefcae0025
         run: |
           SOURCE_SHA=$(git rev-parse --short=12 HEAD)
@@ -270,6 +270,7 @@ jobs:
             --workdir /workspace \
             "$RUST_BUILD_IMAGE" \
             bash -ceu '
+              rustup toolchain install 1.101.0 --profile minimal
               packages=(cmake)
               if [[ "$TARGET" == aarch64-unknown-linux-gnu ]]; then
                 rustup target add "$TARGET"
@@ -304,7 +305,7 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
           PLATFORM: ${{ matrix.platform }}
-          # Platform manifest from the official Rust 1.95.0 Alpine 3.23 image.
+          # Digest-pinned Alpine 3.23 build environment.
           RUST_BUILD_IMAGE: ${{ matrix.image }}
         run: |
           SOURCE_SHA=$(git rev-parse --short=12 HEAD)
@@ -318,6 +319,7 @@ jobs:
             --workdir /workspace \
             "$RUST_BUILD_IMAGE" \
             sh -ceu '
+              rustup toolchain install 1.101.0 --profile minimal
               apk add --no-cache binutils build-base cmake git perl pkgconf python3
               git config --global --add safe.directory /workspace
               [ "$(git rev-parse --short=12 HEAD)" = "$SOURCE_SHA" ]
@@ -429,7 +431,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
-          toolchain: "1.95.0"
+          toolchain: "1.101.0"
       - name: Set up certification tools
         run: scripts/ci/setup_musl_certification.sh
       - name: Download the packaged musl archive
@@ -494,7 +496,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
-          toolchain: "1.95.0"
+          toolchain: "1.101.0"
 
       - name: Install pinned b3sum
         run: scripts/ci/setup_musl_certification.sh --b3sum-only

@@ -579,7 +579,7 @@ mod tests {
         store.set("ns2", "c", b"3".to_vec()).await.unwrap();
         let cleared = store.clear_namespace("ns1").await.unwrap();
         assert_eq!(cleared, 2);
-        assert!(store.list_keys("ns1").await.unwrap().is_empty());
+        assert_eq!(store.list_keys("ns1").await.unwrap().len(), 0);
         assert_eq!(store.list_keys("ns2").await.unwrap().len(), 1);
     }
 
@@ -624,7 +624,7 @@ mod tests {
 
         let cleared = store.clear_prefix("ns1", "").await.unwrap();
         assert_eq!(cleared, 2);
-        assert!(store.list_keys("ns1").await.unwrap().is_empty());
+        assert_eq!(store.list_keys("ns1").await.unwrap().len(), 0);
         // ns2 untouched
         assert_eq!(store.list_keys("ns2").await.unwrap().len(), 1);
     }

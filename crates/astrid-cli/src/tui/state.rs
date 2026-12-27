@@ -1402,7 +1402,7 @@ mod tests {
         buf.clear();
         assert!(buf.is_empty());
         assert_eq!(buf.cursor, (0, 0));
-        assert!(buf.segments.is_empty());
+        assert_eq!(buf.segments.len(), 0);
     }
 
     #[test]

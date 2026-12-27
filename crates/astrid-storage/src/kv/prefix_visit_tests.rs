@@ -265,12 +265,13 @@ async fn checkpoint_prefix_clear_matches_canonical_batch_with_and_without_overla
         // Identical canonical roots cover accounting, ordering and untouched
         // checkpoint/overlay data, not only the visible removed key count.
         assert_eq!(engines[0].root(&owner), engines[1].root(&owner), "{mode}");
-        assert!(
+        assert_eq!(
             stores[0]
                 .list_keys_with_prefix(NS, "link/")
                 .await
                 .unwrap()
-                .is_empty()
+                .len(),
+            0
         );
         assert_eq!(stores[0].clear_prefix(NS, "link/").await.unwrap(), 0);
     }

@@ -1795,7 +1795,7 @@ impl Kernel {
             .map_or_else(|| dir.clone(), |bound| bound.runtime_dir.clone());
         let manifest = bound
             .as_ref()
-            .map_or_else(|| manifest, |bound| bound.manifest.clone());
+            .map_or(manifest, |bound| bound.manifest.clone());
         let manifest_path = runtime_dir.join("Capsule.toml");
         self.verify_workspace_component_paths(&runtime_dir, &manifest)?;
         let id = astrid_capsule_types::CapsuleId::from_static(&manifest.package.name);
@@ -2020,7 +2020,7 @@ impl Kernel {
         );
         let manifest = bound
             .as_ref()
-            .map_or_else(|| manifest, |bound| bound.manifest.clone());
+            .map_or(manifest, |bound| bound.manifest.clone());
         let manifest_path = runtime_dir.join("Capsule.toml");
         self.verify_workspace_component_paths(&runtime_dir, &manifest)?;
         if !manifest.mcp_servers.is_empty() {
@@ -3117,7 +3117,7 @@ impl Kernel {
             .active_connections
             .entry(principal.clone())
             .or_insert_with(|| AtomicUsize::new(0));
-        let result = entry.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+        let result = entry.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
             if n == 0 {
                 None
             } else {
@@ -5169,7 +5169,7 @@ mod tests {
         let paths =
             capsule_discovery_paths_for(&home, workspace.path(), &PrincipalId::default(), &layout);
 
-        assert!(paths.is_empty());
+        assert_eq!(paths.len(), 0);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -5618,7 +5618,7 @@ mod tests {
         assert!(private_unloaded.load(Ordering::Relaxed));
 
         let registry = kernel.capsules.read().await;
-        assert!(registry.list_for(&alice).is_empty());
+        assert_eq!(registry.list_for(&alice).len(), 0);
         assert!(registry.get_for(&bob, &shared_id).is_some());
     }
 
@@ -5967,10 +5967,10 @@ mod tests {
         counter.fetch_add(1, Ordering::Relaxed);
         assert_eq!(counter.load(Ordering::Relaxed), 2);
 
-        // Simulate connection_closed using the same fetch_update logic
+        // Simulate connection_closed using the same try_update logic
         // as the real implementation to exercise the actual code path.
         for expected in [1, 0] {
-            let _ = counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            let _ = counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                 if n == 0 {
                     None
                 } else {
@@ -5984,13 +5984,13 @@ mod tests {
     #[test]
     fn test_connection_counter_underflow_guard() {
         // Test the saturating behavior: decrementing from 0 should stay at 0.
-        // Mirrors the fetch_update logic in connection_closed().
+        // Mirrors the try_update logic in connection_closed().
         let counter = AtomicUsize::new(0);
 
-        let result = counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+        let result = counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
             if n == 0 { None } else { Some(n - 1) }
         });
-        // fetch_update returns Err(0) when the closure returns None (no-op).
+        // try_update returns Err(0) when the closure returns None (no-op).
         assert!(result.is_err());
         assert_eq!(counter.load(Ordering::Relaxed), 0);
     }
@@ -6121,7 +6121,7 @@ mod tests {
 
         let alice_counter = AtomicUsize::new(1);
         let simulate_alice_disconnect = || {
-            let result = alice_counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            let result = alice_counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                 if n == 0 {
                     None
                 } else {
@@ -6494,8 +6494,8 @@ mod tests {
 
         let profile = astrid_core::PrincipalProfile::load_from_path(&path).unwrap();
         assert_eq!(profile.groups, vec!["admin".to_string()]);
-        assert!(profile.grants.is_empty());
-        assert!(profile.revokes.is_empty());
+        assert_eq!(profile.grants.len(), 0);
+        assert_eq!(profile.revokes.len(), 0);
 
         // Default now carries a per-principal ed25519 key + the Keypair
         // method, and the private key is on disk 0600 (issue #45/#852).
@@ -6624,7 +6624,7 @@ mod tests {
             Some(registration)
         );
         // admin not auto-added because grants are non-empty.
-        assert!(profile.groups.is_empty());
+        assert_eq!(profile.groups.len(), 0);
         assert_eq!(profile.grants, vec!["system:status".to_string()]);
     }
 
@@ -6644,7 +6644,7 @@ mod tests {
         seed_default_principal_admin_profile(&home).unwrap();
 
         let profile = astrid_core::PrincipalProfile::load_from_path(&path).unwrap();
-        assert!(profile.groups.is_empty());
+        assert_eq!(profile.groups.len(), 0);
         assert_eq!(profile.revokes, vec!["system:shutdown".to_string()]);
     }
 

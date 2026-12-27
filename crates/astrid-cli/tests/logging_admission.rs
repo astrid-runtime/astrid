@@ -23,8 +23,8 @@ fn cli_logging_does_not_materialize_a_stopped_runtime_before_principal_validatio
         }
         let output = command.output().unwrap();
         assert!(!output.status.success());
-        assert!(output.stdout.is_empty());
-        assert!(!output.stderr.is_empty());
+        assert_eq!(output.stdout, [] as [u8; 0]);
+        assert_ne!(output.stderr, [] as [u8; 0]);
         assert_eq!(std::fs::read(volume).unwrap(), original);
         let entries: Vec<_> = std::fs::read_dir(&home)
             .unwrap()

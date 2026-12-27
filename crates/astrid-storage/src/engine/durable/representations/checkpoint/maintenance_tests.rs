@@ -88,7 +88,7 @@ fn engine_commit_auto_checkpoints_representation_and_survives_close_reopen() {
         store.resident_map_node_count()
     );
     let regions = volume.list_regions("representations/generations/").unwrap();
-    assert!(!regions.is_empty());
+    assert_ne!(regions.len(), 0);
     assert!(
         regions.iter().all(|region| {
             region

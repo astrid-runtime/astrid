@@ -147,7 +147,7 @@ fn audit_batches(sample: usize) -> Vec<AuditBatch> {
 }
 
 fn percentile_micros(latencies: &[Duration], percentile: usize) -> f64 {
-    assert!(!latencies.is_empty());
+    assert_ne!(latencies.len(), 0);
     let mut sorted = latencies.to_vec();
     sorted.sort_unstable();
     let index = sorted.len().saturating_sub(1).saturating_mul(percentile) / 100;

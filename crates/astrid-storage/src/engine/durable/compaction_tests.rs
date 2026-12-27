@@ -202,7 +202,7 @@ fn compaction_reclaims_only_unreachable_objects_and_preserves_root_generation() 
     reopened
         .acknowledge_compaction_evidence(report.gc_commit())
         .unwrap();
-    assert!(reopened.pending_compaction_evidence().unwrap().is_empty());
+    assert_eq!(reopened.pending_compaction_evidence().unwrap().len(), 0);
     reopened
         .acknowledge_compaction_evidence(report.gc_commit())
         .unwrap();

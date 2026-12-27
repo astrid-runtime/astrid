@@ -138,7 +138,7 @@ fn source_scan_ignores_comments_calls_and_embedded_templates() {
 #[test]
 fn source_scan_fails_closed_on_unparseable_rust() {
     let error = tool_names_in_source("fn incomplete(").unwrap_err();
-    assert!(!error.to_string().is_empty());
+    assert_ne!(error.to_string().len(), 0);
 }
 
 // ── ruleset ────────────────────────────────────────────────────────────

@@ -901,7 +901,7 @@ fn cold_recovery_retains_wal_on_root_validation_failure() {
     drop(engine);
     let wal = directory.path().join(WAL_FILE);
     let before = std::fs::read(&wal).unwrap();
-    assert!(!before.is_empty());
+    assert_ne!(before.len(), 0);
     let journal = directory.path().join(ROOT_FILE);
     let original = std::fs::read(&journal).unwrap();
     let payload = encode_root_record(

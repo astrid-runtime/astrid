@@ -244,7 +244,7 @@ fn interruption_emits_nothing_and_restart_rebuilds_identically() {
         )
         .unwrap();
     }
-    assert!(interrupted_outputs.into_outputs().is_empty());
+    assert_eq!(interrupted_outputs.into_outputs().len(), 0);
     assert_eq!(pass.checkpoint(), None);
 
     let restarted = run_refinery_observer(

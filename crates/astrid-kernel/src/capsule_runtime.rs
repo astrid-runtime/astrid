@@ -158,9 +158,7 @@ impl Kernel {
         .with_astrid_workspace()
         .with_principal_storage(
             self.principal_store.clone().ok_or_else(|| {
-                anyhow::anyhow!(
-                    "native capsule runtime requires the authoritative principal store"
-                )
+                anyhow::anyhow!("native capsule runtime requires the authoritative principal store")
             })?,
             self.principal_directory.clone(),
         )
@@ -173,7 +171,9 @@ impl Kernel {
             self.process_storage_mount_broker
                 .get()
                 .cloned()
-                .ok_or_else(|| anyhow::anyhow!("native process storage mount broker unavailable"))?,
+                .ok_or_else(|| {
+                    anyhow::anyhow!("native process storage mount broker unavailable")
+                })?,
         )
         .with_registry(Arc::clone(&self.capsules))
         .with_session_token(Arc::clone(&self.session_token))

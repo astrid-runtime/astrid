@@ -644,7 +644,7 @@ fn stream_len_at<R: Seek>(reader: &mut R, restore: u64) -> Result<u64, WalError>
     reason = "interior physical recovery must keep its bounded byte-stream state together"
 )]
 fn has_valid_physical_after<R: Read + Seek>(
-    mut reader: &mut R,
+    reader: &mut R,
     start: u64,
     limits: WalLimits,
 ) -> Result<bool, WalError> {
@@ -665,7 +665,7 @@ fn has_valid_physical_after<R: Read + Seek>(
             source,
         })?;
         let mut first = [0_u8; 1];
-        if !read_probe(&mut reader, &mut first, "read ASTWAL2 interior candidate")? {
+        if !read_probe(reader, &mut first, "read ASTWAL2 interior candidate")? {
             break;
         }
         if first[0] != WAL_MAGIC[0] {
@@ -676,11 +676,7 @@ fn has_valid_physical_after<R: Read + Seek>(
         }
         let mut header = [0_u8; PHYSICAL_HEADER_LEN];
         header[0] = first[0];
-        if !read_probe(
-            &mut reader,
-            &mut header[1..],
-            "read ASTWAL2 interior header",
-        )? {
+        if !read_probe(reader, &mut header[1..], "read ASTWAL2 interior header")? {
             candidate = candidate.checked_add(1).ok_or(WalError::CountOverflow {
                 field: "candidate offsets",
             })?;
@@ -729,7 +725,7 @@ fn has_valid_physical_after<R: Read + Seek>(
             .try_reserve_exact(payload_len)
             .map_err(|_| WalError::Encoding("WAL interior allocation failed"))?;
         payload.resize(payload_len, 0);
-        if read_probe(&mut reader, &mut payload, "read ASTWAL2 interior payload")?
+        if read_probe(reader, &mut payload, "read ASTWAL2 interior payload")?
             && checksum_valid(physical, &payload)
         {
             seek_interior_start(reader, saved).map_err(|source| WalError::Io {

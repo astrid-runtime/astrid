@@ -161,6 +161,10 @@ impl WasmHandler {
     ///
     /// Returns an error if the module fails to load or the function call fails.
     #[expect(clippy::unused_async)]
+    #[allow(
+        clippy::unused_async_trait_impl,
+        reason = "keep hook execution deferred until the future is polled"
+    )]
     pub(crate) async fn execute(
         &self,
         handler: &HookHandler,

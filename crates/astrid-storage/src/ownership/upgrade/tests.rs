@@ -82,7 +82,7 @@ async fn single_operator_graph_adopts_unowned_admitted_principals() {
         .await
         .unwrap();
     assert_eq!(result.adopted(), &[extra_uid]);
-    assert!(result.deferred().is_empty());
+    assert_eq!(result.deferred().len(), 0);
     assert_eq!(result.deferral(), None);
     let graph = store.load().await.unwrap();
     assert_eq!(
@@ -106,8 +106,8 @@ async fn packed_upgrade_adoption_is_idempotent() {
         .reconcile_local_operator_unowned_principals(owner.uid, owned_fleet.uid)
         .await
         .unwrap();
-    assert!(second.adopted().is_empty());
-    assert!(second.deferred().is_empty());
+    assert_eq!(second.adopted().len(), 0);
+    assert_eq!(second.deferred().len(), 0);
     assert_eq!(
         store
             .load()
@@ -133,7 +133,7 @@ async fn extra_user_leaves_unowned_principals_for_explicit_disposition() {
         .reconcile_local_operator_unowned_principals(owner.uid, owned_fleet.uid)
         .await
         .unwrap();
-    assert!(result.adopted().is_empty());
+    assert_eq!(result.adopted().len(), 0);
     assert_eq!(result.deferred(), &[extra_uid]);
     assert_eq!(
         result.deferral(),
@@ -156,7 +156,7 @@ async fn extra_fleet_does_not_claim_unowned_principals() {
         .reconcile_local_operator_unowned_principals(owner.uid, owned_fleet.uid)
         .await
         .unwrap();
-    assert!(result.adopted().is_empty());
+    assert_eq!(result.adopted().len(), 0);
     assert_eq!(result.deferred(), &[extra_uid]);
     assert_eq!(
         result.deferral(),
@@ -185,7 +185,7 @@ async fn transferred_assignment_is_not_moved_and_unowned_is_not_claimed() {
         .reconcile_local_operator_unowned_principals(owner.uid, owned_fleet.uid)
         .await
         .unwrap();
-    assert!(result.adopted().is_empty());
+    assert_eq!(result.adopted().len(), 0);
     assert_eq!(result.deferred(), &[extra_uid]);
     let graph = store.load().await.unwrap();
     assert_eq!(
@@ -222,8 +222,8 @@ async fn deletion_reservation_is_not_adopted() {
         .reconcile_local_operator_unowned_principals(owner.uid, owned_fleet.uid)
         .await
         .unwrap();
-    assert!(result.adopted().is_empty());
-    assert!(result.deferred().is_empty());
+    assert_eq!(result.adopted().len(), 0);
+    assert_eq!(result.deferred().len(), 0);
     assert!(
         store
             .load()
@@ -303,7 +303,7 @@ async fn singleton_graph_without_local_device_does_not_adopt() {
         .reconcile_bound_local_operator_unowned_principals(default_uid, &LOCAL_DEVICE_KEY)
         .await
         .unwrap();
-    assert!(result.adopted().is_empty());
+    assert_eq!(result.adopted().len(), 0);
     assert_eq!(result.deferred(), &[extra_uid]);
     assert_eq!(
         result.deferral(),
@@ -333,7 +333,7 @@ async fn bound_local_operator_still_defers_extra_user_and_keeps_assignments() {
         .reconcile_bound_local_operator_unowned_principals(default_uid, &LOCAL_DEVICE_KEY)
         .await
         .unwrap();
-    assert!(result.adopted().is_empty());
+    assert_eq!(result.adopted().len(), 0);
     assert_eq!(result.deferred(), &[extra_uid]);
     assert_eq!(
         result.deferral(),
@@ -361,7 +361,7 @@ async fn bound_local_operator_does_not_move_a_transferred_assignment() {
         .reconcile_bound_local_operator_unowned_principals(default_uid, &LOCAL_DEVICE_KEY)
         .await
         .unwrap();
-    assert!(result.adopted().is_empty());
+    assert_eq!(result.adopted().len(), 0);
     assert_eq!(
         result.deferral(),
         Some(UnownedPrincipalDeferral::LocalOperatorNotBound)
@@ -386,7 +386,7 @@ async fn bound_local_upgrade_adoption_is_idempotent() {
         .reconcile_bound_local_operator_unowned_principals(default_uid, &LOCAL_DEVICE_KEY)
         .await
         .unwrap();
-    assert!(second.adopted().is_empty());
+    assert_eq!(second.adopted().len(), 0);
     assert_eq!(second.deferral(), None);
     assert_eq!(
         store

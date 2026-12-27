@@ -99,7 +99,7 @@ async fn unrestricted_admin_clone_copies_installs_with_empty_acl_and_loads_after
     let profile_path = PrincipalProfile::path_for(&kernel.astrid_home, &source);
     let source_bytes = std::fs::read(&profile_path).unwrap();
     let source_profile = PrincipalProfile::load_from_path(&profile_path).unwrap();
-    assert!(source_profile.capsules.is_empty());
+    assert_eq!(source_profile.capsules.len(), 0);
     seed_driver(&kernel, &source, driver);
     assert!(
         kernel
@@ -113,7 +113,7 @@ async fn unrestricted_admin_clone_copies_installs_with_empty_acl_and_loads_after
     let copied =
         PrincipalProfile::load_from_path(&PrincipalProfile::path_for(&kernel.astrid_home, &target))
             .unwrap();
-    assert!(copied.capsules.is_empty());
+    assert_eq!(copied.capsules.len(), 0);
     assert_eq!(copied.groups, source_profile.groups);
     assert_ne!(copied.auth, source_profile.auth);
     assert_eq!(std::fs::read(profile_path).unwrap(), source_bytes);
@@ -323,7 +323,7 @@ async fn clone_partial_copy_error_reclaims_packages_identity_profile_and_assignm
     );
     assert!(!PrincipalProfile::path_for(&kernel.astrid_home, &target).exists());
     assert!(kernel.principal_directory.uid_for(&target).is_err());
-    assert!(
+    assert_eq!(
         kernel
             .principal_store
             .as_ref()
@@ -331,7 +331,8 @@ async fn clone_partial_copy_error_reclaims_packages_identity_profile_and_assignm
             .capsules()
             .list(&target_owner)
             .unwrap()
-            .is_empty()
+            .len(),
+        0
     );
     let StateOwner::Principal(uid) = target_owner else {
         panic!("principal owner expected")

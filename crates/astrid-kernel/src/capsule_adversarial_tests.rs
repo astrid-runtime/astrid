@@ -522,10 +522,9 @@ async fn durable_activation_remains_principal_scoped_after_upgrade() {
             )
             .unwrap()
     );
-    assert!(
-        kernel
-            .durable_principal_capsule_paths(&principal_a)
-            .is_empty()
+    assert_eq!(
+        kernel.durable_principal_capsule_paths(&principal_a).len(),
+        0
     );
     let after_removal_b = store
         .capsules()
@@ -632,11 +631,7 @@ async fn purged_removal_erases_only_the_callers_capsule_kv_and_is_retryable() {
         Some(b"keep-peer".to_vec())
     );
 
-    assert!(
-        kernel
-            .durable_principal_capsule_paths(&principal)
-            .is_empty()
-    );
+    assert_eq!(kernel.durable_principal_capsule_paths(&principal).len(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

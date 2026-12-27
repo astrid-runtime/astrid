@@ -520,7 +520,7 @@ mod tests {
         let json = r#"{"code":"fskit-extension-unavailable","message":"FSKIT_EXTENSION_UNAVAILABLE: macOS FSKit extension is not installed or enabled (mount status Some(72)): stderr hint; stdout hint"}"#;
         let failure: StorageProviderFailureV1 =
             serde_json::from_str(json).expect("decode provider JSON failure");
-        render_response(StorageProviderOutcomeV1::Failure(failure))
+        let _ = render_response(StorageProviderOutcomeV1::Failure(failure))
             .expect("named FSKit gap must be a valid structured error");
     }
 

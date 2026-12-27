@@ -205,7 +205,7 @@ async fn checkpoint_reuses_unchanged_chunked_values() {
     assert!(store.checkpoint_for_test("alice".to_owned()).unwrap());
     assert_eq!(store.get(namespace, "large").await.unwrap(), None);
     assert_eq!(store.get(namespace, "updated").await.unwrap(), None);
-    assert!(store.list_keys(namespace).await.unwrap().is_empty());
+    assert_eq!(store.list_keys(namespace).await.unwrap().len(), 0);
     store.close().await.unwrap();
 }
 

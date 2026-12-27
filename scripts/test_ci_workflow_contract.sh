@@ -321,8 +321,8 @@ pins = recovery_job.fetch("steps").map { |step| step["uses"] }.compact
   fail("runtime-recovery must pin #{prefix}#{sha}") unless step.split("@", 2)[1] == sha
 end
 toolchain = recovery_job.fetch("steps").find { |step| step.fetch("uses", "").start_with?("dtolnay/rust-toolchain@") }
-unless toolchain.dig("with", "toolchain").to_s == "1.95.0"
-  fail("runtime-recovery must install exact toolchain 1.95.0")
+unless toolchain.dig("with", "toolchain").to_s == "1.101.0"
+  fail("runtime-recovery must install exact toolchain 1.101.0")
 end
 
 # Extra triggers must fail the same workflow_call-only validator.

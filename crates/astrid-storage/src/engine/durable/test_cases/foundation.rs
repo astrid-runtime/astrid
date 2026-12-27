@@ -160,7 +160,7 @@ impl FaultInjector for RecoveryFlushFailure {
         point == self.point
             && self
                 .remaining
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |remaining| {
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |remaining| {
                     remaining.checked_sub(1)
                 })
                 .is_ok()
@@ -174,7 +174,7 @@ impl FaultInjector for RecoveryIoFailures {
         }
         self.attempts.fetch_add(1, Ordering::Relaxed);
         self.remaining
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |remaining| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |remaining| {
                 remaining.checked_sub(1)
             })
             .is_ok()

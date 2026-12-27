@@ -250,7 +250,7 @@ mod tests {
         assert_eq!(summary.total, 0);
         assert!(summary.rate.abs() < f64::EPSILON);
         assert!(!summary.is_storm);
-        assert!(summary.top_topics.is_empty());
+        assert_eq!(summary.top_topics.len(), 0);
     }
 
     #[test]
@@ -259,7 +259,7 @@ mod tests {
         let summary = summarize_window(&counts(&[("astrid.v1.watchdog.tick", 3)]), 5.0);
         assert!(!summary.is_storm);
         // top_topics is only computed when escalating.
-        assert!(summary.top_topics.is_empty());
+        assert_eq!(summary.top_topics.len(), 0);
     }
 
     #[test]

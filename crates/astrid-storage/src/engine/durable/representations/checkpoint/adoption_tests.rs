@@ -216,8 +216,7 @@ fn sealed_metadata_rejects_envelope_identity_body_mismatch() {
         .chain(store.representations.nodes().values())
         .find(|node| {
             MetadataFrame::map_node(&Blake3PhysicalIdentity, node)
-                .ok()
-                .is_some_and(|frame| frame.identity != *id_a.as_bytes())
+                .is_ok_and(|frame| frame.identity != *id_a.as_bytes())
         })
         .expect("need a distinct live map node body");
     let mismatched = MetadataFrame {

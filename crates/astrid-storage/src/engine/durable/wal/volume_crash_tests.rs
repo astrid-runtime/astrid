@@ -90,7 +90,7 @@ fn failed_recovery_root_flush_preserves_committed_wal_for_reopen() {
         bytes
     };
     let before = read_wal();
-    assert!(!before.is_empty());
+    assert_ne!(before.len(), 0);
     engine.mark_requires_recovery(&mut engine.inner.lock());
     assert!(matches!(
         engine.recover_if_required(),

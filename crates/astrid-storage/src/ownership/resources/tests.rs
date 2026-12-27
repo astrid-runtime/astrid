@@ -70,21 +70,23 @@ async fn personal_legacy_graph_migrates_idempotently_and_survives_reload() {
         store.load().await.unwrap().accountable_user(principal),
         None
     );
-    assert!(
+    assert_eq!(
         store
             .reconcile_local_accountable_users(principal, &[3; 32])
             .await
             .unwrap()
-            .is_empty()
+            .len(),
+        0
     );
     let first = store.load().await.unwrap();
     assert_eq!(first.accountable_user(principal), Some(owner.uid));
-    assert!(
+    assert_eq!(
         store
             .reconcile_local_accountable_users(principal, &[3; 32])
             .await
             .unwrap()
-            .is_empty()
+            .len(),
+        0
     );
     assert_eq!(store.load().await.unwrap(), first);
 }
@@ -147,12 +149,13 @@ async fn legacy_accountability_survives_volume_reopen_without_changing_capsule_s
         store.load().await.unwrap().accountable_user(principal),
         None
     );
-    assert!(
+    assert_eq!(
         store
             .reconcile_local_accountable_users(principal, &[3; 32])
             .await
             .unwrap()
-            .is_empty()
+            .len(),
+        0
     );
     let migrated = store.load().await.unwrap();
     assert_eq!(migrated.accountable_user(principal), Some(owner.uid));
@@ -170,12 +173,13 @@ async fn legacy_accountability_survives_volume_reopen_without_changing_capsule_s
     let kv = reopened.kv();
     let store = OwnershipStore::new(Arc::clone(&kv), directory).unwrap();
     assert_eq!(store.load().await.unwrap(), migrated);
-    assert!(
+    assert_eq!(
         store
             .reconcile_local_accountable_users(principal, &[3; 32])
             .await
             .unwrap()
-            .is_empty()
+            .len(),
+        0
     );
     assert_eq!(store.load().await.unwrap(), migrated);
     assert_eq!(

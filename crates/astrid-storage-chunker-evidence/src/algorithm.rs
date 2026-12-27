@@ -390,7 +390,7 @@ mod tests {
             .collect::<Vec<_>>();
         for candidate in candidates(8).unwrap() {
             let lengths = boundary_lengths(&candidate, &data);
-            assert!(!lengths.is_empty());
+            assert_ne!(lengths, [] as [usize; 0]);
             for length in &lengths[..lengths.len() - 1] {
                 assert!(*length >= usize::try_from(candidate.minimum_bytes).unwrap());
                 assert!(*length <= usize::try_from(candidate.maximum_bytes).unwrap());

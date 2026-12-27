@@ -211,7 +211,8 @@ pub(crate) fn build_with_workspace_and_probe(
     // request extensions.
     let authed = build_authed_router(&state);
 
-    let combined = public.merge(authed)
+    let combined = public
+        .merge(authed)
         .layer(Extension(capability_probe))
         // Count every request after it routes — axum's `MatchedPath`
         // extractor gives the registered template (e.g.
@@ -263,10 +264,7 @@ fn build_authed_router(state: &Arc<GatewayState>) -> Router<Arc<GatewayState>> {
         // ── Session ──
         .route("/api/auth/me", get(auth::get_me))
         .route("/api/auth/refresh", post(auth::post_refresh))
-        .route(
-            "/api/auth/pair-device",
-            post(auth::post_pair_device_issue),
-        )
+        .route("/api/auth/pair-device", post(auth::post_pair_device_issue))
         // ── Principals (agents) ──
         .route("/api/sys/principals", get(principals::list_principals))
         .route("/api/sys/principals", post(principals::create_principal))
@@ -367,10 +365,7 @@ fn build_authed_router(state: &Arc<GatewayState>) -> Router<Arc<GatewayState>> {
         // ── System ──
         .route("/api/sys/status", get(system::get_status))
         .route("/api/sys/readiness", get(system::get_readiness))
-        .route(
-            "/api/sys/capsules/reload",
-            post(system::reload_capsules),
-        )
+        .route("/api/sys/capsules/reload", post(system::reload_capsules))
         .route_layer(axum::middleware::from_fn_with_state(
             Arc::clone(state),
             crate::auth::require_session,

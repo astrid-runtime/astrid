@@ -949,7 +949,7 @@ fn test_auto_allow_write_cannot_expand() {
     enforce_restrictions(&mut merged, &baseline, &workspace);
 
     let arr = merged["workspace"]["auto_allow_write"].as_array().unwrap();
-    assert!(arr.is_empty());
+    assert_eq!(arr.as_slice(), []);
 }
 
 #[test]

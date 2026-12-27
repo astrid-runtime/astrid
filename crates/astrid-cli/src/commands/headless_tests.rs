@@ -54,6 +54,10 @@ impl ResponseSource for DeterministicSource {
         }
     }
 
+    #[allow(
+        clippy::unused_async_trait_impl,
+        reason = "keep the implementation deferred until the trait future is polled"
+    )]
     async fn send_message(&mut self, message: IpcMessage) -> Result<()> {
         self.sent.push(message);
         Ok(())
@@ -509,7 +513,7 @@ async fn spoofed_typed_response_is_not_active_run_traffic() {
     .unwrap_err();
 
     assert!(matches!(error, HeadlessError::IdleTimeout { .. }));
-    assert!(source.sent.is_empty());
+    assert_eq!(source.sent.len(), 0);
 }
 
 #[tokio::test]
@@ -529,7 +533,7 @@ async fn spoofed_raw_json_response_is_not_active_run_traffic() {
     .unwrap_err();
 
     assert!(matches!(error, HeadlessError::IdleTimeout { .. }));
-    assert!(source.sent.is_empty());
+    assert_eq!(source.sent.len(), 0);
 }
 
 #[tokio::test]
@@ -588,7 +592,7 @@ async fn foreign_same_principal_approval_is_ignored() {
     .unwrap_err();
 
     assert!(matches!(error, HeadlessError::IdleTimeout { .. }));
-    assert!(source.sent.is_empty());
+    assert_eq!(source.sent.len(), 0);
 }
 
 #[tokio::test]
@@ -611,7 +615,7 @@ async fn session_source_approval_is_also_ignored() {
     .unwrap_err();
 
     assert!(matches!(error, HeadlessError::IdleTimeout { .. }));
-    assert!(source.sent.is_empty());
+    assert_eq!(source.sent.len(), 0);
 }
 
 #[tokio::test]
@@ -641,6 +645,10 @@ async fn wedged_cleanup_send_returns_the_injected_idle_timeout() {
     struct WedgedSource;
 
     impl ResponseSource for WedgedSource {
+        #[allow(
+            clippy::unused_async_trait_impl,
+            reason = "keep the implementation deferred until the trait future is polled"
+        )]
         async fn read_message_before(&mut self, _remaining: Duration) -> ReadOutcome {
             ReadOutcome::Timeout
         }
@@ -670,6 +678,10 @@ async fn wedged_success_disconnect_is_bounded() {
     struct WedgedSource;
 
     impl ResponseSource for WedgedSource {
+        #[allow(
+            clippy::unused_async_trait_impl,
+            reason = "keep the implementation deferred until the trait future is polled"
+        )]
         async fn read_message_before(&mut self, _remaining: Duration) -> ReadOutcome {
             ReadOutcome::Closed
         }

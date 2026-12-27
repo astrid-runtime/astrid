@@ -516,7 +516,7 @@ fn profile_cache_invalidation_reflects_on_disk_mutation() {
     // First resolve caches the explicit non-default profile.
     let first = cache.resolve(&principal).unwrap();
     assert!(first.enabled);
-    assert!(first.grants.is_empty());
+    assert_eq!(first.grants.len(), 0);
 
     // Write a populated profile to disk behind the cache's back.
     let updated = PrincipalProfile {
@@ -527,7 +527,7 @@ fn profile_cache_invalidation_reflects_on_disk_mutation() {
 
     // Without invalidate, cache returns stale Default.
     let stale = cache.resolve(&principal).unwrap();
-    assert!(stale.grants.is_empty());
+    assert_eq!(stale.grants.len(), 0);
 
     // After invalidate, next resolve sees the new grants.
     cache.invalidate(&principal);

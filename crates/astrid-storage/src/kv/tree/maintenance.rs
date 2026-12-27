@@ -103,17 +103,14 @@ where
             let store = registration.store.clone();
             loop {
                 let outcome = registration.checkpoint_once();
-                let retry = if matches!(outcome.as_ref(), Ok(false)) {
-                    match store.header_at_epoch(registration.owner.clone(), registration.epoch) {
+                let retry = matches!(outcome.as_ref(), Ok(false))
+                    && match store.header_at_epoch(registration.owner.clone(), registration.epoch) {
                         Ok(header) => should_checkpoint(&projection_from_header(&header)),
                         Err(error) => {
                             tracing::warn!(%error, "principal KV checkpoint retry check failed");
                             false
                         },
-                    }
-                } else {
-                    false
-                };
+                    };
                 if let Err(error) = outcome {
                     tracing::warn!(%error, "principal KV checkpoint failed");
                 }

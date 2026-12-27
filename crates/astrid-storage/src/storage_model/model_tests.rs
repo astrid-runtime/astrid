@@ -143,7 +143,7 @@ impl ObjectIdentity for TestIdentity {
         }
 
         let mut bytes = [0_u8; 32];
-        for (index, chunk) in bytes.chunks_exact_mut(8).enumerate() {
+        for (index, chunk) in bytes.as_chunks_mut::<8>().0.iter_mut().enumerate() {
             state = mix(state, &[u8::try_from(index).unwrap()]);
             chunk.copy_from_slice(&state.to_le_bytes());
         }

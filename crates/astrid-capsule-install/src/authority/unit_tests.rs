@@ -176,7 +176,7 @@ fn authority_status_blocks_unknown_but_preserves_workspace_portal_receipts() {
         .unwrap();
     let portal =
         legacy_authority_receipt_status(&home, std::slice::from_ref(&workspace_target)).unwrap();
-    assert!(portal.unknown_active.is_empty());
+    assert_eq!(portal.unknown_active.len(), 0);
     let paths = authority_paths(&home, &workspace_target).unwrap();
     assert!(paths.active.exists());
     let unknown = paths.directory.join("unknown.json");

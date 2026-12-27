@@ -223,8 +223,8 @@ async fn derive_materializes_only_named_capsules_and_state() {
     ))
     .unwrap();
     assert_eq!(profile.groups, vec![BUILTIN_RESTRICTED.to_string()]);
-    assert!(profile.grants.is_empty());
-    assert!(profile.capsules.is_empty());
+    assert_eq!(profile.grants.len(), 0);
+    assert_eq!(profile.capsules.len(), 0);
     assert_eq!(profile.network.egress, vec!["api.example.com:443"]);
 
     let derived_uid = kernel.principal_directory.uid_for(&derived).unwrap();

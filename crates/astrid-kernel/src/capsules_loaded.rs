@@ -172,7 +172,7 @@ mod tests {
     fn empty_entries_still_well_formed() {
         let payload = build_capsules_loaded_payload(vec![]);
         assert_eq!(payload["status"], "ready");
-        assert!(payload["capsules"].as_array().expect("array").is_empty());
+        assert_eq!(payload["capsules"].as_array().expect("array").len(), 0);
     }
 
     #[test]

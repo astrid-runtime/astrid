@@ -108,7 +108,7 @@ mod tests {
         assert_eq!(file.write_vectored(&[]).unwrap(), 0);
         assert_eq!(file.write_vectored(&[IoSlice::new(b"")]).unwrap(), 0);
         assert_eq!(file.stream_position().unwrap(), 19);
-        assert!(volume.write_record_payloads().unwrap().is_empty());
+        assert_eq!(volume.write_record_payloads().unwrap().len(), 0);
     }
 
     #[test]
@@ -124,6 +124,6 @@ mod tests {
         );
         assert!(file.write_from(1, &mut &b"a"[..]).is_err());
         assert_eq!(file.stream_position().unwrap(), u64::MAX);
-        assert!(volume.write_record_payloads().unwrap().is_empty());
+        assert_eq!(volume.write_record_payloads().unwrap().len(), 0);
     }
 }

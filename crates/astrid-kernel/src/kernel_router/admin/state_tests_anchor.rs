@@ -299,7 +299,7 @@ async fn export_pages_carry_the_receipt_history_on_request() {
     let AdminResponseBody::AuditExport(plain) = dispatch(&kernel, export(None)).await else {
         panic!("expected AuditExport");
     };
-    assert!(plain.prune_receipts.is_empty());
+    assert_eq!(plain.prune_receipts.len(), 0);
     assert_eq!(plain.prune_receipt.as_ref().unwrap()["generation"], 2);
 
     let AdminResponseBody::AuditExport(page) = dispatch(&kernel, export(Some(1))).await else {
@@ -409,7 +409,7 @@ async fn anchor_marks_skip_the_success_row_but_rejections_and_denials_are_record
         let marked = send_admin(&kernel, &admin, "audit.anchor_mark", request(2, &head)).await;
         assert_eq!(marked["status"], "AuditAnchorMarked", "{marked}");
     }
-    assert!(mark_rows(&kernel, &admin).await.is_empty());
+    assert_eq!(mark_rows(&kernel, &admin).await.len(), 0);
 
     let rejected = send_admin(
         &kernel,

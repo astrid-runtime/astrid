@@ -699,7 +699,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let home = AstridHome::from_path(tmp.path());
         let capsules = vec![installed("anything", &[("astrid-contracts.wit", "abc")])];
-        assert!(mismatching_contracts(&home, &capsules).is_empty());
+        assert_eq!(mismatching_contracts(&home, &capsules).len(), 0);
     }
 
     #[test]

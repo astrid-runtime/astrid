@@ -439,11 +439,18 @@ impl SandboxCommand {
                 bwrap.env_clear();
             }
             bwrap
-                .arg("--ro-bind").arg("/").arg("/") // Read-only access to host OS (for binaries like /usr/bin/node)
-                .arg("--dev").arg("/dev")           // Standard dev mounts
-                .arg("--proc").arg("/proc")         // Standard proc mounts
-                .arg("--bind").arg(worktree_path).arg(worktree_path) // Write access to the worktree
-                .arg("--tmpfs").arg("/tmp"); // Disposable tmpfs
+                .arg("--ro-bind")
+                .arg("/")
+                .arg("/") // Read-only access to host OS (for binaries like /usr/bin/node)
+                .arg("--dev")
+                .arg("/dev") // Standard dev mounts
+                .arg("--proc")
+                .arg("/proc") // Standard proc mounts
+                .arg("--bind")
+                .arg(worktree_path)
+                .arg(worktree_path) // Write access to the worktree
+                .arg("--tmpfs")
+                .arg("/tmp"); // Disposable tmpfs
 
             // Read-only file injections: bind each host-owned verified snapshot
             // at its in-sandbox target. Placed AFTER the writable worktree
@@ -499,8 +506,8 @@ impl SandboxCommand {
             bwrap::inherit_bind_sources(&mut bwrap, held_grants);
 
             bwrap
-                .arg("--unshare-all")               // Drop namespaces (network, pid, etc.)
-                .arg("--share-net")                 // Re-enable network so npm/cargo can fetch
+                .arg("--unshare-all") // Drop namespaces (network, pid, etc.)
+                .arg("--share-net") // Re-enable network so npm/cargo can fetch
                 .arg("--die-with-parent"); // Prevent orphan processes
 
             // Extract the original command and args, and append them to bwrap

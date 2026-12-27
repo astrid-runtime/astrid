@@ -279,6 +279,10 @@ mod tests {
     }
 
     impl ReadinessIo for ColdStartIo {
+        #[allow(
+            clippy::unused_async_trait_impl,
+            reason = "keep the implementation deferred until the trait future is polled"
+        )]
         async fn send_message(&mut self, message: IpcMessage) -> Result<()> {
             self.sends = self.sends.checked_add(1).expect("test send count overflow");
             let (req_id, broker) = match message.payload {

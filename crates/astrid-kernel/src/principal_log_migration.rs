@@ -212,10 +212,7 @@ fn walk_inventory(
             bytes,
             digest,
         });
-        if u64::try_from(entries.len())
-            .ok()
-            .is_some_and(|count| count > MAX_ENTRIES)
-        {
+        if u64::try_from(entries.len()).is_ok_and(|count| count > MAX_ENTRIES) {
             return Err(invalid(
                 root,
                 "legacy log tree exceeds migration entry limit",

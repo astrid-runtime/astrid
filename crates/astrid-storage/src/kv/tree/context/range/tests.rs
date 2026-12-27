@@ -135,7 +135,7 @@ async fn prefix_visitor_releases_decoded_checkpoint_pages_and_preserves_ordered_
     assert_eq!(actual.len(), 512);
     assert_eq!(actual["link/0000"], b"replacement");
     assert!(!actual.contains_key("link/0001"));
-    assert!(actual["link/new"].is_empty());
+    assert_eq!(actual["link/new"].len(), 0);
     let entries = store
         .list_entries_with_prefix(namespace, "link/")
         .await

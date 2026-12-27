@@ -127,10 +127,9 @@ mod tests {
                 .capsules_dir()
                 .exists()
         );
-        assert!(
-            list_durable_capsule_packages(&store, uid(2))
-                .unwrap()
-                .is_empty()
+        assert_eq!(
+            list_durable_capsule_packages(&store, uid(2)).unwrap().len(),
+            0
         );
     }
 }

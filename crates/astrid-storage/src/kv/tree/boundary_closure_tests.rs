@@ -60,7 +60,7 @@ async fn retirement_to_empty_checkpoint_cannot_resurrect_prior_chunked_values() 
     store.checkpoint_for_test("alice".to_owned()).unwrap();
     super::admission_test_support::drain_checkpoint_tasks(&engine).await;
     assert_eq!(store.get(namespace, "large").await.unwrap(), None);
-    assert!(store.list_keys(namespace).await.unwrap().is_empty());
+    assert_eq!(store.list_keys(namespace).await.unwrap().len(), 0);
     store.close().await.unwrap();
 }
 

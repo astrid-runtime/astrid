@@ -44,6 +44,10 @@ impl ServerHandler for Probe {
         Ok(())
     }
 
+    #[allow(
+        clippy::unused_async_trait_impl,
+        reason = "keep the implementation deferred until the trait future is polled"
+    )]
     async fn list_tools(
         &self,
         _: Option<PaginatedRequestParams>,
@@ -53,6 +57,10 @@ impl ServerHandler for Probe {
         Ok(ListToolsResult::with_all_items(vec![]))
     }
 
+    #[allow(
+        clippy::unused_async_trait_impl,
+        reason = "keep the implementation deferred until the trait future is polled"
+    )]
     async fn call_tool(
         &self,
         _: CallToolRequestParams,

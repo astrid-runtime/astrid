@@ -165,7 +165,7 @@ async fn denial_takes_a_number_and_completion_links_to_its_request() {
         })
         .collect();
     assert_eq!(run_ids.len(), 1, "one kernel run: {run_ids:?}");
-    assert!(!run_ids.iter().next().expect("run id").is_empty());
+    assert_ne!(run_ids.iter().next().expect("run id").len(), 0);
 
     let denied = entries
         .iter()

@@ -232,8 +232,7 @@ async fn public_reopen_respects_target_case_equivalence_before_host_mutation() {
     // and indeterminate queries must fail closed before host mutation while
     // both durable values remain pack-readable.
     let allow_distinct = astrid_core::platform_fs::directory_is_case_sensitive(home.root())
-        .ok()
-        .is_some_and(|case_sensitive| case_sensitive);
+        .is_ok_and(|case_sensitive| case_sensitive);
     let reopened = open_runtime_principal_store(&home, quota()).await;
     if allow_distinct {
         let store = reopened.unwrap();
@@ -312,8 +311,7 @@ async fn public_reopen_rejects_volume_sentinel_alias_before_host_mutation() {
 
     let (digest_before, handle_before) = volume_identity(&home);
     let allow_distinct = astrid_core::platform_fs::directory_is_case_sensitive(home.root())
-        .ok()
-        .is_some_and(|case_sensitive| case_sensitive);
+        .is_ok_and(|case_sensitive| case_sensitive);
 
     let reopened = open_runtime_principal_store(&home, quota()).await;
     if allow_distinct {
@@ -472,8 +470,7 @@ async fn public_reopen_rejects_protected_exclusion_aliases_before_host_mutation(
 
         let (digest_before, handle_before) = volume_identity(&home);
         let allow_distinct = astrid_core::platform_fs::directory_is_case_sensitive(home.root())
-            .ok()
-            .is_some_and(|case_sensitive| case_sensitive);
+            .is_ok_and(|case_sensitive| case_sensitive);
         let reopened = open_runtime_principal_store(&home, quota()).await;
 
         if !case.must_reject_when_caseless {
@@ -548,8 +545,7 @@ async fn public_reopen_rejects_unseeded_run_exclusion_alias_before_host_mutation
 
     let (volume_digest_before, volume_handle_before) = volume_identity(&home);
     let allow_distinct = astrid_core::platform_fs::directory_is_case_sensitive(home.root())
-        .ok()
-        .is_some_and(|case_sensitive| case_sensitive);
+        .is_ok_and(|case_sensitive| case_sensitive);
     let reopened = open_runtime_principal_store(&home, quota()).await;
 
     if allow_distinct {

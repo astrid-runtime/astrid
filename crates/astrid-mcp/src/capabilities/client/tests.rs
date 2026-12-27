@@ -162,7 +162,7 @@ fn test_inbound_message_no_uplinks_fallback() {
 
     let msg = inbound_rx.try_recv().expect("should receive message");
     assert_eq!(msg.content, "orphan message");
-    assert!(!msg.platform.is_empty());
+    assert_ne!(msg.platform, "");
 }
 
 #[test]

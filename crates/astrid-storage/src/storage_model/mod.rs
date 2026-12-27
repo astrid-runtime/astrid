@@ -505,7 +505,7 @@ impl ObjectRecord {
     }
 
     /// Iterate over strong ownership references.
-    #[must_use]
+    #[must_use = "the iterator must be consumed to visit owning references"]
     pub fn owning_references(&self) -> impl DoubleEndedIterator<Item = ObjectId> + '_ {
         self.references
             .iter()

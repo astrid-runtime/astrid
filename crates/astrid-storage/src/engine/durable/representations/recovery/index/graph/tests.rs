@@ -73,8 +73,8 @@ fn failed_closures_reset_only_touched_nodes_and_preserve_earlier_success() {
     for _ in 0..3 {
         assert!(!closure.complete(Some(id(3))));
         assert_eq!(closure.len(), 2);
-        assert!(closure.pending.is_empty());
-        assert!(closure.touched.is_empty());
+        assert_eq!(closure.pending.len(), 0);
+        assert_eq!(closure.touched.len(), 0);
         assert!(closure.status == statuses);
     }
     assert!(!closure.complete(Some(id(99))));

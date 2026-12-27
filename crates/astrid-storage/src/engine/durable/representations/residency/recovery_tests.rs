@@ -53,7 +53,7 @@ fn assert_first_walk_reuses_recovered_closure(mut store: RepresentationStore) {
             .persisted_map_nodes
             .is_disjoint(&store.complete_map_subtrees)
     );
-    assert!(metadata.is_empty());
+    assert_eq!(metadata.len(), 0);
     assert!(appended.is_empty());
     assert_eq!(store.active, active);
     assert_eq!(store.metadata.metadata().unwrap().len(), metadata_bytes);

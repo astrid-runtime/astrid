@@ -595,7 +595,7 @@ mod tests {
             result,
             Err(RefineryRunError::ObjectIdentityMismatch(_))
         ));
-        assert!(rejected_pass.observed.is_empty());
+        assert_eq!(rejected_pass.observed.len(), 0);
     }
 }
 

@@ -416,14 +416,7 @@ fn parent_is_alive(
         return mac_process_start_identity(parent.pid).as_deref() == Some(identity);
     }
     #[cfg(target_os = "macos")]
-    if parent.start_identity.is_none() {
-        return false;
-    }
-    #[cfg(all(not(target_os = "linux"), not(target_os = "macos")))]
-    if parent.start_identity.is_some() {
-        return false;
-    }
-    true
+    parent.start_identity.is_some()
 }
 
 #[cfg(not(unix))]

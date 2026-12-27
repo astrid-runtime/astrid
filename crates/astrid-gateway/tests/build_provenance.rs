@@ -65,7 +65,10 @@ fn linked_worktree_tracks_its_head_and_common_branch_ref() {
 #[test]
 fn source_archive_has_no_git_dependencies() {
     let fixture = tempfile::tempdir().unwrap();
-    assert!(build_script::git_dependency_paths(fixture.path()).is_empty());
+    assert_eq!(
+        build_script::git_dependency_paths(fixture.path()),
+        [] as [std::path::PathBuf; 0]
+    );
 }
 
 #[test]
