@@ -7,6 +7,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "native owner write restarts without observing listener closure",
+        Path("verification/hosted_owner_overwrite.rs"),
+        lambda source: replace_once(
+            source,
+            "&restart.listener_exit, restart.registry_allocation,",
+            "&Err::<(), ()>(()), restart.registry_allocation,",
+        ),
+    )
+    yield (
         "native owner write substitutes the management caller for the issued requester",
         Path("verification/hosted_owner_overwrite.rs"),
         lambda source: replace_once(

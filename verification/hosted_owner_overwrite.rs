@@ -147,6 +147,25 @@ struct OwnerRestart {
     callback_gate_lease: u64,
     connection_gate_lease: u64,
     listener_lease: u64,
+    listener_exit: Result<(), ()>,
+    registry_allocation: Option<u64>,
+    cleanup: Result<(), String>,
+    removed: bool,
+    absent: bool,
+}
+
+impl OwnerRestart {
+    spec fn retirement_succeeded(self, lease: u64) -> bool {
+        self.callback_gate_lease == lease
+            && self.connection_gate_lease == lease
+            && self.listener_lease == lease
+            && self.listener_exit.is_err()
+            && match self.registry_allocation {
+                None => true,
+                Some(allocation) => allocation == lease
+                    && self.cleanup.is_ok() && self.removed && self.absent,
+            }
+    }
 }
 
 // Projection of the immutable LeaseScope carried by Issued::bind. The durable
@@ -259,9 +278,7 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
             &&& admissions.is_some() == (retirement.parts() == (true, 0usize)
                 && connections.parts() == (true, 0usize)
                 && caller@ == issued.parts().1.1@
-                && restart.callback_gate_lease == issued.parts().0
-                && restart.connection_gate_lease == issued.parts().0
-                && restart.listener_lease == issued.parts().0
+                && restart.retirement_succeeded(issued.parts().0)
                 && restart.replacement_authorized
                 && (replay matches Some(decision) && decision is AlreadyPublished))
             &&& admissions matches Some((old, new)) ==> {
@@ -382,8 +399,7 @@ fn authorize_replacement_after_owner_recovery(
     ensures
         out.is_some() == (retirement.parts() == (true, 0usize)
             && connections.parts() == (true, 0usize) && caller@ == requester@
-            && restart.callback_gate_lease == lease && restart.connection_gate_lease == lease
-            && restart.listener_lease == lease && restart.replacement_authorized),
+            && restart.retirement_succeeded(lease) && restart.replacement_authorized),
         out matches Some((old, new)) ==> {
             &&& old is Unauthorized
             &&& new matches crate::storage_callback::Admission::Accepted(grant)
@@ -398,8 +414,8 @@ fn authorize_replacement_after_owner_recovery(
     let retired = crate::hosted_runtime_work::native_mount_revocation_receipt(
         retirement, connections,
         restart.callback_gate_lease == lease, restart.connection_gate_lease == lease, true, retired,
-        lease, restart.listener_lease, &Err::<(), ()>(()), Some(lease),
-        String::new(), String::new(), Ok(()), true, true, String::new(),
+        lease, restart.listener_lease, &restart.listener_exit, restart.registry_allocation,
+        String::new(), String::new(), restart.cleanup, restart.removed, restart.absent, String::new(),
     ).ok()?;
     if !restart.replacement_authorized { return None; }
     Some(crate::hosted_mount_restart_callbacks::cold_mount_replacement_accepts_its_own_callback(
