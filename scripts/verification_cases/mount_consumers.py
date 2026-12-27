@@ -7,6 +7,16 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "native owner write loses the selected backing during backend routing",
+        LEASE_CALLBACK.parent / "destination.rs",
+        lambda source: replace_once(
+            source,
+            "            result.0 == backing,\n",
+            "",
+        ),
+        Path("verification/hosted_lease_model.rs"),
+    )
+    yield (
         "queued mount worker loses the no-effect guarantee after fresh admission refuses",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
         lambda source: replace_once(

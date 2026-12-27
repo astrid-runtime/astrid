@@ -92,31 +92,7 @@ async fn exit_with_a_published_mount() {
         interrupt_rename(&lease, interrupt == "rename-dir").await;
     }
     if matches!(interrupt.as_str(), "mkdir" | "rmdir") {
-        let outcome = callback(
-            &lease,
-            &lease.lease_token,
-            StorageFilesystemOperationV1::Create {
-                path: FILE.to_owned(),
-                kind: StorageFilesystemEntryKindV1::Directory,
-            },
-        )
-        .await;
-        if interrupt == "rmdir" {
-            assert_eq!(
-                outcome,
-                StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done)
-            );
-            let outcome = callback(
-                &lease,
-                &lease.lease_token,
-                StorageFilesystemOperationV1::Remove {
-                    path: FILE.to_owned(),
-                },
-            )
-            .await;
-            panic!("expected rmdir subprocess exit, received {outcome:?}");
-        }
-        panic!("expected mkdir subprocess exit, received {outcome:?}");
+        interrupt_directory_edit(&lease, &interrupt).await;
     }
     create_and_write_restart_file(&lease).await;
     if interrupt == "unlink" {
@@ -132,28 +108,7 @@ async fn exit_with_a_published_mount() {
     }
     if std::env::var(CHILD_REVOKE).as_deref() == Ok("owner-overwrite-without-sync") {
         assert!(!system && interrupt.is_empty());
-        let previous = owner_file_root(&kernel);
-        let length = u64::try_from(OVERWRITTEN_BYTES.len()).unwrap();
-        assert_eq!(
-            callback(
-                &lease,
-                &lease.lease_token,
-                StorageFilesystemOperationV1::Write {
-                    path: FILE.to_owned(),
-                    offset: 13,
-                    data: b"write survived process exit".to_vec(),
-                },
-            )
-            .await,
-            StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Written(length))
-        );
-        let acknowledged = owner_file_root(&kernel);
-        assert_ne!(acknowledged, previous);
-        std::fs::write(root.join("acknowledged-root"), acknowledged).unwrap();
-        let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
-        assert!(state.dirty.load(Ordering::Acquire));
-        seed_operator(&kernel).await;
-        save_and_revoke_mount(&kernel, &root, system, &lease).await;
+        acknowledge_owner_overwrite_and_revoke(&kernel, &root, &lease).await;
         std::process::exit(ISSUED);
     }
     if !system && interrupt.is_empty() {
@@ -233,6 +188,63 @@ fn system_watermark_identity(
     identity[40..48].copy_from_slice(&watermark.namespace().to_le_bytes());
     identity[48..].copy_from_slice(&watermark.sequence().to_le_bytes());
     identity
+}
+
+async fn interrupt_directory_edit(lease: &StorageMountLeaseV1, interrupt: &str) {
+    let outcome = callback(
+        lease,
+        &lease.lease_token,
+        StorageFilesystemOperationV1::Create {
+            path: FILE.to_owned(),
+            kind: StorageFilesystemEntryKindV1::Directory,
+        },
+    )
+    .await;
+    if interrupt == "rmdir" {
+        assert_eq!(
+            outcome,
+            StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done)
+        );
+        let outcome = callback(
+            lease,
+            &lease.lease_token,
+            StorageFilesystemOperationV1::Remove {
+                path: FILE.to_owned(),
+            },
+        )
+        .await;
+        panic!("expected rmdir subprocess exit, received {outcome:?}");
+    }
+    panic!("expected mkdir subprocess exit, received {outcome:?}");
+}
+
+async fn acknowledge_owner_overwrite_and_revoke(
+    kernel: &Arc<Kernel>,
+    root: &Path,
+    lease: &StorageMountLeaseV1,
+) {
+    let previous = owner_file_root(kernel);
+    let length = u64::try_from(OVERWRITTEN_BYTES.len()).unwrap();
+    assert_eq!(
+        callback(
+            lease,
+            &lease.lease_token,
+            StorageFilesystemOperationV1::Write {
+                path: FILE.to_owned(),
+                offset: 13,
+                data: b"write survived process exit".to_vec(),
+            },
+        )
+        .await,
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Written(length))
+    );
+    let acknowledged = owner_file_root(kernel);
+    assert_ne!(acknowledged, previous);
+    std::fs::write(root.join("acknowledged-root"), acknowledged).unwrap();
+    let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
+    assert!(state.dirty.load(Ordering::Acquire));
+    seed_operator(kernel).await;
+    save_and_revoke_mount(kernel, root, false, lease).await;
 }
 
 async fn create_and_write_restart_file(lease: &StorageMountLeaseV1) {
