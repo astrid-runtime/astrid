@@ -7,6 +7,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "native owner write uses a watermark from a different System root",
+        Path("verification/hosted_owner_overwrite.rs"),
+        lambda source: replace_once(
+            source,
+            "system_root, (Some(restart.watermark_root), Some(restart.recovered_watermark)), (),",
+            "Some(restart.watermark_root), (Some(restart.watermark_root), Some(restart.recovered_watermark)), (),",
+        ),
+    )
+    yield (
         "native owner write ignores the recovered allocator floor",
         Path("verification/hosted_owner_overwrite.rs"),
         lambda source: replace_once(

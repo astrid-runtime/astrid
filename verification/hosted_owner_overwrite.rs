@@ -136,6 +136,8 @@ fn reread_owner_publication<R,H>(
 struct OwnerRestart<'a> {
     retired: u128,
     retired_sequence: u64,
+    system: u64,
+    watermark_root: crate::RootState,
     recovered_watermark: &'a [u8],
     allocator_observed: (u64, u64),
     allocator_committed: Option<(u64, u64)>,
@@ -232,6 +234,7 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
         Decode: FnOnce(&[u8])->Option<u64>, Encode: FnOnce(&u64)->Vec<u8>,
     requires
         restart.retired_sequence == issued.parts().0,
+        restart.system != issued.parts().1.0->OwnerRoot_0->Principal_0,
         (restart.retired & 0x3fff_ffff_ffff_ffff) | (((restart.retired >> 64) & 3) << 62)
             == restart.retired_sequence as u128,
         (restart.replacement & 0x3fff_ffff_ffff_ffff) | (((restart.replacement >> 64) & 3) << 62)
@@ -307,7 +310,9 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
                 && connections.parts() == (true, 0usize)
                 && caller@ == issued.parts().1.1@
                 && restart.retirement_succeeded(issued.parts().0)
-                && restart.replacement_permitted() && restart.reservation_succeeded()
+                && restart.replacement_permitted()
+                && restart.reservation_succeeded()
+                && recovered.roots@.get(restart.system) == Some(restart.watermark_root)
                 && (replay matches Some(decision) && decision is AlreadyPublished))
             &&& admissions matches Some((old, new)) ==> {
                 &&& old is Unauthorized
@@ -400,8 +405,9 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
         held, observed_file, record.expected.unwrap(), commit, recovered_root,
     );
     let admissions = if matches!(replay, Some(crate::root_transition::Replay::AlreadyPublished)) {
+        let system_root = recovered.roots.get(&restart.system).copied();
         authorize_replacement_after_owner_recovery(retirement, connections, requester, caller, lease, restart,
-            StorageFilesystemOperationV1::Write { path: selected.2, offset, data },
+            system_root, StorageFilesystemOperationV1::Write { path: selected.2, offset, data },
         )
     } else {
         None
@@ -414,7 +420,8 @@ fn authorize_replacement_after_owner_recovery(
     retirement: &crate::runtime_work_state::State,
     connections: &crate::runtime_work_state::State,
     requester: [u8; 32], caller: [u8; 32], lease: u64,
-    restart: OwnerRestart<'_>, old_operation: StorageFilesystemOperationV1,
+    restart: OwnerRestart<'_>, system_root: Option<crate::RootState>,
+    old_operation: StorageFilesystemOperationV1,
 ) -> (out: Option<(RestartAdmission, RestartAdmission)>)
     requires
         restart.retired_sequence == lease,
@@ -426,7 +433,8 @@ fn authorize_replacement_after_owner_recovery(
     ensures
         out.is_some() == (retirement.parts() == (true, 0usize)
             && connections.parts() == (true, 0usize) && caller@ == requester@
-            && restart.retirement_succeeded(lease) && restart.replacement_permitted() && restart.reservation_succeeded()),
+            && restart.retirement_succeeded(lease) && restart.replacement_permitted()
+            && restart.reservation_succeeded() && system_root == Some(restart.watermark_root)),
         out matches Some((old, new)) ==> {
             &&& old is Unauthorized
             &&& new matches crate::storage_callback::Admission::Accepted(grant)
@@ -451,7 +459,10 @@ fn authorize_replacement_after_owner_recovery(
     {
         return None;
     }
-    let floor = crate::mount_watermark_codec::read_mount_watermark_bytes(restart.recovered_watermark)?;
+    let (_, row) = crate::mount_watermark_codec::require_recovered_root(
+        system_root, (Some(restart.watermark_root), Some(restart.recovered_watermark)), (),
+    ).ok()?;
+    let floor = crate::mount_watermark_codec::read_mount_watermark_bytes(row?)?;
     if floor.1 < restart.retired_sequence
         || (((retired >> 80) << 10) | ((retired >> 66) & 0x3ff)) != floor.0 as u128
         || !crate::mount_watermark_codec::mount_watermark_covers(floor, restart.allocator_observed)
