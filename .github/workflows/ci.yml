@@ -679,9 +679,9 @@ jobs:
         if: matrix.os == 'macos-latest'
         run: cargo test --locked -p astrid-workspace runtime_media_remains_private_in_native_processes -- --ignored
 
-      - name: Run tests
-        if: matrix.os != 'macos-latest'
-        run: cargo test --workspace --locked
+      - name: Run tests (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: scripts/ci/test-workspace-linux.sh
 
       - name: Check startup fence across Linux OS users
         if: matrix.os == 'ubuntu-latest'
