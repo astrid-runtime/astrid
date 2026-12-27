@@ -18,6 +18,10 @@ TEST = "engine::durable::wal::volume_crash_tests::hosted_default_journal_block_r
 CONTAINMENT_TEST = (
     "principal_state::lifecycle::native_containment::tests::containment_journal_block_replay"
 )
+OWNER_OVERWRITE_TEST = (
+    "storage_mount::tests::restart_tests::owner_overwrite_block_tests::owner_overwrite_journal_block_replay"
+)
+OWNER_OBSERVATION = r"^ASTRID_OWNER_OVERWRITE=(predecessor|successor):([0-9a-f]{80})$"
 BEFORE = "astrid-seeded"
 AFTER = "astrid-acknowledged"
 CONTAINMENT_APPENDED = "astrid-containment-appended"
@@ -158,6 +162,24 @@ def containment_fixture(binary, mountpoint, phase):
     return int(observations[0])
 
 
+def owner_overwrite_fixture(binary, mountpoint, phase):
+    env = dict(
+        os.environ,
+        ASTRID_TEST_OWNER_REPLAY_HOME=str(mountpoint / "owner-overwrite"),
+        ASTRID_TEST_BLOCK_REPLAY_PHASE=phase,
+    )
+    env.pop("ASTRID_RUN_DIR", None)
+    result = run(
+        binary, "--ignored", "--exact", OWNER_OVERWRITE_TEST, "--nocapture",
+        env=env, stdout=subprocess.PIPE,
+    )
+    print(result.stdout, end="", flush=True)
+    observations = re.findall(OWNER_OBSERVATION, result.stdout, re.M)
+    if len(observations) != 1:
+        raise RuntimeError(f"{phase} must report exactly one owner overwrite observation")
+    return list(observations[0])
+
+
 def trace_limits(replay_log, trace, scenario):
     """Return inclusive limits for a replay that starts at entry zero."""
     def find(*flags):
@@ -189,6 +211,14 @@ def trace_limits(replay_log, trace, scenario):
         yield "wal-retirement-confirmed", "wal-retirement-confirmed", retired + 1
         return
     after = find("--end-mark", AFTER)
+    if scenario == "owner-overwrite":
+        if after <= before + 1:
+            raise RuntimeError("trace has no block activity during the native overwrite")
+        yield "seed", "owner-before", before + 1
+        for entry in range(before + 1, after):
+            yield "overwrite", "owner-during", entry + 1
+        yield "acknowledged", "owner-after", after + 1
+        return
     if scenario == "containment":
         appended = find("--end-mark", CONTAINMENT_APPENDED)
         retired = find("--end-mark", CONTAINMENT_RETIRED)
@@ -266,12 +296,12 @@ def sparse_file(path, size):
 
 
 def qualify(binary, replay_log, trace, scratch, scenario, prefix):
-    source_system_roots = {}
+    source_roots = {}
     source = scratch / "source.img"
     copy = scratch / "replay.img"
     mountpoint = scratch / "mount"
     mountpoint.mkdir()
-    sparse_file(source, 64 * MIB)
+    sparse_file(source, (256 if scenario == "owner-overwrite" else 64) * MIB)
     name = f"astrid-journal-{scratch.name}"
     with loop_device(source) as data, loop_device(trace) as log:
         with log_mapping(name, data, log) as mapped:
@@ -283,12 +313,17 @@ def qualify(binary, replay_log, trace, scratch, scenario, prefix):
                 if scenario == "torn-wal-tail":
                     fixture(binary, mountpoint, "tail-trim-prepare", prefix=prefix)
                 elif scenario == "retained-wal":
-                    source_system_roots["predecessor"] = fixture(binary, mountpoint, "seed", watermark=True)
+                    source_roots["predecessor"] = fixture(binary, mountpoint, "seed", watermark=True)
+                elif scenario == "owner-overwrite":
+                    source_roots["predecessor"] = owner_overwrite_fixture(binary, mountpoint, "seed")[1]
                 elif scenario != "containment":
                     fixture(binary, mountpoint, "seed")
                 run("sync", "-f", mountpoint)
                 run("dmsetup", "message", name, "0", "mark", BEFORE)
-                if scenario == "containment":
+                if scenario == "owner-overwrite":
+                    source_roots["successor"] = owner_overwrite_fixture(binary, mountpoint, "overwrite")[1]
+                    run("dmsetup", "message", name, "0", "mark", AFTER)
+                elif scenario == "containment":
                     for phase, mark in (
                         ("containment-first", AFTER),
                         ("containment-append", CONTAINMENT_APPENDED),
@@ -309,7 +344,7 @@ def qualify(binary, replay_log, trace, scratch, scenario, prefix):
                     fixture(binary, mountpoint, "wal-cut-after-retirement", watermark=True)
                     run("dmsetup", "message", name, "0", "mark", WAL_RETIRED)
                     fixture(binary, mountpoint, "wal-capture-retired-state", prefix=retired_state_path(trace), watermark=True)
-                    source_system_roots["successor"] = fixture(binary, mountpoint, "source-retired", watermark=True)
+                    source_roots["successor"] = fixture(binary, mountpoint, "source-retired", watermark=True)
                 elif scenario == "explicit-flush":
                     fixture(binary, mountpoint, "explicit-flush-write")
                     run("dmsetup", "message", name, "0", "mark", AFTER)
@@ -344,7 +379,9 @@ def qualify(binary, replay_log, trace, scratch, scenario, prefix):
                         with mounted(device, mountpoint):
                             fixture(binary, mountpoint, interruption)
                 with mounted(device, mountpoint):
-                    if scenario == "containment":
+                    if scenario == "owner-overwrite":
+                        first = owner_overwrite_fixture(binary, mountpoint, "read")
+                    elif scenario == "containment":
                         first = containment_fixture(binary, mountpoint, expectation)
                     else:
                         retirement = expectation in ("wal-after-publish", "wal-retirement-confirmed")
@@ -366,7 +403,9 @@ def qualify(binary, replay_log, trace, scratch, scenario, prefix):
                 else:
                     reopened = expectation
                 with mounted(device, mountpoint):
-                    if scenario == "containment":
+                    if scenario == "owner-overwrite":
+                        second = owner_overwrite_fixture(binary, mountpoint, "read")
+                    elif scenario == "containment":
                         second = containment_fixture(binary, mountpoint, expectation)
                     else:
                         second = fixture(binary, mountpoint, reopened, prefix=reference, watermark=scenario == "retained-wal")
@@ -375,11 +414,13 @@ def qualify(binary, replay_log, trace, scratch, scenario, prefix):
                     second_root, second_wal, second_commit = second
                     if first_root != second_root or first_commit != second_commit or second_wal:
                         raise RuntimeError(f"{phase} did not settle at the same recovered root")
-                    if first_commit != source_system_roots[first_root]:
+                    if first_commit != source_roots[first_root]:
                         raise RuntimeError(f"{phase} recovered a different System root from the source")
                 elif first != second:
                     raise RuntimeError(f"{phase} changed its recovered state across reopens")
             case = {"entry": limit - 1, "phase": phase, "expectation": expectation}
+            if scenario == "owner-overwrite":
+                case["owner_roots"] = [first, second]
             if scenario == "explicit-flush":
                 case["object_present"] = [first == "true", second == "true"]
             if scenario == "containment":
@@ -392,7 +433,7 @@ def qualify(binary, replay_log, trace, scratch, scenario, prefix):
             print(f"ASTRID_REPLAY_COMPLETED={json.dumps(case, sort_keys=True)}", flush=True)
         finally:
             copy.unlink()
-    return completed, source_system_roots
+    return completed, source_roots
 
 
 def retired_state_path(trace):
@@ -411,9 +452,15 @@ def completed_cases_from_log(log_path):
         return [json.loads(line[len(prefix):]) for line in log if line.startswith(prefix)]
 
 
-def check_replay_log(log_path, cases, scenario, source_system_roots=None):
+def check_replay_log(log_path, cases, scenario, source_roots=None):
     if completed_cases_from_log(log_path) != cases:
         raise RuntimeError("completed cuts differ from the retained replay log")
+    if scenario == "owner-overwrite":
+        observed = [list(pair) for pair in re.findall(OWNER_OBSERVATION, log_path.read_text(), re.M)]
+        expected = [[version, source_roots[version]] for version in ("predecessor", "successor")]
+        expected.extend(pair for case in cases for pair in case["owner_roots"])
+        if observed != expected:
+            raise RuntimeError("owner overwrite observations differ from the retained replay log")
     if scenario == "explicit-flush" and explicit_observations_by_cut(log_path) != cases:
         raise RuntimeError("explicit flush observations differ from the retained replay log")
     if scenario == "retained-wal" and wal_observations_by_cut(log_path) != [
@@ -427,9 +474,9 @@ def check_replay_log(log_path, cases, scenario, source_system_roots=None):
     ]:
         raise RuntimeError("recovered WAL observations differ from the retained replay log")
     if scenario == "retained-wal":
-        if source_system_roots is not None:
+        if source_roots is not None:
             source_commits = re.findall(r"^ASTRID_SOURCE_SYSTEM_ROOT=([0-9a-f]{64})$", log_path.read_text(), re.M)
-            if source_commits != [source_system_roots["predecessor"], source_system_roots["successor"]]:
+            if source_commits != [source_roots["predecessor"], source_roots["successor"]]:
                 raise RuntimeError("source System roots differ from the retained replay log")
         expected = [[] if case["expectation"] == "before" else [0, 1] for case in cases]
         observed = []
@@ -539,6 +586,23 @@ def check_coverage(replay_log, trace, report, scenario):
         if not prefix.stat().st_size or report["wal_prefix_sha256"] != evidence_digest(prefix):
             raise RuntimeError("coverage report identifies a different committed WAL prefix")
     cases = report["cases"]
+    if scenario == "owner-overwrite":
+        roots = report.get("source_owner_roots")
+        if (not isinstance(roots, dict) or set(roots) != {"predecessor", "successor"}
+                or any(not isinstance(root, str) or not re.fullmatch(r"[0-9a-f]{80}", root)
+                       for root in roots.values()) or roots["predecessor"] == roots["successor"]):
+            raise RuntimeError("invalid source owner roots")
+        allowed = {
+            "owner-before": ("predecessor",),
+            "owner-during": ("predecessor", "successor"),
+            "owner-after": ("successor",),
+        }
+        for case in cases:
+            observations = case.get("owner_roots")
+            expected_roots = [[[version, roots[version]]] * 2 for version in allowed.get(case["expectation"], ())]
+            if observations not in expected_roots:
+                raise RuntimeError("unexpected recovered owner root or bytes")
+        cases = [{key: value for key, value in case.items() if key != "owner_roots"} for case in cases]
     if scenario == "retained-wal":
         retired = retired_state_path(trace)
         if not retired.stat().st_size or report["retired_state_sha256"] != evidence_digest(retired):
@@ -633,7 +697,7 @@ def main():
     parser.add_argument("--check-coverage", type=Path, metavar="REPORT")
     parser.add_argument("--check-replay-log", type=Path, metavar="LOG")
     parser.add_argument(
-        "--scenario", choices=("default", "retained-wal", "explicit-flush", "torn-wal-tail", "containment"),
+        "--scenario", choices=("default", "retained-wal", "explicit-flush", "torn-wal-tail", "containment", "owner-overwrite"),
         default="default",
     )
     args = parser.parse_args()
@@ -645,7 +709,7 @@ def main():
             raise RuntimeError("coverage report identifies a different replay tool")
         check_coverage(args.replay_log, args.trace_output, report, args.scenario)
         if args.check_replay_log is not None:
-            check_replay_log(args.check_replay_log, report["cases"], args.scenario, report.get("source_system_roots"))
+            check_replay_log(args.check_replay_log, report["cases"], args.scenario, report.get("source_owner_roots", report.get("source_system_roots")))
         print(f"Verified crash replay artifact coverage: {report['counts']}", flush=True)
         return
     if args.check_replay_log is not None:
@@ -667,7 +731,7 @@ def main():
     if args.scenario == "retained-wal" and retired_state_path(trace).exists():
         parser.error("the retired canonical state reference path must be new")
     with tempfile.TemporaryDirectory(prefix="astrid-block-") as scratch:
-        completed, source_system_roots = qualify(binary, replay_log, trace, Path(scratch), args.scenario, prefix)
+        completed, source_roots = qualify(binary, replay_log, trace, Path(scratch), args.scenario, prefix)
     report = {
         "kernel": os.uname().release,
         "filesystem": "ext4",
@@ -683,7 +747,9 @@ def main():
         report["wal_prefix_sha256"] = evidence_digest(prefix)
     if args.scenario == "retained-wal":
         report["retired_state_sha256"] = evidence_digest(retired_state_path(trace))
-        report["source_system_roots"] = source_system_roots
+        report["source_system_roots"] = source_roots
+    if args.scenario == "owner-overwrite":
+        report["source_owner_roots"] = source_roots
     check_coverage(replay_log, trace, report, args.scenario)
     with trace.with_name(f"{trace.name}.coverage.json").open("x") as file:
         json.dump(report, file, indent=2)

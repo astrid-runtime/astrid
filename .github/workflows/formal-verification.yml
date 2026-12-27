@@ -524,7 +524,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [default, retained-wal, explicit-flush, torn-wal-tail, containment]
+        scenario: [default, retained-wal, explicit-flush, torn-wal-tail, containment, owner-overwrite]
     runs-on: ubuntu-26.04
     timeout-minutes: 25
     env:
@@ -571,12 +571,21 @@ jobs:
         env:
           JOURNAL_REPLAY_SCENARIO: ${{ matrix.scenario }}
         run: |
-          test_binary=$(cargo test --locked -p astrid-storage --lib --no-run --message-format=json |
-            python3 scripts/ci/cargo_test_executable.py astrid_storage)
+          package=astrid-storage
+          target=astrid_storage
           fixture=engine::durable::wal::volume_crash_tests::hosted_default_journal_block_replay
-          if [[ "$JOURNAL_REPLAY_SCENARIO" == containment ]]; then
-            fixture=principal_state::lifecycle::native_containment::tests::containment_journal_block_replay
-          fi
+          case "$JOURNAL_REPLAY_SCENARIO" in
+            containment)
+              fixture=principal_state::lifecycle::native_containment::tests::containment_journal_block_replay
+              ;;
+            owner-overwrite)
+              package=astrid-kernel
+              target=astrid_kernel
+              fixture=storage_mount::tests::restart_tests::owner_overwrite_block_tests::owner_overwrite_journal_block_replay
+              ;;
+          esac
+          test_binary=$(cargo test --locked -p "$package" --lib --no-run --message-format=json |
+            python3 scripts/ci/cargo_test_executable.py "$target")
           "$test_binary" --list | grep -Fx "${fixture}: test"
           mkdir "$RUNNER_TEMP/journal-replay-evidence"
           sudo python3 scripts/verify_hosted_journal_block_replay.py \

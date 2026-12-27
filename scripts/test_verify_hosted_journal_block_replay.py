@@ -26,6 +26,60 @@ from scripts.verify_hosted_journal_block_replay import (
 
 
 class ReplayLogTests(unittest.TestCase):
+    def test_owner_overwrite_enumerates_every_cut_through_acknowledgement(self):
+        marks = {BEFORE: "12@0", AFTER: "15@0"}
+        with patch("scripts.verify_hosted_journal_block_replay.output",
+                   side_effect=lambda *flags: marks[flags[-1]]):
+            cuts = list(trace_limits("replayer", "trace.img", "owner-overwrite"))
+        self.assertEqual(cuts, [
+            ("seed", "owner-before", 13),
+            ("overwrite", "owner-during", 14),
+            ("overwrite", "owner-during", 15),
+            ("acknowledged", "owner-after", 16),
+        ])
+
+    def test_owner_overwrite_report_requires_exact_acknowledged_root_on_both_reopens(self):
+        roots = {"predecessor": "1" * 80, "successor": "2" * 80}
+        with TemporaryDirectory() as scratch:
+            trace = Path(scratch) / "trace.img"
+            trace.write_bytes(b"trace")
+            case = {
+                "entry": 15, "phase": "acknowledged", "expectation": "owner-after",
+                "owner_roots": [["successor", roots["successor"]]] * 2,
+            }
+            report = {
+                "scenario": "owner-overwrite", "trace_sha256": evidence_digest(trace),
+                "source_owner_roots": roots, "cases": [case], "reopens_per_case": 2,
+                "counts": {"acknowledged": 1},
+            }
+            with patch("scripts.verify_hosted_journal_block_replay.trace_limits", return_value=[
+                ("acknowledged", "owner-after", 16),
+            ]):
+                check_coverage("unused", trace, report, "owner-overwrite")
+                for observations in (
+                    [["predecessor", roots["predecessor"]]] * 2,
+                    [["successor", roots["predecessor"]]] * 2,
+                    [["successor", roots["successor"]], ["predecessor", roots["predecessor"]]],
+                ):
+                    case["owner_roots"] = observations
+                    with self.assertRaisesRegex(RuntimeError, "unexpected recovered owner root or bytes"):
+                        check_coverage("unused", trace, report, "owner-overwrite")
+
+    def test_owner_overwrite_log_checks_the_source_and_both_reopens(self):
+        roots = {"predecessor": "1" * 80, "successor": "2" * 80}
+        case = {"entry": 15, "phase": "acknowledged", "expectation": "owner-after",
+                "owner_roots": [["successor", roots["successor"]]] * 2}
+        before = f"ASTRID_OWNER_OVERWRITE=predecessor:{roots['predecessor']}\n"
+        after = f"ASTRID_OWNER_OVERWRITE=successor:{roots['successor']}\n"
+        completed = f"ASTRID_REPLAY_COMPLETED={json.dumps(case)}\n"
+        with TemporaryDirectory() as scratch:
+            log = Path(scratch) / "replay.log"
+            log.write_text(before + after * 3 + completed)
+            check_replay_log(log, [case], "owner-overwrite", roots)
+            log.write_text(before + after * 2 + completed)
+            with self.assertRaisesRegex(RuntimeError, "owner overwrite observations differ"):
+                check_replay_log(log, [case], "owner-overwrite", roots)
+
     def test_containment_plan_distinguishes_acknowledged_images_from_intermediate_cuts(self):
         marks = {
             BEFORE: "12@0", AFTER: "15@0",

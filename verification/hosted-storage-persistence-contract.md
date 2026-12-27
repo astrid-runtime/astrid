@@ -60,8 +60,14 @@ which can tear, and which are ordered by each barrier. A successful reopen
 on a running host observes neither loss of OS cache nor a new device image.
 
 The Linux ext4 replay fixtures supply workload evidence for the recorded
-loop and device-mapper configuration. The containment scenario checks
-every captured block-log prefix from initial absence through first
+loop and device-mapper configuration. The owner-overwrite scenario brackets
+a real V2 callback with a flushed seed mark and a success mark immediately
+after its reply. It cold-opens each recorded prefix twice. Intermediate cuts
+must retain the exact predecessor or successor root and bytes, and the
+success mark requires the successor on both opens. This checks the captured
+block ordering for that filesystem and workload. The earlier native restart
+fixture separately checks revocation and replacement lease admission. The
+containment scenario checks every captured block-log prefix from initial absence through first
 publication into a newly created directory chain, append, retirement and
 startup reconciliation clearing the last quiescent record.
 Two fresh acquisitions check the exact recovered record sequence and

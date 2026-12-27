@@ -1567,3 +1567,7 @@ async fn check_rename_payload(fresh: &StorageMountLeaseV1, root: &Path, name: &s
         StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Data(bytes.to_vec()))
     );
 }
+
+#[cfg(unix)]
+#[path = "owner_overwrite_block_tests.rs"]
+mod owner_overwrite_block_tests;
