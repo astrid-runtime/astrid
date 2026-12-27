@@ -475,11 +475,15 @@ where
                 self.encode_transaction(principal.clone(), header.clone(), None, records)?;
             match self.engine.commit_root(transaction) {
                 Ok(outcome) => {
-                    return Ok(outcome.complete(|root, objects_inserted| {
-                        self.finish_catalog_commit(principal, header, root, epoch);
-                        self.mark_verified(principal, verified);
-                        ContentWriteOutcome::new(descriptor, root, objects_inserted)
-                    }));
+                    return Ok(commit_candidate::complete_catalog_publication(
+                        outcome,
+                        descriptor,
+                        |root, objects_inserted, descriptor| {
+                            self.finish_catalog_commit(principal, header, root, epoch);
+                            self.mark_verified(principal, verified);
+                            ContentWriteOutcome::new(descriptor, root, objects_inserted)
+                        },
+                    ));
                 },
                 Err(PrincipalProjectionError::Model(ModelError::RootConflict { .. })) => {},
                 Err(error) => return Err(error.into()),

@@ -7,12 +7,21 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "owner overwrite publication substitutes the previous file during completion",
+        Path("verification/hosted_owner_overwrite.rs"),
+        lambda source: replace_once(
+            source,
+            "commit, file,\n        |root: crate::RootState,",
+            "commit, held,\n        |root: crate::RootState,",
+        ),
+    )
+    yield (
         "owner overwrite restart compares against a file outside the publication receipt",
         Path("verification/hosted_owner_overwrite.rs"),
         lambda source: replace_once(
             source,
-            "commit.root(), acknowledged_file, recovered_root, cold_file,",
-            "commit.root(), held, recovered_root, cold_file,",
+            "published_root, acknowledged_file, recovered_root, cold_file,",
+            "published_root, held, recovered_root, cold_file,",
         ),
     )
     yield (

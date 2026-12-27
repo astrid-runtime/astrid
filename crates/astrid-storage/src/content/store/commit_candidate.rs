@@ -95,6 +95,22 @@ pub(super) fn retained_identical_file_root(
     if RootState::matches_entry(Some(staged), previous) { Some(root) } else { None }
 }
 
+/// Complete the catalog write with the file selected by the committed descriptor.
+pub(super) fn complete_catalog_publication<D, T, Finish>(
+    outcome: crate::engine::CommitOutcome, descriptor: D, finish: Finish,
+) -> (out: T)
+    where Finish: FnOnce(RootState, u64, D) -> T,
+    requires finish.requires((outcome.binding().0, outcome.binding().1, descriptor)),
+    ensures finish.ensures((outcome.binding().0, outcome.binding().1, descriptor), out),
+{
+    outcome.complete(
+        |root: RootState, count: u64| -> (out: T)
+            requires (root, count) == outcome.binding(),
+            ensures finish.ensures((root, count, descriptor), out),
+        { finish(root, count, descriptor) },
+    )
+}
+
 pub(super) struct Candidate<P> {
     owner: P,
     expected: Option<RootState>,

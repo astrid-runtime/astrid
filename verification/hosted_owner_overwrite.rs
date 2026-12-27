@@ -378,7 +378,14 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
         &selected, (old, length, offset), data_ref, budget,
         || -> (error: u8) ensures error == 1 { 1 }, publish_stream,
     );
-    let (commit, acknowledged_file) = publication.ok()?;
+    let (commit, file) = publication.ok()?;
+    let (published_root, acknowledged_file) = crate::commit_candidate::complete_catalog_publication(
+        commit, file,
+        |root: crate::RootState, _: u64, selected: crate::ObjectId| -> (receipt: (crate::RootState, crate::ObjectId))
+            ensures receipt == (root, selected)
+        { (root, selected) },
+    );
+    assert(published_root == commit.binding().0 && acknowledged_file == file);
     proof {
         assert(publish_stream.ensures((&selected, old, length, offset, data_ref), Ok((commit, acknowledged_file))));
         assert(exists|bytes: &[u8]|
@@ -423,7 +430,7 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
         held, observed_file, record.expected.unwrap(), commit, recovered_root,
     );
     let content_recovered = recovered_owner_overwrite_bytes(
-        commit.root(), acknowledged_file, recovered_root, cold_file,
+        published_root, acknowledged_file, recovered_root, cold_file,
         cold_bytes, original, data.as_slice(), offset as usize,
     );
     let admissions = if content_recovered
