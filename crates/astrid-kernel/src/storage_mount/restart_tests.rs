@@ -225,7 +225,7 @@ async fn acknowledge_owner_overwrite_and_revoke(
 ) {
     let store = kernel.principal_store.as_ref().unwrap();
     let position = store.root_journal_end_for_test().unwrap();
-    let (owner, previous) = owner_file_state(kernel);
+    let (owner, previous, prior_file) = owner_file_state(kernel);
     let length = u64::try_from(OVERWRITTEN_BYTES.len()).unwrap();
     let overwrite = || StorageFilesystemOperationV1::Write {
         path: FILE.to_owned(),
@@ -233,10 +233,11 @@ async fn acknowledge_owner_overwrite_and_revoke(
         data: b"write survived process exit".to_vec(),
     };
     assert_eq!(
-        callback(lease, &lease.lease_token, overwrite(),).await,
+        callback(lease, &lease.lease_token, overwrite()).await,
         StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Written(length))
     );
-    let (_, acknowledged) = owner_file_state(kernel);
+    let (_, acknowledged, acknowledged_file) = owner_file_state(kernel);
+    assert_ne!(acknowledged_file, prior_file);
     assert_ne!(acknowledged, previous);
     assert!(
         store
@@ -249,7 +250,10 @@ async fn acknowledge_owner_overwrite_and_revoke(
         callback(lease, &lease.lease_token, overwrite()).await,
         StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Written(length))
     );
-    assert_eq!(owner_file_state(kernel).1, acknowledged);
+    assert_eq!(
+        owner_file_state(kernel),
+        (owner, acknowledged, acknowledged_file)
+    );
     assert_eq!(store.root_journal_end_for_test().unwrap(), acknowledged_end);
     std::fs::write(
         root.join("acknowledged-root"),
@@ -266,6 +270,7 @@ async fn acknowledge_owner_overwrite_and_revoke(
         position.to_le_bytes(),
     )
     .unwrap();
+    std::fs::write(root.join("acknowledged-file"), acknowledged_file.as_bytes()).unwrap();
     let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
     assert!(state.dirty.load(Ordering::Acquire));
     seed_operator(kernel).await;
@@ -318,12 +323,18 @@ async fn record_acknowledged_owner_root(kernel: &Kernel, root: &Path, lease: &St
     std::fs::write(root.join("acknowledged-root"), acknowledged).unwrap();
 }
 
-fn owner_file_state(kernel: &Kernel) -> (StateOwner, astrid_storage::storage_model::RootState) {
+fn owner_file_state(
+    kernel: &Kernel,
+) -> (
+    StateOwner,
+    astrid_storage::storage_model::RootState,
+    astrid_storage::storage_model::ObjectId,
+) {
     let uid = kernel
         .principal_directory
         .uid_for(&PrincipalId::default())
         .unwrap();
-    let root = kernel
+    let file = kernel
         .principal_store
         .as_ref()
         .unwrap()
@@ -333,9 +344,12 @@ fn owner_file_state(kernel: &Kernel) -> (StateOwner, astrid_storage::storage_mod
             &astrid_storage::ContentName::new(FILE).unwrap(),
         )
         .unwrap()
-        .unwrap()
-        .principal_root();
-    (StateOwner::Principal(uid), root)
+        .unwrap();
+    (
+        StateOwner::Principal(uid),
+        file.principal_root(),
+        file.descriptor().file(),
+    )
 }
 
 fn owner_file_root(kernel: &Kernel) -> [u8; 40] {
@@ -361,7 +375,9 @@ fn assert_recovered_overwrite_journal(kernel: &Kernel, root: &Path) {
         generation: RootGeneration::new(u64::from_le_bytes(generation.try_into().unwrap())),
         commit: ObjectId::new(commit.try_into().unwrap()),
     };
-    let (owner, recovered) = owner_file_state(kernel);
+    let (owner, recovered, recovered_file) = owner_file_state(kernel);
+    let expected_file = std::fs::read(root.join("acknowledged-file")).unwrap();
+    assert_eq!(recovered_file.as_bytes().as_slice(), expected_file);
     assert!(
         kernel
             .principal_store
