@@ -55,7 +55,7 @@ fn cold_mount_history_refuses_previous_callback(
 
 
 /// Exhibit both outcomes on the same replacement after a fresh reservation.
-fn cold_mount_replacement_accepts_its_own_callback(
+pub(super) fn cold_mount_replacement_accepts_its_own_callback(
     retired: u128, retired_sequence: u64, recovered: u64, next: u64,
     issued: u128, allocation: u64, own_digest: [u8; 32], previous_digest: [u8; 32],
     old_operation: crate::storage_filesystem::StorageFilesystemOperationV1,

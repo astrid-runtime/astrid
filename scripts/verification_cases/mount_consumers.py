@@ -7,6 +7,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "native owner write restarts after a drain from a different connection gate",
+        Path("verification/hosted_owner_overwrite.rs"),
+        lambda source: replace_once(
+            source,
+            "restart.callback_gate_lease == lease, restart.connection_gate_lease == lease, true, retired,",
+            "restart.callback_gate_lease == lease, true, true, retired,",
+        ),
+    )
+    yield (
         "native owner write reopens the publication at a substituted journal offset",
         Path("verification/hosted_owner_overwrite.rs"),
         lambda source: replace_once(

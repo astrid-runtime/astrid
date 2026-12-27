@@ -133,6 +133,24 @@ fn reread_owner_publication<R,H>(
     ))
 }
 
+struct OwnerRestart {
+    retired: u128,
+    retired_sequence: u64,
+    watermark: u64,
+    next_sequence: u64,
+    replacement: u128,
+    replacement_allocation: u64,
+    retired_digest: [u8; 32],
+    replacement_digest: [u8; 32],
+    replacement_operation: StorageFilesystemOperationV1,
+    replacement_authorized: bool,
+    callback_gate_lease: u64,
+    connection_gate_lease: u64,
+    listener_lease: u64,
+}
+
+type RestartAdmission = crate::storage_callback::Admission<u64, StorageFilesystemOperationV1>;
+
 /// A successful replacement acknowledgement is evidence of publication for
 /// the admitted principal, backing, path, prior object, and exact write bytes.
 fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
@@ -149,13 +167,25 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
     reader: &mut R, journal: &crate::hosted_acknowledged_root::JournalCommit,
     journal_name: &[u8], scheme: crate::root_wire::Scheme, journal_limit: u64, hash: H,
     decode: Decode, encode: Encode,
-) -> (out: Option<(CommitOutcome,(u64,u64,crate::RootState,u64),Ghost<Seq<u8>>,Option<crate::root_transition::Replay>)>)
+    retirement: &crate::runtime_work_state::State,
+    connections: &crate::runtime_work_state::State,
+    requester: [u8; 32], caller: [u8; 32],
+    restart: OwnerRestart,
+) -> (out: Option<(CommitOutcome,(u64,u64,crate::RootState,u64),Ghost<Seq<u8>>,
+    Option<crate::root_transition::Replay>,Option<(RestartAdmission,RestartAdmission)>)>)
     where Publish: FnOnce(&(u64, u64, String, crate::ObjectId), u64, u64, u64, &[u8])
         -> Result<CommitOutcome, u8>,
         R: crate::frame_repair::FrameReader,
         H: Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
         Decode: FnOnce(&[u8])->Option<u64>, Encode: FnOnce(&u64)->Vec<u8>,
     requires
+        restart.retired_sequence == issued.parts().0,
+        restart.retired_sequence <= restart.watermark < restart.next_sequence,
+        (restart.retired & 0x3fff_ffff_ffff_ffff) | (((restart.retired >> 64) & 3) << 62)
+            == restart.retired_sequence as u128,
+        (restart.replacement & 0x3fff_ffff_ffff_ffff) | (((restart.replacement >> 64) & 3) << 62)
+            == restart.next_sequence as u128,
+        restart.retired_digest@ != restart.replacement_digest@,
         forall|name:&[u8]| #[trigger] decode.requires((name,)),
         forall|owner:&u64| #[trigger] encode.requires((owner,)),
         forall|name:&[u8],key:u64| #[trigger] decode.ensures((name,),Some(key)) && name@ == journal_name@
@@ -198,17 +228,17 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
                 )),
     ensures
         (delivery.0 || !delivery.1 || gate.parts().0) ==> out.is_none(),
-        out matches Some((commit, ack, sent, _)) ==>
+        out matches Some((commit, ack, sent, _, _)) ==>
             ack.0 == issued.parts().0 && ack.1 == request
             && sent@ == prefix@ + body@ && ack.2 == commit.binding().0 && commit == journal.outcome,
         out.is_some() ==> live && writable && token == expected && live_after_wait
             && guard == Some(issued.parts().2)
             && retained == Some(issued.parts().0) && fresh == Some(issued.parts().0),
-        out matches Some((commit, ack, _, _)) ==> write_publication(
+        out matches Some((commit, ack, _, _, _)) ==> write_publication(
             publish, (issued.parts().1->OwnerRoot_0->Principal_0, issued.parts().2),
             operation, held, original@, ack.3, commit,
         ),
-        out matches Some((commit, _, _, replay)) ==> {
+        out matches Some((commit, _, _, replay, _)) ==> {
             let owner = issued.parts().1->OwnerRoot_0->Principal_0;
             let root = if recovered.history@.contains_key(owner) {
                 Some(recovered.history@[owner].0)
@@ -219,6 +249,22 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
                 &&& (decision is Apply) == (root == Some(predecessor))
                 &&& (decision is AlreadyPublished) == (root == Some(commit.binding().0))
                 &&& (decision is Conflict) == (root != Some(predecessor) && root != Some(commit.binding().0))
+            }
+        },
+        out matches Some((_, _, _, replay, admissions)) ==> {
+            &&& admissions.is_some() == (retirement.parts() == (true, 0usize)
+                && connections.parts() == (true, 0usize)
+                && caller@ == requester@
+                && restart.callback_gate_lease == issued.parts().0
+                && restart.connection_gate_lease == issued.parts().0
+                && restart.listener_lease == issued.parts().0
+                && restart.replacement_authorized
+                && (replay matches Some(decision) && decision is AlreadyPublished))
+            &&& admissions matches Some((old, new)) ==> {
+                &&& old is Unauthorized
+                &&& new matches crate::storage_callback::Admission::Accepted(grant)
+                &&& grant.binding().0 == restart.replacement_allocation
+                &&& grant.binding().1 == restart.replacement_operation
             }
         },
 {
@@ -304,7 +350,59 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
     let replay = crate::lease_model::replay::mount_root_replay_preserves_the_admitted_transition(
         held, observed_file, record.expected.unwrap(), commit, recovered_root,
     );
-    Some((commit, ack, sent, replay))
+    let admissions = if matches!(replay, Some(crate::root_transition::Replay::AlreadyPublished)) {
+        authorize_replacement_after_owner_recovery(retirement, connections, requester, caller, lease, restart,
+            StorageFilesystemOperationV1::Write { path: selected.2, offset, data },
+        )
+    } else {
+        None
+    };
+    Some((commit, ack, sent, replay, admissions))
+}
+
+/// Use the same retired allocation for the retirement receipt and the cold admission test.
+fn authorize_replacement_after_owner_recovery(
+    retirement: &crate::runtime_work_state::State,
+    connections: &crate::runtime_work_state::State,
+    requester: [u8; 32], caller: [u8; 32], lease: u64,
+    restart: OwnerRestart, old_operation: StorageFilesystemOperationV1,
+) -> (out: Option<(RestartAdmission, RestartAdmission)>)
+    requires
+        restart.retired_sequence == lease,
+        restart.retired_sequence <= restart.watermark < restart.next_sequence,
+        (restart.retired & 0x3fff_ffff_ffff_ffff) | (((restart.retired >> 64) & 3) << 62)
+            == restart.retired_sequence as u128,
+        (restart.replacement & 0x3fff_ffff_ffff_ffff) | (((restart.replacement >> 64) & 3) << 62)
+            == restart.next_sequence as u128,
+        restart.retired_digest@ != restart.replacement_digest@,
+    ensures
+        out.is_some() == (retirement.parts() == (true, 0usize)
+            && connections.parts() == (true, 0usize) && caller@ == requester@
+            && restart.callback_gate_lease == lease && restart.connection_gate_lease == lease
+            && restart.listener_lease == lease && restart.replacement_authorized),
+        out matches Some((old, new)) ==> {
+            &&& old is Unauthorized
+            &&& new matches crate::storage_callback::Admission::Accepted(grant)
+            &&& grant.binding().0 == restart.replacement_allocation
+            &&& grant.binding().1 == restart.replacement_operation
+        },
+{
+    let retired = crate::storage_lease_requester::select_management_lease(
+        restart.retired, Some(requester), false,
+        || -> (uid: Option<[u8; 32]>) ensures uid == Some(caller) { Some(caller) },
+    )?;
+    let retired = crate::hosted_runtime_work::native_mount_revocation_receipt(
+        retirement, connections,
+        restart.callback_gate_lease == lease, restart.connection_gate_lease == lease, true, retired,
+        lease, restart.listener_lease, &Err::<(), ()>(()), Some(lease),
+        String::new(), String::new(), Ok(()), true, true, String::new(),
+    ).ok()?;
+    if !restart.replacement_authorized { return None; }
+    Some(crate::hosted_mount_restart_callbacks::cold_mount_replacement_accepts_its_own_callback(
+        retired, restart.retired_sequence, restart.watermark, restart.next_sequence,
+        restart.replacement, restart.replacement_allocation, restart.replacement_digest,
+        restart.retired_digest, old_operation, restart.replacement_operation,
+    ))
 }
 
 }
