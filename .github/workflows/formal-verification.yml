@@ -230,6 +230,7 @@ jobs:
             "storage_mount::tests::restart_tests::revoke_router_publishes_correlated_cleanup_failure_and_retry"
             "storage_mount::tests::restart_tests::reopening_after_acknowledged_revocation_rejects_the_old_credential"
             "storage_mount::tests::restart_tests::reopening_after_acknowledged_owner_overwrite_without_explicit_sync"
+            "storage_mount::tests::restart_tests::reopening_after_revocation_drained_a_cancelled_owner_overwrite"
             "storage_mount::tests::restart_tests::reopening_after_cancelled_revocation_rejects_the_old_credential"
             "storage_mount::tests::restart_tests::reopening_while_revocation_was_draining_a_cancelled_worker"
             "storage_mount::tests::projection_snapshot_tests::foreign_shared_row_refuses_retirement_before_sealing_any_lease"

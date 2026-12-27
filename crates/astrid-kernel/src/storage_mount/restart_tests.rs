@@ -13,6 +13,7 @@ enum BeforeExit {
     ManagementSync,
     Acknowledged,
     OwnerOverwriteWithoutSync,
+    CancelledOwnerOverwriteWithoutSync,
     AcknowledgedWithUnpublishedReservation,
     Cancelled,
     WorkerStillDraining,
@@ -25,10 +26,18 @@ impl BeforeExit {
             Self::ManagementSync => "management-sync",
             Self::Acknowledged => "yes",
             Self::OwnerOverwriteWithoutSync => "owner-overwrite-without-sync",
+            Self::CancelledOwnerOverwriteWithoutSync => "cancelled-owner-overwrite-without-sync",
             Self::AcknowledgedWithUnpublishedReservation => "unpublished-reservation",
             Self::Cancelled => "cancelled",
             Self::WorkerStillDraining => "worker-still-draining",
         }
+    }
+
+    fn owner_overwrite(self) -> bool {
+        matches!(
+            self,
+            Self::OwnerOverwriteWithoutSync | Self::CancelledOwnerOverwriteWithoutSync
+        )
     }
 
     fn retired(self) -> bool {
@@ -106,9 +115,14 @@ async fn exit_with_a_published_mount() {
         .await;
         panic!("expected unlink subprocess exit, received {outcome:?}");
     }
-    if std::env::var(CHILD_REVOKE).as_deref() == Ok("owner-overwrite-without-sync") {
+    let revocation_mode = std::env::var(CHILD_REVOKE);
+    if matches!(
+        revocation_mode.as_deref(),
+        Ok("owner-overwrite-without-sync" | "cancelled-owner-overwrite-without-sync")
+    ) {
         assert!(!system && interrupt.is_empty());
-        acknowledge_owner_overwrite_and_revoke(&kernel, &root, &lease).await;
+        let cancel = revocation_mode.as_deref() == Ok("cancelled-owner-overwrite-without-sync");
+        overwrite_and_revoke(&kernel, &root, &lease, cancel).await;
         std::process::exit(ISSUED);
     }
     if !system && interrupt.is_empty() {
@@ -118,7 +132,6 @@ async fn exit_with_a_published_mount() {
         lease_status(&kernel, &PrincipalId::default(), system, lease.mount_id).unwrap()["dirty"],
         true
     );
-    let revocation_mode = std::env::var(CHILD_REVOKE);
     if matches!(
         revocation_mode.as_deref(),
         Ok("yes" | "management-sync" | "unpublished-reservation")
@@ -218,11 +231,13 @@ async fn interrupt_directory_edit(lease: &StorageMountLeaseV1, interrupt: &str) 
     panic!("expected mkdir subprocess exit, received {outcome:?}");
 }
 
-async fn acknowledge_owner_overwrite_and_revoke(
+async fn overwrite_and_revoke(
     kernel: &Arc<Kernel>,
     root: &Path,
     lease: &StorageMountLeaseV1,
+    cancel: bool,
 ) {
+    seed_operator(kernel).await;
     let store = kernel.principal_store.as_ref().unwrap();
     let before = store.root_journal_end_for_test().unwrap();
     let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
@@ -233,13 +248,22 @@ async fn acknowledge_owner_overwrite_and_revoke(
         offset: 13,
         data: b"write survived process exit".to_vec(),
     };
-    assert_eq!(
-        callback(lease, &lease.lease_token, overwrite()).await,
-        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Written(length))
-    );
+    if cancel {
+        cancelled_overwrite::run(kernel, root, lease, &state, overwrite()).await;
+    } else {
+        assert_eq!(
+            callback(lease, &lease.lease_token, overwrite()).await,
+            StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Written(length))
+        );
+    }
     let (receipt_root, position) = state.overwrite_receipt.lock().unwrap().take().unwrap();
     let position = position.expect("journal-backed write has a canonical offset");
-    assert_eq!(position, before);
+    if cancel {
+        // The routed revoke can journal its admission before the gated write.
+        assert!(position >= before);
+    } else {
+        assert_eq!(position, before);
+    }
     let (_, acknowledged, acknowledged_file) = owner_file_state(kernel);
     assert_eq!(receipt_root, acknowledged);
     assert_ne!(acknowledged_file, prior_file);
@@ -249,22 +273,24 @@ async fn acknowledge_owner_overwrite_and_revoke(
         store
             .check_root_journal_transition_for_test(position, &owner, previous, acknowledged,)
             .unwrap(),
-        "the acknowledged overwrite must publish this exact owner transition"
+        "the settled overwrite must publish this exact owner transition"
     );
-    let acknowledged_end = store.root_journal_end_for_test().unwrap();
-    assert_eq!(
-        callback(lease, &lease.lease_token, overwrite()).await,
-        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Written(length))
-    );
-    assert_eq!(
-        owner_file_state(kernel),
-        (owner, acknowledged, acknowledged_file)
-    );
-    assert_eq!(
-        state.overwrite_receipt.lock().unwrap().take(),
-        Some((acknowledged, None))
-    );
-    assert_eq!(store.root_journal_end_for_test().unwrap(), acknowledged_end);
+    if !cancel {
+        let acknowledged_end = store.root_journal_end_for_test().unwrap();
+        assert_eq!(
+            callback(lease, &lease.lease_token, overwrite()).await,
+            StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Written(length))
+        );
+        assert_eq!(
+            owner_file_state(kernel),
+            (owner, acknowledged, acknowledged_file)
+        );
+        assert_eq!(
+            state.overwrite_receipt.lock().unwrap().take(),
+            Some((acknowledged, None))
+        );
+        assert_eq!(store.root_journal_end_for_test().unwrap(), acknowledged_end);
+    }
     std::fs::write(
         root.join("acknowledged-root"),
         encode_owner_root(acknowledged),
@@ -282,8 +308,9 @@ async fn acknowledge_owner_overwrite_and_revoke(
     .unwrap();
     std::fs::write(root.join("acknowledged-file"), acknowledged_file.as_bytes()).unwrap();
     assert!(state.dirty.load(Ordering::Acquire));
-    seed_operator(kernel).await;
-    save_and_revoke_mount(kernel, root, false, lease).await;
+    if !cancel {
+        save_and_revoke_mount(kernel, root, false, lease).await;
+    }
 }
 
 async fn create_and_write_restart_file(lease: &StorageMountLeaseV1) {
@@ -837,6 +864,13 @@ async fn reopening_after_acknowledged_owner_overwrite_without_explicit_sync() {
     check_mount_restart_with_revocation(false, "", BeforeExit::OwnerOverwriteWithoutSync).await;
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reopening_after_revocation_drained_a_cancelled_owner_overwrite() {
+    check_mount_restart_with_revocation(false, "", BeforeExit::CancelledOwnerOverwriteWithoutSync)
+        .await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reopening_after_cancelled_revocation_rejects_the_old_credential() {
     check_mount_restart_with_revocation(false, "", BeforeExit::Cancelled).await;
@@ -1118,7 +1152,7 @@ async fn check_mount_restart_with_retained_projection<Check: FnOnce()>(
     let management_sync = matches!(mode, BeforeExit::ManagementSync);
     let kernel = reopen_mount_test_kernel(&home, root.path(), revoke || management_sync).await;
     assert_recovered_mount_state(&kernel, root.path(), system, interrupt, old.mount_id);
-    if matches!(mode, BeforeExit::OwnerOverwriteWithoutSync) {
+    if mode.owner_overwrite() {
         assert_recovered_overwrite_journal(&kernel, root.path());
     }
     if revoke {
@@ -1138,7 +1172,7 @@ async fn check_mount_restart_with_retained_projection<Check: FnOnce()>(
     );
     let recovered_watermark = check_recovered_mount_watermark(&kernel, &old).await;
 
-    let fresh = if matches!(mode, BeforeExit::OwnerOverwriteWithoutSync) {
+    let fresh = if mode.owner_overwrite() {
         issue_owner_replacement_through_router(&kernel, root.path().join("mount")).await
     } else {
         issue(
@@ -1165,7 +1199,7 @@ async fn check_mount_restart_with_retained_projection<Check: FnOnce()>(
     if interrupt.starts_with("rename-") {
         check_reopened_rename(&fresh, home.root(), interrupt == "rename-dir").await;
     } else {
-        let expected = if matches!(mode, BeforeExit::OwnerOverwriteWithoutSync) {
+        let expected = if mode.owner_overwrite() {
             OVERWRITTEN_BYTES
         } else {
             BYTES
@@ -1509,6 +1543,7 @@ fn run_mount_subprocess(
         BeforeExit::Acknowledged
             | BeforeExit::AcknowledgedWithUnpublishedReservation
             | BeforeExit::OwnerOverwriteWithoutSync
+            | BeforeExit::CancelledOwnerOverwriteWithoutSync
     ) {
         let confirmed = std::fs::read_to_string(root.join("revoked-id")).unwrap();
         let confirmed: StorageMountId = confirmed.parse().unwrap();
@@ -1638,3 +1673,6 @@ async fn check_rename_payload(fresh: &StorageMountLeaseV1, root: &Path, name: &s
 #[cfg(unix)]
 #[path = "owner_overwrite_block_tests.rs"]
 mod owner_overwrite_block_tests;
+
+#[path = "cancelled_overwrite_restart_tests.rs"]
+mod cancelled_overwrite;
