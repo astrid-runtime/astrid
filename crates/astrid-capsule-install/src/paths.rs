@@ -250,7 +250,7 @@ fn remove_cache_tree(path: &Path) -> anyhow::Result<()> {
 /// persisted by the daemon's typed control namespace; this helper remains only
 /// so a layout migration can identify released-home input safely.
 #[deprecated(
-    since = "0.10.4",
+    since = "2026.9.0",
     note = "legacy migration input only; runtime configuration uses typed control storage"
 )]
 pub fn resolve_env_path(home: &AstridHome, capsule_name: &str) -> anyhow::Result<PathBuf> {
@@ -263,7 +263,7 @@ pub fn resolve_env_path(home: &AstridHome, capsule_name: &str) -> anyhow::Result
 
 /// Resolve the path to a capsule's env config file for `principal`.
 #[deprecated(
-    since = "0.10.4",
+    since = "2026.9.0",
     note = "legacy migration input only; runtime configuration uses typed control storage"
 )]
 pub fn resolve_env_path_for(
