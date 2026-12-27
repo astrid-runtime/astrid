@@ -1,4 +1,5 @@
 //! Stream replacement bytes without treating the RPC payload ceiling as a file limit.
+use super::super::lease_authority::callback::{ReplacementChunk, replacement_chunk};
 use super::{
     CallbackFilesystem, FilesystemError, FilesystemPath, MountedReadSource, Read,
     STORAGE_FILESYSTEM_MAX_IO_BYTES,
@@ -56,20 +57,13 @@ impl<S: MountedReadSource> Read for Replacement<'_, S> {
         let capacity = output
             .len()
             .min(usize::try_from(STORAGE_FILESYSTEM_MAX_IO_BYTES).unwrap_or(usize::MAX));
-        let (end, count) = super::super::lease_authority::callback::emit_replacement_span(
+        let (end, chunk) = replacement_chunk(
             self.original,
             (self.old_length, self.new_length, self.offset),
             self.data,
             self.position,
             capacity,
             MountedReadSource::read_range,
-            |bytes, zeros| {
-                if zeros == 0 {
-                    output[..bytes.len()].copy_from_slice(bytes);
-                } else {
-                    output[..zeros].fill(0);
-                }
-            },
         )
         .map_err(|error| std::io::Error::other(error.to_string()))?
         .ok_or_else(|| {
@@ -78,8 +72,19 @@ impl<S: MountedReadSource> Read for Replacement<'_, S> {
                 "original mount file returned a short or oversized span",
             )
         })?;
+        let bytes = match &chunk {
+            ReplacementChunk::End => return Ok(0),
+            ReplacementChunk::Patch(bytes) => *bytes,
+            ReplacementChunk::Original(bytes) => bytes.as_slice(),
+            ReplacementChunk::Zero(count) => {
+                output[..*count].fill(0);
+                self.position = end;
+                return Ok(*count);
+            },
+        };
+        output[..bytes.len()].copy_from_slice(bytes);
         self.position = end;
-        Ok(count)
+        Ok(bytes.len())
     }
 }
 

@@ -501,10 +501,11 @@ edits and all supported mount targets.
 
 For a native V2 callback overwrite of an existing principal-owned file,
 `selected_owner_write_publication` checks the selected allocation, owner,
-backing, path, offset and payload. The shared span planner reconstructs the
-exact replacement bytes, and the catalog expectation refuses a different
-current file object. The native grouped commit returns the canonical journal
-offset with the commit outcome. Owner replacement carries that offset through
+backing, path, offset and payload. The native reader and checked overwrite
+both consume the same replacement chunk selector. The catalog expectation
+refuses a different current file object. The native grouped commit and checked
+consumer project the canonical journal offset from the same typed receipt.
+The journal-specific proof requires that projection to return an offset. Owner replacement carries that offset through
 catalog completion and the range writer to the acknowledgement renderer. The
 checked consumer correlates the commit with the reply and reopens the journal
 frame named by that receipt before selecting the recovered owner root. The
@@ -519,7 +520,9 @@ successor. After cold boot it checks the frame, the retained catalog file and
 bytes, and acquires a replacement through the admin router. Repeating the
 overwrite retains the same root and file and produces no new frame. Separate
 revocation regressions observe an admitted write and late refusal before
-releasing the worker, including after cancellation of the waiter.
+releasing the worker, including after cancellation of the waiter. The checked
+cancelled-worker path runs the same catalog check and overwrite publisher
+before releasing the held permits and constructing a revocation receipt.
 
 The ext4 source fixture verifies the receipt against the journal before
 emitting the acknowledgement marker. Block replay inspects the original and
@@ -527,10 +530,12 @@ replacement state at captured cuts and requires the successor once
 acknowledgement is observed. This evidence depends on the recorded block
 ordering and the documented flush contract.
 
-The checked consumer depends on adapter contracts linking the native
-streaming mutation and journal image to the proof inputs. Native work-gate
-observations, the rooted watermark lookup and the new requester policy enter
-as runtime observations. The identical-file theorem checks reuse of the
+The checked consumer uses native chunk selection and receipt projection. The
+read adapter must supply bytes from the held object, and the grouped publisher
+must bind its result to the catalog update and journal record. The checked
+journal reader relies on the authentic image supplied by recovery. Native
+work-gate observations, the rooted watermark lookup and the new requester
+policy enter as runtime observations. The identical-file theorem checks reuse of the
 previous catalog root and compares it with the recovered owner root.
 
 The system-owner mutation path binds the native edit to the original decoded

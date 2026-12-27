@@ -1123,20 +1123,7 @@ async fn check_mount_restart_with_retained_projection<Check: FnOnce()>(
     let recovered_watermark = check_recovered_mount_watermark(&kernel, &old).await;
 
     let fresh = if matches!(mode, BeforeExit::OwnerOverwriteWithoutSync) {
-        let reply = mount_request_through_router(
-            &kernel,
-            AdminRequestKind::StorageMountIssue {
-                view: StorageProviderViewV1::Principal(PrincipalId::default()),
-                access: StorageProviderAccessV1::ReadWrite,
-                provider: "test-provider".to_owned(),
-                mountpoint: root.path().join("mount"),
-            },
-        )
-        .await;
-        let AdminResponseBody::StorageMountLease(lease) = reply else {
-            panic!("expected a separately authorized replacement: {reply:?}");
-        };
-        *lease
+        issue_owner_replacement_through_router(&kernel, root.path().join("mount")).await
     } else {
         issue(
             &kernel,
@@ -1189,6 +1176,26 @@ async fn check_mount_restart_with_retained_projection<Check: FnOnce()>(
     if let Some(check) = check_retained_projection {
         check();
     }
+}
+
+async fn issue_owner_replacement_through_router(
+    kernel: &Kernel,
+    mountpoint: PathBuf,
+) -> StorageMountLeaseV1 {
+    let reply = mount_request_through_router(
+        kernel,
+        AdminRequestKind::StorageMountIssue {
+            view: StorageProviderViewV1::Principal(PrincipalId::default()),
+            access: StorageProviderAccessV1::ReadWrite,
+            provider: "test-provider".to_owned(),
+            mountpoint,
+        },
+    )
+    .await;
+    let AdminResponseBody::StorageMountLease(lease) = reply else {
+        panic!("expected a separately authorized replacement: {reply:?}");
+    };
+    *lease
 }
 
 async fn check_recovered_mount_watermark(

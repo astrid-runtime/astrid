@@ -103,7 +103,8 @@ pub(crate) fn replacement_span(
             && (at as int + count as int <= offset || at as int >= offset as int + patch_length as int),
         ReplacementSpan::Zero(count) =>
             0 < count <= capacity && at as int + count as int <= new && at >= old
-            && (at as int + count as int <= offset || at as int >= offset as int + patch_length as int),
+            && (at as int + count as int <= offset || at as int >= offset as int + patch_length as int)
+            && (at < offset ==> at as int + count as int <= offset),
     },
 {
     if at >= new || capacity == 0 { return ReplacementSpan::Done; }
@@ -235,56 +236,51 @@ pub(crate) fn read_original_span<F, E, Read>(
     if bytes.len() == count { Ok(Some(bytes)) } else { Ok(None) }
 }
 
-/// Select exactly one emission for the replacement stream's current cursor.
-pub(crate) fn emit_replacement_span<P,E,Read,Emit>(
-    source:&P, span:(u64,u64,u64), data:&[u8], position:u64, capacity:usize, read:Read, emit:Emit,
-) -> (out:Result<Option<(u64,usize)>,E>)
+/// Bytes selected by one read of the replacement stream.
+pub(crate) enum ReplacementChunk<'a> {
+    End,
+    Patch(&'a [u8]),
+    Original(Vec<u8>),
+    Zero(usize),
+}
+
+/// Select one concrete chunk and the next cursor for both the native reader and verifier.
+pub(crate) fn replacement_chunk<'a,P,E,Read>(
+    source:&P, span:(u64,u64,u64), data:&'a [u8], position:u64, capacity:usize, read:Read,
+) -> (out:Result<Option<(u64,ReplacementChunk<'a>)>,E>)
     where Read:FnOnce(&P,u64,u64)->Result<Vec<u8>,E>,
-        Emit:FnOnce(&[u8],usize),
     requires span.2 as int + data@.len() <= u64::MAX as int,
         forall|count:u64| #[trigger] read.requires((source,position,count)),
-        forall|bytes:&[u8],zeros:usize| bytes@.len() + zeros <= capacity
-            ==> #[trigger] emit.requires((bytes,zeros)),
-    ensures out matches Ok(Some((end,count))) ==> count <= capacity
-        && end as int == position as int + count
-        && (count == 0 <==> position >= span.1 || capacity == 0)
-        && (count > 0 ==> {
-            let start = position as int;
-            let patch_end = span.2 as int + data@.len();
-            &&& end <= span.1
-            &&& if span.2 <= position && start < patch_end {
-                exists|bytes:&[u8]| #[trigger] emit.ensures((bytes,0),())
-                    && bytes@ == data@.subrange(start - span.2,end as int - span.2)
-            } else if position < span.0 {
-                end <= span.0 && exists|bytes:Vec<u8>|
-                    #[trigger] read.ensures((source,position,count as u64),Ok(bytes))
-                    && exists|chunk:&[u8]| #[trigger] emit.ensures((chunk,0),())
-                        && chunk@ == bytes@ && bytes@.len() == count
-            } else {
-                exists|bytes:&[u8]| #[trigger] emit.ensures((bytes,count),()) && bytes@.len() == 0
-            }
-        }),
+    ensures
+        out matches Err(e) ==> exists|n:u64| #[trigger] read.ensures((source,position,n),Err(e)) && position as int + n as int <= span.0,
+        out == Ok(None) ==> exists|n:u64,v:Vec<u8>| #[trigger] read.ensures((source,position,n),Ok(v)) && position as int + n as int <= span.0 && v@.len() != n,
+        out matches Ok(Some((end,chunk))) ==> match chunk {
+            ReplacementChunk::End => end == position && (position >= span.1 || capacity == 0),
+            ReplacementChunk::Patch(bytes) => 0 < bytes@.len() <= capacity
+                && end as int == position as int + bytes@.len() && end <= span.1
+                && span.2 <= position && end as int <= span.2 as int + data@.len()
+                && bytes@ == data@.subrange(position as int - span.2,end as int - span.2),
+            ReplacementChunk::Original(bytes) => 0 < bytes@.len() <= capacity
+                && end as int == position as int + bytes@.len() && end <= span.1 && end <= span.0
+                && (end <= span.2 || position as int >= span.2 as int + data@.len())
+                && read.ensures((source,position,bytes@.len() as u64),Ok(bytes)),
+            ReplacementChunk::Zero(count) => 0 < count <= capacity
+                && end as int == position as int + count && end <= span.1 && position >= span.0
+                && (end <= span.2 || position as int >= span.2 as int + data@.len()),
+        },
 {
     let (old,new,offset) = span;
-    let count = match replacement_span(old,new,offset,data.len(),position,capacity) {
-        ReplacementSpan::Done => return Ok(Some((position,0))),
-        ReplacementSpan::Patch(start,count) => {
-            emit(patch_bytes(data,start,count),0);
-            count
-        },
+    let (count, chunk) = match replacement_span(old,new,offset,data.len(),position,capacity) {
+        ReplacementSpan::Done => return Ok(Some((position,ReplacementChunk::End))),
+        ReplacementSpan::Patch(start,count) => (count, ReplacementChunk::Patch(patch_bytes(data,start,count))),
         ReplacementSpan::Original(count) => {
             let Some(bytes) = read_original_span(source,position,count,read)? else { return Ok(None); };
-            let chunk = bytes.as_slice();
-            emit(chunk,0);
-            count
+            (count, ReplacementChunk::Original(bytes))
         },
-        ReplacementSpan::Zero(count) => {
-            emit(&[],count);
-            count
-        },
+        ReplacementSpan::Zero(count) => (count, ReplacementChunk::Zero(count)),
     };
-    let Some(end) = advance_replacement_cursor(position,count,new) else { return Ok(None); };
-    Ok(Some((end,count)))
+    let Some(end) = advance_replacement_cursor(position,count,new) else { assert(false); return Ok(None); };
+    Ok(Some((end,chunk)))
 }
 
 /// Render the selected result through its matching wire adapter.

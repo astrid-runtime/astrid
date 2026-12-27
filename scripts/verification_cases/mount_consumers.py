@@ -8,11 +8,11 @@ from .common import LEASE_CALLBACK, replace_once
 def consumer_defects():
     yield (
         "owner overwrite grouped acknowledgement loses the physical journal offset",
-        Path("verification/hosted_owner_overwrite.rs"),
+        Path("crates/astrid-storage/src/engine/durable/group/receipt.rs"),
         lambda source: replace_once(
             source,
-            "Some(location) => Some(location.offset),",
-            "Some(_location) => Some(0),",
+            "{ location.offset });",
+            "{ 0 });",
         ),
     )
     yield (
@@ -191,8 +191,8 @@ def consumer_defects():
         Path("verification/hosted_owner_overwrite.rs"),
         lambda source: replace_once(
             source,
-            "            publish(target, prior, extent, at, stream)",
-            "            publish(target, prior, extent, at, patch)",
+            "        selected, (old, length, offset), stream, budget,",
+            "        selected, (old, length, offset), patch, budget,",
         ),
     )
     yield (
@@ -200,8 +200,8 @@ def consumer_defects():
         Path("verification/hosted_owner_overwrite.rs"),
         lambda source: replace_once(
             source,
-            "storage_callback::patch_bytes(original, at, count),",
-            "storage_callback::patch_bytes(patch, at, count),",
+            "storage_callback::patch_bytes(source, start as usize, count as usize)",
+            "storage_callback::patch_bytes(patch, start as usize, count as usize)",
         ),
     )
     yield (

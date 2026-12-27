@@ -192,8 +192,8 @@ def consumer_defects():
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/callback.rs"),
         lambda source: replace_once(
             source,
-            "            emit(patch_bytes(data,start,count),0);",
-            "            emit(&[],count);",
+            "ReplacementSpan::Patch(start,count) => (count, ReplacementChunk::Patch(patch_bytes(data,start,count))),",
+            "ReplacementSpan::Patch(_start,count) => (count, ReplacementChunk::Zero(count)),",
         ),
     )
     yield (

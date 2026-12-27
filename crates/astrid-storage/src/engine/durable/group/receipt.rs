@@ -1,5 +1,9 @@
 //! Commit receipt transitions under the receipt mutex and ordered batch delivery.
-use super::Published;
+use super::{ArenaLocation, Published};
+#[cfg(verus_keep_ghost)]
+use crate::commit_outcome::{Acknowledged, CommitOutcome};
+#[cfg(not(verus_keep_ghost))]
+use crate::engine::commit_outcome::{Acknowledged, CommitOutcome};
 use std::sync::Arc;
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
@@ -155,6 +159,27 @@ impl<J, W> Publication<J, W> {
             Self::Wal(_) => None,
         }
     }
+}
+
+/// Preserve the grouped result and expose an offset only for its journal receipt.
+pub(super) fn journal_offset<W>(ack: Acknowledged<Publication<ArenaLocation, W>>)
+    -> (out: (CommitOutcome, Option<u64>))
+    ensures
+        out.0 == ack.binding().0,
+        out.1 == match ack.binding().1 {
+            Some(Publication::Journal(frame)) => Some(frame.offset),
+            _ => None,
+        },
+{
+    let (commit, publication) = ack.into_parts();
+    let frame = match publication {
+        Some(receipt) => receipt.journal(),
+        None => None,
+    };
+    let offset = frame.map(|location: ArenaLocation| -> (offset: u64)
+        ensures offset == location.offset,
+    { location.offset });
+    (commit, offset)
 }
 
 pub(super) enum Publications<J,W> { Journal(Vec<J>), Wal(Vec<W>) }

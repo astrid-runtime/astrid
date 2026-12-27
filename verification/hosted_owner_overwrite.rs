@@ -13,7 +13,7 @@ pub(super) open spec fn overwrite_bytes(original: Seq<u8>, patch: Seq<u8>, offse
         + original.skip(if end < original.len() { end } else { original.len() as int })
 }
 
-/// Materialize the selected overwrite using the production span planner.
+/// Materialize the selected overwrite using the same emitter as the native reader.
 pub(super) fn owner_overwrite_stream(
     original: &[u8], patch: &[u8], offset: usize, capacity: usize,
 ) -> (bytes: Vec<u8>)
@@ -40,17 +40,42 @@ pub(super) fn owner_overwrite_stream(
         decreases extent - bytes.len(),
     {
         let at = bytes.len();
-        let span = storage_callback::replacement_span(
-            old as u64, extent as u64, offset as u64, patch.len(), at as u64, capacity,
+        let read = |source: &&[u8], start: u64, count: u64| -> (result: Result<Vec<u8>, ()>)
+            ensures match result {
+                Ok(chunk) => start as int + count as int <= source@.len()
+                    && chunk@ == source@.subrange(start as int, start as int + count as int),
+                Err(()) => start as int + count as int > source@.len(),
+            },
+        {
+            if start <= source.len() as u64 && count <= source.len() as u64 - start {
+                let mut chunk = Vec::<u8>::new();
+                let selected = storage_callback::patch_bytes(source, start as usize, count as usize);
+                chunk.extend_from_slice(selected);
+                assert(chunk@ =~= selected@);
+                Ok(chunk)
+            } else {
+                Err(())
+            }
+        };
+        let source = &original;
+        let result = storage_callback::replacement_chunk(
+            source, (old as u64, extent as u64, offset as u64),
+            patch, at as u64, capacity, read,
         );
-        let part = match span {
-            storage_callback::ReplacementSpan::Patch(start, count) =>
-                storage_callback::patch_bytes(patch, start, count),
-            storage_callback::ReplacementSpan::Original(count) =>
-                storage_callback::patch_bytes(original, at, count),
+        let (end, chunk) = match result {
+            Ok(Some(selected)) => selected,
             _ => { assert(false); unreached() },
         };
-        let ghost end = at as int + part@.len();
+        let original_chunk;
+        let part = match chunk {
+            storage_callback::ReplacementChunk::Patch(part) => part,
+            storage_callback::ReplacementChunk::Original(part) => {
+                original_chunk = part;
+                original_chunk.as_slice()
+            },
+            _ => { assert(false); unreached() },
+        };
+        let ghost end = end as int;
         proof {
             assert forall|i: int| 0 <= i < part@.len() implies
                 part@[i] == expected[at as int + i] by {
@@ -72,21 +97,71 @@ pub(super) fn owner_overwrite_stream(
     bytes
 }
 
-spec fn write_publication<Publish>(
+type GroupedWrite<W> = (crate::commit_outcome::Acknowledged<
+    crate::group_receipt::Publication<crate::arena_frame::ArenaLocation, W>,
+>, crate::ObjectId);
+
+spec fn write_publication<Publish,W>(
     publish: Publish, issued: (u64,u64), operation: StorageFilesystemOperationV1,
     held: crate::ObjectId, original: Seq<u8>, extent: u64, commit: CommitOutcome, file: crate::ObjectId, journal_offset: u64,
 ) -> bool
-    where Publish: FnOnce(&(u64,u64,String,crate::ObjectId),u64,u64,u64,&[u8]) -> Result<(CommitOutcome,crate::ObjectId,u64),u8>,
+    where Publish: FnOnce(&(u64,u64,String,crate::ObjectId),u64,u64,u64,&[u8]) -> Result<GroupedWrite<W>,u8>,
 {
     match operation {
         StorageFilesystemOperationV1::Write { path, offset, data } =>
-            exists|bytes: &[u8]| bytes@ == overwrite_bytes(original, data@, offset as int)
+            exists|bytes: &[u8], receipt: GroupedWrite<W>| bytes@ == overwrite_bytes(original, data@, offset as int)
                 && extent == bytes@.len()
+                && selected_journal_receipt(receipt, commit, file, journal_offset)
                 && #[trigger] publish.ensures((
                     &(issued.0, issued.1, path, held), original.len() as u64, extent, offset, bytes,
-                ), Ok((commit, file, journal_offset))),
+                ), Ok(receipt)),
         _ => false,
     }
+}
+
+spec fn selected_journal_receipt<W>(receipt: GroupedWrite<W>, commit: CommitOutcome, file: crate::ObjectId, offset: u64) -> bool {
+    receipt.0.binding().0 == commit && receipt.1 == file
+        && (receipt.0.binding().1 matches Some(crate::group_receipt::Publication::Journal(location))
+            && location.offset == offset)
+}
+
+/// Publish through the same checked selection for a live or cancelled waiter.
+fn publish_owner_overwrite<Publish,W>(
+    selected: &(u64,u64,String,crate::ObjectId),
+    original: &[u8], patch: &[u8], offset: u64, length: u64, budget: u64, publish: Publish,
+) -> (out: Result<GroupedWrite<W>,u8>)
+    where Publish: FnOnce(&(u64,u64,String,crate::ObjectId),u64,u64,u64,&[u8]) -> Result<GroupedWrite<W>,u8>,
+    requires
+        offset < original@.len(), patch@.len() > 0,
+        offset as int + patch@.len() <= usize::MAX,
+        length as int == overwrite_bytes(original@, patch@, offset as int).len(),
+        forall|bytes: &[u8]| bytes@ == overwrite_bytes(original@, patch@, offset as int)
+            ==> #[trigger] publish.requires((selected, original@.len() as u64, length, offset, bytes)),
+    ensures exists|bytes: &[u8]| bytes@ == overwrite_bytes(original@, patch@, offset as int)
+        && length == bytes@.len()
+        && #[trigger] publish.ensures((selected, original@.len() as u64, length, offset, bytes), out),
+{
+    let old = original.len() as u64;
+    let bytes = owner_overwrite_stream(original, patch, offset as usize, 1);
+    let stream = bytes.as_slice();
+    assert(offset as usize as int == offset as int);
+    assert(stream@ =~= overwrite_bytes(original@, patch@, offset as int));
+    assert(stream@ == overwrite_bytes(original@, patch@, offset as int));
+    assert(old == original@.len() as u64);
+    assert(stream@.len() == length);
+    assert(publish.requires((selected, original@.len() as u64, length, offset, stream)));
+    assert((if offset <= length { offset } else { length }) as int <= old as int + budget as int);
+    let outcome = storage_callback::publish_replacement(
+        selected, (old, length, offset), stream, budget,
+        || -> (error: u8) ensures error == 1 { 1 }, publish,
+    );
+    assert(publish.ensures((selected, old, length, offset, stream), outcome));
+    assert(exists|candidate:&[u8]| candidate@ == overwrite_bytes(original@, patch@, offset as int)
+        && length == candidate@.len()
+        && #[trigger] publish.ensures((selected, original@.len() as u64, length, offset, candidate), outcome)) by {
+        assert(publish.ensures((selected, original@.len() as u64, length, offset, stream), outcome));
+    }
+    outcome
 }
 
 /// Read the publication's frame from the same journal used by cold startup.
@@ -213,7 +288,7 @@ type RestartAdmission = crate::storage_callback::Admission<u64, StorageFilesyste
 
 /// A successful replacement acknowledgement is evidence of publication for
 /// the admitted principal, backing, path, prior object, and exact write bytes.
-fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
+fn selected_owner_write_publication<Publish,W,R,H,Decode,Encode>(
     request: u64, token: u64, expected: u64,
     issued: Destinations<u64, OwnerScope, u64>,
     operation: StorageFilesystemOperationV1,
@@ -236,7 +311,7 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
 ) -> (out: Option<((CommitOutcome,crate::ObjectId,u64),(u64,u64,crate::RootState,u64),Ghost<Seq<u8>>,
     Option<crate::root_transition::Replay>,Option<(RestartAdmission,RestartAdmission)>)>)
     where Publish: FnOnce(&(u64, u64, String, crate::ObjectId), u64, u64, u64, &[u8])
-        -> Result<(CommitOutcome, crate::ObjectId, u64), u8>,
+        -> Result<GroupedWrite<W>, u8>,
         R: crate::frame_repair::FrameReader,
         H: Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
         Decode: FnOnce(&[u8])->Option<u64>, Encode: FnOnce(&u64)->Vec<u8>,
@@ -269,9 +344,12 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
             && #[trigger] hash.ensures((crate::arena_frame::ROOT_MAGIC,journal.payload@.len() as u64,a),d)
             && #[trigger] hash.ensures((crate::arena_frame::ROOT_MAGIC,journal.payload@.len() as u64,b),e)
             ==> d == e,
-        forall|target: &(u64,u64,String,crate::ObjectId), old: u64, extent: u64, at: u64, bytes: &[u8], receipt: CommitOutcome, file: crate::ObjectId, position: u64|
-            #[trigger] publish.ensures((target, old, extent, at, bytes), Ok((receipt, file, position)))
-                ==> receipt == journal.outcome && position == journal.offset,
+        forall|target: &(u64,u64,String,crate::ObjectId), old: u64, extent: u64, at: u64, bytes: &[u8], receipt: GroupedWrite<W>|
+            #[trigger] publish.ensures((target, old, extent, at, bytes), Ok(receipt))
+                && receipt.0.binding().1 is Some
+                && receipt.0.binding().1->Some_0 is Journal
+                ==> receipt.0.binding().0 == journal.outcome
+                    && receipt.0.binding().1->Some_0->Journal_0.offset == journal.offset,
         operation.canonical_paths(), !operation.publication_mutation(),
         vstd::std_specs::btree::btree_map_inv(&recovered.roots),
         vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
@@ -357,29 +435,15 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
         Some(predecessor), Some(held), catalog_file_at_publication,
     ).ok()?;
     let selected = (owner, backing, path, held);
-    let data_ref = data.as_slice();
-    let publish_stream = |target: &(u64,u64,String,crate::ObjectId), prior: u64, extent: u64, at: u64, patch: &[u8]|
-            -> (result: Result<(CommitOutcome, crate::ObjectId, u64), u8>)
-            requires *target == selected, prior == old, extent == length, at == offset, patch@ == data@,
-                at as int + patch@.len() <= usize::MAX,
-            ensures exists|bytes: &[u8]|
-                bytes@ == overwrite_bytes(original@, patch@, at as int)
-                && extent == bytes@.len()
-                && #[trigger] publish.ensures((target, prior, extent, at, bytes), result),
-        {
-            let bytes = owner_overwrite_stream(original, patch, at as usize, 1);
-            let stream = bytes.as_slice();
-            proof {
-                reveal(overwrite_bytes);
-                assert(stream@.len() == extent);
-            }
-            publish(target, prior, extent, at, stream)
-        };
-    let publication = storage_callback::publish_replacement(
-        &selected, (old, length, offset), data_ref, budget,
-        || -> (error: u8) ensures error == 1 { 1 }, publish_stream,
+    let publication = publish_owner_overwrite(
+        &selected, original, data.as_slice(), offset, length, budget, publish,
     );
-    let (commit, file, journal_offset) = publication.ok()?;
+    let receipt = publication.ok()?;
+    let ghost published = receipt;
+    let (grouped, file) = receipt;
+    let (commit, canonical_offset) = crate::group_receipt::journal_offset(grouped);
+    let journal_offset = canonical_offset?;
+    assert(selected_journal_receipt(published, commit, file, journal_offset));
     let (published_root, (acknowledged_file, completed_offset)) =
         crate::commit_candidate::complete_catalog_publication(
             commit, (file, journal_offset),
@@ -391,11 +455,10 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
     assert(published_root == commit.binding().0 && acknowledged_file == file);
     assert(completed_offset == journal_offset);
     proof {
-        assert(publish_stream.ensures((&selected, old, length, offset, data_ref), Ok((commit, acknowledged_file, journal_offset))));
         assert(exists|bytes: &[u8]|
             bytes@ == overwrite_bytes(original@, data@, offset as int)
             && length == bytes@.len()
-            && #[trigger] publish.ensures((&selected, old, length, offset, bytes), Ok((commit, acknowledged_file, journal_offset))));
+            && #[trigger] publish.ensures((&selected, old, length, offset, bytes), Ok(published)));
     }
     let (ack, sent) = crate::hosted_mount_reply::flush_committed_mount_reply(
         gate, lease, request, (request, Ok(commit)), request,
@@ -412,10 +475,10 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
     proof {
         let bytes = choose|bytes: &[u8]|
             bytes@ == overwrite_bytes(original@, data@, offset as int) && length == bytes@.len()
-            && #[trigger] publish.ensures((&selected, old, length, offset, bytes), Ok((commit, acknowledged_file, journal_offset)));
+            && #[trigger] publish.ensures((&selected, old, length, offset, bytes), Ok(published));
         assert(old == original@.len());
         assert(commit == journal.outcome && journal_offset == journal.offset);
-        assert(publish.ensures((&selected, old, length, offset, bytes), Ok((commit, acknowledged_file, journal_offset))));
+        assert(publish.ensures((&selected, old, length, offset, bytes), Ok(published)));
         assert(write_publication(
             publish, (issued.parts().1.0->OwnerRoot_0->Principal_0, issued.parts().2),
             operation, held, original@, ack.3, commit, acknowledged_file, journal_offset,
@@ -541,29 +604,6 @@ fn authorize_replacement_after_owner_recovery(
 }
 
 
-/// Project the same journal location that the native grouped engine returns.
-fn owner_grouped_journal_offset<W>(
-    ack: crate::commit_outcome::Acknowledged<
-        crate::group_receipt::Publication<crate::arena_frame::ArenaLocation, W>,
-    >,
-) -> (out: (CommitOutcome, Option<u64>))
-    ensures out.0 == ack.binding().0,
-        out.1 == match ack.binding().1 {
-            Some(crate::group_receipt::Publication::Journal(frame)) => Some(frame.offset),
-            _ => None,
-        },
-{
-    let (commit, publication) = ack.into_parts();
-    let offset = match publication {
-        Some(receipt) => match receipt.journal() {
-            Some(location) => Some(location.offset),
-            None => None,
-        },
-        None => None,
-    };
-    (commit, offset)
-}
-
 /// Check the cold catalog read for the exact published root and file.
 fn recovered_owner_overwrite_bytes(
     acknowledged_root: crate::RootState, acknowledged_file: crate::ObjectId,
@@ -627,17 +667,17 @@ fn acknowledge_identical_owner_overwrite(
 /// Model the cancellation that happens after the worker acquired the write
 /// permit. The worker completes the selected overwrite even if its waiter is
 /// gone. Its result is internal and no callback reply is constructed here.
-fn cancelled_owner_write_publication<Publish>(
+fn cancelled_owner_write_publication<Publish,W>(
     issued: Destinations<u64, OwnerScope, u64>,
     issued_lease: u64, requester: [u8; 32], write: &(u64, u64, String, crate::ObjectId),
-    original: &[u8], patch: &[u8], offset: usize, replacement_bytes: &[u8],
+    original: &[u8], patch: &[u8], offset: usize, predecessor: crate::RootState, catalog_file: Option<crate::ObjectId>,
     callbacks: &mut crate::runtime_work_state::State,
     connections: &mut crate::runtime_work_state::State,
     peer_callbacks: usize, peer_connections: usize,
     publish: Publish, restart: &OwnerRestart<'_>, caller: [u8; 32],
-) -> (out: (Result<CommitOutcome, u8>, Option<u128>))
-    where Publish: FnOnce(u64, &(u64, u64, String, crate::ObjectId), u64, &[u8])
-        -> Result<CommitOutcome, u8>,
+) -> (out: (Result<(CommitOutcome,crate::ObjectId,u64),u8>, Option<u128>))
+    where Publish: FnOnce(&(u64, u64, String, crate::ObjectId), u64, u64, u64, &[u8])
+        -> Result<GroupedWrite<W>,u8>,
     requires issued.parts().1.0 is OwnerRoot,
         issued.parts().1.0->OwnerRoot_0 is Principal,
         issued_lease == issued.parts().0,
@@ -653,23 +693,65 @@ fn cancelled_owner_write_publication<Publish>(
         old(connections).parts().1 == peer_connections,
         offset < original.len(), 0 < patch.len(),
         offset as int + patch.len() <= usize::MAX,
-        replacement_bytes@ == overwrite_bytes(original@, patch@, offset as int),
-        publish.requires((issued_lease, write, offset as u64, replacement_bytes)),
+        original.len() <= i64::MAX, offset as int + patch.len() <= i64::MAX,
+        forall|length:u64,bytes:&[u8]| bytes@ == overwrite_bytes(original@, patch@, offset as int)
+            && length as int == bytes@.len()
+            ==> #[trigger] publish.requires((write, original.len() as u64, length, offset as u64, bytes)),
     ensures final(callbacks).parts() == (true, 0usize),
         final(connections).parts() == (true, 0usize),
         out.1 == if caller@ == issued.parts().1.1@ && restart.listener_and_registry_retired(issued_lease) {
             Some(restart.retired)
         } else { None },
-        publish.ensures((issued_lease, write, offset as u64, replacement_bytes), out.0),
+        out.0 matches Ok((commit,file,position)) ==> catalog_file == Some(write.3)
+            && exists|bytes:&[u8],published:GroupedWrite<W>|
+                bytes@ == overwrite_bytes(original@, patch@, offset as int)
+                && selected_journal_receipt(published, commit, file, position)
+                && #[trigger] publish.ensures((write, original.len() as u64, bytes.len() as u64, offset as u64, bytes), Ok(published)),
 {
     let selected = crate::storage_lease_requester::select_management_lease(
         restart.retired, Some(requester), false,
         || -> (uid: Option<[u8; 32]>) ensures uid == Some(caller) { Some(caller) },
     );
     assert(selected == Some(restart.retired));
+    let effect = |allocation:u64, target:&(u64,u64,String,crate::ObjectId), at:u64, data:&[u8]|
+        -> (result: Result<(CommitOutcome,crate::ObjectId,u64),u8>)
+        requires allocation == issued_lease, target == write, at == offset, data@ == patch@,
+        ensures result matches Ok((commit,file,position)) ==> catalog_file == Some(write.3)
+            && exists|bytes:&[u8],published:GroupedWrite<W>|
+                bytes@ == overwrite_bytes(original@, data@, at as int)
+                && selected_journal_receipt(published, commit, file, position)
+                && #[trigger] publish.ensures((target, original.len() as u64, bytes.len() as u64, at, bytes), Ok(published)),
+    {
+        let _ = allocation;
+        let (_, length) = storage_callback::write_extent(original.len() as u64, at, data.len() as u64).ok_or(1u8)?;
+        crate::commit_candidate::catalog_write_root(Some(predecessor), Some(target.3), catalog_file).map_err(|_| 2u8)?;
+        reveal(overwrite_bytes);
+        assert(length as int == overwrite_bytes(original@, data@, at as int).len());
+        assert forall|bytes:&[u8]| bytes@ == overwrite_bytes(original@, data@, at as int)
+            implies #[trigger] publish.requires((target, original.len() as u64, length, at, bytes)) by {
+            assert(target == write);
+            assert(at == offset as u64);
+            assert(data@ == patch@);
+            assert(bytes@.len() == length);
+            assert(publish.requires((write, original.len() as u64, length, offset as u64, bytes)));
+        }
+        let published = publish_owner_overwrite(target, original, data, at, length, data.len() as u64, publish)?;
+        let ghost raw = published;
+        let (grouped, file) = published;
+        let (commit, canonical_offset) = crate::group_receipt::journal_offset(grouped);
+        let position = canonical_offset.ok_or(3u8)?;
+        assert(selected_journal_receipt(raw, commit, file, position));
+        proof {
+            let bytes = choose|bytes:&[u8]| bytes@ == overwrite_bytes(original@, data@, at as int)
+                && bytes@.len() == length
+                && #[trigger] publish.ensures((target, original.len() as u64, length, at, bytes), Ok(raw));
+            assert(publish.ensures((target, original.len() as u64, bytes.len() as u64, at, bytes), Ok(raw)));
+        }
+        Ok((commit,file,position))
+    };
     let (outcome, callback_receipt, connection_receipt) = drain_cancelled_owner_write(
         callbacks, connections, peer_callbacks, peer_connections, issued_lease,
-        write, offset as u64, replacement_bytes, publish,
+        write, offset as u64, patch, effect,
     );
     let receipt = match selected {
         None => None,

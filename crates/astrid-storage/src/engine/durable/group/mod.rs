@@ -12,9 +12,9 @@ use super::frontier::Published;
 use super::representations::{PendingRepresentationUpdate, RepresentationStore};
 
 use super::{
-    ARENA_MAGIC, CommitOutcome, DurableEngine, DurableError, DurableFiles, DurableInner,
-    FaultPoint, File, Persisted, PersistentObjectIdentity, Prepared, PrincipalCodec, ROOT_MAGIC,
-    RootTransaction, append_frames, canonical_record_bytes, io_error, live_files_mut,
+    ARENA_MAGIC, ArenaLocation, CommitOutcome, DurableEngine, DurableError, DurableFiles,
+    DurableInner, FaultPoint, File, Persisted, PersistentObjectIdentity, Prepared, PrincipalCodec,
+    ROOT_MAGIC, RootTransaction, append_frames, canonical_record_bytes, io_error, live_files_mut,
     read_indexed_object_with_payload,
 };
 use crate::engine::{ProjectionObserver, ProjectionPhase};
@@ -289,11 +289,8 @@ where
         &self,
         transaction: RootTransaction<P>,
     ) -> Result<(CommitOutcome, Option<u64>), DurableError> {
-        let (outcome, publication) = self.commit_inner(transaction, None)?.into_parts();
-        let offset = publication
-            .and_then(receipt::Publication::journal)
-            .map(|location| location.offset);
-        Ok((outcome, offset))
+        self.commit_inner(transaction, None)
+            .map(receipt::journal_offset)
     }
 
     pub(crate) fn commit_observed(
