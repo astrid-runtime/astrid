@@ -44,7 +44,7 @@ async fn cancellation_after_durable_publication_withholds_the_release_byte() {
     drop(stdin);
     let output = child.wait_with_output().await.unwrap();
     assert!(output.status.success());
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
 }
 
 #[tokio::test]
@@ -136,5 +136,5 @@ async fn reinstalled_package_withholds_release_from_the_previous_installation() 
     drop(stdin);
     let output = child.wait_with_output().await.unwrap();
     assert!(output.status.success());
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
 }

@@ -429,9 +429,11 @@ fn parent_is_alive(
         return false;
     }
     #[cfg(target_os = "linux")]
-    return parent.start_identity.as_deref().is_none_or(|identity| {
-        linux_process_start_identity(parent.pid).as_deref() == Some(identity)
-    });
+    {
+        parent.start_identity.as_deref().is_none_or(|identity| {
+            linux_process_start_identity(parent.pid).as_deref() == Some(identity)
+        })
+    }
     #[cfg(target_os = "macos")]
     {
         astrid_core::storage_filesystem::provider_parent_is_current(
@@ -440,7 +442,7 @@ fn parent_is_alive(
             mac_process_start_identity(parent.pid).as_deref(),
         )
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         parent.start_identity.is_none()
     }
