@@ -7,6 +7,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "owner overwrite recovery accepts a different catalog file",
+        Path("verification/hosted_owner_overwrite.rs"),
+        lambda source: replace_once(
+            source,
+            "matches_entry(Some(acknowledged_file), cold_file)",
+            "matches_entry(Some(acknowledged_file), Some(acknowledged_file))",
+        ),
+    )
+    yield (
         "identical owner overwrite treats any recovered root as its acknowledgement",
         Path("verification/hosted_owner_overwrite.rs"),
         lambda source: replace_once(

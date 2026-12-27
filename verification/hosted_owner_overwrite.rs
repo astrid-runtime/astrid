@@ -224,6 +224,7 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
     recovered: &crate::hosted_recovered_roots::Loaded<u64>,
     predecessor: crate::RootState, catalog_file_at_publication: Option<crate::ObjectId>,
     observed_file: Option<crate::ObjectId>,
+    acknowledged_file: crate::ObjectId, cold_file: Option<crate::ObjectId>, cold_bytes: &[u8],
     reader: &mut R, journal: &crate::hosted_acknowledged_root::JournalCommit,
     journal_name: &[u8], scheme: crate::root_wire::Scheme, journal_limit: u64, hash: H,
     decode: Decode, encode: Encode,
@@ -319,7 +320,13 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
                 && restart.retirement_succeeded(issued.parts().0)
                 && restart.replacement_permitted()
                 && restart.reservation_succeeded(recovered.roots@.get(restart.system))
-                && (replay matches Some(decision) && decision is AlreadyPublished))
+                && (replay matches Some(decision) && decision is AlreadyPublished)
+                && cold_file == Some(acknowledged_file)
+                && (operation matches StorageFilesystemOperationV1::Write { offset, data, .. }
+                    && cold_bytes@ == overwrite_bytes(original@, data@, offset as int)))
+            &&& admissions.is_some() ==> cold_file == Some(acknowledged_file)
+                && (operation matches StorageFilesystemOperationV1::Write { offset, data, .. }
+                    && cold_bytes@ == overwrite_bytes(original@, data@, offset as int))
             &&& admissions matches Some((old, new)) ==> {
                 &&& old is Unauthorized
                 &&& new matches crate::storage_callback::Admission::Accepted(grant)
@@ -415,7 +422,13 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
     let replay = crate::lease_model::replay::mount_root_replay_preserves_the_admitted_transition(
         held, observed_file, record.expected.unwrap(), commit, recovered_root,
     );
-    let admissions = if matches!(replay, Some(crate::root_transition::Replay::AlreadyPublished)) {
+    let content_recovered = recovered_owner_overwrite_bytes(
+        commit.root(), acknowledged_file, recovered_root, cold_file,
+        cold_bytes, original, data.as_slice(), offset as usize,
+    );
+    let admissions = if content_recovered
+        && matches!(replay, Some(crate::root_transition::Replay::AlreadyPublished))
+    {
         let system_root = recovered.roots.get(&restart.system).copied();
         authorize_replacement_after_owner_recovery(retirement, connections, requester, caller, lease, restart,
             system_root, StorageFilesystemOperationV1::Write { path: selected.2, offset, data },
@@ -516,6 +529,31 @@ fn authorize_replacement_after_owner_recovery(
     ))
 }
 
+
+/// Check the cold catalog read for the exact published root and file.
+fn recovered_owner_overwrite_bytes(
+    acknowledged_root: crate::RootState, acknowledged_file: crate::ObjectId,
+    cold_root: Option<crate::RootState>, cold_file: Option<crate::ObjectId>,
+    recovered_bytes: &[u8], original: &[u8], patch: &[u8], offset: usize,
+) -> (matches: bool)
+    requires offset < original.len(), 0 < patch.len(),
+        offset as int + patch.len() <= usize::MAX,
+    ensures matches == (cold_root == Some(acknowledged_root)
+        && cold_file == Some(acknowledged_file)
+        && recovered_bytes@ == overwrite_bytes(original@, patch@, offset as int)),
+{
+    let Some(cold_root) = cold_root else { return false; };
+    if !acknowledged_root.same(cold_root)
+        || !crate::RootState::matches_entry(Some(acknowledged_file), cold_file)
+    {
+        return false;
+    }
+    let expected = owner_overwrite_stream(original, patch, offset, 1);
+    let expected = expected.as_slice();
+    if recovered_bytes != expected { return false; }
+    assert(recovered_bytes@ =~= expected@);
+    true
+}
 
 /// Reuse the already published root only when the staged replacement
 /// resolves to the same held file. This path creates no new journal receipt.
