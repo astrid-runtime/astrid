@@ -512,4 +512,48 @@ fn authorize_replacement_after_owner_recovery(
     ))
 }
 
+
+// Once the write worker owns both permits, a cancelled waiter cannot make
+// either count disappear. Only completion and explicit releases drain them.
+fn drain_cancelled_owner_write<Effect, Outcome>(
+    callbacks: &mut crate::runtime_work_state::State,
+    connections: &mut crate::runtime_work_state::State,
+    peer_callbacks: usize, peer_connections: usize,
+    allocation: u64, effect: Effect,
+) -> (out: (Outcome, u64, u64))
+    where Effect: FnOnce(u64) -> Outcome,
+    requires !old(callbacks).parts().0,
+        old(callbacks).parts().1 as int == peer_callbacks as int + 2,
+        old(connections).parts().1 == peer_connections,
+        effect.requires((allocation,)),
+    ensures final(callbacks).parts() == (true, 0usize),
+        final(connections).parts() == (true, 0usize),
+        out.1 == allocation && out.2 == allocation,
+        effect.ensures((allocation,), out.0),
+{
+    callbacks.close();
+    connections.close();
+    let late_callback = callbacks.admit();
+    let late_connection = connections.admit();
+    assert(!late_callback && !late_connection);
+    let cancelled = callbacks.observe_drain();
+    assert(cancelled.is_none());
+
+    let outcome = effect(allocation);
+    let released_effect = callbacks.release_for_drain();
+    assert(released_effect == Some(false));
+    let waiting_for_callback = callbacks.observe_drain();
+    assert(waiting_for_callback.is_none());
+    let released_callback = callbacks.release_for_drain();
+    assert(released_callback == Some(peer_callbacks == 0));
+    let callback_receipt = crate::hosted_runtime_work::drain_sealed_mount(
+        callbacks, peer_callbacks, allocation, || (),
+    );
+    let connection_receipt = crate::hosted_runtime_work::drain_sealed_mount(
+        connections, peer_connections, allocation, || (),
+    );
+    (outcome, callback_receipt, connection_receipt)
+}
+
+
 }

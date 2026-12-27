@@ -7,6 +7,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "cancelled owner overwrite drains without releasing its callback permit",
+        Path("verification/hosted_owner_overwrite.rs"),
+        lambda source: replace_once(
+            source,
+            "let released_callback = callbacks.release_for_drain();",
+            "let released_callback = Some(peer_callbacks == 0);",
+        ),
+    )
+    yield (
         "native owner overwrite omits the held-file check at publication",
         Path("verification/hosted_owner_overwrite.rs"),
         lambda source: replace_once(
