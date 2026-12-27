@@ -7,6 +7,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "cancelled owner overwrite substitutes the retained write offset",
+        Path("verification/hosted_owner_overwrite.rs"),
+        lambda source: replace_once(
+            source,
+            "let outcome = effect(allocation, &write, offset, bytes);",
+            "let outcome = effect(allocation, &write, 0, bytes);",
+        ),
+    )
+    yield (
         "cancelled owner overwrite drains without releasing its callback permit",
         Path("verification/hosted_owner_overwrite.rs"),
         lambda source: replace_once(
