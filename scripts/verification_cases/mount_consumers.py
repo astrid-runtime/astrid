@@ -7,6 +7,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "native owner overwrite substitutes patch bytes for original bytes",
+        Path("verification/hosted_lease_model.rs"),
+        lambda source: replace_once(
+            source,
+            "storage_callback::patch_bytes(original, at, count),",
+            "storage_callback::patch_bytes(patch, at, count),",
+        ),
+    )
+    yield (
         "native owner write retirement skips release of the retained callback",
         Path("verification/hosted_mount_restart_callbacks.rs"),
         lambda source: replace_once(
