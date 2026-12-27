@@ -7,6 +7,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "native owner overwrite omits the held-file check at publication",
+        Path("verification/hosted_owner_overwrite.rs"),
+        lambda source: replace_once(
+            source,
+            "Some(predecessor), Some(held), catalog_file_at_publication,",
+            "Some(predecessor), Some(held), Some(held),",
+        ),
+    )
+    yield (
         "native owner write uses a watermark from a different System root",
         Path("verification/hosted_owner_overwrite.rs"),
         lambda source: replace_once(

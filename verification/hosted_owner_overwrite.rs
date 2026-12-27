@@ -218,7 +218,8 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
     gate: &crate::runtime_work_state::State, delivery: (bool, bool),
     stale: &str, prefix: &[u8;4], body: &[u8], counts: &[usize],
     recovered: &crate::hosted_recovered_roots::Loaded<u64>,
-    predecessor: crate::RootState, observed_file: Option<crate::ObjectId>,
+    predecessor: crate::RootState, catalog_file_at_publication: Option<crate::ObjectId>,
+    observed_file: Option<crate::ObjectId>,
     reader: &mut R, journal: &crate::hosted_acknowledged_root::JournalCommit,
     journal_name: &[u8], scheme: crate::root_wire::Scheme, journal_limit: u64, hash: H,
     decode: Decode, encode: Encode,
@@ -286,7 +287,8 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
         out matches Some((commit, ack, sent, _, _)) ==>
             ack.0 == issued.parts().0 && ack.1 == request
             && sent@ == prefix@ + body@ && ack.2 == commit.binding().0 && commit == journal.outcome,
-        out.is_some() ==> live && writable && token == expected && live_after_wait
+        out.is_some() ==> catalog_file_at_publication == Some(held)
+            && live && writable && token == expected && live_after_wait
             && guard == Some(issued.parts().2)
             && retained == Some(issued.parts().0) && fresh == Some(issued.parts().0),
         out matches Some((commit, ack, _, _, _)) ==> write_publication(
@@ -337,6 +339,11 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
     if data.len() == 0 || data.len() as u64 > budget || offset >= old { return None; }
     let (_, length) = storage_callback::write_extent(old, offset, data.len() as u64)?;
     if offset.checked_add(data.len() as u64)? > usize::MAX as u64 { return None; }
+    // The production publication checks the current catalog after staging.
+    // Keep that check distinct from the file opened to assemble the stream.
+    crate::commit_candidate::catalog_write_root(
+        Some(predecessor), Some(held), catalog_file_at_publication,
+    ).ok()?;
     let selected = (owner, backing, path, held);
     let data_ref = data.as_slice();
     let publish_stream = |target: &(u64,u64,String,crate::ObjectId), prior: u64, extent: u64, at: u64, patch: &[u8]|
