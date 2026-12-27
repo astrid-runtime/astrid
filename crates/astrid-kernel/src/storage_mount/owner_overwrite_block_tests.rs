@@ -36,7 +36,7 @@ async fn owner_overwrite_journal_block_replay() {
         _ => panic!("unknown owner overwrite replay phase {phase}"),
     }
 
-    let (owner, root) = owner_file_state(&kernel);
+    let (owner, root, _) = owner_file_state(&kernel);
     let store = kernel.principal_store.as_ref().unwrap();
     let file = store
         .content()
