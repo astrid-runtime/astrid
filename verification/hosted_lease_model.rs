@@ -10,6 +10,9 @@ use crate::storage_filesystem::StorageFilesystemOperationV1;
 
 #[path = "hosted_mount_publication.rs"]
 mod hosted_mount_publication;
+#[path = "hosted_owner_overwrite.rs"]
+mod hosted_owner_overwrite;
+use hosted_owner_overwrite::{overwrite_bytes, owner_overwrite_stream};
 
 verus! {
 
@@ -50,68 +53,6 @@ fn replacement_stream_span_advances(
         | storage_callback::ReplacementSpan::Zero(count) => count,
     };
     storage_callback::advance_replacement_cursor(at, count, extent)
-}
-
-/// Materialize the selected overwrite using the production span planner.
-fn owner_overwrite_stream(
-    original: &[u8], patch: &[u8], offset: usize, capacity: usize,
-) -> (bytes: Vec<u8>)
-    requires
-        offset < original@.len(), patch@.len() > 0, capacity > 0,
-        offset as int + patch@.len() <= usize::MAX,
-    ensures bytes@ == original@.take(offset as int) + patch@
-        + original@.skip(if offset as int + patch@.len() < original@.len() {
-            offset as int + patch@.len()
-        } else { original@.len() as int }),
-{
-    let old = original.len();
-    let patch_end = offset + patch.len();
-    let extent = if old > patch_end { old } else { patch_end };
-    let ghost expected = original@.take(offset as int) + patch@
-        + original@.skip(if patch_end < old { patch_end as int } else { old as int });
-    let mut bytes = Vec::<u8>::new();
-    while bytes.len() < extent
-        invariant
-            old == original@.len(),
-            patch_end as int == offset as int + patch@.len(),
-            offset < old, patch@.len() > 0, capacity > 0,
-            extent == if old > patch_end { old } else { patch_end },
-            expected == original@.take(offset as int) + patch@
-                + original@.skip(if patch_end < old { patch_end as int } else { old as int }),
-            bytes@.len() <= extent, bytes@ == expected.take(bytes@.len() as int),
-        decreases extent - bytes.len(),
-    {
-        let at = bytes.len();
-        let span = storage_callback::replacement_span(
-            old as u64, extent as u64, offset as u64, patch.len(), at as u64, capacity,
-        );
-        let part = match span {
-            storage_callback::ReplacementSpan::Patch(start, count) =>
-                storage_callback::patch_bytes(patch, start, count),
-            storage_callback::ReplacementSpan::Original(count) =>
-                storage_callback::patch_bytes(original, at, count),
-            _ => { assert(false); unreached() },
-        };
-        let ghost end = at as int + part@.len();
-        proof {
-            assert forall|i: int| 0 <= i < part@.len() implies
-                part@[i] == expected[at as int + i] by {
-                if at < offset {
-                    assert(at as int + i < offset);
-                } else if at < patch_end {
-                    assert(offset <= at as int + i < patch_end);
-                } else {
-                    assert(patch_end <= at as int + i < old);
-                }
-            }
-            assert(part@ =~= expected.subrange(at as int, end));
-            assert(bytes@ + part@ =~= expected.take(end));
-        }
-        bytes.extend_from_slice(part);
-    }
-    assert(expected.len() == extent);
-    assert(expected.take(extent as int) =~= expected);
-    bytes
 }
 
 // Publication must acknowledge the exact selected replacement or propagate failure.
@@ -335,7 +276,7 @@ fn selected_owner_write_publication<Publish>(
     operation: StorageFilesystemOperationV1,
     live: bool, writable: bool, guard: Option<u64>, live_after_wait: bool,
     retained: Option<u64>, fresh: Option<u64>,
-    held: crate::ObjectId, old: u64, budget: u64, publish: Publish,
+    held: crate::ObjectId, original: &[u8], budget: u64, publish: Publish,
 ) -> (out: Option<Result<(crate::RootState, u64), u8>>)
     where Publish: FnOnce(&(u64, u64, String, crate::ObjectId), u64, u64, u64, &[u8])
         -> Result<crate::RootState, u8>,
@@ -344,16 +285,14 @@ fn selected_owner_write_publication<Publish>(
         issued.parts().1 is OwnerRoot,
         issued.parts().1->OwnerRoot_0 is Principal,
         operation matches StorageFilesystemOperationV1::Write { path, offset, data } ==>
-            forall|length: u64, patch: &[u8]|
-                0 < data@.len() <= budget && offset < old
-                && offset as int + data@.len() <= i64::MAX && old <= i64::MAX
-                && patch@ == data@
-                && length as int == (if offset as int + data@.len() > old {
-                    offset as int + data@.len()
-                } else { old as int })
+            forall|length: u64, bytes: &[u8]|
+                0 < data@.len() <= budget && offset < original@.len()
+                && offset as int + data@.len() <= i64::MAX && original@.len() <= i64::MAX
+                && bytes@ == overwrite_bytes(original@, data@, offset as int)
+                && length == bytes@.len()
                 ==> #[trigger] publish.requires((
                     &(issued.parts().1->OwnerRoot_0->Principal_0, issued.parts().2, path, held),
-                    old, length, offset, patch,
+                    original@.len() as u64, length, offset, bytes,
                 )),
     ensures
         out matches Some(Ok((root, length))) ==> {
@@ -361,14 +300,13 @@ fn selected_owner_write_publication<Publish>(
             &&& guard == Some(issued.parts().2)
             &&& retained == Some(issued.parts().0) && fresh == Some(issued.parts().0)
             &&& operation matches StorageFilesystemOperationV1::Write { path, offset, data }
-            &&& 0 < data@.len() <= budget && offset < old
-            &&& length as int == (if offset as int + data@.len() > old {
-                offset as int + data@.len()
-            } else { old as int })
-            &&& exists|patch: &[u8]| patch@ == data@
+            &&& 0 < data@.len() <= budget && offset < original@.len()
+            &&& exists|bytes: &[u8]|
+                bytes@ == overwrite_bytes(original@, data@, offset as int)
+                && length == bytes@.len()
                 && #[trigger] publish.ensures((
                     &(issued.parts().1->OwnerRoot_0->Principal_0, issued.parts().2, path, held),
-                    old, length, offset, patch,
+                    original@.len() as u64, length, offset, bytes,
                 ), Ok(root))
         },
 {
@@ -383,14 +321,32 @@ fn selected_owner_write_publication<Publish>(
         else { return None; };
     let StorageFilesystemOperationV1::Write { path, offset, data } = effect
         else { return None; };
+    let old = original.len() as u64;
     if data.len() == 0 || data.len() as u64 > budget || offset >= old { return None; }
     let (_, length) = storage_callback::write_extent(old, offset, data.len() as u64)?;
+    if offset.checked_add(data.len() as u64)? > usize::MAX as u64 { return None; }
     let selected = (owner, backing, path, held);
     let data_ref = data.as_slice();
     let publication = storage_callback::publish_replacement(
         &selected, (old, length, offset), data_ref, budget,
         || -> (error: u8) ensures error == 1 { 1 },
-        publish,
+        |target: &(u64,u64,String,crate::ObjectId), prior: u64, extent: u64, at: u64, patch: &[u8]|
+            -> (result: Result<crate::RootState, u8>)
+            requires *target == selected, prior == old, extent == length, at == offset, patch@ == data@,
+                at as int + patch@.len() <= usize::MAX,
+            ensures exists|bytes: &[u8]|
+                bytes@ == overwrite_bytes(original@, patch@, at as int)
+                && extent == bytes@.len()
+                && #[trigger] publish.ensures((target, prior, extent, at, bytes), result),
+        {
+            let bytes = owner_overwrite_stream(original, patch, at as usize, 1);
+            let stream = bytes.as_slice();
+            proof {
+                reveal(overwrite_bytes);
+                assert(stream@.len() == extent);
+            }
+            publish(target, prior, extent, at, stream)
+        },
     );
     Some(storage_callback::acknowledge_write(publication, length,
         |root: crate::RootState, extent: u64| -> (ack: (crate::RootState, u64))
