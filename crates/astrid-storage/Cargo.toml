@@ -17,7 +17,7 @@ test-support = []
 # store; this remains only so existing downstream feature selections compile.
 kv = []
 legacy-surrealkv = ["dep:surrealkv"]
-keychain = ["dep:keyring"]
+keychain = ["dep:keyring", "dep:dbus", "dep:dbus-secret-service"]
 full = ["kv", "legacy-surrealkv"]
 
 [dependencies]
@@ -70,6 +70,11 @@ harness = false
 # unaffected.
 # Requires the build to be run with RUSTFLAGS='--cfg getrandom_backend="wasm_js"'
 # (see scripts/check-wasm-portability.sh).
+[target.'cfg(target_os = "linux")'.dependencies]
+# Use the same libdbus as keyring without requiring system D-Bus headers.
+dbus = { version = "0.9", features = ["vendored"], optional = true }
+dbus-secret-service = { version = "4", features = ["crypto-rust"], optional = true }
+
 [target.'cfg(target_family = "wasm")'.dependencies]
 getrandom = { version = "0.4", features = ["wasm_js"] }
 

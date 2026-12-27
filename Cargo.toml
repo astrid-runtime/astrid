@@ -139,12 +139,12 @@ jsonrpsee = { version = "0.24", features = ["server", "client", "macros"] }
 # on process exit and `astrid secret set` silently loses every secret
 # it claims to have stored. `apple-native` and `windows-native` are
 # additive (the crate picks the right one at compile time); the
-# Linux backend stays on the async secret-service binding we had.
+# Linux uses Secret Service through vendored libdbus so release builds
+# do not require system D-Bus headers.
 keyring = { version = "3", features = [
     "apple-native",
     "windows-native",
-    "async-secret-service",
-    "crypto-rust",
+    "sync-secret-service",
 ] }
 landlock = "0.4"
 libc = "0.2"
