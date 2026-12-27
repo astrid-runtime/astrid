@@ -7,6 +7,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "native owner write ignores the recovered allocator floor",
+        Path("verification/hosted_owner_overwrite.rs"),
+        lambda source: replace_once(
+            source,
+            "mount_watermark_covers(floor, restart.allocator_observed)",
+            "mount_watermark_covers(restart.allocator_observed, restart.allocator_observed)",
+        ),
+    )
+    yield (
         "native owner write admits a replacement with only read authority",
         Path("verification/hosted_owner_overwrite.rs"),
         lambda source: replace_once(

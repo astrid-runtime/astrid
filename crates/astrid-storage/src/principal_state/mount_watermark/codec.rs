@@ -304,6 +304,7 @@ fn read_watermark_u64_be(bytes: &[u8]) -> (value: u64)
 
 pub(crate) fn read_mount_watermark_bytes(bytes: &[u8]) -> (out: Option<(u64, u64)>)
     ensures out == decoded_mount_watermark(bytes@),
+        out matches Some((namespace, _)) ==> namespace < (1u64 << 58),
 {
     if bytes.len() != 16 {
         return None;
