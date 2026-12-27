@@ -712,6 +712,8 @@ impl<P: Ord, I, C> fmt::Debug for DurableEngine<P, I, C> {
 }
 
 mod engine;
+#[cfg(feature = "test-support")]
+mod journal_test_support;
 mod object_access;
 mod opening;
 

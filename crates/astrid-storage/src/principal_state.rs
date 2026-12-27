@@ -500,6 +500,9 @@ pub struct RuntimePrincipalStore {
     projection_gate: Arc<parking_lot::Mutex<Option<ProjectionWorkerGate>>>,
 }
 
+#[cfg(feature = "test-support")]
+mod journal_test_support;
+
 impl RuntimePrincipalStore {
     /// Park this store's next projection worker after it takes its permit.
     ///

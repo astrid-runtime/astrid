@@ -26,7 +26,7 @@ impl ValidatedFrame {
     pub(super) const fn checksum(&self) -> [u8; 32] {
         self.checksum
     }
-    pub(super) fn into_payload(self) -> Vec<u8> {
+    pub(in crate::engine::durable) fn into_payload(self) -> Vec<u8> {
         self.payload
     }
 }

@@ -223,7 +223,9 @@ async fn acknowledge_owner_overwrite_and_revoke(
     root: &Path,
     lease: &StorageMountLeaseV1,
 ) {
-    let previous = owner_file_root(kernel);
+    let store = kernel.principal_store.as_ref().unwrap();
+    let position = store.root_journal_end_for_test().unwrap();
+    let (owner, previous) = owner_file_state(kernel);
     let length = u64::try_from(OVERWRITTEN_BYTES.len()).unwrap();
     assert_eq!(
         callback(
@@ -238,9 +240,29 @@ async fn acknowledge_owner_overwrite_and_revoke(
         .await,
         StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Written(length))
     );
-    let acknowledged = owner_file_root(kernel);
+    let (_, acknowledged) = owner_file_state(kernel);
     assert_ne!(acknowledged, previous);
-    std::fs::write(root.join("acknowledged-root"), acknowledged).unwrap();
+    assert!(
+        store
+            .check_root_journal_transition_for_test(position, &owner, previous, acknowledged,)
+            .unwrap(),
+        "the acknowledged overwrite must publish this exact owner transition"
+    );
+    std::fs::write(
+        root.join("acknowledged-root"),
+        encode_owner_root(acknowledged),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("overwrite-predecessor"),
+        encode_owner_root(previous),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("overwrite-journal-offset"),
+        position.to_le_bytes(),
+    )
+    .unwrap();
     let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
     assert!(state.dirty.load(Ordering::Acquire));
     seed_operator(kernel).await;
@@ -293,7 +315,7 @@ async fn record_acknowledged_owner_root(kernel: &Kernel, root: &Path, lease: &St
     std::fs::write(root.join("acknowledged-root"), acknowledged).unwrap();
 }
 
-fn owner_file_root(kernel: &Kernel) -> [u8; 40] {
+fn owner_file_state(kernel: &Kernel) -> (StateOwner, astrid_storage::storage_model::RootState) {
     let uid = kernel
         .principal_directory
         .uid_for(&PrincipalId::default())
@@ -310,11 +332,42 @@ fn owner_file_root(kernel: &Kernel) -> [u8; 40] {
         .unwrap()
         .unwrap()
         .principal_root();
+    (StateOwner::Principal(uid), root)
+}
+
+fn owner_file_root(kernel: &Kernel) -> [u8; 40] {
+    encode_owner_root(owner_file_state(kernel).1)
+}
+
+fn encode_owner_root(root: astrid_storage::storage_model::RootState) -> [u8; 40] {
     let mut encoded = [0; 40];
     let (generation, commit) = encoded.split_at_mut(8);
     generation.copy_from_slice(&root.generation.get().to_le_bytes());
     commit.copy_from_slice(root.commit.as_bytes());
     encoded
+}
+
+fn assert_recovered_overwrite_journal(kernel: &Kernel, root: &Path) {
+    use astrid_storage::storage_model::{ObjectId, RootGeneration, RootState};
+
+    let offset = std::fs::read(root.join("overwrite-journal-offset")).unwrap();
+    let offset = u64::from_le_bytes(offset.try_into().unwrap());
+    let previous = std::fs::read(root.join("overwrite-predecessor")).unwrap();
+    let (generation, commit) = previous.split_at(8);
+    let previous = RootState {
+        generation: RootGeneration::new(u64::from_le_bytes(generation.try_into().unwrap())),
+        commit: ObjectId::new(commit.try_into().unwrap()),
+    };
+    let (owner, recovered) = owner_file_state(kernel);
+    assert!(
+        kernel
+            .principal_store
+            .as_ref()
+            .unwrap()
+            .check_root_journal_transition_for_test(offset, &owner, previous, recovered)
+            .unwrap(),
+        "cold startup must retain the acknowledged owner transition at its original offset"
+    );
 }
 
 async fn save_and_revoke_mount(
@@ -1022,6 +1075,9 @@ async fn check_mount_restart_with_retained_projection<Check: FnOnce()>(
     let management_sync = matches!(mode, BeforeExit::ManagementSync);
     let kernel = reopen_mount_test_kernel(&home, root.path(), revoke || management_sync).await;
     assert_recovered_mount_state(&kernel, root.path(), system, interrupt, old.mount_id);
+    if matches!(mode, BeforeExit::OwnerOverwriteWithoutSync) {
+        assert_recovered_overwrite_journal(&kernel, root.path());
+    }
     if revoke {
         #[cfg(unix)]
         assert!(retained_projection.as_ref().unwrap().is_dir());
