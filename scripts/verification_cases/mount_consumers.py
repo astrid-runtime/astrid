@@ -7,6 +7,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "native owner write retirement skips release of the retained callback",
+        Path("verification/hosted_mount_restart_callbacks.rs"),
+        lambda source: replace_once(
+            source,
+            "    let callback_release = callbacks.release_for_drain();\n",
+            "    let callback_release = Some(true);\n",
+        ),
+    )
+    yield (
         "native owner write loses the selected backing during backend routing",
         LEASE_CALLBACK.parent / "destination.rs",
         lambda source: replace_once(
