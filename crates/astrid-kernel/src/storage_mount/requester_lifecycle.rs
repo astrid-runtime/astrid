@@ -173,22 +173,26 @@ impl<'a> Issue<'a> {
                     .expect("test must release prepared listener");
             }
         }
+        let id = self.id;
         self.publish(|| {
-            kernel
-                .storage_mounts
-                .insert(state.mount_id, Arc::clone(state));
+            let dashmap::mapref::entry::Entry::Vacant(slot) = kernel.storage_mounts.entry(id)
+            else {
+                return false;
+            };
+            drop(slot.insert(Arc::clone(state)));
             start_listener();
+            true
         })
     }
 
-    fn publish(self, install: impl FnOnce()) -> bool {
+    fn publish(self, install: impl FnOnce() -> bool) -> bool {
         let pending = self.issues.lock();
         if !matches!(pending.get(&self.id), Some(Some(_))) {
             return false;
         }
-        install();
+        let published = install();
         drop(pending);
-        true
+        published
     }
 }
 
@@ -307,11 +311,56 @@ mod tests {
         retire_requester(&kernel, &renamed, Some(uid)).await;
         assert!(Issue::begin(&kernel, id, Requester::Registered(uid)).is_err());
         assert!(!prepared.publish(|| panic!("retired issue published")));
-        assert!(other.publish(|| {}));
+        assert!(other.publish(|| true));
         assert!(kernel.pending_mount_issues.lock().is_empty());
         let abandoned = Issue::begin(&kernel, id, Requester::Registered(uid)).unwrap();
         drop(abandoned);
         assert!(kernel.pending_mount_issues.lock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn occupied_slot_preserves_live_mount_and_refuses_listener_start() {
+        use crate::storage_mount::{
+            StorageFilesystemTargetV1, StorageProviderAccessV1, StorageProviderViewV1, issue_lease,
+            revoke_lease,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = astrid_core::dirs::AstridHome::from_path(dir.path().join(".astrid"));
+        let kernel = crate::test_kernel_with_home(home).await;
+        let alias = PrincipalId::default();
+        let lease = issue_lease(
+            &kernel,
+            alias.clone(),
+            false,
+            StorageProviderViewV1::Principal(alias.clone()),
+            StorageFilesystemTargetV1::OwnerRoot,
+            StorageProviderAccessV1::ReadOnly,
+            "test-provider".to_owned(),
+            dir.path().join("mount"),
+        )
+        .await
+        .unwrap();
+        let (_, state) = kernel.storage_mounts.remove(&lease.mount_id).unwrap();
+        let issue = Issue::begin(&kernel, lease.mount_id, state.requester.clone()).unwrap();
+        assert!(
+            kernel
+                .storage_mounts
+                .insert(lease.mount_id, Arc::clone(&state))
+                .is_none()
+        );
+
+        assert!(!issue.install(&kernel, &state, || {
+            panic!("occupied slot started the replacement listener");
+        }));
+        assert!(Arc::ptr_eq(
+            kernel.storage_mounts.get(&lease.mount_id).unwrap().value(),
+            &state,
+        ));
+        assert!(kernel.pending_mount_issues.lock().is_empty());
+        revoke_lease(&kernel, &alias, false, lease.mount_id)
+            .await
+            .unwrap();
     }
 
     #[test]

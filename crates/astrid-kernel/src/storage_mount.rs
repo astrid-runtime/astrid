@@ -364,7 +364,7 @@ async fn issue_bound_lease(
         ));
     }) {
         cleanup_resource(&resource_path, &callback_path);
-        return Err("storage mount requester retired during issuance".to_owned());
+        return Err("storage mount publication refused during issuance".to_owned());
     }
     Ok(lease)
 }
