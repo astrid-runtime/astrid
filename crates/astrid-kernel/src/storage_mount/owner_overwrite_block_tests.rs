@@ -36,7 +36,9 @@ async fn owner_overwrite_journal_block_replay() {
             );
             let (acknowledged, offset) = state.overwrite_receipt.lock().unwrap().take().unwrap();
             let offset = offset.expect("ext4 overwrite returns its journal frame offset");
-            assert_eq!(acknowledged, owner_file_state(&kernel).1);
+            let (_, root, file) = owner_file_state(&kernel);
+            assert_eq!(acknowledged, root);
+            assert_eq!(file, expected_owner_overwrite_file());
             assert!(
                 store
                     .check_root_journal_transition_for_test(

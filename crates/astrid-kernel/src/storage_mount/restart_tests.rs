@@ -243,6 +243,7 @@ async fn acknowledge_owner_overwrite_and_revoke(
     let (_, acknowledged, acknowledged_file) = owner_file_state(kernel);
     assert_eq!(receipt_root, acknowledged);
     assert_ne!(acknowledged_file, prior_file);
+    assert_eq!(acknowledged_file, expected_owner_overwrite_file());
     assert_ne!(acknowledged, previous);
     assert!(
         store
@@ -360,6 +361,20 @@ fn owner_file_state(
     )
 }
 
+fn expected_owner_overwrite_file() -> astrid_storage::storage_model::ObjectId {
+    use astrid_storage::content_dag::{ChunkingProfile, build_content};
+    use astrid_storage::principal_state::Blake3ObjectIdentityV1;
+
+    build_content(
+        &Blake3ObjectIdentityV1,
+        ChunkingProfile::ASTRID_V1,
+        OVERWRITTEN_BYTES,
+    )
+    .unwrap()
+    .descriptor()
+    .file()
+}
+
 fn owner_file_root(kernel: &Kernel) -> [u8; 40] {
     encode_owner_root(owner_file_state(kernel).1)
 }
@@ -386,6 +401,7 @@ fn assert_recovered_overwrite_journal(kernel: &Kernel, root: &Path) {
     let (owner, recovered, recovered_file) = owner_file_state(kernel);
     let expected_file = std::fs::read(root.join("acknowledged-file")).unwrap();
     assert_eq!(recovered_file.as_bytes().as_slice(), expected_file);
+    assert_eq!(recovered_file, expected_owner_overwrite_file());
     assert!(
         kernel
             .principal_store
