@@ -149,13 +149,17 @@ struct OwnerRestart {
     listener_lease: u64,
 }
 
+// Projection of the immutable LeaseScope carried by Issued::bind. The durable
+// mount ID is represented by its generation and checked against the UUID below.
+type OwnerScope = (crate::mount_destination::Target<u64, u64, u64>, [u8; 32]);
+
 type RestartAdmission = crate::storage_callback::Admission<u64, StorageFilesystemOperationV1>;
 
 /// A successful replacement acknowledgement is evidence of publication for
 /// the admitted principal, backing, path, prior object, and exact write bytes.
 fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
     request: u64, token: u64, expected: u64,
-    issued: Destinations<u64, crate::mount_destination::Target<u64, u64, u64>, u64>,
+    issued: Destinations<u64, OwnerScope, u64>,
     operation: StorageFilesystemOperationV1,
     live: bool, writable: bool, guard: Option<u64>, live_after_wait: bool,
     retained: Option<u64>, fresh: Option<u64>,
@@ -169,7 +173,7 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
     decode: Decode, encode: Encode,
     retirement: &crate::runtime_work_state::State,
     connections: &crate::runtime_work_state::State,
-    requester: [u8; 32], caller: [u8; 32],
+    caller: [u8; 32],
     restart: OwnerRestart,
 ) -> (out: Option<(CommitOutcome,(u64,u64,crate::RootState,u64),Ghost<Seq<u8>>,
     Option<crate::root_transition::Replay>,Option<(RestartAdmission,RestartAdmission)>)>)
@@ -189,7 +193,7 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
         forall|name:&[u8]| #[trigger] decode.requires((name,)),
         forall|owner:&u64| #[trigger] encode.requires((owner,)),
         forall|name:&[u8],key:u64| #[trigger] decode.ensures((name,),Some(key)) && name@ == journal_name@
-            ==> key == issued.parts().1->OwnerRoot_0->Principal_0,
+            ==> key == issued.parts().1.0->OwnerRoot_0->Principal_0,
         old(reader).target() == journal.target@,
         recovered.journal@ == Some((old(reader).target(), old(reader).image())),
         recovered.end == old(reader).image().len(),
@@ -214,8 +218,8 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
         vstd::std_specs::btree::btree_map_inv(&recovered.roots),
         vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
         recovered.roots@ == recovered.history@.map_values(|entry:(crate::RootState,u64)| entry.0),
-        issued.parts().1 is OwnerRoot,
-        issued.parts().1->OwnerRoot_0 is Principal,
+        issued.parts().1.0 is OwnerRoot,
+        issued.parts().1.0->OwnerRoot_0 is Principal,
         operation matches StorageFilesystemOperationV1::Write { path, offset, data } ==>
             forall|length: u64, bytes: &[u8]|
                 0 < data@.len() <= budget && offset < original@.len()
@@ -223,7 +227,7 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
                 && bytes@ == overwrite_bytes(original@, data@, offset as int)
                 && length == bytes@.len()
                 ==> #[trigger] publish.requires((
-                    &(issued.parts().1->OwnerRoot_0->Principal_0, issued.parts().2, path, held),
+                    &(issued.parts().1.0->OwnerRoot_0->Principal_0, issued.parts().2, path, held),
                     original@.len() as u64, length, offset, bytes,
                 )),
     ensures
@@ -235,11 +239,11 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
             && guard == Some(issued.parts().2)
             && retained == Some(issued.parts().0) && fresh == Some(issued.parts().0),
         out matches Some((commit, ack, _, _, _)) ==> write_publication(
-            publish, (issued.parts().1->OwnerRoot_0->Principal_0, issued.parts().2),
+            publish, (issued.parts().1.0->OwnerRoot_0->Principal_0, issued.parts().2),
             operation, held, original@, ack.3, commit,
         ),
         out matches Some((commit, _, _, replay, _)) ==> {
-            let owner = issued.parts().1->OwnerRoot_0->Principal_0;
+            let owner = issued.parts().1.0->OwnerRoot_0->Principal_0;
             let root = if recovered.history@.contains_key(owner) {
                 Some(recovered.history@[owner].0)
             } else { None };
@@ -254,7 +258,7 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
         out matches Some((_, _, _, replay, admissions)) ==> {
             &&& admissions.is_some() == (retirement.parts() == (true, 0usize)
                 && connections.parts() == (true, 0usize)
-                && caller@ == requester@
+                && caller@ == issued.parts().1.1@
                 && restart.callback_gate_lease == issued.parts().0
                 && restart.connection_gate_lease == issued.parts().0
                 && restart.listener_lease == issued.parts().0
@@ -270,7 +274,7 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
 {
     use crate::mount_destination::{Target, Backend};
     use crate::storage_subtree::Owner;
-    let (lease, _, target, backing, effect, _) = decoded_mount_path_runs_with_its_own_permit(
+    let (lease, _, (target, requester), backing, effect, _) = decoded_mount_path_runs_with_its_own_permit(
         request, token, expected, issued, operation, live, writable, guard,
         live_after_wait, retained, fresh,
     )?;
@@ -321,8 +325,8 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
     assert(ack == (lease, request, commit.binding().0, length));
     assert(lease == issued.parts().0);
     assert(operation == (StorageFilesystemOperationV1::Write { path, offset, data }));
-    assert(issued.parts().1 == Target::OwnerRoot(Owner::Principal(owner)));
-    assert(selected == (issued.parts().1->OwnerRoot_0->Principal_0, issued.parts().2, path, held));
+    assert(issued.parts().1.0 == Target::OwnerRoot(Owner::Principal(owner)));
+    assert(selected == (issued.parts().1.0->OwnerRoot_0->Principal_0, issued.parts().2, path, held));
     assert(live && writable && token == expected && live_after_wait);
     assert(guard == Some(issued.parts().2));
     assert(retained == Some(issued.parts().0) && fresh == Some(issued.parts().0));
@@ -334,7 +338,7 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
         assert(commit == journal.outcome);
         assert(publish.ensures((&selected, old, length, offset, bytes), Ok(commit)));
         assert(write_publication(
-            publish, (issued.parts().1->OwnerRoot_0->Principal_0, issued.parts().2),
+            publish, (issued.parts().1.0->OwnerRoot_0->Principal_0, issued.parts().2),
             operation, held, original@, ack.3, commit,
         ));
     }

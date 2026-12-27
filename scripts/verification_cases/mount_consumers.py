@@ -7,6 +7,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "native owner write substitutes the management caller for the issued requester",
+        Path("verification/hosted_owner_overwrite.rs"),
+        lambda source: replace_once(
+            source,
+            "authorize_replacement_after_owner_recovery(retirement, connections, requester, caller, lease, restart,",
+            "authorize_replacement_after_owner_recovery(retirement, connections, caller, caller, lease, restart,",
+        ),
+    )
+    yield (
         "native owner write restarts after a drain from a different connection gate",
         Path("verification/hosted_owner_overwrite.rs"),
         lambda source: replace_once(
