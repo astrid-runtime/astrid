@@ -761,7 +761,7 @@ jobs:
         run: |
           git diff --name-only "$BASE_SHA"...HEAD | tee changed-files.txt
 
-          if grep -Eq '(^Cargo\.toml$|^crates/[^/]+/Cargo\.toml$|^crates/[^/]+/src/.*\.rs$|^crates/[^/]+/build\.rs$|^crates/[^/]+/wit/|^wit/)' changed-files.txt; then
+          if grep -Eq '(^\.github/workflows/ci\.yml$|^scripts/ci/report-core-api-compatibility\.sh$|^Cargo\.toml$|^crates/[^/]+/Cargo\.toml$|^crates/[^/]+/src/.*\.rs$|^crates/[^/]+/build\.rs$|^crates/[^/]+/wit/|^wit/)' changed-files.txt; then
             echo "run=true" >> "$GITHUB_OUTPUT"
             echo "Core Rust API inputs changed; running cargo-semver-checks."
           else
@@ -789,7 +789,7 @@ jobs:
         if: steps.api-inputs.outputs.run == 'true'
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
-          toolchain: "1.95"
+          toolchain: "1.97.1"
 
       - name: Cache Rust artifacts
         if: steps.api-inputs.outputs.run == 'true'

@@ -11,7 +11,7 @@ for package in "${excludes[@]}"; do
 done
 
 set +e
-cargo semver-checks check-release \
+RUSTUP_TOOLCHAIN=1.97.1 cargo semver-checks check-release \
   --manifest-path Cargo.toml \
   --baseline-rev "$BASE_SHA" \
   --all-features \
