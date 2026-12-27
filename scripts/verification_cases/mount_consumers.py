@@ -7,6 +7,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "native owner write admits a replacement with only read authority",
+        Path("verification/hosted_owner_overwrite.rs"),
+        lambda source: replace_once(
+            source,
+            'if !restart.replacement_policy.allows(b"self:storage:mount:write")',
+            'if !restart.replacement_policy.allows(b"self:storage:mount:read")',
+        ),
+    )
+    yield (
         "native owner write restarts without observing listener closure",
         Path("verification/hosted_owner_overwrite.rs"),
         lambda source: replace_once(

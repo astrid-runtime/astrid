@@ -133,7 +133,7 @@ fn reread_owner_publication<R,H>(
     ))
 }
 
-struct OwnerRestart {
+struct OwnerRestart<'a> {
     retired: u128,
     retired_sequence: u64,
     watermark: u64,
@@ -143,7 +143,9 @@ struct OwnerRestart {
     retired_digest: [u8; 32],
     replacement_digest: [u8; 32],
     replacement_operation: StorageFilesystemOperationV1,
-    replacement_authorized: bool,
+    replacement_policy: crate::hosted_mount_restart_policy::RestartMountPolicy<'a>,
+    replacement_requester: [u8; 32],
+    replacement_caller: Option<[u8; 32]>,
     callback_gate_lease: u64,
     connection_gate_lease: u64,
     listener_lease: u64,
@@ -154,7 +156,15 @@ struct OwnerRestart {
     absent: bool,
 }
 
-impl OwnerRestart {
+impl OwnerRestart<'_> {
+    // For a principal mounting its own OwnerRoot with write access, the
+    // management router requires this capability from the new request.
+    spec fn replacement_permitted(self) -> bool {
+        self.replacement_policy.permits(b"self:storage:mount:write"@)
+            && (self.replacement_caller matches Some(uid)
+                && uid@ == self.replacement_requester@)
+    }
+
     spec fn retirement_succeeded(self, lease: u64) -> bool {
         self.callback_gate_lease == lease
             && self.connection_gate_lease == lease
@@ -193,7 +203,7 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
     retirement: &crate::runtime_work_state::State,
     connections: &crate::runtime_work_state::State,
     caller: [u8; 32],
-    restart: OwnerRestart,
+    restart: OwnerRestart<'_>,
 ) -> (out: Option<(CommitOutcome,(u64,u64,crate::RootState,u64),Ghost<Seq<u8>>,
     Option<crate::root_transition::Replay>,Option<(RestartAdmission,RestartAdmission)>)>)
     where Publish: FnOnce(&(u64, u64, String, crate::ObjectId), u64, u64, u64, &[u8])
@@ -279,7 +289,7 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
                 && connections.parts() == (true, 0usize)
                 && caller@ == issued.parts().1.1@
                 && restart.retirement_succeeded(issued.parts().0)
-                && restart.replacement_authorized
+                && restart.replacement_permitted()
                 && (replay matches Some(decision) && decision is AlreadyPublished))
             &&& admissions matches Some((old, new)) ==> {
                 &&& old is Unauthorized
@@ -386,7 +396,7 @@ fn authorize_replacement_after_owner_recovery(
     retirement: &crate::runtime_work_state::State,
     connections: &crate::runtime_work_state::State,
     requester: [u8; 32], caller: [u8; 32], lease: u64,
-    restart: OwnerRestart, old_operation: StorageFilesystemOperationV1,
+    restart: OwnerRestart<'_>, old_operation: StorageFilesystemOperationV1,
 ) -> (out: Option<(RestartAdmission, RestartAdmission)>)
     requires
         restart.retired_sequence == lease,
@@ -399,7 +409,7 @@ fn authorize_replacement_after_owner_recovery(
     ensures
         out.is_some() == (retirement.parts() == (true, 0usize)
             && connections.parts() == (true, 0usize) && caller@ == requester@
-            && restart.retirement_succeeded(lease) && restart.replacement_authorized),
+            && restart.retirement_succeeded(lease) && restart.replacement_permitted()),
         out matches Some((old, new)) ==> {
             &&& old is Unauthorized
             &&& new matches crate::storage_callback::Admission::Accepted(grant)
@@ -417,7 +427,13 @@ fn authorize_replacement_after_owner_recovery(
         lease, restart.listener_lease, &restart.listener_exit, restart.registry_allocation,
         String::new(), String::new(), restart.cleanup, restart.removed, restart.absent, String::new(),
     ).ok()?;
-    if !restart.replacement_authorized { return None; }
+    if !restart.replacement_policy.allows(b"self:storage:mount:write")
+        || !crate::storage_lease_requester::same_requester(
+            Some(restart.replacement_requester), restart.replacement_caller,
+        )
+    {
+        return None;
+    }
     Some(crate::hosted_mount_restart_callbacks::cold_mount_replacement_accepts_its_own_callback(
         retired, restart.retired_sequence, restart.watermark, restart.next_sequence,
         restart.replacement, restart.replacement_allocation, restart.replacement_digest,
