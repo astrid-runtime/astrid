@@ -31,7 +31,6 @@ fastcdc = { workspace = true }
 fastcdc-v4 = { workspace = true }
 hex = { workspace = true }
 lz4_flex = { workspace = true }
-keyring = { workspace = true, optional = true }
 parking_lot = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -64,17 +63,20 @@ harness = false
 name = "cache_membership"
 harness = false
 
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+keyring = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Unify libdbus features so the build needs no system D-Bus headers.
+dbus = { version = "0.9", features = ["vendored"], optional = true }
+dbus-secret-service = { version = "4", features = ["crypto-rust"], optional = true }
+
 # Astrid's wasm-capable crates use getrandom 0.4 with its `wasm_js` backend.
 # surrealkv still pulls a separate getrandom 0.3 edge; its backend is configured
 # for portability checks through RUSTFLAGS below. wasm-only; native builds are
 # unaffected.
 # Requires the build to be run with RUSTFLAGS='--cfg getrandom_backend="wasm_js"'
 # (see scripts/check-wasm-portability.sh).
-[target.'cfg(target_os = "linux")'.dependencies]
-# Use the same libdbus as keyring without requiring system D-Bus headers.
-dbus = { version = "0.9", features = ["vendored"], optional = true }
-dbus-secret-service = { version = "4", features = ["crypto-rust"], optional = true }
-
 [target.'cfg(target_family = "wasm")'.dependencies]
 getrandom = { version = "0.4", features = ["wasm_js"] }
 

@@ -598,8 +598,14 @@ impl SecretStore for FileSecretStore {
 // Keychain-backed implementation (behind `keychain` feature)
 // ---------------------------------------------------------------------------
 
+#[cfg(all(feature = "keychain", target_os = "linux"))]
+#[path = "secret/linux_keychain.rs"]
+mod linux_keychain;
+
 #[cfg(feature = "keychain")]
 mod keychain_impl {
+    #[cfg(target_os = "linux")]
+    use super::linux_keychain as keyring;
     use super::{SecretStore, SecretStoreError, validate_key, validate_value};
 
     /// Write a keychain entry via `security add-generic-password -A` so
@@ -686,6 +692,7 @@ mod keychain_impl {
         }
 
         /// Build a keyring `Entry` for the given key.
+        #[cfg(not(target_os = "linux"))]
         fn entry(&self, key: &str) -> Result<keyring::Entry, SecretStoreError> {
             keyring::Entry::new(&self.service, key).map_err(|e| match e {
                 keyring::Error::Invalid(attr, reason) => {
@@ -697,10 +704,21 @@ mod keychain_impl {
                 other => SecretStoreError::Internal(other.to_string()),
             })
         }
+
+        #[cfg(target_os = "linux")]
+        fn entry<'a>(&'a self, key: &'a str) -> Result<keyring::Entry<'a>, SecretStoreError> {
+            if self.service.contains('\0') || key.contains('\0') {
+                return Err(SecretStoreError::Invalid(
+                    "Secret Service identifiers cannot contain NUL".into(),
+                ));
+            }
+            Ok(keyring::Entry::new(&self.service, key))
+        }
     }
 
     /// Map a keyring error to a `SecretStoreError`, treating `NoEntry` as a
     /// non-error condition (returns the provided default instead).
+    #[cfg(not(target_os = "linux"))]
     fn map_keyring_error(e: keyring::Error) -> SecretStoreError {
         match e {
             keyring::Error::NoStorageAccess(inner) => SecretStoreError::NoAccess(inner.to_string()),
@@ -723,6 +741,14 @@ mod keychain_impl {
             // NoEntry is handled by callers, not mapped here
             keyring::Error::NoEntry => SecretStoreError::Internal("unexpected NoEntry".into()),
             // keyring::Error is #[non_exhaustive]
+            other => SecretStoreError::Internal(other.to_string()),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn map_keyring_error(error: keyring::Error) -> SecretStoreError {
+        match error {
+            keyring::Error::Platform(error) => SecretStoreError::NoAccess(error.to_string()),
             other => SecretStoreError::Internal(other.to_string()),
         }
     }
