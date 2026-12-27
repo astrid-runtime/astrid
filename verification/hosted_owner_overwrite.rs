@@ -100,11 +100,16 @@ fn selected_owner_write_publication<Publish>(
     held: crate::ObjectId, original: &[u8], budget: u64, publish: Publish,
     gate: &crate::runtime_work_state::State, delivery: (bool, bool),
     stale: &str, prefix: &[u8;4], body: &[u8], counts: &[usize],
-) -> (out: Option<(CommitOutcome,(u64,u64,crate::RootState,u64),Ghost<Seq<u8>>)>)
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>,
+    predecessor: crate::RootState, observed_file: Option<crate::ObjectId>,
+) -> (out: Option<(CommitOutcome,(u64,u64,crate::RootState,u64),Ghost<Seq<u8>>,Option<crate::root_transition::Replay>)>)
     where Publish: FnOnce(&(u64, u64, String, crate::ObjectId), u64, u64, u64, &[u8])
         -> Result<CommitOutcome, u8>,
     requires
         operation.canonical_paths(), !operation.publication_mutation(),
+        vstd::std_specs::btree::btree_map_inv(&recovered.roots),
+        vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+        recovered.roots@ == recovered.history@.map_values(|entry:(crate::RootState,u64)| entry.0),
         issued.parts().1 is OwnerRoot,
         issued.parts().1->OwnerRoot_0 is Principal,
         operation matches StorageFilesystemOperationV1::Write { path, offset, data } ==>
@@ -119,16 +124,29 @@ fn selected_owner_write_publication<Publish>(
                 )),
     ensures
         (delivery.0 || !delivery.1 || gate.parts().0) ==> out.is_none(),
-        out matches Some((commit, ack, sent)) ==>
+        out matches Some((commit, ack, sent, _)) ==>
             ack.0 == issued.parts().0 && ack.1 == request
             && sent@ == prefix@ + body@ && ack.2 == commit.binding().0,
         out.is_some() ==> live && writable && token == expected && live_after_wait
             && guard == Some(issued.parts().2)
             && retained == Some(issued.parts().0) && fresh == Some(issued.parts().0),
-        out matches Some((commit, ack, _)) ==> write_publication(
+        out matches Some((commit, ack, _, _)) ==> write_publication(
             publish, (issued.parts().1->OwnerRoot_0->Principal_0, issued.parts().2),
             operation, held, original@, ack.3, commit,
         ),
+        out matches Some((commit, _, _, replay)) ==> {
+            let owner = issued.parts().1->OwnerRoot_0->Principal_0;
+            let root = if recovered.history@.contains_key(owner) {
+                Some(recovered.history@[owner].0)
+            } else { None };
+            &&& replay.is_some() == (observed_file == Some(held)
+                && commit.binding().0.generation.value() as int == predecessor.generation.value() as int + 1)
+            &&& replay matches Some(decision) ==> {
+                &&& (decision is Apply) == (root == Some(predecessor))
+                &&& (decision is AlreadyPublished) == (root == Some(commit.binding().0))
+                &&& (decision is Conflict) == (root != Some(predecessor) && root != Some(commit.binding().0))
+            }
+        },
 {
     use crate::mount_destination::{Target, Backend};
     use crate::storage_subtree::Owner;
@@ -199,7 +217,14 @@ fn selected_owner_write_publication<Publish>(
             operation, held, original@, ack.3, commit,
         ));
     }
-    Some((commit, ack, sent))
+    let recovered_root = match recovered.roots.get(&owner) {
+        Some(root) => Some(*root),
+        None => None,
+    };
+    let replay = crate::lease_model::replay::mount_root_replay_preserves_the_admitted_transition(
+        held, observed_file, predecessor, commit, recovered_root,
+    );
+    Some((commit, ack, sent, replay))
 }
 
 }

@@ -7,6 +7,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "native owner write reads another owner's recovered root",
+        Path("verification/hosted_owner_overwrite.rs"),
+        lambda source: replace_once(
+            source,
+            "recovered.roots.get(&owner)",
+            "recovered.roots.get(&backing)",
+        ),
+    )
+    yield (
         "native owner write acknowledges a different request than the published write",
         Path("verification/hosted_owner_overwrite.rs"),
         lambda source: replace_once(
