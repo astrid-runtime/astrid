@@ -365,8 +365,7 @@ async fn publish_inner(
     let tool_result =
         crate::engine::wasm::host::tool_audit::matching_tool_result(state, &topic, &ipc_payload);
 
-    // Bindgen boundary IN: the guest supplies the topic as `string`; wrap it
-    // explicitly (validation already ran above on the raw `&str`).
+    // Wrap the raw guest topic after its string validation at the bindgen boundary.
     let mut message =
         InternalIpcMessage::new(Topic::from_raw(topic), ipc_payload, state.capsule_uuid)
             .with_principal(principal_str)
