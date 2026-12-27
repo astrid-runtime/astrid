@@ -499,6 +499,35 @@ contracts retain separate obligations for the concrete media handles,
 physical durability on power loss, the system projection's host-side
 edits and all supported mount targets.
 
+For a native V2 callback overwrite of an existing principal-owned file,
+`selected_owner_write_publication` checks the selected allocation, owner,
+backing, path, offset and payload. The shared span planner reconstructs the
+exact replacement bytes and the catalog expectation refuses a different
+current file object. The publication adapter supplies the committed root and
+journal receipt. The checked consumer correlates that commit with the reply
+and reopens its exact journal frame before selecting the recovered owner
+root. The replacement decision requires matching drain and retirement
+observations, the recovered System watermark, a confirmed allocation above
+that floor and independent mount-write authority.
+
+The native process-exit regression
+`reopening_after_acknowledged_owner_overwrite_without_explicit_sync` checks the
+owner, journal offset, predecessor and successor around the actual callback.
+It cold boots, checks the retained bytes and watermark, and acquires a
+replacement through the admin router. The separate revocation regressions
+observe both the outstanding admitted write and late refusal before releasing
+the worker, including after cancellation of the waiter. Hosted ext4 block
+replay inspects the original and replacement state at captured cuts and
+requires the successor once acknowledgement is observed. The ext4 evidence
+depends on the recorded block ordering and the documented flush contract.
+
+The selected publication proof depends on a native adapter that binds the
+streaming catalog mutation to the actual returned journal receipt, and on
+native work-gate observations refining the modeled permit states. The rooted
+watermark lookup and new requester policy enter as runtime observations.
+An idempotent overwrite can return the existing root without a new journal
+frame and has a separate proof obligation.
+
 The system-owner mutation path binds the native edit to the original decoded
 operation before committing the logical change. The checked selector passes
 the exact source and destination strings to separate directory binds for a
