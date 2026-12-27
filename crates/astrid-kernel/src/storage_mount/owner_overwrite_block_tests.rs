@@ -15,6 +15,9 @@ async fn owner_overwrite_journal_block_replay() {
         },
         "overwrite" => {
             let lease = issue(&kernel, &root, false, StorageProviderAccessV1::ReadWrite).await;
+            let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
+            let store = kernel.principal_store.as_ref().unwrap();
+            let (owner, predecessor, _) = owner_file_state(&kernel);
             let outcome = callback(
                 &lease,
                 &lease.lease_token,
@@ -30,6 +33,19 @@ async fn owner_overwrite_journal_block_replay() {
                 StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Written(
                     u64::try_from(OVERWRITTEN_BYTES.len()).unwrap(),
                 )),
+            );
+            let (acknowledged, offset) = state.overwrite_receipt.lock().unwrap().take().unwrap();
+            let offset = offset.expect("ext4 overwrite returns its journal frame offset");
+            assert_eq!(acknowledged, owner_file_state(&kernel).1);
+            assert!(
+                store
+                    .check_root_journal_transition_for_test(
+                        offset,
+                        &owner,
+                        predecessor,
+                        acknowledged
+                    )
+                    .unwrap()
             );
         },
         "read" => {},
