@@ -537,6 +537,29 @@ fn authorize_replacement_after_owner_recovery(
 }
 
 
+/// Project the same journal location that the native grouped engine returns.
+fn owner_grouped_journal_offset<W>(
+    ack: crate::commit_outcome::Acknowledged<
+        crate::group_receipt::Publication<crate::arena_frame::ArenaLocation, W>,
+    >,
+) -> (out: (CommitOutcome, Option<u64>))
+    ensures out.0 == ack.binding().0,
+        out.1 == match ack.binding().1 {
+            Some(crate::group_receipt::Publication::Journal(frame)) => Some(frame.offset),
+            _ => None,
+        },
+{
+    let (commit, publication) = ack.into_parts();
+    let offset = match publication {
+        Some(receipt) => match receipt.journal() {
+            Some(location) => Some(location.offset),
+            None => None,
+        },
+        None => None,
+    };
+    (commit, offset)
+}
+
 /// Check the cold catalog read for the exact published root and file.
 fn recovered_owner_overwrite_bytes(
     acknowledged_root: crate::RootState, acknowledged_file: crate::ObjectId,

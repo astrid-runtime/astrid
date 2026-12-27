@@ -7,6 +7,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "owner overwrite grouped acknowledgement loses the physical journal offset",
+        Path("verification/hosted_owner_overwrite.rs"),
+        lambda source: replace_once(
+            source,
+            "Some(location) => Some(location.offset),",
+            "Some(_location) => Some(0),",
+        ),
+    )
+    yield (
         "owner overwrite returns a journal offset outside the publication receipt",
         Path("verification/hosted_owner_overwrite.rs"),
         lambda source: replace_once(

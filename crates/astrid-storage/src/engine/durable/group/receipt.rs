@@ -145,6 +145,18 @@ type PairPublications<P,R,B,W> = Result<Published<Vec<Accepted<(P,Option<W>),R,B
 /// The authoritative frontier supplies exactly one of these receipts per accepted entry.
 pub(super) enum Publication<J,W> { Journal(J), Wal(W) }
 
+impl<J, W> Publication<J, W> {
+    /// Select the canonical journal location, which WAL receipts do not carry.
+    pub(super) fn journal(self) -> (out: Option<J>)
+        ensures out == match self { Self::Journal(frame) => Some(frame), Self::Wal(_) => None },
+    {
+        match self {
+            Self::Journal(frame) => Some(frame),
+            Self::Wal(_) => None,
+        }
+    }
+}
+
 pub(super) enum Publications<J,W> { Journal(Vec<J>), Wal(Vec<W>) }
 
 impl<J,W> Publications<J,W> {

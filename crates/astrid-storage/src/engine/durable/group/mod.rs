@@ -290,10 +290,9 @@ where
         transaction: RootTransaction<P>,
     ) -> Result<(CommitOutcome, Option<u64>), DurableError> {
         let (outcome, publication) = self.commit_inner(transaction, None)?.into_parts();
-        let offset = match publication {
-            Some(receipt::Publication::Journal(location)) => Some(location.offset),
-            Some(receipt::Publication::Wal(_)) | None => None,
-        };
+        let offset = publication
+            .and_then(receipt::Publication::journal)
+            .map(|location| location.offset);
         Ok((outcome, offset))
     }
 
