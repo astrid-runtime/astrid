@@ -683,6 +683,12 @@ jobs:
         if: matrix.os != 'macos-latest'
         run: cargo test --workspace --locked
 
+      - name: Test Linux Secret Service adapter
+        if: matrix.os == 'ubuntu-latest'
+        run: >-
+          cargo test --locked -p astrid-storage --lib --features keychain
+          'secret::linux_keychain::tests::'
+
       - name: Check startup fence across Linux OS users
         if: matrix.os == 'ubuntu-latest'
         shell: bash

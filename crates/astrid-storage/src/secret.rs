@@ -4,7 +4,7 @@
 //! explicitly selected keychain backend:
 //!
 //! - **[`KeychainSecretStore`]** (behind the `keychain` feature): Uses the OS
-//!   keychain (macOS Keychain, Linux secret-service) via the `keyring` crate.
+//!   keychain via Secret Service on Linux and the native `keyring` backends elsewhere.
 //! - **[`KvSecretStore`]**: Falls back to the existing [`ScopedKvStore`] with a
 //!   `__secret:` key prefix. Suitable for headless/CI environments.
 //!
@@ -664,7 +664,7 @@ mod keychain_impl {
         Ok(())
     }
 
-    /// OS keychain-backed secret store using the `keyring` crate.
+    /// OS keychain-backed secret store.
     ///
     /// Each secret is stored as a keyring entry with:
     /// - **service**: `"astrid:{capsule_id}"`
