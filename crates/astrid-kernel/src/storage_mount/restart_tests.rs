@@ -1095,17 +1095,34 @@ async fn check_mount_restart_with_retained_projection<Check: FnOnce()>(
     );
     let recovered_watermark = check_recovered_mount_watermark(&kernel, &old).await;
 
-    let fresh = issue(
-        &kernel,
-        root.path(),
-        system,
-        if revoke {
-            StorageProviderAccessV1::ReadWrite
-        } else {
-            StorageProviderAccessV1::ReadOnly
-        },
-    )
-    .await;
+    let fresh = if matches!(mode, BeforeExit::OwnerOverwriteWithoutSync) {
+        let reply = mount_request_through_router(
+            &kernel,
+            AdminRequestKind::StorageMountIssue {
+                view: StorageProviderViewV1::Principal(PrincipalId::default()),
+                access: StorageProviderAccessV1::ReadWrite,
+                provider: "test-provider".to_owned(),
+                mountpoint: root.path().join("mount"),
+            },
+        )
+        .await;
+        let AdminResponseBody::StorageMountLease(lease) = reply else {
+            panic!("expected a separately authorized replacement: {reply:?}");
+        };
+        *lease
+    } else {
+        issue(
+            &kernel,
+            root.path(),
+            system,
+            if revoke {
+                StorageProviderAccessV1::ReadWrite
+            } else {
+                StorageProviderAccessV1::ReadOnly
+            },
+        )
+        .await
+    };
     assert_replacement_mount_registration(&kernel, &old, &fresh, recovered_watermark).await;
     if revoke || management_sync {
         assert_stale_mount_management(&kernel, old.mount_id).await;
