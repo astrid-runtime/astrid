@@ -609,8 +609,8 @@ args = ["-y", "@anthropics/mcp-server-memory"]
     fn test_sandbox_config_defaults() {
         let config = ServerConfig::stdio("test", "cmd");
         assert!(config.allow_network, "allow_network should default to true");
-        assert!(config.allowed_read_paths.is_empty());
-        assert!(config.allowed_write_paths.is_empty());
+        assert_eq!(config.allowed_read_paths, [] as [std::path::PathBuf; 0]);
+        assert_eq!(config.allowed_write_paths, [] as [std::path::PathBuf; 0]);
         assert!(!config.trusted);
     }
 
@@ -643,8 +643,8 @@ command = "echo"
         // Minimal config should have defaults
         let minimal = &config.servers["minimal"];
         assert!(minimal.allow_network);
-        assert!(minimal.allowed_read_paths.is_empty());
-        assert!(minimal.allowed_write_paths.is_empty());
+        assert_eq!(minimal.allowed_read_paths, [] as [std::path::PathBuf; 0]);
+        assert_eq!(minimal.allowed_write_paths, [] as [std::path::PathBuf; 0]);
     }
 
     #[test]

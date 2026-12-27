@@ -309,7 +309,7 @@ mod tests {
 
         let ids = trusted_capsule_source_ids_from_dirs("astrid-capsule-session", [capsule_dir]);
 
-        assert!(ids.is_empty());
+        assert_eq!(ids.len(), 0);
     }
 
     #[cfg(unix)]

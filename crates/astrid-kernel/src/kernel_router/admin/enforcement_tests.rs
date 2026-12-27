@@ -669,7 +669,7 @@ async fn pair_storage_error_is_a_failed_authorized_operation() {
         kernel.principal_store.as_ref().unwrap().kv(),
     )
     .unwrap();
-    assert!(store.list().await.unwrap().is_empty());
+    assert_eq!(store.list().await.unwrap().len(), 0);
     assert_pair_issue_audit(
         &kernel,
         "self:auth:pair",
@@ -739,7 +739,7 @@ async fn queued_pair_refusal(fault: QueuedPairProfileFault) {
         kernel.principal_store.as_ref().unwrap().kv(),
     )
     .unwrap();
-    assert!(store.list().await.unwrap().is_empty());
+    assert_eq!(store.list().await.unwrap().len(), 0);
 }
 
 async fn assert_unreadable_pair_issue_response(responses: &mut astrid_events::EventReceiver) {

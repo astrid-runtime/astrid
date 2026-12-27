@@ -135,7 +135,7 @@ async fn public_restore_omits_only_empty_groups_and_preserves_catalog_on_pack_re
     assert_eq!(catalog(&store), before);
     for name in &names {
         assert!(!home.root().join(name).exists());
-        assert!(read(&store, name).is_empty());
+        assert_eq!(read(&store, name).len(), 0);
     }
     assert!(home.root().join("empty-generic.conf").is_file());
     super::super::establish_active_receipt(&home, &store).unwrap();
@@ -153,7 +153,7 @@ async fn public_restore_omits_only_empty_groups_and_preserves_catalog_on_pack_re
         assert_eq!(catalog(&reopened), packed);
         for name in &names {
             assert!(!home.root().join(name).exists());
-            assert!(read(&reopened, name).is_empty());
+            assert_eq!(read(&reopened, name).len(), 0);
         }
         assert!(home.root().join("empty-generic.conf").is_file());
         reopened.pack_and_retire_runtime_projection(&home).unwrap();
@@ -172,7 +172,7 @@ async fn surviving_active_boot_removes_old_empty_groups_after_latest_publication
     stop(store).await;
     let store = open_runtime_principal_store(&home, quota()).await.unwrap();
     assert!(!home.root().join(&name).exists());
-    assert!(read(&store, &name).is_empty());
+    assert_eq!(read(&store, &name).len(), 0);
     assert_eq!(read(&store, "config.toml"), b"newest");
     assert_eq!(
         std::fs::read(home.root().join("config.toml")).unwrap(),
@@ -227,7 +227,7 @@ async fn mixed_history_explicit_markers_and_noncanonical_empty_logs_stay_eager()
         std::fs::read(home.root().join(historical)).unwrap(),
         b"retained history\n"
     );
-    assert!(std::fs::read(home.root().join(newest)).unwrap().is_empty());
+    assert_eq!(std::fs::read(home.root().join(newest)).unwrap().len(), 0);
     assert!(home.root().join(uid_marker).is_dir());
     assert!(home.root().join(child_marker).is_dir());
 }
@@ -308,7 +308,7 @@ async fn changed_catalog_and_invalid_names_cannot_trigger_empty_cleanup() {
     assert!(restoration::record_inventory_intent(&home, &store, &entries, root).is_err());
     assert_eq!(current_root(&home, &store).unwrap(), after);
     assert!(home.root().join(&name).is_file());
-    assert!(read(&store, &name).is_empty());
+    assert_eq!(read(&store, &name).len(), 0);
 
     put(&store, "opaque\\noncanonical", b"");
     stop(store).await;
@@ -368,7 +368,7 @@ async fn partial_empty_cleanup_keeps_retiring_authority_and_public_reopen_retrie
     assert_eq!(catalog(&reopened), before);
     assert!(!home.root().join(scope).exists());
     assert!(!home.root().join(&name).exists());
-    assert!(read(&reopened, &name).is_empty());
+    assert_eq!(read(&reopened, &name).len(), 0);
     let receipt = super::super::active::read(&home, &reopened)
         .unwrap()
         .unwrap();
@@ -403,7 +403,7 @@ async fn initialized_staging_keeps_original_restore_without_empty_cleanup_or_omi
             .unwrap()
             .is_none()
     );
-    assert!(store.staging().ready().unwrap().is_empty());
+    assert_eq!(store.staging().ready().unwrap().len(), 0);
     let receipt = super::super::active::read(&home, &store).unwrap().unwrap();
     assert_eq!(receipt.phase(), super::super::ReceiptPhase::Active);
 }

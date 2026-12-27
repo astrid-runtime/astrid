@@ -39,7 +39,7 @@ fn injected_launch_error(
 ) -> process_launch::ProcessProviderLaunchError {
     process_launch::ProcessProviderLaunchError {
         message: "injected process provider launch failure".to_owned(),
-        residual_child,
+        residual_child: residual_child.map(Box::new),
         stderr_task: None,
     }
 }
@@ -94,10 +94,6 @@ fn spawn_stalled_control(control_path: &std::path::Path) -> tokio::task::JoinHan
 }
 
 impl TestProcessLauncher {
-    #[expect(
-        clippy::result_large_err,
-        reason = "rollback must receive the residual child inside the production launch error"
-    )]
     fn launch(
         &self,
         launch: &StorageProviderServiceLaunchV1,

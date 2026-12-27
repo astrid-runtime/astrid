@@ -560,8 +560,7 @@ fn github_http_error(status: reqwest::StatusCode, context: &str) -> GatewayError
 /// defence in depth on top of only ever resolving GitHub-shaped sources.
 fn is_allowed_download_url(url: &str) -> bool {
     reqwest::Url::parse(url)
-        .ok()
-        .is_some_and(|u| u.scheme() == "https" && u.host_str() == Some("github.com"))
+        .is_ok_and(|u| u.scheme() == "https" && u.host_str() == Some("github.com"))
 }
 
 #[cfg(test)]

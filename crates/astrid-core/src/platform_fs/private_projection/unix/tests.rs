@@ -90,9 +90,9 @@ fn batch_has_two_ancestry_walks_and_one_terminal_hardware_fence() {
         1
     );
     assert_eq!(events.len(), 97);
-    for group in events[..96].chunks_exact(3) {
+    for group in events[..96].as_chunks::<3>().0 {
         assert_eq!(
-            group,
+            *group,
             [Event::FileSynced, Event::BeforeRename, Event::ParentSynced]
         );
     }
@@ -501,7 +501,7 @@ fn snapshot_to_streams_absent_empty_and_bytes() {
             .unwrap(),
         None
     );
-    assert!(sink.is_empty());
+    assert_eq!(sink.len(), 0);
 
     projection.write(Path::new("empty"), &[]).unwrap();
     assert_eq!(
@@ -510,7 +510,7 @@ fn snapshot_to_streams_absent_empty_and_bytes() {
             .unwrap(),
         Some(0)
     );
-    assert!(sink.is_empty());
+    assert_eq!(sink.len(), 0);
 
     projection.write(Path::new("state"), b"abc").unwrap();
     assert_eq!(

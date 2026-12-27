@@ -211,9 +211,7 @@ impl BlockNextGenerationMetadata {
         };
         file == "metadata.arena"
             && generation.len() == 16
-            && u64::from_str_radix(generation, 16)
-                .ok()
-                .is_some_and(|g| g > 0)
+            && u64::from_str_radix(generation, 16).is_ok_and(|g| g > 0)
     }
 }
 

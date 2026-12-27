@@ -76,20 +76,24 @@ impl Page {
         );
         match self {
             Self::Leaf(entries) => {
-                for (entry, output) in entries
-                    .iter()
-                    .zip(bytes[HEADER_BYTES..].chunks_exact_mut(EXTENT_BYTES))
-                {
+                for (entry, output) in entries.iter().zip(
+                    bytes[HEADER_BYTES..]
+                        .as_chunks_mut::<EXTENT_BYTES>()
+                        .0
+                        .iter_mut(),
+                ) {
                     output[..8].copy_from_slice(&entry.range.start().to_le_bytes());
                     output[8..16].copy_from_slice(&entry.range.end().to_le_bytes());
                     output[16..24].copy_from_slice(&entry.physical.get().to_le_bytes());
                 }
             },
             Self::Branch(entries) => {
-                for (entry, output) in entries
-                    .iter()
-                    .zip(bytes[HEADER_BYTES..].chunks_exact_mut(PAGE_REFERENCE_BYTES))
-                {
+                for (entry, output) in entries.iter().zip(
+                    bytes[HEADER_BYTES..]
+                        .as_chunks_mut::<PAGE_REFERENCE_BYTES>()
+                        .0
+                        .iter_mut(),
+                ) {
                     output.copy_from_slice(&entry.encode());
                 }
             },

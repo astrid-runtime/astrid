@@ -28,8 +28,8 @@ fn byte_exact_safe_names_keep_their_natural_hierarchy() {
         path_for(&plan, "projects/game/src/main.rs").display_path(),
         "projects/game/src/main.rs"
     );
-    assert!(plan.collisions().is_empty());
-    assert!(plan.escaped().is_empty());
+    assert_eq!(plan.collisions().len(), 0);
+    assert_eq!(plan.escaped().len(), 0);
 }
 
 #[test]
@@ -276,7 +276,7 @@ fn exact_duplicate_catalog_input_is_idempotent() {
     .unwrap();
 
     assert_eq!(plan.mappings().len(), 1);
-    assert!(plan.collisions().is_empty());
+    assert_eq!(plan.collisions().len(), 0);
 }
 
 #[test]

@@ -883,11 +883,11 @@ mod tests {
         std::fs::write(&path, legacy).unwrap();
 
         let store = InviteStore::new(path.clone());
-        assert!(store.load().unwrap().is_empty());
+        assert_eq!(store.load().unwrap().len(), 0);
         let rewritten = std::fs::read_to_string(&path).unwrap();
         assert!(rewritten.contains("schema_version = 1"));
         assert!(!rewritten.contains("[[invite]]"));
-        assert!(store.load().unwrap().is_empty());
+        assert_eq!(store.load().unwrap().len(), 0);
     }
 
     #[cfg(unix)]

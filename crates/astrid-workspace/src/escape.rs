@@ -330,7 +330,7 @@ mod tests {
     #[test]
     fn test_escape_state_default() {
         let state = EscapeState::default();
-        assert!(state.remembered_paths.is_empty());
+        assert_eq!(state.remembered_paths, [] as [std::path::PathBuf; 0]);
     }
 
     #[test]
@@ -365,7 +365,10 @@ mod tests {
         };
         handler.restore_state(state);
         // Relative paths should be rejected
-        assert!(handler.export_state().remembered_paths.is_empty());
+        assert_eq!(
+            handler.export_state().remembered_paths,
+            [] as [std::path::PathBuf; 0]
+        );
     }
 
     #[test]
@@ -378,6 +381,9 @@ mod tests {
         };
         handler.restore_state(state);
         // Non-existent paths should be rejected (canonicalize fails)
-        assert!(handler.export_state().remembered_paths.is_empty());
+        assert_eq!(
+            handler.export_state().remembered_paths,
+            [] as [std::path::PathBuf; 0]
+        );
     }
 }

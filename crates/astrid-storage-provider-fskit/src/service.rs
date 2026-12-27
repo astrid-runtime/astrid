@@ -408,22 +408,15 @@ fn parent_is_alive(
         return false;
     }
     #[cfg(target_os = "linux")]
-    if let Some(identity) = parent.start_identity.as_deref() {
-        return linux_process_start_identity(parent.pid).as_deref() == Some(identity);
-    }
+    return parent.start_identity.as_deref().is_none_or(|identity| {
+        linux_process_start_identity(parent.pid).as_deref() == Some(identity)
+    });
     #[cfg(target_os = "macos")]
-    if let Some(identity) = parent.start_identity.as_deref() {
-        return mac_process_start_identity(parent.pid).as_deref() == Some(identity);
-    }
-    #[cfg(target_os = "macos")]
-    if parent.start_identity.is_none() {
-        return false;
-    }
-    #[cfg(all(not(target_os = "linux"), not(target_os = "macos")))]
-    if parent.start_identity.is_some() {
-        return false;
-    }
-    true
+    return parent.start_identity.as_deref().is_some_and(|identity| {
+        mac_process_start_identity(parent.pid).as_deref() == Some(identity)
+    });
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    parent.start_identity.is_none()
 }
 
 #[cfg(not(unix))]

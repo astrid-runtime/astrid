@@ -555,7 +555,7 @@ mod watchdog_fixture_tests {
             &mut pending,
             "current"
         ));
-        assert!(!pending.is_empty());
+        assert_ne!(pending, [] as [u8; 0]);
         writeln!(file, "{}", &record[split..]).unwrap();
         file.flush().unwrap();
         assert!(held_provider_request_seen(

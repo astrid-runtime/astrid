@@ -313,7 +313,10 @@ async fn failed_precommit_writes_remain_invisible_and_reopen_cleanly() {
         );
         assert!(storage.store(&failed).await.is_err());
         assert_eq!(storage.count_session(&session_id).await.unwrap(), 0);
-        assert!(storage.list_sessions().await.unwrap().is_empty());
+        assert_eq!(
+            storage.list_sessions().await.unwrap(),
+            [] as [astrid_core::SessionId; 0]
+        );
         assert!(
             storage
                 .get_chain_head(&session_id, None)
@@ -393,7 +396,10 @@ async fn cancelled_before_commit_remains_invisible_and_reopens_cleanly() {
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
     assert_eq!(storage.count_session(&session_id).await.unwrap(), 0);
-    assert!(storage.list_sessions().await.unwrap().is_empty());
+    assert_eq!(
+        storage.list_sessions().await.unwrap(),
+        [] as [astrid_core::SessionId; 0]
+    );
 
     // Reopen through a non-blocking view of the same bytes. The wrapper's
     // inner store cannot be extracted, so copy only durable raw records to

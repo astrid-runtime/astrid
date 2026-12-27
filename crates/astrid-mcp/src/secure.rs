@@ -739,7 +739,7 @@ mod tests {
         let secure = make_secure_client();
 
         // list_servers delegates correctly
-        assert!(secure.list_servers().await.is_empty());
+        assert_eq!(secure.list_servers().await, [] as [std::string::String; 0]);
 
         // disconnect_all on empty client succeeds
         assert!(secure.disconnect_all().await.is_ok());

@@ -433,17 +433,26 @@ mod tests {
 
     #[test]
     fn parse_returns_empty_on_non_json() {
-        assert!(parse_options_response("<html>not json</html>", "data[].id").is_empty());
+        assert_eq!(
+            parse_options_response("<html>not json</html>", "data[].id").len(),
+            0
+        );
     }
 
     #[test]
     fn parse_returns_empty_on_missing_data() {
-        assert!(parse_options_response(r#"{ "object": "list" }"#, "data[].id").is_empty());
+        assert_eq!(
+            parse_options_response(r#"{ "object": "list" }"#, "data[].id").len(),
+            0
+        );
     }
 
     #[test]
     fn parse_returns_empty_when_data_not_array() {
-        assert!(parse_options_response(r#"{ "data": "oops" }"#, "data[].id").is_empty());
+        assert_eq!(
+            parse_options_response(r#"{ "data": "oops" }"#, "data[].id").len(),
+            0
+        );
     }
 
     #[tokio::test]

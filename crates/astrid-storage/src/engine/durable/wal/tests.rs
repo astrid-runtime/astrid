@@ -1327,7 +1327,7 @@ fn no_total_record_or_logical_byte_cap_is_imposed() {
         .append_root(&"alice".to_owned(), None, root(100))
         .unwrap();
     writer.finish_commit().unwrap();
-    assert!(writer.pending_publications() == 1);
+    assert_eq!(writer.pending_publications(), 1);
 }
 
 #[test]

@@ -179,7 +179,7 @@ impl TcpListenerReadiness {
         let peer_addr = peer_addr.to_string();
         if pending
             .stream_count
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
                 (count < MAX_ACTIVE_STREAMS).then_some(count + 1)
             })
             .is_err()

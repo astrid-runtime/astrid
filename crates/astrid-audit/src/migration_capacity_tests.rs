@@ -156,12 +156,12 @@ async fn legacy_import_rejects_redirected_source_before_destination_mutation() {
         .await
         .expect_err("redirected source must fail before opening the legacy engine");
     assert!(error.to_string().contains("redirected"));
-    assert!(
+    assert_eq!(
         destination_backend
             .list_keys("system:control:audit")
             .await
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        [] as [std::string::String; 0]
     );
 }
 
@@ -183,12 +183,12 @@ async fn legacy_import_refuses_unobservable_capacity_before_destination_mutation
         .await
         .expect_err("unobservable capacity must fail closed");
     assert!(error.to_string().contains("capacity is unobservable"));
-    assert!(
+    assert_eq!(
         destination_backend
             .list_keys("system:control:audit")
             .await
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        [] as [std::string::String; 0]
     );
 }
 
@@ -228,12 +228,12 @@ async fn legacy_import_refuses_insufficient_capacity_before_destination_mutation
             .to_string()
             .contains("insufficient destination capacity")
     );
-    assert!(
+    assert_eq!(
         destination_backend
             .list_keys("system:control:audit")
             .await
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        [] as [std::string::String; 0]
     );
 }
 

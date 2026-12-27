@@ -627,13 +627,18 @@ mod tests {
     }
 
     impl Emitter for FakeEmitter {
-        async fn publish(&self, topic: &str, envelope: Value, principal: &str) -> Result<()> {
+        fn publish(
+            &self,
+            topic: &str,
+            envelope: Value,
+            principal: &str,
+        ) -> impl std::future::Future<Output = Result<()>> {
             if self.fail {
-                anyhow::bail!("simulated publish failure");
+                return std::future::ready(Err(anyhow::anyhow!("simulated publish failure")));
             }
             *self.recorded.lock().expect("fake emitter lock poisoned") =
                 Some((topic.to_string(), envelope, principal.to_string()));
-            Ok(())
+            std::future::ready(Ok(()))
         }
     }
 

@@ -190,7 +190,7 @@ fn wal_compaction_rejects_stale_plan_without_losing_new_commit() {
         for (id, record) in &records {
             assert_eq!(engine.object(*id).unwrap().as_ref(), Some(record));
         }
-        assert!(engine.pending_compaction_evidence().unwrap().is_empty());
+        assert_eq!(engine.pending_compaction_evidence().unwrap().len(), 0);
         engine.close().unwrap();
         let reopened = open_backend(directory.path(), volume);
         assert_eq!(reopened.root(&"alice".to_owned()).unwrap(), Some(current));
@@ -351,7 +351,7 @@ fn wal_compaction_checkpoint_failure_recovers_before_retry() {
     assert_eq!(engine.root(&"alice".to_owned()).unwrap(), Some(current));
     assert!(engine.object(current.commit).unwrap().is_some());
     assert!(engine.object(obsolete.commit).unwrap().is_some());
-    assert!(engine.pending_compaction_evidence().unwrap().is_empty());
+    assert_eq!(engine.pending_compaction_evidence().unwrap().len(), 0);
     engine.compact(&authorization).unwrap();
     engine.flush().unwrap();
     assert!(engine.object(obsolete.commit).unwrap().is_none());

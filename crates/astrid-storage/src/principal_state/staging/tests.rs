@@ -1,4 +1,4 @@
-use std::io::{Read as _, Seek as _, Write as _};
+use std::io::{Seek as _, Write as _};
 use std::sync::Barrier;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::time::{Duration, Instant};
@@ -719,7 +719,7 @@ fn unacknowledged_open_and_orphan_sealed_generations_are_quarantined() {
     drop(area);
 
     let reopened = open_area(directory.path());
-    assert!(reopened.ready().unwrap().is_empty());
+    assert_eq!(reopened.ready().unwrap().len(), 0);
     let quarantine = directory.path().join(QUARANTINE_DIRECTORY);
     assert!(
         quarantine
@@ -1073,7 +1073,7 @@ fn completed_publication_retry_finishes_cleanup_idempotently() {
     assert!(area.mark_published(&staged).is_err());
     assert!(area.mark_published(&staged).is_ok());
     assert!(!staged.content_path().exists());
-    assert!(area.ready().unwrap().is_empty());
+    assert_eq!(area.ready().unwrap().len(), 0);
 }
 
 #[test]
@@ -1101,7 +1101,7 @@ fn retired_name_quarantines_reappeared_generation_without_republication() {
     journal_file.sync_all().unwrap();
 
     let reopened = open_area(directory.path());
-    assert!(reopened.ready().unwrap().is_empty());
+    assert_eq!(reopened.ready().unwrap().len(), 0);
     assert!(!staged.content_path().exists());
     assert!(!retired.exists());
     let quarantined = std::fs::read_dir(directory.path().join(QUARANTINE_DIRECTORY))
@@ -1416,7 +1416,7 @@ fn published_record_reaps_every_interrupted_cleanup_state() {
         drop(area);
 
         let reopened = open_area(directory.path());
-        assert!(reopened.ready().unwrap().is_empty());
+        assert_eq!(reopened.ready().unwrap().len(), 0);
         assert!(!staged.content_path().exists());
         assert_eq!(
             std::fs::metadata(directory.path().join(JOURNAL_FILE))
@@ -1464,7 +1464,7 @@ fn recovery_flushes_a_missing_completed_generation_before_dropping_its_record() 
         0
     );
     let reopened = open_area(directory.path());
-    assert!(reopened.ready().unwrap().is_empty());
+    assert_eq!(reopened.ready().unwrap().len(), 0);
     assert_eq!(
         std::fs::metadata(directory.path().join(JOURNAL_FILE))
             .unwrap()

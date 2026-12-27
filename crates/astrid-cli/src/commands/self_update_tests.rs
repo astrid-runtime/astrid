@@ -289,14 +289,22 @@ fn spawn_explicit_nondefault_home_child(
         module_path.strip_prefix("astrid::").unwrap_or(module_path)
     );
     let harness = std::env::current_exe().expect("test executable");
+    // Cargo can place the test executable in deps or a build output directory.
+    // Check that it is the harness for this test before asking it to run the child.
+    let listing = std::process::Command::new(&harness)
+        .args(["--list", "--exact", test_name.as_str()])
+        .env_clear()
+        .env("HOME", home)
+        .env("ASTRID_HOME", astrid_home)
+        .output()
+        .expect("list the child libtest harness");
+    let expected_test = format!("{test_name}: test");
     assert!(
-        harness
-            .parent()
-            .is_some_and(|parent| parent.ends_with("deps"))
-            && harness
-                .file_name()
-                .is_some_and(|name| name.to_string_lossy().starts_with("astrid-")),
-        "child must be the hashed libtest harness, not the CLI: {}",
+        listing.status.success()
+            && String::from_utf8_lossy(&listing.stdout)
+                .lines()
+                .any(|line| line == expected_test),
+        "child must be the libtest harness for {test_name}: {}",
         harness.display()
     );
 

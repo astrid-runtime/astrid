@@ -184,7 +184,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert!(third.adopted().is_empty());
+        assert_eq!(third.adopted().len(), 0);
         assert_eq!(third.deferral(), None);
     }
 
@@ -265,7 +265,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert!(result.adopted().is_empty());
+        assert_eq!(result.adopted().len(), 0);
         assert_eq!(
             result.deferral(),
             Some(astrid_storage::UnownedPrincipalDeferral::AmbiguousAuthority)

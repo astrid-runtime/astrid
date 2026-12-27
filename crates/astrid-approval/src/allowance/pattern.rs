@@ -383,9 +383,7 @@ fn matches_file_glob(pattern: &str, path: &str) -> bool {
         return false;
     }
 
-    Glob::new(pattern)
-        .ok()
-        .is_some_and(|glob| glob.compile_matcher().is_match(path))
+    Glob::new(pattern).is_ok_and(|glob| glob.compile_matcher().is_match(path))
 }
 
 impl fmt::Display for AllowancePattern {

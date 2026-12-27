@@ -269,7 +269,7 @@ pub(super) async fn parent_tokens_or_rollback<'guard>(
 #[cfg(any(unix, windows))]
 pub(super) struct ProcessProviderLaunchError {
     pub(super) message: String,
-    pub(super) residual_child: Option<tokio::process::Child>,
+    pub(super) residual_child: Option<Box<tokio::process::Child>>,
     /// Joined only after rollback. STOP closes the pipe; joining first would
     /// wait on the provider while the caller still held the projection lock.
     pub(super) stderr_task: Option<tokio::task::JoinHandle<Vec<u8>>>,
@@ -293,7 +293,7 @@ fn live_provider_error(
 ) -> ProcessProviderLaunchError {
     ProcessProviderLaunchError {
         message,
-        residual_child: Some(child),
+        residual_child: Some(Box::new(child)),
         stderr_task,
     }
 }

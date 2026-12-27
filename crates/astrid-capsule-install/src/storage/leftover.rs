@@ -125,8 +125,5 @@ fn leftover_matches_durable(
         .manifest()
         .capabilities
         .expansions_from(&leftover.approved_capabilities);
-    if !expansions.is_empty() {
-        return Ok(false);
-    }
-    Ok(true)
+    Ok(expansions.is_empty())
 }

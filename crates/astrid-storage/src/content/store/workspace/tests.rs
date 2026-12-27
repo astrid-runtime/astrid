@@ -359,7 +359,7 @@ fn prefix_attachment_accepts_preexisting_empty_directory_marker() {
     let branch = branches
         .begin_with_uid_at(&owner, WorkspaceUid::from_bytes([23; 16]), prefix.clone())
         .unwrap();
-    assert!(branches.list(&owner, branch.id()).unwrap().is_empty());
+    assert_eq!(branches.list(&owner, branch.id()).unwrap().len(), 0);
     branches.promote(&owner, branch.id()).unwrap();
     assert_eq!(content.read(&owner, &marker).unwrap(), Some(Vec::new()));
 }
@@ -860,7 +860,7 @@ fn workspace_file_rename_resolves_pending_catalog_nodes() {
             name.as_bytes()
         );
     }
-    assert!(content.list_prefix(&owner, "").unwrap().is_empty());
+    assert_eq!(content.list_prefix(&owner, "").unwrap().len(), 0);
     fs.promote().unwrap();
     assert_eq!(
         content

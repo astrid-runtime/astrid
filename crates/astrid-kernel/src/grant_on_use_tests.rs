@@ -684,8 +684,8 @@ async fn queued_grant_refuses_alias_reassigned_before_profile_write() {
         )),
         "a reused name must be refused for the durable principal under its new name"
     );
-    assert!(on_disk_capsules(&home, "x").is_empty());
-    assert!(on_disk_capsules(&home, "former-x").is_empty());
+    assert_eq!(on_disk_capsules(&home, "x").len(), 0);
+    assert_eq!(on_disk_capsules(&home, "former-x").len(), 0);
 }
 
 /// Publish a `GrantRequired` with explicit control over the host-stamped

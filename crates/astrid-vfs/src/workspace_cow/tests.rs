@@ -37,7 +37,7 @@ fn nocow_merges_to_pristine_and_refuses_promote() {
         .prepare(pristine)
         .expect("NoCow prepare is infallible");
     assert_eq!(prepared.merged_path, pristine);
-    assert!(prepared.mask_from_children.is_empty());
+    assert_eq!(prepared.mask_from_children, [] as [std::path::PathBuf; 0]);
     assert_eq!(NoCow.capability(), CowCapability::None);
 
     // promote / rollback are unsupported (writes already went direct).
@@ -55,7 +55,7 @@ fn prepare_returns_explicit_nocow_on_backend_error() {
     let (backend, prepared) = prepare_with_fallback(Box::new(AlwaysFailCow), pristine);
     assert_eq!(backend.capability(), CowCapability::None);
     assert_eq!(prepared.merged_path, pristine);
-    assert!(prepared.mask_from_children.is_empty());
+    assert_eq!(prepared.mask_from_children, [] as [std::path::PathBuf; 0]);
 }
 
 #[cfg(target_os = "macos")]

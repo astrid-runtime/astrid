@@ -225,7 +225,7 @@ fn metadata_recovery_keeps_only_links_and_loads_active_bodies() {
     )
     .unwrap();
     assert_eq!(map.nodes()[&map_node_id(frame.identity)].as_ref(), &node);
-    assert!(index.nodes.len() == 0);
+    assert_eq!(index.nodes.len(), 0);
     assert!(
         index.values.is_empty(),
         "historical node bodies must not be retained as encoded payloads"
@@ -243,7 +243,7 @@ fn metadata_recovery_rejects_map_bytes_with_another_nodes_identity() {
     frame.identity[0] ^= 1;
     let mut index = MetadataIndex::default();
     assert!(index.insert(frame).is_err());
-    assert!(index.nodes.len() == 0);
+    assert_eq!(index.nodes.len(), 0);
     assert!(index.values.is_empty());
 }
 

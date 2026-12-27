@@ -87,7 +87,7 @@ fn format_specification_has_a_tagged_metadata_identity() {
 
     assert_eq!(record.kind(), ObjectKind::Evidence);
     assert_eq!(record.canonical_bytes(), STORE_FORMAT_SPEC);
-    assert!(record.references().is_empty());
+    assert_eq!(record.references().len(), 0);
     assert_eq!(
         object_id_hex(id),
         "f9b69b9160bd48612d39f7bef3c43e6559b83436a54d23f928a145710fa20b74"

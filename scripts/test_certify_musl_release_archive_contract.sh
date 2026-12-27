@@ -62,8 +62,8 @@ if re.search(r"artifact-ids|run-id", cert, flags=re.IGNORECASE):
     fail("certification must not consume a cross-run artifact")
 if "dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8" not in cert:
     fail("musl certification does not use the pinned release toolchain action")
-if 'toolchain: "1.95.0"' not in cert:
-    fail("musl certification does not pin Rust 1.95.0")
+if 'toolchain: "1.101.0"' not in cert:
+    fail("musl certification does not pin Rust 1.101.0")
 if "scripts/ci/setup_musl_certification.sh" not in cert:
     fail("musl certification does not use the shared certification setup")
 for forbidden in ("cargo build", "cargo check", "cargo test", "-p astrid", "CARGO_TARGET_DIR"):

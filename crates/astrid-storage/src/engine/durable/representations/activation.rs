@@ -335,7 +335,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cold, map.nodes().len());
-        assert!(metadata.is_empty());
+        assert_eq!(metadata.len(), 0);
         let warm = append_new_reachable_map_nodes(
             &mut metadata,
             &map,

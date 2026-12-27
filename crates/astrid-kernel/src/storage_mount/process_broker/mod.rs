@@ -544,7 +544,7 @@ impl KernelProcessStorageMountBroker {
                     shared_lease.as_ref(),
                 );
                 failed.branch = process_launch::provider_slot(
-                    error.residual_child,
+                    error.residual_child.map(|child| *child),
                     branch_control.clone(),
                     branch_launch.parent.token.clone(),
                     workspace_mountpoint.clone(),
@@ -578,7 +578,7 @@ impl KernelProcessStorageMountBroker {
                     workspace_mountpoint.clone(),
                 );
                 failed.owner = process_launch::provider_slot(
-                    error.residual_child,
+                    error.residual_child.map(|child| *child),
                     owner_control.clone(),
                     owner_launch.parent.token.clone(),
                     home_mountpoint.clone(),
@@ -619,7 +619,7 @@ impl KernelProcessStorageMountBroker {
                         home_mountpoint.clone(),
                     );
                     failed.shared = Some(process_launch::provider_slot(
-                        error.residual_child,
+                        error.residual_child.map(|child| *child),
                         shared_launch.control_path.clone(),
                         shared_launch.parent.token.clone(),
                         shared_launch.mountpoint.clone(),
@@ -794,7 +794,7 @@ fn retain_cached_projection(projection: &CachedProcessProjection) -> Result<(), 
     (projection.observe_providers)()?;
     projection
         .refs
-        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |previous| {
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |previous| {
             previous.checked_add(1)
         })
         .map(|_| ())
@@ -839,7 +839,7 @@ pub(crate) fn projection_mount(
         Box::pin(async move {
             {
                 let projections = projections.lock().await;
-                let previous_refs = match cleanup_projection.refs.fetch_update(
+                let previous_refs = match cleanup_projection.refs.try_update(
                     Ordering::AcqRel,
                     Ordering::Acquire,
                     |previous| previous.checked_sub(1),

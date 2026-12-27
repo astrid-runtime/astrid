@@ -576,7 +576,7 @@ mod tests {
             completed_grant_names(false, &completed, &final_batch),
             final_batch
         );
-        assert!(completed_grant_names(false, &completed, &[]).is_empty());
+        assert_eq!(completed_grant_names(false, &completed, &[]).len(), 0);
     }
     use std::sync::Arc;
 

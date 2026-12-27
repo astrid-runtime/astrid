@@ -170,10 +170,11 @@ fn empty_ranges_still_check_bounds_before_skipping_output_preparation() {
     let opened = open_content(&source, built.descriptor().file()).unwrap();
     source.loads.set(0);
     for offset in [0, 5] {
-        assert!(
+        assert_eq!(
             read_opened_content_range(&source, opened, offset, 0)
                 .unwrap()
-                .is_empty()
+                .len(),
+            0
         );
     }
     for (offset, length) in [(6, 0), (u64::MAX, 0), (u64::MAX, 1)] {

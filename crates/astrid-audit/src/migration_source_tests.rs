@@ -405,7 +405,7 @@ async fn empty_source_retirement_atomically_refuses_new_files() {
         )
         .await
         .unwrap_err();
-    assert!(!error.to_string().is_empty());
+    assert_ne!(error.to_string(), "");
     assert_eq!(
         std::fs::read(path.join("late-writer")).unwrap(),
         b"must survive"

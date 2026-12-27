@@ -191,6 +191,10 @@ mod tests {
                 .with_protocol_version(ProtocolVersion::V_2026_07_28)
         }
 
+        #[allow(
+            clippy::unused_async_trait_impl,
+            reason = "keep the implementation deferred until the trait future is polled"
+        )]
         async fn list_tools(
             &self,
             params: Option<PaginatedRequestParams>,

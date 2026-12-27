@@ -682,7 +682,7 @@ mod tests {
     async fn list_links_empty_for_unknown_user() {
         let store = make_store();
         let links = store.list_links(Uuid::new_v4()).await.unwrap();
-        assert!(links.is_empty());
+        assert_eq!(links.len(), 0);
     }
 
     #[tokio::test]

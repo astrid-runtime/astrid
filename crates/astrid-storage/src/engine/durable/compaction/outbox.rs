@@ -462,7 +462,7 @@ fn decode_hex(value: &str) -> Result<[u8; 32], DurableError> {
         ));
     }
     let mut output = [0_u8; 32];
-    for (index, pair) in value.as_bytes().chunks_exact(2).enumerate() {
+    for (index, pair) in value.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         let high = decode_nibble(pair[0])?;
         let low = decode_nibble(pair[1])?;
         output[index] = (high << 4) | low;

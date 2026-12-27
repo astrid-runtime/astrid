@@ -82,10 +82,11 @@ mod tests {
         let uid = PrincipalUid::from_bytes([0x87; 32]);
         let capsule = CapsuleId::new("removed-provider").expect("scope");
         let mut sources = BTreeMap::new();
-        assert!(
+        assert_eq!(
             record(&home, uid, std::slice::from_ref(&capsule), &sources)
                 .expect("no native input")
-                .is_empty()
+                .len(),
+            0
         );
         let source = root.path().join("original.env.json");
         astrid_core::platform_fs::atomic_write_private_file(&source, b"{}\n")
@@ -100,10 +101,11 @@ mod tests {
             expected
         );
         assert_eq!(read(&home, uid).expect("persisted"), expected);
-        assert!(
+        assert_eq!(
             read(&home, PrincipalUid::from_bytes([0x88; 32]))
                 .expect("other owner")
-                .is_empty()
+                .len(),
+            0
         );
         assert_eq!(
             record(&home, uid, &[], &BTreeMap::new()).expect("retry"),

@@ -323,8 +323,8 @@ fn combined_admission_rolls_back_before_observing_failure() {
     );
     let snapshot = authority.snapshot();
     assert_eq!(snapshot.physical_reserved_bytes, 0);
-    assert!(snapshot.physical_leases.is_empty());
-    assert!(snapshot.logical_leases.is_empty());
+    assert_eq!(snapshot.physical_leases.len(), 0);
+    assert_eq!(snapshot.logical_leases.len(), 0);
 }
 
 #[test]

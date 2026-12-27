@@ -289,6 +289,10 @@ impl rmcp::ClientHandler for AstridClientHandler {
         }
     }
 
+    #[allow(
+        clippy::unused_async_trait_impl,
+        reason = "keep the implementation deferred until the trait future is polled"
+    )]
     async fn on_custom_notification(
         &self,
         notification: rmcp::model::CustomNotification,

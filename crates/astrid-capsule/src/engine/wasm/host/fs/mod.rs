@@ -190,30 +190,6 @@ fn map_vfs_err(e: astrid_vfs::VfsError) -> ErrorCode {
     }
 }
 
-#[cfg(test)]
-mod error_mapping_tests {
-    use super::*;
-
-    #[test]
-    fn native_not_found_and_permission_denied_remain_typed() {
-        let not_found =
-            astrid_vfs::VfsError::Io(std::io::Error::from(std::io::ErrorKind::NotFound));
-        let denied =
-            astrid_vfs::VfsError::Io(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
-
-        assert!(matches!(map_vfs_err(not_found), ErrorCode::NotFound));
-        assert!(matches!(map_vfs_err(denied), ErrorCode::Access));
-    }
-
-    #[test]
-    fn unrelated_native_io_errors_remain_unknown() {
-        let error =
-            astrid_vfs::VfsError::Io(std::io::Error::from(std::io::ErrorKind::UnexpectedEof));
-
-        assert!(matches!(map_vfs_err(error), ErrorCode::Unknown(_)));
-    }
-}
-
 /// Run the file-read security gate; returns CapabilityDenied on rejection.
 ///
 /// On rejection the denial is reported to the per-action audit sink as a
@@ -766,5 +742,29 @@ impl fs::Host for HostState {
         Err(ErrorCode::Unknown(
             "fs-hard-link: cross-scheme guard + hard-link port pending".to_string(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod error_mapping_tests {
+    use super::*;
+
+    #[test]
+    fn native_not_found_and_permission_denied_remain_typed() {
+        let not_found =
+            astrid_vfs::VfsError::Io(std::io::Error::from(std::io::ErrorKind::NotFound));
+        let denied =
+            astrid_vfs::VfsError::Io(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+
+        assert!(matches!(map_vfs_err(not_found), ErrorCode::NotFound));
+        assert!(matches!(map_vfs_err(denied), ErrorCode::Access));
+    }
+
+    #[test]
+    fn unrelated_native_io_errors_remain_unknown() {
+        let error =
+            astrid_vfs::VfsError::Io(std::io::Error::from(std::io::ErrorKind::UnexpectedEof));
+
+        assert!(matches!(map_vfs_err(error), ErrorCode::Unknown(_)));
     }
 }

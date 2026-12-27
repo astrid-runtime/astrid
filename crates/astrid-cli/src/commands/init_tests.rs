@@ -143,8 +143,8 @@ fn provider_selection_parses_multi_select() {
 #[test]
 fn provider_selection_drops_out_of_range_and_garbage() {
     assert_eq!(parse_provider_selection("0,4,2,abc", 3), vec![2]);
-    assert!(parse_provider_selection("", 3).is_empty());
-    assert!(parse_provider_selection("9,10", 3).is_empty());
+    assert_eq!(parse_provider_selection("", 3).len(), 0);
+    assert_eq!(parse_provider_selection("9,10", 3).len(), 0);
 }
 
 #[test]
@@ -162,7 +162,7 @@ fn provider_selection_preserves_entry_order() {
 fn extract_var_refs_finds_all() {
     assert_eq!(extract_var_refs("{{ foo }}"), vec!["foo"]);
     assert_eq!(extract_var_refs("{{ a }}-{{ b }}"), vec!["a", "b"],);
-    assert!(extract_var_refs("no vars").is_empty());
+    assert_eq!(extract_var_refs("no vars").len(), 0);
 }
 
 #[test]

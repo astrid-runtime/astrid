@@ -353,7 +353,7 @@ mod tests {
         assert_eq!(keys, vec!["a", "b"]);
 
         assert_eq!(scoped.clear().await.unwrap(), 2);
-        assert!(scoped.list_keys().await.unwrap().is_empty());
+        assert_eq!(scoped.list_keys().await.unwrap().len(), 0);
     }
 
     #[tokio::test]
@@ -485,7 +485,7 @@ mod tests {
         // Empty prefix matches all keys
         let cleared = scoped.clear_prefix("").await.unwrap();
         assert_eq!(cleared, 2);
-        assert!(scoped.list_keys().await.unwrap().is_empty());
+        assert_eq!(scoped.list_keys().await.unwrap().len(), 0);
     }
 
     // -- compare_and_swap --

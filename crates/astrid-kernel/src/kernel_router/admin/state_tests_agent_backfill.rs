@@ -152,8 +152,8 @@ async fn agent_create_keyless_backfills_keypair() {
         kernel.profile_cache.invalidate(&pid("bob"));
     }
     let keyless = make_keyless(&kernel, "bob");
-    assert!(keyless.auth.methods.is_empty());
-    assert!(keyless.auth.public_keys.is_empty());
+    assert_eq!(keyless.auth.methods.len(), 0);
+    assert_eq!(keyless.auth.public_keys.len(), 0);
     assert!(!key_path(&kernel, "bob").exists());
 
     // Bare re-create heals it.

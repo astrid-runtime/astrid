@@ -222,8 +222,8 @@ mod tests {
         assert_eq!(oauth.issuer, "https://issuer.example.com");
         assert_eq!(oauth.jwks_url, "https://issuer.example.com/jwks");
         assert_eq!(oauth.principal_claim, "sub");
-        assert!(oauth.scopes.is_empty());
-        assert!(oauth.allowed_azp.is_empty());
+        assert_eq!(oauth.scopes, [] as [std::string::String; 0]);
+        assert_eq!(oauth.allowed_azp, [] as [std::string::String; 0]);
         assert_eq!(oauth.jwks_refresh_backoff_secs, 60);
         assert_eq!(oauth.jwks_cache_ttl_secs, 300);
         assert_eq!(oauth.jwks_timeout_secs, 10);
