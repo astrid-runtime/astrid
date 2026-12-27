@@ -502,31 +502,36 @@ edits and all supported mount targets.
 For a native V2 callback overwrite of an existing principal-owned file,
 `selected_owner_write_publication` checks the selected allocation, owner,
 backing, path, offset and payload. The shared span planner reconstructs the
-exact replacement bytes and the catalog expectation refuses a different
-current file object. The publication adapter supplies the committed root and
-journal receipt. The checked consumer correlates that commit with the reply
-and reopens its exact journal frame before selecting the recovered owner
-root. The replacement decision requires matching drain and retirement
-observations, the recovered System watermark, a confirmed allocation above
-that floor and independent mount-write authority.
+exact replacement bytes, and the catalog expectation refuses a different
+current file object. The native grouped commit returns the canonical journal
+offset with the commit outcome. Owner replacement carries that offset through
+catalog completion and the range writer to the acknowledgement renderer. The
+checked consumer correlates the commit with the reply and reopens the journal
+frame named by that receipt before selecting the recovered owner root. The
+replacement decision requires matching drain and retirement observations, the
+recovered System watermark, a confirmed allocation above that floor and
+independent mount-write authority.
 
 The native process-exit regression
-`reopening_after_acknowledged_owner_overwrite_without_explicit_sync` checks the
-owner, journal offset, predecessor and successor around the actual callback.
-It cold boots, checks the retained bytes and watermark, and acquires a
-replacement through the admin router. The separate revocation regressions
-observe both the outstanding admitted write and late refusal before releasing
-the worker, including after cancellation of the waiter. Hosted ext4 block
-replay inspects the original and replacement state at captured cuts and
-requires the successor once acknowledgement is observed. The ext4 evidence
-depends on the recorded block ordering and the documented flush contract.
+`reopening_after_acknowledged_owner_overwrite_without_explicit_sync` captures
+the journal offset at acknowledgement and checks the owner, predecessor and
+successor. After cold boot it checks the frame, the retained catalog file and
+bytes, and acquires a replacement through the admin router. Repeating the
+overwrite retains the same root and file and produces no new frame. Separate
+revocation regressions observe an admitted write and late refusal before
+releasing the worker, including after cancellation of the waiter.
 
-The selected publication proof depends on a native adapter that binds the
-streaming catalog mutation to the actual returned journal receipt, and on
-native work-gate observations refining the modeled permit states. The rooted
-watermark lookup and new requester policy enter as runtime observations.
-An idempotent overwrite can return the existing root without a new journal
-frame and has a separate proof obligation.
+The ext4 source fixture verifies the receipt against the journal before
+emitting the acknowledgement marker. Block replay inspects the original and
+replacement state at captured cuts and requires the successor once
+acknowledgement is observed. This evidence depends on the recorded block
+ordering and the documented flush contract.
+
+The checked consumer depends on adapter contracts linking the native
+streaming mutation and journal image to the proof inputs. Native work-gate
+observations, the rooted watermark lookup and the new requester policy enter
+as runtime observations. The identical-file theorem checks reuse of the
+previous catalog root and compares it with the recovered owner root.
 
 The system-owner mutation path binds the native edit to the original decoded
 operation before committing the logical change. The checked selector passes
