@@ -86,6 +86,15 @@ pub(super) fn catalog_write_root(
     Ok(root)
 }
 
+/// An identical staged file can reuse only the root of its existing entry.
+pub(super) fn retained_identical_file_root(
+    root: Option<RootState>, previous: Option<ObjectId>, staged: ObjectId,
+) -> (retained: Option<Option<RootState>>)
+    ensures retained == if previous == Some(staged) { Some(root) } else { None },
+{
+    if RootState::matches_entry(Some(staged), previous) { Some(root) } else { None }
+}
+
 pub(super) struct Candidate<P> {
     owner: P,
     expected: Option<RootState>,

@@ -437,8 +437,12 @@ where
                 previous.map(|entry| entry.file),
             )
             .map_err(|_| PrincipalContentError::BatchPreconditionFailed)?;
-            if previous.is_some_and(|entry| entry.file == descriptor.file()) {
-                let root = header.root.ok_or_else(|| {
+            if let Some(root) = commit_candidate::retained_identical_file_root(
+                header.root,
+                previous.map(|entry| entry.file),
+                descriptor.file(),
+            ) {
+                let root = root.ok_or_else(|| {
                     invalid(
                         descriptor.file(),
                         "catalog entry exists without a principal root",

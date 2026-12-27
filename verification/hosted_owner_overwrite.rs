@@ -517,6 +517,30 @@ fn authorize_replacement_after_owner_recovery(
 }
 
 
+/// Reuse the already published root only when the staged replacement
+/// resolves to the same held file. This path creates no new journal receipt.
+fn acknowledge_identical_owner_overwrite(
+    root: Option<crate::RootState>,
+    held: crate::ObjectId, current: Option<crate::ObjectId>, staged: crate::ObjectId,
+    length: u64,
+) -> (out: Option<(crate::RootState, u64)>)
+    ensures out == if current == Some(held) && staged == held {
+        match root {
+            Some(root) => Some((root, length)),
+            None => None,
+        }
+    } else { None },
+{
+    let expected = crate::commit_candidate::catalog_write_root(root, Some(held), current).ok()?;
+    let retained = crate::commit_candidate::retained_identical_file_root(expected, current, staged)??;
+    storage_callback::acknowledge_write(
+        Ok::<_, ()>(retained), length,
+        |root: crate::RootState, length: u64| -> (reply: (crate::RootState, u64))
+            ensures reply == (root, length)
+        { (root, length) },
+    ).ok()
+}
+
 /// Model the cancellation that happens after the worker acquired the write
 /// permit. The worker completes the selected overwrite even if its waiter is
 /// gone. Its result is internal and no callback reply is constructed here.
