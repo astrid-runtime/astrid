@@ -593,7 +593,7 @@ fn shipped_native_launch_gate_preserves_protocol_input_after_release() {
     assert_eq!(without_release.stdout, [astrid_mcp::LINUX_LAUNCH_READY]);
     let refused = command(inode ^ 1).output().unwrap();
     assert!(!refused.status.success());
-    assert!(refused.stdout.is_empty());
+    assert_eq!(refused.stdout, [] as [u8; 0]);
 
     let mut child = command(inode).stderr(Stdio::piped()).spawn().unwrap();
     expect_native_gate_ready(&mut child);

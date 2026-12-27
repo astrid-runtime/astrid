@@ -188,7 +188,7 @@ fn reported_native_mcp_sealed_gate_checks_the_mounted_commitment() {
         .output()
         .unwrap();
     assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     assert!(
         String::from_utf8_lossy(&output.stderr).contains(
             "mounted native MCP executable differs from its authenticated package member"
@@ -212,7 +212,7 @@ fn shipped_sealed_gate_refuses_matching_bytes_on_an_ordinary_path() {
         .output()
         .unwrap();
     assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     assert!(
         String::from_utf8_lossy(&output.stderr)
             .contains("native MCP executable requires a private read-only payload mount"),
