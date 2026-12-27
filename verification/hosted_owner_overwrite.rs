@@ -190,7 +190,11 @@ impl OwnerRestart<'_> {
     spec fn retirement_succeeded(self, lease: u64) -> bool {
         self.callback_gate_lease == lease
             && self.connection_gate_lease == lease
-            && self.listener_lease == lease
+            && self.listener_and_registry_retired(lease)
+    }
+
+    spec fn listener_and_registry_retired(self, lease: u64) -> bool {
+        self.listener_lease == lease
             && self.listener_exit.is_err()
             && match self.registry_allocation {
                 None => true,
@@ -518,41 +522,59 @@ fn authorize_replacement_after_owner_recovery(
 /// gone. Its result is internal and no callback reply is constructed here.
 fn cancelled_owner_write_publication<Publish>(
     issued: Destinations<u64, OwnerScope, u64>,
-    issued_lease: u64, owner: u64, backing: u64, path: String, held: crate::ObjectId, original: &[u8], patch: &[u8], offset: usize,
+    issued_lease: u64, requester: [u8; 32], write: &(u64, u64, String, crate::ObjectId),
+    original: &[u8], patch: &[u8], offset: usize, replacement_bytes: &[u8],
     callbacks: &mut crate::runtime_work_state::State,
     connections: &mut crate::runtime_work_state::State,
     peer_callbacks: usize, peer_connections: usize,
-    publish: Publish,
-) -> (out: (Result<CommitOutcome, u8>, u64, u64))
+    publish: Publish, restart: &OwnerRestart<'_>, caller: [u8; 32],
+) -> (out: (Result<CommitOutcome, u8>, Option<u128>))
     where Publish: FnOnce(u64, &(u64, u64, String, crate::ObjectId), u64, &[u8])
         -> Result<CommitOutcome, u8>,
     requires issued.parts().1.0 is OwnerRoot,
         issued.parts().1.0->OwnerRoot_0 is Principal,
         issued_lease == issued.parts().0,
-        owner == issued.parts().1.0->OwnerRoot_0->Principal_0,
-        backing == issued.parts().2,
+        write.0 == issued.parts().1.0->OwnerRoot_0->Principal_0,
+        write.1 == issued.parts().2,
+        requester == issued.parts().1.1,
+        caller@ == requester@,
+        restart.retired_sequence == issued_lease,
+        (restart.retired & 0x3fff_ffff_ffff_ffff) | (((restart.retired >> 64) & 3) << 62)
+            == issued_lease as u128,
         !old(callbacks).parts().0,
         old(callbacks).parts().1 as int == peer_callbacks as int + 2,
         old(connections).parts().1 == peer_connections,
         offset < original.len(), 0 < patch.len(),
         offset as int + patch.len() <= usize::MAX,
-        forall|bytes: &[u8]| bytes@ == overwrite_bytes(original@, patch@, offset as int)
-            ==> #[trigger] publish.requires((issued.parts().0,
-                &(issued.parts().1.0->OwnerRoot_0->Principal_0, issued.parts().2, path, held),
-                offset as u64, bytes)),
+        replacement_bytes@ == overwrite_bytes(original@, patch@, offset as int),
+        publish.requires((issued_lease, write, offset as u64, replacement_bytes)),
     ensures final(callbacks).parts() == (true, 0usize),
         final(connections).parts() == (true, 0usize),
-        out.1 == issued.parts().0 && out.2 == issued.parts().0,
-        exists|bytes: &[u8]| bytes@ == overwrite_bytes(original@, patch@, offset as int)
-            && #[trigger] publish.ensures((issued.parts().0,
-                &(issued.parts().1.0->OwnerRoot_0->Principal_0, issued.parts().2, path, held),
-                offset as u64, bytes), out.0),
+        out.1 == if caller@ == issued.parts().1.1@ && restart.listener_and_registry_retired(issued_lease) {
+            Some(restart.retired)
+        } else { None },
+        publish.ensures((issued_lease, write, offset as u64, replacement_bytes), out.0),
 {
-    let bytes = owner_overwrite_stream(original, patch, offset, 1);
-    drain_cancelled_owner_write(
+    let selected = crate::storage_lease_requester::select_management_lease(
+        restart.retired, Some(requester), false,
+        || -> (uid: Option<[u8; 32]>) ensures uid == Some(caller) { Some(caller) },
+    );
+    assert(selected == Some(restart.retired));
+    let (outcome, callback_receipt, connection_receipt) = drain_cancelled_owner_write(
         callbacks, connections, peer_callbacks, peer_connections, issued_lease,
-        (owner, backing, path, held), offset as u64, bytes.as_slice(), publish,
-    )
+        write, offset as u64, replacement_bytes, publish,
+    );
+    let receipt = match selected {
+        None => None,
+        Some(retired) => crate::hosted_runtime_work::native_mount_revocation_receipt(
+            callbacks, connections,
+            callback_receipt == issued_lease, connection_receipt == issued_lease, true, retired,
+            issued_lease, restart.listener_lease, &restart.listener_exit, restart.registry_allocation,
+            String::new(), String::new(), restart.cleanup.clone(), restart.removed, restart.absent,
+            String::new(),
+        ).ok(),
+    };
+    (outcome, receipt)
 }
 
 // Once the write worker owns both permits, a cancelled waiter cannot make
@@ -561,18 +583,18 @@ fn drain_cancelled_owner_write<Effect, Outcome>(
     callbacks: &mut crate::runtime_work_state::State,
     connections: &mut crate::runtime_work_state::State,
     peer_callbacks: usize, peer_connections: usize,
-    allocation: u64, write: (u64, u64, String, crate::ObjectId),
+    allocation: u64, write: &(u64, u64, String, crate::ObjectId),
     offset: u64, bytes: &[u8], effect: Effect,
 ) -> (out: (Outcome, u64, u64))
     where Effect: FnOnce(u64, &(u64, u64, String, crate::ObjectId), u64, &[u8]) -> Outcome,
     requires !old(callbacks).parts().0,
         old(callbacks).parts().1 as int == peer_callbacks as int + 2,
         old(connections).parts().1 == peer_connections,
-        effect.requires((allocation, &write, offset, bytes)),
+        effect.requires((allocation, write, offset, bytes)),
     ensures final(callbacks).parts() == (true, 0usize),
         final(connections).parts() == (true, 0usize),
         out.1 == allocation && out.2 == allocation,
-        effect.ensures((allocation, &write, offset, bytes), out.0),
+        effect.ensures((allocation, write, offset, bytes), out.0),
 {
     callbacks.close();
     connections.close();
@@ -582,7 +604,7 @@ fn drain_cancelled_owner_write<Effect, Outcome>(
     let cancelled = callbacks.observe_drain();
     assert(cancelled.is_none());
 
-    let outcome = effect(allocation, &write, offset, bytes);
+    let outcome = effect(allocation, write, offset, bytes);
     let released_effect = callbacks.release_for_drain();
     assert(released_effect == Some(false));
     let waiting_for_callback = callbacks.observe_drain();

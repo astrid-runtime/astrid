@@ -7,12 +7,21 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "cancelled owner overwrite acknowledges revocation without listener exit",
+        Path("verification/hosted_owner_overwrite.rs"),
+        lambda source: replace_once(
+            source,
+            "issued_lease, restart.listener_lease, &restart.listener_exit, restart.registry_allocation,",
+            "issued_lease, restart.listener_lease, &Err::<(), ()>(()), restart.registry_allocation,",
+        ),
+    )
+    yield (
         "cancelled owner overwrite substitutes the retained write offset",
         Path("verification/hosted_owner_overwrite.rs"),
         lambda source: replace_once(
             source,
-            "let outcome = effect(allocation, &write, offset, bytes);",
-            "let outcome = effect(allocation, &write, 0, bytes);",
+            "let outcome = effect(allocation, write, offset, bytes);",
+            "let outcome = effect(allocation, write, 0, bytes);",
         ),
     )
     yield (
@@ -65,8 +74,8 @@ def consumer_defects():
         Path("verification/hosted_owner_overwrite.rs"),
         lambda source: replace_once(
             source,
-            "&restart.listener_exit, restart.registry_allocation,",
-            "&Err::<(), ()>(()), restart.registry_allocation,",
+            "\n        lease, restart.listener_lease, &restart.listener_exit, restart.registry_allocation,",
+            "\n        lease, restart.listener_lease, &Err::<(), ()>(()), restart.registry_allocation,",
         ),
     )
     yield (
