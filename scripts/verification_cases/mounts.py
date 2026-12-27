@@ -765,7 +765,7 @@ def defects():
         (
             "a storage read exposes bytes before the open cursor",
             STORAGE_FILE,
-            lambda text: replace_once(text, "as_slice().split_at(self.offset)", "as_slice().split_at(0)"),
+            lambda text: replace_once(text, "split_at(self.offset)", "split_at(0)"),
         ),
         (
             "a buffered storage write discards the supplied content",

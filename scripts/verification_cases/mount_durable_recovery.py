@@ -635,8 +635,8 @@ def defects():
             Path("crates/astrid-storage/src/content/store/commit_candidate.rs"),
             lambda text: replace_once(
                 text,
-                "    refs.as_mut_slice().sort();\n    refs\n",
-                "    refs.pop();\n    refs.as_mut_slice().sort();\n    refs\n",
+                "    refs.sort();\n    refs\n",
+                "    refs.pop();\n    refs.sort();\n    refs\n",
             ),
         ),
         (

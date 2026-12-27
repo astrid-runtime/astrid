@@ -117,7 +117,7 @@ def consumer_defects():
     for label, before, after in [
         ("commit root", "let mut stack=vec![root];", "let mut stack=vec![ObjectId::new([0;32])];"),
         ("owning target", "stack.push(child);", "stack.push(ObjectId::new([0;32]));"),
-        ("declaration order", "rows.as_mut_slice().sort_unstable_by_key(key);", ""),
+        ("declaration order", "rows.sort_unstable_by_key(key);", ""),
         ("retained declarations", "    rows\n}", "    Vec::new()\n}"),
     ]:
         yield (
