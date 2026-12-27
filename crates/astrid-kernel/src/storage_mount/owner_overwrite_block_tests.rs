@@ -54,7 +54,7 @@ async fn owner_overwrite_journal_block_replay() {
         _ => panic!("unknown owner overwrite replay phase {phase}"),
     }
 
-    let (owner, root, _) = owner_file_state(&kernel);
+    let (owner, root, catalog_file) = owner_file_state(&kernel);
     let store = kernel.principal_store.as_ref().unwrap();
     let file = store
         .content()
@@ -64,7 +64,10 @@ async fn owner_overwrite_journal_block_replay() {
     let bytes = file.read().unwrap();
     let version = match bytes.as_slice() {
         BYTES => "predecessor",
-        OVERWRITTEN_BYTES => "successor",
+        OVERWRITTEN_BYTES => {
+            assert_eq!(catalog_file, expected_owner_overwrite_file());
+            "successor"
+        },
         _ => panic!("recovered a partial owner overwrite"),
     };
     if phase != "read" {
