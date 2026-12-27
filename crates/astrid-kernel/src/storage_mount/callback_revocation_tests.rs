@@ -98,6 +98,14 @@ async fn check_admin_revoke_drains_admitted_write(cancel_waiter: bool) {
     .await
     .unwrap();
     let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
+    assert_eq!(
+        callback(&lease, &lease.lease_token, create("admitted.txt")).await,
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done)
+    );
+    assert_eq!(
+        callback(&lease, &lease.lease_token, owner_write(0, b"abcd")).await,
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Written(4))
+    );
     let gate = Arc::new(WorkerTestGate {
         entered: tokio::sync::Semaphore::new(0),
         release: tokio::sync::Semaphore::new(0),
@@ -106,7 +114,7 @@ async fn check_admin_revoke_drains_admitted_write(cancel_waiter: bool) {
     let write = tokio::spawn({
         let state = Arc::clone(&state);
         let token = lease.lease_token.clone();
-        async move { dispatch_v1_operation(&state, &token, create("admitted.txt")).await }
+        async move { dispatch_v1_operation(&state, &token, owner_write(1, b"XY")).await }
     });
     tokio::time::timeout(std::time::Duration::from_secs(5), gate.entered.acquire())
         .await
@@ -149,15 +157,15 @@ async fn check_admin_revoke_drains_admitted_write(cancel_waiter: bool) {
     };
     assert!(kernel.storage_mounts.contains_key(&lease.mount_id));
     assert!(matches!(
-        dispatch_v1_operation(&state, &lease.lease_token, create("late.txt")).await,
+        dispatch_v1_operation(&state, &lease.lease_token, owner_write(1, b"zz")).await,
         StorageFilesystemOutcomeV1::Failure(error) if error.code == "stale-lease"
     ));
     gate.release.add_permits(1);
     if let Some(write) = write {
-        assert!(matches!(
+        assert_eq!(
             write.await.unwrap(),
-            StorageFilesystemOutcomeV1::Success(_)
-        ));
+            StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Written(4))
+        );
     }
     let receipt = revoke.await;
     assert!(matches!(
@@ -188,30 +196,31 @@ async fn assert_revoked_mount_contents(
     )
     .await
     .unwrap();
-    for (path, expected_present) in [("admitted.txt", true), ("late.txt", false)] {
-        let observed = callback(
-            &replacement,
-            &replacement.lease_token,
-            StorageFilesystemOperationV1::Stat {
-                path: path.to_owned(),
-            },
-        )
-        .await;
-        if expected_present {
-            assert!(matches!(
-                observed,
-                StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Entry(_))
-            ));
-        } else {
-            assert!(
-                matches!(observed, StorageFilesystemOutcomeV1::Failure(error)
-                if error.code == "not-found")
-            );
-        }
-    }
+    let observed = callback(
+        &replacement,
+        &replacement.lease_token,
+        StorageFilesystemOperationV1::Read {
+            path: "admitted.txt".to_owned(),
+            offset: 0,
+            length: 4,
+        },
+    )
+    .await;
+    assert_eq!(
+        observed,
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Data(b"aXYd".to_vec()))
+    );
     revoke_lease(kernel, caller, false, replacement.mount_id)
         .await
         .unwrap();
+}
+
+fn owner_write(offset: u64, bytes: &[u8]) -> StorageFilesystemOperationV1 {
+    StorageFilesystemOperationV1::Write {
+        path: "admitted.txt".to_owned(),
+        offset,
+        data: bytes.to_vec(),
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

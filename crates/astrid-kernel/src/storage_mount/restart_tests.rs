@@ -12,6 +12,7 @@ enum BeforeExit {
     Published,
     ManagementSync,
     Acknowledged,
+    OwnerOverwriteWithoutSync,
     AcknowledgedWithUnpublishedReservation,
     Cancelled,
     WorkerStillDraining,
@@ -23,6 +24,7 @@ impl BeforeExit {
             Self::Published => "no",
             Self::ManagementSync => "management-sync",
             Self::Acknowledged => "yes",
+            Self::OwnerOverwriteWithoutSync => "owner-overwrite-without-sync",
             Self::AcknowledgedWithUnpublishedReservation => "unpublished-reservation",
             Self::Cancelled => "cancelled",
             Self::WorkerStillDraining => "worker-still-draining",
@@ -45,6 +47,7 @@ const RENAME_FROM_EARLY_CHILD: &str = "source-parent/entry/a-first";
 const RENAME_TO_EARLY_CHILD: &str = "target-parent/moved/a-first";
 const PREVIOUS_TARGET: &[u8] = b"previous target";
 const BYTES: &[u8] = b"native mount sync survived process exit";
+const OVERWRITTEN_BYTES: &[u8] = b"native mount write survived process exit";
 
 async fn issue(
     kernel: &Arc<Kernel>,
@@ -126,6 +129,32 @@ async fn exit_with_a_published_mount() {
         )
         .await;
         panic!("expected unlink subprocess exit, received {outcome:?}");
+    }
+    if std::env::var(CHILD_REVOKE).as_deref() == Ok("owner-overwrite-without-sync") {
+        assert!(!system && interrupt.is_empty());
+        let previous = owner_file_root(&kernel);
+        let length = u64::try_from(OVERWRITTEN_BYTES.len()).unwrap();
+        assert_eq!(
+            callback(
+                &lease,
+                &lease.lease_token,
+                StorageFilesystemOperationV1::Write {
+                    path: FILE.to_owned(),
+                    offset: 13,
+                    data: b"write survived process exit".to_vec(),
+                },
+            )
+            .await,
+            StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Written(length))
+        );
+        let acknowledged = owner_file_root(&kernel);
+        assert_ne!(acknowledged, previous);
+        std::fs::write(root.join("acknowledged-root"), acknowledged).unwrap();
+        let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
+        assert!(state.dirty.load(Ordering::Acquire));
+        seed_operator(&kernel).await;
+        save_and_revoke_mount(&kernel, &root, system, &lease).await;
+        std::process::exit(ISSUED);
     }
     if !system && interrupt.is_empty() {
         record_acknowledged_owner_root(&kernel, &root, &lease).await;
@@ -694,6 +723,12 @@ async fn reopening_after_acknowledged_revocation_rejects_the_old_credential() {
     check_mount_restart_with_revocation(true, "", BeforeExit::Acknowledged).await;
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reopening_after_acknowledged_owner_overwrite_without_explicit_sync() {
+    check_mount_restart_with_revocation(false, "", BeforeExit::OwnerOverwriteWithoutSync).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reopening_after_cancelled_revocation_rejects_the_old_credential() {
     check_mount_restart_with_revocation(false, "", BeforeExit::Cancelled).await;
@@ -1015,7 +1050,12 @@ async fn check_mount_restart_with_retained_projection<Check: FnOnce()>(
     if interrupt.starts_with("rename-") {
         check_reopened_rename(&fresh, home.root(), interrupt == "rename-dir").await;
     } else {
-        check_reopened_entry(&fresh, &file, system, interrupt).await;
+        let expected = if matches!(mode, BeforeExit::OwnerOverwriteWithoutSync) {
+            OVERWRITTEN_BYTES
+        } else {
+            BYTES
+        };
+        check_reopened_entry(&fresh, &file, system, interrupt, expected).await;
     }
     if !interrupt.is_empty() {
         assert_eq!(
@@ -1331,7 +1371,9 @@ fn run_mount_subprocess(
     assert_eq!(old.mount_id, id);
     if matches!(
         mode,
-        BeforeExit::Acknowledged | BeforeExit::AcknowledgedWithUnpublishedReservation
+        BeforeExit::Acknowledged
+            | BeforeExit::AcknowledgedWithUnpublishedReservation
+            | BeforeExit::OwnerOverwriteWithoutSync
     ) {
         let confirmed = std::fs::read_to_string(root.join("revoked-id")).unwrap();
         let confirmed: StorageMountId = confirmed.parse().unwrap();
@@ -1374,6 +1416,7 @@ async fn check_reopened_entry(
     file: &Path,
     system: bool,
     interrupt: &str,
+    expected: &[u8],
 ) {
     if matches!(interrupt, "mkdir" | "unlink" | "rmdir") {
         let result = callback(
@@ -1404,14 +1447,14 @@ async fn check_reopened_entry(
             StorageFilesystemOperationV1::Read {
                 path: FILE.to_owned(),
                 offset: 0,
-                length: u64::try_from(BYTES.len()).unwrap(),
+                length: u64::try_from(expected.len()).unwrap(),
             },
         )
         .await,
-        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Data(BYTES.to_vec()))
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Data(expected.to_vec()))
     );
     if system {
-        assert_eq!(std::fs::read(file).unwrap(), BYTES);
+        assert_eq!(std::fs::read(file).unwrap(), expected);
     }
 }
 
