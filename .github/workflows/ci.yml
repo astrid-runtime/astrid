@@ -761,7 +761,7 @@ jobs:
         run: |
           git diff --name-only "$BASE_SHA"...HEAD | tee changed-files.txt
 
-          if grep -Eq '(^Cargo\.toml$|^crates/[^/]+/Cargo\.toml$|^crates/[^/]+/src/.*\.rs$|^crates/[^/]+/build\.rs$|^crates/[^/]+/wit/|^wit/)' changed-files.txt; then
+          if grep -Eq '(^\.github/workflows/ci\.yml$|^scripts/ci/report-core-api-compatibility\.sh$|^Cargo\.toml$|^crates/[^/]+/Cargo\.toml$|^crates/[^/]+/src/.*\.rs$|^crates/[^/]+/build\.rs$|^crates/[^/]+/wit/|^wit/)' changed-files.txt; then
             echo "run=true" >> "$GITHUB_OUTPUT"
             echo "Core Rust API inputs changed; running cargo-semver-checks."
           else
@@ -812,6 +812,7 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           INTERNAL_EXCLUDES: ${{ steps.api-inputs.outputs.internal-excludes }}
+          RUSTUP_TOOLCHAIN: "1.97.1"
           CARGO_TARGET_DIR: semver-checks/target
         run: scripts/ci/report-core-api-compatibility.sh
 
