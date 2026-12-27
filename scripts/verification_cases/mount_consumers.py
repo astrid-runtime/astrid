@@ -7,6 +7,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "owner overwrite returns a journal offset outside the publication receipt",
+        Path("verification/hosted_owner_overwrite.rs"),
+        lambda source: replace_once(
+            source,
+            "Some(((commit, acknowledged_file, journal_offset), ack, sent, replay, admissions))",
+            "Some(((commit, acknowledged_file, 0), ack, sent, replay, admissions))",
+        ),
+    )
+    yield (
         "owner overwrite publication substitutes the previous file during completion",
         Path("verification/hosted_owner_overwrite.rs"),
         lambda source: replace_once(

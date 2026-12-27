@@ -283,6 +283,20 @@ where
             .map(|ack| ack.into_parts().0)
     }
 
+    /// Return the original journal offset paired with the commit outcome.
+    /// WAL-backed commits do not yet have a canonical journal offset.
+    pub(crate) fn commit_with_journal_offset(
+        &self,
+        transaction: RootTransaction<P>,
+    ) -> Result<(CommitOutcome, Option<u64>), DurableError> {
+        let (outcome, publication) = self.commit_inner(transaction, None)?.into_parts();
+        let offset = match publication {
+            Some(receipt::Publication::Journal(location)) => Some(location.offset),
+            Some(receipt::Publication::Wal(_)) | None => None,
+        };
+        Ok((outcome, offset))
+    }
+
     pub(crate) fn commit_observed(
         &self,
         transaction: RootTransaction<P>,

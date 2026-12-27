@@ -477,7 +477,18 @@ fn execute_prepared_filesystem(
         },
         Backend::Filesystem(LeaseTarget::OwnerRoot(owner), operation) => {
             let filesystem = AstridFilesystem::new(store.content(), owner.into());
-            execute_blocking(&filesystem, operation)
+            super::filesystem::execute_blocking_with_write_receipt(
+                &filesystem,
+                operation,
+                |root, offset| {
+                    #[cfg(test)]
+                    {
+                        *destination.lease.overwrite_receipt.lock().unwrap() = Some((root, offset));
+                    }
+                    #[cfg(not(test))]
+                    let _ = (root, offset);
+                },
+            )
         },
         Backend::Filesystem(LeaseTarget::WorkspaceBranch(owner, workspace), operation) => {
             let branches = WorkspaceBranchStore::new(store.content());

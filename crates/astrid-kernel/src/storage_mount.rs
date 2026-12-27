@@ -218,6 +218,9 @@ pub(crate) struct StorageMountLeaseState {
     mutation_test_gate: std::sync::Mutex<Option<Arc<WorkerTestGate>>>,
     #[cfg(test)]
     effect_test_gate: std::sync::Mutex<Option<Arc<WorkerTestGate>>>,
+    #[cfg(test)]
+    overwrite_receipt:
+        std::sync::Mutex<Option<(astrid_storage::storage_model::RootState, Option<u64>)>>,
 }
 
 struct InFlightMutation {
@@ -439,6 +442,8 @@ async fn issue_bound_lease(
         mutation_test_gate: std::sync::Mutex::new(None),
         #[cfg(test)]
         effect_test_gate: std::sync::Mutex::new(None),
+        #[cfg(test)]
+        overwrite_receipt: std::sync::Mutex::new(None),
     });
 
     #[cfg(any(unix, windows))]

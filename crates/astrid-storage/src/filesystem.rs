@@ -641,16 +641,32 @@ where
         expected: ObjectId,
         source: R,
     ) -> Result<RootState, FilesystemError> {
+        self.replace_streaming_with_journal_offset(path, expected, source)
+            .map(|(published, _)| published.principal_root())
+    }
+
+    /// Replace the held file and return the storage publication with its journal offset.
+    ///
+    /// # Errors
+    /// Returns a path, source, concurrent-change, quota, or storage error.
+    pub fn replace_streaming_with_journal_offset<R: Read>(
+        &self,
+        path: &FilesystemPath,
+        expected: ObjectId,
+        source: R,
+    ) -> Result<(crate::ContentWriteOutcome, Option<u64>), FilesystemError> {
         self.require_parent(path)?;
         if self.directory_exists(path)? {
             return Err(FilesystemError::IsDirectory(path.clone()));
         }
-        let published = self
-            .content
-            .replace_streaming(&self.owner, &path.file_name()?, expected, source)?
-            .principal_root();
-        self.remember_directory_at(&path.parent(), published);
-        Ok(published)
+        let (published, offset) = self.content.replace_streaming_with_journal_offset(
+            &self.owner,
+            &path.file_name()?,
+            expected,
+            source,
+        )?;
+        self.remember_directory_at(&path.parent(), published.principal_root());
+        Ok((published, offset))
     }
 
     /// Attempt append against the exact previously opened file and return its root.

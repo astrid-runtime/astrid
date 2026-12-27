@@ -224,7 +224,8 @@ async fn acknowledge_owner_overwrite_and_revoke(
     lease: &StorageMountLeaseV1,
 ) {
     let store = kernel.principal_store.as_ref().unwrap();
-    let position = store.root_journal_end_for_test().unwrap();
+    let before = store.root_journal_end_for_test().unwrap();
+    let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
     let (owner, previous, prior_file) = owner_file_state(kernel);
     let length = u64::try_from(OVERWRITTEN_BYTES.len()).unwrap();
     let overwrite = || StorageFilesystemOperationV1::Write {
@@ -236,7 +237,11 @@ async fn acknowledge_owner_overwrite_and_revoke(
         callback(lease, &lease.lease_token, overwrite()).await,
         StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Written(length))
     );
+    let (receipt_root, position) = state.overwrite_receipt.lock().unwrap().take().unwrap();
+    let position = position.expect("journal-backed write has a canonical offset");
+    assert_eq!(position, before);
     let (_, acknowledged, acknowledged_file) = owner_file_state(kernel);
+    assert_eq!(receipt_root, acknowledged);
     assert_ne!(acknowledged_file, prior_file);
     assert_ne!(acknowledged, previous);
     assert!(
@@ -253,6 +258,10 @@ async fn acknowledge_owner_overwrite_and_revoke(
     assert_eq!(
         owner_file_state(kernel),
         (owner, acknowledged, acknowledged_file)
+    );
+    assert_eq!(
+        state.overwrite_receipt.lock().unwrap().take(),
+        Some((acknowledged, None))
     );
     assert_eq!(store.root_journal_end_for_test().unwrap(), acknowledged_end);
     std::fs::write(
@@ -271,7 +280,6 @@ async fn acknowledge_owner_overwrite_and_revoke(
     )
     .unwrap();
     std::fs::write(root.join("acknowledged-file"), acknowledged_file.as_bytes()).unwrap();
-    let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
     assert!(state.dirty.load(Ordering::Acquire));
     seed_operator(kernel).await;
     save_and_revoke_mount(kernel, root, false, lease).await;

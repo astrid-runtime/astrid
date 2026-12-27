@@ -14,7 +14,7 @@ pub(super) fn replace(
     new_length: u64,
     offset: u64,
     data: &[u8],
-) -> Result<astrid_storage::storage_model::RootState, FilesystemError> {
+) -> Result<(astrid_storage::storage_model::RootState, Option<u64>), FilesystemError> {
     let old_length = original.logical_bytes();
     // Gaps are currently materialized, not sparse. Bound generated zeros by the
     // per-callback byte budget: a tiny resize must not hold the shared mutation
@@ -26,7 +26,7 @@ pub(super) fn replace(
         STORAGE_FILESYSTEM_MAX_IO_BYTES,
         || FilesystemError::InvalidPath(path.as_str().to_owned()),
         |&(path, expected), old_length, new_length, offset, data| {
-            filesystem.replace_streaming(
+            filesystem.replace_streaming_with_journal_offset(
                 path,
                 expected,
                 Replacement {

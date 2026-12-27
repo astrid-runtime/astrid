@@ -289,6 +289,17 @@ where
         expected_file: ObjectId,
         source: R,
     ) -> Result<ContentWriteOutcome, PrincipalContentError> {
+        self.replace_streaming_with_journal_offset(principal, name, expected_file, source)
+            .map(|(outcome, _)| outcome)
+    }
+
+    pub(crate) fn replace_streaming_with_journal_offset<R: Read>(
+        &self,
+        principal: &P,
+        name: &ContentName,
+        expected_file: ObjectId,
+        source: R,
+    ) -> Result<(ContentWriteOutcome, Option<u64>), PrincipalContentError> {
         let profile = ChunkingProfile::ASTRID_V1;
         let (verified, records) =
             if let Some((bound, limit)) = self.quota_staging_bound(principal)? {
@@ -296,7 +307,13 @@ where
             } else {
                 self.stage_deferred(source, profile)?
             };
-        self.publish_deferred_expected(principal, name, verified, &records, Some(expected_file))
+        self.publish_deferred_with_journal_offset(
+            principal,
+            name,
+            verified,
+            &records,
+            Some(expected_file),
+        )
     }
 
     pub(crate) fn stage_streaming<R: Read>(
@@ -426,6 +443,24 @@ where
         staged_records: &[ObjectRecord],
         expected_file: Option<ObjectId>,
     ) -> Result<ContentWriteOutcome, PrincipalContentError> {
+        self.publish_deferred_with_journal_offset(
+            principal,
+            name,
+            verified,
+            staged_records,
+            expected_file,
+        )
+        .map(|(outcome, _)| outcome)
+    }
+
+    fn publish_deferred_with_journal_offset(
+        &self,
+        principal: &P,
+        name: &ContentName,
+        verified: VerifiedContent,
+        staged_records: &[ObjectRecord],
+        expected_file: Option<ObjectId>,
+    ) -> Result<(ContentWriteOutcome, Option<u64>), PrincipalContentError> {
         let descriptor = verified.descriptor();
         loop {
             let epoch = self.validated_kv.memo_epoch();
@@ -449,7 +484,7 @@ where
                     )
                 })?;
                 self.mark_verified(principal, verified);
-                return Ok(ContentWriteOutcome::new(descriptor, root, 0));
+                return Ok((ContentWriteOutcome::new(descriptor, root, 0), None));
             }
             let mutation = insert(
                 header.catalog,
@@ -473,15 +508,25 @@ where
             }
             let transaction =
                 self.encode_transaction(principal.clone(), header.clone(), None, records)?;
-            match self.engine.commit_root(transaction) {
-                Ok(outcome) => {
+            let publication = if expected_file.is_some() {
+                self.engine.commit_root_with_journal_offset(transaction)
+            } else {
+                self.engine
+                    .commit_root(transaction)
+                    .map(|outcome| (outcome, None))
+            };
+            match publication {
+                Ok((outcome, offset)) => {
                     return Ok(commit_candidate::complete_catalog_publication(
                         outcome,
                         descriptor,
                         |root, objects_inserted, descriptor| {
                             self.finish_catalog_commit(principal, header, root, epoch);
                             self.mark_verified(principal, verified);
-                            ContentWriteOutcome::new(descriptor, root, objects_inserted)
+                            (
+                                ContentWriteOutcome::new(descriptor, root, objects_inserted),
+                                offset,
+                            )
                         },
                     ));
                 },

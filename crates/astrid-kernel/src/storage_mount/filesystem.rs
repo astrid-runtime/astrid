@@ -65,6 +65,15 @@ pub(super) trait CallbackFilesystem {
         expected: ObjectId,
         source: impl Read,
     ) -> Result<RootState, FilesystemError>;
+    fn replace_streaming_with_journal_offset(
+        &self,
+        path: &FilesystemPath,
+        expected: ObjectId,
+        source: impl Read,
+    ) -> Result<(RootState, Option<u64>), FilesystemError> {
+        self.replace_streaming(path, expected, source)
+            .map(|root| (root, None))
+    }
     fn create_dir(&self, path: &FilesystemPath) -> Result<(), FilesystemError>;
     fn remove(&self, path: &FilesystemPath) -> Result<(), FilesystemError>;
     fn rename(
@@ -125,6 +134,16 @@ where
         source: impl Read,
     ) -> Result<RootState, FilesystemError> {
         AstridFilesystem::replace_streaming(self, path, expected, source)
+    }
+
+    fn replace_streaming_with_journal_offset(
+        &self,
+        path: &FilesystemPath,
+        expected: ObjectId,
+        source: impl Read,
+    ) -> Result<(RootState, Option<u64>), FilesystemError> {
+        AstridFilesystem::replace_streaming_with_journal_offset(self, path, expected, source)
+            .map(|(published, offset)| (published.principal_root(), offset))
     }
 
     fn create_dir(&self, path: &FilesystemPath) -> Result<(), FilesystemError> {
@@ -396,6 +415,14 @@ pub(super) fn execute_blocking(
     filesystem: &impl CallbackFilesystem,
     operation: StorageFilesystemOperationV1,
 ) -> Result<StorageFilesystemSuccessV1, FilesystemError> {
+    execute_blocking_with_write_receipt(filesystem, operation, |_, _| {})
+}
+
+pub(super) fn execute_blocking_with_write_receipt(
+    filesystem: &impl CallbackFilesystem,
+    operation: StorageFilesystemOperationV1,
+    observe_write: impl FnOnce(RootState, Option<u64>),
+) -> Result<StorageFilesystemSuccessV1, FilesystemError> {
     match operation {
         StorageFilesystemOperationV1::VolumeInfo => Err(FilesystemError::Staging(
             "volume info requires the hosted backing store".to_owned(),
@@ -431,7 +458,7 @@ pub(super) fn execute_blocking(
             .map(StorageFilesystemSuccessV1::Data)
         },
         StorageFilesystemOperationV1::Write { path, offset, data } => {
-            write_range(filesystem, path, offset, &data)
+            write_range(filesystem, path, offset, &data, observe_write)
         },
         StorageFilesystemOperationV1::SetLength { path, length } => {
             if length > i64::MAX as u64 {
@@ -486,6 +513,7 @@ fn write_range(
     path: String,
     offset: u64,
     data: &[u8],
+    observe_write: impl FnOnce(RootState, Option<u64>),
 ) -> Result<StorageFilesystemSuccessV1, FilesystemError> {
     let data_length = u64::try_from(data.len()).unwrap_or(u64::MAX);
     if data_length > STORAGE_FILESYSTEM_MAX_IO_BYTES {
@@ -512,7 +540,10 @@ fn write_range(
     super::lease_authority::callback::acknowledge_write(
         range::replace(filesystem, &path, &original, updated_length, offset, data),
         updated_length,
-        |_, length| StorageFilesystemSuccessV1::Written(length),
+        |(root, journal_offset), length| {
+            observe_write(root, journal_offset);
+            StorageFilesystemSuccessV1::Written(length)
+        },
     )
 }
 

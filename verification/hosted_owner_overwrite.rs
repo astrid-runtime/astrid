@@ -74,9 +74,9 @@ pub(super) fn owner_overwrite_stream(
 
 spec fn write_publication<Publish>(
     publish: Publish, issued: (u64,u64), operation: StorageFilesystemOperationV1,
-    held: crate::ObjectId, original: Seq<u8>, extent: u64, commit: CommitOutcome, file: crate::ObjectId,
+    held: crate::ObjectId, original: Seq<u8>, extent: u64, commit: CommitOutcome, file: crate::ObjectId, journal_offset: u64,
 ) -> bool
-    where Publish: FnOnce(&(u64,u64,String,crate::ObjectId),u64,u64,u64,&[u8]) -> Result<(CommitOutcome,crate::ObjectId),u8>,
+    where Publish: FnOnce(&(u64,u64,String,crate::ObjectId),u64,u64,u64,&[u8]) -> Result<(CommitOutcome,crate::ObjectId,u64),u8>,
 {
     match operation {
         StorageFilesystemOperationV1::Write { path, offset, data } =>
@@ -84,7 +84,7 @@ spec fn write_publication<Publish>(
                 && extent == bytes@.len()
                 && #[trigger] publish.ensures((
                     &(issued.0, issued.1, path, held), original.len() as u64, extent, offset, bytes,
-                ), Ok((commit, file))),
+                ), Ok((commit, file, journal_offset))),
         _ => false,
     }
 }
@@ -232,10 +232,10 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
     connections: &crate::runtime_work_state::State,
     caller: [u8; 32],
     restart: OwnerRestart<'_>,
-) -> (out: Option<((CommitOutcome,crate::ObjectId),(u64,u64,crate::RootState,u64),Ghost<Seq<u8>>,
+) -> (out: Option<((CommitOutcome,crate::ObjectId,u64),(u64,u64,crate::RootState,u64),Ghost<Seq<u8>>,
     Option<crate::root_transition::Replay>,Option<(RestartAdmission,RestartAdmission)>)>)
     where Publish: FnOnce(&(u64, u64, String, crate::ObjectId), u64, u64, u64, &[u8])
-        -> Result<(CommitOutcome, crate::ObjectId), u8>,
+        -> Result<(CommitOutcome, crate::ObjectId, u64), u8>,
         R: crate::frame_repair::FrameReader,
         H: Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
         Decode: FnOnce(&[u8])->Option<u64>, Encode: FnOnce(&u64)->Vec<u8>,
@@ -268,9 +268,9 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
             && #[trigger] hash.ensures((crate::arena_frame::ROOT_MAGIC,journal.payload@.len() as u64,a),d)
             && #[trigger] hash.ensures((crate::arena_frame::ROOT_MAGIC,journal.payload@.len() as u64,b),e)
             ==> d == e,
-        forall|target: &(u64,u64,String,crate::ObjectId), old: u64, extent: u64, at: u64, bytes: &[u8], receipt: CommitOutcome, file: crate::ObjectId|
-            #[trigger] publish.ensures((target, old, extent, at, bytes), Ok((receipt, file)))
-                ==> receipt == journal.outcome,
+        forall|target: &(u64,u64,String,crate::ObjectId), old: u64, extent: u64, at: u64, bytes: &[u8], receipt: CommitOutcome, file: crate::ObjectId, position: u64|
+            #[trigger] publish.ensures((target, old, extent, at, bytes), Ok((receipt, file, position)))
+                ==> receipt == journal.outcome && position == journal.offset,
         operation.canonical_paths(), !operation.publication_mutation(),
         vstd::std_specs::btree::btree_map_inv(&recovered.roots),
         vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
@@ -289,18 +289,18 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
                 )),
     ensures
         (delivery.0 || !delivery.1 || gate.parts().0) ==> out.is_none(),
-        out matches Some(((commit, _), ack, sent, _, _)) ==>
+        out matches Some(((commit, _, journal_offset), ack, sent, _, _)) ==>
             ack.0 == issued.parts().0 && ack.1 == request
-            && sent@ == prefix@ + body@ && ack.2 == commit.binding().0 && commit == journal.outcome,
+            && sent@ == prefix@ + body@ && ack.2 == commit.binding().0 && commit == journal.outcome && journal_offset == journal.offset,
         out.is_some() ==> catalog_file_at_publication == Some(held)
             && live && writable && token == expected && live_after_wait
             && guard == Some(issued.parts().2)
             && retained == Some(issued.parts().0) && fresh == Some(issued.parts().0),
-        out matches Some(((commit, file), ack, _, _, _)) ==> write_publication(
+        out matches Some(((commit, file, journal_offset), ack, _, _, _)) ==> write_publication(
             publish, (issued.parts().1.0->OwnerRoot_0->Principal_0, issued.parts().2),
-            operation, held, original@, ack.3, commit, file,
+            operation, held, original@, ack.3, commit, file, journal_offset,
         ),
-        out matches Some(((commit, _), _, _, replay, _)) ==> {
+        out matches Some(((commit, _, _), _, _, replay, _)) ==> {
             let owner = issued.parts().1.0->OwnerRoot_0->Principal_0;
             let root = if recovered.history@.contains_key(owner) {
                 Some(recovered.history@[owner].0)
@@ -313,7 +313,7 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
                 &&& (decision is Conflict) == (root != Some(predecessor) && root != Some(commit.binding().0))
             }
         },
-        out matches Some(((_, acknowledged_file), _, _, replay, admissions)) ==> {
+        out matches Some(((_, acknowledged_file, _), _, _, replay, admissions)) ==> {
             &&& admissions.is_some() == (retirement.parts() == (true, 0usize)
                 && connections.parts() == (true, 0usize)
                 && caller@ == issued.parts().1.1@
@@ -358,7 +358,7 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
     let selected = (owner, backing, path, held);
     let data_ref = data.as_slice();
     let publish_stream = |target: &(u64,u64,String,crate::ObjectId), prior: u64, extent: u64, at: u64, patch: &[u8]|
-            -> (result: Result<(CommitOutcome, crate::ObjectId), u8>)
+            -> (result: Result<(CommitOutcome, crate::ObjectId, u64), u8>)
             requires *target == selected, prior == old, extent == length, at == offset, patch@ == data@,
                 at as int + patch@.len() <= usize::MAX,
             ensures exists|bytes: &[u8]|
@@ -378,7 +378,7 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
         &selected, (old, length, offset), data_ref, budget,
         || -> (error: u8) ensures error == 1 { 1 }, publish_stream,
     );
-    let (commit, file) = publication.ok()?;
+    let (commit, file, journal_offset) = publication.ok()?;
     let (published_root, acknowledged_file) = crate::commit_candidate::complete_catalog_publication(
         commit, file,
         |root: crate::RootState, _: u64, selected: crate::ObjectId| -> (receipt: (crate::RootState, crate::ObjectId))
@@ -387,11 +387,11 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
     );
     assert(published_root == commit.binding().0 && acknowledged_file == file);
     proof {
-        assert(publish_stream.ensures((&selected, old, length, offset, data_ref), Ok((commit, acknowledged_file))));
+        assert(publish_stream.ensures((&selected, old, length, offset, data_ref), Ok((commit, acknowledged_file, journal_offset))));
         assert(exists|bytes: &[u8]|
             bytes@ == overwrite_bytes(original@, data@, offset as int)
             && length == bytes@.len()
-            && #[trigger] publish.ensures((&selected, old, length, offset, bytes), Ok((commit, acknowledged_file))));
+            && #[trigger] publish.ensures((&selected, old, length, offset, bytes), Ok((commit, acknowledged_file, journal_offset))));
     }
     let (ack, sent) = crate::hosted_mount_reply::flush_committed_mount_reply(
         gate, lease, request, (request, Ok(commit)), request,
@@ -408,13 +408,13 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
     proof {
         let bytes = choose|bytes: &[u8]|
             bytes@ == overwrite_bytes(original@, data@, offset as int) && length == bytes@.len()
-            && #[trigger] publish.ensures((&selected, old, length, offset, bytes), Ok((commit, acknowledged_file)));
+            && #[trigger] publish.ensures((&selected, old, length, offset, bytes), Ok((commit, acknowledged_file, journal_offset)));
         assert(old == original@.len());
-        assert(commit == journal.outcome);
-        assert(publish.ensures((&selected, old, length, offset, bytes), Ok((commit, acknowledged_file))));
+        assert(commit == journal.outcome && journal_offset == journal.offset);
+        assert(publish.ensures((&selected, old, length, offset, bytes), Ok((commit, acknowledged_file, journal_offset))));
         assert(write_publication(
             publish, (issued.parts().1.0->OwnerRoot_0->Principal_0, issued.parts().2),
-            operation, held, original@, ack.3, commit, acknowledged_file,
+            operation, held, original@, ack.3, commit, acknowledged_file, journal_offset,
         ));
     }
     let record = reread_owner_publication(
@@ -443,7 +443,7 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
     } else {
         None
     };
-    Some(((commit, acknowledged_file), ack, sent, replay, admissions))
+    Some(((commit, acknowledged_file, journal_offset), ack, sent, replay, admissions))
 }
 
 /// Use the same retired allocation for the retirement receipt and the cold admission test.
