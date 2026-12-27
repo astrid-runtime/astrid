@@ -523,22 +523,31 @@ fn acknowledge_identical_owner_overwrite(
     root: Option<crate::RootState>,
     held: crate::ObjectId, current: Option<crate::ObjectId>, staged: crate::ObjectId,
     length: u64,
-) -> (out: Option<(crate::RootState, u64)>)
+    owner: u64, recovered: &crate::hosted_recovered_roots::Loaded<u64>,
+) -> (out: Option<(crate::RootState, u64, bool)>)
+    requires vstd::std_specs::btree::btree_map_inv(&recovered.roots),
+        vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
     ensures out == if current == Some(held) && staged == held {
         match root {
-            Some(root) => Some((root, length)),
+            Some(root) => Some((root, length, recovered.roots@.get(owner) == Some(root))),
             None => None,
         }
     } else { None },
 {
     let expected = crate::commit_candidate::catalog_write_root(root, Some(held), current).ok()?;
     let retained = crate::commit_candidate::retained_identical_file_root(expected, current, staged)??;
-    storage_callback::acknowledge_write(
+    let (root, written) = storage_callback::acknowledge_write(
         Ok::<_, ()>(retained), length,
         |root: crate::RootState, length: u64| -> (reply: (crate::RootState, u64))
             ensures reply == (root, length)
         { (root, length) },
-    ).ok()
+    ).ok()?;
+    let recovered_root = recovered.roots.get(&owner).copied();
+    let retained_after_boot = match recovered_root {
+        Some(recovered_root) => root.same(recovered_root),
+        None => false,
+    };
+    Some((root, written, retained_after_boot))
 }
 
 /// Model the cancellation that happens after the worker acquired the write

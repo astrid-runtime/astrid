@@ -7,6 +7,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "identical owner overwrite treats any recovered root as its acknowledgement",
+        Path("verification/hosted_owner_overwrite.rs"),
+        lambda source: replace_once(
+            source,
+            "Some(recovered_root) => root.same(recovered_root),",
+            "Some(recovered_root) => recovered_root.same(recovered_root),",
+        ),
+    )
+    yield (
         "identical owner overwrite reuses the root for a different staged file",
         Path("verification/hosted_owner_overwrite.rs"),
         lambda source: replace_once(
