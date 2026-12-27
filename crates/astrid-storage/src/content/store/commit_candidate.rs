@@ -86,13 +86,22 @@ pub(super) fn catalog_write_root(
     Ok(root)
 }
 
+pub(super) enum IdenticalFile {
+    Changed,
+    Retained(Option<RootState>),
+}
+
 /// An identical staged file can reuse only the root of its existing entry.
 pub(super) fn retained_identical_file_root(
     root: Option<RootState>, previous: Option<ObjectId>, staged: ObjectId,
-) -> (retained: Option<Option<RootState>>)
-    ensures retained == if previous == Some(staged) { Some(root) } else { None },
+) -> (retained: IdenticalFile)
+    ensures retained == if previous == Some(staged) { IdenticalFile::Retained(root) } else { IdenticalFile::Changed },
 {
-    if RootState::matches_entry(Some(staged), previous) { Some(root) } else { None }
+    if RootState::matches_entry(Some(staged), previous) {
+        IdenticalFile::Retained(root)
+    } else {
+        IdenticalFile::Changed
+    }
 }
 
 /// Complete the catalog write with the file selected by the committed descriptor.

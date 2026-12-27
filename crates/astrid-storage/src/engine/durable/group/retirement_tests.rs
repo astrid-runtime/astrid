@@ -47,6 +47,26 @@ fn wal_descriptor_stays_with_the_delivered_commit_outcome() {
 }
 
 #[test]
+fn wal_commit_has_no_canonical_journal_offset() {
+    use super::super::tests::{TestIdentity, Utf8Codec, limits};
+    use super::super::{DurableEngine, group_tests::wal_policy};
+
+    let directory = tempfile::tempdir().unwrap();
+    let engine = DurableEngine::open_with_policy(
+        directory.path(),
+        TestIdentity,
+        Utf8Codec,
+        limits(),
+        wal_policy(),
+    )
+    .unwrap();
+    let (commit, transaction) = transaction("agent", None, b"wal publication");
+    let (outcome, offset) = engine.commit_with_journal_offset(transaction).unwrap();
+    assert_eq!(outcome.root().commit, commit);
+    assert_eq!(offset, None);
+}
+
+#[test]
 fn root_journal_receipts_match_the_recovered_owner_offsets() {
     use super::super::tests::{TestIdentity, Utf8Codec, limits};
     use super::super::{File, PersistentObjectIdentity, ROOT_FILE, recover_root_history};
@@ -58,12 +78,10 @@ fn root_journal_receipts_match_the_recovered_owner_offsets() {
     for principal in ["alice", "bob", "alice"] {
         let prior = expected.get(principal).map(|&(root, _)| root);
         let (commit, transaction) = transaction(principal, prior, principal.as_bytes());
-        let (outcome, publication) = engine.commit_inner(transaction, None).unwrap().into_parts();
+        let (outcome, offset) = engine.commit_with_journal_offset(transaction).unwrap();
         assert_eq!(outcome.root().commit, commit);
-        let Some(super::receipt::Publication::Journal(frame)) = publication else {
-            panic!("expected root journal provenance");
-        };
-        expected.insert(principal.to_owned(), (outcome.root(), frame.offset));
+        let offset = offset.expect("journal commit preserves its canonical frame offset");
+        expected.insert(principal.to_owned(), (outcome.root(), offset));
     }
     engine.close().unwrap();
     let journal = std::fs::OpenOptions::new()

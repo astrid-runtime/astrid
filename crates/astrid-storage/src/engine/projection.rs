@@ -552,7 +552,7 @@ pub trait PrincipalProjectionEngine<P>: Send + Sync {
     /// Publish a root and retain its original journal offset when available.
     ///
     /// # Errors
-    /// Returns the same model or engine failure as [Self::commit_root].
+    /// Returns the same model or engine failure as [`Self::commit_root`].
     fn commit_root_with_journal_offset(
         &self,
         transaction: RootTransaction<P>,

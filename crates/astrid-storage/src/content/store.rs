@@ -472,11 +472,13 @@ where
                 previous.map(|entry| entry.file),
             )
             .map_err(|_| PrincipalContentError::BatchPreconditionFailed)?;
-            if let Some(root) = commit_candidate::retained_identical_file_root(
-                header.root,
-                previous.map(|entry| entry.file),
-                descriptor.file(),
-            ) {
+            if let commit_candidate::IdenticalFile::Retained(root) =
+                commit_candidate::retained_identical_file_root(
+                    header.root,
+                    previous.map(|entry| entry.file),
+                    descriptor.file(),
+                )
+            {
                 let root = root.ok_or_else(|| {
                     invalid(
                         descriptor.file(),

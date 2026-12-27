@@ -607,7 +607,9 @@ fn acknowledge_identical_owner_overwrite(
     } else { None },
 {
     let expected = crate::commit_candidate::catalog_write_root(root, Some(held), current).ok()?;
-    let retained = crate::commit_candidate::retained_identical_file_root(expected, current, staged)??;
+    let crate::commit_candidate::IdenticalFile::Retained(Some(retained)) =
+        crate::commit_candidate::retained_identical_file_root(expected, current, staged)
+    else { return None; };
     let (root, written) = storage_callback::acknowledge_write(
         Ok::<_, ()>(retained), length,
         |root: crate::RootState, length: u64| -> (reply: (crate::RootState, u64))
