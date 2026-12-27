@@ -20,7 +20,7 @@ def consumer_defects():
         Path("verification/hosted_owner_overwrite.rs"),
         lambda source: replace_once(
             source,
-            "Some(((commit, acknowledged_file, journal_offset), ack, sent, replay, admissions))",
+            "Some(((commit, acknowledged_file, completed_offset), ack, sent, replay, admissions))",
             "Some(((commit, acknowledged_file, 0), ack, sent, replay, admissions))",
         ),
     )
@@ -29,8 +29,8 @@ def consumer_defects():
         Path("verification/hosted_owner_overwrite.rs"),
         lambda source: replace_once(
             source,
-            "commit, file,\n        |root: crate::RootState,",
-            "commit, held,\n        |root: crate::RootState,",
+            "commit, (file, journal_offset),\n            |root: crate::RootState,",
+            "commit, (held, journal_offset),\n            |root: crate::RootState,",
         ),
     )
     yield (

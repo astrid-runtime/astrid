@@ -519,8 +519,8 @@ where
                 Ok((outcome, offset)) => {
                     return Ok(commit_candidate::complete_catalog_publication(
                         outcome,
-                        descriptor,
-                        |root, objects_inserted, descriptor| {
+                        (descriptor, offset),
+                        |root, objects_inserted, (descriptor, offset)| {
                             self.finish_catalog_commit(principal, header, root, epoch);
                             self.mark_verified(principal, verified);
                             (

@@ -379,13 +379,16 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
         || -> (error: u8) ensures error == 1 { 1 }, publish_stream,
     );
     let (commit, file, journal_offset) = publication.ok()?;
-    let (published_root, acknowledged_file) = crate::commit_candidate::complete_catalog_publication(
-        commit, file,
-        |root: crate::RootState, _: u64, selected: crate::ObjectId| -> (receipt: (crate::RootState, crate::ObjectId))
-            ensures receipt == (root, selected)
-        { (root, selected) },
-    );
+    let (published_root, (acknowledged_file, completed_offset)) =
+        crate::commit_candidate::complete_catalog_publication(
+            commit, (file, journal_offset),
+            |root: crate::RootState, _: u64, selected: (crate::ObjectId, u64)|
+                -> (receipt: (crate::RootState, (crate::ObjectId, u64)))
+                ensures receipt == (root, selected)
+            { (root, selected) },
+        );
     assert(published_root == commit.binding().0 && acknowledged_file == file);
+    assert(completed_offset == journal_offset);
     proof {
         assert(publish_stream.ensures((&selected, old, length, offset, data_ref), Ok((commit, acknowledged_file, journal_offset))));
         assert(exists|bytes: &[u8]|
@@ -443,7 +446,7 @@ fn selected_owner_write_publication<Publish,R,H,Decode,Encode>(
     } else {
         None
     };
-    Some(((commit, acknowledged_file, journal_offset), ack, sent, replay, admissions))
+    Some(((commit, acknowledged_file, completed_offset), ack, sent, replay, admissions))
 }
 
 /// Use the same retired allocation for the retirement receipt and the cold admission test.
