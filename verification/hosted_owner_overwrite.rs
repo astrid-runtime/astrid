@@ -129,11 +129,11 @@ spec fn selected_journal_receipt<W>(receipt: GroupedWrite<W>, commit: CommitOutc
 }
 
 /// Publish through the same checked selection for a live or cancelled waiter.
-fn publish_owner_overwrite<Publish,W>(
+fn publish_owner_overwrite<Publish,T>(
     selected: &(u64,u64,String,crate::ObjectId),
     original: &[u8], patch: &[u8], offset: u64, length: u64, budget: u64, publish: Publish,
-) -> (out: Result<GroupedWrite<W>,u8>)
-    where Publish: FnOnce(&(u64,u64,String,crate::ObjectId),u64,u64,u64,&[u8]) -> Result<GroupedWrite<W>,u8>,
+) -> (out: Result<T,u8>)
+    where Publish: FnOnce(&(u64,u64,String,crate::ObjectId),u64,u64,u64,&[u8]) -> Result<T,u8>,
     requires
         offset < original@.len(), patch@.len() > 0,
         offset as int + patch@.len() <= usize::MAX,
@@ -694,7 +694,7 @@ fn acknowledge_identical_owner_overwrite(
 /// Model the cancellation that happens after the worker acquired the write
 /// permit. The worker completes the selected overwrite even if its waiter is
 /// gone. Its result is internal and no callback reply is constructed here.
-fn cancelled_owner_write_publication<Publish,W>(
+fn cancelled_owner_write_publication<Publish,T: Copy>(
     Ghost(issued): Ghost<Destinations<u64, OwnerScope, u64>>,
     issued_lease: u64, requester: [u8; 32], write: &(u64, u64, String, crate::ObjectId),
     original: &[u8], patch: &[u8], offset: usize, predecessor: crate::RootState, catalog_file: Option<crate::ObjectId>,
@@ -702,9 +702,9 @@ fn cancelled_owner_write_publication<Publish,W>(
     connections: &mut crate::runtime_work_state::State,
     peer_callbacks: usize, peer_connections: usize,
     publish: Publish, restart: &OwnerRestart<'_>, caller: [u8; 32],
-) -> (out: (Result<(CommitOutcome,crate::ObjectId,u64),u8>, Option<u128>))
+) -> (out: (Result<T,u8>, Option<u128>))
     where Publish: FnOnce(&(u64, u64, String, crate::ObjectId), u64, u64, u64, &[u8])
-        -> Result<GroupedWrite<W>,u8>,
+        -> Result<T,u8>,
     requires issued.parts().1.0 is OwnerRoot,
         issued.parts().1.0->OwnerRoot_0 is Principal,
         issued_lease == issued.parts().0,
@@ -729,10 +729,9 @@ fn cancelled_owner_write_publication<Publish,W>(
         out.1 == if caller@ == issued.parts().1.1@ && restart.listener_and_registry_retired(issued_lease) {
             Some(restart.retired)
         } else { None },
-        out.0 matches Ok((commit,file,position)) ==> catalog_file == Some(write.3)
-            && exists|bytes:&[u8],published:GroupedWrite<W>|
+        out.0 matches Ok(published) ==> catalog_file == Some(write.3)
+            && exists|bytes:&[u8]|
                 bytes@ == overwrite_bytes(original@, patch@, offset as int)
-                && selected_journal_receipt(published, commit, file, position)
                 && #[trigger] publish.ensures((write, original.len() as u64, bytes.len() as u64, offset as u64, bytes), Ok(published)),
 {
     let selected = crate::storage_lease_requester::select_management_lease(
@@ -741,12 +740,11 @@ fn cancelled_owner_write_publication<Publish,W>(
     );
     assert(selected == Some(restart.retired));
     let effect = |allocation:u64, target:&(u64,u64,String,crate::ObjectId), at:u64, data:&[u8]|
-        -> (result: Result<(CommitOutcome,crate::ObjectId,u64),u8>)
+        -> (result: Result<T,u8>)
         requires allocation == issued_lease, target == write, at == offset, data@ == patch@,
-        ensures result matches Ok((commit,file,position)) ==> catalog_file == Some(write.3)
-            && exists|bytes:&[u8],published:GroupedWrite<W>|
+        ensures result matches Ok(published) ==> catalog_file == Some(write.3)
+            && exists|bytes:&[u8]|
                 bytes@ == overwrite_bytes(original@, data@, at as int)
-                && selected_journal_receipt(published, commit, file, position)
                 && #[trigger] publish.ensures((target, original.len() as u64, bytes.len() as u64, at, bytes), Ok(published)),
     {
         let _ = allocation;
@@ -762,19 +760,19 @@ fn cancelled_owner_write_publication<Publish,W>(
             assert(bytes@.len() == length);
             assert(publish.requires((write, original.len() as u64, length, offset as u64, bytes)));
         }
-        let published = publish_owner_overwrite(target, original, data, at, length, data.len() as u64, publish)?;
-        let ghost raw = published;
-        let (grouped, file) = published;
-        let (commit, canonical_offset) = crate::group_receipt::journal_offset(grouped);
-        let position = canonical_offset.ok_or(3u8)?;
-        assert(selected_journal_receipt(raw, commit, file, position));
-        proof {
-            let bytes = choose|bytes:&[u8]| bytes@ == overwrite_bytes(original@, data@, at as int)
-                && bytes@.len() == length
-                && #[trigger] publish.ensures((target, original.len() as u64, length, at, bytes), Ok(raw));
-            assert(publish.ensures((target, original.len() as u64, bytes.len() as u64, at, bytes), Ok(raw)));
+        let result = publish_owner_overwrite(target, original, data, at, length, data.len() as u64, publish);
+        if let Ok(published) = result {
+            proof {
+                let bytes = choose|bytes:&[u8]| bytes@ == overwrite_bytes(original@, data@, at as int)
+                    && bytes@.len() == length
+                    && #[trigger] publish.ensures((target, original.len() as u64, length, at, bytes), Ok(published));
+                assert(exists|candidate:&[u8]| candidate@ == overwrite_bytes(original@, data@, at as int)
+                    && #[trigger] publish.ensures((target, original.len() as u64, candidate.len() as u64, at, candidate), Ok(published))) by {
+                    assert(publish.ensures((target, original.len() as u64, bytes.len() as u64, at, bytes), Ok(published)));
+                }
+            }
         }
-        Ok((commit,file,position))
+        result
     };
     let (outcome, callback_receipt, connection_receipt) = drain_cancelled_owner_write(
         callbacks, connections, peer_callbacks, peer_connections, issued_lease,

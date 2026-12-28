@@ -7,6 +7,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "cancelled owner restart opens a different journal offset",
+        Path("verification/hosted_cancelled_owner_restart.rs"),
+        lambda source: replace_once(
+            source,
+            "let mut reader = open(position, published.durable)?;",
+            "let mut reader = open(position ^ 1, published.durable)?;",
+        ),
+    )
+    yield (
         "cancelled owner restart polls the completed reply on an open gate",
         Path("verification/hosted_cancelled_owner_restart.rs"),
         lambda source: replace_once(

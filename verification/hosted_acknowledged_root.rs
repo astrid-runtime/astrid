@@ -4,6 +4,9 @@ use crate::{ObjectId, RootState, arena_frame, journal_history as history, journa
 use std::collections::BTreeMap;
 use vstd::{prelude::*,laws_cmp::{obeys_cmp,obeys_cmp_concrete_eq},pervasive::obeys_clone_eq,std_specs::btree::btree_map_inv};
 
+#[path = "hosted_owner_journal_publication.rs"]
+pub(crate) mod owner_publication;
+
 verus! {
 /// Decode a canonical transition directly from the recovered bytes. All
 /// expected fields used to establish the round trip are erased.
@@ -302,6 +305,7 @@ fn read_group_transition<'a,T:'a,F:Fn(&'a T)->&'a [u8],H:Fn([u8;8],u64,&[u8])->[
 pub(crate) fn select_body<'a>(body:&'a &'a [u8]) -> (out:&'a [u8]) ensures out==*body { *body }
 
 /// Model evidence for the journal-backed publication at its written offset.
+#[derive(Clone, Copy)]
 pub(crate) struct JournalCommit {
     pub(crate) outcome:crate::commit_outcome::CommitOutcome,
     pub(crate) offset:u64,
@@ -534,7 +538,7 @@ pub(crate) proof fn native_batch_frame<'a,H>(
 
 type JournalPublication = crate::group_receipt::Publication<arena_frame::ArenaLocation,()>;
 type JournalAck = crate::commit_outcome::Acknowledged<JournalPublication>;
-type AcceptedJournal<P,R,B> = crate::group_receipt::Accepted<PreparedRoot<P,RootState>,R,B>;
+pub(crate) type AcceptedJournal<P,R,B> = crate::group_receipt::Accepted<PreparedRoot<P,RootState>,R,B>;
 
 /// Release the frame coordinates to the same submitters that supplied the
 /// packed payloads, through the native descriptor pairing and receipt queue.

@@ -544,13 +544,32 @@ replacement state at captured cuts and requires the successor once
 acknowledgement is observed. This evidence depends on the recorded block
 ordering and the documented flush contract.
 
-The checked consumer uses native chunk selection and receipt projection. The
-read adapter must supply bytes from the held object, and the grouped publisher
-must bind its result to the catalog update and journal record. The checked
-journal reader relies on the authentic image supplied by recovery. Native
-work-gate observations, the rooted watermark lookup and the new requester
-policy enter as runtime observations. The identical-file theorem checks reuse of the
-previous catalog root and compares it with the recovered owner root.
+The cancelled-write proof starts publication at the transaction produced by
+`content/store/publication.rs::publish_deferred_with_journal_offset`. It
+checks the native `root_transition::select_update` CAS and the journal
+encoding of the resulting principal transition. The checked group frontier
+takes that payload through the batch append and durability barrier, pairs
+the resulting frame location with the same prepared submission, and uses
+`group_receipt::journal_offset` to obtain the physical offset. Those are the
+steps used by `PrincipalProjectionEngine::commit_root_with_journal_offset`
+and `engine/durable/group/mod.rs::publish_group_roots`. Cold restart seeks to
+that offset, checks and parses the frame, and ties the parsed root to the
+recovered owner table. Its proof does not take a separately supplied journal
+record or an equality between that record and the worker's result.
+
+The held-object read and staging adapters still supply the original file
+bytes and the staged catalog commit and file identity. The group adapter
+supplies the pending and writer views, accepted peers, and the sink which
+implements the native flush boundary. The cold I/O adapter supplies the same
+journal region with the durable prefix retained and the loaded root table
+for that image. Later entries can extend the prefix. The adapter does not
+supply a frame position independently of the receipt. Media durability,
+physical identity, and the relationship between the loaded table and native
+startup remain assumptions at this boundary. The acknowledged path still
+takes its named publication input. Native work-gate observations, the rooted
+watermark lookup and new requester policy enter as runtime observations.
+The identical-file theorem checks reuse of the previous catalog root and
+compares it with the recovered owner root.
 
 The system-owner mutation path binds the native edit to the original decoded
 operation before committing the logical change. The checked selector passes
