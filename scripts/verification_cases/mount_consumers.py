@@ -7,7 +7,7 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
-        "cancelled owner recovery substitutes the System row for the owner",
+        "cancelled owner recovery substitutes a different owner row",
         Path("verification/hosted_owner_journal_recovery.rs"),
         lambda source: replace_once(
             source,

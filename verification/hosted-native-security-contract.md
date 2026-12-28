@@ -578,8 +578,8 @@ A later valid write by the same owner requires its own trace argument.
 The acknowledged sibling still takes its named publication input.
 Native work gates and replacement authorization remain runtime observations.
 
-Wrong scanned offsets, wrong owner selection and substitution of the
-predecessor for the successor are mutation probes in
+Wrong scanned offsets, wrong owner selection, acceptance of a different
+successor and substitution of the held file are mutation probes in
 `scripts/verification_cases/mount_consumers.py`.
 
 The system-owner mutation path binds the native edit to the original decoded
