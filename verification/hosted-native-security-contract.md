@@ -565,6 +565,14 @@ owner table is constructed from this history. Replacement watermark lookup
 uses this same table. The consumer takes no supplied recovered owner table
 or adapter positioned at the receipt offset.
 
+The cold file reader follows the recovered owner commit into its principal
+state and owning content edge. Catalog lookup fetches retained arena records
+and preserves the decoded branch decisions for the requested name. The file
+descriptor selects its content tree, whose checked children are read in order
+and whose terminal payloads supply the recovered bytes. The restart consumer
+receives neither the recovered file identity nor its bytes as independent
+inputs. The source proof for this composition is under active validation.
+
 The held-object read and staging adapters still supply original bytes,
 staged catalog commit and file identity. Object admission preceding the
 root-only CAS remains outside this boundary. Pending writer views, peer

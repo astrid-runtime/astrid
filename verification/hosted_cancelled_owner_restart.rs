@@ -14,11 +14,13 @@ struct CancelledReplyObservations {
     cancelled: Option<Result<CommitOutcome, u64>>,
     after_drain: Option<(u64, u64, crate::RootState, u64)>,
     recovered: crate::hosted_recovered_roots::Loaded<u64>,
+    cold_file: Option<crate::ObjectId>,
+    cold_bytes: Vec<u8>,
 }
 
 /// Recover the internal result while preserving both reply refusal observations.
 #[verifier::spinoff_prover]
-fn restart_after_cancelled_owner_overwrite<Stage,S,R,M,A,H,Decode,Encode,MapError,Advance,Open,Identify,Project>(
+fn restart_after_cancelled_owner_overwrite<Stage,S,R,M,A,H,Decode,Encode,MapError,Advance,Open,Identify,Project,NameDecode>(
     request: u64, token: u64, expected: u64,
     issued: Destinations<u64, OwnerScope, u64>,
     operation: StorageFilesystemOperationV1,
@@ -36,7 +38,9 @@ fn restart_after_cancelled_owner_overwrite<Stage,S,R,M,A,H,Decode,Encode,MapErro
     arena: &A, index: &BTreeMap<crate::ObjectId,crate::ArenaLocation>,
     protected: u64, batch: u64, identify: Identify, project: Project,
     predecessor: crate::RootState, catalog_file: Option<crate::ObjectId>,
-    cold_file: Option<crate::ObjectId>, cold_bytes: &[u8],
+    cold_arena: &crate::read_admission::Reader<A>,
+    content_name: &crate::ContentName, content_version: crate::ObjectFormatVersion,
+    content_format: crate::indexed_frame::Format, name_decode: NameDecode,
     journal_name: &[u8], scheme: crate::root_wire::Scheme, journal_limit: u64, hash: H,
     decode: Decode, encode: Encode, caller: [u8; 32], restart: OwnerRestart<'_>,
 ) -> (out: Option<((CommitOutcome,crate::ObjectId,u64),u128,
@@ -51,9 +55,17 @@ fn restart_after_cancelled_owner_overwrite<Stage,S,R,M,A,H,Decode,Encode,MapErro
         Identify: Fn(&crate::ObjectRecord)->[u8;32]+Copy,
         Project: FnOnce(&BTreeMap<u64,(crate::RootState,u64)>)->BTreeMap<u64,crate::RootState>,
         R: crate::frame_repair::FrameReader,
+        NameDecode: Fn(&[u8])->Option<crate::ContentName>+Copy,
         H: Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
         Decode: Fn(&[u8])->Option<u64> + Copy, Encode: Fn(&u64)->Vec<u8> + Copy,
     requires
+        cold_arena.file.image() == arena.image(),
+        content_format.scheme == scheme,
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((content_format.magic,n,b)),
+        forall|b:&[u8]| #[trigger] name_decode.requires((b,)),
+        forall|b:&[u8],key:crate::ContentName| #[trigger] name_decode.ensures((b,),Some(key)) ==>
+            vstd::utf8::encode_utf8(key.spelling()) == b@,
+        operation matches StorageFilesystemOperationV1::Write {path,..} ==> content_name.spelling() == path@,
         issued.parts().1.0 is OwnerRoot,
         issued.parts().1.0->OwnerRoot_0 is Principal,
         operation.canonical_paths(), !operation.publication_mutation(),
@@ -118,6 +130,12 @@ fn restart_after_cancelled_owner_overwrite<Stage,S,R,M,A,H,Decode,Encode,MapErro
                     original@.len() as u64, length, offset, bytes,
                 )),
     ensures
+        out matches Some(((commit,file,position), retired, admissions,reply)) ==>
+            crate::hosted_workspace_references::cold_file_content::file_bytes(
+                reply.recovered.records@,file,reply.cold_bytes@),
+        out matches Some(((commit,file,position), retired, admissions,reply)) ==>
+            crate::hosted_workspace_references::cold_file_content::owner_file(
+                reply.recovered.records@,commit.binding().0,content_name,file),
         out matches Some(((commit,file,position), retired, admissions,reply)) ==> {
             let owner = issued.parts().1.0->OwnerRoot_0->Principal_0;
             &&& reply.recovered.history@.get(owner)==Some((commit.binding().0,position))
@@ -153,7 +171,7 @@ fn restart_after_cancelled_owner_overwrite<Stage,S,R,M,A,H,Decode,Encode,MapErro
         out matches Some(((commit,file,position), retired, (old, new), reply)) ==> {
             let owner = issued.parts().1.0->OwnerRoot_0->Principal_0;
             (operation matches StorageFilesystemOperationV1::Write { path, offset, .. }
-                && exists|bytes:&[u8]| bytes@ == cold_bytes@
+                && exists|bytes:&[u8]| bytes@ == reply.cold_bytes@
                     && stage.ensures((
                         &(owner, issued.parts().2, path, held),
                         original@.len() as u64, bytes@.len() as u64, offset, bytes,
@@ -173,12 +191,12 @@ fn restart_after_cancelled_owner_overwrite<Stage,S,R,M,A,H,Decode,Encode,MapErro
         },
         out matches Some(((commit,file,position), retired, (old, new), reply)) ==> {
             let owner = issued.parts().1.0->OwnerRoot_0->Principal_0;
-            cold_file == Some(file)
+            reply.cold_file == Some(file)
         },
         out matches Some(((commit,file,position), retired, (old, new), reply)) ==> {
             let owner = issued.parts().1.0->OwnerRoot_0->Principal_0;
             (operation matches StorageFilesystemOperationV1::Write { offset, data, .. }
-                && cold_bytes@ == overwrite_bytes(original@, data@, offset as int))
+                && reply.cold_bytes@ == overwrite_bytes(original@, data@, offset as int))
         },
         out matches Some(((commit,file,position), retired, (old, new), reply)) ==> {
             let owner = issued.parts().1.0->OwnerRoot_0->Principal_0;
@@ -292,9 +310,13 @@ fn restart_after_cancelled_owner_overwrite<Stage,S,R,M,A,H,Decode,Encode,MapErro
         &mut reader,&mut media,arena,index,&published,owner,journal_end,protected,batch,
         journal_limit,scheme,hash,decode,encode,identify,project,
     )?;
+    let (cold_file_id,cold_bytes) = crate::hosted_workspace_references::cold_file_content::recover_named_file(
+        &recovered,cold_arena,index,&owner,content_name,content_version,content_format,hash,identify,name_decode,
+    )?;
+    let cold_file = Some(cold_file_id);
     let cold_root = recovered.roots.get(&owner).copied();
     if !recovered_owner_overwrite_bytes(
-        commit.root(), file, cold_root, cold_file, cold_bytes, original, data.as_slice(), offset as usize,
+        commit.root(), file, cold_root, cold_file, cold_bytes.as_slice(), original, data.as_slice(), offset as usize,
     ) {
         return None;
     }
@@ -303,9 +325,9 @@ fn restart_after_cancelled_owner_overwrite<Stage,S,R,M,A,H,Decode,Encode,MapErro
     let admissions = admit_replacement_from_retirement(
         retired, restart, system_root, StorageFilesystemOperationV1::Write { path: write.2, offset, data },
     )?;
-    let replies = CancelledReplyObservations {cancelled,after_drain,recovered};
+    let replies = CancelledReplyObservations {cancelled,after_drain,recovered,cold_file,cold_bytes};
     proof {
-        assert(bytes@ == cold_bytes@);
+        assert(bytes@ == replies.cold_bytes@);
         assert(stage.ensures((&write,original@.len() as u64,bytes@.len() as u64,offset,bytes),
             Ok((commit.binding().0.commit,file))));
         let finish = position as int + 52 + published.commit.payload@.len();

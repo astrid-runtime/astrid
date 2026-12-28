@@ -7,6 +7,21 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "cold content tree repeats the first child instead of reading ordered children",
+        Path("verification/hosted_cold_file_content.rs"),
+        lambda source: replace_once(source, "let (child,length,count) = children[i];", "let (child,length,count) = children[0];"),
+    )
+    yield (
+        "cold content reader substitutes a constant byte for the retained payload",
+        Path("verification/hosted_cold_file_content.rs"),
+        lambda source: replace_once(source, "bytes.push(source[i]);", "bytes.push(0u8);"),
+    )
+    yield (
+        "cold catalog lookup substitutes the leaf identity for the file identity",
+        Path("verification/hosted_cold_file_content.rs"),
+        lambda source: replace_once(source, "Some((catalog,leaf,file,Ghost(hops)))\n}", "Some((catalog,leaf,leaf,Ghost(hops)))\n}"),
+    )
+    yield (
         "cancelled owner recovery substitutes a different owner row",
         Path("verification/hosted_owner_journal_recovery.rs"),
         lambda source: replace_once(

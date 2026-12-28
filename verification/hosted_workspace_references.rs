@@ -2,6 +2,9 @@
 use crate::{ObjectId,ObjectReference,ReferenceKind,workspace_references as refs};
 use vstd::prelude::*;
 
+#[path = "hosted_cold_file_content.rs"]
+pub(crate) mod cold_file_content;
+
 verus! {
 /// Both observed records must match the supplied loader for this owner and selected ID.
 fn decoded_graph<P,E,L>(owner:&P,root:crate::RootState,v:crate::ObjectFormatVersion,load:L,
@@ -402,7 +405,7 @@ fn cold_file_from_arena<M,H,I,F,Q,Fetch,Decode>(
     out
 }
 
-spec fn retained_path_ids(
+pub(crate) open spec fn retained_path_ids(
     records:Map<ObjectId,crate::ObjectRecord>,root:ObjectId,leaf:ObjectId,
     hops:Seq<crate::hosted_catalog_charge::BranchHop>,
 ) -> bool {

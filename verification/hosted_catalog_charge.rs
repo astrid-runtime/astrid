@@ -337,6 +337,13 @@ pub(super) closed spec fn fetched_catalog_path<Fetch>(
     }
 }
 
+/// Preserve the decoded branch ordering when composing cold recovery.
+pub(super) proof fn fetched_path_topology<F>(fetch:F,owner:&u64,name:&crate::ContentName,root:crate::ObjectId,leaf:crate::ObjectId,hops:Seq<BranchHop>)
+    where F:Fn(&u64,crate::ObjectId)->Result<Option<crate::ObjectRecord>,()>,
+    requires fetched_catalog_path(fetch,owner,name,root,leaf,hops),
+    ensures forall|i:int| 0 < i < hops.len() ==> (#[trigger] hops[i-1]).2 == hops[i].0 && hops[i-1].1 < hops[i].1,
+{}
+
 /// Every source record in an authenticated path belongs to the retained table.
 pub(super) proof fn fetched_path_records<Fetch>(
     fetch:Fetch,owner:&u64,name:&crate::ContentName,root:crate::ObjectId,

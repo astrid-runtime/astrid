@@ -574,6 +574,7 @@ INPUTS = [
     Path("crates/astrid-storage/src/content/store/workspace/reference_transition.rs"),
     Path("verification/hosted_workspace_commit.rs"),
     Path("verification/hosted_workspace_references.rs"),
+    Path("verification/hosted_cold_file_content.rs"),
     Path("verification/hosted_header_components.rs"),
     Path("verification/hosted_kv_root_publication.rs"),
     Path("verification/hosted_kv_publication_rows.rs"),
