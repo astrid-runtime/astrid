@@ -108,24 +108,19 @@ async fn gateway_terminates_tls_for_openapi_endpoint() {
         .await
     });
 
-    // A retry count cannot bound a pending HTTP request. Keep the entire
-    // fixture finite, including TLS setup, authentication, and idle streams.
-    // This is a test watchdog, not a runtime or operator policy limit.
+    // A retry count cannot bound a pending HTTP request. This watchdog
+    // covers asynchronous stalls; a synchronously blocked runtime still
+    // requires a process-level CI timeout. It is not operator policy.
     let mut checks = tokio::spawn(async move { check_tls_gateway(&state, &client, addr).await });
-    let checked = tokio::time::timeout(std::time::Duration::from_secs(20), &mut checks).await;
-    if checked.is_err() {
-        checks.abort();
-        let _ = checks.await;
-    }
-    // Observe cleanup even if a check panicked or timed out. Do not detach a
-    // still-running gateway when a timeout drops its JoinHandle.
-    eprintln!("TLS fixture: shutdown");
-    let _ = shutdown_tx.send(());
-    let stopped = tokio::time::timeout(std::time::Duration::from_secs(5), &mut server).await;
-    if stopped.is_err() {
-        server.abort();
-        let _ = server.await;
-    }
+    let (checked, stopped) = finish_tls_fixture(
+        &mut checks,
+        &mut server,
+        shutdown_tx,
+        std::time::Duration::from_secs(20),
+        std::time::Duration::from_secs(5),
+    )
+    .await;
+    eprintln!("TLS fixture: server result: {stopped:?}");
     checked
         .expect("TLS checks exceeded 20s")
         .expect("TLS checks failed");
@@ -133,6 +128,71 @@ async fn gateway_terminates_tls_for_openapi_endpoint() {
         .expect("server shut down within 5s")
         .expect("gateway task panicked")
         .expect("gateway serving failed");
+}
+
+type TaskDeadline<T> = Result<Result<T, tokio::task::JoinError>, tokio::time::error::Elapsed>;
+
+async fn finish_tls_fixture<C, S>(
+    checks: &mut tokio::task::JoinHandle<C>,
+    server: &mut tokio::task::JoinHandle<S>,
+    shutdown: tokio::sync::oneshot::Sender<()>,
+    check_budget: std::time::Duration,
+    stop_budget: std::time::Duration,
+) -> (TaskDeadline<C>, TaskDeadline<S>) {
+    let checked = tokio::time::timeout(check_budget, &mut *checks).await;
+    if checked.is_err() {
+        checks.abort();
+        let _ = checks.await;
+    }
+    // Observe cleanup even when a check panics or times out. A dropped
+    // JoinHandle would detach the gateway instead of cancelling it.
+    eprintln!("TLS fixture: shutdown");
+    let _ = shutdown.send(());
+    let stopped = tokio::time::timeout(stop_budget, &mut *server).await;
+    if stopped.is_err() {
+        server.abort();
+        let _ = server.await;
+    }
+    (checked, stopped)
+}
+
+#[tokio::test]
+async fn stalled_tls_checks_are_cancelled_and_server_is_stopped() {
+    struct Dropped(Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let checks_dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let server_dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let shutdown_seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let check_guard = Dropped(Arc::clone(&checks_dropped));
+    let server_guard = Dropped(Arc::clone(&server_dropped));
+    let seen = Arc::clone(&shutdown_seen);
+    let (shutdown, signal) = tokio::sync::oneshot::channel();
+    let mut checks = tokio::spawn(async move {
+        let _guard = check_guard;
+        std::future::pending::<()>().await;
+    });
+    let mut server = tokio::spawn(async move {
+        let _guard = server_guard;
+        signal.await.expect("fixture must request shutdown");
+        seen.store(true, std::sync::atomic::Ordering::SeqCst);
+        std::future::pending::<()>().await;
+    });
+    let budget = std::time::Duration::from_millis(20);
+    let (checked, stopped) = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        finish_tls_fixture(&mut checks, &mut server, shutdown, budget, budget),
+    )
+    .await
+    .expect("both fixture watchdogs must complete");
+    assert!(checked.is_err(), "pending checks must time out");
+    assert!(stopped.is_err(), "unresponsive server must time out");
+    assert!(checks_dropped.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(server_dropped.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(shutdown_seen.load(std::sync::atomic::Ordering::SeqCst));
 }
 
 async fn check_tls_gateway(state: &GatewayState, client: &reqwest::Client, addr: SocketAddr) {
