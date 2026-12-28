@@ -25,12 +25,12 @@ def consumer_defects():
         ),
     )
     yield (
-        "cancelled owner restart binds the predecessor root instead of the successor",
-        Path("verification/hosted_cancelled_owner_restart.rs"),
+        "cancelled owner recovery accepts a different successor root",
+        Path("verification/hosted_owner_journal_recovery.rs"),
         lambda source: replace_once(
             source,
-            "commit.root(), file, cold_root, cold_file,",
-            "predecessor, file, cold_root, cold_file,",
+            "!root.same(published.commit.outcome.root())",
+            "root.same(published.commit.outcome.root())",
         ),
     )
     yield (

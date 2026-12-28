@@ -17,6 +17,7 @@ struct CancelledReplyObservations {
 }
 
 /// Recover the internal result while preserving both reply refusal observations.
+#[verifier::spinoff_prover]
 fn restart_after_cancelled_owner_overwrite<Stage,S,R,M,A,H,Decode,Encode,MapError,Advance,Open,Identify,Project>(
     request: u64, token: u64, expected: u64,
     issued: Destinations<u64, OwnerScope, u64>,
@@ -296,6 +297,7 @@ fn restart_after_cancelled_owner_overwrite<Stage,S,R,M,A,H,Decode,Encode,MapErro
     ) {
         return None;
     }
+    assert(cold_file == Some(file));
     let system_root = recovered.roots.get(&restart.system).copied();
     let admissions = admit_replacement_from_retirement(
         retired, restart, system_root, StorageFilesystemOperationV1::Write { path: write.2, offset, data },
