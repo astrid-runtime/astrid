@@ -528,8 +528,8 @@ before releasing the held permits and constructing a revocation receipt.
 request and permit selection as the acknowledged path. It consumes the
 cancelled worker's publication result and successful retirement receipt.
 The cancelled waiter observes no receipt, and the drained gate refuses even
-an uninterrupted late reply poll. Cold recovery reads the journal at the
-worker's returned position, checks the recovered owner root and exact
+an uninterrupted late reply poll. Cold recovery scans the journal from physical zero and checks the selected
+owner row against the worker receipt, then checks the exact
 published catalog file and bytes, and uses the retired allocation for the
 old and replacement credential decisions. A replacement requires the
 recovered System watermark and its own authorization. The existing native

@@ -285,6 +285,7 @@ fn restart_after_cancelled_owner_overwrite<Stage,S,R,M,A,H,Decode,Encode,MapErro
         callbacks, lease, request, (request, Ok(commit)), request, false, true,
         original.len().max(end as usize) as u64, "",
     );
+    assert(after_drain.is_none());
     let (mut reader,mut media,journal_end) = open(published.durable)?;
     let ghost cold_reader = reader;
     let recovered = crate::hosted_acknowledged_root::owner_publication::recovery::recover_published_owner(
