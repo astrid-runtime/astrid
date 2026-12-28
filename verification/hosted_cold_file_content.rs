@@ -272,7 +272,9 @@ pub(super) fn retained_file_identity<M,H,I,D>(
     };
     let (leaf,file) = crate::hosted_catalog_charge::catalog_lookup_from_scoped_records(owner,catalog,name,fetch,decode)?;
     let ghost hops = retained_lookup_result(fetch,owner,name,catalog,leaf,file,recovered.records@);
-    Some((catalog,leaf,file,Ghost(hops)))
+    let result = (catalog,leaf,file,Ghost(hops));
+    assert(result.2 == file);
+    Some(result)
 }
 
 /// Traverse a complete content tree in decoded child order. Every terminal

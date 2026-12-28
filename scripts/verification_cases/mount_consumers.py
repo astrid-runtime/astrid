@@ -19,7 +19,7 @@ def consumer_defects():
     yield (
         "cold catalog lookup substitutes the leaf identity for the file identity",
         Path("verification/hosted_cold_file_content.rs"),
-        lambda source: replace_once(source, "Some((catalog,leaf,file,Ghost(hops)))\n}", "Some((catalog,leaf,leaf,Ghost(hops)))\n}"),
+        lambda source: replace_once(source, "let result = (catalog,leaf,file,Ghost(hops));", "let result = (catalog,leaf,leaf,Ghost(hops));"),
     )
     yield (
         "cancelled owner recovery substitutes a different owner row",
