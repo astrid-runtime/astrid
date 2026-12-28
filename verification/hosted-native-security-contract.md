@@ -527,7 +527,8 @@ before releasing the held permits and constructing a revocation receipt.
 `restart_after_cancelled_owner_overwrite` starts from the same decoded
 request and permit selection as the acknowledged path. It consumes the
 cancelled worker's publication result and successful retirement receipt.
-The cancelled reply is absent. Cold recovery reads the journal at the
+The cancelled waiter observes no receipt, and the drained gate refuses even
+an uninterrupted late reply poll. Cold recovery reads the journal at the
 worker's returned position, checks the recovered owner root and exact
 published catalog file and bytes, and uses the retired allocation for the
 old and replacement credential decisions. A replacement requires the

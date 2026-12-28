@@ -7,6 +7,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "cancelled owner restart polls the completed reply on an open gate",
+        Path("verification/hosted_cancelled_owner_restart.rs"),
+        lambda source: replace_once(
+            source,
+            "        callbacks, lease, request, (request, Ok(commit)), request, false, true,",
+            "        &crate::runtime_work_state::State::new(), lease, request, (request, Ok(commit)), request, false, true,",
+        ),
+    )
+    yield (
         "cancelled owner restart substitutes the held file for the published file",
         Path("verification/hosted_cancelled_owner_restart.rs"),
         lambda source: replace_once(

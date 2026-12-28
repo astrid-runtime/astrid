@@ -5,7 +5,12 @@ use crate::storage_subtree::Owner;
 
 verus! {
 
-/// The only result is the internal recovery observation, with an empty write reply.
+struct CancelledReplyObservations {
+    cancelled: Option<Result<CommitOutcome, u64>>,
+    after_drain: Option<(u64, u64, crate::RootState, u64)>,
+}
+
+/// Recover the internal result while preserving both reply refusal observations.
 fn restart_after_cancelled_owner_overwrite<Publish,W,R,H,Decode,Encode>(
     request: u64, token: u64, expected: u64,
     issued: Destinations<u64, OwnerScope, u64>,
@@ -23,7 +28,7 @@ fn restart_after_cancelled_owner_overwrite<Publish,W,R,H,Decode,Encode>(
     journal_name: &[u8], scheme: crate::root_wire::Scheme, journal_limit: u64, hash: H,
     decode: Decode, encode: Encode, caller: [u8; 32], restart: OwnerRestart<'_>,
 ) -> (out: Option<((CommitOutcome,crate::ObjectId,u64),u128,
-    (RestartAdmission,RestartAdmission),Ghost<Seq<u8>>)>)
+    (RestartAdmission,RestartAdmission),CancelledReplyObservations)>)
     where Publish: FnOnce(&(u64,u64,String,crate::ObjectId),u64,u64,u64,&[u8])
         -> Result<GroupedWrite<W>,u8>,
         R: crate::frame_repair::FrameReader,
@@ -100,7 +105,7 @@ fn restart_after_cancelled_owner_overwrite<Publish,W,R,H,Decode,Encode>(
             &&& final(callbacks).parts() == (true, 0usize)
             &&& final(connections).parts() == (true, 0usize)
             &&& retired == restart.retired && restart.listener_and_registry_retired(issued.parts().0)
-            &&& reply@ == Seq::<u8>::empty()
+            &&& reply.cancelled.is_none() && reply.after_drain.is_none()
             &&& restart.replacement_permitted()
             &&& restart.reservation_succeeded(recovered.roots@.get(restart.system))
             &&& old is Unauthorized
@@ -146,11 +151,16 @@ fn restart_after_cancelled_owner_overwrite<Publish,W,R,H,Decode,Encode>(
         ), Ok(receipt)));
         assert(receipt.0.binding().0 == journal.outcome);
     }
-    let reply = crate::lease_model::replay::poll_committed_mount_reply(
-        callbacks, lease, request, (request, Ok(commit)), request, true, false,
-        cold_bytes.len() as u64, "",
+    let cancelled = crate::lease_model::replay::poll_mount_receipt(
+        request, (request, Ok(commit)), true,
     );
-    assert(reply.is_none());
+    // Exercise the reply path with a live, uninterrupted poll. Only the
+    // sealed gate returned by drain prevents delivery of the selected commit.
+    let after_drain = crate::lease_model::replay::poll_committed_mount_reply(
+        callbacks, lease, request, (request, Ok(commit)), request, false, true,
+        original.len().max(end as usize) as u64, "",
+    );
+    let replies = CancelledReplyObservations { cancelled, after_drain };
 
     let record = reread_owner_publication(
         reader, recovered, journal, position, journal_name, scheme, predecessor, journal_limit, hash,
@@ -167,7 +177,7 @@ fn restart_after_cancelled_owner_overwrite<Publish,W,R,H,Decode,Encode>(
     let admissions = admit_replacement_from_retirement(
         retired, restart, system_root, StorageFilesystemOperationV1::Write { path: write.2, offset, data },
     )?;
-    Some(((commit, file, position), retired, admissions, Ghost(Seq::empty())))
+    Some(((commit, file, position), retired, admissions, replies))
 }
 
 }
