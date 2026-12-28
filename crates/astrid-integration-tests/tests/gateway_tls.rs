@@ -245,6 +245,22 @@ async fn check_tls_gateway(state: &GatewayState, client: &reqwest::Client, addr:
     eprintln!("TLS fixture: checks complete");
 }
 
+async fn assert_initial_authentication(client: &reqwest::Client, url: &str, tokens: [&str; 2]) {
+    for token in tokens {
+        assert_eq!(
+            client
+                .get(url)
+                .bearer_auth(token)
+                .timeout(std::time::Duration::from_secs(3))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            reqwest::StatusCode::OK
+        );
+    }
+}
+
 async fn check_live_revocations(state: &GatewayState, client: &reqwest::Client, addr: SocketAddr) {
     use astrid_events::{
         AstridEvent, EventMetadata,
@@ -265,19 +281,7 @@ async fn check_live_revocations(state: &GatewayState, client: &reqwest::Client, 
     // client already resolves that name to this listener.
     let url = format!("https://localhost:{}/api/auth/me", addr.port());
     eprintln!("TLS fixture: initial authentication");
-    for token in [&bearer, &device] {
-        assert_eq!(
-            client
-                .get(&url)
-                .bearer_auth(token)
-                .timeout(std::time::Duration::from_secs(3))
-                .send()
-                .await
-                .unwrap()
-                .status(),
-            reqwest::StatusCode::OK
-        );
-    }
+    assert_initial_authentication(client, &url, [&bearer, &device]).await;
     // The wake is edge-triggered, so these idle bodies must already be subscribed.
     let events = format!("https://localhost:{}/api/events", addr.port());
     eprintln!("TLS fixture: SSE subscriptions");
