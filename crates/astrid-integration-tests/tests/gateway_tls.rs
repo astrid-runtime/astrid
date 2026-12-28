@@ -103,22 +103,112 @@ async fn gateway_terminates_tls_for_openapi_endpoint() {
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
 
     let serving = Arc::clone(&state);
-    let server = tokio::spawn(async move {
+    let mut server = tokio::spawn(async move {
         astrid_gateway::run(serving, async move {
             let _ = shutdown_rx.await;
         })
         .await
     });
 
-    // Wait for the listener to come up. axum-server doesn't expose a
-    // ready-signal, so poll a short loop. The TLS handshake itself is
-    // what proves readiness — pre-TLS the TCP accept may succeed but
-    // the rustls layer would reject.
+    // A retry count cannot bound a pending HTTP request. This watchdog
+    // covers asynchronous stalls; a synchronously blocked runtime still
+    // requires a process-level CI timeout. It is not operator policy.
+    let mut checks = tokio::spawn(async move { check_tls_gateway(&state, &client, addr).await });
+    let (checked, stopped) = finish_tls_fixture(
+        &mut checks,
+        &mut server,
+        shutdown_tx,
+        std::time::Duration::from_secs(20),
+        std::time::Duration::from_secs(5),
+    )
+    .await;
+    eprintln!("TLS fixture: server result: {stopped:?}");
+    checked
+        .expect("TLS checks exceeded 20s")
+        .expect("TLS checks failed");
+    stopped
+        .expect("server shut down within 5s")
+        .expect("gateway task panicked")
+        .expect("gateway serving failed");
+}
+
+type TaskDeadline<T> = Result<Result<T, tokio::task::JoinError>, tokio::time::error::Elapsed>;
+
+async fn finish_tls_fixture<C, S>(
+    checks: &mut tokio::task::JoinHandle<C>,
+    server: &mut tokio::task::JoinHandle<S>,
+    shutdown: tokio::sync::oneshot::Sender<()>,
+    check_budget: std::time::Duration,
+    stop_budget: std::time::Duration,
+) -> (TaskDeadline<C>, TaskDeadline<S>) {
+    let checked = tokio::time::timeout(check_budget, &mut *checks).await;
+    if checked.is_err() {
+        checks.abort();
+        let _ = checks.await;
+    }
+    // Observe cleanup even when a check panics or times out. A dropped
+    // JoinHandle would detach the gateway instead of cancelling it.
+    eprintln!("TLS fixture: shutdown");
+    let _ = shutdown.send(());
+    let stopped = tokio::time::timeout(stop_budget, &mut *server).await;
+    if stopped.is_err() {
+        server.abort();
+        let _ = server.await;
+    }
+    (checked, stopped)
+}
+
+#[tokio::test]
+async fn stalled_tls_checks_are_cancelled_and_server_is_stopped() {
+    struct Dropped(Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let checks_dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let server_dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let shutdown_seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let check_guard = Dropped(Arc::clone(&checks_dropped));
+    let server_guard = Dropped(Arc::clone(&server_dropped));
+    let seen = Arc::clone(&shutdown_seen);
+    let (shutdown, signal) = tokio::sync::oneshot::channel();
+    let mut checks = tokio::spawn(async move {
+        let _guard = check_guard;
+        std::future::pending::<()>().await;
+    });
+    let mut server = tokio::spawn(async move {
+        let _guard = server_guard;
+        signal.await.expect("fixture must request shutdown");
+        seen.store(true, std::sync::atomic::Ordering::SeqCst);
+        std::future::pending::<()>().await;
+    });
+    let budget = std::time::Duration::from_millis(20);
+    let (checked, stopped) = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        finish_tls_fixture(&mut checks, &mut server, shutdown, budget, budget),
+    )
+    .await
+    .expect("both fixture watchdogs must complete");
+    assert!(checked.is_err(), "pending checks must time out");
+    assert!(stopped.is_err(), "unresponsive server must time out");
+    assert!(checks_dropped.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(server_dropped.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(shutdown_seen.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+async fn check_tls_gateway(state: &GatewayState, client: &reqwest::Client, addr: SocketAddr) {
+    eprintln!("TLS fixture: readiness");
     let url = format!("https://localhost:{}/api/openapi.json", addr.port());
     let mut last_err: Option<reqwest::Error> = None;
     let mut response = None;
     for _ in 0..50 {
-        match client.get(&url).send().await {
+        match client
+            .get(&url)
+            .timeout(std::time::Duration::from_secs(3))
+            .send()
+            .await
+        {
             Ok(r) => {
                 response = Some(r);
                 break;
@@ -127,17 +217,6 @@ async fn gateway_terminates_tls_for_openapi_endpoint() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
-    if response.is_some() {
-        check_live_revocations(&state, &client, addr).await;
-    }
-    // Drain the gateway *before* asserting so an assert-panic doesn't
-    // leak the server task. `let _` on the send is fine — if shutdown
-    // already happened (server exited early), the receiver is gone.
-    let _ = shutdown_tx.send(());
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), server)
-        .await
-        .expect("server shut down within 5s");
-
     let response = response.unwrap_or_else(|| {
         panic!("TLS gateway never responded at {url}; last error: {last_err:?}")
     });
@@ -158,6 +237,12 @@ async fn gateway_terminates_tls_for_openapi_endpoint() {
         hsts.contains("max-age=") && hsts.contains("includeSubDomains"),
         "HSTS must carry max-age + includeSubDomains: {hsts}"
     );
+    // Consume the finite body before opening intentionally idle SSE streams.
+    let document: serde_json::Value = response.json().await.expect("OpenAPI document");
+    assert!(document.get("openapi").is_some(), "OpenAPI version missing");
+    eprintln!("TLS fixture: live revocations");
+    check_live_revocations(state, client, addr).await;
+    eprintln!("TLS fixture: checks complete");
 }
 
 async fn check_live_revocations(state: &GatewayState, client: &reqwest::Client, addr: SocketAddr) {
@@ -179,11 +264,13 @@ async fn check_live_revocations(state: &GatewayState, client: &reqwest::Client, 
     // The fixture certificate names localhost, not the bind address. The
     // client already resolves that name to this listener.
     let url = format!("https://localhost:{}/api/auth/me", addr.port());
+    eprintln!("TLS fixture: initial authentication");
     for token in [&bearer, &device] {
         assert_eq!(
             client
                 .get(&url)
                 .bearer_auth(token)
+                .timeout(std::time::Duration::from_secs(3))
                 .send()
                 .await
                 .unwrap()
@@ -193,9 +280,11 @@ async fn check_live_revocations(state: &GatewayState, client: &reqwest::Client, 
     }
     // The wake is edge-triggered, so these idle bodies must already be subscribed.
     let events = format!("https://localhost:{}/api/events", addr.port());
+    eprintln!("TLS fixture: SSE subscriptions");
     let mut alice_events = open_idle_event_stream(client, &events, &bearer).await;
     let mut device_events = open_idle_event_stream(client, &events, &device).await;
     let mut peer_events = open_idle_event_stream(client, &events, &peer).await;
+    eprintln!("TLS fixture: publish revocations");
     for record in [
         serde_json::json!({"method":"admin.agent.delete","outcome":"success","target_principal":"alice","ts_epoch":issued}),
         serde_json::json!({"method":"admin.auth.pair.revoke","outcome":"success","target_principal":"bob","ts_epoch":paired,"params":{"params":{"key_id":key}}}),
@@ -243,6 +332,7 @@ async fn check_live_revocations(state: &GatewayState, client: &reqwest::Client, 
         &mut peer_events,
     )
     .await;
+    eprintln!("TLS fixture: post-revocation authentication");
     for (token, expected) in [
         (&bearer, reqwest::StatusCode::UNAUTHORIZED),
         (&device, reqwest::StatusCode::UNAUTHORIZED),
@@ -252,6 +342,7 @@ async fn check_live_revocations(state: &GatewayState, client: &reqwest::Client, 
             client
                 .get(&url)
                 .bearer_auth(token)
+                .timeout(std::time::Duration::from_secs(3))
                 .send()
                 .await
                 .unwrap()
