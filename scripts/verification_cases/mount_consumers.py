@@ -16,6 +16,15 @@ def consumer_defects():
         ),
     )
     yield (
+        "cancelled owner restart binds the predecessor root instead of the successor",
+        Path("verification/hosted_cancelled_owner_restart.rs"),
+        lambda source: replace_once(
+            source,
+            "record.replacement, file, cold_root, cold_file,",
+            "record.expected.unwrap(), file, cold_root, cold_file,",
+        ),
+    )
+    yield (
         "cancelled owner restart polls the completed reply on an open gate",
         Path("verification/hosted_cancelled_owner_restart.rs"),
         lambda source: replace_once(
