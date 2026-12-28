@@ -7,12 +7,21 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
-        "cancelled owner restart opens a different journal offset",
-        Path("verification/hosted_cancelled_owner_restart.rs"),
+        "cancelled owner recovery substitutes the System row for the owner",
+        Path("verification/hosted_owner_journal_recovery.rs"),
         lambda source: replace_once(
             source,
-            "let mut reader = open(position, published.durable)?;",
-            "let mut reader = open(position ^ 1, published.durable)?;",
+            "history.get(&owner).copied()",
+            "history.get(&(owner ^ 1)).copied()",
+        ),
+    )
+    yield (
+        "cancelled owner restart binds a different scanned journal offset",
+        Path("verification/hosted_owner_journal_recovery.rs"),
+        lambda source: replace_once(
+            source,
+            "offset != published.commit.offset",
+            "offset != (published.commit.offset ^ 1)",
         ),
     )
     yield (
@@ -20,8 +29,8 @@ def consumer_defects():
         Path("verification/hosted_cancelled_owner_restart.rs"),
         lambda source: replace_once(
             source,
-            "record.replacement, file, cold_root, cold_file,",
-            "record.expected.unwrap(), file, cold_root, cold_file,",
+            "commit.root(), file, cold_root, cold_file,",
+            "predecessor, file, cold_root, cold_file,",
         ),
     )
     yield (
@@ -38,8 +47,8 @@ def consumer_defects():
         Path("verification/hosted_cancelled_owner_restart.rs"),
         lambda source: replace_once(
             source,
-            "record.replacement, file, cold_root, cold_file,",
-            "record.replacement, held, cold_root, cold_file,",
+            "commit.root(), file, cold_root, cold_file,",
+            "commit.root(), held, cold_root, cold_file,",
         ),
     )
     yield (

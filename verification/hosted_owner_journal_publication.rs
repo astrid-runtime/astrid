@@ -1,6 +1,8 @@
 //! Derive the overwrite's restart record from its selected durable batch receipt.
 use super::*;
 use crate::group_frontier::JournalSink;
+#[path = "hosted_owner_journal_recovery.rs"]
+pub(crate) mod recovery;
 
 verus! {
 

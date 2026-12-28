@@ -271,6 +271,7 @@ INPUTS = [
     Path("verification/hosted_recovered_header.rs"),
     Path("verification/hosted_acknowledged_root.rs"),
     Path("verification/hosted_owner_journal_publication.rs"),
+    Path("verification/hosted_owner_journal_recovery.rs"),
     Path("crates/astrid-storage/src/engine/durable/batch_slots.rs"),
     Path("verification/hosted_chunk_tree_range.rs"),
     Path("verification/hosted_chunk_range_append.rs"),

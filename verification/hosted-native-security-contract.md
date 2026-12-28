@@ -544,44 +544,42 @@ replacement state at captured cuts and requires the successor once
 acknowledgement is observed. This evidence depends on the recorded block
 ordering and the documented flush contract.
 
-The cancelled-write proof starts publication at the transaction produced by
-`content/store/publication.rs::publish_deferred_with_journal_offset`, which
-retains an offset only for an overwrite that expects a previous file. An
-identical retained file returns the previous root without a journal receipt
-and is left to the identical-file theorem. The proof checks the native
-`root_transition::select_update` CAS and the journal encoding of the
-resulting principal transition. The checked group frontier takes that payload
-through `persist_root_batch` and the durability barrier, so its durable image
-is the post-sync one, and pairs the resulting frame location with the same
-prepared submission. `group_receipt::journal_offset` then yields the physical
-offset, as in `PrincipalProjectionEngine::commit_root_with_journal_offset`
-and `engine/durable/group/mod.rs::publish_group_roots`. On cold restart the
-journal scan reaches that recorded physical offset and
-`hosted_mount_reply::reread_mount_journal_frame` re-reads the header and
-payload from the `FrameReader` cursor, checks the checksum and parses the
-record. The parsed principal, expected predecessor and successor root are
-compared with the publication, and the recovered owner table is checked to
-hold that successor. The proof does not take a separately supplied journal
-record or an equality between that record and the worker's result.
+The cancelled-write proof starts after the staging adapter supplies a
+catalog commit and file identity from
+`content/store/publication.rs::publish_deferred_with_journal_offset`.
+That function retains an offset only for an overwrite expecting a previous
+file. Identical retained files return without a new journal receipt.
+The proof checks the native root-only `root_transition::select_update` CAS
+and journal encoding, then the grouped `persist_root_batch`, durability
+barrier and submitter receipt pairing. The physical position comes from
+`group_receipt::journal_offset`.
 
-The held-object read and staging adapters still supply the original file
-bytes and the staged catalog commit and file identity. The group adapter
-supplies the pending and writer views, accepted peers, and the sink which
-implements the native flush boundary. The cold I/O adapter positions the
-reader at the receipt offset in the same journal and supplies an image that
-retains the synced prefix together with the loaded root table for that
-image. Later entries can extend the prefix. The adapter does not supply a
-frame position independently of the receipt. Media durability, physical
-identity, the sequential scan that reaches the offset, and the relationship
-between the loaded table and native startup remain assumptions at this
-boundary. The acknowledged path still takes its named publication input.
-Native work-gate observations, the rooted watermark lookup and new requester
-policy enter as runtime observations. The identical-file theorem checks reuse
-of the previous catalog root and compares it with the recovered owner root.
+Cold recovery opens a reader at physical zero with the same journal identity
+and retained synced prefix. `recover_published_owner` executes
+`hosted_journal_scan::recover_live`, using the production frame scanner and
+root-history visitor. Complete scans and permitted repaired tails provide
+the history used by `hosted_recovered_roots::load_history`. The latter checks
+the root projection and retained arena closure. The selected history row
+must have both the publisher's successor and physical offset. The returned
+owner table is constructed from this history. Replacement watermark lookup
+uses this same table. The consumer takes no supplied recovered owner table
+or adapter positioned at the receipt offset.
 
-Two substitutions break this consumer: reopening the journal at a different
-physical offset, and binding the parsed predecessor root instead of the
-published successor. Both are listed in
+The held-object read and staging adapters still supply original bytes,
+staged catalog commit and file identity. Object admission preceding the
+root-only CAS remains outside this boundary. Pending writer views, peer
+submissions, sink behavior, physical region identity and media persistence
+remain explicit assumptions. The cold adapter supplies the physical reader,
+repair medium and length, plus arena/index and record-identification views.
+It supplies no journal history or matching table. Recovery can refuse an
+invalid image, a changed owner row or an unreadable retained closure.
+This consumer establishes successful recovery of the selected overwrite.
+A later valid write by the same owner requires its own trace argument.
+The acknowledged sibling still takes its named publication input.
+Native work gates and replacement authorization remain runtime observations.
+
+Wrong scanned offsets, wrong owner selection and substitution of the
+predecessor for the successor are mutation probes in
 `scripts/verification_cases/mount_consumers.py`.
 
 The system-owner mutation path binds the native edit to the original decoded

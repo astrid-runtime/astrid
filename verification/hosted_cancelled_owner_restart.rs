@@ -13,10 +13,11 @@ verus! {
 struct CancelledReplyObservations {
     cancelled: Option<Result<CommitOutcome, u64>>,
     after_drain: Option<(u64, u64, crate::RootState, u64)>,
+    recovered: crate::hosted_recovered_roots::Loaded<u64>,
 }
 
 /// Recover the internal result while preserving both reply refusal observations.
-fn restart_after_cancelled_owner_overwrite<Stage,S,R,H,Decode,Encode,MapError,Advance,Open>(
+fn restart_after_cancelled_owner_overwrite<Stage,S,R,M,A,H,Decode,Encode,MapError,Advance,Open,Identify,Project>(
     request: u64, token: u64, expected: u64,
     issued: Destinations<u64, OwnerScope, u64>,
     operation: StorageFilesystemOperationV1,
@@ -31,7 +32,8 @@ fn restart_after_cancelled_owner_overwrite<Stage,S,R,H,Decode,Encode,MapError,Ad
     callbacks: &mut crate::runtime_work_state::State,
     connections: &mut crate::runtime_work_state::State,
     peer_callbacks: usize, peer_connections: usize,
-    recovered: &crate::hosted_recovered_roots::Loaded<u64>,
+    arena: &A, index: &BTreeMap<crate::ObjectId,crate::ArenaLocation>,
+    protected: u64, batch: u64, identify: Identify, project: Project,
     predecessor: crate::RootState, catalog_file: Option<crate::ObjectId>,
     cold_file: Option<crate::ObjectId>, cold_bytes: &[u8],
     journal_name: &[u8], scheme: crate::root_wire::Scheme, journal_limit: u64, hash: H,
@@ -43,10 +45,13 @@ fn restart_after_cancelled_owner_overwrite<Stage,S,R,H,Decode,Encode,MapError,Ad
         S: JournalSink + arena_frame::BatchFile<Error=<S as JournalSink>::Error>,
         MapError: FnOnce(arena_frame::BatchError<<S as JournalSink>::Error>)-><S as JournalSink>::Error,
         Advance: FnOnce()->Result<(),<S as JournalSink>::Error>,
-        Open: FnOnce(u64,Ghost<Seq<u8>>)->Option<R>,
+        Open: FnOnce(Ghost<Seq<u8>>)->Option<(R,M,u64)>,
+        M: crate::frame_repair::Medium, A: crate::positional_read::Media,
+        Identify: Fn(&crate::ObjectRecord)->[u8;32]+Copy,
+        Project: FnOnce(&BTreeMap<u64,(crate::RootState,u64)>)->BTreeMap<u64,crate::RootState>,
         R: crate::frame_repair::FrameReader,
         H: Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
-        Decode: FnOnce(&[u8])->Option<u64>, Encode: Fn(&u64)->Vec<u8> + Copy,
+        Decode: Fn(&[u8])->Option<u64> + Copy, Encode: Fn(&u64)->Vec<u8> + Copy,
     requires
         issued.parts().1.0 is OwnerRoot,
         issued.parts().1.0->OwnerRoot_0 is Principal,
@@ -74,7 +79,7 @@ fn restart_after_cancelled_owner_overwrite<Stage,S,R,H,Decode,Encode,MapError,Ad
                 && s.journal_calls()==sink.journal_calls(),
         forall|e:arena_frame::BatchError<<S as JournalSink>::Error>| #[trigger] map_error.requires((e,)),
         advance.requires(()),
-        btree_map_inv(pending), btree_map_inv(&writer), btree_map_inv(&recovered.roots),
+        btree_map_inv(pending), btree_map_inv(&writer), btree_map_inv(index),
         vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
         vstd::pervasive::obeys_clone_eq::<u64>(),
         forall|name:Vec<u8>| #[trigger] encode.ensures((&issued.parts().1.0->OwnerRoot_0->Principal_0,),name)
@@ -85,13 +90,22 @@ fn restart_after_cancelled_owner_overwrite<Stage,S,R,H,Decode,Encode,MapError,Ad
             && #[trigger] hash.ensures((arena_frame::ROOT_MAGIC,n,a),d)
             && #[trigger] hash.ensures((arena_frame::ROOT_MAGIC,n,b),e)
             ==> d == e,
-        forall|at:u64,durable:Ghost<Seq<u8>>| #[trigger] open.requires((at,durable)),
-        forall|at:u64,durable:Ghost<Seq<u8>>,reader:R| open.ensures((at,durable),Some(reader))
-            ==> reader.position() == at && reader.target() == sink.journal_target()
-                && recovered.journal@ == Some((reader.target(),reader.image()))
-                && recovered.end == reader.image().len()
-                && durable@.len() <= reader.image().len()
-                && reader.image().take(durable@.len() as int) == durable@,
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        forall|m:[u8;8],n:u64,b:&[u8]| #[trigger] hash.requires((m,n,b)),
+        forall|r:&crate::ObjectRecord| #[trigger] identify.requires((r,)),
+        forall|h:&BTreeMap<u64,(crate::RootState,u64)>| #[trigger] project.requires((h,)),
+        forall|h:&BTreeMap<u64,(crate::RootState,u64)>,t:BTreeMap<u64,crate::RootState>|
+            #[trigger] project.ensures((h,),t) ==> btree_map_inv(&t),
+        forall|durable:Ghost<Seq<u8>>| #[trigger] open.requires((durable,)),
+        forall|durable:Ghost<Seq<u8>>,reader:R,media:M,end:u64|
+            open.ensures((durable,),Some((reader,media,end))) ==>
+                reader.position()==0 && reader.target()==sink.journal_target()
+                && media.target()==reader.target() && arena.target()!=reader.target()
+                && media.bytes()==reader.image() && media.durable()==media.bytes()
+                && media.syncs_file() && protected<=end==reader.image().len()
+                && durable@.len()<=reader.image().len()
+                && reader.image().take(durable@.len() as int)==durable@,
         operation matches StorageFilesystemOperationV1::Write { path, offset, data } ==>
             forall|length: u64, bytes: &[u8]|
                 0 < data@.len() <= budget && offset < original@.len()
@@ -103,6 +117,14 @@ fn restart_after_cancelled_owner_overwrite<Stage,S,R,H,Decode,Encode,MapError,Ad
                     original@.len() as u64, length, offset, bytes,
                 )),
     ensures
+        out matches Some(((commit,file,position), retired, admissions,reply)) ==> {
+            let owner = issued.parts().1.0->OwnerRoot_0->Principal_0;
+            &&& reply.recovered.history@.get(owner)==Some((commit.binding().0,position))
+            &&& (exists|image:Seq<u8>| reply.recovered.journal@==Some((sink.journal_target(),image))
+                && crate::hosted_journal_scan::recovered(reply.recovered.history@,image,
+                    reply.recovered.end,journal_limit,scheme,decode,encode,hash))
+            &&& crate::hosted_recovered_roots::retained(&reply.recovered,arena.image(),index@,scheme)
+        },
         out matches Some(((commit,file,position), retired, (old, new), reply)) ==> {
             let owner = issued.parts().1.0->OwnerRoot_0->Principal_0;
             live && writable && token == expected && live_after_wait
@@ -139,15 +161,14 @@ fn restart_after_cancelled_owner_overwrite<Stage,S,R,H,Decode,Encode,MapError,Ad
         out matches Some(((commit,file,position), retired, (old, new), reply)) ==> {
             let owner = issued.parts().1.0->OwnerRoot_0->Principal_0;
             (exists|reader:R|
-                recovered.end == reader.image().len()
-                && recovered.journal@ == Some((sink.journal_target(),reader.image()))
+                reader.target() == sink.journal_target()
                 && crate::frame_scan::authentic(reader.image(),position,
                     crate::journal_transition::wire(journal_name@,scheme,Some(predecessor),commit.binding().0),
                     arena_frame::ROOT_MAGIC,arena_frame::FRAME_VERSION,journal_limit,hash))
         },
         out matches Some(((commit,file,position), retired, (old, new), reply)) ==> {
             let owner = issued.parts().1.0->OwnerRoot_0->Principal_0;
-            recovered.roots@.get(owner) == Some(commit.binding().0)
+            reply.recovered.roots@.get(owner) == Some(commit.binding().0)
         },
         out matches Some(((commit,file,position), retired, (old, new), reply)) ==> {
             let owner = issued.parts().1.0->OwnerRoot_0->Principal_0;
@@ -180,7 +201,7 @@ fn restart_after_cancelled_owner_overwrite<Stage,S,R,H,Decode,Encode,MapError,Ad
         },
         out matches Some(((commit,file,position), retired, (old, new), reply)) ==> {
             let owner = issued.parts().1.0->OwnerRoot_0->Principal_0;
-            restart.reservation_succeeded(recovered.roots@.get(restart.system))
+            restart.reservation_succeeded(reply.recovered.roots@.get(restart.system))
         },
         out matches Some(((commit,file,position), retired, (old, new), reply)) ==> {
             let owner = issued.parts().1.0->OwnerRoot_0->Principal_0;
@@ -263,23 +284,15 @@ fn restart_after_cancelled_owner_overwrite<Stage,S,R,H,Decode,Encode,MapError,Ad
         callbacks, lease, request, (request, Ok(commit)), request, false, true,
         original.len().max(end as usize) as u64, "",
     );
-    let replies = CancelledReplyObservations { cancelled, after_drain };
-
-    // The adapter seeks to the receipt offset in the same journal and
-    // exposes the retained durable prefix of that journal.
-    let mut reader = open(position, published.durable)?;
+    let (mut reader,mut media,journal_end) = open(published.durable)?;
     let ghost cold_reader = reader;
-    assert(open.ensures((position,published.durable),Some(cold_reader)));
-    let record = reread_published_owner_journal(
-        &mut reader, recovered, &published, journal_name, scheme, predecessor, journal_limit, hash,
-    ).ok()?;
-    assert(crate::frame_scan::authentic(cold_reader.image(),position,published.commit.payload@,
-        arena_frame::ROOT_MAGIC,arena_frame::FRAME_VERSION,journal_limit,hash));
-    let recovered_owner = crate::journal_history::principal(record.principal.as_slice(), decode, encode)?;
-    assert(recovered_owner == owner);
-    let cold_root = recovered.roots.get(&recovered_owner).copied();
+    let recovered = crate::hosted_acknowledged_root::owner_publication::recovery::recover_published_owner(
+        &mut reader,&mut media,arena,index,&published,owner,journal_end,protected,batch,
+        journal_limit,scheme,hash,decode,encode,identify,project,
+    )?;
+    let cold_root = recovered.roots.get(&owner).copied();
     if !recovered_owner_overwrite_bytes(
-        record.replacement, file, cold_root, cold_file, cold_bytes, original, data.as_slice(), offset as usize,
+        commit.root(), file, cold_root, cold_file, cold_bytes, original, data.as_slice(), offset as usize,
     ) {
         return None;
     }
@@ -287,36 +300,16 @@ fn restart_after_cancelled_owner_overwrite<Stage,S,R,H,Decode,Encode,MapError,Ad
     let admissions = admit_replacement_from_retirement(
         retired, restart, system_root, StorageFilesystemOperationV1::Write { path: write.2, offset, data },
     )?;
+    let replies = CancelledReplyObservations {cancelled,after_drain,recovered};
     proof {
         assert(bytes@ == cold_bytes@);
-        assert(stage.ensures((
-            &write, original@.len() as u64, bytes@.len() as u64, offset, bytes,
-        ), Ok((commit.binding().0.commit,file))));
-        assert(open.ensures((position,published.durable),Some(cold_reader)));
-        assert(recovered.journal@ == Some((sink.journal_target(),cold_reader.image())));
-        assert(crate::frame_scan::authentic(cold_reader.image(),position,
-            crate::journal_transition::wire(journal_name@,scheme,Some(predecessor),commit.binding().0),
+        assert(stage.ensures((&write,original@.len() as u64,bytes@.len() as u64,offset,bytes),
+            Ok((commit.binding().0.commit,file))));
+        let finish = position as int + 52 + published.commit.payload@.len();
+        assert(cold_reader.image().subrange(position as int,finish)
+            =~= published.durable@.subrange(position as int,finish));
+        assert(crate::frame_scan::authentic(cold_reader.image(),position,published.commit.payload@,
             arena_frame::ROOT_MAGIC,arena_frame::FRAME_VERSION,journal_limit,hash));
-    }
-    proof {
-        assert(exists|candidate:&[u8]| candidate@ == cold_bytes@
-            && stage.ensures((
-                &(owner,issued.parts().2,write.2,held),original@.len() as u64,
-                candidate@.len() as u64,offset,candidate,
-            ),Ok((commit.binding().0.commit,file)))) by {
-            assert(bytes@ == cold_bytes@);
-            assert(write == (owner,issued.parts().2,write.2,held));
-            assert(stage.ensures((&write,original@.len() as u64,bytes@.len() as u64,offset,bytes),
-                Ok((commit.binding().0.commit,file))));
-        }
-        assert(exists|candidate:R,prefix:Ghost<Seq<u8>>|
-            open.ensures((position,prefix),Some(candidate))
-            && recovered.journal@ == Some((sink.journal_target(),candidate.image()))
-            && crate::frame_scan::authentic(candidate.image(),position,
-                crate::journal_transition::wire(journal_name@,scheme,Some(predecessor),commit.binding().0),
-                arena_frame::ROOT_MAGIC,arena_frame::FRAME_VERSION,journal_limit,hash)) by {
-            assert(open.ensures((position,published.durable),Some(cold_reader)));
-        }
     }
     Some(((commit, file, position), retired, admissions, replies))
 }
