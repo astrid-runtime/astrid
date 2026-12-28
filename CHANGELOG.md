@@ -8,6 +8,635 @@ Version numbers follow [year.month.patch](release/VERSIONING.md) beginning with
 
 ## [Unreleased]
 
+## [2026.10.2] - 2026-12-28
+
+### Added
+
+- Added parser and wire-format fuzz targets for admin/kernel JSON, runtime configuration TOML, capsule manifest TOML, and opt-in gateway request JSON, without changing runtime APIs or configuration contracts. Closes #1087.
+
+- Record native process projection launch identity before issuing its storage leases so restart recovery has a private custody record to reconcile.
+
+- Record standalone DNS lookup as a distinct host audit action and allow its write-ahead admission to fail closed. Closes #2679.
+
+- `astrid capsule run --argument-stdin` reads one UTF-8 command argument from stdin, capped at 96 KiB, and forwards it as the sole capsule argument. Trailing argv is unchanged without the flag. Closes #2777.
+
+### Changed
+
+- Exercise ephemeral startup through signed native IPC, covering pre-readiness status disconnects, host handoff and complete shutdown finalization.
+
+- New device pairings persist a registration ID that changes when a removed key is paired again. New profiles and older profiles that gain a registration use profile version 2 and require a version-2-capable runtime. Closes #2403.
+
+- A recovered MCP teardown lifecycle lock leaves a warning, so a holder that failed inside the critical section stays visible after teardown completes.
+
+- An occupied dynamic name is refused before any verification work, and a connection is reported once its session is published.
+
+- The listener lifecycle publisher is kept inside the capsule crate, a lifecycle publish reports whether its bus accepted it, and a regression pins the handoff from the kernel's context into a capsule store. A signed accept now fails with ErrorCode::Closed when its lifecycle publish is refused, where it was previously accepted unaccounted.
+
+- Listener `accept` and `poll-accept` audit a refused caller's binding before taking the blocking permit, so a caller that is already cancelled is still recorded. Each listener's readiness denial carries its own endpoint and the peer it discarded, and an accept the kernel already completed is no longer recorded as unaccepted when the caller's device retires during the same poll or while its socket waits to be taken.
+
+- Reserve two rows beyond the reported macOS mount count when reading the mount table, so a mount that appears during the read does not force another read. Startup logs name a retired projection root instead of reporting an unreadable entry, and two warnings that said "unclassified" name what is preserved.
+
+- Reserve native mount lease IDs durably before issuance so the same store cannot reissue an acknowledged mount ID after restart.
+
+- Build and test Astrid with Rust 1.101.0 while retaining Rust 1.95 as the minimum supported version. Keep release builds on the existing Linux compatibility baselines.
+
+### Fixed
+
+- Keep waiting through management keepalives when discovering capsule CLI commands for a cold principal, preserving correlated replies and the active principal.
+
+- Package explicitly pinned prebuilt worker assets alongside a Rust capsule without changing existing single-component builds; validate source and archived bytes before signing. Closes #2177.
+
+- Bound obsolete physical-map nodes retained by active storage indexes after repeated writes, and avoid triplicating historical nodes during recovery. Durable history remains on disk, with canonical validation and authority identities preserved. Closes #2179. Recovery keeps one decoded copy per physical node, moves each active closure into its owning map, and bounds runtime append/proof memos without deleting durable historical metadata. Hosted standalone bootstrap inserts now cross the volume durability fence after a real durable change; equal no-op retries skip that fence. Automatic full-generation checkpoint validation is not added to commit acknowledgements.
+
+  Successful map reclamation preserves complete durable-subtree proofs for resident nodes, avoiding repeated publication walks. Evicted proofs remain bounded by resident nodes; partial reclamation failures still clear all proofs.
+
+  Reclamation intersects ordered node IDs in one pass instead of repeatedly searching the reachable-node tree; closure validation and failure atomicity are unchanged.
+
+- Recover object-index deltas and fallback volume commits in linear work while preserving per-prefix bounds, canonical identity checks, and exact committed-tail rollback. Checkpoint encoding borrows the current sorted object-location map instead of cloning it and sorting a second full vector, preserving canonical index bytes. Snapshot payloads now stream through fixed I/O workspace with the existing frame checksum and canonical bytes, avoiding a second full encoded payload allocation.
+
+- Fence hosted-volume recovery and physical replacement by locking both inodes across publication and rejecting stale descriptors. On Windows retain writer exclusion across staged publication and failed rollback, retry incomplete durability barriers, and inspect locked test fixtures through their owned handles. Scan damaged recovery suffixes in overlapping buffers instead of issuing a positional read per byte, preserving later-record corruption checks. Reopening a Unix volume requires confirming directory publication before the first acknowledged sync, including after an interrupted inode replacement. Capture relative volume paths at open so later directory changes cannot redirect publication or reclaim.
+
+- Release principal profile invalidation bookkeeping when in-flight loads finish, so deleted aliases and failed profile reads do not accumulate permanent generation tombstones. Preserve stale-load rejection and per-principal isolation during invalidation and alias reuse.
+
+- Explicitly release the distro provisioning lock when its owner guard ends, preventing inherited open descriptions from extending the lease after a concurrent fork. Preserve contention checks and keep stale descriptor closure from unlocking a new owner.
+
+- Avoid copying the complete read-cache owner index when admission updates an existing owner without eviction, or removal targets an absent owner. Preserve root-scoped reads, lock-free hits, eviction and full budget reconciliation. Closes #2194.
+
+- Demand-load the authenticated native caller before capsule request publication, retain load ownership when its waiter disconnects, and join lifecycle work and capsule producers before final storage flush. Preserve the existing shutdown watchdog. Closes #2196. Wake retired dispatcher consumers, fence FIFO and middleware-chain publication against shutdown, and drain committed work before releasing capsule ownership. Preserve queued work racing idle eviction and prevent stale consumers from removing replacement channels. Gate cold MCP broker requests alongside capsule commands, keep consent replies independent, and arm the same eight-second shutdown deadline for in-process requests as for termination signals.
+
+- Retire compiled capsule cache keys when their last runtime releases immutable code, while preserving shared code and independent principal state. Check compilation identity so delayed cleanup cannot remove a replacement generation. Share an immutable manifest snapshot between the composite and its execution engines, and remove unused manifest/path ownership from the static engine.
+
+- Release disposable locator, validation and root metadata when a durable engine closes while handles remain alive, including failed-close WAL recovery; fence cached root reads after their immutable snapshot.
+
+- Filter routed events by principal admission before matching topics and retaining delivery snapshots, avoiding foreign-principal allocation churn while preserving retirement fences and queue budgets.
+
+- Allow operators to set a shared decoded storage cache byte budget, reclaim immediately when applied, and preserve verified uncached reads and durable history.
+
+- Share unchanged chunks of large evolving KV values through the existing canonical content DAG inside one atomic root transaction, preserving exact values, quota charges, historical roots and legacy spilled-value reads. Closes #2206. Upgrade already-volume-backed stores from explicitly supported authoritative profiles before activating the amended KV format. Keep amendment bootstrap evidence outside the relocatable catalogue and let the independent volume reader select the supported authoritative profile without requiring a successor specification. Reject arena-only historical identities as direct-profile compatibility grants, matching the runtime. Preserve original mutation bytes in the process-local overlay and reuse admitted immutable value references when packing KV checkpoints, avoiding redundant content reconstruction, chunking and hashing. Reuse sealed checkpoint validation for point reads and mutation accounting of the exact immutable content, retaining full cold validation and missing-object checks without a per-value proof cache. Validate in-memory imports against borrowed resident records before admitting only new objects, avoiding full-history payload copies under the publication lock while preserving collision, closure and failure-atomicity checks. Reuse length and equality observations from a mutation comparison in the same root-CAS attempt, avoiding a second chunk traversal for accounting while releasing old payloads immediately and keeping key-only deletion reads deferred. Publish KV checkpoint and projection validation only while its captured root is current, so delayed historical readers or successful checkpoints cannot evict newer validation and force redundant chunk traversal. Route KV content reads through the existing principal-governed shared object loader instead of deep-copying a resident record and wrapping it again; preserve staged records, missing-object errors and engine recovery/closure checks.
+
+  Move newly admitted in-memory transaction records after the common closure checks, share the resident immutable records during KV reads, and release shared ownership after retirement and the last reader. Preserve committed WAL-only objects in shared single and batch reads, including before canonical fold and after reopen.
+
+  Include committed WAL-only records in compaction facts and reads, and checkpoint the pending WAL under the existing mutation fence before proof revalidation and arena replacement. Prevent later WAL folding from resurrecting retired records while preserving live roots, stale-plan rejection and crash recovery.
+
+  Share immutable overlay key/value entries when rebuilding balanced search paths and rotations. Preserve snapshot isolation and owned read results while releasing replaced entries after their final snapshot, avoiding copies of unrelated large payloads during writes.
+
+  Avoid hashing locally constructed KV chunk records twice by binding their construction to the consuming engine; untrusted transactions retain full identity verification.
+  Checkpoint readers preserve their operation's immutable projection across concurrent publication. Native checkpoint admission also installs already validated cache metadata before exposing the new root, after the durable frontier succeeds for persistent stores, using nonblocking cache locks and preserving the validated fallback for contention, foreign engines and cloned transactions.
+
+  Avoid allocating unused chunk-boundary paths while reading content with an existing complete canonical-boundary proof; ordinary and partial boundary verification still retain their paths and checks.
+
+  Validate owned in-memory root transactions once under one continuously held world guard before admitting objects and publishing the root. Preserve conflict, generation, identity, collision and graph checks while removing the repeated full closure walk and superseded owned-import path; standalone root swaps still validate their complete closure.
+
+  Allow root readers to proceed during owned-transaction graph validation using the existing upgradable world guard. Keep competing writers and garbage collection excluded, atomically upgrade for publication, and retain the actual writer through checkpoint-validation publication; no validation token or additional root cache is introduced.
+
+  Share resident commit, principal-state and namespace metadata records while loading KV headers, preserving principal-aware access and every kind, format, structure and owning-reference check without copying immutable reference arrays on each point read.
+
+- Reuse one validated ownership snapshot during workspace branch cleanup instead of repeatedly decoding the complete graph for each agent. Preserve bound branch data and current ownership checks at bind and commit boundaries.
+
+- Release the daemon start fence when its final shared guard is dropped, even if a duplicated file descriptor remains open. Keep the fence held until all guard owners have finished inspection or startup.
+
+- Reduce ownership-read decoding and mutation churn while preserving full live validation and fresh-byte CAS fencing. Release obsolete read-cache documents after committed updates while retaining pinned snapshots. Validate ownership in one pass with fair admission for pending directory writers; batch delegated-device membership checks. Closes #2210.
+
+- Retain the open durable store, verified indexes and continuous lock ownership through daemon finalization. Join blocking writers before handing ownership to the finalizer, close former staging and content views, and preserve quota and cache policies. Bind runtime endpoint cleanup to the directory captured at boot. Closes #2212.
+
+  Publish final host payloads, ACTIVE removals and the complete RETIRING inventory atomically. Authenticate captured source bytes before deletion, preserve volume-only files and directory markers, and retire through captured handles with fresh identity, mount, inventory and engine-volume checks. Retain durable retry authority until namespace barriers and survivor validation complete.
+
+  Restore through one captured private root with scoped recovery intent and bounded, anonymous rollback storage. Preserve private-file data and directory barriers, legacy recovery and principal attribution. Reuse validated recovery extents and canonical checkpoint proofs while independently checking fresh sealed media, semantic agreement and the publication journal; avoid retaining temporary owned map copies. Compare fresh map bytes exactly with their immutable proven bodies instead of decoding and hashing them again; retain frame checksums, complete closure and cross-map checks, and cold-recovery validation.
+
+  Preserve vectored frame batching through durable media as one checksummed volume append, including failed-stream rollback, retry and cursor-overflow checks. Use the patched MCP transport while preserving discovery, legacy initialization and process-tree shutdown.
+
+  Create previously absent native capsule log files on their first write. Preserve authenticated empty log history in the volume without rebuilding unused host trees; retain nonempty history, explicit directories, eager public embedding behavior and retirement fencing. Keep creation and cached writes bound to the captured UID and its current lifecycle alias, and let logs --follow wait for the first file in its resolved UID directory.
+
+  Repair an existing Windows log leaf’s restricted ACL through retained owner authority before requesting append access when necessary. Preserve private birth ACLs, exact file identity and append-only writes.
+
+  Index selected log subtrees once during bootstrap instead of scanning every principal scope for every captured file. Keep component-prefix admission, complete source authentication and retirement durability checks unchanged.
+
+  Reuse the authenticated System catalog snapshot for final publication receipt validation and retained-entry selection. Preserve sparse receipt reads, captured-root publication checks and complete source and deletion validation.
+
+  Discard decoded-cache contents in bulk during custody transfer and close, avoiding temporary identity lists and repeated index rebalancing while preserving eviction metrics and releasing memory leases after cached payloads are dropped.
+
+  Rebind authenticated System KV and catalog facts into fresh validation caches after custody transfer, checking live component heads, tree certificates and catalog summaries. Former handles remain revoked and other owners stay cold.
+
+  Carry fixed-BLAKE3, domain-specific canonical maps through checked construction, mutation and recovery so automatic representation sealing can emit their authenticated bodies directly. Preserve independent cold and compaction proofs, exact fresh-media closure and body checks, semantic accounting, journal validation and durable publication. Reject empty-map insertion that collides with unequal historical node bytes.
+
+  Bound checkpoint handover traversal by its retained arena instead of allocating a second visited index. Compare each live body once while retaining checks for unequal aliases in every other arena, and reject matching cached cycles.
+
+  Reuse borrowed map bodies during postorder publication and combine durability membership and removal into one lookup. Preserve children-before-parent emission and complete-closure validation.
+
+  Refresh exactly the principal views removed by capsule unregistration, including dependent views when an explicit System runtime loses its owner and empty inventories for removed last views. Avoid unrelated fleet-wide tool discovery and broadcast fan-out during principal retirement while preserving shared-runtime quiescence and genuine global inventory refreshes.
+
+  Reuse checkpoint encoding buffers and stream metadata headers with borrowed node bodies. Retain canonical decoding and full fresh-media checks while identifying checked record bytes directly and validating the shared direct profile once per semantic pass.
+
+  Drain an in-flight representation checkpoint on clean close so eligible automatic maintenance still publishes and reclaims across short sessions, instead of cancelling every close. Drop, recovery, compaction, and handoff keep cancel semantics.
+
+  Recheck checkpoint failure after acquiring physical publication custody, so a waiting foreground writer cannot acknowledge a new update after the checkpoint requires recovery. Keep shared failure fencing across group commits, standalone publication and WAL folding. Keep the WAL fold, reset and index update inside one physical failure fence so errors and panics mark recovery before releasing checkpoint publication custody.
+
+  Expose debug-selected stderr observations for retained-home packing, engine close and final ownership release without dispatching events after the log tree is retired. Preserve finalization order and durability checks.
+
+  Stream an object-index snapshot as one hosted-volume record with bounded encoding memory, unchanged frame bytes and an explicit container durability fence. Preserve native-file write coalescing and reject failed synchronization.
+
+  Reuse unchanged sealed KV checkpoint leaves after local edits and coalesce sparse survivors using the existing page grammar. Preserve full recovery validation, checkpoint budgets, publication fences and history semantics.
+
+  Read identity link candidates through one authenticated namespace range traversal instead of dispatching a point lookup for every unrelated link. Share the scan between link listing and user deletion, and recheck selected links before deleting them.
+
+  Bound publication traversal by the canonical map arena instead of allocating a second visited-node index. Preserve complete-subtree reuse and child-before-parent emission, and reject corrupted cached cycles before publication.
+
+  Release retired principals’ private live workspace branches during authenticated deletion and failed initialization rollback, preserving promoted owner content, promotion receipts and peer branches. Retain the authenticated fleet in deletion guards across retries, fence new workspace bindings during retirement, and keep the existing branch limit.
+
+  Direct physical-map publication reuses identities established by fixed-BLAKE3 typed construction and recovery. Generic map publication, independent cold hashing, closure traversal, and publication fences remain unchanged.
+
+  Reuse the standard prederived BLAKE3 context keys for the two versioned physical-map domains instead of hashing their constant context strings for every node. Preserve derive-key mode, full body hashing, exact identities, generic contexts and the model's no-std compatibility.
+
+  Decode and authenticate checkpoint catch-up map nodes together, then consume the same decoded entries. Preserve canonical decoding, full source-byte hashing and destination proofs without a second owned decode or encoding just to recover the same source identity.
+
+  Consume sealed checkpoint root proofs into one reachable set plus borrowed domain entries instead of retaining per-root visited sets beside their union. Preserve exact membership, fresh-media, alias, count and semantic fences.
+
+  Retain completed subtree proofs after successful direct metadata appends and rebases, avoiding a second traversal on the next write. Keep partial-write failures outside proof promotion and preserve metadata/journal durability ordering.
+
+  Share immutable physical-map node bodies between the live writer and captured checkpoints instead of deep-copying their payloads. Keep independent map indexes, the owned public map API, full canonical validation and value-based alias checks.
+
+  Consume authenticated checkpoint tail entries through the existing borrowed canonical decoder instead of materializing nodes that replay never retains. Preserve full source-byte hashing before entry consumption, identity comparison, canonical rejection and destination proofs.
+
+  Avoid cloning hosted region extent maps for namespace metadata transactions. Preflight only touched names with the same transition function, append the existing transaction, then move region ownership under the same lock. Preserve invalid-batch rejection, failed-append retry and recovery.
+
+  Retain canonical map bodies only when their identities are absent, comparing existing bodies before invoking deferred construction. Validate existing node fields before encoded comparison so malformed public enum values cannot alias unequal fields.
+
+  Write each hosted-volume fixed record header in one call and size streamed copy buffers to the payload within the existing 64 KiB ceiling. Preserve exact record bytes, checksum patching, synchronization boundaries and interrupted-write recovery.
+
+  Compare validated canonical reverse associations directly with the captured index during automatic sealing instead of retaining a duplicate index. Preserve exact ordered equality, full semantic validation, cancellation precedence and independent recovery reconstruction. Report process CPU and cumulative peak RSS at benchmark phase boundaries separately from wall time.
+
+  Keep singleton direct-representation ID lists inline instead of allocating spare vector slots per object. Preserve growable multi-record lists, ordering, independent recovery and checkpoint snapshot isolation.
+
+  Cold recovery retains its collected node index through full canonical authentication instead of rebuilding it into a second index.
+
+  Reuse the sealed tip closure when pruning checkpoint arenas, checking actual root/child preservation and excluding foreign-domain aliases before mutation instead of allocating another traversal set.
+
+  Authenticate preflight map frames once through the shared borrowed decoder and consume preflight placements without cloning and clearing the publication.
+
+  Avoid deep equality on identical immutable node allocations while retaining complete handover traversal and every live-arena alias check.
+
+  Reuse the existing slice record producer for streamed payloads within the current 64 KiB bounce bound, avoiding a checksum backpatch without a second buffer. Preserve preflight-before-input-consumption, bounded large-stream copying, rollback/footer restoration and frozen record bytes.
+
+  Batch physical-map additions within each storage publication so shared radix paths are rebuilt once, moving prepared payload buffers without cloning them. Preserve canonical identities, collision checks, transaction boundaries and legacy recovery.
+
+  Keep complete-subtree evidence in the existing ordered set so checkpoint adoption moves its verified node set directly, avoiding a second table and its conversion allocations. Preserve every closure check and release superseded memo entries during reclamation.
+
+  Encode immutable physical payloads into exactly sized buffers through the shared canonical field writer. Reuse representation bytes for their identity instead of encoding them again, preserving canonical bytes and every publication proof.
+
+- Purge retired principal KV by captured immutable owner without resolving a removed live alias, while enforcing that retirement cannot increase storage usage and preserving ordinary quota checks and non-KV state.
+
+- Release retired-owner projection accelerators and govern decoded content headers through the existing cache budget, preserving authenticated history, read leases and checkpoint completion. Reuse verified frame digests for index checks without repeating full-payload hashing or relaxing corruption and object-identity validation. Reuse durably published commit bytes for best-effort governed cache admission instead of immediately rereading the arena, preserving identity, checksum and lifecycle checks.
+
+- Update ctutils to 0.4.4 to fix non-constant-time mask generation and u128 comparisons (RUSTSEC-2026-0385).
+
+- Measure the shared admission and guest invocation deadline before joining the test epoch ticker, so ticker teardown does not count against the unchanged runtime deadline assertion.
+
+- Allow large packed projection inventories by deriving receipt allocation bounds from authenticated catalog metadata. Retain the historical 4 MiB allocation ceiling and authenticated point lookups for small receipts, avoiding full catalog traversal for sparse inventories. Larger receipts validate names, lengths and object identities against one canonically ordered catalog snapshot without a second name-owning index. Share strict decoding and duplicate rejection, replace quadratic receipt membership scans with indexed lookups, and preserve durable publication before host-file retirement. Closes #2249.
+
+- Assign inherited fleet ownership before derived capsule readiness binds a workspace. Pin initialization rollback to the exact assigned child, preserving ownership checks and durable deletion reservations when required capsule startup fails. Assign new agents to their owner before publishing their profile, keep cloned capsules from starting before state inheritance finishes, and fence queued loaders before rolling back failed initialization. Preserve principals whose ownership has changed. Closes #2252.
+
+- Reduce recovery-time memory by validating canonical physical maps with borrowed payloads and a discarding node sink, and releasing historical metadata once active-map ownership transfers. Preserve canonical identities, collision checks, validation guarantees, and durable formats. Closes #2255.
+
+- Recover physical maps using borrowed canonical decoding, compact authenticated historical links and direct active-closure transfer instead of retaining duplicate owned arenas. Buffer sequential recovery reads while preserving positional reread cursors, fresh authentication, exact duplicate-body checks and consumed-body rejection. Bind canonical validation through exact production-built node membership and root equality, and rebuild legacy and dense maps with borrowed existing payloads and a transactional new-node sink. Encode owned map nodes directly through the same canonical field writers used by borrowed recovery views, without constructing a second node view. Preserve durable history, canonical shape and domain checks, collision rejection, storage formats and failure atomicity.
+
+- Inspect and remove macOS extended ACLs through captured no-follow descriptors during private-file and directory checks, avoiding repeated system commands during runtime-projection restoration. Preserve Unix socket callback validation with native metadata-and-ACL queries, verify socket identity, and distinguish failed filesystem queries from absent ACL properties.
+
+- Reduce decoded-cache membership allocations with canonical principal references and inline small sharing sets. Discard retired principal partitions in one pass, preserving shared records, full principal charges and lease-release ordering. Release retired references and sole-owner spill storage without changing durable data. Closes #2289.
+
+- Avoid unused reference-vector growth capacity when decoding immutable records with a known reference count. Preserve canonical frame checks and quota accounting. Closes #2297.
+
+- Validate persistent KV values without allocating discarded whole-value output buffers, while preserving the shared canonical content traversal and materializing reads. Closes #2316.
+
+- Read canonical `etc/config.toml` after supported legacy root configuration, preserve legacy-only fields and workspace restrictions, and list both user overlays in `astrid config paths`.
+
+- Restore packed-home boot policy before selecting daemon logging and capsule/HTTP limits. Reuse one admitted configuration snapshot for audit, identity, resource, uplink and egress policy while retaining CLI precedence and fail-closed validation. Closes #2321. Start configured logging after layout publication and before identity-link application so skipped links remain observable on stderr and in files.
+
+- Stream a complete current checkpoint into an empty disposable object-index cache, removing the historical-prefix map copy and separate prefix-plus-delta construction. Reuse the existing cache file and flush barrier without introducing file replacement work. Authoritative object and root history, publication errors, and recovery validation are preserved. Closes #2333.
+
+- Propagate hosted-volume checkpoint publication failures through recovery fencing, and checkpoint fragmented extent maps in immutable checksummed pages so the legacy aggregate snapshot limit does not cap live extents. Preserve legacy recovery and reuse unchanged pages without moving application payloads during startup or sync.
+
+  Skip redundant hosted-volume append preparation truncations once the process-local physical tail is proven exact, while retaining truncate-before-write after footers, partial plain failures, stream rollback uncertainty, reclaim handle replacement, and footer_pending before error-path footer restore even when append preflight fails before prepare.
+
+  Reject hosted-volume checkpoints that share or overlap physical extent-index page records across regions, preventing repeated subtree verification. Recovery retains only a transient set of selected record offsets bounded by committed physical bytes; ordinary incremental page reuse across checkpoints and all framing, checksum, and publication checks remain intact.
+
+- Keep an ephemeral daemon running when a status client disconnects during startup so the host can attach during the five-second grace period after readiness. Closes #2337.
+
+- Preserve concurrently reassigned frontend links and display-name bindings when deleting a user by atomically comparing and removing each observed binding.
+
+- Avoid duplicate full-prefix collections when selecting identity links, borrow current overlay values and release read-only checkpoint pages after traversal. Reuse authenticated slots and validated value observations when clearing prefixes, avoiding redundant point reads without skipping body validation.
+
+- Wait for runtime lifecycle ownership before cleaning stop markers, and preserve protected runtime state when finalization is still active or its control path is unsafe.
+
+- Reuse validated decoded-cache membership on hits to avoid redundant principal clones and set insertions. Preserve registration order for new attachments, full ownership charges, sharing, projections, LRU eviction and retirement behavior. Closes #2365.
+
+- Defer unused IPC quota bucket storage and avoid per-publish shard scans by tracking bucket insertion and cleanup. Preserve default sharding, per-capsule and principal quotas, payload limits and cleanup thresholds. Closes #2367.
+
+- Remembered local egress approval follows the active principal profile and cannot recreate a deleted profile.
+
+- Capsule activation and install audit records use the capsule identity accepted by the installer, including when the on-disk manifest subsequently changes.
+
+- On Unix, paired-device removal now synchronizes the profile directory before acknowledging revocation. A directory-sync failure reports uncertain persistence and invalidates the live cached profile.
+
+- Use the configured kernel profile home when authenticating signed Wasmtime local socket clients.
+
+- Honor active principal retirement during management admission and check derivation authority under the same administration lock as provisioning.
+
+- Drain signed Wasmtime local socket operations and authenticated forwards when retiring their device.
+
+- Live capsule reload now pins the observed runtime generation and reports when a concurrent replacement supersedes it.
+
+- Preserve the authenticated caller on HTTP gateway agent, model registry and session requests. Paired devices now use their own capsule access scope on these paths. Model and session replies carrying the HTTP request owner are private to that request on native socket egress. Closes #2405.
+
+- Finish admitted storage-backed file operations before closing the handle and publishing its buffered contents. Reject a duplicate handle without replacing its existing binding.
+
+- Clear the opened runtime's captured principal scratch root, then mount guest scratch from that same root and the caller's durable principal UID.
+
+- Refuse guest filesystem paths when the physical mount root or an existing path component cannot be resolved.
+
+- Bind eager capsule logs to the admitted principal UID across renames and refuse to open or prune them while that owner is retired.
+
+- A native mount write or sync keeps its revocation fence through completion if its caller stops waiting.
+
+- Writes to engine-opened eager capsule logs now respect the current owner's retirement after alias changes.
+
+- Disabling or deleting a principal closes its published native storage leases and cancels lease preparations still in flight. Disabling fails closed when that alias is rebound to another durable identity: only the captured generation is closed, the replacement lease stays published, and the alias profile is not saved when that new binding is already visible. A binding that changes after the profile commit does not restore the previous enabled bit onto the replacement. Re-enabling the principal requires a fresh lease.
+
+- Native storage mounts enforce their idle timeout when the system clock moves backwards. Moving wall time past the advertised cutoff or observing an invalid clock also expires the lease. Idle detach and revocation wait until accepted callbacks finish, then remove only that lease. An expired mount requires a fresh lease.
+
+- Hosted capsule imports now report resource allocation failure when creating placeholder streams or readiness handles, including a TCP listener readiness pollable, and release a partially allocated slot.
+
+- Principal retirement now waits for admitted hosted guest identity operations to finish.
+
+- Drain admitted guest uplink registration and send operations before principal retirement completes, and refuse new uplink operations for a retired principal.
+
+- Keep committed transaction WAL records available for retry when durable store recovery fails root validation or in-process stabilization. Closes #2444.
+
+- Reject cached arena frames that are too short to contain an object identity before reading their payload.
+
+- Recover objects omitted from an arena checkpoint while allowing identical duplicate frames to reuse the cached index on restart.
+
+- Keep the command family shown in guest approval prompts consistent with the session and remembered grant when guest input contains control characters. A family that is empty after removing controls, whitespace, and invisible characters is rejected before a prompt instead of remembered. Invisible characters follow Unicode 17 default-ignorable code points, including variation selectors and tag characters. Whitespace placed between those characters is not a family.
+
+- Serialize paired-device removal with remembered command and egress consent so concurrent updates retain the current device list and grants.
+
+- Keep a closed HTTP stream's guest handle reserved until drop while releasing its response and concurrency slot immediately. Closes #2458.
+
+- Retire pooled interceptor instances that complete a call with outstanding host resources.
+
+- Await blocking stream splices on the host executor, and write a read chunk into the destination before the next await.
+
+- Deliver a TCP connection the listener already reserved when the capsule stream budget is full. A listener with nothing reserved still refuses a new connection at that ceiling.
+
+- Refuse a principal or system runtime reservation unless it is strictly newer than the installed generation and is not already installed. A refused reservation leaves current and unrelated entries unchanged.
+
+- Freeze the registered MCP server name into the single cleanup token before the worker starts. Closes #2471.
+
+- A filesystem view no longer keeps a directory that another view of the same owner has removed.
+
+- Cleanup finishes after a poisoned lifecycle lock, so unloading an MCP server still returns.
+
+- Distinguish old-runtime unload failures from clean capsule restarts. Manual reload and health-triggered restart log the cleanup error while preserving the published replacement.
+
+- System runtime replacement now publishes the uplink descriptors whose IDs passed conflict checks.
+
+- Hand durable commit leadership to the next waiting caller when a leader leaves before its batch is drained.
+
+- Grow the KV delta recovery buffer as complete mutations are decoded, preserving the on-disk format and rejection of truncated records. Closes #2485.
+
+- Preserve valid durable frames after a damaged frame when the storage backend returns short reads during recovery.
+
+- Preserve later durable frames when an earlier frame declares an incomplete payload during live recovery.
+
+- Persist repaired arena and root-journal tails on the owning volume before recovery succeeds.
+
+- Recover acknowledged roots when a checkpoint folds multiple generations for one owner and the process exits before WAL truncation.
+
+- Bind detached Linux FUSE control sockets in nonblocking mode so the async runtime can accept mount service requests.
+
+- Gateway event streams stop delivering frames when their bearer expires or the gateway observes its principal or device revocation fence.
+
+- Cached capability checks now evaluate the principal profile and live group policy from one consistent snapshot during concurrent policy changes.
+
+- Preserve a historical audit query's initial self-only scope when firehose access is granted during the request.
+
+- Reject inconsistent audit records whose embedded identity or session differs from the selected storage index.
+
+- Raise the gateway metrics test reader to 1 MiB and cover a scrape larger than 64 KiB without calling published routes, so the distribution latency series are still checked.
+
+- Audit session indexes use distinct increasing positions when single-entry, batch and direct storage writes are mixed.
+
+- Report a damaged legacy audit session index when reading its history, first page, or fallback count.
+
+- Observe live principal and device revocations on native HTTPS as well as plain HTTP. Register both audit subscriptions before loading persisted revocation state.
+
+- Retain pending environment refreshes when a capsule reload fails, including when the runtime appears while the write is waiting to refresh it.
+
+- Device revocation audit events now report success after the profile update succeeds and report failure when the handler rejects the request.
+
+- Device listing and revocation revalidate the caller’s current pairing authority under the administration lock before accessing the target profile. A caller whose retirement has begun is denied without reading or changing the target.
+
+- Resolve activation environment values for the durable owner of the reserved principal runtime.
+
+- Bind MCP launch, handshake publication, cleanup, and restart bookkeeping to the same live manager registration. A replaced registration cannot launch or change the replacement's session. Static server configuration retains the operator's stored map key and record. Closes #2525.
+
+- Apply MCP tool-list notifications only to the installed connection that issued them. Tool discovery reads the manager catalog directly. Closes #2527.
+
+- Keep one owned cleanup task for an MCP child. Failed startup waits for that process's cleanup result, and cancelling a close waiter preserves cleanup. Closes #2529.
+
+- Use the daemon’s lifecycle-selected home and run directory for native boot, endpoint publication, and gateway configuration. Closes #2531.
+
+- Fix the gateway HTTPS integration test to validate the generated certificate and localhost identity. Closes #2533.
+
+- Bound paginated native MCP tool discovery and catalog refresh to the stdio frame budget. Closes #2535.
+
+- Match native MCP executable grants against the complete command field.
+
+- Keep explicit native MCP executable paths and architecture slices scoped to their capsule directory.
+
+- Parse durable capsule runtime manifests from the authenticated publication while continuing to verify the disposable projection.
+
+- Kernel shutdown now waits for admitted projection-name diagnostics before closing storage.
+
+- Wake idle gateway event streams when an applied bearer revocation requires a fresh lifetime check.
+
+- Serialize hosted capsule installation with provisioning and retirement of the same principal alias. Keep install workers covered through lifecycle hooks and keep a provisioning alias unavailable until initialization or rollback finishes. Closes #2550.
+
+- Bind hosted capsule install batch leases and completed-member verification to the original caller and target UIDs. Reused aliases can no longer inherit an earlier batch. Closes #2552.
+
+- Keep agent enable and disable bound to the admitted profile owner across alias changes. A stale request leaves a replacement profile untouched, and disable still closes the original owner's storage-mount leases.
+
+- Route connection accounting through the native listener lifecycle so ordinary IPC cannot change the active client count or trigger idle shutdown. Closes #2556.
+
+- Keep grant-on-use profile writes bound to the original durable principal across consent and profile-writer waits. A refused approval is now recorded as a denial that names the reason. Closes #2558.
+
+- Require native capsule grant results to match the original request owner and the kernel's result envelope. Closes #2560.
+
+- Keep projection-name diagnostics counted through shutdown until their blocking worker exits, even if the router future is cancelled. Closes #2562.
+
+- Preserve the principal UID captured when an audit append starts, including while it waits or retries. Closes #2564.
+
+- Reserve the kernel's live audit feed for its bus-bound native publisher.
+
+- Serialize identity link creation with user deletion across clones of the hosted identity store.
+
+- Fence run-loop readiness and capability introspection against principal retirement. A retired owner can no longer mark its capsule ready, disclose held capabilities or finish a new registry lookup; an admitted lookup remains counted until it returns.
+
+- The gateway now waits through the admitted same-second device revocation fence before issuing a bearer for a newly re-paired key, avoiding an immediately unusable session token. A newer device revocation or principal deletion published during that wait refuses issuance; an unchanged historical deletion fence still permits a kernel-admitted recreated principal.
+
+- Bind kernel and admin management replies to the request owner. Sibling native sockets using the same device key no longer receive each other's responses or keepalive frames, gateway management replies no longer fan out to native sockets, and ownerless management responses are refused by native egress.
+
+- Refuse guest IPC publication to kernel administrative response topics, even when a capsule manifest grants a matching publish pattern. Both guest publish methods now leave this kernel-owned reply family to the native admin router.
+
+- Refuse guest IPC publication to correlated kernel response topics, even when a capsule manifest grants the broader reply wildcard. Both guest publish methods continue to permit one-segment replies, which require separate producer binding.
+
+- Bind one-segment native MCP replies to the host-selected broker runtime generation, request owner, principal and exact response topic. Reject ambiguous or forged producers with a correlated failure, and drop queued replies after generation retirement while preserving kernel-owned replies.
+
+- Pass the principal install guard into the rollback and approved-install tests that still used the pre-#2551 signatures. Closes #2589.
+
+- A failed process projection launch returns the live provider without stopping it, fences the same key, then releases the projection cache before STOP, unmount, revocation, and pre-lease root removal.
+
+- Align capsule activation tests with reserved-owner environment resolution. The stdio prepare test registers the generation-1 principal, and the catalog owner mismatch expects the environment error that returns before mount setup. Closes #2593.
+
+- Bind tree KV mutation, checkpoint and legacy migration publication to the transaction owner and the engine-returned root. Refuse a successful engine result whose root names a different commit or generation; root conflicts still retry and other failures still propagate.
+
+  Closes #2595.
+
+- Publish install-owner failures to the recipient captured at ingress. The kernel library no longer calls the test-only response helper. Closes #2599.
+
+- Pending `astrid:io/poll` and `pollable.block` calls now return on invocation cancellation instead of waiting indefinitely for the underlying pollable to become ready. `pollable.ready` uses the same bridge, so the non-blocking check does not panic on that worker.
+
+- Caller context, readiness, and capability introspection fail closed unless the caller's device fingerprint and registration match the principal's active registration.
+
+- A TCP listener effect also requires the live caller's captured device registration to still be the active one. An idle listener accept or poll drops that device session when retirement wins the wait, so device retirement finishes without a peer or an instance unload. A parked non-listener poll ends when the device retires, and a refused caller no longer releases the connection reserved for the bound caller. A refused listener's park leaves the caller's other listeners admitted, and a permit wait no longer holds a device session.
+
+- Capsule restart drains old interceptor and background run-loop work before publishing its replacement, including when another task still holds the old runtime. A quiescence timeout leaves the old view closed and eligible for a health retry. If retries are exhausted, the kernel logs whether the last attempt timed out while draining and directs operators to retry reload after the work clears. Management status remains responsive during the wait. Cancelled capsule loads and rejected replacements finish candidate unload before runtime shutdown completes, even if the waiting request is cancelled. The wait is `timeouts.restart_quiesce_secs`, defaulting to 60 seconds. Restart preparation and detached reload, unload, and removal keep at least two slots when blocking host concurrency is 1. A full lifecycle gate returns `capsule lifecycle queue is busy; retry the request`. An unload or removal that passes the deadline returns `capsule lifecycle request timed out; the operation may still be running`.
+
+- Clean up failed native mount listener setup while preserving any pre-existing callback endpoint.
+
+- Drive the headless idle-boundary regression with a paused test clock and exact gaps between messages, so it proves the deadline refresh without depending on how a test runner schedules the thread. The stream regressions that share its idle window use the paused clock too.
+
+- Workspace capsule installation waits for the daemon's final live reload reply while it sends progress keepalives.
+
+- Orderly shutdown seals native storage mounts and waits for accepted callbacks before finalizing the durable store.
+
+- Native mount revocation retains sealed leases when resource cleanup fails so an authorized retry can finish cleanup.
+
+- Make the ambient HTTP proxy regression wait for the request before replying, avoiding spurious HTTP protocol failures.
+
+- Update `serde_json` to 1.0.157 in the capsule concurrency and adversarial fixture lockfiles, which are separate workspaces the root dependency audit does not scan.
+
+- Remove Windows native mount directories cleanly by publishing immutable lease manifests without a persistent transaction lock.
+
+- Report persistent-process stop success only after the monitor confirms an exit. A timeout returns no exit and leaves the entry; after a confirmed exit, stop returns that exit even while the monitor's cleanup is still running. A lost monitor is terminal: its row reports exited without exit information, nothing signals it after the loss is published, and it can be released. A signal racing that publication can still name a pid the kernel has already recycled. A monitor loses a child only when the kernel says it is no longer this process's: an interrupted observation is asked again, and any other wait error retires a child that still runs. Retirement asks the kernel before it signals, and a child reaped between that question and the signal leaves the same recycled-pid window. A child that is still running after the kill keeps its monitor until the exit is confirmed.
+
+- Keep native process mount cleanup running if the host call waiting for it is cancelled.
+
+- Keep Windows process projection cleanup fenced while its mountpoint remains a reparse point.
+
+- Wait for an admitted process storage launch during shutdown, and refuse process storage mounts once admission has closed.
+
+- Refuse native process projection publication when an owned provider has exited or its status cannot be observed, and run fenced rollback.
+
+- Check the owned native provider children before reusing a cached process storage projection, and refuse a new reference when an observation fails.
+
+- Remove the private manifest transaction lock when retiring a Windows storage mount lease so its resource directory can be removed.
+
+- Make the shared TCP listener retirement regression account for either valid accept ordering. Closes #2666.
+
+- Keep a process projection reference count at zero if an inconsistent close arrives without a counted reference.
+
+- Refuse a new handle when a cached process projection cannot count another reference.
+
+- Run emergency process storage mount cleanup on an independent executor so caller runtime shutdown does not discard it.
+
+- Validate the recorded audit head ID and hash before replaying an interrupted append, and keep recovery fail-closed when either differs from the entry.
+
+- Hold principal admission while an outbound TCP request waits for manifest authorization and let invocation cancellation interrupt that wait and record the cancelled attempt. Closes #2676.
+
+- Return plain IPv4 and IPv6 addresses from the host-only DNS lookup, without the resolver’s internal port zero. Closes #2678.
+
+- Verify the UDP placeholder type before resource-table deletion so unrelated entries remain intact. Closes #2682.
+
+- Preserve unrelated capsule resource table entries when disposing of a Unix listener handle.
+
+- Preserve unrelated capsule resources and subscription quota during IPC subscription disposal.
+
+- Keep a process handle and its accounting intact when disposal receives a borrowed handle.
+
+- Preserve unrelated resources and network quota when disposing of TCP listener and stream handles.
+
+- Preserve a live HTTP response when either host ABI receives a borrowed handle for disposal.
+
+- Drain detached HTTP audit appends before closing the kernel audit writer during shutdown.
+
+- Wait for a drained Windows mount callback pipe to disappear before removing its lease resources.
+
+- Commit a named frontend user and its display-name index in one batch on atomic identity stores.
+
+- Make the DNS manifest cancellation regression wait for the host semaphore acquisition to be pending before cancelling.
+
+- Synchronize native mount retirement tests with callback listener shutdown on Unix and Windows.
+
+- Retain retiring Wasm Store pools until eviction and idle Store cleanup finish, including after a cancelled unload.
+
+- Resume legacy audit session pages after their original cursor and keep scanning past absent primary rows.
+
+- Persistent process cursor reads report clean EOF only after the selected log pipe has drained and the cursor has reached the end.
+
+- Persistent process launch reserves retirement tracking before spawning and keeps cleanup resources until a rejected child has exited or its monitor establishes loss of custody.
+
+- Bind Unix projection reclaim directory syncs to the recorded checkpoint parent identity so a replacement directory cannot satisfy the durability step.
+
+- Preserve a replacement persistent process if an earlier stop finishes after its registry key was reused.
+
+- Sync the Unix profile directory before confirming a persistent command or egress approval, including repeated writes for an already-visible grant. Closes #2719.
+
+- Keep principal retirement serialized with allowance lookup and finite-use consumption. Closes #2722.
+
+- Deny local egress consent when the requested session allowance cannot be stored. Closes #2724.
+
+- Return a command session approval only after the allowance store confirms insertion. Closes #2726.
+
+- Keep hosted audit writes within the atomic storage operation budget when a flush seals many principal chains at once.
+
+- Keep native mount writes and resizes bound to the same immutable file throughout the operation, preserving newer writes when the file changes during staging.
+
+- Distinguish kernel request send failures from request construction failures while preserving the underlying error.
+
+- Report an unknown admin operation outcome when the daemon reply is lost after sending the request.
+
+- Recover the hosted storage volume during ordinary startup when interrupted maintenance leaves its predecessor under a recovery name.
+
+- Confirm the active storage volume before deleting recovery files during startup.
+
+- Report a failed headless run, with its session and accepted frame count, when the daemon closes the connection before a final response.
+
+- Flush hosted volume records before writing the footer that names them so an interrupted sync cannot publish a footer ahead of its records.
+
+- Validate streamed writes during fallback volume recovery before restoring their extents.
+
+- Bind explicit native mount revocation to the requester identity captured during management authorization.
+
+- Bind administrative mount sync to the requester admitted by management authorization before selecting the live lease.
+
+- Require exclusive creation of each native mount resource directory and callback endpoint before publishing its lease manifest.
+
+- Refuse native startup when the retained process projection root cannot be inspected safely.
+
+- Require exclusive creation of each process storage projection root and preserve existing directories when a name is occupied. Closes #2761.
+
+- Preserve the caller UID captured at admission in durable mount administration audit records. Closes #2763.
+
+- Reject unexpected WAL seek positions during interior recovery. Closes #2765.
+
+- Sync hosted-volume arena data before WAL recovery publishes recovered object locations and representations.
+
+  Closes #2769
+
+- Keep a process storage projection eligible for cleanup retry when its final teardown is interrupted.
+
+- Reject WAL recovery when the final seek reports a position other than the validated append offset.
+
+- Reject a WAL checkpoint, scanner start, or cursor restore whose seek reports a different position than the offset it requested.
+
+- Preserve an existing storage mount lease if another lease attempts to publish into its occupied registry slot.
+
+- Report filesystem cleanup errors when rolling back a storage mount lease.
+
+- Render multi-digit Markdown numbered lists with the same marker styling and indentation as single-digit items in the TUI. Closes #459.
+
+### Security
+
+- Update Wasmtime and wasmtime-wasi to 48.0.8 for the upstream component-resource accounting, typed-function validation, cross-engine type checking and WASI UDP permission fixes. Preserve the runtime feature set and configuration.
+
+- Apply Wasmtime 48.0.7 and patched WebPKI trust dependencies to address RUSTSEC-2026-0378, RUSTSEC-2026-0379, RUSTSEC-2026-0381, RUSTSEC-2026-0382, and RUSTSEC-2026-0383. Run the security audit directly with read-only CI permissions so the result does not depend on publishing a separate check. Closes #2186.
+
+- Disable unused Wasmtime 48.0.7 default `cache` and bump the reqwest zstd decompression stack to `async-compression` 0.4.51 / `compression-codecs` 0.4.46 so the lock uses `zstd` 0.14.3, `zstd-safe` 8.2.0, and `zstd-sys` 2.1.2. This clears RUSTSEC-2026-0391, RUSTSEC-2026-0398, RUSTSEC-2026-0403, and RUSTSEC-2026-0410 without ignoring advisories, changing MSRV, or upgrading Wasmtime. Astrid compiled-code reuse stays `CompiledWasmCache`; Wasmtime on-disk module caching is not enabled.
+
+- Update Quinn protocol and UDP dependencies for RUSTSEC-2026-0523, RUSTSEC-2026-0524 and RUSTSEC-2026-0538. Retain the enforced dependency audit policy without ignoring advisories.
+
+- Upgrade the legacy SurrealKV import backend to the patched 1.2 series for RUSTSEC-2026-0452. Preserve published-release source bytes until verified retirement, including audit import and digest failures, by reading private snapshots under the original source lock. Drain and close scoped readers before cleanup, including cancellation and escaped handles; keep the source lock owned by the live snapshot engine when cleanup cannot be scheduled or a close wait is cancelled. Keep final audit verification and retirement under one writer fence, with atomic empty-source removal. On Windows, overlap shared locks on the same full-width file identity before releasing the path-open lock handle, allowing parent retirement without admitting a writer. Create snapshot workspaces with private access at namespace creation, and perform snapshot copying and format conversion off async workers. Bind snapshot cleanup to both captured outer-workspace and database-child identities, refuse replacements before deletion, and use empty-only outer-directory removal so a late nonempty replacement stays at its original name. Bind original-source retirement to captured directory and lock identities. Record authorization, staging, and completion in the existing audit MOVE receipt, flush each transition before destructive work, and resume only the recorded stage after interruption. Preserve later occupants at the original name and permit legitimate native audit appends after completed import. Replace the superseded kernel path-only retirement implementations with this shared owner. Closes #2340.
+
+- Load audit settings once from the admitted runtime home and preserve the selected
+  workspace policy. Refuse boot when the merged configuration is invalid instead
+  of substituting default retention and host-admission settings. Use the same
+  snapshot for entry format, retention, and fail-closed host-call admission.
+
+- Update rmcp to 3.9.0 and Quinn's protocol and UDP dependencies to their patched
+  releases, addressing six reported advisories without suppressions. Preserve the
+  explicit MCP protocol-version selection and adopt rmcp's current configuration
+  type names.
+
+- Update the Wasmtime 48.x runtime and its matched compiler/WASI dependencies to 48.0.9 to fix eight upstream security advisories, without changing enabled features or runtime limits.
+
+- Update Wasmtime/WASI to 48.0.10 to reject Windows drive-prefixed and alternate-stream filesystem paths (RUSTSEC-2026-0587), preserving the existing runtime feature set and Rust 1.95 support. Closes #2368.
+
+- Require url 2.5.9 to address the published nested-blob origin recursion advisory RUSTSEC-2026-0592, together with its required form_urlencoded maintenance patch. Preserve gateway CORS scheme restrictions and ordinary origin behavior. Closes #2370.
+
+- Refresh the pinned Linux amd64 and arm64 Ubuntu 24.04 container bases to the 2026-12-14 maintenance images, and upgrade login and passwd to 1:4.13+dfsg1-4ubuntu3.4 for CVE-2026-150246.
+
+- Device-scoped authority checks honor disabled keypair authentication and reject ambiguous device fingerprints.
+
+- Local stream credentials and lifecycle records belong to the Wasmtime Store that accepted the connection.
+
+- Authenticated local uplink forwarding now consumes one matching client topic and payload per frame and audits denied forwards.
+
+- Native stdio MCP capsules that declare a domain, a bind address, or an outbound TCP destination are rejected before startup. Supported configurations, including uplink with no destinations, still prepare and run with networking disabled. Uplink does not enable the sandbox network switch.
+
+- Revoking a paired device now closes its signed native connections before the daemon acknowledges removal. Other devices stay connected.
+
+- Guest key-value operations recheck a device caller's current keypair policy and key registration immediately before accessing storage.
+
+- Queued pairing-token issuance rechecks the issuer under the administration write lock and preserves device restrictions from admission and commit. The audit entry records the outcome after the issuance decision. Closes #2409.
+
+- Serialize capsule install resume receipt reads and writes with management changes to principal ownership. Closes #2411.
+
+- Revalidate the caller’s device before guest file resolution and after waiting for filesystem I/O capacity. Closes #2413.
+
+- Bind guest home, scratch, workspace and environment overlays to the principal UID selected for the invocation.
+
+- Keep child-process workspace, home and shared mount leases bound to the principal UID captured during invocation.
+
+- Bind native storage lease status, sync and revocation to the immutable requester UID across principal renames.
+
+- Require the complete submitted resource before reusing a remembered or session command approval.
+
+- Reacquire principal admission before applying guest command approval replies after a prompt wait.
+
+- Startup restores capability and allowance admission fences for every durable principal deletion while one principal-directory read covers alias selection and both store updates. A deletion with neither a retained alias nor a live directory binding fails closed and does not publish either store. Closes #2473.
+
+- Native MCP activation holds its registration until the attempt settles, so cleanup cannot finish before that server is published. Closes #2477.
+
+- Update curve25519-dalek to fix an AVX-512 scalar multiplication error in the signing dependency.
+
+- Scope a device revocation fence to its owner when the audit names one unambiguous principal. A successful revoke with a valid key and no unambiguous owner keeps the legacy global fence. Already-stored global rows still reject every principal. Closes #2500.
+
+- Pair issuance denies a caller whose retirement began while the request waited for the administration lock. Listing, revocation and issuance also deny a caller whose own profile cannot be loaded.
+
+- Keep native private elicitation prompts off the general IPC bus and deliver them only through the native uplink.
+
+- Client connection accounting follows only the native listener and the host socket adapter, each holding an unforgeable publication authority, and a discarded capsule store releases the unsigned adapter connections it still holds.
+
+- Use direct, single-attempt guest HTTP connections so each network effect stays within its admitted hop.
+
+- Refuse untrusted native MCP launches on non-Linux hosts, including capsule-declared MCP host engines. Those engines have no manifest trust bit and always prepare `trusted = false`, so macOS and Windows activation fails before a process is created. `sandbox-exec` confines one process and gives the next boot nothing to quiesce. `ASTRID_SANDBOX_POLICY=off` does not admit that launch; it is inert outside Linux. On Linux, required policy (the default) wraps untrusted launches in bubblewrap, or refuses if bubblewrap is unavailable. `off` does not start an untrusted Linux process: startup returns an authorization error before a process is created. `ASTRID_SANDBOX_POLICY=off` remains a constructor mode for other subprocess capsules and is not admission for this server. `trusted = true` remains an operator exclusion on every host: the process starts directly, inherits the daemon environment except `ASTRID_SOCKET_PATH`, `ASTRID_SESSION_TOKEN`, and `ASTRID_HOME`, and has no restart-custody claim. WASM guest process spawns are a separate path. Closes #2597.
+
+- Update Wasmtime, WASI, and their lockstep Cranelift 0.135.11 companions to 48.0.11 so the 2026-12-04 RustSec batch against 48.0.10 is cleared without advisory ignores. The existing feature set and Rust 1.95 toolchain stay in place. Closes #2602.
+
+- Untrusted Linux native stdio MCP now fails closed when the effective sandbox policy is off, before any process is created. `ASTRID_SANDBOX_POLICY=off` remains a constructor mode for other subprocess capsules and is not admission for an untrusted MCP server. A missing bubblewrap error no longer tells that operator to set the refused policy; it says to restore bubblewrap or set `trusted = true`. `trusted = true` is unchanged and is still the explicit unsandboxed operator exclusion. Closes #2604.
+
+- Fence process launches and child cleanup through principal retirement.
+
+- Bind TCP listener readiness and accept to the live caller, including after a run-loop resume.
+
+- Update `serde_json` to 1.0.157 to address RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659.
+
+- A `tool.v1.request.cancel` message now cancels only the requester's children whose call id matches exactly. The listener previously also signalled every tracked child that had no call id, whatever principal registered it, so on a shared runtime one capsule's cancel could interrupt and kill another principal's background processes. A guest publish always carries the principal it runs for, and a principal that does not parse selects nothing. Background children are still retired when their principal is retired and when the capsule unloads. Closes #2735.
+
+- Update the hosted Wasmtime runtime to 48.0.12 to address three RustSec advisories.
+
+- Update the optional Linux keychain to a maintained Secret Service client with encrypted sessions and the patched zbus dependency. Closes #2788.
+
 ## [2026.10.1] - 2026-10-15
 
 ### Fixed
