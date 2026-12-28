@@ -545,6 +545,8 @@ Version numbers follow [year.month.patch](release/VERSIONING.md) beginning with
 
 - Render multi-digit Markdown numbered lists with the same marker styling and indentation as single-digit items in the TUI. Closes #459.
 
+- Bound the gateway TLS integration journey and clean up its server on failed checks, with stage diagnostics for stalled requests. Closes #2792.
+
 ### Security
 
 - Update Wasmtime and wasmtime-wasi to 48.0.8 for the upstream component-resource accounting, typed-function validation, cross-engine type checking and WASI UDP permission fixes. Preserve the runtime feature set and configuration.
