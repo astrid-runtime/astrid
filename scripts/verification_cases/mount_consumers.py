@@ -7,6 +7,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "cancelled owner restart substitutes the held file for the published file",
+        Path("verification/hosted_cancelled_owner_restart.rs"),
+        lambda source: replace_once(
+            source,
+            "record.replacement, file, cold_root, cold_file,",
+            "record.replacement, held, cold_root, cold_file,",
+        ),
+    )
+    yield (
         "owner overwrite grouped acknowledgement loses the physical journal offset",
         Path("crates/astrid-storage/src/engine/durable/group/receipt.rs"),
         lambda source: replace_once(

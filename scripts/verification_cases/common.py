@@ -373,6 +373,7 @@ INPUTS = [
     LEASE_RESERVATION,
     Path("verification/hosted_lease_model.rs"),
     Path("verification/hosted_owner_overwrite.rs"),
+    Path("verification/hosted_cancelled_owner_restart.rs"),
     Path("verification/hosted_mount_publication.rs"),
     Path("verification/hosted_lease_replay.rs"),
     Path("verification/hosted_mount_listener.rs"),

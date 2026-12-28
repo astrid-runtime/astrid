@@ -5,6 +5,9 @@ use crate::storage_filesystem::StorageFilesystemOperationV1;
 use super::decoded_mount_path_runs_with_its_own_permit;
 use vstd::prelude::*;
 
+#[path = "hosted_cancelled_owner_restart.rs"]
+mod cancelled_restart;
+
 verus! {
 
 pub(super) open spec fn overwrite_bytes(original: Seq<u8>, patch: Seq<u8>, offset: int) -> Seq<u8> {
@@ -548,8 +551,32 @@ fn authorize_replacement_after_owner_recovery(
         retirement, connections,
         restart.callback_gate_lease == lease, restart.connection_gate_lease == lease, true, retired,
         lease, restart.listener_lease, &restart.listener_exit, restart.registry_allocation,
-        String::new(), String::new(), restart.cleanup, restart.removed, restart.absent, String::new(),
+        String::new(), String::new(), restart.cleanup.clone(), restart.removed, restart.absent, String::new(),
     ).ok()?;
+    admit_replacement_from_retirement(retired, restart, system_root, old_operation)
+}
+
+/// Admit a replacement using the allocation returned by completed retirement.
+fn admit_replacement_from_retirement(
+    retired: u128, restart: OwnerRestart<'_>, system_root: Option<crate::RootState>,
+    old_operation: StorageFilesystemOperationV1,
+) -> (out: Option<(RestartAdmission, RestartAdmission)>)
+    requires
+        retired == restart.retired,
+        (retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62)
+            == restart.retired_sequence as u128,
+        (restart.replacement & 0x3fff_ffff_ffff_ffff) | (((restart.replacement >> 64) & 3) << 62)
+            == restart.next_sequence as u128,
+        restart.retired_digest@ != restart.replacement_digest@,
+    ensures
+        out.is_some() == (restart.replacement_permitted() && restart.reservation_succeeded(system_root)),
+        out matches Some((old, new)) ==> {
+            &&& old is Unauthorized
+            &&& new matches crate::storage_callback::Admission::Accepted(grant)
+            &&& grant.binding().0 == restart.replacement_allocation
+            &&& grant.binding().1 == restart.replacement_operation
+        },
+{
     if !restart.replacement_policy.allows(b"self:storage:mount:write")
         || !crate::storage_lease_requester::same_requester(
             Some(restart.replacement_requester), restart.replacement_caller,
@@ -668,7 +695,7 @@ fn acknowledge_identical_owner_overwrite(
 /// permit. The worker completes the selected overwrite even if its waiter is
 /// gone. Its result is internal and no callback reply is constructed here.
 fn cancelled_owner_write_publication<Publish,W>(
-    issued: Destinations<u64, OwnerScope, u64>,
+    Ghost(issued): Ghost<Destinations<u64, OwnerScope, u64>>,
     issued_lease: u64, requester: [u8; 32], write: &(u64, u64, String, crate::ObjectId),
     original: &[u8], patch: &[u8], offset: usize, predecessor: crate::RootState, catalog_file: Option<crate::ObjectId>,
     callbacks: &mut crate::runtime_work_state::State,

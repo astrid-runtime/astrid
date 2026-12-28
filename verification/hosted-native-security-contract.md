@@ -524,6 +524,19 @@ releasing the worker, including after cancellation of the waiter. The checked
 cancelled-worker path runs the same catalog check and overwrite publisher
 before releasing the held permits and constructing a revocation receipt.
 
+`restart_after_cancelled_owner_overwrite` starts from the same decoded
+request and permit selection as the acknowledged path. It consumes the
+cancelled worker's publication result and successful retirement receipt.
+The cancelled reply is absent. Cold recovery reads the journal at the
+worker's returned position, checks the recovered owner root and exact
+published catalog file and bytes, and uses the retired allocation for the
+old and replacement credential decisions. A replacement requires the
+recovered System watermark and its own authorization. The existing native
+`reopening_after_revocation_drained_a_cancelled_owner_overwrite` regression
+exercises the corresponding path through the V2 callback and routed revoke.
+The journal-backed Unix fixture and captured Linux ext4 cuts have the same
+adapter and storage assumptions described below.
+
 The ext4 source fixture verifies the receipt against the journal before
 emitting the acknowledgement marker. Block replay inspects the original and
 replacement state at captured cuts and requires the successor once
