@@ -10,6 +10,8 @@ Version numbers follow [year.month.patch](release/VERSIONING.md) beginning with
 
 ## [2027.1.0] - 2026-12-28
 
+The January release series is prepared ahead of its calendar month by maintainer direction. The date records this release preparation; publication must record its actual date.
+
 ### Added
 
 - Added parser and wire-format fuzz targets for admin/kernel JSON, runtime configuration TOML, capsule manifest TOML, and opt-in gateway request JSON, without changing runtime APIs or configuration contracts. Closes #1087.
@@ -623,7 +625,7 @@ Version numbers follow [year.month.patch](release/VERSIONING.md) beginning with
 
 - Refuse untrusted native MCP launches on non-Linux hosts, including capsule-declared MCP host engines. Those engines have no manifest trust bit and always prepare `trusted = false`, so macOS and Windows activation fails before a process is created. `sandbox-exec` confines one process and gives the next boot nothing to quiesce. `ASTRID_SANDBOX_POLICY=off` does not admit that launch; it is inert outside Linux. On Linux, required policy (the default) wraps untrusted launches in bubblewrap, or refuses if bubblewrap is unavailable. `off` does not start an untrusted Linux process: startup returns an authorization error before a process is created. `ASTRID_SANDBOX_POLICY=off` remains a constructor mode for other subprocess capsules and is not admission for this server. `trusted = true` remains an operator exclusion on every host: the process starts directly, inherits the daemon environment except `ASTRID_SOCKET_PATH`, `ASTRID_SESSION_TOKEN`, and `ASTRID_HOME`, and has no restart-custody claim. WASM guest process spawns are a separate path. Closes #2597.
 
-- Update Wasmtime, WASI, and their lockstep Cranelift 0.135.11 companions to 48.0.11 so the 2026-12-04 RustSec batch against 48.0.10 is cleared without advisory ignores. The existing feature set and Rust 1.95 minimum supported version are retained. Source builds use the Rust 1.101.0 toolchain recorded above. Closes #2602.
+- Update Wasmtime, WASI, and their lockstep Cranelift 0.135.12 companions to 48.0.12 so the 2026-12-04 RustSec batch against 48.0.10 is cleared without advisory ignores. The existing feature set and Rust 1.95 minimum supported version are retained. Source builds use the Rust 1.101.0 toolchain recorded above. Closes #2602.
 
 - Untrusted Linux native stdio MCP now fails closed when the effective sandbox policy is off, before any process is created. `ASTRID_SANDBOX_POLICY=off` remains a constructor mode for other subprocess capsules and is not admission for an untrusted MCP server. A missing bubblewrap error no longer tells that operator to set the refused policy; it says to restore bubblewrap or set `trusted = true`. `trusted = true` is unchanged and is still the explicit unsandboxed operator exclusion. Closes #2604.
 
