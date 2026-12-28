@@ -581,7 +581,7 @@ remain explicit assumptions. The cold adapter supplies the physical reader,
 repair medium and length, plus arena/index and record-identification views.
 It supplies no journal history or matching table. Recovery can refuse an
 invalid image, a changed owner row or an unreadable retained closure.
-This consumer establishes successful recovery of the selected overwrite.
+This consumer establishes properties of a successful recovery of the selected overwrite. Recovery success itself is not proved.
 A later valid write by the same owner requires its own trace argument.
 The acknowledged sibling still takes its named publication input.
 Native work gates and replacement authorization remain runtime observations.

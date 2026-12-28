@@ -75,6 +75,7 @@ pub(crate) closed spec fn catalog_path(records:Map<ObjectId,crate::ObjectRecord>
         &&& (i > 0 ==> hops[i-1].2 == hop.0 && hops[i-1].1 < hop.1)
         &&& exists|row:crate::ObjectRecord| row.same_contents(&records[hop.0])
             && crate::hosted_catalog_charge::catalog_route(row,name,hop.2)
+            && hop.1 == vstd::bytes::spec_u64_from_le_bytes(row.contents().2.subrange(1,9))
     }
 }
 
@@ -105,12 +106,14 @@ proof fn retain_catalog_path<F>(fetch:F,owner:&u64,name:&crate::ContentName,root
         (i > 0 ==> hops[i-1].2 == hop.0 && hops[i-1].1 < hop.1)
         && exists|row:crate::ObjectRecord| row.same_contents(&records[hop.0])
             && crate::hosted_catalog_charge::catalog_route(row,name,hop.2)
+            && hop.1 == vstd::bytes::spec_u64_from_le_bytes(row.contents().2.subrange(1,9))
     } by {
         let hop = hops[i];
         let row = choose|row:crate::ObjectRecord|
             #[trigger] fetch.ensures((owner,hop.0),Ok(Some(row)))
             && row.same_contents(&records[hop.0])
-            && crate::hosted_catalog_charge::catalog_route(row,name,hop.2);
+            && crate::hosted_catalog_charge::catalog_route(row,name,hop.2)
+            && hop.1 == vstd::bytes::spec_u64_from_le_bytes(row.contents().2.subrange(1,9));
         assert(row.same_contents(&records[hop.0]));
         assert(crate::hosted_catalog_charge::catalog_route(row,name,hop.2));
         assert(exists|r:crate::ObjectRecord| r.same_contents(&records[hop.0])
@@ -233,9 +236,31 @@ proof fn retained_lookup_result<F>(fetch:F,owner:&u64,name:&crate::ContentName,c
     hops
 }
 
+/// Resolve the actual lookup through a provider bound to the retained records.
+#[verifier::spinoff_prover]
+fn lookup_retained_file<F,D>(records:Ghost<Map<ObjectId,crate::ObjectRecord>>,owner:&u64,name:&crate::ContentName,catalog:ObjectId,fetch:F,decode:D)
+    -> (out:Option<(ObjectId,ObjectId,Ghost<Seq<crate::hosted_catalog_charge::BranchHop>>)>)
+    where F:Fn(&u64,ObjectId)->Result<Option<crate::ObjectRecord>,()>+Copy,
+        D:Fn(&[u8])->Option<crate::ContentName>+Copy,
+    requires forall|id:ObjectId| #[trigger] fetch.requires((owner,id)),
+        forall|id:ObjectId,row:crate::ObjectRecord| #[trigger] fetch.ensures((owner,id),Ok(Some(row))) ==>
+            records@.contains_key(id) && row.same_contents(&records@[id]),
+        forall|b:&[u8]| #[trigger] decode.requires((b,)),
+        forall|b:&[u8],key:crate::ContentName| #[trigger] decode.ensures((b,),Some(key)) ==>
+            vstd::utf8::encode_utf8(key.spelling()) == b@,
+    ensures out matches Some((leaf,file,path)) ==> records@.contains_key(leaf)
+        && crate::hosted_catalog_charge::catalog_leaf_file(records@[leaf],name,file)
+        && catalog_path(records@,name,catalog,leaf,path@),
+{
+    let (leaf,file) = crate::hosted_catalog_charge::catalog_lookup_from_scoped_records(owner,catalog,name,fetch,decode)?;
+    assert(exists|row:crate::ObjectRecord| #[trigger] fetch.ensures((owner,leaf),Ok(Some(row)))
+        && crate::hosted_catalog_charge::catalog_leaf_file(row,name,file)) by {};
+    let ghost hops = retained_lookup_result(fetch,owner,name,catalog,leaf,file,records@);
+    Some((leaf,file,Ghost(hops)))
+}
+
 /// The catalog traversal fetches only records backed by this cold arena.
 #[verifier::spinoff_prover]
-#[verifier::rlimit(30)]
 pub(super) fn retained_file_identity<M,H,I,D>(
     recovered:&crate::hosted_recovered_roots::Loaded<u64>,
     reader:&crate::read_admission::Reader<M>,
@@ -270,11 +295,9 @@ pub(super) fn retained_file_identity<M,H,I,D>(
     {
         retained_owned_record(recovered,reader,index,p,id,format,hash,identify)
     };
-    let (leaf,file) = crate::hosted_catalog_charge::catalog_lookup_from_scoped_records(owner,catalog,name,fetch,decode)?;
-    let ghost hops = retained_lookup_result(fetch,owner,name,catalog,leaf,file,recovered.records@);
-    let result = (catalog,leaf,file,Ghost(hops));
-    assert(result.2 == file);
-    Some(result)
+    let (leaf,file,path) = lookup_retained_file(Ghost(recovered.records@),owner,name,catalog,fetch,decode)?;
+    let ghost hops = path@;
+    Some((catalog,leaf,file,Ghost(hops)))
 }
 
 /// Traverse a complete content tree in decoded child order. Every terminal

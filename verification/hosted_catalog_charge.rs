@@ -360,6 +360,7 @@ pub(super) proof fn fetched_path_records<Fetch>(
         records.contains_key(hop.0)
         && exists|record:crate::ObjectRecord| #[trigger] fetch.ensures((owner,hop.0),Ok(Some(record)))
             && record.same_contents(&records[hop.0]) && catalog_route(record,name,hop.2)
+            && hop.1 == vstd::bytes::spec_u64_from_le_bytes(record.contents().2.subrange(1,9))
     },
 {
     assert forall|i:int| 0 <= i < hops.len() implies {
@@ -367,6 +368,7 @@ pub(super) proof fn fetched_path_records<Fetch>(
         records.contains_key(hop.0)
         && exists|record:crate::ObjectRecord| #[trigger] fetch.ensures((owner,hop.0),Ok(Some(record)))
             && record.same_contents(&records[hop.0]) && catalog_route(record,name,hop.2)
+            && hop.1 == vstd::bytes::spec_u64_from_le_bytes(record.contents().2.subrange(1,9))
     } by {
         let hop = hops[i];
         let record = choose|record:crate::ObjectRecord| #[trigger] fetch.ensures((owner,hop.0),Ok(Some(record)))

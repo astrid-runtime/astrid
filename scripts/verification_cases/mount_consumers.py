@@ -7,6 +7,13 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "cold catalog lookup replaces the selected file with its leaf",
+        Path("verification/hosted_cold_file_content.rs"),
+        lambda source: replace_once(source,
+            "let (leaf,file) = crate::hosted_catalog_charge::catalog_lookup_from_scoped_records(owner,catalog,name,fetch,decode)?;",
+            "let (leaf,_) = crate::hosted_catalog_charge::catalog_lookup_from_scoped_records(owner,catalog,name,fetch,decode)?;\n    let file = leaf;"),
+    )
+    yield (
         "cold content tree repeats the first child instead of reading ordered children",
         Path("verification/hosted_cold_file_content.rs"),
         lambda source: replace_once(source, "let (child,length,count) = children[i];", "let (child,length,count) = children[0];"),
@@ -15,11 +22,6 @@ def consumer_defects():
         "cold content reader substitutes a constant byte for the retained payload",
         Path("verification/hosted_cold_file_content.rs"),
         lambda source: replace_once(source, "bytes.push(source[i]);", "bytes.push(0u8);"),
-    )
-    yield (
-        "cold catalog lookup substitutes the leaf identity for the file identity",
-        Path("verification/hosted_cold_file_content.rs"),
-        lambda source: replace_once(source, "let result = (catalog,leaf,file,Ghost(hops));", "let result = (catalog,leaf,leaf,Ghost(hops));"),
     )
     yield (
         "cancelled owner recovery substitutes a different owner row",

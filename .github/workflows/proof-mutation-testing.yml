@@ -48,7 +48,7 @@ jobs:
           241,
         ]
     runs-on: ubuntu-latest
-    # At 4,770 cases each job verifies a baseline and at most 20 edits.
+    # At 4,802 cases each job verifies a baseline and at most 20 edits.
     # Even 21 full 600-second verifier budgets leave 30 minutes for setup.
     timeout-minutes: 240
     steps:
