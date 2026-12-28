@@ -8,7 +8,7 @@ Version numbers follow [year.month.patch](release/VERSIONING.md) beginning with
 
 ## [Unreleased]
 
-## [2026.10.2] - 2026-12-28
+## [2027.1.0] - 2026-12-28
 
 ### Added
 
