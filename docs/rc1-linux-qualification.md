@@ -22,19 +22,28 @@ with its release asset SHA256 pinned in the harness. The probe then:
 
 1. Starts, queries, and stops the packaged RC in a new isolated home.
 2. Starts the published baseline in a separate isolated home, creates a principal,
-   writes a file through its native FUSE mount, syncs, unmounts, and stops.
+   mounts that principal's own view (`--as rc-existing-principal`) through default
+   management authority, writes its file, syncs, unmounts, and stops. All later
+   data checks reopen that same principal view.
 3. Starts the RC against that existing home, checks the principal and file,
    writes and syncs another file, and verifies both after a graceful restart.
 4. Unmounts, checks the daemon PID's UID and executable, kills that daemon with
    SIGKILL, restarts it, and checks the previously synced files and principal.
-5. While stopped, removes the RC daemon companion, requires startup to fail,
-   reinstalls the same validated archive, and verifies the existing data again.
+5. While stopped, removes the RC daemon companion, requires startup to fail
+   without a PATH fallback, rehashes the archive against its recorded digest,
+   validates it again, reinstalls it, and verifies the existing data again.
 
-Each runtime command has a deadline. `findmnt` must identify `fuse.astrid` before
-fixture writes. Runtime child processes do not receive the GitHub read token.
+The short `$RUNNER_TEMP/rc1` output root leaves room for the released provider's
+Unix socket path. A preflight checks the 108-byte Linux `sun_path` bound, and
+the explicit owned `ASTRID_HOME` is created mode 0700 before startup.
+
+Each runtime command has a deadline, with partial output retained on timeout. `findmnt` must identify `fuse.astrid` before
+fixture writes. Runtime child processes receive only ordinary host context from an environment
+safelist; CI credentials are excluded.
 The job preserves producer identity and archive hashes in `evidence.json`, completed
 phases in `phases.json`, command output, and available daemon logs as a job artifact.
-`result: passed` is written only after all phases succeed. Logs and homes are
+`result: passed` is written only after all phases and cleanup complete;
+cleanup timeout or execution failure records a failed result. Logs and homes are
 synthetic and dedicated to this check.
 
 This is an archive install/repair probe, not a signed-manifest updater test or

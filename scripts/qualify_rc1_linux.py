@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import shutil
 import subprocess
 import tarfile
 import time
@@ -22,6 +23,7 @@ TAG_OBJECT = "cc5cf3349d390a03eba18295f5554ad7e8450c51"
 RUN = 52714427471
 VERSION = "2027.1.0-rc.1"
 BASELINE = "2026.10.1"
+PRINCIPAL = "rc-existing-principal"
 BASELINE_DIGESTS = {
     "x86_64-unknown-linux-gnu": "8e2f9ce7d30b2719c03b4f6aef455c13405514403c82b97aa1823f4aa1de0fcc",
     "aarch64-unknown-linux-gnu": "1f212db00e760aefd4a72d7897bc0b282d0272e976c9f6ed5223c9031bceafe0",
@@ -87,7 +89,6 @@ def download_artifact(artifact: dict, root: Path, target: str) -> Path:
         require(entries[0].file_size <= 2 * 1024**3, "artifact exceeds size bound")
         output = root / expected
         with output.open("xb") as destination, bundle.open(entries[0]) as source:
-            import shutil
             shutil.copyfileobj(source, destination)
     return output
 
@@ -100,6 +101,28 @@ def unpack(archive: Path, target: str, destination: Path) -> Path:
     return destination / archive.name.removesuffix(".tar.gz")
 
 
+def check_socket_path(root: Path) -> None:
+    # Linux sun_path is 108 bytes including the terminating NUL. The released
+    # provider uses this longest UUID control path, so reject unsuitable homes
+    # before downloading or executing anything.
+    socket = root / "home/.astrid/run/providers/fuse/00000000-0000-0000-0000-000000000000.sock"
+    require(len(os.fsencode(socket)) < 108, "qualification root exceeds Linux provider SUN_LEN")
+
+
+def reinstall(candidate: Path, target: str, digest: str, current: Path) -> None:
+    require(sha256(candidate) == digest, "repair archive changed since authentication")
+    validate(candidate, target)
+    with tarfile.open(candidate, "r:gz") as archive:
+        archive.extractall(current.parent, filter="data")
+
+
+def finish_evidence(root: Path, evidence: dict, completed: bool, cleanup_errors: list[str]) -> None:
+    evidence["cleanup_errors"] = cleanup_errors
+    evidence["result"] = "passed" if completed and not cleanup_errors else "failed"
+    (root / "evidence.json").write_text(json.dumps(evidence, indent=2) + "\n")
+    require(not cleanup_errors, "runtime cleanup did not complete; see evidence.json")
+
+
 class Probe:
     def __init__(self, root: Path, old: Path, current: Path):
         self.root, self.old, self.current = root, old, current
@@ -108,19 +131,32 @@ class Probe:
         self.workspace = root / "workspace"
         for path in (self.home, self.mount, self.workspace):
             path.mkdir(mode=0o700)
-        self.env = {**os.environ, "ASTRID_HOME": str(self.home / ".astrid"),
-                    "HOME": str(self.home)}
-        # Producer authentication is complete. Do not pass the read token to binaries.
-        self.env.pop("GH_TOKEN", None)
-        self.env.pop("GITHUB_TOKEN", None)
+        (self.home / ".astrid").mkdir(mode=0o700)
+        # Only the CLI download phase needs CI credentials. Runtime children
+        # receive ordinary host context rather than inheriting the CI environment.
+        self.env = {key: value for key, value in os.environ.items() if key in (
+            "PATH", "LANG", "LC_ALL", "TMPDIR", "XDG_RUNTIME_DIR", "USER", "LOGNAME", "TERM")}
+        self.env.update(ASTRID_HOME=str(self.home / ".astrid"), HOME=str(self.home))
         self.phases: list[str] = []
 
-    def run(self, binary: Path, *args: str, timeout: int = 180) -> str:
-        result = subprocess.run([str(binary / "astrid"), "--principal", "default", *args],
-                                env=self.env, cwd=self.workspace, text=True,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
+    def command(self, binary: Path, *args: str, timeout: int = 180) -> subprocess.CompletedProcess:
+        command = [str(binary / "astrid"), "--principal", "default", *args]
+        try:
+            result = subprocess.run(command, env=self.env, cwd=self.workspace, text=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
+        except subprocess.TimeoutExpired as error:
+            output = error.stdout or ""
+            if isinstance(output, bytes):
+                output = output.decode(errors="replace")
+            with (self.root / "commands.log").open("a") as log:
+                log.write(f"{binary.name}: {args!r} -> timeout\n{output}\n")
+            raise ValueError(f"command timed out: {args!r}; see commands.log") from error
         with (self.root / "commands.log").open("a") as log:
             log.write(f"{binary.name}: {args!r} -> {result.returncode}\n{result.stdout}\n")
+        return result
+
+    def run(self, binary: Path, *args: str, timeout: int = 180) -> str:
+        result = self.command(binary, *args, timeout=timeout)
         require(result.returncode == 0, f"command failed: {args!r}; see commands.log")
         return result.stdout
 
@@ -130,7 +166,7 @@ class Probe:
         (self.root / "phases.json").write_text(json.dumps(self.phases, indent=2) + "\n")
 
     def mounted(self, binary: Path) -> None:
-        self.run(binary, "storage", "mount", "--as", "default", "--read-write", str(self.mount))
+        self.run(binary, "storage", "mount", "--as", PRINCIPAL, "--read-write", str(self.mount))
         filesystem = subprocess.check_output(
             ["findmnt", "-nro", "FSTYPE", "--target", str(self.mount)], text=True).strip()
         require(filesystem == "fuse.astrid", "write fixture is not on Astrid FUSE")
@@ -144,7 +180,7 @@ class Probe:
                 "published baseline file changed")
         agents = json.loads(self.run(self.current, "agent", "list", "--format", "json"))
         require(isinstance(agents, list) and any(
-            isinstance(record, dict) and record.get("principal") == "rc-existing-principal"
+            isinstance(record, dict) and record.get("principal") == PRINCIPAL
             for record in agents), "baseline principal missing")
 
     def exercise(self) -> None:
@@ -156,8 +192,9 @@ class Probe:
         self.phase("fresh packaged RC start/status/stop passed")
         # Keep fresh-install evidence separate from the released-data upgrade home.
         (self.home / ".astrid").rename(self.home / "fresh-rc-home")
+        (self.home / ".astrid").mkdir(mode=0o700)
         self.run(self.old, "start")
-        self.run(self.old, "agent", "create", "rc-existing-principal", "--yes")
+        self.run(self.old, "agent", "create", PRINCIPAL, "--yes")
         self.mounted(self.old)
         (self.mount / "baseline.txt").write_bytes(b"published-2026.10.1-data\n")
         self.unmount(self.old)
@@ -182,7 +219,7 @@ class Probe:
         os.kill(pid, signal.SIGKILL)
         for _ in range(100):
             proc_stat = Path(f"/proc/{pid}/stat")
-            if not proc_stat.exists() or proc_stat.read_text().split(") ", 1)[1].startswith("Z"):
+            if not proc_stat.exists() or proc_stat.read_text().rsplit(") ", 1)[1].startswith("Z"):
                 break
             time.sleep(0.1)
         else:
@@ -195,11 +232,16 @@ class Probe:
         self.run(self.current, "stop")
         self.phase("SIGKILL recovery retained previously synced data")
 
-    def cleanup(self) -> None:
+    def cleanup(self) -> list[str]:
+        errors = []
         for binary in (self.current, self.old):
-            subprocess.run([str(binary / "astrid"), "--principal", "default", "stop"],
-                           cwd=self.workspace, env=self.env, stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, timeout=30, check=False)
+            try:
+                # A stopped runtime can return nonzero. Deadline/exec failure
+                # is different: cleanup is incomplete and cannot publish PASS.
+                self.command(binary, "stop", timeout=30)
+            except (ValueError, OSError) as error:
+                errors.append(f"{binary.name}: {error}")
+        return errors
 
 
 def main() -> None:
@@ -208,11 +250,15 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     root = args.output.resolve()
+    check_socket_path(root)
     root.mkdir(mode=0o700, parents=True, exist_ok=False)
     run = api(f"actions/runs/{RUN}")
     bind_source(run, api(f"git/ref/tags/{TAG}"), api(f"git/tags/{TAG_OBJECT}"))
-    jobs = api(f"actions/runs/{RUN}/jobs?per_page=100")["jobs"]
-    artifacts = api(f"actions/runs/{RUN}/artifacts?per_page=100")["artifacts"]
+    jobs_page = api(f"actions/runs/{RUN}/jobs?per_page=100")
+    artifacts_page = api(f"actions/runs/{RUN}/artifacts?per_page=100")
+    jobs, artifacts = jobs_page["jobs"], artifacts_page["artifacts"]
+    require(jobs_page["total_count"] == len(jobs) and
+            artifacts_page["total_count"] == len(artifacts), "producer census is incomplete")
     artifact = select_artifact(jobs, artifacts, args.target)
     candidate = download_artifact(artifact, root, args.target)
     # Pin the published baseline archive itself, rather than trusting a moving asset name.
@@ -230,29 +276,27 @@ def main() -> None:
                 "baseline_sha256": BASELINE_DIGESTS[args.target], "result": "incomplete"}
     (root / "evidence.json").write_text(json.dumps(evidence, indent=2) + "\n")
     probe = Probe(root, old, current)
+    completed = False
     try:
         probe.exercise()
         # Reinstall the exact archive over a deliberately removed companion while stopped.
         (current / "astrid-daemon").unlink()
         require(not (current / "astrid-daemon").exists(), "repair fixture did not remove daemon")
-        missing = subprocess.run([str(current / "astrid"), "--principal", "default", "start"],
-                                 env=probe.env, cwd=probe.workspace, text=True,
-                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
-        with (root / "commands.log").open("a") as log:
-            log.write(f"missing-daemon start -> {missing.returncode}\n{missing.stdout}\n")
+        require(shutil.which("astrid-daemon", path=probe.env.get("PATH", "")) is None,
+                "runner PATH contains a daemon that would invalidate the missing-companion probe")
+        missing = probe.command(current, "start", timeout=30)
         require(missing.returncode != 0, "missing companion unexpectedly started a daemon")
-        with tarfile.open(candidate, "r:gz") as archive:
-            archive.extractall(current.parent, filter="data")
+        reinstall(candidate, args.target, evidence["archive_sha256"], current)
         probe.run(current, "start")
         probe.mounted(current)
         probe.verify_data()
         probe.unmount(current)
         probe.run(current, "stop")
         probe.phase("same-archive companion repair retained released data")
-        evidence["result"] = "passed"
-        (root / "evidence.json").write_text(json.dumps(evidence, indent=2) + "\n")
+        completed = True
     finally:
-        probe.cleanup()
+        cleanup_errors = probe.cleanup()
+        finish_evidence(root, evidence, completed, cleanup_errors)
 
 
 if __name__ == "__main__":
