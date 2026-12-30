@@ -429,3 +429,75 @@ async fn native_hook_reply_rejects_changed_validated_envelopes_and_broker_genera
         Err(ErrorCode::CapabilityDenied)
     ));
 }
+
+#[test]
+fn native_hook_reply_empty_selection_preserves_shared_unhandled_and_ordinary_payloads() {
+    for handled in [false, true] {
+        let mut matches = if handled {
+            responder("observer", "ordinary.event", 7)
+        } else {
+            Vec::new()
+        };
+        let original = Arc::new(IpcMessage::new(
+            Topic::from_raw("ordinary.event"),
+            IpcPayload::RawJson(serde_json::json!({"data":"payload".repeat(1024)})),
+            uuid::Uuid::nil(),
+        ));
+        let selected = reply::attach_selected_ticket(&mut matches, Some(Arc::clone(&original)))
+            .expect("ordinary selection succeeds")
+            .expect("original message");
+        assert!(
+            Arc::ptr_eq(&original, &selected),
+            "no authority change must retain the Arc, handled={handled}"
+        );
+    }
+}
+
+#[test]
+fn native_hook_reply_empty_selection_clears_stale_ticket_without_reusing_arc() {
+    let owner = RequestOwnerId::generate();
+    let gate = astrid_events::RouteAdmissionGate::published();
+    for handled in [false, true] {
+        let mut matches = if handled {
+            responder("observer", "ordinary.event", 7)
+        } else {
+            Vec::new()
+        };
+        let mut original = IpcMessage::new(
+            Topic::from_raw("ordinary.event"),
+            IpcPayload::RawJson(serde_json::json!({"data":"preserved"})),
+            uuid::Uuid::nil(),
+        );
+        original.response_ticket = gate.response_ticket(
+            Topic::kernel_response("old-request"),
+            "alice".into(),
+            owner,
+            uuid::Uuid::new_v4(),
+            7,
+        );
+        let original = Arc::new(original);
+        let selected = reply::attach_selected_ticket(&mut matches, Some(Arc::clone(&original)))
+            .unwrap()
+            .unwrap();
+        assert!(!Arc::ptr_eq(&original, &selected));
+        assert!(original.response_ticket.is_some());
+        assert!(selected.response_ticket.is_none());
+        assert!(selected.hook_reply_route.is_none());
+        assert_eq!(original.payload, selected.payload);
+    }
+}
+
+#[tokio::test]
+async fn native_hook_reply_selected_broker_clears_relay_route_without_reusing_arc() {
+    let mut chain = Chain::new();
+    let original = Arc::new(chain.relayed().await);
+    let selected = reply::attach_selected_ticket(&mut chain.broker, Some(Arc::clone(&original)))
+        .unwrap()
+        .unwrap();
+    assert!(!Arc::ptr_eq(&original, &selected));
+    assert!(original.hook_reply_route.is_some());
+    assert!(original.response_ticket.is_none());
+    assert!(selected.hook_reply_route.is_none());
+    assert!(selected.response_ticket.is_some());
+    assert_eq!(original.payload, selected.payload);
+}

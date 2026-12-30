@@ -130,6 +130,15 @@ pub(super) fn attach_selected_ticket(
     let Some(message) = message else {
         return Ok(None);
     };
+    // Ordinary and unhandled events retain their shared payload. Existing
+    // authority must still be cleared when selection intentionally drops it.
+    if selected.ticket.is_none()
+        && selected.hook.is_none()
+        && message.response_ticket.is_none()
+        && message.hook_reply_route.is_none()
+    {
+        return Ok(Some(message));
+    }
     let mut message = message.as_ref().clone();
     selected.attach(&mut message);
     Ok(Some(Arc::new(message)))

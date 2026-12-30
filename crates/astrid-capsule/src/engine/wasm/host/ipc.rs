@@ -266,13 +266,7 @@ async fn publish_inner(
     }
     let response_ticket =
         reply::authorize_response(state, &topic, &principal_str, request_owner, path)?;
-    let hook_reply_route = reply::forward_hook(
-        state,
-        &Topic::from_raw(&topic),
-        &principal_str,
-        request_owner,
-        path,
-    )?;
+    let hook_reply_route = reply::forward_hook(state, &topic, &principal_str, request_owner, path)?;
     if topic.len() > 256 {
         return Err(ErrorCode::InvalidInput);
     }

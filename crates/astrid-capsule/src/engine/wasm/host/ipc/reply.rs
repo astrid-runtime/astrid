@@ -45,7 +45,7 @@ pub(super) fn authorize_response(
 
 pub(super) fn forward_hook(
     state: &HostState,
-    topic: &Topic,
+    topic: &str,
     principal: &str,
     owner: Option<RequestOwnerId>,
     path: PublishPath,
@@ -54,13 +54,18 @@ pub(super) fn forward_hook(
         .caller_context
         .as_ref()
         .and_then(|message| message.hook_reply_route.as_ref())
-        .filter(|route| matches!(path, PublishPath::Caller(_)) && route.carries_topic(topic))
+        .filter(|_| matches!(path, PublishPath::Caller(_)))
     else {
         return Ok(None);
     };
+    // Ordinary guest publications have no route and allocate no extra Topic.
+    let topic = Topic::from_raw(topic);
+    if !route.carries_topic(&topic) {
+        return Ok(None);
+    }
     route
         .forward(
-            topic,
+            &topic,
             principal,
             owner,
             state.capsule_uuid,
