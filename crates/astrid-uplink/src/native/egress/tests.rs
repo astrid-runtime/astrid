@@ -387,3 +387,90 @@ fn dropping_turn_owner_releases_only_its_admission() {
     drop(first);
     assert!(second.begin_turn("session-1"));
 }
+
+fn hook_relay_ticket(
+    broker: &astrid_events::RouteAdmissionGate,
+    adapter: &astrid_events::RouteAdmissionGate,
+    owner: RequestOwnerId,
+    broker_source: uuid::Uuid,
+) -> astrid_types::ipc::ResponseTicket {
+    use astrid_types::ipc::{HookReplyRoute, MessageOrigin};
+    let response = Topic::kernel_response("hook-delivery");
+    let validated = Topic::from_raw("oracle.v1.hook.validated.claude");
+    let relay = Topic::from_raw("oracle.v1.hook.response.hook-delivery");
+    let broker_ticket = broker
+        .response_ticket(response.clone(), "alice".into(), owner, broker_source, 7)
+        .unwrap();
+    let route =
+        HookReplyRoute::from_host_selection(broker_ticket, validated.clone(), relay.clone())
+            .forward(&validated, "alice", Some(owner), broker_source, Some(7))
+            .unwrap();
+    let message = |topic, source| {
+        IpcMessage::new(topic, IpcPayload::RawJson(serde_json::json!({})), source)
+            .with_principal("alice")
+            .with_request_owner(owner)
+            .with_origin(MessageOrigin::LocalSocket)
+    };
+    let adapter_source = uuid::Uuid::new_v4();
+    let adapter_ticket = adapter
+        .response_ticket(response, "alice".into(), owner, adapter_source, 11)
+        .unwrap();
+    let route = route
+        .select_adapter(&message(validated, broker_source), adapter_ticket)
+        .unwrap()
+        .forward(&relay, "alice", Some(owner), adapter_source, Some(11))
+        .unwrap();
+    route
+        .select_broker(&message(relay, adapter_source), broker_source, 7)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn hook_reply_adapter_retirement_after_publication_fences_native_dequeue() {
+    for asynchronous in [false, true] {
+        let bus = Arc::new(EventBus::new());
+        let registry = Registry::install(&bus);
+        let owner = RequestOwnerId::generate();
+        let mut socket = registry.subscribe("alice".into(), None, owner);
+        let broker = astrid_events::RouteAdmissionGate::published();
+        let adapter = astrid_events::RouteAdmissionGate::published();
+        let source = uuid::Uuid::new_v4();
+        let ticket = hook_relay_ticket(&broker, &adapter, owner, source);
+        let message = || {
+            let mut reply = IpcMessage::new(
+                Topic::kernel_response("hook-delivery"),
+                IpcPayload::RawJson(serde_json::json!({"decision":"allow"})),
+                source,
+            )
+            .with_principal("alice")
+            .with_request_owner(owner);
+            reply.response_ticket = Some(ticket.clone());
+            AstridEvent::Ipc {
+                metadata: EventMetadata::new("wasm_guest"),
+                message: reply,
+            }
+        };
+        bus.publish(message());
+        assert!(
+            socket.try_recv().is_ok(),
+            "live selected relay reaches native egress"
+        );
+        bus.publish(message());
+        assert_eq!(
+            socket.queue.state.lock().unwrap().events.len(),
+            1,
+            "real native egress enqueued the already-published reply"
+        );
+        adapter.retire();
+        assert!(broker.is_published(), "only the adapter has retired");
+        if asynchronous {
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(50), socket.recv())
+                    .await
+                    .is_err()
+            );
+        } else {
+            assert!(matches!(socket.try_recv(), Err(TryRecvError::Empty)));
+        }
+    }
+}
