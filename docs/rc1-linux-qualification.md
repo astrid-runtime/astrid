@@ -1,6 +1,6 @@
 # RC1 packaged Linux qualification
 
-`RC1 packaged Linux qualification` exercises the GNU x86_64 and aarch64 archives
+`RC1 packaged Linux qualification` exercises the GNU and musl x86_64 and aarch64 archives
 from official release run `52714427471` on native hosted Ubuntu 24.04 runners.
 It has no dispatch inputs and cannot publish, replace a tag, or select arbitrary
 code. Dispatch it on main after review, or inspect its branch-push qualification
@@ -17,8 +17,16 @@ escaping, oversized, or incomplete archive members before extraction.
 A failed Apple build does not invalidate a successful Linux build. A missing
 Linux build or artifact fails this check; rerun after it is available.
 
-The baseline is the byte-exact published 2026.10.1 GNU archive for each target,
-with its release asset SHA256 pinned in the harness. The probe then:
+The baseline is the byte-exact published 2026.10.1 archive for each target,
+with its release asset SHA256 pinned in the harness. For musl targets, the
+existing `certify_musl_release_archive.sh` runs first against that authenticated
+candidate archive, using the existing pinned b3sum 1.8.5 setup and a short `/tmp`
+base. It checks staged byte hashes, static ELF architecture, packaged version,
+provider stdio, FUSE write/dirty/sync/unmount behavior, and authoritative stop.
+The certificate log is uploaded, and the evidence marks certification passed
+only after that script succeeds. No runtime product is rebuilt.
+
+All four targets then run the same upgrade probe:
 
 1. Starts, queries, and stops the packaged RC in a new isolated home.
 2. Starts the published baseline in a separate isolated home, creates a principal,
@@ -49,5 +57,5 @@ synthetic and dedicated to this check.
 This is an archive install/repair probe, not a signed-manifest updater test or
 power-loss simulation. It checks already-synced data after daemon SIGKILL;
 it does not claim interrupted-write atomicity, complete runtime proof, macOS
-notarization, musl certification, Codewall or Oracles enrollment/installed-hook
+notarization, Codewall or Oracles enrollment/installed-hook
 compatibility, or a public stable release. Those remain separate release gates.

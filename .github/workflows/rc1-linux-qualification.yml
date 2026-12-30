@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   # Run the reviewable harness before merging it. No publishing or environment secrets.
   push:
-    branches: [ci/rc-linux-artifact-qualification]
+    branches: [ci/rc-linux-artifact-qualification, ci/rc-linux-musl-qualification]
     paths:
       - '.github/workflows/rc1-linux-qualification.yml'
       - 'scripts/qualify_rc1_linux.py'
@@ -23,6 +23,8 @@ jobs:
         include:
           - { target: x86_64-unknown-linux-gnu, runner: ubuntu-24.04 }
           - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm }
+          - { target: x86_64-unknown-linux-musl, runner: ubuntu-24.04 }
+          - { target: aarch64-unknown-linux-musl, runner: ubuntu-24.04-arm }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -36,10 +38,18 @@ jobs:
       - name: Install FUSE and require its device
         run: |
           sudo apt-get update
-          sudo apt-get install -y fuse3
+          sudo apt-get install -y fuse3 uuid-runtime
           if [[ ! -c /dev/fuse ]]; then sudo modprobe fuse; fi
           test -c /dev/fuse
           sudo chmod a+rw /dev/fuse
+      - name: Install pinned musl certification toolchain
+        if: endsWith(matrix.target, '-musl')
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        with:
+          toolchain: '1.101.0'
+      - name: Install existing musl certification tools
+        if: endsWith(matrix.target, '-musl')
+        run: scripts/ci/setup_musl_certification.sh --b3sum-only
       - name: Validate producer-binding regression tests
         run: python3 scripts/test_qualify_rc1_linux.py
       - name: Qualify authenticated packaged bytes
@@ -56,5 +66,6 @@ jobs:
             ${{ runner.temp }}/rc1/evidence.json
             ${{ runner.temp }}/rc1/phases.json
             ${{ runner.temp }}/rc1/commands.log
+            ${{ runner.temp }}/rc1/musl-certification.log
             ${{ runner.temp }}/rc1/home/.astrid/log/**
           if-no-files-found: warn

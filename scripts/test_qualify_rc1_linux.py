@@ -12,7 +12,7 @@ from unittest import mock
 import zipfile
 import unittest
 from qualify_rc1_linux import (
-    REPO, RUN, SOURCE, TAG, TAG_OBJECT, VERSION, bind_source, select_artifact, download_artifact, Probe, check_socket_path, finish_evidence, reinstall, sha256, PRINCIPAL,
+    REPO, RUN, SOURCE, TAG, TAG_OBJECT, VERSION, bind_source, select_artifact, download_artifact, Probe, check_socket_path, finish_evidence, reinstall, sha256, PRINCIPAL, BASELINE_DIGESTS, certify_musl,
 )
 
 TARGET = "x86_64-unknown-linux-gnu"
@@ -177,6 +177,41 @@ class ProducerTests(unittest.TestCase):
             self.assertEqual(evidence["result"], "failed")
             finish_evidence(root, evidence, True, [])
             self.assertEqual(evidence["result"], "passed")
+
+    def test_each_musl_archive_uses_existing_full_certificate(self):
+        targets = [target for target in BASELINE_DIGESTS if target.endswith("-musl")]
+        self.assertEqual(len(targets), 2)
+        for target in targets:
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                archive_dir = root / "archive"
+                archive_dir.mkdir()
+                candidate = archive_dir / f"astrid-{VERSION}-{target}.tar.gz"
+                with mock.patch.dict(os.environ, {"GH_TOKEN": "secret", "ACTIONS_RUNTIME_TOKEN": "secret"}):
+                    with mock.patch("qualify_rc1_linux.subprocess.run") as run:
+                        certify_musl(candidate, target, root)
+                args, kwargs = run.call_args
+                command = args[0]
+                self.assertTrue(command[1].endswith("/scripts/certify_musl_release_archive.sh"))
+                self.assertIn(target, command)
+                self.assertIn(target.split("-", 1)[0], command)
+                self.assertEqual(command[command.index("--artifact-dir") + 1], str(archive_dir))
+                self.assertIn(VERSION, command)
+                self.assertNotIn("--stage-only", command)
+                self.assertTrue(kwargs["check"])
+                self.assertEqual(kwargs["env"]["RUNNER_TEMP"], "/tmp")
+                self.assertNotIn("GH_TOKEN", kwargs["env"])
+                self.assertNotIn("ACTIONS_RUNTIME_TOKEN", kwargs["env"])
+                self.assertEqual(kwargs["timeout"], 900)
+                self.assertTrue((root / "musl-certification.log").is_file())
+
+    def test_failed_musl_certificate_is_not_ignored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with mock.patch("qualify_rc1_linux.subprocess.run",
+                            side_effect=subprocess.CalledProcessError(1, ["certificate"])):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    certify_musl(root / "archive.tar.gz", "x86_64-unknown-linux-musl", root)
 
 
 if __name__ == "__main__":

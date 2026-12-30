@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Qualify fixed RC1 packaged GNU Linux bytes; never accepts a source/run override."""
+"""Qualify fixed RC1 packaged Linux bytes; never accepts a source/run override."""
 from __future__ import annotations
 
 import argparse
@@ -27,6 +27,8 @@ PRINCIPAL = "rc-existing-principal"
 BASELINE_DIGESTS = {
     "x86_64-unknown-linux-gnu": "8e2f9ce7d30b2719c03b4f6aef455c13405514403c82b97aa1823f4aa1de0fcc",
     "aarch64-unknown-linux-gnu": "1f212db00e760aefd4a72d7897bc0b282d0272e976c9f6ed5223c9031bceafe0",
+    "x86_64-unknown-linux-musl": "26760ac847e466349f06e5b16fe3ce834d4430749b3736c6d13904708601ea69",
+    "aarch64-unknown-linux-musl": "f521b1758f16d120bcd0a9f5f1db43d276a6609355e3e8f6c6cd85be461d9575",
 }
 
 
@@ -123,6 +125,27 @@ def finish_evidence(root: Path, evidence: dict, completed: bool, cleanup_errors:
     require(not cleanup_errors, "runtime cleanup did not complete; see evidence.json")
 
 
+def runtime_environment() -> dict[str, str]:
+    return {key: value for key, value in os.environ.items() if key in (
+        "PATH", "LANG", "LC_ALL", "TMPDIR", "XDG_RUNTIME_DIR", "USER", "LOGNAME", "TERM")}
+
+
+def certify_musl(candidate: Path, target: str, root: Path) -> None:
+    require(target in BASELINE_DIGESTS and target.endswith("-unknown-linux-musl"),
+            "not a supported musl target")
+    repo = Path(__file__).resolve().parent.parent
+    env = runtime_environment()
+    # The existing certificate chooses its own private runtime root. Keep its
+    # supported temp base short enough for the released provider's Unix socket.
+    env["RUNNER_TEMP"] = "/tmp"
+    with (root / "musl-certification.log").open("x") as output:
+        subprocess.run([
+            "bash", str(repo / "scripts/certify_musl_release_archive.sh"),
+            "--architecture", target.split("-", 1)[0], "--target", target,
+            "--artifact-dir", str(candidate.parent), "--expected-version", VERSION,
+        ], cwd=repo, env=env, stdout=output, stderr=subprocess.STDOUT, check=True, timeout=900)
+
+
 class Probe:
     def __init__(self, root: Path, old: Path, current: Path):
         self.root, self.old, self.current = root, old, current
@@ -134,8 +157,7 @@ class Probe:
         (self.home / ".astrid").mkdir(mode=0o700)
         # Only the CLI download phase needs CI credentials. Runtime children
         # receive ordinary host context rather than inheriting the CI environment.
-        self.env = {key: value for key, value in os.environ.items() if key in (
-            "PATH", "LANG", "LC_ALL", "TMPDIR", "XDG_RUNTIME_DIR", "USER", "LOGNAME", "TERM")}
+        self.env = runtime_environment()
         self.env.update(ASTRID_HOME=str(self.home / ".astrid"), HOME=str(self.home))
         self.phases: list[str] = []
 
@@ -260,7 +282,9 @@ def main() -> None:
     require(jobs_page["total_count"] == len(jobs) and
             artifacts_page["total_count"] == len(artifacts), "producer census is incomplete")
     artifact = select_artifact(jobs, artifacts, args.target)
-    candidate = download_artifact(artifact, root, args.target)
+    archive_root = root / "archive"
+    archive_root.mkdir(mode=0o700)
+    candidate = download_artifact(artifact, archive_root, args.target)
     # Pin the published baseline archive itself, rather than trusting a moving asset name.
     baseline = root / f"astrid-{BASELINE}-{args.target}.tar.gz"
     subprocess.run(["gh", "release", "download", f"v{BASELINE}", "--repo", REPO,
@@ -278,6 +302,10 @@ def main() -> None:
     probe = Probe(root, old, current)
     completed = False
     try:
+        if args.target.endswith("-unknown-linux-musl"):
+            certify_musl(candidate, args.target, root)
+            evidence["musl_archive_certification"] = "passed"
+            probe.phase("existing musl packaged archive certification passed")
         probe.exercise()
         # Reinstall the exact archive over a deliberately removed companion while stopped.
         (current / "astrid-daemon").unlink()
