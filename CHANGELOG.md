@@ -553,6 +553,10 @@ The January release series is prepared ahead of its calendar month by maintainer
 
 - Corrected musl archive certification to require the CLI's exact structured stopped status after shutdown, and pre-create its private Astrid home before startup.
 
+- Wait for a complete positive descendant PID receipt in the MCP process-tree shutdown test instead of racing file creation against the fixture's PID write.
+
+- Preserve exact host-selected reply authority across authenticated native hook broker/adapter relays. Bind each hop to its principal, request owner, selected source and live runtime generation, and retain adapter retirement checks through native reply dequeue. Closes #2805.
+
 ### Security
 
 - Update Wasmtime and wasmtime-wasi to 48.0.8 for the upstream component-resource accounting, typed-function validation, cross-engine type checking and WASI UDP permission fixes. Preserve the runtime feature set and configuration.
