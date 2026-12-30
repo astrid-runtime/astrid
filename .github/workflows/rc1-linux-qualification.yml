@@ -1,0 +1,61 @@
+name: RC2 packaged Linux qualification
+
+on:
+  workflow_dispatch:
+  # Run the reviewable harness before merging it. No publishing or environment secrets.
+  push:
+    branches: [ci/rc-linux-artifact-qualification]
+    paths:
+      - '.github/workflows/rc1-linux-qualification.yml'
+      - 'scripts/qualify_rc1_linux.py'
+      - 'scripts/test_qualify_rc1_linux.py'
+      - 'scripts/validate_release_archive.py'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  qualify:
+    name: Packaged RC2 (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-24.04 }
+          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@05e31511f85b41b11d1cf0ef85d0992719546e2c # v2.21.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install FUSE and require its device
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fuse3
+          if [[ ! -c /dev/fuse ]]; then sudo modprobe fuse; fi
+          test -c /dev/fuse
+          sudo chmod a+rw /dev/fuse
+      - name: Validate producer-binding regression tests
+        run: python3 scripts/test_qualify_rc1_linux.py
+      - name: Qualify authenticated packaged bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ matrix.target }}
+        run: python3 scripts/qualify_rc1_linux.py --target "$TARGET" --output "$RUNNER_TEMP/rc2"
+      - name: Upload bounded qualification evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: rc2-qualification-${{ matrix.target }}
+          path: |
+            ${{ runner.temp }}/rc2/evidence.json
+            ${{ runner.temp }}/rc2/phases.json
+            ${{ runner.temp }}/rc2/commands.log
+            ${{ runner.temp }}/rc2/home/.astrid/log/**
+          if-no-files-found: warn
