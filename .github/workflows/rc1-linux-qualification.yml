@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   # Run the reviewable harness before merging it. No publishing or environment secrets.
   push:
-    branches: [ci/rc-linux-artifact-qualification, ci/rc-linux-musl-qualification]
+    branches: [ci/rc-linux-artifact-qualification, ci/rc-linux-musl-qualification, ci/rc1-linux-integration]
     paths:
       - '.github/workflows/rc1-linux-qualification.yml'
       - 'scripts/qualify_rc1_linux.py'
