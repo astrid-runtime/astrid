@@ -1,0 +1,44 @@
+# RC1 packaged Linux qualification
+
+`RC1 packaged Linux qualification` exercises the GNU x86_64 and aarch64 archives
+from official release run `52714427471` on native hosted Ubuntu 24.04 runners.
+It has no dispatch inputs and cannot publish, replace a tag, or select arbitrary
+code. Dispatch it on main after review, or inspect its branch-push qualification
+run while reviewing this harness.
+
+The harness pins source `c6f8189fd8a95b3f8f8095dc51fc74e904bd6fa8`, signed annotated
+tag object `cc5cf3349d390a03eba18295f5554ad7e8450c51`, and `v2027.1.0-rc.1`.
+Before executing any candidate code, it requires the expected repository,
+release workflow, tag push, source, valid tag signature, successful native build
+job, unexpired artifact from that source/run, and the downloaded artifact ZIP's
+GitHub SHA256. Each artifact must contain precisely the expected archive; the
+existing release archive validator rejects redirected, special, duplicate,
+escaping, oversized, or incomplete archive members before extraction.
+A failed Apple build does not invalidate a successful Linux build. A missing
+Linux build or artifact fails this check; rerun after it is available.
+
+The baseline is the byte-exact published 2026.10.1 GNU archive for each target,
+with its release asset SHA256 pinned in the harness. The probe then:
+
+1. Starts, queries, and stops the packaged RC in a new isolated home.
+2. Starts the published baseline in a separate isolated home, creates a principal,
+   writes a file through its native FUSE mount, syncs, unmounts, and stops.
+3. Starts the RC against that existing home, checks the principal and file,
+   writes and syncs another file, and verifies both after a graceful restart.
+4. Unmounts, checks the daemon PID's UID and executable, kills that daemon with
+   SIGKILL, restarts it, and checks the previously synced files and principal.
+5. While stopped, removes the RC daemon companion, requires startup to fail,
+   reinstalls the same validated archive, and verifies the existing data again.
+
+Each runtime command has a deadline. `findmnt` must identify `fuse.astrid` before
+fixture writes. Runtime child processes do not receive the GitHub read token.
+The job preserves producer identity and archive hashes in `evidence.json`, completed
+phases in `phases.json`, command output, and available daemon logs as a job artifact.
+`result: passed` is written only after all phases succeed. Logs and homes are
+synthetic and dedicated to this check.
+
+This is an archive install/repair probe, not a signed-manifest updater test or
+power-loss simulation. It checks already-synced data after daemon SIGKILL;
+it does not claim interrupted-write atomicity, complete runtime proof, macOS
+notarization, musl certification, Codewall or Oracles enrollment/installed-hook
+compatibility, or a public stable release. Those remain separate release gates.
