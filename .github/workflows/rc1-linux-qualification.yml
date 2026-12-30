@@ -46,15 +46,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET: ${{ matrix.target }}
-        run: python3 scripts/qualify_rc1_linux.py --target "$TARGET" --output "$RUNNER_TEMP/rc1-qualification"
+        run: python3 scripts/qualify_rc1_linux.py --target "$TARGET" --output "$RUNNER_TEMP/rc1"
       - name: Upload bounded qualification evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: rc1-qualification-${{ matrix.target }}
           path: |
-            ${{ runner.temp }}/rc1-qualification/evidence.json
-            ${{ runner.temp }}/rc1-qualification/phases.json
-            ${{ runner.temp }}/rc1-qualification/commands.log
-            ${{ runner.temp }}/rc1-qualification/home/.astrid/log/**
+            ${{ runner.temp }}/rc1/evidence.json
+            ${{ runner.temp }}/rc1/phases.json
+            ${{ runner.temp }}/rc1/commands.log
+            ${{ runner.temp }}/rc1/home/.astrid/log/**
           if-no-files-found: warn
