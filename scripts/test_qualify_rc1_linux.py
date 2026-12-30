@@ -121,8 +121,8 @@ class ProducerTests(unittest.TestCase):
                         probe.verify_data()
 
     def test_released_provider_socket_budget(self):
-        check_socket_path(Path("/home/runner/work/_temp/rc1"))
-        for root in [Path("/home/runner/work/_temp/rc1-qualification"), Path("/tmp/" + "é" * 50)]:
+        check_socket_path(Path("/home/runner/work/_temp/rc2"))
+        for root in [Path("/home/runner/work/_temp/rc2-qualification"), Path("/tmp/" + "é" * 50)]:
             with self.subTest(root=root), self.assertRaisesRegex(ValueError, "SUN_LEN"):
                 check_socket_path(root)
 

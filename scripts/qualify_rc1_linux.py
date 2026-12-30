@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Qualify fixed RC1 packaged GNU Linux bytes; never accepts a source/run override."""
+"""Qualify fixed RC2 packaged GNU Linux bytes; never accepts a source/run override."""
 from __future__ import annotations
 
 import argparse
@@ -18,11 +18,11 @@ import zipfile
 from validate_release_archive import validate
 
 REPO = "astrid-runtime/astrid"
-SOURCE = "c6f8189fd8a95b3f8f8095dc51fc74e904bd6fa8"
-TAG = "v2027.1.0-rc.1"
-TAG_OBJECT = "cc5cf3349d390a03eba18295f5554ad7e8450c51"
-RUN = 52714427471
-VERSION = "2027.1.0-rc.1"
+SOURCE = "b08d1a55f66b585133d6b59781855add75933429"
+TAG = "v2027.1.0-rc.2"
+TAG_OBJECT = "473d4f27ecb7690e061b5ffae3c587f349b141af"
+RUN = 52771132070
+VERSION = "2027.1.0-rc.2"
 BASELINE = "2026.10.1"
 PRINCIPAL = "rc-existing-principal"
 BASELINE_DIGESTS = {

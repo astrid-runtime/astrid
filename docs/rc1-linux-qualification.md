@@ -1,13 +1,13 @@
-# RC1 packaged Linux qualification
+# RC2 packaged Linux qualification
 
-`RC1 packaged Linux qualification` exercises the GNU x86_64 and aarch64 archives
-from official release run `52714427471` on native hosted Ubuntu 24.04 runners.
+`RC2 packaged Linux qualification` exercises the GNU x86_64 and aarch64 archives
+from official release run `52771132070` on native hosted Ubuntu 24.04 runners.
 It has no dispatch inputs and cannot publish, replace a tag, or select arbitrary
 code. Dispatch it on main after review, or inspect its branch-push qualification
 run while reviewing this harness.
 
-The harness pins source `c6f8189fd8a95b3f8f8095dc51fc74e904bd6fa8`, signed annotated
-tag object `cc5cf3349d390a03eba18295f5554ad7e8450c51`, and `v2027.1.0-rc.1`.
+The harness pins source `b08d1a55f66b585133d6b59781855add75933429`, signed annotated
+tag object `473d4f27ecb7690e061b5ffae3c587f349b141af`, and `v2027.1.0-rc.2`.
 Before executing any candidate code, it requires the expected repository,
 release workflow, tag push, source, valid tag signature, successful native build
 job, unexpired artifact from that source/run, and the downloaded artifact ZIP's
@@ -29,7 +29,7 @@ with its release asset SHA256 pinned in the harness. The probe then:
 3. Starts the RC against that existing home, checks the principal and file,
    writes and syncs another file, and verifies both after a graceful restart.
    Running JSON status is required before and after restart, with a changed PID.
-   This fixed RC has no JSON restart disposition: its exact source-defined
+   This fixed candidate has no JSON restart disposition: its exact source-defined
    graceful-stop/start transcript is required, rejecting forced, already-stopped,
    recovery-warning, or otherwise unrecognised output.
 4. Unmounts, checks the daemon PID's UID and executable, kills that daemon with
@@ -38,7 +38,7 @@ with its release asset SHA256 pinned in the harness. The probe then:
    without a PATH fallback, rehashes the archive against its recorded digest,
    validates it again, reinstalls it, and verifies the existing data again.
 
-The short `$RUNNER_TEMP/rc1` output root leaves room for the released provider's
+The short `$RUNNER_TEMP/rc2` output root leaves room for the released provider's
 Unix socket path. A preflight checks the 108-byte Linux `sun_path` bound, and
 the explicit owned `ASTRID_HOME` is created mode 0700 before startup.
 
@@ -51,6 +51,12 @@ phases in `phases.json`, command output, and available daemon logs as a job arti
 `result: passed` is written only after all phases and cleanup complete;
 cleanup timeout or execution failure records a failed result. Logs and homes are
 synthetic and dedicated to this check.
+
+RC1 itself stays immutable: tag `v2027.1.0-rc.1`, tag object
+`cc5cf3349d390a03eba18295f5554ad7e8450c51`, source
+`c6f8189fd8a95b3f8f8095dc51fc74e904bd6fa8`, producer run `52714427471`.
+Hosted run `52736116085` is that earlier qualification on both GNU architectures.
+This harness does not retarget RC1 or rewrite that result.
 
 This is an archive install/repair probe, not a signed-manifest updater test or
 power-loss simulation. It checks already-synced data after daemon SIGKILL;
