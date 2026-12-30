@@ -209,6 +209,49 @@ def os_environ() -> dict[str, str]:
     return dict(os.environ)
 
 
+# Execute the actual production stop-check block with the CLI's current
+# structured status contract. Nonzero status must fail even with stopped JSON.
+stop_start = script.index('timeout 30s "$bin/astrid" --principal default --format json status')
+stop_check = script[stop_start:script.index('\nfor marker in system.sock', stop_start)]
+with tempfile.TemporaryDirectory() as temporary:
+    root = pathlib.Path(temporary)
+    binary = root / "astrid"
+    binary.write_text(
+        '#!/bin/sh\n[ "$*" = "--principal default --format json status" ] || exit 2\n'
+        'cat "$STATUS_FIXTURE"\nexit "$STATUS_EXIT"\n', encoding="utf-8")
+    binary.chmod(0o700)
+    for name, body, status, accepted in (
+        ("stopped", '{"state":"stopped"}', 0, True),
+        ("running", '{"state":"running","daemon":{"pid":42}}', 0, False),
+        ("wrong-shape", '{"state":"stopped","daemon":{}}', 0, False),
+        ("malformed", '{"state":', 0, False),
+        ("empty", '', 0, False),
+        ("failed-status", '{"state":"stopped"}', 2, False),
+    ):
+        fixture = root / "status.json"
+        fixture.write_text(body, encoding="utf-8")
+        result = subprocess.run(
+            ["bash", "-c", 'set -euo pipefail\nbin=$1; cert_root=$2\n'
+             'timeout() { shift; "$@"; }\n' + stop_check, "status-contract", str(root), str(root)],
+            env={**os_environ(), "STATUS_FIXTURE": str(fixture), "STATUS_EXIT": str(status)},
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=10)
+        if (result.returncode == 0) != accepted:
+            fail(f"post-stop {name} check returned {result.returncode}: {result.stderr}")
+
+# Execute the production directory setup: the explicit ASTRID_HOME must exist
+# and be private before the released CLI validates its environment.
+setup_start = script.index('mkdir -m 0700 "$home" "$workspace" "$mount"')
+setup_home = script[setup_start:script.index('\nexport HOME=', setup_start)]
+with tempfile.TemporaryDirectory() as temporary:
+    root = pathlib.Path(temporary)
+    home = root / "home"
+    subprocess.run(
+        ["bash", "-c", 'set -euo pipefail\nhome=$1; workspace=$2; mount=$3\n' + setup_home,
+         "home-contract", str(home), str(root / "workspace"), str(root / "mount")], check=True)
+    if not (home / ".astrid").is_dir() or stat.S_IMODE((home / ".astrid").stat().st_mode) != 0o700:
+        fail("explicit ASTRID_HOME is not a pre-created private directory")
+
+
 provision = subprocess.run(
     [str(setup_path), "--b3sum-only"],
     env={name: value for name, value in os_environ().items() if name != "GITHUB_PATH"},
