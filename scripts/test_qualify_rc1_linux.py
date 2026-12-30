@@ -6,13 +6,14 @@ import json
 import os
 import stat
 import subprocess
+import sys
 from pathlib import Path
 import tempfile
 from unittest import mock
 import zipfile
 import unittest
 from qualify_rc1_linux import (
-    REPO, RUN, SOURCE, TAG, TAG_OBJECT, VERSION, bind_source, select_artifact, download_artifact, Probe, check_socket_path, finish_evidence, reinstall, sha256, PRINCIPAL,
+    REPO, RUN, SOURCE, TAG, TAG_OBJECT, VERSION, BASELINE, bind_source, select_artifact, download_artifact, Probe, check_socket_path, finish_evidence, reinstall, sha256, PRINCIPAL,
 )
 
 TARGET = "x86_64-unknown-linux-gnu"
@@ -177,6 +178,123 @@ class ProducerTests(unittest.TestCase):
             self.assertEqual(evidence["result"], "failed")
             finish_evidence(root, evidence, True, [])
             self.assertEqual(evidence["result"], "passed")
+
+
+class LifecycleContractTests(unittest.TestCase):
+    """Run Probe's actual subprocess path against the observed CLI contracts."""
+
+    GRACEFUL = (
+        "✓ Astrid runtime stopped.\n"
+        "i Starting Astrid daemon (persistent mode)...\n"
+        "✓ Astrid daemon started (persistent mode).\n"
+    )
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        self.old = self.root / "old"
+        self.current = self.root / "current"
+        fixture_cli = "#!" + sys.executable + "\n" + r'''
+import json
+from pathlib import Path
+import sys
+root = Path(__file__).parent
+fixture = json.loads((root / "fixture.json").read_text())
+args = sys.argv[1:]
+if args[:2] != ["--principal", "default"]:
+    raise SystemExit(2)
+args = args[2:]
+if args == ["--version"]:
+    print("astrid " + fixture["version"])
+elif args in (["start"], ["stop"]):
+    pass
+elif args == ["--format", "json", "status"]:
+    counter = root / "status-count"
+    index = int(counter.read_text()) if counter.exists() else 0
+    counter.write_text(str(index + 1))
+    values = fixture["status"]
+    print(values[min(index, len(values) - 1)])
+elif args == ["restart"]:
+    print(fixture["restart"], end="")
+else:
+    raise SystemExit(9)
+'''
+        for binary, version in [(self.old, BASELINE), (self.current, VERSION)]:
+            binary.mkdir(mode=0o700)
+            (binary / "astrid").write_text(fixture_cli)
+            (binary / "astrid").chmod(0o700)
+            (binary / "fixture.json").write_text(json.dumps({"version": version}))
+        self.probe = Probe(self.root, self.old, self.current)
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    @staticmethod
+    def running(pid):
+        return json.dumps({"state": "running", "daemon": {"pid": pid, "version": VERSION}})
+
+    def configure(self, statuses, restart=None):
+        (self.current / "fixture.json").write_text(json.dumps({
+            "version": VERSION, "status": statuses,
+            "restart": self.GRACEFUL if restart is None else restart}))
+        (self.current / "status-count").unlink(missing_ok=True)
+        self.probe.lifecycle.clear()
+
+    def test_fresh_stopped_status_exit_zero_cannot_certify_phase(self):
+        self.configure(['{"state":"stopped"}'])
+        with self.assertRaisesRegex(ValueError, "running RC daemon"):
+            self.probe.exercise()
+        self.assertEqual(self.probe.phases, [])
+        self.assertNotIn("fresh_status", self.probe.lifecycle)
+        log = (self.root / "commands.log").read_text()
+        self.assertIn("('--format', 'json', 'status') -> 0", log)
+
+    def test_running_status_rejects_wrong_identity_and_malformed_projection(self):
+        values = [
+            '{"state":"running","daemon":{"pid":10,"version":"2026.10.1"}}',
+            '{"state":"running","daemon":{"pid":true,"version":"' + VERSION + '"}}',
+            '{"state":"running","daemon":{}}',
+            '{"state":"stopped","state":"running","daemon":{"pid":10,"version":"' + VERSION + '"}}',
+            '[]', '{"state":',
+        ]
+        for value in values:
+            with self.subTest(value=value):
+                self.configure([value])
+                with self.assertRaises(ValueError):
+                    self.probe.running_status()
+
+    def test_graceful_restart_accepts_observed_contract_and_replacement_pid(self):
+        self.configure([self.running(101), self.running(102)])
+        self.probe.graceful_restart()
+        self.assertEqual(self.probe.lifecycle["restart"]["disposition"], "graceful")
+        self.assertEqual(self.probe.lifecycle["restart"]["status"]["daemon"]["pid"], 102)
+
+    def test_forced_and_already_stopped_exit_zero_do_not_certify_graceful_restart(self):
+        for disposition in ["✓ Stopped the unresponsive Astrid runtime.",
+                            "✓ Astrid runtime is stopped."]:
+            with self.subTest(disposition=disposition):
+                output = self.GRACEFUL.replace("✓ Astrid runtime stopped.", disposition)
+                self.configure([self.running(101), self.running(102)], output)
+                with self.assertRaisesRegex(ValueError, "graceful-stop disposition"):
+                    self.probe.graceful_restart()
+                self.assertNotIn("restart", self.probe.lifecycle)
+                self.assertIn("('restart',) -> 0", (self.root / "commands.log").read_text())
+
+    def test_recovery_warning_or_unchanged_pid_cannot_certify_restart(self):
+        warning = "! Daemon did not exit cleanly within 5s — cleaning up stale socket and restarting.\n"
+        for output, pid in [(warning + self.GRACEFUL, 102), (self.GRACEFUL, 101)]:
+            with self.subTest(output=output, pid=pid):
+                self.configure([self.running(101), self.running(pid)], output)
+                with self.assertRaises(ValueError):
+                    self.probe.graceful_restart()
+                self.assertNotIn("restart", self.probe.lifecycle)
+
+    def test_graceful_transcript_accepts_theme_sgr_without_relaxing_messages(self):
+        colored = self.GRACEFUL.replace("✓", "\x1b[32m✓\x1b[0m").replace(
+            "i Starting", "\x1b[34mi\x1b[0m Starting")
+        self.configure([self.running(101), self.running(102)], colored)
+        self.probe.graceful_restart()
+        self.assertEqual(self.probe.lifecycle["restart"]["disposition"], "graceful")
 
 
 if __name__ == "__main__":

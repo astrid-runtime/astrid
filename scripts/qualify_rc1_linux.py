@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import signal
 import shutil
@@ -116,6 +117,27 @@ def reinstall(candidate: Path, target: str, digest: str, current: Path) -> None:
         archive.extractall(current.parent, filter="data")
 
 
+def unique_json_fields(pairs):
+    result = {}
+    for key, value in pairs:
+        require(key not in result, f"duplicate status field: {key}")
+        result[key] = value
+    return result
+
+
+def require_graceful_transcript(output: str) -> None:
+    # This fixed RC's restart.rs::run has no JSON disposition. These exact
+    # Theme messages come from daemon.rs::print_stop_disposition (Graceful)
+    # and spawn_persistent_daemon_inner. Forced/already-stopped recovery and
+    # any unrecognised transcript must not certify a graceful shutdown.
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", output)
+    require(plain.rstrip("\n").splitlines() == [
+        "✓ Astrid runtime stopped.",
+        "i Starting Astrid daemon (persistent mode)...",
+        "✓ Astrid daemon started (persistent mode).",
+    ], "restart did not report the fixed RC's exact graceful-stop disposition")
+
+
 def finish_evidence(root: Path, evidence: dict, completed: bool, cleanup_errors: list[str]) -> None:
     evidence["cleanup_errors"] = cleanup_errors
     evidence["result"] = "passed" if completed and not cleanup_errors else "failed"
@@ -138,6 +160,7 @@ class Probe:
             "PATH", "LANG", "LC_ALL", "TMPDIR", "XDG_RUNTIME_DIR", "USER", "LOGNAME", "TERM")}
         self.env.update(ASTRID_HOME=str(self.home / ".astrid"), HOME=str(self.home))
         self.phases: list[str] = []
+        self.lifecycle: dict = {}
 
     def command(self, binary: Path, *args: str, timeout: int = 180) -> subprocess.CompletedProcess:
         command = [str(binary / "astrid"), "--principal", "default", *args]
@@ -159,6 +182,27 @@ class Probe:
         result = self.command(binary, *args, timeout=timeout)
         require(result.returncode == 0, f"command failed: {args!r}; see commands.log")
         return result.stdout
+
+    def running_status(self) -> dict:
+        status = json.loads(self.run(self.current, "--format", "json", "status"),
+                            object_pairs_hook=unique_json_fields)
+        require(isinstance(status, dict) and status.get("state") == "running",
+                "status did not confirm a running RC daemon")
+        daemon = status.get("daemon")
+        require(isinstance(daemon, dict) and daemon.get("version") == VERSION and
+                type(daemon.get("pid")) is int and daemon["pid"] > 1,
+                "running status does not identify the packaged RC daemon")
+        return status
+
+    def graceful_restart(self) -> None:
+        before = self.running_status()
+        self.lifecycle["before_restart"] = before
+        output = self.run(self.current, "restart")
+        require_graceful_transcript(output)
+        after = self.running_status()
+        require(after["daemon"]["pid"] != before["daemon"]["pid"],
+                "restart did not replace the previous daemon process")
+        self.lifecycle["restart"] = {"disposition": "graceful", "status": after}
 
     def phase(self, name: str) -> None:
         self.phases.append(name)
@@ -187,7 +231,7 @@ class Probe:
         require(self.run(self.old, "--version").strip() == f"astrid {BASELINE}", "baseline version")
         require(self.run(self.current, "--version").strip() == f"astrid {VERSION}", "RC version")
         self.run(self.current, "start")
-        self.run(self.current, "status")
+        self.lifecycle["fresh_status"] = self.running_status()
         self.run(self.current, "stop")
         self.phase("fresh packaged RC start/status/stop passed")
         # Keep fresh-install evidence separate from the released-data upgrade home.
@@ -205,7 +249,7 @@ class Probe:
         self.verify_data()
         (self.mount / "rc.txt").write_bytes(b"rc-synced-write\n")
         self.unmount(self.current)
-        self.run(self.current, "restart")
+        self.graceful_restart()
         self.mounted(self.current)
         self.verify_data()
         require((self.mount / "rc.txt").read_bytes() == b"rc-synced-write\n", "RC write lost")
@@ -296,6 +340,7 @@ def main() -> None:
         completed = True
     finally:
         cleanup_errors = probe.cleanup()
+        evidence["lifecycle"] = probe.lifecycle
         finish_evidence(root, evidence, completed, cleanup_errors)
 
 

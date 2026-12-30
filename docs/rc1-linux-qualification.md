@@ -20,13 +20,18 @@ Linux build or artifact fails this check; rerun after it is available.
 The baseline is the byte-exact published 2026.10.1 GNU archive for each target,
 with its release asset SHA256 pinned in the harness. The probe then:
 
-1. Starts, queries, and stops the packaged RC in a new isolated home.
+1. Starts the packaged RC in a new isolated home, requires JSON running status
+   with the RC version and a live-form PID, then stops it.
 2. Starts the published baseline in a separate isolated home, creates a principal,
    mounts that principal's own view (`--as rc-existing-principal`) through default
    management authority, writes its file, syncs, unmounts, and stops. All later
    data checks reopen that same principal view.
 3. Starts the RC against that existing home, checks the principal and file,
    writes and syncs another file, and verifies both after a graceful restart.
+   Running JSON status is required before and after restart, with a changed PID.
+   This fixed RC has no JSON restart disposition: its exact source-defined
+   graceful-stop/start transcript is required, rejecting forced, already-stopped,
+   recovery-warning, or otherwise unrecognised output.
 4. Unmounts, checks the daemon PID's UID and executable, kills that daemon with
    SIGKILL, restarts it, and checks the previously synced files and principal.
 5. While stopped, removes the RC daemon companion, requires startup to fail
@@ -40,6 +45,7 @@ the explicit owned `ASTRID_HOME` is created mode 0700 before startup.
 Each runtime command has a deadline, with partial output retained on timeout. `findmnt` must identify `fuse.astrid` before
 fixture writes. Runtime child processes receive only ordinary host context from an environment
 safelist; CI credentials are excluded.
+Structured lifecycle observations are retained in the evidence.
 The job preserves producer identity and archive hashes in `evidence.json`, completed
 phases in `phases.json`, command output, and available daemon logs as a job artifact.
 `result: passed` is written only after all phases and cleanup complete;
