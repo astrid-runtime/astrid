@@ -6,6 +6,36 @@ use astrid_events::ipc::{IpcMessage, IpcPayload, ResponseTicket, Topic};
 
 use super::InterceptorMatches;
 
+mod hook;
+
+#[derive(Default)]
+pub(super) struct SelectedReply {
+    pub(super) ticket: Option<ResponseTicket>,
+    pub(super) hook: Option<Box<astrid_events::ipc::HookReplyRoute>>,
+}
+
+impl SelectedReply {
+    pub(super) fn attach(self, message: &mut IpcMessage) {
+        message.response_ticket = self.ticket;
+        message.hook_reply_route = self.hook;
+    }
+}
+
+pub(super) fn select_delivery(
+    matches: &mut InterceptorMatches,
+    message: Option<&IpcMessage>,
+) -> Result<SelectedReply, &'static str> {
+    if let Some(message) = message
+        && let Some(selected) = hook::select(matches, message)?
+    {
+        return Ok(selected);
+    }
+    Ok(SelectedReply {
+        ticket: select_matches(matches, message)?,
+        hook: None,
+    })
+}
+
 const MCP_REQUEST_TOPICS: &[&str] = &[
     "astrid.v1.request.mcp.tools.list",
     "astrid.v1.request.mcp.tool.call",
@@ -96,14 +126,11 @@ pub(super) fn attach_selected_ticket(
     matches: &mut InterceptorMatches,
     message: Option<Arc<IpcMessage>>,
 ) -> Result<Option<Arc<IpcMessage>>, &'static str> {
-    let ticket = select_matches(matches, message.as_deref())?;
-    let Some(ticket) = ticket else {
-        return Ok(message);
+    let selected = select_delivery(matches, message.as_deref())?;
+    let Some(message) = message else {
+        return Ok(None);
     };
-    let mut message = message
-        .expect("selected ticket has a message")
-        .as_ref()
-        .clone();
-    message.response_ticket = Some(ticket);
+    let mut message = message.as_ref().clone();
+    selected.attach(&mut message);
     Ok(Some(Arc::new(message)))
 }

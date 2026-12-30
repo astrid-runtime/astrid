@@ -63,18 +63,8 @@ const AUDIT_TOPIC: &str = "astrid.v1.audit.entry";
 /// replies in this family through `Topic::admin_response`.
 const KERNEL_ADMIN_RESPONSE_PREFIX: &str = "astrid.v1.admin.response.";
 
-/// Correlated kernel management clients use
-/// `astrid.v1.response.<operation>.<correlation>`. MCP brokers and some legacy
-/// kernel clients use one-segment suffixes. A manifest's trailing wildcard
-/// covers both depths, so this guard reserves the correlated shape before
-/// consulting the manifest; producer binding for one-segment replies is
-/// enforced by the host-selected response ticket below.
-fn reserved_guest_reply_topic(topic: &str) -> bool {
-    astrid_events::ipc::delivery_failure::is_failure_topic(topic)
-        || topic
-            .strip_prefix(Topic::KERNEL_RESPONSE_PREFIX)
-            .is_some_and(|suffix| suffix.contains('.'))
-}
+mod reply;
+
 /// Whether `pattern` (a subscribe topic pattern) covers the audit topic —
 /// i.e. a subscription to `pattern` would receive `astrid.v1.audit.entry`
 /// events.
@@ -274,35 +264,15 @@ async fn publish_inner(
     if !state.invocation_authority_active() {
         return Err(ErrorCode::CapabilityDenied);
     }
-    // Reserved receipts and correlated kernel replies have host-only producers.
-    if reserved_guest_reply_topic(&topic) {
-        return Err(ErrorCode::CapabilityDenied);
-    }
-    if topic.starts_with(KERNEL_ADMIN_RESPONSE_PREFIX) {
-        return Err(ErrorCode::CapabilityDenied);
-    }
-    // Every one-segment native response is host-owned unless this exact
-    // invocation received the selected broker reply ticket. The source UUID alone
-    // is content-derived and can recur after a same-artifact reload; the
-    // ticket also binds the current runtime generation and request owner.
-    let response_ticket = if topic.starts_with(Topic::KERNEL_RESPONSE_PREFIX) {
-        let ticket = matches!(path, PublishPath::Caller(_))
-            .then(|| state.caller_context.as_ref()?.response_ticket.as_ref())
-            .flatten()
-            .filter(|ticket| {
-                ticket.authorizes(
-                    &Topic::from_raw(&topic),
-                    &principal_str,
-                    request_owner,
-                    state.capsule_uuid,
-                    state.runtime_generation,
-                )
-            })
-            .ok_or(ErrorCode::CapabilityDenied)?;
-        Some(ticket.clone())
-    } else {
-        None
-    };
+    let response_ticket =
+        reply::authorize_response(state, &topic, &principal_str, request_owner, path)?;
+    let hook_reply_route = reply::forward_hook(
+        state,
+        &Topic::from_raw(&topic),
+        &principal_str,
+        request_owner,
+        path,
+    )?;
     if topic.len() > 256 {
         return Err(ErrorCode::InvalidInput);
     }
@@ -388,6 +358,7 @@ async fn publish_inner(
         message = message.with_request_owner(owner);
     }
     message.response_ticket = response_ticket.clone();
+    message.hook_reply_route = hook_reply_route;
 
     message.delivery_id = delivery_id;
 

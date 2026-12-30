@@ -94,7 +94,7 @@ enum Delivery {
     },
     Queues {
         work: Vec<(mpsc::OwnedPermit<InterceptorWork>, InterceptorWork)>,
-        response_ticket: Option<astrid_events::ipc::ResponseTicket>,
+        reply: super::reply::SelectedReply,
     },
     Chain {
         bus: Arc<EventBus>,
@@ -114,13 +114,10 @@ impl ReservedEventDelivery for Delivery {
         };
         match *self {
             Self::Failure { failure, reason } => failure.report(reason),
-            Self::Queues {
-                work,
-                response_ticket,
-            } => {
+            Self::Queues { work, reply } => {
                 let message = message.map(|message| {
                     let mut message = (*message).clone();
-                    message.response_ticket = response_ticket;
+                    reply.attach(&mut message);
                     Arc::new(message)
                 });
                 for (permit, mut work) in work {
@@ -186,7 +183,7 @@ impl EventDeliveryAdmitter for Admitter {
             self.access_resolver.as_ref(),
         )
         .await;
-        let response_ticket = match super::reply::select_matches(&mut matches, message) {
+        let reply = match super::reply::select_delivery(&mut matches, message) {
             Ok(ticket) => ticket,
             Err(reason) => {
                 let failure = failure::TerminalFailure::capture(&bus, message)
@@ -303,7 +300,7 @@ impl EventDeliveryAdmitter for Admitter {
         }
         Ok(committed(Delivery::Queues {
             work: reservations,
-            response_ticket,
+            reply,
         }))
     }
 }
