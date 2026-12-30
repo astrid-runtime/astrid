@@ -8,7 +8,7 @@ Version numbers follow [year.month.patch](release/VERSIONING.md) beginning with
 
 ## [Unreleased]
 
-## [2027.1.0] - 2026-12-28
+## [2027.1.0] - 2026-12-30
 
 The January release series is prepared ahead of its calendar month by maintainer direction. The date records this release preparation; publication must record its actual date.
 
@@ -548,6 +548,10 @@ The January release series is prepared ahead of its calendar month by maintainer
 - Render multi-digit Markdown numbered lists with the same marker styling and indentation as single-digit items in the TUI. Closes #459.
 
 - Bound the gateway TLS integration journey and clean up its server on failed checks, with stage diagnostics for stalled requests. Closes #2792.
+
+- Updated the optional Linux keychain dependency lock to zbus 6.10.0 and its required companion crates, addressing RUSTSEC-2026-0740 without enabling keychain access in the default runtime.
+
+- Corrected musl archive certification to require the CLI's exact structured stopped status after shutdown, and pre-create its private Astrid home before startup.
 
 ### Security
 
