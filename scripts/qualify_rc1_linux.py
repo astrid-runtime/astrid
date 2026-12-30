@@ -194,6 +194,10 @@ class Probe:
                 "running status does not identify the packaged RC daemon")
         return status
 
+    def start_and_record_status(self, phase: str) -> None:
+        self.run(self.current, "start")
+        self.lifecycle[phase] = self.running_status()
+
     def graceful_restart(self) -> None:
         before = self.running_status()
         self.lifecycle["before_restart"] = before
@@ -222,7 +226,8 @@ class Probe:
     def verify_data(self) -> None:
         require((self.mount / "baseline.txt").read_bytes() == b"published-2026.10.1-data\n",
                 "published baseline file changed")
-        agents = json.loads(self.run(self.current, "agent", "list", "--format", "json"))
+        agents = json.loads(self.run(self.current, "agent", "list", "--format", "json"),
+                            object_pairs_hook=unique_json_fields)
         require(isinstance(agents, list) and any(
             isinstance(record, dict) and record.get("principal") == PRINCIPAL
             for record in agents), "baseline principal missing")
@@ -230,8 +235,7 @@ class Probe:
     def exercise(self) -> None:
         require(self.run(self.old, "--version").strip() == f"astrid {BASELINE}", "baseline version")
         require(self.run(self.current, "--version").strip() == f"astrid {VERSION}", "RC version")
-        self.run(self.current, "start")
-        self.lifecycle["fresh_status"] = self.running_status()
+        self.start_and_record_status("fresh_status")
         self.run(self.current, "stop")
         self.phase("fresh packaged RC start/status/stop passed")
         # Keep fresh-install evidence separate from the released-data upgrade home.
@@ -268,7 +272,7 @@ class Probe:
             time.sleep(0.1)
         else:
             raise ValueError("killed daemon did not exit")
-        self.run(self.current, "start")
+        self.start_and_record_status("after_sigkill")
         self.mounted(self.current)
         self.verify_data()
         require((self.mount / "rc.txt").read_bytes() == b"rc-synced-write\n", "crash lost synced data")
@@ -331,7 +335,7 @@ def main() -> None:
         missing = probe.command(current, "start", timeout=30)
         require(missing.returncode != 0, "missing companion unexpectedly started a daemon")
         reinstall(candidate, args.target, evidence["archive_sha256"], current)
-        probe.run(current, "start")
+        probe.start_and_record_status("after_repair")
         probe.mounted(current)
         probe.verify_data()
         probe.unmount(current)

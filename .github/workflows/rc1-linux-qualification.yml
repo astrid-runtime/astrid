@@ -9,6 +9,7 @@ on:
       - '.github/workflows/rc1-linux-qualification.yml'
       - 'scripts/qualify_rc1_linux.py'
       - 'scripts/test_qualify_rc1_linux.py'
+      - 'scripts/validate_release_archive.py'
 
 permissions:
   contents: read

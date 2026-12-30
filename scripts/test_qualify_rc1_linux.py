@@ -115,7 +115,8 @@ class ProducerTests(unittest.TestCase):
                     probe.verify_data()
             baseline.write_bytes(b"published-2026.10.1-data\n")
             for agents in ['[]', '[{"principal":"different"}]',
-                           '[{"groups":["rc-existing-principal"],"principal":"different"}]']:
+                           '[{"groups":["rc-existing-principal"],"principal":"different"}]',
+                           '[{"principal":"different","principal":"rc-existing-principal"}]']:
                 with self.subTest(agents=agents), mock.patch.object(probe, "run", return_value=agents):
                     with self.assertRaises(ValueError):
                         probe.verify_data()
@@ -262,6 +263,24 @@ else:
                 self.configure([value])
                 with self.assertRaises(ValueError):
                     self.probe.running_status()
+
+    def test_start_phases_record_actual_running_version_and_pid(self):
+        for phase in ["fresh_status", "after_sigkill", "after_repair"]:
+            with self.subTest(phase=phase):
+                self.configure([self.running(201)])
+                self.probe.start_and_record_status(phase)
+                self.assertEqual(self.probe.lifecycle[phase]["daemon"],
+                                 {"pid": 201, "version": VERSION})
+                self.assertEqual((self.current / "status-count").read_text(), "1")
+
+    def test_stopped_or_wrong_version_cannot_certify_recovery_or_repair(self):
+        for phase in ["after_sigkill", "after_repair"]:
+            for status in ['{"state":"stopped"}', self.running(201).replace(VERSION, BASELINE)]:
+                with self.subTest(phase=phase, status=status):
+                    self.configure([status])
+                    with self.assertRaises(ValueError):
+                        self.probe.start_and_record_status(phase)
+                    self.assertNotIn(phase, self.probe.lifecycle)
 
     def test_graceful_restart_accepts_observed_contract_and_replacement_pid(self):
         self.configure([self.running(101), self.running(102)])

@@ -33,10 +33,12 @@ with its release asset SHA256 pinned in the harness. The probe then:
    graceful-stop/start transcript is required, rejecting forced, already-stopped,
    recovery-warning, or otherwise unrecognised output.
 4. Unmounts, checks the daemon PID's UID and executable, kills that daemon with
-   SIGKILL, restarts it, and checks the previously synced files and principal.
+   SIGKILL, restarts it, records the running RC version/PID, and checks the
+   previously synced files and principal.
 5. While stopped, removes the RC daemon companion, requires startup to fail
    without a PATH fallback, rehashes the archive against its recorded digest,
-   validates it again, reinstalls it, and verifies the existing data again.
+   validates it again, reinstalls it, records the running RC version/PID, and
+   verifies the existing data again.
 
 The short `$RUNNER_TEMP/rc2` output root leaves room for the released provider's
 Unix socket path. A preflight checks the 108-byte Linux `sun_path` bound, and
