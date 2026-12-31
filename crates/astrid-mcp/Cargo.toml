@@ -24,7 +24,13 @@ tokio = { workspace = true }
 toml = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
+vstd = { workspace = true }
 which = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+tokio = { workspace = true, features = ["net"] }
+astrid-storage = { workspace = true }
+rustix = { version = "1.1.4", features = ["process", "event"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }

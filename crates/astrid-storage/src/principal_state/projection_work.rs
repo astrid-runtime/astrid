@@ -14,6 +14,12 @@ use crate::error::{StorageError, StorageResult};
 /// holds nothing would release the admission as soon as its waiter is dropped.
 pub trait AdmissionKeepAlive: Send + 'static {}
 
+impl<T: AdmissionKeepAlive + Sync> AdmissionKeepAlive for std::sync::Arc<T> {}
+
+pub(super) struct WithoutAdmission;
+
+impl AdmissionKeepAlive for WithoutAdmission {}
+
 pub(super) async fn run<T: Send + 'static>(
     work: impl AdmissionKeepAlive,
     #[cfg(feature = "test-support")] gate: Option<ProjectionWorkerGate>,
@@ -32,13 +38,6 @@ pub(super) async fn run<T: Send + 'static>(
         StorageError::Internal(format!("projection-name diagnostic worker failed: {error}"))
     })?
 }
-
-/// A storage test's stand-in for a caller that holds no kernel admission.
-#[cfg(test)]
-pub(super) struct WithoutAdmission;
-
-#[cfg(test)]
-impl AdmissionKeepAlive for WithoutAdmission {}
 
 /// One-shot latch that parks a projection worker after it takes its permit.
 ///

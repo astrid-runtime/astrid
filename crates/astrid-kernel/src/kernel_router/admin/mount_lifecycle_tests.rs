@@ -3,6 +3,61 @@ use super::super::test_support::mounts::{PreparedIssue, issue};
 use super::super::{admin_request_method, request_authorization};
 use super::*;
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_restart_routes_retired_mount_management_to_the_fresh_registry() {
+    use crate::storage_mount::tests::restart_tests::mount_request_through_router;
+
+    let (dir, kernel) = fixture().await;
+    let caller = PrincipalId::default();
+    let mountpoint = dir.path().join("mount");
+    let lease = issue(&kernel, &caller, &mountpoint).await.unwrap();
+    let revoke = mount_request_through_router(
+        &kernel,
+        AdminRequestKind::StorageMountRevoke {
+            mount_id: lease.mount_id,
+        },
+    )
+    .await;
+    assert_success(&revoke);
+    assert!(!kernel.storage_mounts.contains_key(&lease.mount_id));
+    let home = kernel.astrid_home.clone();
+    kernel.shutdown(None).await;
+    drop(kernel);
+
+    let workspace = dir.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let (reopened, _) = Kernel::boot_configured_in_home(
+        home,
+        astrid_core::SessionId::new(),
+        workspace,
+        std::collections::HashMap::new(),
+        astrid_core::dirs::WorkspaceLayout::default(),
+        |_| Ok(Default::default()),
+    )
+    .await
+    .unwrap();
+    let missing = format!("storage mount lease {} was not found", lease.mount_id);
+    for request in [
+        AdminRequestKind::StorageMountStatus {
+            mount_id: lease.mount_id,
+        },
+        AdminRequestKind::StorageMountSync {
+            mount_id: lease.mount_id,
+        },
+        AdminRequestKind::StorageMountRevoke {
+            mount_id: lease.mount_id,
+        },
+    ] {
+        let response = mount_request_through_router(&reopened, request).await;
+        assert!(
+            matches!(response,AdminResponseBody::Error(ref error) if error == &missing),
+            "{response:?}"
+        );
+    }
+    reopened.shutdown(None).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn disabling_and_deleting_a_requester_permanently_close_its_old_leases() {
     let (dir, kernel) = fixture().await;
@@ -99,26 +154,25 @@ async fn disable_closes_the_captured_requester_when_its_alias_is_rebound() {
     let old = issue(&kernel, &caller, &mountpoint).await.unwrap();
     let late = PreparedIssue::begin(&kernel, &caller, &mountpoint).await;
     let captured = kernel.principal_directory.uid_for(&caller).unwrap();
-    let request = AdminRequestKind::AgentDisable {
+    let kind = AdminRequestKind::AgentDisable {
         principal: caller.clone(),
     };
     let context = request_authorization::AdminAuthorizationContext {
         caller: &operator,
-        device_key_id: None,
-        method: admin_request_method(&request),
+        expected_uid: None,
+        device: astrid_events::ipc::DeviceStamp::default(),
+        method: admin_request_method(&kind),
         required_cap: "agent:disable",
         target_principal: Some(&caller),
         audit_params: None,
     };
-    let authorization = request_authorization::authorize_admin_request(&kernel, &context, &request)
+    let admitted = request_authorization::authorize_admin_request(&kernel, &context, &kind)
         .await
         .expect("capture the original target during admin authorization");
     let (reached, release) = kernel.pending_mount_issues.hold_next_disable_lookup();
     let disable = {
         let kernel = Arc::clone(&kernel);
-        tokio::spawn(async move {
-            handlers::dispatch_authorized(&kernel, &authorization, request).await
-        })
+        tokio::spawn(async move { handlers::dispatch_authorized(&kernel, &admitted, kind).await })
     };
     // Capture happens before the profile write. Rebinding in this gap must
     // close that generation and leave the replacement lease published.

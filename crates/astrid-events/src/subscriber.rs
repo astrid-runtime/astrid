@@ -157,32 +157,35 @@ impl SubscriberRegistry {
         };
 
         for (id, subscriber) in subs.iter() {
-            if subscriber.accepts(event) {
-                trace!(
-                    subscriber_name = %subscriber.name(),
-                    event_type = %event.event_type(),
-                    "Notifying subscriber"
-                );
-
-                // Catch panics to prevent one subscriber from affecting others
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    subscriber.on_event(event, bus);
-                }));
-
-                if let Err(e) = result {
-                    let panic_msg = if let Some(s) = e.downcast_ref::<&str>() {
-                        Some(s.to_string())
-                    } else {
-                        e.downcast_ref::<String>().cloned()
-                    };
-
-                    warn!(
-                        subscriber_id = ?id,
+            let observed = crate::bus::publication::notify_subscriber(
+                event,
+                |observed| subscriber.accepts(observed),
+                |observed| {
+                    trace!(
                         subscriber_name = %subscriber.name(),
-                        panic_msg = ?panic_msg,
-                        "Subscriber panicked"
+                        event_type = %observed.event_type(),
+                        "Notifying subscriber"
                     );
-                }
+
+                    // Catch panics to prevent one subscriber from affecting others.
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        subscriber.on_event(observed, bus);
+                    }))
+                },
+            );
+            if let Some(Err(e)) = observed {
+                let panic_msg = if let Some(s) = e.downcast_ref::<&str>() {
+                    Some(s.to_string())
+                } else {
+                    e.downcast_ref::<String>().cloned()
+                };
+
+                warn!(
+                    subscriber_id = ?id,
+                    subscriber_name = %subscriber.name(),
+                    panic_msg = ?panic_msg,
+                    "Subscriber panicked"
+                );
             }
         }
     }

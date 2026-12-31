@@ -83,7 +83,7 @@ mod storage;
 
 pub use entry::{
     ApprovalScope, AuditAction, AuditEntry, AuditEntryFormat, AuditOutcome, AuthorizationProof,
-    CapsuleActor, ProviderRequestId,
+    CapsuleActor, ProviderRequestId, http_response_attribution, http_response_identity,
 };
 pub use entry_v2::{
     AuditActor, ChainStart, ChainVerifier, EntryV2Seal, KeyRegistry, KeyRegistryRecord, KeyRole,
@@ -94,7 +94,7 @@ pub use log::{
     AuditCapacityProvider, AuditChainAnchorStatus, AuditChainHead, AuditChainPruneState,
     AuditChainStats, AuditGlobalStats, AuditLog, AuditPruneReceipt, AuditRetentionPolicy,
     ChainIssue, ChainVerificationResult, EntryV2Config, LegacyAuditImportReport,
-    PrincipalUidResolver,
+    PrincipalAttribution, PrincipalAuditEntry, PrincipalUidResolver,
 };
 
 // Re-export AuditEntryId from capabilities for convenience

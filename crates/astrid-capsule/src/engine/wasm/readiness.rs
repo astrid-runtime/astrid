@@ -10,20 +10,33 @@ use tokio::sync::{Mutex, watch};
 
 use crate::capsule::ReadyStatus;
 
+use super::ready_signal::{
+    ReadinessProgress, ReadyReceiver, ReadySignal, ReadyWait, append_wait_receiver, bind_channel,
+    ready_wait,
+};
+
+pub(super) type WorkerReadiness = Mutex<ReadyReceiver<watch::Receiver<bool>>>;
+
+pub(super) fn worker_channel(
+    generation: Option<u64>,
+) -> (ReadySignal<watch::Sender<bool>>, WorkerReadiness) {
+    let (sender, receiver) = bind_channel(generation, watch::channel(false));
+    (sender, Mutex::new(receiver))
+}
+
 /// Wait until every run-loop worker has latched ready, or the shared budget expires.
 ///
 /// Empty `ready_rxs` is Ready (non-run-loop or post-unload).
 pub(super) async fn wait_ready(
-    ready_rxs: &[Mutex<watch::Receiver<bool>>],
+    ready_rxs: &[WorkerReadiness],
+    generation: Option<u64>,
     timeout: Duration,
 ) -> ReadyStatus {
-    if ready_rxs.is_empty() {
-        return ReadyStatus::Ready;
+    match ready_wait(all_workers_latched(ready_rxs, generation).await) {
+        ReadyWait::Ready => ReadyStatus::Ready,
+        ReadyWait::Wait => wait_with_shared_timeout(ready_rxs, generation, timeout).await,
+        ReadyWait::Crashed => ReadyStatus::Crashed,
     }
-    if all_workers_latched(ready_rxs).await {
-        return ReadyStatus::Ready;
-    }
-    wait_with_shared_timeout(ready_rxs, timeout).await
 }
 
 /// Peek each stored receiver without cloning or starting a timer.
@@ -32,33 +45,42 @@ pub(super) async fn wait_ready(
 /// sender as `Err` even after `signal_ready`, which would turn a
 /// signaled-then-exited worker into [`ReadyStatus::Crashed`]. Drop the
 /// `borrow()` `Ref` (and the mutex) before the next `.await`.
-async fn all_workers_latched(ready_rxs: &[Mutex<watch::Receiver<bool>>]) -> bool {
+async fn all_workers_latched(
+    ready_rxs: &[WorkerReadiness],
+    generation: Option<u64>,
+) -> Option<bool> {
     for rx_mutex in ready_rxs {
         let latched = {
             let rx = rx_mutex.lock().await;
-            *rx.borrow()
+            rx.observe(generation, |receiver| *receiver.borrow())?
         };
         if !latched {
-            return false;
+            return Some(false);
         }
     }
-    true
+    Some(true)
 }
 
 /// Clone each worker's receiver under its lock, then wait for every worker
 /// within one shared timeout. Ready only once all workers signaled; Crashed
 /// if any worker's sender dropped first (its run task died before signaling).
 async fn wait_with_shared_timeout(
-    ready_rxs: &[Mutex<watch::Receiver<bool>>],
+    ready_rxs: &[WorkerReadiness],
+    generation: Option<u64>,
     timeout: Duration,
 ) -> ReadyStatus {
     let mut rxs = Vec::with_capacity(ready_rxs.len());
     for rx_mutex in ready_rxs {
-        rxs.push(rx_mutex.lock().await.clone());
+        let rx = rx_mutex.lock().await;
+        if !append_wait_receiver(&mut rxs, &rx, generation, Clone::clone) {
+            return ReadyStatus::Crashed;
+        }
     }
     let wait_all = async {
-        for rx in &mut rxs {
-            if rx.wait_for(|&v| v).await.is_err() {
+        let mut progress = ReadinessProgress::new(rxs.len());
+        while let Some(index) = progress.pending() {
+            let signaled = rxs[index].wait_for(|&v| v).await.is_ok();
+            if !progress.acknowledge(index, signaled) {
                 return ReadyStatus::Crashed; // sender dropped before signaling
             }
         }
@@ -74,15 +96,40 @@ async fn wait_with_shared_timeout(
 mod tests {
     use super::*;
 
-    fn wrap(
-        rxs: impl IntoIterator<Item = watch::Receiver<bool>>,
-    ) -> Vec<Mutex<watch::Receiver<bool>>> {
-        rxs.into_iter().map(Mutex::new).collect()
+    fn wrap(rxs: impl IntoIterator<Item = watch::Receiver<bool>>) -> Vec<WorkerReadiness> {
+        rxs.into_iter()
+            .map(|rx| Mutex::new(bind_channel(None, ((), rx)).1))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_latched_worker_cannot_satisfy_a_replacement_generation() {
+        let (old_sender, old_receiver) = worker_channel(Some(1));
+        old_sender
+            .publish(Some(1), |tx| tx.send(true))
+            .unwrap()
+            .unwrap();
+        let budget = Duration::from_millis(100);
+        assert_eq!(
+            wait_ready(&[old_receiver], Some(2), budget).await,
+            ReadyStatus::Crashed,
+        );
+
+        let (_new_sender, new_receiver) = worker_channel(Some(2));
+        let (old_sender, old_receiver) = worker_channel(Some(1));
+        old_sender
+            .publish(Some(1), |tx| tx.send(true))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            wait_ready(&[new_receiver, old_receiver], Some(2), budget).await,
+            ReadyStatus::Crashed,
+        );
     }
 
     #[tokio::test]
     async fn empty_receivers_are_ready() {
-        let status = wait_ready(&[], Duration::from_millis(10)).await;
+        let status = wait_ready(&[], None, Duration::from_millis(10)).await;
         assert_eq!(status, ReadyStatus::Ready);
     }
 
@@ -91,7 +138,7 @@ mod tests {
         let (tx, rx) = watch::channel(false);
         let _ = tx.send(true);
         let rxs = wrap([rx]);
-        let status = wait_ready(&rxs, Duration::from_millis(100)).await;
+        let status = wait_ready(&rxs, None, Duration::from_millis(100)).await;
         assert_eq!(status, ReadyStatus::Ready);
     }
 
@@ -102,7 +149,7 @@ mod tests {
         let _ = tx0.send(true);
         let _ = tx1.send(true);
         let rxs = wrap([rx0, rx1]);
-        let status = wait_ready(&rxs, Duration::from_millis(100)).await;
+        let status = wait_ready(&rxs, None, Duration::from_millis(100)).await;
         assert_eq!(status, ReadyStatus::Ready);
     }
 
@@ -112,7 +159,7 @@ mod tests {
         let _ = tx.send(true);
         drop(tx);
         let rxs = wrap([rx]);
-        let status = wait_ready(&rxs, Duration::from_millis(100)).await;
+        let status = wait_ready(&rxs, None, Duration::from_millis(100)).await;
         assert_eq!(status, ReadyStatus::Ready);
     }
 
@@ -121,7 +168,7 @@ mod tests {
         let (tx, rx) = watch::channel(false);
         drop(tx);
         let rxs = wrap([rx]);
-        let status = wait_ready(&rxs, Duration::from_millis(100)).await;
+        let status = wait_ready(&rxs, None, Duration::from_millis(100)).await;
         assert_eq!(status, ReadyStatus::Crashed);
     }
 
@@ -131,7 +178,7 @@ mod tests {
         let (_tx1, rx1) = watch::channel(false);
         let _ = tx0.send(true);
         let rxs = wrap([rx0, rx1]);
-        let status = wait_ready(&rxs, Duration::from_millis(10)).await;
+        let status = wait_ready(&rxs, None, Duration::from_millis(10)).await;
         assert_eq!(status, ReadyStatus::Timeout);
     }
 
@@ -146,7 +193,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
             let _ = tx1.send(true);
         });
-        let status = wait_ready(&rxs, Duration::from_millis(500)).await;
+        let status = wait_ready(&rxs, None, Duration::from_millis(500)).await;
         assert_eq!(status, ReadyStatus::Ready);
     }
 
@@ -158,7 +205,7 @@ mod tests {
         drop(tx1);
         let _tx0 = tx0;
         let rxs = wrap([rx0, rx1]);
-        let status = wait_ready(&rxs, Duration::from_millis(100)).await;
+        let status = wait_ready(&rxs, None, Duration::from_millis(100)).await;
         assert_eq!(status, ReadyStatus::Crashed);
     }
 
@@ -166,7 +213,7 @@ mod tests {
     async fn live_false_times_out() {
         let (_tx, rx) = watch::channel(false);
         let rxs = wrap([rx]);
-        let status = wait_ready(&rxs, Duration::from_millis(10)).await;
+        let status = wait_ready(&rxs, None, Duration::from_millis(10)).await;
         assert_eq!(status, ReadyStatus::Timeout);
     }
 
@@ -178,7 +225,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
             let _ = tx.send(true);
         });
-        let status = wait_ready(&rxs, Duration::from_millis(500)).await;
+        let status = wait_ready(&rxs, None, Duration::from_millis(500)).await;
         assert_eq!(status, ReadyStatus::Ready);
     }
 }

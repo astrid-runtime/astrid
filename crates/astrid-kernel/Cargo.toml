@@ -16,6 +16,7 @@ description = "Astrid micro-kernel, the core of the Astrid OS"
 # machinery) live in the target table below and are gated out on
 # `wasm32-unknown-unknown`.
 [dependencies]
+vstd = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
 arc-swap = { workspace = true }
@@ -64,6 +65,7 @@ uuid = { workspace = true }
 # out of the `wasm32-unknown-unknown` browser host profile, which supplies its
 # own execution engine, VFS, and install path.
 [target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies]
+cap-primitives = "4.0.3"
 cap-std = "4.0.3"
 astrid-capsule-install = { workspace = true }
 astrid-mcp = { workspace = true }

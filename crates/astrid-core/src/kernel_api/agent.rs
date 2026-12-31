@@ -28,6 +28,9 @@ pub struct AgentDeriveRequest {
     pub network_egress: Vec<String>,
 }
 
+/// Topic suffix of the separately routed derived-principal operation.
+pub const AGENT_DERIVE_TOPIC_SUFFIX: &str = "agent.derive";
+
 /// Request envelope for the additive `astrid.v1.admin.agent.derive` endpoint.
 ///
 /// Derivation intentionally has its own topic and envelope instead of adding a

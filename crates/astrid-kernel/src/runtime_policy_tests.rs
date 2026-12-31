@@ -205,3 +205,159 @@ async fn group_authority_is_live_and_principal_revoke_wins() {
 
     assert!(!kernel.runtime_capability_allows(&principal, None, AUDIT_FIREHOSE_CAP));
 }
+
+#[tokio::test]
+async fn audit_probe_follows_the_captured_device_registration() {
+    use astrid_events::ipc::DeviceStamp;
+
+    let (_dir, kernel, principal) = fixture().await;
+    let first = full_device('a');
+    let second = full_device('a');
+    let key = first.key_id.clone();
+    let first_id = first.registration_id.unwrap();
+    let second_id = second.registration_id.unwrap();
+    assert_eq!(second.key_id, key);
+    assert_ne!(first.registration_id, second.registration_id);
+    let captured = DeviceStamp {
+        fingerprint: Some(&key),
+        registration: first.registration_id.map(Into::into),
+    };
+    let replacement = DeviceStamp {
+        registration: second.registration_id.map(Into::into),
+        ..captured
+    };
+    let admits = |stamp| {
+        kernel.runtime_registration_capability_allows(&principal, stamp, AUDIT_FIREHOSE_CAP)
+    };
+    seed(&kernel, &principal, vec![first]);
+    assert!(admits(captured));
+    assert!(kernel.runtime_registration_is_active(&principal, &key, first_id));
+    assert!(!kernel.runtime_registration_is_active(&principal, &key, second_id));
+    seed(&kernel, &principal, vec![second]);
+    assert!(!admits(captured));
+    assert!(admits(replacement));
+    assert!(!kernel.runtime_registration_is_active(&principal, &key, first_id));
+    assert!(kernel.runtime_registration_is_active(&principal, &key, second_id));
+    assert!(!admits(DeviceStamp {
+        registration: None,
+        ..replacement
+    }));
+    assert!(!admits(DeviceStamp {
+        fingerprint: None,
+        ..replacement
+    }));
+}
+
+#[tokio::test]
+async fn gateway_handoff_requires_the_exact_current_kernel_authority() {
+    use astrid_core::PrincipalUid;
+    use astrid_events::ipc::DeviceStamp;
+
+    let (_dir, kernel, principal) = fixture().await;
+    let uid = PrincipalUid::from_bytes([7; 32]);
+    kernel
+        .principal_directory
+        .register(principal.clone(), uid)
+        .unwrap();
+    let device = full_device('a');
+    let key = device.key_id.clone();
+    let registration = device.registration_id.unwrap();
+    seed(&kernel, &principal, vec![device.clone()]);
+    let stamp = DeviceStamp {
+        fingerprint: Some(&key),
+        registration: Some(registration.into()),
+    };
+    let with_authority = |expected, stamp| {
+        let mut delivered = false;
+        kernel.with_gateway_response_authority(&principal, expected, stamp, None, &mut || {
+            delivered = true;
+        });
+        delivered
+    };
+    assert!(with_authority(Some(uid), stamp));
+    assert!(!with_authority(
+        Some(PrincipalUid::from_bytes([8; 32])),
+        stamp
+    ));
+    let replacement = full_device('a');
+    assert_ne!(registration, replacement.registration_id.unwrap());
+    seed(&kernel, &principal, vec![replacement]);
+    assert!(!with_authority(Some(uid), stamp));
+
+    seed_policy(
+        &kernel,
+        &principal,
+        false,
+        &[],
+        &[],
+        &[],
+        vec![device.clone()],
+    );
+    assert!(!with_authority(Some(uid), stamp));
+    seed(&kernel, &principal, vec![device]);
+    assert!(with_authority(Some(uid), stamp));
+    // A durable fence can be visible before its interrupted profile update.
+    let _fence = kernel
+        .native_device_fences
+        .publish(
+            uid,
+            &astrid_core::DeviceKeyId::new(key.clone()).unwrap(),
+            stamp.registration,
+        )
+        .unwrap();
+    assert!(!with_authority(Some(uid), stamp));
+    assert!(with_authority(Some(uid), DeviceStamp::default()));
+
+    kernel
+        .capabilities
+        .begin_principal_retirement(principal.clone())
+        .await;
+    assert!(!with_authority(Some(uid), stamp));
+}
+
+#[tokio::test]
+async fn gateway_handoff_requires_the_live_capability_for_a_protected_response() {
+    use astrid_core::PrincipalUid;
+    use astrid_events::ipc::DeviceStamp;
+
+    let (_dir, kernel, principal) = fixture().await;
+    let uid = PrincipalUid::from_bytes([9; 32]);
+    kernel
+        .principal_directory
+        .register(principal.clone(), uid)
+        .unwrap();
+    let device = full_device('a');
+    let stamp = DeviceStamp {
+        fingerprint: Some(&device.key_id),
+        registration: device.registration_id.map(Into::into),
+    };
+    seed(&kernel, &principal, vec![device.clone()]);
+    let admits = |capability| {
+        let mut delivered = false;
+        kernel.with_gateway_response_authority(
+            &principal,
+            Some(uid),
+            stamp,
+            capability,
+            &mut || delivered = true,
+        );
+        delivered
+    };
+    assert!(admits(Some(AUDIT_FIREHOSE_CAP)));
+    {
+        let _written = kernel.admin_write_lock.lock().await;
+        assert!(!admits(Some(AUDIT_FIREHOSE_CAP)));
+        assert!(admits(None));
+    }
+    seed_policy(
+        &kernel,
+        &principal,
+        true,
+        &[],
+        &[],
+        &[],
+        vec![device.clone()],
+    );
+    assert!(!admits(Some(AUDIT_FIREHOSE_CAP)));
+    assert!(admits(None));
+}

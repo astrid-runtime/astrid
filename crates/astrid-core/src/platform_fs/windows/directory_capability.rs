@@ -180,13 +180,29 @@ pub fn rename_handle_no_replace(
     destination_parent: &impl AsRawHandle,
     destination_name: &OsStr,
 ) -> io::Result<()> {
+    rename_handle(source, destination_parent, destination_name, false)
+}
+
+/// Rename the exact retained source handle into the supplied parent.
+/// When `replace` is true the caller must authorize replacing the target.
+pub fn rename_handle(
+    source: &impl AsRawHandle,
+    destination_parent: &impl AsRawHandle,
+    destination_name: &OsStr,
+    replace: bool,
+) -> io::Result<()> {
     let destination_name = validate_relative_component(destination_name)?;
     super::io::rename_by_parent_handle(
         source,
         destination_parent.as_raw_handle().cast(),
         destination_name,
-        false,
+        replace,
     )
+}
+
+/// Read the opaque, 128-bit native identity of an already captured file or directory.
+pub fn file_identity(file: &File) -> io::Result<crate::platform_fs::DirectoryIdentity> {
+    super::captured_directory::query_directory_identity(file)
 }
 
 /// Open a regular-file child for exclusive rename (`DELETE | FILE_READ_ATTRIBUTES`).

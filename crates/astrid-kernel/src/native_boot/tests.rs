@@ -33,11 +33,12 @@ async fn fixture() -> (
     let directory = tempfile::tempdir().unwrap();
     let home = AstridHome::from_path(directory.path().join("home"));
     let principals = PrincipalDirectory::default();
-    let (store, singleton, origin) = NativeBootAdmission::acquire(&home)
+    let (boot, origin) = NativeBootAdmission::acquire(&home)
         .unwrap()
         .open(quota(), principals.clone())
         .await
         .unwrap();
+    let (store, singleton, ()) = boot.bind(|_| Ok::<_, io::Error>(())).unwrap();
     assert_eq!(origin, legacy_migration_barrier::LayoutOrigin::Fresh);
     let key = crate::load_or_generate_runtime_key(&home.keys_dir()).unwrap();
     let audit = Arc::new(astrid_audit::AuditLog::in_memory(key));
@@ -77,20 +78,100 @@ async fn open(
     std::fs::File,
     legacy_migration_barrier::LayoutOrigin,
 )> {
-    NativeBootAdmission::acquire(home)?
+    let (boot, origin) = NativeBootAdmission::acquire(home)?
         .open(quota(), PrincipalDirectory::default())
+        .await?;
+    let (store, singleton, ()) = boot.bind(|_| Ok::<_, io::Error>(()))?;
+    Ok((store, singleton, origin))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn native_boot_refuses_a_malformed_mount_watermark_before_binding() {
+    let (directory, home, store, singleton, _) = fixture().await;
+    store
+        .system_control_kv("mount-watermark")
+        .unwrap()
+        .set("sequence-v1", vec![0; 15])
         .await
+        .unwrap();
+    drop(store);
+    drop(singleton);
+
+    let result = crate::Kernel::boot_configured_in_home(
+        home.clone(),
+        astrid_core::SessionId::new(),
+        directory.path().join("workspace"),
+        std::collections::HashMap::new(),
+        WorkspaceLayout::default(),
+        |_| panic!("boot policy ran after the watermark read failed"),
+    )
+    .await;
+    let Err(error) = result else {
+        panic!("boot accepted a malformed mount watermark");
+    };
+    assert!(
+        error.to_string().contains("read recovered mount watermark"),
+        "{error}"
+    );
+    let endpoint = astrid_core::local_transport::connect_outcome(&home.socket_path())
+        .await
+        .unwrap();
+    assert!(matches!(
+        endpoint,
+        astrid_core::local_transport::ConnectOutcome::Absent
+    ));
+
+    let (store, singleton, _) = open(&home).await.unwrap();
+    let control = store.system_control_kv("mount-watermark").unwrap();
+    assert!(control.delete("sequence-v1").await.unwrap());
+    drop(control);
+    assert!(store.startup_mount_watermark().await.unwrap().1.is_none());
+    assert!(store.initialize_mount_watermark(17).await.unwrap());
+    let (expected_root, expected_watermark) = store.startup_mount_watermark().await.unwrap();
+    let expected_root = expected_root.unwrap();
+    let expected_watermark = expected_watermark.unwrap();
+    drop(store);
+    drop(singleton);
+
+    let (kernel, _) = crate::Kernel::boot_configured_in_home(
+        home,
+        astrid_core::SessionId::new(),
+        directory.path().join("workspace"),
+        std::collections::HashMap::new(),
+        WorkspaceLayout::default(),
+        |_| Ok(Default::default()),
+    )
+    .await
+    .unwrap();
+    let installed = kernel.mount_startup_watermark.as_ref().unwrap();
+    assert_eq!(installed.root, expected_root);
+    assert_eq!(installed.watermark, expected_watermark);
+    assert!(kernel.storage_mounts.is_empty());
+    let listener = kernel
+        .claim_native_uplink_listener()
+        .expect("successful repaired boot must supply its listener");
+    assert!(kernel.claim_native_uplink_listener().is_none());
+    drop(listener);
+    kernel.shutdown(None).await;
 }
 
 #[tokio::test]
 async fn native_boot_refuses_an_uninspectable_projection_root() {
-    let (_directory, home, store, singleton, _ledger) = fixture().await;
+    let (directory, home, store, singleton, _ledger) = fixture().await;
     let projection_root = home.run_dir().join("process-storage");
     astrid_core::platform_fs::atomic_write_private_file(&projection_root, b"preserve").unwrap();
     drop(store);
     drop(singleton);
 
-    let result = open(&home).await;
+    let result = crate::Kernel::boot_configured_in_home(
+        home.clone(),
+        astrid_core::SessionId::new(),
+        directory.path().join("workspace"),
+        std::collections::HashMap::new(),
+        WorkspaceLayout::default(),
+        |_| panic!("boot policy ran after retained-root inspection failed"),
+    )
+    .await;
     let Err(error) = result else {
         panic!("boot accepted an invalid projection root");
     };
@@ -100,6 +181,7 @@ async fn native_boot_refuses_an_uninspectable_projection_root() {
             .contains("inspect retained projection root")
     );
     assert_eq!(std::fs::read(&projection_root).unwrap(), b"preserve");
+    assert!(!home.socket_path().try_exists().unwrap());
 
     std::fs::remove_file(projection_root).unwrap();
     assert!(
@@ -147,6 +229,83 @@ async fn native_boot_refuses_a_redirected_parent_of_an_absent_projection_root() 
     );
 }
 
+#[cfg(any(unix, windows))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_boot_preserves_classified_and_unclassified_projection_roots() {
+    let (directory, home, store, singleton, _ledger) = fixture().await;
+    let process_storage = home.run_dir().join("process-storage");
+    astrid_core::platform_fs::ensure_private_directory(&process_storage).unwrap();
+    let id = uuid::Uuid::new_v4();
+    let classified = process_storage.join(id.simple().to_string());
+    let unclassified = process_storage.join("unknown");
+    for root in [&classified, &unclassified] {
+        astrid_core::platform_fs::ensure_private_directory(root).unwrap();
+    }
+    let workspace = classified.join("workspace");
+    let owner = classified.join("owner");
+    for path in [&workspace, &owner] {
+        astrid_core::platform_fs::ensure_private_directory(path).unwrap();
+    }
+    let record = classified.join("launch-custody.json");
+    let payload = serde_json::to_vec(&serde_json::json!({
+        "version": 3,
+        "projection": id,
+        "mountpoints": {
+            "workspace": astrid_core::platform_fs::private_directory_identity(&workspace).unwrap(),
+            "home": astrid_core::platform_fs::private_directory_identity(&owner).unwrap(),
+            "fleet_shared": null,
+        },
+        "root_identity": astrid_core::platform_fs::private_directory_identity(&classified).unwrap(),
+        "parent_pid": std::process::id(),
+        "parent_start": "retained-start-instance",
+    }))
+    .unwrap();
+    astrid_core::platform_fs::atomic_write_private_file(&record, &payload).unwrap();
+    let mount_uuid = uuid::Uuid::new_v4();
+    let provider_receipt = classified.join("provider-workspace.json");
+    let receipt = serde_json::to_vec(&serde_json::json!({
+        "version": 2,
+        "role": "workspace",
+        "projection": id,
+        "root_identity": astrid_core::platform_fs::private_directory_identity(&classified).unwrap(),
+        "mount_id": mount_uuid,
+        "pid": std::process::id(),
+        "start": "retained-provider-instance",
+    }))
+    .unwrap();
+    astrid_core::platform_fs::atomic_write_private_file(&provider_receipt, &receipt).unwrap();
+    let unclassified_marker = unclassified.join("marker");
+    astrid_core::platform_fs::atomic_write_private_file(&unclassified_marker, b"preserve").unwrap();
+    drop(store);
+    drop(singleton);
+
+    let (kernel, _) = crate::Kernel::boot_configured_in_home(
+        home,
+        astrid_core::SessionId::new(),
+        directory.path().join("workspace"),
+        std::collections::HashMap::new(),
+        WorkspaceLayout::default(),
+        |_| Ok(Default::default()),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(std::fs::read(record).unwrap(), payload);
+    assert_eq!(std::fs::read(provider_receipt).unwrap(), receipt);
+    assert_eq!(std::fs::read(unclassified_marker).unwrap(), b"preserve");
+    assert!(kernel.storage_mounts.is_empty());
+    let old_id = astrid_core::storage_provider::StorageMountId::from_uuid(mount_uuid);
+    let caller = astrid_core::PrincipalId::default();
+    let missing = format!("storage mount lease {old_id} was not found");
+    assert_eq!(
+        crate::storage_mount::sync_lease(&kernel, &caller, true, old_id)
+            .await
+            .unwrap_err(),
+        missing
+    );
+    kernel.shutdown(None).await;
+}
+
 fn interrupt_retirement(home: &AstridHome, store: RuntimePrincipalStore, singleton: std::fs::File) {
     astrid_core::dirs::interrupt_retirement_before_unlink_once(home.root(), Path::new("log"))
         .unwrap();
@@ -160,6 +319,97 @@ fn interrupt_retirement(home: &AstridHome, store: RuntimePrincipalStore, singlet
     assert!(legacy_migration_barrier::ledger_path(home).is_file());
     drop(store);
     drop(singleton);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_boot_keeps_the_recovered_principal_fences() {
+    use crate::authority_recovery_tests::test_allowance;
+    use astrid_core::PrincipalId;
+    use astrid_core::profile::device_sessions::DeviceSessionError;
+    use astrid_storage::OwnershipStore;
+
+    let (directory, home, store, singleton, _) = fixture().await;
+    let retiring = PrincipalId::new("retiring-at-boot").unwrap();
+    let ownership = OwnershipStore::new(store.kv(), store.principal_directory()).unwrap();
+    drop(
+        ownership
+            .guard_legacy_alias_deletion(retiring.clone())
+            .await
+            .unwrap(),
+    );
+    drop(ownership);
+    store.pack_and_retire_runtime_projection(&home).unwrap();
+    drop(store);
+    drop(singleton);
+
+    let (kernel, _) = crate::Kernel::boot_configured_in_home(
+        home,
+        astrid_core::SessionId::new(),
+        directory.path().join("workspace"),
+        std::collections::HashMap::new(),
+        WorkspaceLayout::default(),
+        |_| Ok(Default::default()),
+    )
+    .await
+    .unwrap();
+
+    assert!(kernel.capabilities.is_principal_retiring(&retiring).await);
+    assert!(matches!(
+        kernel.allowance_store.add_allowance(test_allowance(&retiring)),
+        Err(astrid_approval::ApprovalError::Storage(message))
+            if message == format!("principal {retiring} is retiring")
+    ));
+    assert!(matches!(
+        kernel.device_sessions.challenge(retiring),
+        Err(DeviceSessionError::PrincipalRetiring)
+    ));
+    let unrelated = PrincipalId::new("unrelated-at-boot").unwrap();
+    assert!(!kernel.capabilities.is_principal_retiring(&unrelated).await);
+    kernel
+        .allowance_store
+        .add_allowance(test_allowance(&unrelated))
+        .unwrap();
+    assert!(kernel.device_sessions.challenge(unrelated).is_ok());
+    kernel.shutdown(None).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_boot_refuses_to_publish_authority_from_an_invalid_graph() {
+    let (directory, home, store, singleton, _) = fixture().await;
+    store
+        .kv()
+        .set(
+            astrid_storage::ownership::OWNERSHIP_NAMESPACE,
+            "graph-v1",
+            b"{".to_vec(),
+        )
+        .await
+        .unwrap();
+    store.pack_and_retire_runtime_projection(&home).unwrap();
+    drop(store);
+    drop(singleton);
+
+    let result = crate::Kernel::boot_configured_in_home(
+        home.clone(),
+        astrid_core::SessionId::new(),
+        directory.path().join("workspace"),
+        std::collections::HashMap::new(),
+        WorkspaceLayout::default(),
+        |_| Ok(Default::default()),
+    )
+    .await;
+    let Err(error) = result else {
+        panic!("boot published authority from an invalid ownership graph");
+    };
+    assert!(error.to_string().contains("ownership graph"), "{error}");
+
+    let (reopened, _singleton, _) = open(&home).await.unwrap();
+    let persisted = reopened
+        .kv()
+        .get(astrid_storage::ownership::OWNERSHIP_NAMESPACE, "graph-v1")
+        .await
+        .unwrap();
+    assert_eq!(persisted.as_deref(), Some(b"{".as_slice()));
 }
 
 #[tokio::test]

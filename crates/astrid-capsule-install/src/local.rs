@@ -35,7 +35,6 @@
 //! Failure after step 7 restores the backup over `target_dir`.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 #[cfg(test)]
 use std::cell::RefCell;
@@ -46,8 +45,6 @@ use astrid_capsule::discovery::parse_manifest;
 use astrid_capsule::engine::wasm::host_state::LifecyclePhase;
 use astrid_core::PrincipalId;
 use astrid_core::dirs::{AstridHome, WorkspaceLayout};
-use astrid_events::EventBus;
-use astrid_storage::RuntimePrincipalStore;
 
 use crate::authority::{
     AuthorityDecision, AuthorityReceiptTransaction, InstalledAuthority,
@@ -62,9 +59,13 @@ use crate::manifest_check::{
 };
 use crate::meta::{CapsuleMeta, read_meta, write_meta};
 use crate::paths::{resolve_cache_target_dir, resolve_target_dir_for_in_workspace};
-use crate::storage::read_durable_meta;
+use crate::storage::{VerifiedDurableCapsulePackage, read_verified_durable_package};
 use crate::wasm::{WasmAddressed, content_address_wasm};
 use crate::wit::{content_address_wit, version_map_to_strings};
+
+mod options;
+
+pub use options::InstallOptions;
 
 // Test-only seam used by the red TOCTOU regression below. It lets a test
 // mutate an unsigned source immediately after the authority re-check and
@@ -110,49 +111,6 @@ pub(crate) struct ExpectedCapsuleIdentity<'a> {
     pub(crate) version: Option<&'a str>,
 }
 
-/// Knobs passed to [`install_from_local_path`].
-#[derive(Default)]
-pub struct InstallOptions {
-    /// Install into the selected project's capsules directory instead of the
-    /// principal's home directory.
-    pub workspace: bool,
-    /// The source string the user originally typed (e.g. a GitHub
-    /// URL). Stored verbatim in `meta.json` so
-    /// `astrid capsule update` can re-fetch from the same place.
-    /// `None` for direct local-path installs where the source IS the
-    /// path.
-    pub original_source: Option<String>,
-    /// Skip the post-install import-satisfaction warning. CLI's batch
-    /// distro init sets this — every capsule in a distro is installed
-    /// together so partial-state warnings aren't useful.
-    pub skip_import_check: bool,
-    /// External event bus to plumb through the lifecycle hook. The
-    /// CLI passes one with a stdin elicit handler subscribed. The
-    /// kernel-side handler passes `None` — no human at the daemon end
-    /// to answer prompts.
-    pub lifecycle_bus: Option<EventBus>,
-    /// Authoritative principal store used to publish the package. When set,
-    /// the native target is only a verified disposable materialization; the
-    /// durable package is committed before this function reports success.
-    /// It may be absent only for an explicitly external workspace install;
-    /// non-workspace callers fail closed and must route through the typed
-    /// kernel install API.
-    pub storage: Option<Arc<RuntimePrincipalStore>>,
-    /// Bounded distro provenance copied into the durable `meta.json` package
-    /// record. These fields are integrity/audit metadata only.
-    pub provenance_distro: Option<String>,
-    /// Canonical source-artifact digest copied into durable metadata.
-    pub provenance_source_digest: Option<String>,
-    /// Observed package generation; filtered refresh fail-closes on mismatch.
-    pub expected_package_generation: Option<astrid_storage::CapsulePackageGeneration>,
-    /// Host-audit sink for the lifecycle hook's host calls. The daemon passes
-    /// its signed audit sink; `None` leaves them on observability tracing.
-    pub audit_sink: Option<Arc<dyn astrid_capsule::HostAuditSink>>,
-    /// Kernel-owned execution accounting, shared with active capsules rather
-    /// than reset for each installation. Absent for standalone previews.
-    pub lifecycle_cpu: Option<astrid_capsule::user_cpu::throttle::ExecutionThrottle>,
-}
-
 /// What an install produced.
 ///
 /// The library reports diagnostics back to the caller as data rather
@@ -164,6 +122,8 @@ pub struct InstallOutput {
     pub capsule_id: CapsuleId,
     /// BLAKE3 of the manifest bytes accepted by the install authority.
     pub manifest_hash: astrid_crypto::ContentHash,
+    /// Exact durable publication selected by the install commit, if present.
+    pub publication: Option<astrid_storage::CapsulePublicationIdentity>,
     /// Final on-disk location of the capsule's per-install directory.
     pub target_dir: PathBuf,
     /// Whether this was a first install or an upgrade.
@@ -622,11 +582,21 @@ pub(crate) fn install_from_local_path_internal(
     let manifest_hash = astrid_crypto::ContentHash::hash(manifest_text.as_bytes());
 
     // Pre-flight checks — pure reads, no target mutation.
-    let export_conflicts = if let Some(store) = options.storage.as_ref() {
-        let uid = store
-            .principal_directory()
-            .uid_for(target_principal)
-            .with_context(|| format!("resolve durable uid for principal {target_principal}"))?;
+    let durable = options
+        .storage
+        .as_ref()
+        .map(|store| {
+            store
+                .principal_directory()
+                .bound_uid(target_principal, options.admitted_uid)
+                .map(|uid| (store, uid))
+        })
+        .transpose()?;
+    anyhow::ensure!(
+        durable.is_some() || options.admitted_uid.is_none(),
+        "admitted install owner requires durable storage"
+    );
+    let export_conflicts = if let Some((store, uid)) = durable {
         check_export_conflicts_in_storage(&manifest, store, uid)?
     } else {
         check_export_conflicts_in_workspace(
@@ -644,11 +614,7 @@ pub(crate) fn install_from_local_path_internal(
     // A storage-backed install gets a fresh, owner- and generation-scoped
     // disposable target. The durable registry remains authoritative; the
     // native directory is never used to infer whether an install exists.
-    let cache_scope = if let Some(store) = options.storage.as_ref() {
-        let uid = store
-            .principal_directory()
-            .uid_for(target_principal)
-            .with_context(|| format!("resolve durable uid for principal {target_principal}"))?;
+    let cache_scope = if let Some((_, uid)) = durable {
         let archive = crate::storage::canonical_capsule_archive(source_dir)
             .context("canonicalize capsule archive for cache generation")?;
         let digest = blake3::hash(&archive).to_hex().to_string();
@@ -725,10 +691,21 @@ pub(crate) fn install_from_local_path_internal(
     // store is supplied. The native target is only a disposable cache and may
     // be absent or stale after restart; consulting it would let cache residue
     // overwrite the authoritative generation.
-    let existing_meta = options.storage.as_ref().map_or_else(
-        || Ok(read_meta(&target_dir)),
-        |store| read_durable_meta(store, target_principal, id.as_str()),
-    )?;
+    let (existing_meta, publication) = match durable {
+        Some((store, uid)) => {
+            let current = read_verified_durable_package(store, uid, id.as_str())?;
+            let expected = crate::storage::install_expectation(
+                id.as_str(),
+                current
+                    .as_ref()
+                    .map(VerifiedDurableCapsulePackage::snapshot),
+                options.expected_package_generation,
+            )?;
+            let metadata = current.map(|package| package.metadata().clone());
+            (metadata, Some((store, uid, expected)))
+        },
+        None => (read_meta(&target_dir), None),
+    };
     let (phase, previous_version) = if let Some(ref meta) = existing_meta {
         (InstallPhase::Upgrade, Some(meta.version.clone()))
     } else {
@@ -738,6 +715,15 @@ pub(crate) fn install_from_local_path_internal(
     // Source-direct content-addressing. Nothing under target_dir is
     // touched yet — if any of these fail the existing install (if
     // any) is intact.
+    let hosted_admission = options
+        .hosted_admission
+        .as_ref()
+        .map(|admission| {
+            let (_, uid) = durable.context("hosted install admission requires durable storage")?;
+            admission.check(uid)?;
+            Ok::<_, anyhow::Error>((admission, uid))
+        })
+        .transpose()?;
     let wasm = content_address_wasm(home, source_dir, &manifest, options.storage.as_deref())
         .context("failed to content-address WASM binary")?;
     installed_authority.wasm_hash_pinned = true;
@@ -801,21 +787,27 @@ pub(crate) fn install_from_local_path_internal(
 
     // Lifecycle hook — bytes from the content store, not the target.
     if let Some(ref w) = wasm {
-        let lifecycle_result = run_install_lifecycle(InstallLifecycle {
-            target_dir: &target_dir,
-            wasm_bytes: w.bytes.clone(),
-            manifest: &manifest,
-            home,
-            target_principal,
-            storage: options.storage.as_deref(),
-            phase: phase.to_lifecycle(),
-            previous_version: previous_version.as_deref(),
-            services: LifecycleServices {
-                event_bus: options.lifecycle_bus.clone(),
-                audit_sink: options.audit_sink.clone(),
-                cpu: options.lifecycle_cpu.clone(),
-            },
-        });
+        let run_hook = || {
+            run_install_lifecycle(InstallLifecycle {
+                target_dir: &target_dir,
+                wasm_bytes: w.bytes.clone(),
+                manifest: &manifest,
+                home,
+                target_principal,
+                storage: durable.map(|(store, uid)| (store.as_ref(), uid)),
+                phase: phase.to_lifecycle(),
+                previous_version: previous_version.as_deref(),
+                services: LifecycleServices {
+                    event_bus: options.lifecycle_bus.clone(),
+                    audit_sink: options.audit_sink.clone(),
+                    cpu: options.lifecycle_cpu.clone(),
+                },
+            })
+        };
+        let lifecycle_result = match hosted_admission {
+            Some((admission, uid)) => admission.run(uid, |_| run_hook()),
+            None => run_hook(),
+        };
         if let Err(e) = lifecycle_result {
             rollback(&target_dir, backup_dir.as_deref());
             return Err(e);
@@ -856,20 +848,28 @@ pub(crate) fn install_from_local_path_internal(
         rollback(&target_dir, backup_dir.as_deref());
         return Err(e);
     }
-    if let Some(store) = options.storage.as_ref()
-        && let Err(error) = crate::storage::publish_directory_package(
-            store,
-            target_principal,
-            source_dir,
-            &target_dir,
-            &meta,
-            &installed_authority,
-            options.expected_package_generation,
-        )
-    {
-        rollback(&target_dir, backup_dir.as_deref());
-        return Err(error).context("failed to publish authoritative capsule package");
-    }
+    let publication = match publication {
+        Some((store, uid, expected)) => {
+            match crate::storage::publish_directory_package_for_uid(
+                store,
+                uid,
+                source_dir,
+                &target_dir,
+                &meta,
+                &installed_authority,
+                expected,
+                options.hosted_admission.as_ref(),
+                options.publication_attempt,
+            ) {
+                Ok(receipt) => Some(receipt),
+                Err(error) => {
+                    rollback(&target_dir, backup_dir.as_deref());
+                    return Err(error).context("failed to publish authoritative capsule package");
+                },
+            }
+        },
+        None => None,
+    };
     if let Some(selection) = &checked_workspace {
         let validation = (|| {
             selection
@@ -901,11 +901,7 @@ pub(crate) fn install_from_local_path_internal(
 
     let missing_imports = if options.skip_import_check {
         Vec::new()
-    } else if let Some(store) = options.storage.as_ref() {
-        let uid = store
-            .principal_directory()
-            .uid_for(target_principal)
-            .with_context(|| format!("resolve durable uid for principal {target_principal}"))?;
+    } else if let Some((store, uid)) = durable {
         validate_imports_in_storage(&manifest, store, uid)?
     } else {
         validate_imports_in_workspace(
@@ -933,6 +929,7 @@ pub(crate) fn install_from_local_path_internal(
     Ok(InstallOutput {
         capsule_id: id,
         manifest_hash,
+        publication,
         target_dir,
         phase,
         installed_version,

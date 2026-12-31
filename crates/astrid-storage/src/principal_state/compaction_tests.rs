@@ -89,6 +89,15 @@ async fn production_retention_preserves_bootstraps_during_compaction() {
         .await
         .unwrap();
     let alice_uid = create_alice(&store).await;
+    assert!(store.initialize_mount_watermark(7).await.unwrap());
+    let initial = store.mount_watermark().await.unwrap().unwrap();
+    let reserved = store
+        .advance_mount_watermark(initial)
+        .await
+        .unwrap()
+        .unwrap();
+    let startup_before = store.startup_mount_watermark().await.unwrap();
+    assert_eq!(startup_before.1, Some(reserved));
     store
         .kv()
         .set("alice:capsule:shell", "cwd", b"/workspace".to_vec())
@@ -141,12 +150,20 @@ async fn production_retention_preserves_bootstraps_during_compaction() {
         .unwrap();
     store.engine.compact(&plan).unwrap();
     assert_eq!(store.engine.object(orphan).unwrap(), None);
+    assert_eq!(
+        store.startup_mount_watermark().await.unwrap(),
+        startup_before
+    );
     store.engine.close().unwrap();
     drop(store);
 
     let reopened = open_runtime_principal_store(&home, unlimited_quota())
         .await
         .unwrap();
+    assert_eq!(
+        reopened.startup_mount_watermark().await.unwrap(),
+        startup_before
+    );
     for (object, record) in &bootstraps {
         assert_eq!(
             reopened.engine.object(*object).unwrap().as_ref(),

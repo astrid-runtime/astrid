@@ -8,13 +8,15 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use astrid_core::PrincipalUid;
 use astrid_core::dirs::AstridHome;
-use astrid_core::{PrincipalId, PrincipalUid};
 use astrid_storage::PrincipalDirectory;
 
 use super::host_state::HostState;
 use super::{PrincipalInvocationGuard, PrincipalInvocationTracker};
 
+mod admission;
+pub(super) mod dispatch;
 pub(super) mod eager;
 
 type LogFile = Arc<Mutex<File>>;
@@ -225,56 +227,53 @@ pub(super) fn install_invocation(state: &mut HostState, uid: PrincipalUid) {
     state.deferred_logs.invocation = binding.bound;
 }
 
-pub(super) struct ResolvedLog {
-    pub(super) file: Option<LogFile>,
-    // A different owner's first-open/write must drain under that owner's fence,
-    // not merely under the invoking principal's already-admitted operation.
-    _owner_operation: Option<PrincipalInvocationGuard>,
-}
+pub(super) type ResolvedLog<'a> =
+    dispatch::Destination<LogFile, admission::Operation<'a, PrincipalInvocationGuard>>;
 
 impl BoundLog {
-    fn admit(
+    fn resolve<'a>(
         &self,
-        principal: &PrincipalId,
-        admitted: Option<&PrincipalInvocationGuard>,
-    ) -> Option<Option<PrincipalInvocationGuard>> {
-        let covered = admitted.is_some_and(|guard| {
-            Arc::ptr_eq(&guard.tracker, &self.tracker) && &guard.principal == principal
-        });
-        if covered {
-            Some(None)
-        } else {
-            self.tracker.begin(principal).map(Some)
-        }
+        admitted: Option<&'a PrincipalInvocationGuard>,
+    ) -> Option<ResolvedLog<'a>> {
+        self.with_operation(admitted, |operation| {
+            // Admission failure deliberately does not initialize the cache:
+            // a resumed view can retry. Only an attempted filesystem open is
+            // cached, and no lifecycle guard is retained beyond this write.
+            let opened = match &self.source {
+                LogSource::Eager(file) => Some(file),
+                LogSource::Deferred(deferred) => deferred
+                    .opened
+                    .get_or_init(|| {
+                        #[cfg(test)]
+                        tests::before_open().ok()?;
+                        let file = deferred.root.open(&deferred.target).ok()?;
+                        Some(Arc::new(Mutex::new(file)))
+                    })
+                    .as_ref(),
+            };
+            opened.map(|opened| ResolvedLog::Managed(Arc::clone(opened), operation))
+        })
     }
 
-    fn resolve(&self, admitted: Option<&PrincipalInvocationGuard>) -> Option<ResolvedLog> {
+    fn with_operation<'a, T>(
+        &self,
+        admitted: Option<&'a PrincipalInvocationGuard>,
+        run: impl FnOnce(admission::Operation<'a, PrincipalInvocationGuard>) -> Option<T>,
+    ) -> Option<T> {
         // Resolve only the immutable UID's current live alias. A rename keeps
         // the UID/date destination; alias reuse can never select another UID.
         self.directory
             .with_live_uid_binding(self.uid, |current| {
-                let Some(operation) = self.admit(current, admitted) else {
+                let Some(operation) = admission::admit(
+                    &self.tracker,
+                    current,
+                    admitted,
+                    PrincipalInvocationGuard::belongs_to,
+                    PrincipalInvocationTracker::begin,
+                ) else {
                     return Ok(None);
                 };
-                // Admission failure deliberately does not initialize the cache:
-                // a resumed view can retry. Only an attempted filesystem open is
-                // cached, and no lifecycle guard is retained beyond this write.
-                let opened = match &self.source {
-                    LogSource::Eager(file) => Some(file),
-                    LogSource::Deferred(deferred) => deferred
-                        .opened
-                        .get_or_init(|| {
-                            #[cfg(test)]
-                            tests::before_open().ok()?;
-                            let file = deferred.root.open(&deferred.target).ok()?;
-                            Some(Arc::new(Mutex::new(file)))
-                        })
-                        .as_ref(),
-                };
-                Ok(opened.map(|opened| ResolvedLog {
-                    file: Some(Arc::clone(opened)),
-                    _owner_operation: operation,
-                }))
+                Ok(run(operation))
             })
             .ok()
             .flatten()
@@ -282,64 +281,64 @@ impl BoundLog {
     }
 }
 
-pub(super) fn resolve(
+pub(super) fn resolve<'a>(
     state: &mut HostState,
-    admitted: Option<&PrincipalInvocationGuard>,
-) -> ResolvedLog {
-    // Explicit file injection always wins. The public getter remains pure and
-    // never realizes pending state, including for external hook/recv contexts.
-    if let Some(file) = &state.invocation_capsule_log {
-        return resolve_file(file, state.deferred_logs.invocation.as_ref(), admitted);
-    }
-    if let Some(pending) = &state.deferred_logs.invocation
-        && matches!(pending.source, LogSource::Deferred(_))
-        && let Some(resolved) = pending.resolve(admitted)
-    {
-        state.invocation_capsule_log = resolved.file.clone();
-        return resolved;
-    }
-    if let Some(file) = &state.capsule_log {
-        return resolve_file(file, state.deferred_logs.owner.as_ref(), admitted);
-    }
-    if let Some(pending) = &state.deferred_logs.owner
-        && matches!(pending.source, LogSource::Deferred(_))
-        && let Some(resolved) = pending.resolve(admitted)
-    {
-        state.capsule_log = resolved.file.clone();
-        return resolved;
-    }
-    ResolvedLog {
-        file: None,
-        _owner_operation: None,
-    }
+    admitted: Option<&'a PrincipalInvocationGuard>,
+) -> ResolvedLog<'a> {
+    let invocation = state.deferred_logs.invocation.as_ref();
+    let owner = state.deferred_logs.owner.as_ref();
+    dispatch::resolve_slots(
+        &mut state.invocation_capsule_log,
+        &mut state.capsule_log,
+        |file| resolve_file(file, invocation, admitted),
+        || resolve_deferred(invocation, admitted),
+        |file| resolve_file(file, owner, admitted),
+        || resolve_deferred(owner, admitted),
+    )
+    .unwrap_or(ResolvedLog::Absent)
 }
 
-fn resolve_file(
+fn resolve_deferred<'a>(
+    binding: Option<&Arc<BoundLog>>,
+    admitted: Option<&'a PrincipalInvocationGuard>,
+) -> Option<(Option<LogFile>, ResolvedLog<'a>)> {
+    let pending = binding.filter(|log| matches!(log.source, LogSource::Deferred(_)))?;
+    let destination = pending.resolve(admitted)?;
+    Some((destination.file().cloned(), destination))
+}
+
+fn resolve_file<'a>(
     file: &LogFile,
     pending: Option<&Arc<BoundLog>>,
-    admitted: Option<&PrincipalInvocationGuard>,
-) -> ResolvedLog {
+    admitted: Option<&'a PrincipalInvocationGuard>,
+) -> ResolvedLog<'a> {
     // All engine-bound handles carry their owner fence on every write.
     // Arbitrary explicit File injections retain the existing eager interface.
-    let cached = pending.filter(|pending| {
+    let cached = pending.and_then(|pending| {
         let managed = match &pending.source {
             LogSource::Eager(file) => Some(file),
             LogSource::Deferred(deferred) => deferred.opened.get().and_then(Option::as_ref),
         };
-        managed.is_some_and(|opened| Arc::ptr_eq(opened, file))
+        managed.map(|opened| (pending.as_ref(), opened))
     });
-    if let Some(pending) = cached {
-        // The FD stays UID-bound, but aliases and their lifecycle views can
-        // change. Reuse the same live-binding admission for warm writes;
-        // the initialized OnceLock performs no filesystem open or lookup.
-        return pending.resolve(admitted).unwrap_or(ResolvedLog {
-            file: None,
-            _owner_operation: None,
-        });
-    }
-    ResolvedLog {
-        file: Some(Arc::clone(file)),
-        _owner_operation: None,
+    dispatch::resolve_warm(
+        &mut WarmAdmission(admitted),
+        Arc::clone(file),
+        cached,
+        Arc::ptr_eq,
+    )
+}
+
+struct WarmAdmission<'a>(Option<&'a PrincipalInvocationGuard>);
+
+impl<'a> dispatch::Admission<BoundLog, admission::Operation<'a, PrincipalInvocationGuard>>
+    for WarmAdmission<'a>
+{
+    fn acquire(
+        &mut self,
+        binding: &BoundLog,
+    ) -> Option<admission::Operation<'a, PrincipalInvocationGuard>> {
+        binding.with_operation(self.0, Some)
     }
 }
 

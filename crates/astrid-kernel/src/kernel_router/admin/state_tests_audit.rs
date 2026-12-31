@@ -383,20 +383,25 @@ async fn export_rejects_unknown_chains_and_foreign_cursors() {
         .await
         .next_cursor
         .unwrap();
-    let (_, alice_key) = alice_cursor.split_once(':').unwrap();
-    let beyond_count = format!("3:{alice_key}");
+    let (_, signed_anchor) = alice_cursor.split_once(':').unwrap();
+    let (alice_key, signature) = signed_anchor.rsplit_once(':').unwrap();
+    let wrong_index = format!("1:{signed_anchor}");
+    let beyond_count = format!("3:{signed_anchor}");
+    let unsigned_cursor = format!("2:{alice_key}");
     // Keep the entry id but move the sequence past the rest of the chain.
     let (prefix, entry_id) = alice_key.rsplit_once(':').unwrap();
     let (session_key, sequence) = prefix.rsplit_once(':').unwrap();
     let forged_sequence = format!(
-        "2:{session_key}:{:020}:{entry_id}",
+        "2:{session_key}:{:020}:{entry_id}:{signature}",
         sequence.parse::<u64>().unwrap() + 100
     );
     for cursor in [
         "garbage",
         "1:00000000-0000-0000-0000-00000000abcd:x",
         bob_cursor.as_str(),
+        wrong_index.as_str(),
         beyond_count.as_str(),
+        unsigned_cursor.as_str(),
         forged_sequence.as_str(),
     ] {
         let response = export(
@@ -412,6 +417,48 @@ async fn export_rejects_unknown_chains_and_foreign_cursors() {
             "{cursor}: {response:?}"
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn export_cursor_survives_appends_and_rejects_prune_with_retained_anchor() {
+    let (_dir, kernel) = fixture().await;
+    let session = kernel.session_id.clone();
+    append(&kernel, &session, Some("alice"), 2).await;
+    let initial = export_page(&kernel, request(&session, "alice")).await;
+    let anchor = initial.entries[1].id.clone();
+    let cursor = initial.next_cursor.unwrap();
+
+    append(&kernel, &session, Some("alice"), 1).await;
+    let continued = export_page(
+        &kernel,
+        AuditExportRequest {
+            cursor: Some(cursor.clone()),
+            ..request(&session, "alice")
+        },
+    )
+    .await;
+    assert_eq!(
+        (continued.from, continued.chain_count, continued.next_index),
+        (2, 3, 3)
+    );
+    assert_eq!(
+        continued.entries[0].content_hash_hex,
+        continued.chain_head_hash_hex
+    );
+
+    prune(&kernel, &session, "alice", 2).await;
+    let fresh = export_page(&kernel, request(&session, "alice")).await;
+    assert_eq!(fresh.entries[0].id, anchor);
+    let stale = export(
+        &kernel,
+        AuditExportRequest {
+            cursor: Some(cursor),
+            ..request(&session, "alice")
+        },
+    )
+    .await;
+    assert!(matches!(stale, AdminResponseBody::Error(ref error)
+        if error.contains("restart from an index")));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -742,4 +789,84 @@ async fn anchoring_reads_skip_the_success_row_but_failures_and_denials_are_recor
         admin_rows(&kernel, &admin, "admin.audit.stats").await,
         vec![true]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn export_reply_checks_the_admitted_policy_at_bus_enqueue() {
+    use astrid_core::{PrincipalUid, kernel_api::AdminKernelResponse};
+    use astrid_events::ipc::{DeviceStamp, RequestOwnerId};
+
+    let (_dir, kernel) = fixture().await;
+    let caller = pid("audit-export-owner");
+    let uid = PrincipalUid::from_bytes([0xa1; 32]);
+    kernel
+        .principal_directory()
+        .register(caller.clone(), uid)
+        .unwrap();
+    let path = PrincipalProfile::path_for(&kernel.astrid_home, &caller);
+    let profile = PrincipalProfile {
+        groups: vec!["admin".into()],
+        ..Default::default()
+    };
+    profile.save_to_path(&path).unwrap();
+    let device = DeviceStamp::default();
+    let authorized = crate::kernel_router::admit_management_request(
+        &kernel,
+        &caller,
+        Some(uid),
+        device,
+        "audit:export",
+    )
+    .await
+    .unwrap();
+
+    append(&kernel, &kernel.session_id, Some("alice"), 1).await;
+    let export = export(&kernel, request(&kernel.session_id, "alice")).await;
+    assert!(matches!(&export, AdminResponseBody::AuditExport(_)));
+    let topic = Topic::admin_response("audit.export");
+    let owner = RequestOwnerId::generate();
+    let mut receiver = kernel.event_bus.subscribe_topic(topic.as_str());
+    let send = || {
+        super::audit_release::publish(
+            &kernel,
+            &authorized,
+            super::audit_release::Reply {
+                topic: topic.clone(),
+                device,
+                request_owner: Some(owner),
+                required_capability: "audit:export",
+                response: AdminKernelResponse::for_request(Some("export".into()), export.clone()),
+            },
+        );
+    };
+    let read = |receiver: &mut astrid_events::EventReceiver| {
+        let event = receiver.try_recv().expect("correlated terminal reply");
+        assert!(kernel.event_bus.is_kernel_reply(&event));
+        let astrid_events::AstridEvent::Ipc { message, .. } = &*event else {
+            panic!("expected IPC reply");
+        };
+        assert_eq!(message.transport_principal_uid, Some(*uid.as_bytes()));
+        assert_eq!(message.request_owner, Some(owner));
+        let IpcPayload::RawJson(value) = &message.payload else {
+            panic!("expected admin JSON");
+        };
+        serde_json::from_value::<AdminKernelResponse>(value.clone()).unwrap()
+    };
+
+    send();
+    let before = read(&mut receiver);
+    assert_eq!(before.request_id.as_deref(), Some("export"));
+    assert!(matches!(before.body, AdminResponseBody::AuditExport(_)));
+
+    let revoked = PrincipalProfile {
+        revokes: vec!["audit:export".into()],
+        ..profile
+    };
+    revoked.save_to_path(&path).unwrap();
+    kernel.profile_cache.invalidate(&caller);
+    send();
+    let after = read(&mut receiver);
+    assert_eq!(after.request_id.as_deref(), Some("export"));
+    assert!(matches!(after.body, AdminResponseBody::Error(_)));
+    assert!(receiver.try_recv().is_none());
 }

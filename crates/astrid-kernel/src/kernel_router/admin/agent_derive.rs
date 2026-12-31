@@ -6,12 +6,12 @@ use astrid_audit::{AuditOutcome, AuthorizationProof};
 use astrid_core::principal::PrincipalId;
 use astrid_events::ipc::{IpcMessage, Topic};
 use astrid_events::kernel_api::{
-    AdminKernelResponse, AdminResponseBody, AgentDeriveKernelRequest, AgentDeriveRequest,
+    AGENT_DERIVE_TOPIC_SUFFIX, AdminKernelResponse, AdminResponseBody, AgentDeriveKernelRequest,
+    AgentDeriveRequest,
 };
 use serde_json::Value;
 use tracing::warn;
 
-use super::ResponseRecipient;
 use super::handlers::{err_bad_input, principal_profile_path};
 use super::{AdminAuditEntry, CallerResolutionError, MANAGEMENT_CALLER_REQUIRED};
 
@@ -23,7 +23,12 @@ pub(super) fn try_dispatch(
     message: &IpcMessage,
     value: &Value,
 ) -> bool {
-    if message.topic.as_str() != "astrid.v1.admin.agent.derive" {
+    if message
+        .topic
+        .as_str()
+        .strip_prefix(super::ADMIN_TOPIC_PREFIX)
+        != Some(AGENT_DERIVE_TOPIC_SUFFIX)
+    {
         return false;
     }
     let Ok(request) = serde_json::from_value::<AgentDeriveKernelRequest>(value.clone()) else {
@@ -31,21 +36,14 @@ pub(super) fn try_dispatch(
         return true;
     };
     let response_topic = super::admin_response_topic(&message.topic);
-    let device_key_id = super::resolve_device_key_id(message);
-    let recipient = ResponseRecipient::from_message(message);
-    match super::resolve_caller(message) {
+    let device = astrid_events::ipc::OwnedDeviceStamp::from(message.device_stamp());
+    let recipient = super::super::ResponseRecipient::from_message(message);
+    match super::super::resolve_management_caller(message) {
         Ok(caller) => {
             let kernel = Arc::clone(kernel);
             astrid_runtime::spawn(async move {
-                handle_request(
-                    &kernel,
-                    response_topic,
-                    caller,
-                    device_key_id,
-                    recipient,
-                    request,
-                )
-                .await;
+                let device = device.as_stamp();
+                handle_request(&kernel, response_topic, caller, device, request).await;
             });
         },
         Err(error) => {
@@ -54,7 +52,7 @@ pub(super) fn try_dispatch(
                 reject_without_caller(
                     &kernel,
                     response_topic,
-                    device_key_id,
+                    device.as_stamp(),
                     recipient,
                     request,
                     error,
@@ -69,8 +67,8 @@ pub(super) fn try_dispatch(
 async fn reject_without_caller(
     kernel: &Arc<crate::Kernel>,
     response_topic: Topic,
-    device_key_id: Option<String>,
-    recipient: ResponseRecipient,
+    device: astrid_events::ipc::DeviceStamp<'_>,
+    recipient: super::super::ResponseRecipient,
     request: AgentDeriveKernelRequest,
     error: CallerResolutionError,
 ) {
@@ -79,7 +77,7 @@ async fn reject_without_caller(
             kernel,
             response_topic,
             &PrincipalId::anonymous(),
-            device_key_id.as_deref(),
+            device,
             recipient,
             request.request_id,
             AdminResponseBody::Error("runtime is shutting down".to_owned()),
@@ -92,9 +90,10 @@ async fn reject_without_caller(
         kernel,
         AdminAuditEntry {
             caller: &caller,
+            caller_uid: None,
             method: METHOD,
             required_cap: REQUIRED_CAPABILITY,
-            device_key_id: device_key_id.as_deref(),
+            device_key_id: device.fingerprint,
             target_principal: None,
             params: serde_json::to_value(&request.request).ok(),
             authorization: AuthorizationProof::Denied {
@@ -108,7 +107,7 @@ async fn reject_without_caller(
         kernel,
         response_topic,
         &caller,
-        device_key_id.as_deref(),
+        device,
         recipient,
         request.request_id,
         AdminResponseBody::Error(MANAGEMENT_CALLER_REQUIRED.to_string()),
@@ -118,17 +117,22 @@ async fn reject_without_caller(
 async fn handle_request(
     kernel: &Arc<crate::Kernel>,
     response_topic: Topic,
-    caller: PrincipalId,
-    device_key_id: Option<String>,
-    recipient: ResponseRecipient,
+    caller: super::super::ManagementCaller,
+    device: astrid_events::ipc::DeviceStamp<'_>,
     request: AgentDeriveKernelRequest,
 ) {
+    let recipient = super::super::ResponseRecipient::from_caller(&caller);
+    let super::super::ManagementCaller {
+        principal: caller,
+        expected_uid,
+        ..
+    } = caller;
     let Some(_work) = kernel.runtime_work.admit() else {
         publish(
             kernel,
             response_topic,
             &caller,
-            device_key_id.as_deref(),
+            device,
             recipient,
             request.request_id,
             AdminResponseBody::Error("runtime is shutting down".to_owned()),
@@ -143,19 +147,21 @@ async fn handle_request(
     let body = match super::super::admit_management_request(
         kernel,
         &caller,
-        device_key_id.as_deref(),
+        expected_uid,
+        device,
         REQUIRED_CAPABILITY,
     )
     .await
     {
-        Ok(_) => {
+        Ok(authorized) => {
             super::record_admin_audit(
                 kernel,
                 AdminAuditEntry {
                     caller: &caller,
+                    caller_uid: authorized.expected_uid,
                     method: METHOD,
                     required_cap: REQUIRED_CAPABILITY,
-                    device_key_id: device_key_id.as_deref(),
+                    device_key_id: device.fingerprint,
                     target_principal: None,
                     params,
                     authorization: AuthorizationProof::System {
@@ -174,9 +180,10 @@ async fn handle_request(
                 kernel,
                 AdminAuditEntry {
                     caller: &caller,
+                    caller_uid: expected_uid,
                     method: METHOD,
                     required_cap: REQUIRED_CAPABILITY,
-                    device_key_id: device_key_id.as_deref(),
+                    device_key_id: device.fingerprint,
                     target_principal: None,
                     params,
                     authorization: AuthorizationProof::Denied {
@@ -193,7 +200,7 @@ async fn handle_request(
         kernel,
         response_topic,
         &caller,
-        device_key_id.as_deref(),
+        device,
         recipient,
         request.request_id,
         body,
@@ -204,8 +211,8 @@ fn publish(
     kernel: &Arc<crate::Kernel>,
     response_topic: Topic,
     caller: &PrincipalId,
-    device_key_id: Option<&str>,
-    recipient: ResponseRecipient,
+    device: astrid_events::ipc::DeviceStamp<'_>,
+    recipient: super::super::ResponseRecipient,
     request_id: Option<String>,
     body: AdminResponseBody,
 ) {
@@ -213,7 +220,7 @@ fn publish(
         kernel,
         response_topic,
         caller.as_str(),
-        device_key_id,
+        device,
         recipient,
         AdminKernelResponse::for_request(request_id, body),
     );

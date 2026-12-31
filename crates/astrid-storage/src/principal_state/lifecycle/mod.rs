@@ -1,6 +1,11 @@
 //! One finalization path, shared by graceful daemon exit and CLI recovery.
 
 mod handoff;
+#[cfg(unix)]
+mod native_containment;
+mod outcome;
+#[cfg(unix)]
+pub use native_containment::{NativeContainmentJournal, NativeContainmentRecord};
 pub(in crate::principal_state) mod staging;
 
 use std::fs::File;
@@ -33,7 +38,15 @@ fn report_finalization_phase(started: Option<Instant>, phase: &'static str, succ
 /// the lock file. Callers must drain and drop their task runtime before finish.
 pub struct RuntimeLifecycleGuard {
     home: AstridHome,
-    _lock: File,
+    #[cfg_attr(
+        not(unix),
+        expect(dead_code, reason = "retain the OS lifecycle lock until finalization")
+    )]
+    lock: File,
+    #[cfg(unix)]
+    control_directory: cap_std::fs::Dir,
+    #[cfg(unix)]
+    native_journal_serial: Arc<std::sync::Mutex<()>>,
 }
 
 impl RuntimeLifecycleGuard {
@@ -41,7 +54,19 @@ impl RuntimeLifecycleGuard {
     ///
     /// # Errors
     /// Refuses a competing daemon/finalizer or an unsafe control directory.
+    /// On Unix, failure to sync the enclosing filesystem namespace also refuses acquisition.
     pub fn acquire(home: &AstridHome) -> io::Result<Self> {
+        Self::acquire_with(
+            home,
+            #[cfg(unix)]
+            |path| native_io::sync_directory(path).map_err(io::Error::other),
+        )
+    }
+
+    fn acquire_with(
+        home: &AstridHome,
+        #[cfg(unix)] mut sync_enclosing: impl FnMut(&std::path::Path) -> io::Result<()>,
+    ) -> io::Result<Self> {
         home.validate_run_dir()?;
         let path = home.lifecycle_lock_path()?;
         let parent = path
@@ -73,10 +98,46 @@ impl RuntimeLifecycleGuard {
             };
             io::Error::new(kind, format!("runtime is running or finalizing: {error}"))
         })?;
+        #[cfg(unix)]
+        {
+            use cap_std::fs::MetadataExt as _;
+            use std::os::unix::fs::MetadataExt as _;
+
+            let enclosing = parent
+                .parent()
+                .ok_or_else(|| io::Error::other("lifecycle control directory has no parent"))?;
+            let device = directory.dir_metadata()?.dev();
+            for ancestor in enclosing.ancestors() {
+                if std::fs::metadata(ancestor)?.dev() != device {
+                    // The platform supplies the mount of the control filesystem.
+                    break;
+                }
+                // Existing entries can belong to a previous failed acquisition.
+                // Sync them again from the control directory outward.
+                sync_enclosing(ancestor)?;
+            }
+        }
         Ok(Self {
             home: home.clone(),
-            _lock: lock,
+            lock,
+            #[cfg(unix)]
+            control_directory: directory,
+            #[cfg(unix)]
+            native_journal_serial: Arc::default(),
         })
+    }
+
+    /// Open the containment journal anchored to this exact lifecycle lock.
+    ///
+    /// # Errors
+    /// Returns an error if the control directory or lifecycle descriptor cannot be duplicated.
+    #[cfg(unix)]
+    pub fn native_containment_journal(&self) -> io::Result<NativeContainmentJournal> {
+        Ok(NativeContainmentJournal::new(
+            self.control_directory.try_clone()?,
+            Arc::clone(&self.native_journal_serial),
+            self.lock.try_clone()?,
+        ))
     }
 
     /// Pack final host writes and leave exactly the durable volume.
@@ -151,9 +212,8 @@ impl RuntimeFinalization {
     /// Custody must survive an old projection's close error. Finalization still
     /// packs late host writes, then reports the earlier failure to its caller.
     pub fn record_shutdown_error(&mut self, error: StorageError) {
-        self.shutdown_error = Some(match self.shutdown_error.take() {
-            Some(previous) => StorageError::Internal(format!("{previous}; additionally: {error}")),
-            None => error,
+        outcome::record(&mut self.shutdown_error, error, |previous, error| {
+            StorageError::Internal(format!("{previous}; additionally: {error}"))
         });
     }
 }
@@ -182,9 +242,8 @@ pub struct PendingRuntimeFinalization {
 impl PendingRuntimeFinalization {
     /// Retain an ancillary shutdown failure until handoff and packing complete.
     pub fn record_shutdown_error(&mut self, error: StorageError) {
-        self.shutdown_error = Some(match self.shutdown_error.take() {
-            Some(previous) => StorageError::Internal(format!("{previous}; additionally: {error}")),
-            None => error,
+        outcome::record(&mut self.shutdown_error, error, |previous, error| {
+            StorageError::Internal(format!("{previous}; additionally: {error}"))
         });
     }
 
@@ -214,12 +273,15 @@ impl PendingRuntimeFinalization {
             },
             Err(error) => {
                 // Keep store installed so Drop closes the original engine.
-                Err(match self.shutdown_error.take() {
-                    Some(earlier) => StorageError::Connection(format!(
-                        "{error}; earlier shutdown failed: {earlier}"
-                    )),
-                    None => error,
-                })
+                Err(outcome::failed_handoff(
+                    error,
+                    self.shutdown_error.take(),
+                    |error, earlier| {
+                        StorageError::Connection(format!(
+                            "{error}; earlier shutdown failed: {earlier}"
+                        ))
+                    },
+                ))
             },
         }
     }
@@ -264,22 +326,23 @@ impl RuntimeLifecycleGuard {
         report_finalization_phase(diagnostic, "drop.begin", None);
         drop(finalization);
         report_finalization_phase(diagnostic, "drop.done", None);
-        let finalized = match (packed, closed) {
-            (Err(pack), Err(close)) => Err(StorageError::Connection(format!(
+        let finalized = outcome::pack_and_close(packed, closed, |pack, close| {
+            StorageError::Connection(format!(
                 "{pack}; additionally failed to close retained storage: {close}"
-            ))),
-            (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
-            (Ok(()), Ok(())) => Ok(()),
-        };
-        match (finalized, shutdown_error) {
-            (Err(error), Some(earlier)) => Err(StorageError::Connection(format!(
-                "{error}; earlier shutdown failed: {earlier}"
-            ))),
-            (Ok(()), Some(error)) => Err(StorageError::Internal(format!(
-                "durable home packed and closed; earlier shutdown failed: {error}"
-            ))),
-            (result, None) => result,
-        }
+            ))
+        });
+        outcome::finish(
+            finalized,
+            shutdown_error,
+            |error, earlier| {
+                StorageError::Connection(format!("{error}; earlier shutdown failed: {earlier}"))
+            },
+            |error| {
+                StorageError::Internal(format!(
+                    "durable home packed and closed; earlier shutdown failed: {error}"
+                ))
+            },
+        )
     }
 }
 

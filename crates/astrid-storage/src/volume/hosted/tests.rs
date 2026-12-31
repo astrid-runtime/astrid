@@ -223,6 +223,14 @@ fn volume_file_has_independent_clone_cursors() {
     let mut bytes = [0; 3];
     second.read_exact(&mut bytes).unwrap();
     assert_eq!(&bytes, b"oot");
+    assert_eq!(second.seek(SeekFrom::End(-1)).unwrap(), 4);
+    assert!(second.seek(SeekFrom::Current(-5)).is_err());
+    assert_eq!(second.stream_position().unwrap(), 4);
+    assert_eq!(second.seek(SeekFrom::Start(u64::MAX)).unwrap(), u64::MAX);
+    assert!(second.seek(SeekFrom::Current(1)).is_err());
+    assert_eq!(second.stream_position().unwrap(), u64::MAX);
+    second.rewind().unwrap();
+    assert_eq!(second.stream_position().unwrap(), 0);
     assert_eq!(first.stream_position().unwrap(), 5);
 }
 

@@ -3,10 +3,85 @@
 use parking_lot::Mutex;
 use std::sync::Arc;
 
-use super::{FrontendLink, IdentityError, KvIdentityStore, Uuid};
+use super::snapshot_address::RelatedIdentity;
+use super::{AstridUserId, FrontendLink, IdentityError, KvIdentityStore, PersistedUser, Uuid};
 use crate::StorageError;
 
 impl KvIdentityStore {
+    /// Use the native projection for both rows when the backend enables it.
+    pub(super) async fn resolve_link_snapshot(
+        &self,
+        address: &str,
+    ) -> Result<RelatedIdentity<AstridUserId>, IdentityError> {
+        let first = address.to_owned();
+        let selected = Arc::new(Mutex::new(None));
+        let capture = Arc::clone(&selected);
+        let outcome = self
+            .kv
+            .backend()
+            .get_related(
+                self.kv.namespace(),
+                address,
+                Box::new(move |value| {
+                    let key = super::snapshot_address::resolve_user_key(
+                        first.as_str(),
+                        value,
+                        |bytes| {
+                            serde_json::from_slice::<FrontendLink>(bytes)
+                                .map_err(|error| StorageError::Serialization(error.to_string()))
+                        },
+                        Self::bind_link_address,
+                        |row| row.astrid_user_id.into_bytes(),
+                    )
+                    .map(Self::user_key_text)?;
+                    *capture.lock() = Some(key.clone());
+                    Ok(key)
+                }),
+            )
+            .await
+            .map_err(super::persistence::storage_error);
+        let selected = selected.lock().take();
+        let user = super::snapshot_address::finish_related_user(
+            outcome,
+            selected.as_deref().map(str::as_bytes),
+            self.kv.namespace().as_bytes(),
+            || {
+                IdentityError::Storage(
+                    "identity snapshot did not return the selected user key".into(),
+                )
+            },
+            |error| {
+                use super::snapshot_address::AddressError;
+                let message = match error {
+                    AddressError::Namespace => "identity read escaped its namespace",
+                    AddressError::UserKey => "identity read returned an invalid user address",
+                };
+                IdentityError::Storage(message.into())
+            },
+            |value| {
+                serde_json::from_slice::<PersistedUser>(value)
+                    .map_err(super::persistence::storage_error)
+            },
+            |id| Self::user_address_mismatch(Uuid::from_bytes(id)),
+            |record| record.user.id.into_bytes(),
+        )?;
+        Ok(user.project(|record| record.user))
+    }
+
+    pub(super) fn bind_link_address(
+        key: &str,
+        link: FrontendLink,
+    ) -> Result<FrontendLink, StorageError> {
+        super::record_binding::bind_link_key(
+            link,
+            key,
+            StorageError::Serialization(format!(
+                "stored frontend link does not match address {key}"
+            )),
+            |row| Self::link_key(&row.platform, &row.platform_user_id),
+        )
+    }
+
     pub(super) async fn scan_user_links(
         &self,
         user: Uuid,
@@ -37,7 +112,12 @@ impl KvIdentityStore {
                             "invalid stored frontend link {key}: {error}"
                         ))
                     })?;
-                    if link.astrid_user_id == user {
+                    let bound = Self::bind_link_address(key, link);
+                    if let Some(link) = super::record_binding::select_link_for_user(
+                        bound,
+                        user.into_bytes(),
+                        |row| row.astrid_user_id.into_bytes(),
+                    )? {
                         selected.lock().push((key.to_owned(), link));
                     }
                     Ok(())

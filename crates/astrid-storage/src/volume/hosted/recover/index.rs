@@ -3,18 +3,19 @@
 use std::{cell::RefCell, collections::BTreeSet};
 
 use super::super::extent_index::{
-    INDEX_PAGE_RECORD_BYTES, INDEX_PAGE_REGION,
+    INDEX_PAGE_RECORD_BYTES,
+    checkpoint_wire::{decode_referenced_payload, read_referenced_page},
     codec::{PAGE_BYTES, Page},
     reference::{PageRef, RecordOffset, RecordSequence},
 };
 use super::super::extent_index::{checkpoint, records::RecordReader, traversal};
 use super::{
-    BTreeMap, CheckpointFormat, File, Operation, RECORD_FIXED_BYTES, RecordHeader, RegionState,
-    VolumeRegion, decode_region_snapshot, invalid_transition, io, read_header, read_record_payload,
+    BTreeMap, CheckpointFormat, File, RecordHeader, RegionState, VolumeRegion,
+    decode_region_snapshot, invalid_transition, io, read_header, read_record_payload,
 };
 
 pub(super) fn checkpoint_format(payload: &[u8]) -> CheckpointFormat {
-    if payload.starts_with(&checkpoint::CHECKPOINT_MAGIC) {
+    if super::footer::has_checkpoint_magic(payload, checkpoint::CHECKPOINT_MAGIC) {
         CheckpointFormat::Paged
     } else {
         CheckpointFormat::Legacy
@@ -27,36 +28,61 @@ pub(super) fn decode_checkpoint(
     offset: u64,
     sequence: u64,
 ) -> io::Result<BTreeMap<VolumeRegion, RegionState>> {
-    if checkpoint_format(payload) == CheckpointFormat::Legacy {
-        return decode_region_snapshot(payload, offset);
-    }
-    let offset = RecordOffset::new(offset)?;
-    let sequence = RecordSequence::new(sequence)?;
-    let catalogue = checkpoint::decode(payload, offset, sequence)?;
-    let reader = CheckpointPages {
-        reader: RecordReader {
-            file,
-            published_before: offset,
-            commit_sequence: sequence,
+    super::paged_catalogue::decode_snapshot(
+        payload,
+        offset,
+        sequence,
+        checkpoint_format(payload) == CheckpointFormat::Paged,
+        decode_region_snapshot,
+        |payload, offset, sequence| decode_paged_checkpoint(file, payload, offset, sequence),
+    )
+}
+
+fn decode_paged_checkpoint(
+    file: &File,
+    payload: &[u8],
+    offset: u64,
+    sequence: u64,
+) -> io::Result<BTreeMap<VolumeRegion, RegionState>> {
+    super::paged_catalogue::decode_paged_namespace(
+        payload,
+        offset,
+        sequence,
+        |payload, offset, sequence| {
+            checkpoint::decode(
+                payload,
+                RecordOffset::new(offset)?,
+                RecordSequence::new(sequence)?,
+            )
         },
-        offsets: RefCell::new(BTreeSet::new()),
-    };
-    let mut regions = BTreeMap::new();
-    for (name, region) in catalogue {
-        if let Some(root) = region.root() {
-            traversal::verify_tree(&reader, root)?;
-        }
-        regions.insert(
-            name,
-            RegionState {
-                length: region.length(),
-                root: region.root(),
-                base_limit: region.length(),
-                extents: BTreeMap::new(),
-            },
-        );
-    }
-    Ok(regions)
+        |catalogue, offset, sequence| {
+            let reader = CheckpointPages {
+                reader: RecordReader {
+                    file,
+                    published_before: RecordOffset::new(offset)?,
+                    commit_sequence: RecordSequence::new(sequence)?,
+                },
+                offsets: RefCell::new(BTreeSet::new()),
+            };
+            super::paged_catalogue::validate_catalogue(
+                &catalogue,
+                |region| {
+                    super::paged_catalogue::validated_region(
+                        region.length(),
+                        region.root(),
+                        |root| traversal::verify_tree(&reader, root),
+                        |length, root| RegionState {
+                            length,
+                            root,
+                            base_limit: length,
+                            extents: BTreeMap::new(),
+                        },
+                    )
+                },
+                VolumeRegion::clone,
+            )
+        },
+    )
 }
 
 // Regions own disjoint physical page records. Reuse within a region across
@@ -65,31 +91,28 @@ pub(super) fn decode_checkpoint(
 // neither page bodies nor a second runtime index survive namespace publication.
 struct CheckpointPages<'a> {
     reader: RecordReader<'a>,
-    offsets: RefCell<BTreeSet<RecordOffset>>,
+    offsets: RefCell<BTreeSet<u64>>,
 }
 
 impl CheckpointPages<'_> {
     fn claim(&self, start: RecordOffset) -> io::Result<()> {
-        let end = start
-            .get()
-            .checked_add(INDEX_PAGE_RECORD_BYTES)
-            .ok_or_else(|| invalid_transition("extent-index record interval overflow"))?;
-        let mut offsets = self.offsets.borrow_mut();
-        let overlaps_previous = offsets.range(..=start).next_back().is_some_and(|previous| {
-            // All admitted offsets have already passed the checked addition.
-            previous.get().strict_add(INDEX_PAGE_RECORD_BYTES) > start.get()
-        });
-        let overlaps_next = offsets
-            .range(start..)
-            .next()
-            .is_some_and(|next| next.get() < end);
-        if overlaps_previous || overlaps_next {
-            return Err(invalid_transition(
-                "shared or overlapping extent-index page",
-            ));
-        }
-        offsets.insert(start);
-        Ok(())
+        use super::paged_catalogue::{ClaimError, claim_page};
+
+        claim_page(
+            &mut self.offsets.borrow_mut(),
+            start.get(),
+            INDEX_PAGE_RECORD_BYTES,
+            |offsets, start| {
+                (
+                    offsets.range(..=start).next_back().copied(),
+                    offsets.range(start..).next().copied(),
+                )
+            },
+        )
+        .map_err(|error| match error {
+            ClaimError::Overflow => invalid_transition("extent-index record interval overflow"),
+            ClaimError::Overlap => invalid_transition("shared or overlapping extent-index page"),
+        })
     }
 }
 
@@ -107,16 +130,28 @@ pub(in crate::volume::hosted) fn read_index_page(
     commit_sequence: RecordSequence,
 ) -> io::Result<Page> {
     reference.require_before(published_before, commit_sequence)?;
-    let header = read_header(file, reference.offset().get(), published_before.get())?
-        .ok_or_else(|| invalid_transition("truncated extent-index record"))?;
-    if header.sequence != reference.sequence().get() || header.checksum != *reference.checksum() {
-        return Err(invalid_transition("extent-index record identity mismatch"));
-    }
-    require_envelope(&header)?;
-    let payload = read_record_payload(file, &header)?;
-    let page = validate_index_page(&header, payload.as_deref())?;
-    page.validate_reference(reference)?;
-    Ok(page)
+    read_referenced_page(
+        reference.offset().get(),
+        reference.sequence().get(),
+        reference.checksum(),
+        |offset| {
+            let header = read_header(file, offset, published_before.get())?
+                .ok_or_else(|| invalid_transition("truncated extent-index record"))?;
+            let sequence = header.sequence;
+            let checksum = header.checksum;
+            Ok((header, sequence, checksum))
+        },
+        |header| {
+            decode_referenced_payload(
+                &header,
+                require_envelope,
+                |header| read_record_payload(file, header),
+                |header, payload| decode_index_page(header, payload.as_deref()),
+                |page| page.validate_reference(reference),
+            )
+        },
+        || invalid_transition("extent-index record identity mismatch"),
+    )
 }
 
 pub(super) fn validate_index_page(
@@ -124,15 +159,14 @@ pub(super) fn validate_index_page(
     payload: Option<&[u8]>,
 ) -> io::Result<Page> {
     require_envelope(header)?;
+    decode_index_page(header, payload)
+}
+
+fn decode_index_page(header: &RecordHeader, payload: Option<&[u8]>) -> io::Result<Page> {
     let payload = payload.ok_or_else(|| invalid_transition("missing extent-index page payload"))?;
     let page = Page::decode(payload)?;
-    let offset = header
-        .payload_offset
-        .checked_sub(RECORD_FIXED_BYTES as u64)
-        .and_then(|offset| offset.checked_sub(header.name.as_str().len() as u64))
-        .ok_or_else(|| invalid_transition("extent-index record position underflow"))?;
     page.reference(
-        RecordOffset::new(offset)?,
+        RecordOffset::new(header.start)?,
         RecordSequence::new(header.sequence)?,
         header.checksum,
     )?;
@@ -140,11 +174,13 @@ pub(super) fn validate_index_page(
 }
 
 fn require_envelope(header: &RecordHeader) -> io::Result<()> {
-    if header.operation != Operation::IndexPage
-        || header.name.as_str() != INDEX_PAGE_REGION
-        || header.logical_offset != 0
-        || header.payload_len != PAGE_BYTES as u64
-    {
+    if !super::super::operation::is_index_page_envelope(
+        header.operation,
+        header.name.journal_bytes(),
+        header.logical_offset,
+        header.payload.length,
+        PAGE_BYTES as u64,
+    ) {
         return Err(invalid_transition("invalid extent-index record envelope"));
     }
     Ok(())

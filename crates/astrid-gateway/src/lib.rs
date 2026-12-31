@@ -46,10 +46,12 @@ pub mod bus_admin;
 pub mod bus_kernel;
 pub mod config;
 pub mod error;
+mod kernel_reply;
 pub mod metrics;
 pub mod openapi;
 pub mod revocations;
 pub mod routes;
+mod startup;
 pub mod state;
 pub mod tls;
 
@@ -92,6 +94,10 @@ pub async fn run(
 
 /// Run the gateway with a borrowed in-process capability evaluator.
 ///
+/// Fingerprint-only evaluators may grant firehose access to principal bearers.
+/// Device bearers retain their own-principal view. Use a registration-aware
+/// evaluator to grant broader access to a specific device registration.
+///
 /// # Errors
 /// Returns the same startup and server errors as [`run`].
 pub async fn run_with_capability_probe<F>(
@@ -108,7 +114,8 @@ where
         shutdown,
         workspace_root,
         astrid_core::dirs::WorkspaceLayout::default(),
-        routes::events::CapabilityProbe::new(capability_probe),
+        routes::events::CapabilityProbe::legacy(capability_probe),
+        None,
     )
     .await
 }
@@ -136,11 +143,16 @@ pub async fn run_with_workspace(
         workspace_root,
         workspace_layout,
         routes::events::CapabilityProbe::deny_all(),
+        None,
     )
     .await
 }
 
 /// Run the gateway with explicit workspace inputs and an in-process capability evaluator.
+///
+/// Fingerprint-only evaluators may grant firehose access to principal bearers.
+/// Device bearers retain their own-principal view. Use a registration-aware
+/// evaluator to grant broader access to a specific device registration.
 ///
 /// # Errors
 /// Returns the same startup and server errors as [`run`].
@@ -159,12 +171,75 @@ where
         shutdown,
         workspace_root,
         workspace_layout,
+        routes::events::CapabilityProbe::legacy(capability_probe),
+        None,
+    )
+    .await
+}
+
+/// Serve with the signed device registration available to the audit capability evaluator.
+///
+/// # Errors
+/// Returns the same startup and server errors as [`run`].
+pub async fn run_with_workspace_and_registration_probe<F>(
+    state: Arc<GatewayState>,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+    workspace_root: std::path::PathBuf,
+    workspace_layout: astrid_core::dirs::WorkspaceLayout,
+    capability_probe: F,
+) -> Result<()>
+where
+    F: Fn(&astrid_core::PrincipalId, astrid_events::ipc::DeviceStamp<'_>, &str) -> bool
+        + Send
+        + Sync
+        + 'static,
+{
+    run_inner(
+        state,
+        shutdown,
+        workspace_root,
+        workspace_layout,
         routes::events::CapabilityProbe::new(capability_probe),
+        None,
+    )
+    .await
+}
+
+/// Serve a co-located gateway whose revocation effects use the kernel's store lifetime.
+/// The admission callback must refuse new effects once the kernel closes work admission.
+///
+/// # Errors
+/// Returns the same startup and server errors as [`run`].
+pub async fn run_with_host_revocation_admission<F>(
+    state: Arc<GatewayState>,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+    workspace_root: std::path::PathBuf,
+    workspace_layout: astrid_core::dirs::WorkspaceLayout,
+    capability_probe: F,
+    revocation_admission: revocations::RevocationWorkAdmission,
+) -> Result<()>
+where
+    F: Fn(&astrid_core::PrincipalId, astrid_events::ipc::DeviceStamp<'_>, &str) -> bool
+        + Send
+        + Sync
+        + 'static,
+{
+    run_inner(
+        state,
+        shutdown,
+        workspace_root,
+        workspace_layout,
+        routes::events::CapabilityProbe::new(capability_probe),
+        Some(revocation_admission),
     )
     .await
 }
 
 /// Run the gateway on an already-bound plain-HTTP listener.
+///
+/// Fingerprint-only evaluators may grant firehose access to principal bearers.
+/// Device bearers retain their own-principal view. Use a registration-aware
+/// evaluator to grant broader access to a specific device registration.
 ///
 /// # Errors
 /// Returns an error when native TLS is configured, the listener address is
@@ -179,6 +254,80 @@ pub async fn run_with_capability_probe_on_listener<F>(
 where
     F: Fn(&astrid_core::PrincipalId, Option<&str>, &str) -> bool + Send + Sync + 'static,
 {
+    run_with_audit_probe_on_listener(
+        state,
+        listener,
+        shutdown,
+        routes::events::CapabilityProbe::legacy(capability_probe),
+    )
+    .await
+}
+
+/// Serve with the signed device registration available to the audit capability evaluator.
+///
+/// # Errors
+/// Returns the same startup and server errors as [`run`].
+pub async fn run_with_registration_probe_on_listener<F>(
+    state: Arc<GatewayState>,
+    listener: TcpListener,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+    capability_probe: F,
+) -> Result<()>
+where
+    F: Fn(&astrid_core::PrincipalId, astrid_events::ipc::DeviceStamp<'_>, &str) -> bool
+        + Send
+        + Sync
+        + 'static,
+{
+    run_with_audit_probe_on_listener(
+        state,
+        listener,
+        shutdown,
+        routes::events::CapabilityProbe::new(capability_probe),
+    )
+    .await
+}
+
+type ReadyGateway<'a> = startup::Ready<'a, Arc<GatewayState>, Option<revocations::Subscriptions>>;
+
+async fn hydrate_for_listener(
+    state: &Arc<GatewayState>,
+    admission: Option<revocations::RevocationWorkAdmission>,
+) -> Result<ReadyGateway<'_>> {
+    let observer_admission = admission.clone();
+    let (pending, hydration) = startup::begin(
+        state,
+        |gateway| revocations::Subscriptions::capture(gateway, observer_admission),
+        |gateway| hydrate_gateway(gateway, admission),
+    );
+    pending.finish(hydration.await)
+}
+
+async fn hydrate_gateway(
+    state: &Arc<GatewayState>,
+    admission: Option<revocations::RevocationWorkAdmission>,
+) -> Result<()> {
+    let Some(admit) = admission else {
+        return state.hydrate_revocations().await;
+    };
+    let permit = admit().context("kernel is closing admission for gateway revocations")?;
+    let state = Arc::clone(state);
+    // Store hydration may await native storage work. A cancelled listener
+    // must not release the kernel permit while that work can still finish.
+    tokio::spawn(async move {
+        let _permit = permit;
+        state.hydrate_revocations().await
+    })
+    .await
+    .context("gateway revocation hydration task stopped")?
+}
+
+async fn run_with_audit_probe_on_listener(
+    state: Arc<GatewayState>,
+    listener: TcpListener,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+    capability_probe: routes::events::CapabilityProbe,
+) -> Result<()> {
     if state.config.tls.is_some() {
         anyhow::bail!("an already-bound plain-HTTP listener cannot serve native TLS");
     }
@@ -186,17 +335,16 @@ where
         .local_addr()
         .context("failed to read pre-bound gateway listener address")?;
     warn_if_plaintext_non_loopback(addr);
-    let subscriptions = revocations::Subscriptions::hydrate(&state).await?;
+    let ready = hydrate_for_listener(&state, None).await?;
     let workspace_root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     let stream_wake = revocations::StreamWake::new();
-    revocations::Subscriptions::start(subscriptions, &state, stream_wake.clone());
     serve_http_listener(
-        state,
+        ready,
         listener,
         shutdown,
         workspace_root,
         astrid_core::dirs::WorkspaceLayout::default(),
-        routes::events::CapabilityProbe::new(capability_probe),
+        capability_probe,
         stream_wake,
     )
     .await
@@ -208,6 +356,7 @@ async fn run_inner(
     workspace_root: std::path::PathBuf,
     workspace_layout: astrid_core::dirs::WorkspaceLayout,
     capability_probe: routes::events::CapabilityProbe,
+    admission: Option<revocations::RevocationWorkAdmission>,
 ) -> Result<()> {
     let addr: SocketAddr = state.config.listen.parse().with_context(|| {
         format!(
@@ -219,35 +368,40 @@ async fn run_inner(
     let stream_wake = revocations::StreamWake::new();
 
     if let Some(tls_cfg) = state.config.tls.as_ref() {
-        let subscriptions = revocations::Subscriptions::hydrate(&state).await?;
+        let ready = hydrate_for_listener(&state, admission).await?;
         // TLS path: bind via axum-server, layer rustls in front of
         // the same router. The plain-HTTP TcpListener::bind dance
         // doesn't apply here — axum-server opens its own listener.
         info!(addr = %addr, scheme = "https", "astrid-gateway listening (TLS)");
         let rustls = tls::load_rustls_config(tls_cfg).await?;
-        revocations::Subscriptions::start(subscriptions, &state, stream_wake.clone());
+        let (state, observers) = ready.start(|state, subscriptions| {
+            revocations::Subscriptions::start(state, subscriptions, stream_wake.clone())
+        });
         let router = tls::apply_hsts(
             routes::build_with_workspace_and_probe(
-                state,
+                Arc::clone(state),
                 workspace_root,
                 workspace_layout,
                 capability_probe,
             )
             .layer(axum::Extension(stream_wake)),
         );
-        return tls::serve_https(addr, router, rustls, shutdown).await;
+        return revocations::RunningObservers::serve(
+            observers,
+            tls::serve_https(addr, router, rustls, shutdown),
+        )
+        .await;
     }
 
     warn_if_plaintext_non_loopback(addr);
 
-    let subscriptions = revocations::Subscriptions::hydrate(&state).await?;
+    let ready = hydrate_for_listener(&state, admission).await?;
 
     let listener = TcpListener::bind(addr)
         .await
         .with_context(|| format!("failed to bind gateway listener on {addr}"))?;
-    revocations::Subscriptions::start(subscriptions, &state, stream_wake.clone());
     serve_http_listener(
-        state,
+        ready,
         listener,
         shutdown,
         workspace_root,
@@ -268,7 +422,7 @@ fn warn_if_plaintext_non_loopback(addr: SocketAddr) {
 }
 
 async fn serve_http_listener(
-    state: Arc<GatewayState>,
+    ready: ReadyGateway<'_>,
     listener: TcpListener,
     shutdown: impl Future<Output = ()> + Send + 'static,
     workspace_root: std::path::PathBuf,
@@ -281,8 +435,11 @@ async fn serve_http_listener(
         .context("failed to read bound gateway listener address")?;
     info!(addr = %bound, scheme = "http", "astrid-gateway listening");
 
+    let (state, observers) = ready.start(|state, subscriptions| {
+        revocations::Subscriptions::start(state, subscriptions, stream_wake.clone())
+    });
     let router = routes::build_with_workspace_and_probe(
-        state,
+        Arc::clone(state),
         workspace_root,
         workspace_layout,
         capability_probe,
@@ -295,13 +452,14 @@ async fn serve_http_listener(
     // extension". The plain `axum::serve(listener, router)` shape
     // works for every other route but quietly breaks the redeem
     // path — caught at runtime by exercising the live daemon.
-    axum::serve(
+    let serving = axum::serve(
         listener,
         router.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown)
-    .await
-    .context("gateway HTTP server failed")
+    .with_graceful_shutdown(shutdown);
+    revocations::RunningObservers::serve(observers, serving.into_future())
+        .await
+        .context("gateway HTTP server failed")
 }
 
-use std::future::Future;
+use std::future::{Future, IntoFuture};

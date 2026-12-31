@@ -136,11 +136,11 @@ fn resolver_fixture() -> ResolverFixture {
     let cache = Arc::new(PrincipalProfileCache::with_home(home.clone()));
     let groups = Arc::new(ArcSwap::from_pointee(GroupConfig::builtin_only()));
     let directory = astrid_storage::PrincipalDirectory::default();
-    for (index, name) in ["alice", "default", "root"].into_iter().enumerate() {
+    for (name, value) in [("alice", 1), ("root", 2), ("bob", 3)] {
         directory
             .register(
                 astrid_core::PrincipalId::new(name).unwrap(),
-                astrid_core::PrincipalUid::from_bytes([u8::try_from(index).unwrap(); 32]),
+                astrid_core::PrincipalUid::from_bytes([value; 32]),
             )
             .unwrap();
     }
@@ -186,11 +186,18 @@ fn registry_for(capsule: TestCapsule, principals: &[&str]) -> Arc<RwLock<Capsule
     Arc::new(RwLock::new(registry))
 }
 
+fn stamp(device: &DeviceKey) -> DeviceStamp<'_> {
+    DeviceStamp {
+        fingerprint: Some(&device.key_id),
+        registration: device.registration_id.map(Into::into),
+    }
+}
+
 async fn matching(
     registry: &RwLock<CapsuleRegistry>,
     topic: &str,
     principal: &str,
-    device_key_id: Option<&str>,
+    device: DeviceStamp<'_>,
     resolver: Option<&CapsuleAccessResolver>,
     bus: &EventBus,
 ) -> usize {
@@ -198,8 +205,15 @@ async fn matching(
         registry,
         topic,
         Some(principal),
-        device_key_id,
-        Some(astrid_events::ipc::RequestOwnerId::generate()),
+        device,
+        resolver.and_then(|resolver| {
+            resolver.grant_subject(
+                topic,
+                Some(principal),
+                Some(astrid_events::ipc::RequestOwnerId::generate()),
+                None,
+            )
+        }),
         resolver,
         bus,
     )
@@ -246,13 +260,14 @@ async fn cancelled_admission_does_not_prompt_for_an_unpublished_invocation() {
     let registry = registry_for(capsule, &["alice"]);
     let bus = Arc::new(EventBus::with_capacity(16));
     let mut approval = bus.subscribe_topic("astrid.v1.approval");
+    let queues = Arc::new(ConsumerQueues::default());
+    queues.resolver.set(fixture.resolver).unwrap();
     let admitter: Arc<dyn astrid_events::EventDeliveryAdmitter> =
         Arc::new(crate::dispatcher::admission::Admitter {
             registry,
             event_bus: Arc::downgrade(&bus),
-            queues: Arc::default(),
+            queues,
             chain_locks: Arc::new(parking_lot::RwLock::new(HashMap::new())),
-            access_resolver: Some(fixture.resolver),
             waits: crate::dispatcher::wait_graph::WaitGraph::default(),
         });
     assert!(bus.register_delivery_admitter(&admitter));
@@ -307,12 +322,7 @@ async fn inventory_visibility_and_execution_authority_are_separate() {
             deny: vec!["capsule:access:any".into()],
         },
     );
-    let ids = [
-        full.key_id.clone(),
-        list_only.key_id.clone(),
-        access_any.key_id.clone(),
-        access_denied.key_id.clone(),
-    ];
+
     write_profile(
         &fixture.home,
         "root",
@@ -320,7 +330,12 @@ async fn inventory_visibility_and_execution_authority_are_separate() {
             groups: vec![BUILTIN_ADMIN.into()],
             auth: AuthConfig {
                 methods: vec![AuthMethod::Keypair],
-                public_keys: vec![full, list_only, access_any, access_denied],
+                public_keys: vec![
+                    full.clone(),
+                    list_only.clone(),
+                    access_any.clone(),
+                    access_denied.clone(),
+                ],
             },
             ..PrincipalProfile::default()
         },
@@ -343,7 +358,7 @@ async fn inventory_visibility_and_execution_authority_are_separate() {
             &global_registry,
             "tool.v1.execute.do_thing",
             "root",
-            None,
+            DeviceStamp::default(),
             Some(&fixture.resolver),
             &bus,
         )
@@ -355,7 +370,7 @@ async fn inventory_visibility_and_execution_authority_are_separate() {
             &global_registry,
             "tool.v1.execute.do_thing",
             "root",
-            Some(&ids[0]),
+            stamp(&full),
             Some(&fixture.resolver),
             &bus,
         )
@@ -367,7 +382,7 @@ async fn inventory_visibility_and_execution_authority_are_separate() {
             &global_registry,
             "tool.v1.request.describe",
             "root",
-            Some(&ids[1]),
+            stamp(&list_only),
             Some(&fixture.resolver),
             &bus,
         )
@@ -379,7 +394,7 @@ async fn inventory_visibility_and_execution_authority_are_separate() {
             &global_registry,
             "tool.v1.execute.do_thing",
             "root",
-            Some(&ids[1]),
+            stamp(&list_only),
             Some(&fixture.resolver),
             &bus,
         )
@@ -392,7 +407,7 @@ async fn inventory_visibility_and_execution_authority_are_separate() {
             &registry,
             "tool.v1.execute.do_thing",
             "root",
-            Some(&ids[1]),
+            stamp(&list_only),
             Some(&fixture.resolver),
             &bus,
         )
@@ -408,7 +423,7 @@ async fn inventory_visibility_and_execution_authority_are_separate() {
             &global_registry,
             "tool.v1.execute.do_thing",
             "root",
-            Some(&ids[2]),
+            stamp(&access_any),
             Some(&fixture.resolver),
             &bus,
         )
@@ -420,7 +435,7 @@ async fn inventory_visibility_and_execution_authority_are_separate() {
             &registry,
             "tool.v1.execute.do_thing",
             "root",
-            Some(&ids[3]),
+            stamp(&access_denied),
             Some(&fixture.resolver),
             &bus,
         )
@@ -443,7 +458,7 @@ async fn direct_capsule_access_any_holder_can_execute() {
             deny: Vec::new(),
         },
     );
-    let device_key_id = device.key_id.clone();
+
     write_profile(
         &fixture.home,
         "operator",
@@ -451,7 +466,7 @@ async fn direct_capsule_access_any_holder_can_execute() {
             grants: vec!["capsule:access:any".into()],
             auth: AuthConfig {
                 methods: vec![AuthMethod::Keypair],
-                public_keys: vec![device],
+                public_keys: vec![device.clone()],
             },
             ..PrincipalProfile::default()
         },
@@ -464,7 +479,7 @@ async fn direct_capsule_access_any_holder_can_execute() {
             &registry,
             "tool.v1.execute.do_thing",
             "operator",
-            Some(&device_key_id),
+            stamp(&device),
             Some(&fixture.resolver),
             &bus,
         )
@@ -500,7 +515,7 @@ async fn disabled_caller_dispatches_nothing_and_emits_no_grant() {
                 &registry,
                 topic,
                 "disabled",
-                None,
+                DeviceStamp::default(),
                 Some(&fixture.resolver),
                 &bus,
             )
@@ -521,7 +536,7 @@ async fn invalid_or_revoked_device_never_falls_back_or_emits_grant() {
         capsules: vec!["secret-tool".into()],
         auth: AuthConfig {
             methods: vec![AuthMethod::Keypair],
-            public_keys: vec![full],
+            public_keys: vec![full.clone()],
         },
         ..PrincipalProfile::default()
     };
@@ -538,7 +553,7 @@ async fn invalid_or_revoked_device_never_falls_back_or_emits_grant() {
             &registry,
             "tool.v1.execute.do_thing",
             "root",
-            Some(&full_id),
+            stamp(&full),
             Some(&fixture.resolver),
             &bus,
         )
@@ -559,7 +574,10 @@ async fn invalid_or_revoked_device_never_falls_back_or_emits_grant() {
                     &registry,
                     topic,
                     "root",
-                    Some(device_key_id),
+                    DeviceStamp {
+                        fingerprint: Some(device_key_id),
+                        ..stamp(&full)
+                    },
                     Some(&fixture.resolver),
                     &bus,
                 )
@@ -568,35 +586,160 @@ async fn invalid_or_revoked_device_never_falls_back_or_emits_grant() {
             );
         }
     }
+    let replacement = device('e', DeviceScope::Full);
+    assert_eq!(full.key_id, replacement.key_id);
+    assert_ne!(full.registration_id, replacement.registration_id);
+    profile.add_device(replacement.clone());
+    write_profile(&fixture.home, "root", &profile);
+    fixture
+        .cache
+        .invalidate(&astrid_core::PrincipalId::new("root").unwrap());
+    for (device, expected) in [
+        (stamp(&full), 0),
+        (
+            DeviceStamp {
+                registration: None,
+                ..stamp(&full)
+            },
+            0,
+        ),
+        (
+            DeviceStamp {
+                fingerprint: None,
+                ..stamp(&replacement)
+            },
+            0,
+        ),
+        (stamp(&replacement), 1),
+    ] {
+        assert_eq!(
+            matching(
+                &registry,
+                "tool.v1.execute.do_thing",
+                "root",
+                device,
+                Some(&fixture.resolver),
+                &bus
+            )
+            .await,
+            expected
+        );
+    }
     assert_no_grant_required(&mut approval).await;
 }
 
 #[tokio::test]
-async fn no_resolver_ignores_device_metadata() {
-    let (capsule, invoked) = TestCapsule::new("legacy", &["tool.v1.execute.do_thing"]);
+async fn device_scoped_dispatch_requires_a_resolver() {
+    let (capsule, _) = TestCapsule::new("legacy", &["tool.v1.execute.do_thing"]);
     let registry = registry_for(capsule, &["default"]);
-    let bus = Arc::new(EventBus::with_capacity(64));
-    let dispatcher = EventDispatcher::new(Arc::clone(&registry), Arc::clone(&bus));
-    let handle = tokio::spawn(dispatcher.run());
-    let message = astrid_events::ipc::IpcMessage::new(
-        Topic::from_raw("tool.v1.execute.do_thing"),
-        IpcPayload::Custom {
-            data: serde_json::json!({}),
-        },
-        uuid::Uuid::nil(),
-    )
-    .with_principal("root")
-    .with_device_key_id("not-a-key-id");
-    bus.publish(AstridEvent::Ipc {
-        metadata: astrid_events::EventMetadata::new("test"),
-        message,
+    let bus = EventBus::with_capacity(64);
+    let key = device('f', DeviceScope::Full);
+    for (binding, expected) in [(stamp(&key), 0), (DeviceStamp::default(), 1)] {
+        assert_eq!(
+            matching(
+                &registry,
+                "tool.v1.execute.do_thing",
+                "default",
+                binding,
+                None,
+                &bus
+            )
+            .await,
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn reserved_fifo_and_chain_recheck_registration_at_invocation() {
+    for chain in [false, true] {
+        check_reserved_registration(chain).await;
+    }
+}
+
+async fn check_reserved_registration(chain: bool) {
+    use astrid_events::ipc::delivery_failure::{DeliveryId, failure_topic};
+
+    let fixture = resolver_fixture();
+    let original = device('a', DeviceScope::Full);
+    let replacement = device('a', DeviceScope::Full);
+    let principal = astrid_core::PrincipalId::new("alice").unwrap();
+    let mut profile = PrincipalProfile::default();
+    profile.auth.methods.push(AuthMethod::Keypair);
+    profile.add_device(original.clone());
+    write_profile(&fixture.home, "alice", &profile);
+    let topic = "session.v1.append";
+    let (first, invoked) = TestCapsule::new("first", &[topic]);
+    let registry = registry_for(first, &["alice"]);
+    let mut observers = vec![invoked];
+    if chain {
+        let (mut second, invoked) = TestCapsule::new("second", &[topic]);
+        second.manifest.subscribes.get_mut(topic).unwrap().priority = Some(200);
+        let hash = crate::registry::WasmHash::synthetic("second", &second.manifest.package.version);
+        registry
+            .write()
+            .await
+            .register_system_runtime(Box::new(second), hash, &principal)
+            .unwrap();
+        observers.push(invoked);
+    }
+    let bus = Arc::new(EventBus::with_capacity(32));
+    let queues = Arc::new(ConsumerQueues::default());
+    queues.resolver.set(fixture.resolver).unwrap();
+    let admitter: Arc<dyn astrid_events::EventDeliveryAdmitter> = Arc::new(admission::Admitter {
+        registry,
+        event_bus: Arc::downgrade(&bus),
+        queues,
+        chain_locks: Arc::default(),
+        waits: wait_graph::WaitGraph::default(),
     });
-    tokio::time::timeout(Duration::from_millis(500), async {
-        while !invoked.load(Ordering::SeqCst) {
+    assert!(bus.register_delivery_admitter(&admitter));
+    let publisher = uuid::Uuid::new_v4();
+    let delivery = DeliveryId::parse("123456781234123412341234567890ab").unwrap();
+    let mut failures = bus.subscribe_topic(failure_topic(publisher, delivery).as_str());
+    let event = |device: &DeviceKey| {
+        let mut message = astrid_events::IpcMessage::new(
+            Topic::from_raw(topic),
+            IpcPayload::RawJson(serde_json::json!({})),
+            publisher,
+        )
+        .with_principal("alice")
+        .with_device_key_id(device.key_id.clone());
+        message.device_registration_id = device.registration_id.map(Into::into);
+        message.delivery_id = Some(delivery);
+        AstridEvent::Ipc {
+            metadata: astrid_events::EventMetadata::new("test"),
+            message,
+        }
+    };
+    let reserved = bus.reserve_publication(event(&original)).await.unwrap();
+    profile.auth.public_keys.clear();
+    profile.add_device(replacement.clone());
+    write_profile(&fixture.home, "alice", &profile);
+    fixture.cache.invalidate(&principal);
+    reserved.publish().unwrap();
+    let failure = tokio::time::timeout(Duration::from_secs(5), failures.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let AstridEvent::Ipc { message, .. } = failure.as_ref() else {
+        panic!("expected receipt")
+    };
+    assert_eq!(
+        message.device_registration_id,
+        original.registration_id.map(Into::into)
+    );
+    assert!(observers.iter().all(|ran| !ran.load(Ordering::SeqCst)));
+    bus.reserve_publication(event(&replacement))
+        .await
+        .unwrap()
+        .publish()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !observers.iter().all(|ran| ran.load(Ordering::SeqCst)) {
             tokio::task::yield_now().await;
         }
     })
     .await
-    .expect("legacy dispatch");
-    handle.abort();
+    .expect("replacement registration reaches all selected handlers");
 }

@@ -1,6 +1,7 @@
 //! Singleton-owned native storage acquisition with authenticated retry.
 
 mod kernel;
+mod recovered_store;
 
 use std::{io, sync::Arc};
 
@@ -8,16 +9,34 @@ use astrid_core::dirs::AstridHome;
 use astrid_storage::{KvQuotaResolver, PrincipalDirectory, RuntimePrincipalStore, StateOwner};
 
 use crate::legacy_migration_barrier::{self, StartupLayout};
+use crate::storage_mount::{self, StartupMountWatermark};
+
+type RecoveredNativeBoot =
+    recovered_store::InspectedRecovery<RuntimePrincipalStore, std::fs::File, AstridHome>;
+
+type ObservedNativeBoot = recovered_store::ObservedRecovery<
+    RuntimePrincipalStore,
+    std::fs::File,
+    AstridHome,
+    Option<StartupMountWatermark>,
+>;
+
+impl RecoveredNativeBoot {
+    async fn observe_mount_watermark(self) -> io::Result<ObservedNativeBoot> {
+        let watermark = storage_mount::capture_startup_watermark(self.store()).await;
+        self.with_observation(watermark)
+    }
+}
 
 /// Home-bound singleton custody retained through recovery and assembly.
-pub(crate) struct NativeBootAdmission {
+struct NativeBootAdmission {
     home: AstridHome,
     layout: StartupLayout,
     singleton_lock: std::fs::File,
 }
 
 impl NativeBootAdmission {
-    pub(crate) fn acquire(home: &AstridHome) -> io::Result<Self> {
+    fn acquire(home: &AstridHome) -> io::Result<Self> {
         let layout = legacy_migration_barrier::classify_startup(home)?;
         prepare_home(home, layout)?;
         let singleton_lock = crate::socket::acquire_boot_singleton_lock(home)?;
@@ -31,20 +50,19 @@ impl NativeBootAdmission {
         })
     }
 
-    pub(crate) async fn open(
+    async fn open(
         self,
         quota: Arc<dyn KvQuotaResolver<StateOwner>>,
         principals: PrincipalDirectory,
-    ) -> io::Result<(
-        RuntimePrincipalStore,
-        std::fs::File,
-        legacy_migration_barrier::LayoutOrigin,
-    )> {
-        let store = open_state(&self.home, quota, principals, self.layout).await?;
-        // This module is built on Unix only. Windows records launches and has
-        // no boot caller for the scan (#2708).
-        crate::storage_mount::inspect_previous_launches(&self.home.run_dir())?;
-        Ok((store, self.singleton_lock, self.layout.origin()))
+    ) -> io::Result<(RecoveredNativeBoot, legacy_migration_barrier::LayoutOrigin)> {
+        let recovered = open_state(&self.home, quota, principals, self.layout).await;
+        let boot = recovered_store::recover_for_listener(
+            recovered,
+            self.singleton_lock,
+            self.home,
+            |_, home| crate::storage_mount::inspect_previous_launches(&home.run_dir()),
+        )?;
+        Ok((boot, self.layout.origin()))
     }
 }
 

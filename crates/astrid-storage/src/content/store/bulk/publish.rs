@@ -55,6 +55,86 @@ where
         Ok(changed)
     }
 
+    fn retain_catalog_entries(
+        &self,
+        principal: &P,
+        catalog: &mut Option<CatalogRoot>,
+        retained: &[(ContentName, ContentName)],
+        records: &mut BTreeMap<ObjectId, ObjectRecord>,
+    ) -> Result<bool, PrincipalContentError> {
+        let before = *catalog;
+        for (source, destination) in retained {
+            let value = self
+                .catalog_lookup(principal, before, source)?
+                .ok_or(PrincipalContentError::BatchPreconditionFailed)?;
+            let mutation = insert(
+                *catalog,
+                destination,
+                value,
+                &mut |object| {
+                    records
+                        .get(&object)
+                        .cloned()
+                        .map_or_else(|| self.load_required_for(principal, object), Ok)
+                },
+                &|record| self.engine.identify_object(record),
+            )?;
+            if mutation.previous.is_some() {
+                return Err(PrincipalContentError::DuplicateBatchName(
+                    destination.clone(),
+                ));
+            }
+            *catalog = mutation.root;
+            for (_, record) in mutation.records {
+                self.insert(records, record)?;
+            }
+        }
+        Ok(!retained.is_empty())
+    }
+
+    fn apply_completed_values(
+        &self,
+        principal: &P,
+        catalog: &mut Option<CatalogRoot>,
+        completed: &BTreeMap<ContentName, PreparedContent>,
+        catalog_records: &mut BTreeMap<ObjectId, ObjectRecord>,
+    ) -> Result<bool, PrincipalContentError> {
+        let mut changed = false;
+        for (name, prepared) in completed {
+            let descriptor = prepared.verified.descriptor();
+            let previous = lookup(*catalog, name, &mut |object| {
+                catalog_records
+                    .get(&object)
+                    .cloned()
+                    .map_or_else(|| self.load_required_for(principal, object), Ok)
+            })?;
+            if previous.is_some_and(|entry| entry.file == descriptor.file()) {
+                continue;
+            }
+            let mutation = insert(
+                *catalog,
+                name,
+                CatalogValue {
+                    file: descriptor.file(),
+                    logical_bytes: descriptor.logical_bytes(),
+                },
+                &mut |object| {
+                    catalog_records
+                        .get(&object)
+                        .cloned()
+                        .map_or_else(|| self.load_required_for(principal, object), Ok)
+                },
+                &|record| self.engine.identify_object(record),
+            )?;
+            *catalog = mutation.root;
+            for (_, record) in mutation.records {
+                self.insert(catalog_records, record)?;
+            }
+            changed = true;
+        }
+        Ok(changed)
+    }
+
     pub(super) fn publish_batch(
         &self,
         principal: &P,
@@ -70,6 +150,13 @@ where
             publication.derived,
         )?;
         let completed = &publication_completed;
+        for (_, destination) in publication.retained {
+            if completed.contains_key(destination) || publication.removals.contains(destination) {
+                return Err(PrincipalContentError::DuplicateBatchName(
+                    destination.clone(),
+                ));
+            }
+        }
         loop {
             let epoch = self.validated_kv.memo_epoch();
             let mut header = self.header_at_epoch(principal, epoch)?.as_ref().clone();
@@ -77,45 +164,24 @@ where
             // retries after another writer adds a previously unknown name.
             self.check_batch_preconditions(principal, &header, publication.preconditions)?;
             let mut catalog_records = BTreeMap::<ObjectId, ObjectRecord>::new();
-            let mut changed = false;
+            let mut changed = self.retain_catalog_entries(
+                principal,
+                &mut header.catalog,
+                publication.retained,
+                &mut catalog_records,
+            )?;
             changed |= self.apply_batch_removals(
                 principal,
                 &mut header.catalog,
                 publication.removals,
                 &mut catalog_records,
             )?;
-            for (name, prepared) in completed {
-                let descriptor = prepared.verified.descriptor();
-                let previous = lookup(header.catalog, name, &mut |object| {
-                    catalog_records
-                        .get(&object)
-                        .cloned()
-                        .map_or_else(|| self.load_required_for(principal, object), Ok)
-                })?;
-                if previous.is_some_and(|entry| entry.file == descriptor.file()) {
-                    continue;
-                }
-                let mutation = insert(
-                    header.catalog,
-                    name,
-                    CatalogValue {
-                        file: descriptor.file(),
-                        logical_bytes: descriptor.logical_bytes(),
-                    },
-                    &mut |object| {
-                        catalog_records
-                            .get(&object)
-                            .cloned()
-                            .map_or_else(|| self.load_required_for(principal, object), Ok)
-                    },
-                    &|record| self.engine.identify_object(record),
-                )?;
-                header.catalog = mutation.root;
-                for (_, record) in mutation.records {
-                    self.insert(&mut catalog_records, record)?;
-                }
-                changed = true;
-            }
+            changed |= self.apply_completed_values(
+                principal,
+                &mut header.catalog,
+                completed,
+                &mut catalog_records,
+            )?;
 
             if !changed {
                 let first = completed

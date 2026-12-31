@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use astrid_audit::{AuditOutcome, AuthorizationProof};
 use astrid_core::principal::PrincipalId;
-use astrid_events::ipc::Topic;
+use astrid_events::ipc::{DeviceStamp, OwnedDeviceStamp, Topic};
 use astrid_events::kernel_api::{KernelRequest, KernelResponse};
 use tokio::sync::OwnedSemaphorePermit;
 
@@ -33,7 +33,8 @@ pub(super) struct Admission<'a> {
     pub(super) caller: &'a PrincipalId,
     pub(super) method: &'a str,
     pub(super) required_cap: &'a str,
-    pub(super) device_key_id: Option<&'a str>,
+    pub(super) device: DeviceStamp<'a>,
+    pub(super) caller_uid: Option<astrid_core::PrincipalUid>,
     pub(super) recipient: ResponseRecipient,
     pub(super) response_topic: Topic,
     pub(super) target_principal: Option<PrincipalId>,
@@ -45,7 +46,7 @@ pub(super) struct DetachedLifecycle {
     pub(super) kernel: Arc<crate::Kernel>,
     pub(super) request: KernelRequest,
     pub(super) caller: PrincipalId,
-    pub(super) device_key_id: Option<String>,
+    pub(super) device: OwnedDeviceStamp,
     pub(super) recipient: ResponseRecipient,
     pub(super) response_topic: Topic,
     pub(super) request_work: OwnedWorkPermit,
@@ -74,7 +75,8 @@ pub(super) async fn admit(admission: Admission<'_>) -> Option<Continuation> {
         caller,
         method,
         required_cap,
-        device_key_id,
+        device,
+        caller_uid,
         recipient,
         response_topic,
         target_principal,
@@ -94,9 +96,10 @@ pub(super) async fn admit(admission: Admission<'_>) -> Option<Continuation> {
             kernel,
             AdminAuditEntry {
                 caller,
+                caller_uid,
                 method,
                 required_cap,
-                device_key_id,
+                device_key_id: device.fingerprint,
                 target_principal,
                 params: None,
                 authorization,
@@ -108,7 +111,7 @@ pub(super) async fn admit(admission: Admission<'_>) -> Option<Continuation> {
             kernel,
             response_topic,
             caller.as_str(),
-            device_key_id,
+            device,
             recipient,
             KernelResponse::Error(reason.into()),
         );
@@ -131,7 +134,7 @@ async fn drive(work: DetachedLifecycle) {
         kernel,
         request: req,
         caller,
-        device_key_id,
+        device,
         recipient,
         response_topic,
         request_work,
@@ -146,7 +149,7 @@ async fn drive(work: DetachedLifecycle) {
         &kernel,
         response_topic.clone(),
         &caller,
-        device_key_id.as_deref(),
+        device.as_stamp(),
         recipient,
     );
     let task_kernel = Arc::clone(&kernel);
@@ -168,7 +171,7 @@ async fn drive(work: DetachedLifecycle) {
         &kernel,
         response_topic,
         caller.as_str(),
-        device_key_id.as_deref(),
+        device.as_stamp(),
         recipient,
         res,
     );
@@ -240,7 +243,9 @@ async fn capsule_lifecycle_response(
     admitted_uid: Option<astrid_core::PrincipalUid>,
 ) -> KernelResponse {
     match request {
-        KernelRequest::ReloadCapsule { id } => reload_capsule_response(kernel, &id, caller).await,
+        KernelRequest::ReloadCapsule { id } => {
+            reload_capsule_response(kernel, &id, caller, admitted_uid).await
+        },
         KernelRequest::UnloadCapsule { id } => {
             // Unload a single capsule from the running daemon without a restart.
             // The on-disk removal that triggers this is authoritative and
@@ -295,11 +300,15 @@ async fn reload_capsule_response(
     kernel: &crate::Kernel,
     id: &str,
     caller: &PrincipalId,
+    admitted_uid: Option<astrid_core::PrincipalUid>,
 ) -> KernelResponse {
     // Validate the untrusted id before using it as a registry key. The kernel
     // publishes capsules_loaded after a successful hot-swap.
     match astrid_capsule::capsule::CapsuleId::new(id.to_owned()) {
-        Ok(cap_id) => match kernel.reload_one_capsule(&cap_id, caller).await {
+        Ok(cap_id) => match kernel
+            .reload_capsule_for_owner(&cap_id, caller, admitted_uid)
+            .await
+        {
             Ok(()) => {
                 KernelResponse::Success(serde_json::json!({"status": "reloaded", "capsule": id}))
             },

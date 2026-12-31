@@ -335,6 +335,16 @@ impl AuditLog {
         };
         match self.prune_oldest(policy).await {
             Ok(pruned) => Ok(pruned.is_some()),
+            Err(AuditError::PendingHttpPrune) => {
+                let Some(storage) = self.storage.as_kv_audit_storage() else {
+                    return Err(AuditError::PendingHttpPrune);
+                };
+                storage.set_retention_hold(Some(
+                    "system audit retention cap reached while an HTTP request awaits completion"
+                        .to_owned(),
+                )).await?;
+                Ok(true)
+            },
             Err(AuditError::UnanchoredPrune(reason)) => {
                 let Some(storage) = self.storage.as_kv_audit_storage() else {
                     return Err(AuditError::UnanchoredPrune(reason));

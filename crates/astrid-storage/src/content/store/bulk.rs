@@ -80,6 +80,7 @@ struct PreparedContent {
 struct BatchPublicationContext<'a> {
     preconditions: ContentBatchPreconditions<'a>,
     removals: &'a [ContentName],
+    retained: &'a [(ContentName, ContentName)],
     derived: Option<&'a mut dyn PrepareDerivedBatchContent>,
 }
 
@@ -87,6 +88,7 @@ fn publish_only() -> BatchPublicationContext<'static> {
     BatchPublicationContext {
         preconditions: ContentBatchPreconditions::default(),
         removals: &[],
+        retained: &[],
         derived: None,
     }
 }
@@ -98,6 +100,7 @@ fn removing_exact<'a>(
     BatchPublicationContext {
         preconditions: ContentBatchPreconditions::default(),
         removals,
+        retained: &[],
         derived,
     }
 }
@@ -263,7 +266,38 @@ where
             BatchPublicationContext {
                 preconditions: Some(expectation).into(),
                 removals: &[],
+                retained: &[],
                 derived: None,
+            },
+        )
+        .map(|execution| execution.outcome)
+    }
+
+    /// In the same owner-root commit, retain the admitted original objects
+    /// under private names and publish the replacement content.
+    pub(crate) fn put_streaming_batch_retaining<'a, R, I>(
+        &self,
+        principal: &P,
+        ingests: I,
+        retained: &'a [(ContentName, ContentName)],
+        expectation: &'a ContentBatchExpectation,
+        derived: &'a mut dyn PrepareDerivedBatchContent,
+    ) -> Result<ContentBatchWriteOutcome, PrincipalContentError>
+    where
+        R: Read + Send,
+        I: IntoIterator<Item = ContentIngest<R>>,
+    {
+        self.put_streaming_batch_internal(
+            principal,
+            ingests,
+            BulkIngestPolicy::default(),
+            None,
+            false,
+            BatchPublicationContext {
+                preconditions: Some(expectation).into(),
+                retained,
+                removals: &[],
+                derived: Some(derived),
             },
         )
         .map(|execution| execution.outcome)

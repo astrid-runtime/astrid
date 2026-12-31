@@ -2,7 +2,7 @@
 
 use std::io::Write;
 
-use super::tests::{TEST_IDENTITY_SCHEME, TestIdentity, flip_byte, open, transaction};
+use super::tests::{TEST_IDENTITY_SCHEME, TestIdentity, Utf8Codec, flip_byte, open, transaction};
 use super::*;
 
 const OBJECT_CANONICAL_BYTES_OFFSET: u64 = 40 + 2 + 2 + 1 + 8 + 8 + 8;
@@ -129,6 +129,38 @@ fn flush_checkpoints_and_discards_accumulated_index_deltas() {
     let checkpoint = std::fs::metadata(&index).unwrap().len();
     assert_eq!(checkpoint, first_frame_end(&index));
     assert!(checkpoint < with_delta);
+}
+
+#[test]
+fn flush_refuses_a_root_journal_from_another_volume() {
+    use crate::volume::{AstridVolume, HostedFileVolume};
+
+    let directory = tempfile::tempdir().unwrap();
+    let volume = HostedFileVolume::open(directory.path().join("active.volume")).unwrap();
+    let other: Arc<dyn AstridVolume> =
+        HostedFileVolume::open(directory.path().join("other.volume")).unwrap();
+    let engine = DurableEngine::open_volume(
+        volume,
+        TestIdentity,
+        Utf8Codec,
+        RecoveryLimits::process_addressable(),
+        DurableEnginePolicy::default(),
+    )
+    .unwrap();
+    engine.flush().unwrap();
+
+    engine.inner.lock().files.as_mut().unwrap().roots =
+        File::volume(other, ROOT_FILE, true).unwrap();
+    assert!(matches!(
+        engine.flush(),
+        Err(DurableError::InvalidRepresentationState(
+            "authority files disagree with the engine volume"
+        ))
+    ));
+    assert_eq!(
+        engine.lifecycle.load(std::sync::atomic::Ordering::Acquire),
+        LIFECYCLE_REQUIRES_RECOVERY,
+    );
 }
 
 #[test]

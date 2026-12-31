@@ -1,13 +1,20 @@
 //! Audit replay head admission.
-use super::{AuditEntryId, AuditError, ContentHash, replay_head};
+use super::AuditEntryId;
+use crate::storage::binding::replay_head;
+use astrid_crypto::ContentHash;
 
 #[test]
 fn replay_retains_the_entry_if_the_recorded_head_matches() {
     let entry = AuditEntryId::new();
     let recorded = entry.clone();
     let hash = ContentHash::hash(b"fixture entry");
-    let retained = replay_head(&entry, hash, Some(&recorded), hash).unwrap();
-    assert!(std::ptr::eq(retained, &raw const entry));
+    let retained = replay_head(
+        (entry.0, hash),
+        Some((recorded.0, hash)),
+        |row, head| row == head,
+        |(id, _)| id,
+    );
+    assert_eq!(retained, Some(entry.0));
 }
 
 #[test]
@@ -22,10 +29,14 @@ fn replay_refuses_inconsistent_recorded_head_metadata() {
         (Some(&other), hash),
         (Some(&entry), other_hash),
     ] {
-        assert!(matches!(
-            replay_head(&entry, hash, recorded, recorded_hash),
-            Err(AuditError::StorageError(message))
-                if message == "audit append intent head does not match its entry"
-        ));
+        assert_eq!(
+            replay_head(
+                (entry.0, hash),
+                recorded.map(|id| (id.0, recorded_hash)),
+                |row, head| row == head,
+                |_| unreachable!("inconsistent head cannot start publication"),
+            ),
+            None::<uuid::Uuid>
+        );
     }
 }

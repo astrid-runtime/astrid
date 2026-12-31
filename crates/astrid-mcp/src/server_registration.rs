@@ -5,28 +5,37 @@
 //! cleanup must touch only the insertion that owns the attempt.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Instant;
 
-use tokio::sync::mpsc;
+use tokio::sync::watch;
+use tracing::{error, info};
 
-use super::{McpService, RunningServer, ServerManager};
-use crate::capabilities::{CapabilitiesHandler, ServerNotice};
+use super::receipt_slot::ReceiptSlot;
+use super::{McpService, RunningServer, ServerManager, StartedStdio, StdioStart, peer_selection};
+use crate::capabilities::CapabilitiesHandler;
 use crate::config::{ServerConfig, Transport};
 use crate::error::{McpError, McpResult};
+use crate::process_transport::ProcessTermination;
 use crate::types::{ServerInfo, ToolDefinition};
 
 /// Configuration and handshake ownership for one registry insertion.
 pub(crate) struct Registration {
     key: String,
     config: ServerConfig,
+    #[cfg(target_os = "linux")]
+    package: Option<astrid_core::native_executable::PackageExecutable>,
     handshake: tokio::sync::Mutex<()>,
+    stopping: watch::Sender<bool>,
+    termination: Mutex<ReceiptSlot<ProcessTermination>>,
     #[cfg(test)]
     fabricated_marker: std::sync::Mutex<Option<u64>>,
     #[cfg(test)]
     publish_gap: std::sync::Mutex<Option<PauseGate>>,
     #[cfg(test)]
     start_gap: std::sync::Mutex<Option<PauseGate>>,
+    #[cfg(test)]
+    handshake_gap: std::sync::Mutex<Option<PauseGate>>,
 }
 
 /// Pauses one registration attempt so a test can insert a replacement.
@@ -60,14 +69,34 @@ impl Registration {
         Self {
             key: key.into(),
             config,
+            #[cfg(target_os = "linux")]
+            package: None,
             handshake: tokio::sync::Mutex::new(()),
+            stopping: watch::Sender::new(false),
+            termination: Mutex::new(ReceiptSlot::new()),
             #[cfg(test)]
             fabricated_marker: std::sync::Mutex::new(None),
             #[cfg(test)]
             publish_gap: std::sync::Mutex::new(None),
             #[cfg(test)]
             start_gap: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            handshake_gap: std::sync::Mutex::new(None),
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn with_package(
+        mut self,
+        package: Option<astrid_core::native_executable::PackageExecutable>,
+    ) -> Self {
+        self.package = package;
+        self
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn package(&self) -> Option<&astrid_core::native_executable::PackageExecutable> {
+        self.package.as_ref()
     }
 
     pub(crate) fn key(&self) -> &str {
@@ -76,6 +105,52 @@ impl Registration {
 
     pub(crate) fn config(&self) -> &ServerConfig {
         &self.config
+    }
+
+    pub(super) fn record_termination(&self, termination: ProcessTermination) {
+        self.termination
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .attach(termination, ProcessTermination::seal_writes);
+    }
+
+    pub(crate) fn cancel_negotiation(&self) {
+        self.termination
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retire(ProcessTermination::seal_writes);
+        self.stopping.send_replace(true);
+    }
+
+    /// Run a synchronous effect under the same gate as receipt retirement.
+    pub(super) fn while_live<T, O>(&self, input: T, effect: impl FnOnce(T) -> O) -> Result<O, T> {
+        let Ok(slot) = self.termination.lock() else {
+            return Err(input);
+        };
+        slot.while_live(input, effect)
+    }
+
+    pub(super) async fn wait_for_termination(&self) -> McpResult<()> {
+        let termination = self
+            .termination
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .receipt()
+            .cloned();
+        if let Some(termination) = termination {
+            termination.wait().await.map_err(|error| {
+                McpError::ConnectionFailed(format!(
+                    "MCP process cleanup for {} is unconfirmed: {error}",
+                    self.key
+                ))
+            })?;
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn arm_handshake_pause(&self) -> PausePermit {
+        arm_pause(&self.handshake_gap)
     }
 
     #[cfg(test)]
@@ -175,18 +250,39 @@ pub(super) async fn connect_registered(
     manager: &ServerManager,
     registration: &Arc<Registration>,
     handler: Arc<CapabilitiesHandler>,
-    notice_tx: Option<mpsc::UnboundedSender<ServerNotice>>,
+    catalog: Option<Weak<ServerManager>>,
+    start: impl FnOnce(StdioStart<'_>) -> McpResult<StartedStdio> + Send,
 ) -> McpResult<()> {
     // This mutex is per registration, not the registry. Holding it across the
     // handshake keeps a second attempt on the same insertion from publishing
     // twice, while a replacement insertion uses a different mutex.
     let _handshake = registration.handshake.lock().await;
-    if current_is_alive(manager, registration).await? {
-        return Ok(());
-    }
+    let previous = {
+        let mut running = manager.running.write().await;
+        let server = matching_slot(&mut running, registration).ok_or_else(|| {
+            McpError::ServerNotRunning {
+                name: registration.key.clone(),
+            }
+        })?;
+        if server.is_alive() {
+            return Ok(());
+        }
+        server.ready = false;
+        server.tools.clear();
+        server.info = None;
+        server.service.take()
+    };
+    // A closed service may still own the transport. Close it before waiting
+    // for the receipt, then keep the same insertion only if cleanup succeeded.
+    let close = match previous {
+        Some(mut service) => service.close().await.map(drop),
+        None => Ok(()),
+    };
+    registration.wait_for_termination().await?;
+    close.map_err(|error| McpError::ConnectionFailed(error.to_string()))?;
     #[cfg(test)]
     wait_pause(&registration.start_gap).await;
-    let dialed = dial(manager, registration, handler, notice_tx).await;
+    let dialed = dial(manager, registration, handler, catalog, start).await;
     // Test builds can stop here, after dial and before the slot is claimed.
     #[cfg(test)]
     registration.wait_before_publish().await;
@@ -197,7 +293,7 @@ pub(super) async fn reregister(
     manager: &ServerManager,
     name: &str,
     handler: Arc<CapabilitiesHandler>,
-    notice_tx: Option<mpsc::UnboundedSender<ServerNotice>>,
+    catalog: Option<Weak<ServerManager>>,
 ) -> McpResult<Arc<Registration>> {
     // The previous registration has already been removed. Anything inserted
     // under this name now belongs to someone else and must be left alone.
@@ -205,7 +301,7 @@ pub(super) async fn reregister(
     wait_pause(&manager.restart_gap).await;
     let registration = manager.start_registration(name).await?;
     manager
-        .connect_server(&registration, handler, notice_tx)
+        .connect_server(&registration, handler, catalog)
         .await?;
     Ok(registration)
 }
@@ -225,25 +321,12 @@ pub(super) async fn note_restart(
     }
 }
 
-async fn current_is_alive(
-    manager: &ServerManager,
-    registration: &Arc<Registration>,
-) -> McpResult<bool> {
-    let running = manager.running.read().await;
-    running
-        .get(&registration.key)
-        .filter(|server| Arc::ptr_eq(&server.registration, registration))
-        .map(RunningServer::is_alive)
-        .ok_or_else(|| McpError::ServerNotRunning {
-            name: registration.key.clone(),
-        })
-}
-
 async fn dial(
     manager: &ServerManager,
     registration: &Arc<Registration>,
     handler: Arc<CapabilitiesHandler>,
-    notice_tx: Option<mpsc::UnboundedSender<ServerNotice>>,
+    catalog: Option<Weak<ServerManager>>,
+    start: impl FnOnce(StdioStart<'_>) -> McpResult<StartedStdio> + Send,
 ) -> McpResult<DialedSession> {
     #[cfg(test)]
     if let Some(marker) = registration.take_fabricated_marker() {
@@ -253,17 +336,65 @@ async fn dial(
     let name = registration.key();
     match config.transport {
         Transport::Stdio => {
-            let transport = {
+            let started = {
                 let running = manager.running.read().await;
-                let server = running.get(name).filter(|server| {
+                let selected = peer_selection::select(&running, name, |server| {
                     Arc::ptr_eq(&server.registration, registration)
-                }).ok_or_else(|| McpError::ServerNotRunning { name: name.to_owned() })?;
-                // Replacement and removal wait for command, log and process creation.
-                // Negotiation proceeds after this short read guard is released.
-                manager.start_stdio_server(name, server.registration.config())?
+                        .then(|| Arc::clone(&server.registration))
+                }).map_err(|_| McpError::ServerNotRunning { name: name.to_owned() })?;
+                // Record the child even if configuring its pipes fails. A
+                // competing stop can observe it once this lock is released.
+                let started = start(StdioStart::new(manager, &selected));
+                drop(running);
+                started
             };
-            let (service, info, tools) =
-                ServerManager::handshake_stdio_server(name, transport, handler, notice_tx).await?;
+            #[cfg(target_os = "linux")]
+            let started = match started {
+                Ok(transport) => {
+                    let mut stopping = registration.stopping.subscribe();
+                    tokio::select! {
+                        biased;
+                        _ = stopping.wait_for(|stopped| *stopped) => {
+                            Err(McpError::ServerNotRunning { name: name.to_owned() })
+                        },
+                        result = transport.finish(manager, registration) => result,
+                    }
+                },
+                Err(error) => Err(error),
+            };
+            #[cfg(not(target_os = "linux"))]
+            let started = started.map(StartedStdio::into_transport);
+            let transport = match started {
+                Ok(transport) => transport,
+                Err(error) => {
+                    if let Err(cleanup) = registration.wait_for_termination().await {
+                        return Err(McpError::ServerStartFailed {
+                            name: name.to_owned(),
+                            reason: format!("{error}; {cleanup}"),
+                        });
+                    }
+                    return Err(error);
+                },
+            };
+            let mut stopping = registration.stopping.subscribe();
+            let negotiated = tokio::select! {
+                biased;
+                _ = stopping.wait_for(|stopped| *stopped) => {
+                    Err(McpError::ServerNotRunning { name: name.to_owned() })
+                },
+                result = async {
+                    #[cfg(test)]
+                    wait_pause(&registration.handshake_gap).await;
+                    ServerManager::handshake_stdio(name, transport, handler, catalog).await
+                } => result,
+            };
+            let (service, info, tools) = match negotiated {
+                Ok(session) => session,
+                Err(error) => {
+                    registration.wait_for_termination().await?;
+                    return Err(error);
+                },
+            };
             Ok(DialedSession::Live(Box::new(LiveSession {
                 service,
                 info,
@@ -323,6 +454,12 @@ fn install_session(server: &mut RunningServer, session: DialedSession) {
         },
     }
     server.ready = true;
+    // A completed handshake can lose its registration before publication.
+    tracing::info!(
+        server = server.registration.key(),
+        tool_count = server.tools.len(),
+        "MCP connection established"
+    );
 }
 
 async fn close_orphaned_session(session: DialedSession) -> McpResult<()> {
@@ -339,51 +476,110 @@ async fn close_orphaned_session(session: DialedSession) -> McpResult<()> {
     }
 }
 
-fn published_tool_count(session: &DialedSession) -> usize {
-    match session {
-        DialedSession::Live(live) => live.tools.len(),
-        #[cfg(test)]
-        DialedSession::Marker(_) => 0,
-    }
-}
-
-enum PublishAttempt {
-    Installed(usize),
-    Superseded(DialedSession),
-}
-
 async fn publish_session(
     manager: &ServerManager,
     registration: &Arc<Registration>,
     session: DialedSession,
 ) -> McpResult<()> {
-    let attempt = {
+    let orphan = {
         let mut running = manager.running.write().await;
-        if let Some(server) = matching_slot(&mut running, registration) {
-            let tool_count = published_tool_count(&session);
-            install_session(server, session);
-            PublishAttempt::Installed(tool_count)
-        } else {
-            PublishAttempt::Superseded(session)
+        match matching_slot(&mut running, registration) {
+            Some(server) => {
+                match registration.while_live(session, |owned| install_session(server, owned)) {
+                    Ok(()) => return Ok(()),
+                    Err(orphan) => orphan,
+                }
+            },
+            None => session,
         }
     };
-    match attempt {
-        PublishAttempt::Installed(tool_count) => {
-            // The handshake can finish after a replacement owns the name.
-            // Report the connection only once this registration's session is installed.
-            tracing::info!(
-                server = registration.key(),
-                tool_count,
-                "MCP connection established"
-            );
-            Ok(())
-        },
-        PublishAttempt::Superseded(session) => {
-            // The name now belongs to a replacement. Close the orphan outside the lock.
-            close_orphaned_session(session).await?;
-            Err(McpError::ServerNotRunning {
-                name: registration.key.clone(),
-            })
-        },
+
+    // The registration retired or lost its slot. Close the orphan outside the lock.
+    let close = close_orphaned_session(orphan).await;
+    registration.wait_for_termination().await?;
+    close?;
+    Err(McpError::ServerNotRunning {
+        name: registration.key.clone(),
+    })
+}
+
+impl ServerManager {
+    pub(crate) async fn register_with_package(
+        &self,
+        name: &str,
+        config: ServerConfig,
+        #[cfg(target_os = "linux")] package: Option<
+            astrid_core::native_executable::PackageExecutable,
+        >,
+    ) -> McpResult<Arc<Registration>> {
+        crate::config::validate_server_name(name)?;
+        if name != config.name {
+            return Err(McpError::ConfigError(format!(
+                "server name mismatch: key '{name}' does not match config name '{}'",
+                config.name
+            )));
+        }
+        if self.is_running(name).await {
+            return Err(McpError::ServerAlreadyRunning {
+                name: name.to_owned(),
+            });
+        }
+        info!(server = name, "Dynamically registering MCP server");
+        self.insert_registration(
+            name,
+            config,
+            #[cfg(target_os = "linux")]
+            package,
+        )
+        .await
+    }
+
+    pub(super) async fn insert_registration(
+        &self,
+        key: &str,
+        config: ServerConfig,
+        #[cfg(target_os = "linux")] package: Option<
+            astrid_core::native_executable::PackageExecutable,
+        >,
+    ) -> McpResult<Arc<Registration>> {
+        #[cfg(target_os = "linux")]
+        if let Some(pin) = &package
+            && (config.trusted
+                || config.binary_hash.is_some()
+                || config.transport != crate::config::Transport::Stdio
+                || config.command.as_deref().map(std::path::Path::new) != Some(pin.path()))
+        {
+            return Err(McpError::ConfigError(
+                "native MCP package pin does not match its sandboxed registration".to_owned(),
+            ));
+        }
+        if let Err(error) = config.verify_binary() {
+            error!(server = key, error = %error, "Binary verification failed");
+            return Err(error);
+        }
+        let mut running = self.running.write().await;
+        let accepting = self
+            .supervision
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .accepting();
+        super::supervision_policy::admit(accepting, || {
+            let std::collections::hash_map::Entry::Vacant(slot) = running.entry(key.to_owned())
+            else {
+                return Err(McpError::ServerAlreadyRunning {
+                    name: key.to_owned(),
+                });
+            };
+            let registration = Registration::new(key, config);
+            #[cfg(target_os = "linux")]
+            let registration = registration.with_package(package);
+            let server = slot.insert(RunningServer::from_registration(registration));
+            Ok(Arc::clone(&server.registration))
+        })
+        .unwrap_or_else(|| {
+            Err(McpError::ConnectionFailed(
+                "MCP manager is shutting down".to_owned(),
+            ))
+        })
     }
 }

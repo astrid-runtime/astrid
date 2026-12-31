@@ -639,11 +639,13 @@ mod tests {
             metrics_handle: crate::metrics::install_recorder().expect("recorder"),
             revoked_at: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
             revoked_key_ids: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
-            revoked_owner_devices: Arc::new(std::sync::RwLock::new(
-                std::collections::HashMap::new(),
-            )),
             audit_log: None,
             session_id: None,
+            kernel_principal_fences: false,
+            kernel_device_fences: false,
+            active_registration: None,
+            response_authority: None,
+            principal_directory: None,
             gateway_route_uuid: Uuid::new_v4(),
             readiness_probe: None,
             topic_probe: Some(CapsuleTopicProbe::new_with_ensure_and_sources(

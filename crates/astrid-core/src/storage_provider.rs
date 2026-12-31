@@ -36,7 +36,7 @@ impl Default for StorageProviderRequestId {
 }
 
 /// Stable kernel-issued identity for one admitted mount lease.
-#[derive(Clone, Copy, Debug, Deserialize, Hash, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Hash, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(transparent)]
 pub struct StorageMountId(Uuid);
 

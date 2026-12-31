@@ -1,3 +1,4 @@
+use astrid_events::ipc::DeviceStamp;
 use std::sync::Mutex;
 
 use super::*;
@@ -32,6 +33,7 @@ impl PrivateElicitResponder for Recorder {
 
 fn identity(verified: bool) -> AuthenticatedIdentity {
     AuthenticatedIdentity {
+        principal_uid: None,
         principal: PrincipalId::new("alice").unwrap(),
         device_key_id: verified.then(|| "verified-device".into()),
         registration: None,
@@ -66,6 +68,7 @@ fn uses_verified_identity_and_never_echoes_secret() {
     let id = Uuid::new_v4();
     let response = respond(
         &identity(true),
+        None,
         Some(&handler),
         message(id, Some("synthetic-secret"), None),
     );
@@ -87,6 +90,7 @@ fn missing_handler_and_unverified_identity_fail_closed() {
         status(&respond(
             &identity(true),
             None,
+            None,
             message(id, Some("s"), None)
         )),
         "unavailable"
@@ -94,6 +98,7 @@ fn missing_handler_and_unverified_identity_fail_closed() {
     assert_eq!(
         status(&respond(
             &identity(false),
+            None,
             Some(&handler),
             message(id, Some("s"), None)
         )),
@@ -109,6 +114,7 @@ fn empty_text_and_list_are_delivered_both_present_is_invalid() {
     assert_eq!(
         status(&respond(
             &identity(true),
+            None,
             Some(&handler),
             message(id, Some("s"), Some(vec!["x".into()]))
         )),
@@ -118,6 +124,7 @@ fn empty_text_and_list_are_delivered_both_present_is_invalid() {
     assert_eq!(
         status(&respond(
             &identity(true),
+            None,
             Some(&handler),
             message(id, Some(""), None)
         )),
@@ -126,6 +133,7 @@ fn empty_text_and_list_are_delivered_both_present_is_invalid() {
     assert_eq!(
         status(&respond(
             &identity(true),
+            None,
             Some(&handler),
             message(id, None, Some(Vec::new()))
         )),
@@ -134,6 +142,7 @@ fn empty_text_and_list_are_delivered_both_present_is_invalid() {
     assert_eq!(
         status(&respond(
             &identity(true),
+            None,
             Some(&handler),
             message(id, None, None)
         )),
@@ -239,26 +248,38 @@ fn unstamped_private_request_reaches_same_principal_devices() {
     assert!(super::super::routing::should_deliver(
         &unstamped,
         principal,
-        Some(bound),
+        DeviceStamp {
+            fingerprint: Some(bound),
+            registration: None
+        },
         None,
     ));
     assert!(super::super::routing::should_deliver(
         &unstamped,
         principal,
-        Some(other),
+        DeviceStamp {
+            fingerprint: Some(other),
+            registration: None
+        },
         None,
     ));
     let stamped = unstamped.with_device_key_id(bound);
     assert!(super::super::routing::should_deliver(
         &stamped,
         principal,
-        Some(bound),
+        DeviceStamp {
+            fingerprint: Some(bound),
+            registration: None
+        },
         None,
     ));
     assert!(!super::super::routing::should_deliver(
         &stamped,
         principal,
-        Some(other),
+        DeviceStamp {
+            fingerprint: Some(other),
+            registration: None
+        },
         None,
     ));
 }
@@ -271,6 +292,7 @@ fn oversized_empty_array_is_invalid_without_invoking_handler() {
     assert_eq!(
         status(&respond(
             &identity(true),
+            None,
             Some(&handler),
             message(id, None, Some(values))
         )),
@@ -287,10 +309,78 @@ fn encoded_envelope_over_payload_ceiling_is_invalid() {
     assert_eq!(
         status(&respond(
             &identity(true),
+            None,
             Some(&handler),
             message(id, Some(&value), None)
         )),
         "invalid"
     );
     assert!(handler.0.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn hosted_native_legacy_reply_uses_only_its_one_shot_waiter() {
+    use astrid_core::profile::{DeviceKeyId, device_sessions::DeviceSessions};
+    use astrid_events::{AstridEvent, EventBus, ipc::OnboardingFieldType};
+
+    let mut connection = identity(true);
+    let uid = PrincipalUid::from_bytes([9; 32]);
+    let device = DeviceKeyId::new("a".repeat(16)).unwrap();
+    connection.principal_uid = Some(uid);
+    connection.device_key_id = Some(device.as_str().into());
+    let sessions = DeviceSessions::default();
+    let session = sessions
+        .challenge(connection.principal.clone())
+        .unwrap()
+        .bind(device, None)
+        .unwrap();
+    let bus = EventBus::new_hosted();
+    let request_id = Uuid::new_v4();
+    let topic = Topic::elicit_response(request_id);
+    let mut observer = bus.subscribe_topic(topic.as_str());
+    let waiter = bus
+        .register_hosted_elicit(
+            request_id,
+            connection.principal.clone(),
+            uid,
+            OnboardingFieldType::Secret,
+        )
+        .unwrap();
+    let message = || {
+        IpcMessage::new(
+            topic.clone(),
+            IpcPayload::ElicitResponse {
+                request_id,
+                value: Some("fixture".into()),
+                values: None,
+            },
+            Uuid::new_v4(),
+        )
+    };
+
+    assert!(
+        super::super::publish_trusted_ingress(
+            &bus,
+            &connection,
+            connection.request_owner,
+            message(),
+            None,
+        )
+        .await
+        .is_err()
+    );
+    super::super::publish_trusted_ingress(
+        &bus,
+        &connection,
+        connection.request_owner,
+        message(),
+        Some(&session),
+    )
+    .await
+    .unwrap();
+    let AstridEvent::Ipc { message, .. } = waiter.recv().await.unwrap().into_parts().0 else {
+        panic!("expected exact authenticated reply");
+    };
+    assert_eq!(message.transport_principal_uid, Some(*uid.as_bytes()));
+    assert!(observer.try_recv().is_none());
 }

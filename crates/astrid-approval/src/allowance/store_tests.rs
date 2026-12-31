@@ -534,6 +534,52 @@ fn allowance_lookup_holds_retirement_guard_when_it_enters_the_map() {
 }
 
 #[test]
+fn concurrent_lookups_consume_one_session_allowance_once() {
+    let store = AllowanceStore::new();
+    let owner = alice();
+    let action = SensitiveAction::McpToolCall {
+        server: "scoped".to_owned(),
+        tool: "run".to_owned(),
+    };
+    let mut allowance = make_allowance_for(
+        owner.clone(),
+        AllowancePattern::ServerTools {
+            server: "scoped".to_owned(),
+        },
+        true,
+    );
+    allowance.max_uses = Some(1);
+    allowance.uses_remaining = Some(1);
+    let id = allowance.id.clone();
+    store
+        .add_allowance(allowance)
+        .expect("add one-use allowance");
+
+    let start = std::sync::Barrier::new(2);
+    let outcomes = std::thread::scope(|scope| {
+        let consume = || {
+            start.wait();
+            store.find_matching_and_consume(&owner, &action, None)
+        };
+        let first = scope.spawn(consume);
+        let second = scope.spawn(consume);
+        [
+            first.join().expect("first consumer finished"),
+            second.join().expect("second consumer finished"),
+        ]
+    });
+    let mut winners = outcomes.into_iter().flatten();
+    let winner = winners.next().expect("one consumer receives the grant");
+    assert!(
+        winners.next().is_none(),
+        "only one consumer receives the grant"
+    );
+    assert_eq!(winner.id, id);
+    assert_eq!(winner.uses_remaining, Some(1));
+    assert!(store.find_matching(&owner, &action, None).is_none());
+}
+
+#[test]
 fn retirement_fences_allowance_creation_and_authorization_until_finished() {
     let store = AllowanceStore::new();
     let action = SensitiveAction::McpToolCall {
@@ -602,4 +648,53 @@ fn test_store_debug() {
     let debug = format!("{store:?}");
     assert!(debug.contains("AllowanceStore"));
     assert!(debug.contains("count"));
+}
+
+#[test]
+fn retirement_restore_requires_both_unpoisoned_tables() {
+    fn poison<T>(lock: &RwLock<T>) {
+        let result = std::panic::catch_unwind(|| {
+            let _guard = lock.write().unwrap();
+            panic!("poison the private allowance table");
+        });
+        assert!(result.is_err());
+        assert!(lock.is_poisoned());
+    }
+
+    for (bad_fences, bad_grants) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut store = AllowanceStore::new();
+        for owner in [alice(), bob()] {
+            store
+                .add_allowance(make_allowance_for(
+                    owner,
+                    AllowancePattern::ServerTools {
+                        server: "fs".into(),
+                    },
+                    true,
+                ))
+                .unwrap();
+        }
+        if bad_fences {
+            poison(&store.retiring_principals);
+        }
+        if bad_grants {
+            poison(&store.allowances);
+        }
+        let mut capabilities = HashSet::new();
+        let receipt = retirement::restore_capability(&mut capabilities, alice());
+        let result = store.restore_principal_retirement(receipt);
+        let restored = !bad_fences && !bad_grants;
+        assert_eq!(result.is_ok(), restored);
+        if let Err(error) = result {
+            assert!(matches!(error, ApprovalError::Storage(_)));
+        }
+        let fences = store
+            .retiring_principals
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(fences.contains(&alice()), restored);
+        assert!(!fences.contains(&bob()));
+        assert_eq!(store.count_for(&alice()), usize::from(!restored));
+        assert_eq!(store.count_for(&bob()), 1);
+    }
 }

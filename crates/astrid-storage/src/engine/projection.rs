@@ -549,6 +549,17 @@ pub trait PrincipalProjectionEngine<P>: Send + Sync {
         transaction: RootTransaction<P>,
     ) -> Result<CommitOutcome, PrincipalProjectionError>;
 
+    /// Publish a root and retain its original journal offset when available.
+    ///
+    /// # Errors
+    /// Returns the same model or engine failure as [`Self::commit_root`].
+    fn commit_root_with_journal_offset(
+        &self,
+        transaction: RootTransaction<P>,
+    ) -> Result<(CommitOutcome, Option<u64>), PrincipalProjectionError> {
+        self.commit_root(transaction).map(|outcome| (outcome, None))
+    }
+
     /// Publish a root while reporting privileged operator phase measurements.
     ///
     /// Engines without finer instrumentation report the complete call as
@@ -777,6 +788,14 @@ where
         transaction: RootTransaction<P>,
     ) -> Result<CommitOutcome, PrincipalProjectionError> {
         self.commit(transaction).map_err(map_durable)
+    }
+
+    fn commit_root_with_journal_offset(
+        &self,
+        transaction: RootTransaction<P>,
+    ) -> Result<(CommitOutcome, Option<u64>), PrincipalProjectionError> {
+        self.commit_with_journal_offset(transaction)
+            .map_err(map_durable)
     }
 
     fn commit_root_observed(

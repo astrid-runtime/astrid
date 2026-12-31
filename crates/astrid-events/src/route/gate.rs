@@ -1,17 +1,18 @@
 //! Shared publication gate for staged routed subscriptions.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use astrid_types::Topic;
 use astrid_types::ipc::{RequestOwnerId, ResponseTicket};
 use uuid::Uuid;
 
-#[repr(u8)]
-enum AdmissionState {
-    Staged,
-    Published,
-    Retired,
+mod state;
+
+impl std::fmt::Debug for state::GateState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.observe().fmt(f)
+    }
 }
 
 /// Admission gate shared by every routed subscription owned by one runtime.
@@ -22,7 +23,7 @@ enum AdmissionState {
 /// backlog (closed routes reject events during matching and enqueue).
 #[derive(Clone, Debug)]
 pub struct RouteAdmissionGate {
-    state: Arc<AtomicU8>,
+    state: Arc<state::GateState>,
     response_live: Arc<AtomicBool>,
     commit: Arc<parking_lot::Mutex<()>>,
     retired: Arc<tokio::sync::Notify>,
@@ -39,7 +40,7 @@ impl RouteAdmissionGate {
     #[must_use]
     pub fn published() -> Self {
         Self {
-            state: Arc::new(AtomicU8::new(AdmissionState::Published as u8)),
+            state: Arc::new(state::GateState::new(true)),
             response_live: Arc::new(AtomicBool::new(true)),
             commit: Arc::new(parking_lot::Mutex::new(())),
             retired: Arc::new(tokio::sync::Notify::new()),
@@ -50,7 +51,7 @@ impl RouteAdmissionGate {
     #[must_use]
     pub fn staged() -> Self {
         Self {
-            state: Arc::new(AtomicU8::new(AdmissionState::Staged as u8)),
+            state: Arc::new(state::GateState::new(false)),
             response_live: Arc::new(AtomicBool::new(false)),
             commit: Arc::new(parking_lot::Mutex::new(())),
             retired: Arc::new(tokio::sync::Notify::new()),
@@ -60,9 +61,8 @@ impl RouteAdmissionGate {
     /// Atomically admit future matching events on every route sharing this gate.
     pub fn publish(&self) {
         let _guard = self.commit.lock();
-        if self.state.load(Ordering::Acquire) != AdmissionState::Retired as u8 {
-            self.state
-                .store(AdmissionState::Published as u8, Ordering::Release);
+        self.state.publish();
+        if state::admits(self.state.observe()) {
             self.response_live.store(true, Ordering::Release);
         }
     }
@@ -71,15 +71,19 @@ impl RouteAdmissionGate {
     pub fn retire(&self) {
         let _guard = self.commit.lock();
         self.response_live.store(false, Ordering::Release);
-        self.state
-            .store(AdmissionState::Retired as u8, Ordering::Release);
+        self.state.retire();
         self.retired.notify_waiters();
     }
 
     /// Whether this runtime's routes currently admit external events.
     #[must_use]
     pub fn is_published(&self) -> bool {
-        self.state.load(Ordering::Acquire) == AdmissionState::Published as u8
+        state::admits(self.state.observe())
+    }
+
+    /// Linearize delivery after extracting the payload from its private queue.
+    pub(super) fn release<T>(&self, pending: T) -> Option<T> {
+        state::release(self.state.observe(), pending)
     }
 
     /// Mint host-only reply authority for this exact live runtime generation.
@@ -111,7 +115,7 @@ impl RouteAdmissionGate {
             let notified = self.retired.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            if self.state.load(Ordering::Acquire) == AdmissionState::Retired as u8 {
+            if self.state.observe() == state::RETIRED {
                 return;
             }
             notified.await;
@@ -123,8 +127,12 @@ impl RouteAdmissionGate {
     #[must_use]
     pub fn commit_guard(&self) -> Option<RouteCommitGuard> {
         let guard = self.commit.lock_arc();
-        self.is_published()
-            .then_some(RouteCommitGuard { _guard: guard })
+        state::release(self.state.observe(), RouteCommitGuard { _guard: guard })
+    }
+    /// Acquire the route generation for a short queue commit without waiting.
+    pub(crate) fn try_commit_guard(&self) -> Option<RouteCommitGuard> {
+        let guard = self.commit.try_lock_arc()?;
+        state::release(self.state.observe(), RouteCommitGuard { _guard: guard })
     }
 }
 
@@ -160,6 +168,30 @@ mod tests {
         gate.publish();
         assert!(!gate.is_published(), "a retired generation cannot reopen");
         gate.wait_until_retired().await;
+    }
+
+    #[test]
+    fn retirement_is_terminal_across_clones_while_a_new_generation_can_publish() {
+        let old = RouteAdmissionGate::staged();
+        let publisher = old.clone();
+        let retiree = old.clone();
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                start.wait();
+                publisher.publish();
+            });
+            start.wait();
+            retiree.retire();
+        });
+
+        // Exercise a late publication through a clone regardless of which thread won.
+        publisher.publish();
+        let replacement = RouteAdmissionGate::staged();
+        replacement.publish();
+        assert!(replacement.commit_guard().is_some());
+        assert!(old.commit_guard().is_none());
+        assert!(publisher.release(17).is_none());
     }
 
     #[test]
@@ -199,8 +231,43 @@ mod tests {
             .response_ticket(topic.clone(), "alice".into(), owner, source, 7)
             .unwrap();
         assert!(ticket.authorizes(&topic, "alice", Some(owner), source, Some(7)));
+        assert!(crate::ipc::ticket_authorizes(
+            &ticket,
+            &topic,
+            "alice",
+            Some(owner),
+            source,
+            Some(7),
+        ));
+        assert!(crate::ipc::ticket_matches_frame(
+            &ticket,
+            &topic,
+            "alice",
+            Some(owner),
+            source,
+        ));
+        assert!(!crate::ipc::ticket_authorizes(
+            &ticket,
+            &topic,
+            "alice",
+            Some(owner),
+            source,
+            Some(8),
+        ));
         gate.retire();
         assert!(!ticket.is_live());
+        assert!(!crate::ipc::ticket_matches_frame(
+            &ticket,
+            &topic,
+            "alice",
+            Some(owner),
+            source,
+        ));
+        gate.publish();
+        assert!(
+            !ticket.is_live(),
+            "retired generation cannot revive its ticket"
+        );
 
         let gate = RouteAdmissionGate::published();
         let ticket = gate

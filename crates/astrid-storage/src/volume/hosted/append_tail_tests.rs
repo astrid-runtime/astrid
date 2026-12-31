@@ -225,10 +225,10 @@ fn preflight_overflow_failed_footer_restore_resyncs_checksummed_footer() {
             0,
             u64::MAX,
             &mut &[][..],
-            |file, _last_commit_offset, durable_len, _sequence| {
+            |file, boundary| {
                 // Same first effect as recover::write_footer: strip to durable_len,
                 // then fail before footer bytes are rewritten.
-                file.set_len(durable_len)?;
+                file.set_len(boundary.end)?;
                 Err(io::Error::other("injected footer restore write failure"))
             },
         )

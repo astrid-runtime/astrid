@@ -118,6 +118,37 @@ where
     })
 }
 
+/// Supply an owned slot to a future that may transfer it to a native worker.
+pub(crate) fn bounded_block_on_cancellable_owned<F, Fut, T>(
+    handle: &tokio::runtime::Handle,
+    semaphore: &Arc<Semaphore>,
+    cancel: &CancellationToken,
+    work: F,
+) -> Option<T>
+where
+    F: FnOnce(OwnedSemaphorePermit) -> Fut,
+    Fut: Future<Output = T>,
+{
+    if cancel.is_cancelled() {
+        return None;
+    }
+    tokio::task::block_in_place(|| {
+        handle.block_on(async {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => None,
+                result = async {
+                    let permit = Arc::clone(semaphore)
+                        .acquire_owned()
+                        .await
+                        .expect(HOST_SEMAPHORE_CLOSED);
+                    work(permit).await
+                } => Some(result),
+            }
+        })
+    })
+}
+
 const HOST_SEMAPHORE_CLOSED: &str = "host semaphore closed: capsule HostState was dropped";
 
 /// A blocking-concurrency slot taken before a device session is bound.

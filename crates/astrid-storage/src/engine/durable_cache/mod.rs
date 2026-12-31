@@ -19,6 +19,8 @@ mod access;
 mod clear;
 mod policy;
 mod principals;
+mod resident;
+mod trim;
 
 use principals::CachedPrincipals;
 
@@ -27,12 +29,7 @@ pub use policy::{
     ObjectCacheStats, PrincipalObjectCacheBudget,
 };
 
-struct CachedObject<P: Ord> {
-    record: Arc<ObjectRecord>,
-    weight: u64,
-    last_access: u64,
-    principals: CachedPrincipals<P>,
-}
+type CachedObject<P> = resident::CachedObject<CachedPrincipals<P>>;
 
 struct CachedProjection {
     value: Arc<dyn Any + Send + Sync>,
@@ -45,17 +42,7 @@ struct CacheAdmission {
     principal: ObjectCacheCapacity,
 }
 
-struct PrincipalEntry {
-    last_access: u64,
-    projections: BTreeMap<ProjectionCacheKey, CachedProjection>,
-}
-
-#[derive(Default)]
-struct PrincipalPartition {
-    entries: BTreeMap<ObjectId, PrincipalEntry>,
-    lru: BTreeSet<(u64, ObjectId)>,
-    charged_bytes: u64,
-}
+type PrincipalPartition = resident::Partition<BTreeMap<ProjectionCacheKey, CachedProjection>>;
 
 struct CacheState<P: Ord> {
     entries: BTreeMap<ObjectId, CachedObject<P>>,
@@ -83,7 +70,7 @@ impl<P: Ord> Default for CacheState<P> {
         Self {
             entries: BTreeMap::new(),
             lru: BTreeSet::new(),
-            principals: BTreeMap::new(),
+            principals: resident::empty_partitions(),
             resident_record_bytes: 0,
             resident_association_bytes: 0,
             resident_associations: 0,
@@ -140,34 +127,64 @@ where
                 .accepts(payload_bytes)
     }
 
+    fn prepare_reserved_state(
+        &self,
+        principal: &P,
+        reserved: (ObjectCacheCapacity, ObjectCacheCapacity),
+    ) -> (
+        parking_lot::MutexGuard<'_, CacheState<P>>,
+        ObjectCacheCapacity,
+        ObjectCacheCapacity,
+    ) {
+        policy::prepare_capacity(
+            self.state.lock(),
+            principal,
+            reserved,
+            || self.controller.capacity(),
+            |owner| self.principal_budget.capacity(owner),
+            |mut state, capacity| {
+                state.trim_global(capacity);
+                state
+            },
+            |mut state, owner, capacity| {
+                state.trim_principal(owner, capacity);
+                state
+            },
+        )
+    }
+
     pub(super) fn get(&self, principal: &P, object: ObjectId) -> Option<Arc<ObjectRecord>> {
         let _accounting = self.accounting.lock();
-        let (global_required, principal_required) = {
-            let state = self.state.lock();
-            let weight = state.entries.get(&object).map_or(0, |entry| entry.weight);
-            if weight == 0 || state.is_attached(principal, object) {
-                (state.resident_bytes(), state.principal_charge(principal))
-            } else {
-                (
-                    state
-                        .resident_bytes()
-                        .saturating_add(association_weight::<P>()),
-                    state.principal_charge(principal).saturating_add(weight),
+        let (global_required, principal_required) = policy::sample_required(
+            self.state.lock(),
+            principal,
+            object,
+            |state, owner, object| {
+                let weight = state.entries.get(&object).map_or(0, |entry| entry.weight);
+                let (global_delta, principal_delta) =
+                    if weight == 0 || state.is_attached(owner, object) {
+                        (0, 0)
+                    } else {
+                        (association_weight::<P>(), weight)
+                    };
+                policy::required_charge(
+                    state.resident_bytes(),
+                    state.principal_charge(owner),
+                    0,
+                    global_delta,
+                    principal_delta,
                 )
-            }
-        };
-        let global_capacity = self.controller.ensure_capacity(global_required);
-        let principal_capacity = if global_capacity == ObjectCacheCapacity::Disabled {
-            ObjectCacheCapacity::Disabled
-        } else {
-            self.principal_budget
-                .ensure_capacity(principal, principal_required)
-        };
-        let mut state = self.state.lock();
-        let global_capacity = global_capacity.min(self.controller.capacity());
-        let principal_capacity = principal_capacity.min(self.principal_budget.capacity(principal));
-        state.trim_global(global_capacity);
-        state.trim_principal(principal, principal_capacity);
+            },
+        );
+        let (global_capacity, principal_capacity) = policy::reserve_capacity(
+            principal,
+            global_required,
+            principal_required,
+            |required| self.controller.ensure_capacity(required),
+            |owner, required| self.principal_budget.ensure_capacity(owner, required),
+        );
+        let (mut state, global_capacity, principal_capacity) =
+            self.prepare_reserved_state(principal, (global_capacity, principal_capacity));
         let result = 'cache: {
             if global_capacity == ObjectCacheCapacity::Disabled
                 || principal_capacity == ObjectCacheCapacity::Disabled
@@ -219,44 +236,54 @@ where
         object: ObjectId,
         record: ObjectRecord,
     ) -> Arc<ObjectRecord> {
+        self.insert_shared(principal, object, &Arc::new(record))
+    }
+
+    pub(super) fn insert_shared(
+        &self,
+        principal: &P,
+        object: ObjectId,
+        record: &Arc<ObjectRecord>,
+    ) -> Arc<ObjectRecord> {
         let _accounting = self.accounting.lock();
-        let record = Arc::new(record);
-        let weight = cache_weight(&record);
+        let weight = cache_weight(record);
         let association_weight = association_weight::<P>();
         let initial_weight = weight.saturating_add(association_weight);
-        let (global_required, principal_required) = {
-            let state = self.state.lock();
-            if state.entries.contains_key(&object) {
-                if state.is_attached(principal, object) {
-                    (state.resident_bytes(), state.principal_charge(principal))
+        let (global_required, principal_required) = policy::sample_required(
+            self.state.lock(),
+            principal,
+            object,
+            |state, owner, object| {
+                let (global_delta, principal_delta) = if state.entries.contains_key(&object) {
+                    if state.is_attached(owner, object) {
+                        (0, 0)
+                    } else {
+                        (association_weight, weight)
+                    }
                 } else {
-                    (
-                        state.resident_bytes().saturating_add(association_weight),
-                        state.principal_charge(principal).saturating_add(weight),
-                    )
-                }
-            } else {
-                (
-                    state.resident_bytes().saturating_add(initial_weight),
-                    state.principal_charge(principal).saturating_add(weight),
+                    (initial_weight, weight)
+                };
+                policy::required_charge(
+                    state.resident_bytes(),
+                    state.principal_charge(owner),
+                    0,
+                    global_delta,
+                    principal_delta,
                 )
-            }
-        };
-        let global_capacity = self.controller.ensure_capacity(global_required);
-        let principal_capacity = if global_capacity == ObjectCacheCapacity::Disabled {
-            ObjectCacheCapacity::Disabled
-        } else {
-            self.principal_budget
-                .ensure_capacity(principal, principal_required)
-        };
-        let mut state = self.state.lock();
-        let global_capacity = global_capacity.min(self.controller.capacity());
-        let principal_capacity = principal_capacity.min(self.principal_budget.capacity(principal));
-        state.trim_global(global_capacity);
-        state.trim_principal(principal, principal_capacity);
+            },
+        );
+        let (global_capacity, principal_capacity) = policy::reserve_capacity(
+            principal,
+            global_required,
+            principal_required,
+            |required| self.controller.ensure_capacity(required),
+            |owner, required| self.principal_budget.ensure_capacity(owner, required),
+        );
+        let (mut state, global_capacity, principal_capacity) =
+            self.prepare_reserved_state(principal, (global_capacity, principal_capacity));
         let result = 'cache: {
             if !global_capacity.accepts(initial_weight) || !principal_capacity.accepts(weight) {
-                break 'cache Arc::clone(&record);
+                break 'cache Arc::clone(record);
             }
 
             if state.entries.contains_key(&object) {
@@ -270,12 +297,10 @@ where
                     if !state.can_fit_global(association_weight, global_capacity)
                         || !state.attach_principal(principal, object, weight, principal_capacity)
                     {
-                        break 'cache Arc::clone(&record);
+                        break 'cache Arc::clone(record);
                     }
                 }
-                break 'cache state
-                    .touch(principal, object)
-                    .unwrap_or_else(|| Arc::clone(&record));
+                break 'cache resident::reuse_or_fetched(state.touch(principal, object), record);
             }
 
             state.evict_principal_until_fits(principal, weight, principal_capacity);
@@ -283,11 +308,11 @@ where
             if !state.can_fit_principal(principal, weight, principal_capacity)
                 || !state.can_fit_global(initial_weight, global_capacity)
             {
-                break 'cache Arc::clone(&record);
+                break 'cache Arc::clone(record);
             }
 
-            state.admit_record(principal, object, Arc::clone(&record), weight);
-            Arc::clone(&record)
+            state.admit_record(principal, object, Arc::clone(record), weight);
+            Arc::clone(record)
         };
         let resident = state.resident_bytes();
         let charged = state.principal_charge(principal);
@@ -344,22 +369,14 @@ where
             state.projection_misses = state.projection_misses.saturating_add(1);
             return None;
         }
-        let value = state
-            .principals
-            .get(principal)
-            .and_then(|partition| partition.entries.get(&object))
-            .and_then(|entry| entry.projections.get(&key))
-            .map(|entry| Arc::clone(&entry.value));
-        let Some(value) = value else {
+        let Some(entry) = resident::projections(&state.principals, principal, object)
+            .and_then(|projections| resident::projection_at(projections, &key))
+        else {
             state.projection_misses = state.projection_misses.saturating_add(1);
             return None;
         };
-        let weight = state
-            .principals
-            .get(principal)
-            .and_then(|partition| partition.entries.get(&object))
-            .and_then(|entry| entry.projections.get(&key))
-            .map_or(0, |entry| entry.weight);
+        let value = Arc::clone(&entry.value);
+        let weight = entry.weight;
         if state.touch(principal, object).is_none() {
             state.projection_misses = state.projection_misses.saturating_add(1);
             return None;
@@ -378,37 +395,35 @@ where
         let _accounting = self.accounting.lock();
         let (value, payload_weight) = value.into_parts();
         let weight = projection_cache_weight(payload_weight);
-        let (global_required, principal_required) = {
-            let state = self.state.lock();
-            let replaced = state
-                .principals
-                .get(principal)
-                .and_then(|partition| partition.entries.get(&object))
-                .and_then(|entry| entry.projections.get(&key))
-                .map_or(0, |entry| entry.weight);
-            (
-                state
-                    .resident_bytes()
-                    .saturating_sub(replaced)
-                    .saturating_add(weight),
-                state
-                    .principal_charge(principal)
-                    .saturating_sub(replaced)
-                    .saturating_add(weight),
-            )
-        };
-        let global_capacity = self.controller.ensure_capacity(global_required);
-        let principal_capacity = if global_capacity == ObjectCacheCapacity::Disabled {
-            ObjectCacheCapacity::Disabled
-        } else {
-            self.principal_budget
-                .ensure_capacity(principal, principal_required)
-        };
-        let mut state = self.state.lock();
-        let global_capacity = global_capacity.min(self.controller.capacity());
-        let principal_capacity = principal_capacity.min(self.principal_budget.capacity(principal));
-        state.trim_global(global_capacity);
-        state.trim_principal(principal, principal_capacity);
+        let (global_required, principal_required) = policy::sample_required(
+            self.state.lock(),
+            principal,
+            (object, &key),
+            |state, owner, (object, key)| {
+                let replaced = state
+                    .principals
+                    .get(owner)
+                    .and_then(|partition| partition.entries.get(&object))
+                    .and_then(|entry| entry.projections.get(key))
+                    .map_or(0, |entry| entry.weight);
+                policy::required_charge(
+                    state.resident_bytes(),
+                    state.principal_charge(owner),
+                    replaced,
+                    weight,
+                    weight,
+                )
+            },
+        );
+        let (global_capacity, principal_capacity) = policy::reserve_capacity(
+            principal,
+            global_required,
+            principal_required,
+            |required| self.controller.ensure_capacity(required),
+            |owner, required| self.principal_budget.ensure_capacity(owner, required),
+        );
+        let (mut state, global_capacity, principal_capacity) =
+            self.prepare_reserved_state(principal, (global_capacity, principal_capacity));
         let retained = state.insert_projection(
             principal,
             object,
@@ -581,15 +596,17 @@ where
             return false;
         }
 
-        let Some(partition) = self.principals.get_mut(principal) else {
+        let Some(partition) = resident::partition(&mut self.principals, principal) else {
             return false;
         };
-        let Some(entry) = partition.entries.get_mut(&object) else {
+        let Ok(replaced) = resident::replace_attached_projection(
+            partition,
+            object,
+            key,
+            CachedProjection { value, weight },
+        ) else {
             return false;
         };
-        let replaced = entry
-            .projections
-            .insert(key, CachedProjection { value, weight });
         partition.charged_bytes = partition
             .charged_bytes
             .saturating_sub(replaced_weight)
@@ -617,7 +634,7 @@ where
             .principals
             .get_mut(principal)
             .and_then(|partition| partition.entries.get_mut(&object))
-            .and_then(|entry| entry.projections.remove(&key));
+            .and_then(|entry| resident::remove_projection_key(&mut entry.projections, &key));
         let Some(removed) = removed else {
             return false;
         };
@@ -653,24 +670,27 @@ where
             return false;
         }
         let principal_key = self.principal_key(principal);
-        let Some(physical) = self.entries.get_mut(&object) else {
+        let Some((tick, members)) = resident::membership_mut(&mut self.entries, object) else {
             return false;
         };
-        let membership = Arc::clone(&principal_key);
-        let partition = self.principals.entry(principal_key).or_default();
-        partition.charged_bytes = partition.charged_bytes.saturating_add(weight);
-        partition.entries.insert(
+        resident::attach(
+            principal_key,
             object,
-            PrincipalEntry {
-                last_access: physical.last_access,
-                projections: BTreeMap::new(),
+            weight,
+            tick,
+            BTreeMap::new(),
+            |principal, object, weight, tick, projections| {
+                let partition = self.principals.entry(principal).or_default();
+                resident::charge_attachment(partition, object, weight, tick, projections);
             },
+            |principal| members.insert(principal),
         );
-        physical.principals.insert(membership);
-        self.resident_association_bytes = self
-            .resident_association_bytes
-            .saturating_add(association_weight::<P>());
-        self.resident_associations = self.resident_associations.saturating_add(1);
+        (self.resident_association_bytes, self.resident_associations) =
+            resident::charge_association(
+                self.resident_association_bytes,
+                self.resident_associations,
+                association_weight::<P>(),
+            );
         true
     }
 
@@ -679,19 +699,11 @@ where
             .principals
             .get(principal)
             .map_or(0, |partition| partition.charged_bytes);
-        capacity.limit().is_none_or(|limit| {
-            charged
-                .checked_add(weight)
-                .is_some_and(|total| total <= limit)
-        })
+        resident::fits_charge(charged, weight, capacity.limit())
     }
 
     fn can_fit_global(&self, weight: u64, capacity: ObjectCacheCapacity) -> bool {
-        capacity.limit().is_none_or(|limit| {
-            self.resident_bytes()
-                .checked_add(weight)
-                .is_some_and(|total| total <= limit)
-        })
+        resident::fits_charge(self.resident_bytes(), weight, capacity.limit())
     }
 
     fn can_fit_principal_with_credit(
@@ -755,11 +767,7 @@ where
     ) {
         while !self.can_fit_principal_with_credit(principal, weight, credit, capacity) {
             let victim = self.principals.get(principal).and_then(|partition| {
-                partition
-                    .lru
-                    .iter()
-                    .find(|(_, object)| *object != protected)
-                    .map(|(_, object)| *object)
+                resident::unprotected_victim(&partition.lru, Some(protected))
             });
             let Some(victim) = victim else {
                 break;
@@ -800,11 +808,7 @@ where
         protected: Option<ObjectId>,
     ) {
         while !self.can_fit_global(weight, capacity) {
-            let victim = self
-                .lru
-                .iter()
-                .find(|(_, object)| Some(*object) != protected)
-                .map(|(_, object)| *object);
+            let victim = resident::unprotected_victim(&self.lru, protected);
             let Some(victim) = victim else {
                 break;
             };
@@ -820,11 +824,7 @@ where
         protected: ObjectId,
     ) {
         while !self.can_fit_global_with_credit(weight, credit, capacity) {
-            let victim = self
-                .lru
-                .iter()
-                .find(|(_, object)| *object != protected)
-                .map(|(_, object)| *object);
+            let victim = resident::unprotected_victim(&self.lru, Some(protected));
             let Some(victim) = victim else {
                 break;
             };
@@ -833,16 +833,22 @@ where
     }
 
     fn trim_global(&mut self, capacity: ObjectCacheCapacity) {
-        while capacity
-            .limit()
-            .is_some_and(|limit| self.resident_bytes() > limit)
-        {
-            let victim = self.lru.first().map(|(_, object)| *object);
-            let Some(victim) = victim else {
-                break;
-            };
-            self.remove_physical(victim);
-        }
+        policy::trim_resident(
+            self,
+            capacity,
+            |state| state.resident_bytes(),
+            |state| {
+                let Some((victim, entry)) = trim::take_victim(&mut state.entries, &mut state.lru)
+                else {
+                    return (state, false);
+                };
+                state.release_physical(victim, entry);
+                (state, true)
+            },
+            vstd::prelude::Ghost::assume_new(),
+            vstd::prelude::Ghost::assume_new(),
+            vstd::prelude::Ghost::assume_new(),
+        );
     }
 
     fn detach_principal(&mut self, principal: &P, object: ObjectId) {
@@ -850,25 +856,62 @@ where
         let Some(weight) = weight else {
             return;
         };
+        self.release_member(principal, object, weight);
+        let remove_physical =
+            resident::membership_mut(&mut self.entries, object).is_some_and(|(_, members)| {
+                members.remove(principal);
+                members.is_empty()
+            });
+        if remove_physical {
+            self.remove_physical(object);
+        }
+    }
+
+    fn remove_physical(&mut self, object: ObjectId) {
+        let Some(entry) = trim::remove_indexed(&mut self.entries, &mut self.lru, object) else {
+            return;
+        };
+        self.release_physical(object, entry);
+    }
+
+    fn release_physical(&mut self, object: ObjectId, entry: CachedObject<P>) {
+        let release = |state, principal: &P| {
+            Self::release_evicted_member(state, principal, object, entry.weight)
+        };
+        match entry.principals {
+            CachedPrincipals::Inline(members) => resident::release_inline_members(
+                &members,
+                &mut *self,
+                release,
+                vstd::prelude::Ghost::assume_new(),
+            ),
+            CachedPrincipals::Shared(members) => resident::release_shared_members(
+                &members,
+                &mut *self,
+                release,
+                vstd::prelude::Ghost::assume_new(),
+            ),
+        };
+        self.resident_record_bytes = trim::debit_record(self.resident_record_bytes, entry.weight);
+        self.evictions = self.evictions.saturating_add(1);
+    }
+
+    fn release_evicted_member<'a>(
+        state: &'a mut Self,
+        principal: &P,
+        object: ObjectId,
+        weight: u64,
+    ) -> &'a mut Self {
+        state.release_member(principal, object, weight);
+        state
+    }
+
+    fn release_member(&mut self, principal: &P, object: ObjectId, weight: u64) {
         if let Some(partition) = self.principals.get_mut(principal)
-            && let Some(entry) = partition.entries.remove(&object)
+            && let Some((projection, projection_count)) =
+                resident::release_attachment(partition, object, weight, projection_charge)
         {
-            let projection = projection_weight(&entry);
-            partition.lru.remove(&(entry.last_access, object));
-            partition.charged_bytes = partition
-                .charged_bytes
-                .saturating_sub(weight)
-                .saturating_sub(projection);
-            self.resident_association_bytes = self
-                .resident_association_bytes
-                .saturating_sub(association_weight::<P>());
-            self.resident_associations = self.resident_associations.saturating_sub(1);
-            self.resident_projection_bytes =
-                self.resident_projection_bytes.saturating_sub(projection);
-            let projection_count = u64::try_from(entry.projections.len()).unwrap_or(u64::MAX);
-            self.resident_projection_entries = self
-                .resident_projection_entries
-                .saturating_sub(projection_count);
+            self.release_association(projection, projection_count);
             self.projection_evictions = self.projection_evictions.saturating_add(projection_count);
         }
         if self
@@ -878,61 +921,31 @@ where
         {
             self.principals.remove(principal);
         }
-        let remove_physical = self.entries.get_mut(&object).is_some_and(|entry| {
-            entry.principals.remove(principal);
-            entry.principals.is_empty()
-        });
-        if remove_physical {
-            self.remove_physical(object);
-        }
     }
 
-    fn remove_physical(&mut self, object: ObjectId) {
-        let Some(entry) = self.entries.remove(&object) else {
-            return;
-        };
-        self.lru.remove(&(entry.last_access, object));
-        for membership in entry.principals.into_iter() {
-            let principal = membership.as_ref();
-            if let Some(partition) = self.principals.get_mut(principal)
-                && let Some(principal_entry) = partition.entries.remove(&object)
-            {
-                let projection = projection_weight(&principal_entry);
-                partition.lru.remove(&(principal_entry.last_access, object));
-                partition.charged_bytes = partition
-                    .charged_bytes
-                    .saturating_sub(entry.weight)
-                    .saturating_sub(projection);
-                self.resident_association_bytes = self
-                    .resident_association_bytes
-                    .saturating_sub(association_weight::<P>());
-                self.resident_associations = self.resident_associations.saturating_sub(1);
-                self.resident_projection_bytes =
-                    self.resident_projection_bytes.saturating_sub(projection);
-                let projection_count =
-                    u64::try_from(principal_entry.projections.len()).unwrap_or(u64::MAX);
-                self.resident_projection_entries = self
-                    .resident_projection_entries
-                    .saturating_sub(projection_count);
-                self.projection_evictions =
-                    self.projection_evictions.saturating_add(projection_count);
-            }
-            if self
-                .principals
-                .get(principal)
-                .is_some_and(|partition| partition.entries.is_empty())
-            {
-                self.principals.remove(principal);
-            }
-        }
-        self.resident_record_bytes = self.resident_record_bytes.saturating_sub(entry.weight);
-        self.evictions = self.evictions.saturating_add(1);
+    fn release_association(&mut self, projection: u64, projection_count: u64) {
+        (
+            self.resident_association_bytes,
+            self.resident_associations,
+            self.resident_projection_bytes,
+            self.resident_projection_entries,
+        ) = resident::release_association(
+            self.resident_association_bytes,
+            self.resident_associations,
+            self.resident_projection_bytes,
+            self.resident_projection_entries,
+            association_weight::<P>(),
+            projection,
+            projection_count,
+        );
     }
 
     fn resident_bytes(&self) -> u64 {
-        self.resident_record_bytes
-            .saturating_add(self.resident_association_bytes)
-            .saturating_add(self.resident_projection_bytes)
+        resident::resident_bytes(
+            self.resident_record_bytes,
+            self.resident_association_bytes,
+            self.resident_projection_bytes,
+        )
     }
 }
 
@@ -962,10 +975,11 @@ fn association_weight<P>() -> u64 {
     .unwrap_or(u64::MAX)
 }
 
-fn projection_weight(entry: &PrincipalEntry) -> u64 {
-    entry.projections.values().fold(0_u64, |total, projection| {
-        total.saturating_add(projection.weight)
-    })
+fn projection_charge(projections: &BTreeMap<ProjectionCacheKey, CachedProjection>) -> (u64, u64) {
+    (
+        resident::projection_bytes(projections, |projection| projection.weight),
+        u64::try_from(projections.len()).unwrap_or(u64::MAX),
+    )
 }
 
 fn projection_cache_weight(payload: u64) -> u64 {

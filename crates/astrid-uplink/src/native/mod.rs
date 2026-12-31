@@ -3,32 +3,46 @@
 //! This is the baseline control-plane transport. Distributions may add
 //! frontends, but daemon boot and the `astrid` CLI do not depend on one.
 
+mod delivery_queue;
 mod egress;
 mod framing;
+#[cfg(all(test, unix))]
+mod grant_reply_tests;
 mod handshake;
 mod input;
+mod lifecycle;
+mod output;
 pub mod private_elicit;
 mod readiness;
+mod recipient;
 #[cfg(all(test, unix))]
 mod recovery_tests;
 #[cfg(all(test, unix))]
 mod rejection_tests;
+mod reply_claim;
 mod routing;
 #[cfg(all(test, unix))]
 mod tests;
+mod topic_policy;
+mod transport_identity;
 mod turn_correlation;
+mod write_authority;
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use astrid_core::dirs::AstridHome;
 use astrid_core::kernel_api::{KernelRequest, KernelResponse};
-use astrid_core::local_transport::{self, LocalListener, LocalStream, LocalWriteHalf};
-use astrid_core::profile::device_sessions::DeviceSessions;
+#[cfg(all(test, unix))]
+use astrid_core::local_transport::LocalWriteHalf;
+use astrid_core::local_transport::{self, LocalListener, LocalStream};
+use astrid_core::profile::device_sessions::{DeviceSession, DeviceSessions};
 use astrid_core::session_token::SessionToken;
 use astrid_events::{AstridEvent, ClientLifecyclePublisher, EventBus, EventMetadata};
 use astrid_types::Topic;
 use astrid_types::ipc::{IpcMessage, IpcPayload, MessageOrigin};
+use tokio::io::AsyncWrite;
+#[cfg(all(test, unix))]
 use tokio::io::AsyncWriteExt;
 
 use framing::FramedReader;
@@ -36,7 +50,16 @@ use handshake::AuthenticatedIdentity;
 #[cfg(all(test, unix))]
 use input::input_chat_session;
 use input::{PendingInput, complete_pending, handle_connection_input, wait_pending};
+#[cfg(feature = "test-support")]
+pub(crate) use lifecycle::publish_lifecycle;
+#[cfg(all(test, unix))]
+use lifecycle::test_lifecycle_parts;
+use lifecycle::{ConnectedClient, LifecycleBus};
+#[cfg(all(test, unix))]
+use output::forward_outbound;
+use output::{drain_outbound_on_shutdown, forward_connection_egress};
 use readiness::ConnectionServices;
+use write_authority::NativeDeliveryBinding;
 
 const MAX_PENDING_HANDSHAKES: usize = 8;
 const MAX_ESTABLISHED_CONNECTIONS: usize = 128;
@@ -53,16 +76,45 @@ const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 // Native cancellation must release a turn even if a live consumer has stopped
 // draining. This bounds best-effort forwarding, not ordinary input admission.
 const CANCEL_FORWARD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
-const EVENT_SOURCE: &str = "native_local_uplink";
+const EVENT_SOURCE: &str = astrid_events::ipc::NATIVE_UPLINK_SOURCE;
+
+pub use write_authority::{
+    AuditWriteScope, CheckedDeviceWriteScope, DeviceWriteScope, PrincipalAuthority,
+    PrincipalBindingProbe, PrincipalWriteScope, WriteScopeOutcome,
+};
 
 struct ReservedResponse {
     topic: String,
 }
 
-struct ConnectionAdmission {
+struct ConnectionAdmission<'a> {
+    device_session: Option<&'a DeviceSession>,
     _permit: tokio::sync::OwnedSemaphorePermit,
     initial_message: Option<IpcMessage>,
     reserved_response: Option<ReservedResponse>,
+}
+
+impl<'a> ConnectionAdmission<'a> {
+    fn take_initial_input<'b>(
+        &mut self,
+        event_bus: &'b EventBus,
+        identity: &'b AuthenticatedIdentity,
+        receiver: &'b egress::Subscription,
+    ) -> Option<PendingInput<'b>>
+    where
+        'a: 'b,
+    {
+        self.initial_message.take().map(|message| {
+            PendingInput::with_device_session(
+                event_bus,
+                identity,
+                receiver,
+                message,
+                None,
+                self.device_session,
+            )
+        })
+    }
 }
 
 struct ConnectionRuntime {
@@ -81,18 +133,24 @@ struct ConnectionRuntime {
 impl ConnectionRuntime {
     async fn handle(
         self: Arc<Self>,
-        mut stream: LocalStream,
+        stream: LocalStream,
         handshake_permit: tokio::sync::OwnedSemaphorePermit,
     ) {
         let mut shutdown = self.shutdown.clone();
-        let (identity, session) = tokio::select! {
+        let (stream, identity, session) = tokio::select! {
             changed = shutdown.changed() => {
                 if changed.is_err() || *shutdown.borrow() {
                     return;
                 }
                 return;
             },
-            result = handshake::authenticate(&mut stream, &self.session_token, &self.home, &self.device_sessions) => {
+            result = handshake::authenticate(
+                stream,
+                &self.session_token,
+                &self.home,
+                &self.device_sessions,
+                self.services.principal_binding.as_ref(),
+            ) => {
                 match result {
                     Ok(identity) => identity,
                     Err(reason) => {
@@ -106,15 +164,22 @@ impl ConnectionRuntime {
                 }
             },
         };
-        let serving = self.serve_authenticated(stream, handshake_permit, identity, shutdown);
-        if let Some(mut session) = session {
-            tokio::select! {
-                biased;
-                () = session.retired() => {},
-                () = serving => {},
-            }
+        let device_session = session.as_ref();
+        let serve = transport_identity::serve_with_session(
+            stream,
+            identity,
+            device_session,
+            handshake_permit,
+            |stream, permit, identity, session| {
+                self.serve_authenticated(stream, permit, identity, shutdown, session)
+            },
+        );
+        if let Some(session) = device_session {
+            // The serving future borrows the exact session, so the transport
+            // and pending effects are dropped before its receiver can close.
+            let _ = session.while_live(Box::pin(serve)).await;
         } else {
-            serving.await;
+            serve.await;
         }
     }
 
@@ -124,24 +189,28 @@ impl ConnectionRuntime {
         handshake_permit: tokio::sync::OwnedSemaphorePermit,
         identity: AuthenticatedIdentity,
         shutdown: tokio::sync::watch::Receiver<bool>,
+        device_session: Option<&DeviceSession>,
     ) {
         let admission =
             if let Ok(permit) = Arc::clone(&self.established_permits).try_acquire_owned() {
                 ConnectionAdmission {
+                    device_session,
                     _permit: permit,
                     initial_message: None,
                     reserved_response: None,
                 }
             } else {
-                let Some(admission) = self.admit_reserved_admin(&mut stream).await else {
+                let Some(admission) = self.admit_reserved_admin(&mut stream, device_session).await
+                else {
                     return;
                 };
                 admission
             };
         drop(handshake_permit);
-        let egress = self.egress_registry.subscribe(
+        let egress = self.egress_registry.subscribe_bound(
             identity.principal.to_string(),
-            identity.device_key_id.clone(),
+            identity.principal_uid,
+            identity.device_stamp(),
             identity.request_owner,
         );
         serve_connection(
@@ -159,7 +228,11 @@ impl ConnectionRuntime {
         .await;
     }
 
-    async fn admit_reserved_admin(&self, stream: &mut LocalStream) -> Option<ConnectionAdmission> {
+    async fn admit_reserved_admin<'a>(
+        &self,
+        stream: &mut LocalStream,
+        device_session: Option<&'a DeviceSession>,
+    ) -> Option<ConnectionAdmission<'a>> {
         let mut reader = FramedReader::new(stream);
         let message =
             match tokio::time::timeout(RESERVED_ADMIN_ADMISSION_TIMEOUT, reader.read_message())
@@ -189,6 +262,7 @@ impl ConnectionRuntime {
             return None;
         };
         Some(ConnectionAdmission {
+            device_session,
             _permit: permit,
             initial_message: Some(message),
             reserved_response: Some(reserved_response),
@@ -255,6 +329,26 @@ impl NativeUplink {
             ConnectionServices {
                 private_elicits,
                 topic_probe: Some(probe),
+                principal_binding: None,
+            },
+            device_sessions,
+        ))
+    }
+
+    /// Start the hosted listener with the daemon's durable identity lookup.
+    #[must_use]
+    pub fn spawn_with_principal_binding(
+        self,
+        probe: astrid_core::kernel_api::CapsuleTopicProbe,
+        private_elicits: Option<Arc<dyn private_elicit::PrivateElicitResponder>>,
+        device_sessions: DeviceSessions,
+        principal_binding: PrincipalAuthority,
+    ) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(self.run(
+            ConnectionServices {
+                private_elicits,
+                topic_probe: Some(probe),
+                principal_binding: Some(principal_binding),
             },
             device_sessions,
         ))
@@ -315,7 +409,13 @@ impl NativeUplink {
                     continue;
                 },
             };
-            connections.spawn(Arc::clone(&runtime).handle(stream, permit));
+            let connection = transport_identity::handoff_connection(
+                Arc::clone(&runtime),
+                stream,
+                permit,
+                ConnectionRuntime::handle,
+            );
+            connections.spawn(connection);
             while let Some(result) = connections.try_join_next() {
                 if let Err(error) = result {
                     tracing::warn!(%error, "native local uplink connection task failed");
@@ -341,31 +441,74 @@ fn event_topic(event: &AstridEvent) -> Option<&str> {
 async fn publish_trusted_ingress(
     event_bus: &EventBus,
     identity: &AuthenticatedIdentity,
-    principal: &str,
     request_owner: astrid_types::ipc::RequestOwnerId,
     message: IpcMessage,
+    device_session: Option<&DeviceSession>,
 ) -> Result<(), &'static str> {
+    let stamp = identity.device_stamp();
+    let device_session = transport_identity::admit_ingress_device(
+        stamp == astrid_events::ipc::DeviceStamp::default(),
+        device_session,
+        |session| write_authority::matches_session(&identity.principal, stamp, session),
+        "runtime input delivery is unavailable",
+    )?;
     // Rebuild the envelope so every provenance field is host-derived. The
     // client controls only the allowlisted topic and payload.
-    let mut trusted = IpcMessage::new(message.topic, message.payload, uuid::Uuid::nil())
-        .with_principal(principal)
-        .with_request_owner(request_owner);
-    trusted.device_key_id.clone_from(&identity.device_key_id);
-    trusted.device_registration_id = identity.registration.map(uuid::Uuid::from);
-    trusted.origin = if identity.is_principal_verified() {
+    let origin = if identity.is_principal_verified() {
         MessageOrigin::LocalSocket
     } else {
         MessageOrigin::System
     };
+    let ((topic, payload), authority) =
+        transport_identity::bind_ingress((message.topic, message.payload), identity, |identity| {
+            transport_identity::ingress_authority(
+                identity.principal.as_str(),
+                identity.principal_uid.map(|uid| *uid.as_bytes()),
+                identity.device_key_id.clone(),
+                identity.registration.map(Into::into),
+            )
+        });
+    let mut trusted =
+        IpcMessage::new(topic, payload, uuid::Uuid::nil()).with_request_owner(request_owner);
+    transport_identity::stamp_ingress(
+        authority,
+        &mut trusted.principal,
+        &mut trusted.transport_principal_uid,
+        &mut trusted.device_key_id,
+        &mut trusted.device_registration_id,
+    );
+    trusted.origin = origin;
+    let mut metadata = EventMetadata::new(EVENT_SOURCE);
+    if let Some(session) = device_session {
+        metadata = metadata
+            .with_native_install(&trusted, session)
+            .with_native_grant_reply(&trusted, session);
+    }
+    let event = AstridEvent::Ipc {
+        metadata,
+        message: trusted,
+    };
+    if event_bus.has_hosted_elicitation()
+        && let AstridEvent::Ipc { message, .. } = &event
+        && let IpcPayload::ElicitResponse { request_id, .. } = &message.payload
+    {
+        let session = device_session.ok_or("runtime input delivery is unavailable")?;
+        let owner = identity
+            .principal_uid
+            .ok_or("runtime input delivery is unavailable")?;
+        let authority = astrid_events::HostedElicitAuthority::native(*request_id, owner, session);
+        return event_bus
+            .deliver_hosted_elicit(event, &authority)
+            .map_err(|_| "runtime input delivery is unavailable");
+    }
     let publication = event_bus
-        .reserve_publication(AstridEvent::Ipc {
-            metadata: EventMetadata::new(EVENT_SOURCE),
-            message: trusted,
-        })
+        .reserve_publication(event)
         .await
         .map_err(|_| "runtime input delivery is unavailable")?;
     publication
-        .publish()
+        .publish_guarded(|| {
+            transport_identity::ingress_commit_guard(device_session, DeviceSession::hold_live)
+        })
         .map_err(|_| "runtime input delivery is unavailable")?;
     Ok(())
 }
@@ -444,6 +587,7 @@ async fn process_validated_inbound(
     principal: &str,
     receiver: &egress::Subscription,
     validated: ValidatedIngress,
+    device_session: Option<&DeviceSession>,
 ) -> Result<(), &'static str> {
     let message = validated.0;
     let mut cancelled_session = None;
@@ -473,15 +617,14 @@ async fn process_validated_inbound(
     // their replies must retain the connection owner throughout that interval.
     let topic = message.topic.as_str();
     let turn_scoped = topic == routing::CHAT_REQUEST_TOPIC;
-    let request_owner = if let Some(reply) = human_reply.as_ref() {
-        reply.owner
-    } else if turn_scoped {
-        receiver.turn_owner().unwrap_or(identity.request_owner)
-    } else {
-        identity.request_owner
-    };
+    let request_owner = transport_identity::ingress_request_owner(
+        identity.request_owner,
+        human_reply.as_ref().map(|reply| reply.owner),
+        turn_scoped,
+        || receiver.turn_owner(),
+    );
     let forwarding =
-        publish_trusted_ingress(event_bus, identity, principal, request_owner, message);
+        publish_trusted_ingress(event_bus, identity, request_owner, message, device_session);
     let forwarding = if cancelled_session.is_some() {
         tokio::time::timeout(CANCEL_FORWARD_TIMEOUT, forwarding)
             .await
@@ -539,31 +682,7 @@ async fn process_inbound(
     message: IpcMessage,
 ) -> Result<(), &'static str> {
     let validated = ValidatedIngress::new(message)?;
-    process_validated_inbound(event_bus, identity, principal, receiver, validated).await
-}
-
-struct LifecycleBus {
-    bus: Arc<EventBus>,
-    publisher: Arc<ClientLifecyclePublisher>,
-}
-
-struct ConnectedClient<'a> {
-    bus: &'a EventBus,
-    publisher: &'a ClientLifecyclePublisher,
-    principal: &'a str,
-}
-
-impl Drop for ConnectedClient<'_> {
-    fn drop(&mut self) {
-        publish_listener_transition(
-            self.publisher,
-            self.bus,
-            Topic::client_disconnect(),
-            self.principal,
-            Some("socket closed"),
-        );
-        tracing::info!(principal = %self.principal, "local client disconnected");
-    }
+    process_validated_inbound(event_bus, identity, principal, receiver, validated, None).await
 }
 
 async fn serve_connection(
@@ -575,36 +694,32 @@ async fn serve_connection(
     }: LifecycleBus,
     receiver: egress::Subscription,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
-    mut admission: ConnectionAdmission,
+    mut admission: ConnectionAdmission<'_>,
     services: impl Into<ConnectionServices>,
 ) {
     let services = services.into();
     let principal = identity.principal.to_string();
-    let (reader, mut writer) = local_transport::split(stream);
+    let authority = services.principal_binding.as_ref();
+    let Some((binding, egress)) = NativeDeliveryBinding::open(
+        &identity,
+        authority.map(|binding| &binding.lookup),
+        &receiver,
+    ) else {
+        tracing::error!(security_event = true, %principal, "socket handshake owner does not match the registered delivery queue");
+        return;
+    };
+    let (reader, writer) = local_transport::split(stream);
+    let mut writer =
+        write_authority::ScopedWriter::new(writer, &identity, authority, admission.device_session);
     let mut reader = FramedReader::new(reader);
     let mut stream_accumulators = HashMap::new();
     let reserved_admin = admission.reserved_response.is_some();
     let reserved_deadline = tokio::time::Instant::now()
         .checked_add(RESERVED_ADMIN_LIFETIME)
         .unwrap_or_else(tokio::time::Instant::now);
-    let egress = receiver.egress_queue();
     // Pending inputs drop before disconnect publication, including on revocation.
-    let _connected = ConnectedClient {
-        bus: &event_bus,
-        publisher: &publisher,
-        principal: &principal,
-    };
-    publish_listener_transition(
-        &publisher,
-        &event_bus,
-        Topic::client_connect(),
-        &principal,
-        None,
-    );
-    let mut pending = admission
-        .initial_message
-        .take()
-        .map(|message| PendingInput::new(&event_bus, &identity, &receiver, message));
+    let _connected = ConnectedClient::connect(&event_bus, &publisher, &principal);
+    let mut pending = admission.take_initial_input(&event_bus, &identity, &receiver);
     // One separately bounded human reply can unblock an admitted request;
     // it must not sit behind the ordinary input whose grant it answers.
     let mut control: Option<PendingInput<'_>> = None;
@@ -630,7 +745,7 @@ async fn serve_connection(
                     drain_outbound_on_shutdown(
                         &mut writer,
                         &egress,
-                        &principal,
+                        &binding,
                         &mut stream_accumulators,
                     ).await;
                     break;
@@ -654,12 +769,11 @@ async fn serve_connection(
             },
             inbound = reader.read_message() => match inbound {
                 Ok(Some(message)) => {
-                    if reserved_admin {
-                        tracing::warn!(%principal, "reserved admin connection attempted multiple requests");
+                    if !binding.permits_inbound(reserved_admin) {
                         break;
                     }
                     if handle_connection_input(&mut writer, &event_bus, &identity,
-                        &receiver, services.input_services(), message,
+                        &receiver, services.input_services(admission.device_session), message,
                         (&mut pending, &mut control, &mut cancellation)).await.is_err()
                     {
                         break;
@@ -673,7 +787,7 @@ async fn serve_connection(
             },
             outbound = egress.recv() => {
                 let Some(event) = forward_connection_egress(&mut writer, outbound,
-                    &principal, &mut stream_accumulators).await else {
+                    &binding, &mut stream_accumulators).await else {
                     break;
                 };
                 if admission
@@ -688,28 +802,11 @@ async fn serve_connection(
     }
 }
 
-async fn forward_connection_egress(
-    writer: &mut LocalWriteHalf,
-    outbound: Result<Arc<AstridEvent>, egress::RecvError>,
-    principal: &str,
-    accumulators: &mut HashMap<String, Option<String>>,
-) -> Option<Arc<AstridEvent>> {
-    let Ok(event) = outbound else {
-        tracing::error!(security_event = true, %principal, "closing lagged local uplink connection");
-        return None;
-    };
-    if let Err(error) = forward_outbound(writer, &event, accumulators).await {
-        tracing::warn!(%principal, %error, "local uplink write failed");
-        return None;
-    }
-    Some(event)
-}
-
 /// Private replies must be consumed before ordinary bus admission. Even an
 /// unsupported/expired reply gets a direct rejection, never an IPC fallback.
 #[cfg(all(test, unix))]
 async fn route_connection_message(
-    writer: &mut LocalWriteHalf,
+    writer: &mut (impl AsyncWrite + Unpin),
     event_bus: &EventBus,
     identity: &AuthenticatedIdentity,
     receiver: &egress::Subscription,
@@ -717,7 +814,7 @@ async fn route_connection_message(
     message: IpcMessage,
 ) -> std::io::Result<()> {
     if message.topic.as_str() == private_elicit::REPLY_TOPIC {
-        let result = private_elicit::respond(identity, private_elicits, message);
+        let result = private_elicit::respond(identity, None, private_elicits, message);
         return write_message(writer, &result).await;
     }
     let chat_session = input_chat_session(&message);
@@ -736,7 +833,7 @@ async fn route_connection_message(
 }
 
 async fn write_ingress_refusal(
-    writer: &mut LocalWriteHalf,
+    writer: &mut (impl AsyncWrite + Unpin),
     identity: &AuthenticatedIdentity,
     chat_session: Option<String>,
     reason: &'static str,
@@ -777,54 +874,6 @@ async fn write_ingress_refusal(
         ));
     }
     Ok(())
-}
-
-async fn drain_outbound_on_shutdown(
-    writer: &mut LocalWriteHalf,
-    receiver: &egress::EgressQueue,
-    principal: &str,
-    stream_accumulators: &mut HashMap<String, Option<String>>,
-) {
-    loop {
-        let event = match receiver.try_recv() {
-            Ok(event) => event,
-            Err(egress::TryRecvError::Empty) => break,
-            Err(egress::TryRecvError::Lagged) => {
-                tracing::error!(
-                    security_event = true,
-                    %principal,
-                    "closing lagged local uplink connection"
-                );
-                break;
-            },
-        };
-        if let Err(error) = forward_outbound(writer, &event, stream_accumulators).await {
-            tracing::warn!(
-                %principal,
-                %error,
-                "local uplink write failed during shutdown drain"
-            );
-            break;
-        }
-    }
-}
-
-async fn forward_outbound(
-    writer: &mut LocalWriteHalf,
-    event: &AstridEvent,
-    stream_accumulators: &mut HashMap<String, Option<String>>,
-) -> std::io::Result<()> {
-    let AstridEvent::Ipc { message, .. } = event else {
-        return Ok(());
-    };
-    // The per-subscription queue admitted this event synchronously at
-    // publication time using immutable principal/device identity and the
-    // then-current turn owner. Do not re-check mutable session state here:
-    // terminal publication clears ownership after enqueueing, and a second
-    // filter would discard that accepted terminal plus earlier queued deltas.
-    let mut message = message.clone();
-    routing::reconcile_stream(&mut message, stream_accumulators);
-    write_message(writer, &message).await
 }
 
 #[cfg(test)]
@@ -869,92 +918,61 @@ fn validate_ingress(message: &IpcMessage) -> Result<(), &'static str> {
     Ok(())
 }
 
-async fn write_message(writer: &mut LocalWriteHalf, message: &IpcMessage) -> std::io::Result<()> {
-    let frame = message_frame(message)?;
-    let bytes = serde_json::to_vec(&frame)
-        .map_err(|error| std::io::Error::other(format!("serialize IPC message: {error}")))?;
-    let len = u32::try_from(bytes.len())
-        .map_err(|_| std::io::Error::other("IPC message exceeds 4 GiB"))?;
-    tokio::time::timeout(WRITE_TIMEOUT, async {
-        writer.write_all(&len.to_be_bytes()).await?;
-        writer.write_all(&bytes).await?;
-        writer.flush().await
-    })
-    .await
-    .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "IPC write timed out"))?
+pub(super) async fn write_message(
+    writer: &mut (impl AsyncWrite + Unpin),
+    message: &IpcMessage,
+) -> std::io::Result<()> {
+    let bytes = crate::frame_segments::encode_wire_frame(message, message_frame, |frame| {
+        serde_json::to_vec(&frame)
+            .map_err(|error| std::io::Error::other(format!("serialize IPC message: {error}")))
+    })?;
+    tokio::time::timeout(WRITE_TIMEOUT, framing::write_frame(writer, &bytes))
+        .await
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "IPC write timed out"))?
 }
 
 fn message_frame(message: &IpcMessage) -> std::io::Result<serde_json::Value> {
-    let payload_bytes = message
-        .payload
-        .to_guest_bytes()
-        .map_err(|error| std::io::Error::other(format!("serialize IPC payload: {error}")))?;
-    let payload: serde_json::Value = serde_json::from_slice(&payload_bytes)
-        .map_err(|error| std::io::Error::other(format!("decode IPC payload: {error}")))?;
-    let mut frame = serde_json::json!({
-        "topic": message.topic,
-        "payload": payload,
-        "source_id": message.source_id,
-    });
-    if let Some(principal) = &message.principal {
-        frame
-            .as_object_mut()
-            .expect("wire frame is an object")
-            .insert(
-                "principal".to_owned(),
-                serde_json::Value::String(principal.clone()),
-            );
-    }
-    if let Some(request_owner) = message.request_owner {
-        frame
-            .as_object_mut()
-            .expect("wire frame is an object")
-            .insert(
-                "request_owner".to_owned(),
-                serde_json::Value::String(request_owner.to_string()),
-            );
-    }
-    Ok(frame)
-}
-
-fn publish_listener_transition(
-    publisher: &ClientLifecyclePublisher,
-    event_bus: &EventBus,
-    topic: Topic,
-    principal: &str,
-    reason: Option<&str>,
-) {
-    if !publish_lifecycle(publisher, event_bus, topic, principal, reason) {
-        tracing::warn!(principal, "listener lifecycle publish was refused");
-    }
-}
-
-/// Return value of [`ClientLifecyclePublisher::publish`].
-///
-/// `true` means the bus accepted the publisher and `publish_authorized` ran.
-/// The lifecycle observer is notified only for lifecycle topics, which are the
-/// only topics production callers send. A private-prompt or audit-topic event
-/// can still return `true` without notifying that observer.
-#[must_use]
-pub(crate) fn publish_lifecycle(
-    publisher: &ClientLifecyclePublisher,
-    event_bus: &EventBus,
-    topic: Topic,
-    principal: &str,
-    reason: Option<&str>,
-) -> bool {
-    let payload = match reason {
-        Some(reason) => IpcPayload::Disconnect {
-            reason: Some(reason.to_owned()),
-        },
-        None => IpcPayload::Connect,
+    // Kernel management publishes an already-serialized JSON value. Keep
+    // that same value in the wire envelope until the final frame encoding.
+    let raw = match &message.payload {
+        IpcPayload::RawJson(value) => Some(value),
+        _ => None,
     };
-    let message = IpcMessage::new(topic, payload, uuid::Uuid::nil()).with_principal(principal);
-    publisher.publish(event_bus, EventMetadata::new(EVENT_SOURCE), message)
-}
-
-#[cfg(all(test, unix))]
-fn test_lifecycle_parts() -> (Arc<EventBus>, Arc<ClientLifecyclePublisher>) {
-    let (bus, publisher, _registration) = EventBus::with_client_lifecycle(1024);
-    (Arc::new(bus), publisher)
+    let payload = crate::frame_segments::select_wire_payload(raw, Clone::clone, || {
+        let bytes = message
+            .payload
+            .to_guest_bytes()
+            .map_err(|error| std::io::Error::other(format!("serialize IPC payload: {error}")))?;
+        serde_json::from_slice(&bytes)
+            .map_err(|error| std::io::Error::other(format!("decode IPC payload: {error}")))
+    })?;
+    let fields = crate::frame_segments::wire_fields(
+        &message.topic,
+        payload,
+        message.source_id,
+        message.principal.as_deref(),
+        message.request_owner,
+    );
+    Ok(crate::frame_segments::build_wire_object(
+        fields,
+        |topic, payload, source, principal, owner| {
+            let mut frame = serde_json::Map::new();
+            frame.insert("topic".to_owned(), serde_json::json!(topic));
+            frame.insert("payload".to_owned(), payload);
+            frame.insert("source_id".to_owned(), serde_json::json!(source));
+            if let Some(principal) = principal {
+                frame.insert(
+                    "principal".to_owned(),
+                    serde_json::Value::String(principal.to_owned()),
+                );
+            }
+            if let Some(owner) = owner {
+                frame.insert(
+                    "request_owner".to_owned(),
+                    serde_json::Value::String(owner.to_string()),
+                );
+            }
+            serde_json::Value::Object(frame)
+        },
+    ))
 }

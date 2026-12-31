@@ -7,6 +7,7 @@ pub(super) struct RecordingVolume {
     inner: Arc<HostedFileVolume>,
     syncs: AtomicUsize,
     remaining_failures: AtomicUsize,
+    fail_after_resize: std::sync::Mutex<Option<VolumeRegion>>,
 }
 
 impl RecordingVolume {
@@ -15,6 +16,7 @@ impl RecordingVolume {
             inner,
             syncs: AtomicUsize::new(0),
             remaining_failures: AtomicUsize::new(0),
+            fail_after_resize: std::sync::Mutex::default(),
         })
     }
 
@@ -61,7 +63,13 @@ impl AstridVolume for RecordingVolume {
     }
 
     fn set_region_len(&self, region: &VolumeRegion, length: u64) -> io::Result<()> {
-        self.inner.set_region_len(region, length)
+        self.inner.set_region_len(region, length)?;
+        let mut armed = self.fail_after_resize.lock().unwrap();
+        if armed.as_ref() == Some(region) {
+            *armed = None;
+            self.fail_next_syncs(1);
+        }
+        Ok(())
     }
 
     fn remove_region(&self, region: &VolumeRegion) -> io::Result<()> {
@@ -183,6 +191,133 @@ fn hosted_standalone_persist_crosses_volume_fence_before_drop() {
 }
 
 #[test]
+fn acknowledged_journal_roots_survive_reclaim_and_cold_open_before_drop() {
+    let directory = tempfile::tempdir().unwrap();
+    let (path, volume, engine) = open_recording_engine(&directory);
+    let alice = "alice".to_owned();
+    let bob = "bob".to_owned();
+    let (_, initial) = transaction(&alice, None, b"initial alice");
+    let previous = engine.commit(initial).unwrap().root();
+    let (_, other) = transaction(&bob, None, b"independent bob");
+    let bob_root = engine.commit(other).unwrap().root();
+    let (alice_commit, update) = transaction(&alice, Some(previous), b"acknowledged alice");
+    let alice_root = engine.commit(update).unwrap().root();
+    assert_eq!(alice_root.commit, alice_commit);
+    assert!(!volume.region_exists(&VolumeRegion::new(super::WAL_FILE).unwrap()).unwrap());
+    let expected_object = engine.object(alice_commit).unwrap().unwrap();
+
+    let original = same_file::Handle::from_path(&path).unwrap();
+    volume.reclaim().unwrap();
+    assert_ne!(original, same_file::Handle::from_path(&path).unwrap());
+
+    // Observe the published replacement while the writer still owns it.
+    // Closing the live engine could perform additional persistence work.
+    let recovered = copy_volume_while_live(&path, &directory);
+    assert_eq!(recovered.root(&alice).unwrap(), Some(alice_root));
+    assert_eq!(recovered.root(&bob).unwrap(), Some(bob_root));
+    assert_eq!(recovered.object(alice_commit).unwrap(), Some(expected_object));
+}
+
+#[test]
+#[ignore = "subprocess crash entry point"]
+fn acknowledged_journal_reclaim_crash_child() {
+    let path = PathBuf::from(std::env::var_os("ASTRID_TEST_JOURNAL_RECLAIM_CRASH").unwrap());
+    let volume = HostedFileVolume::open(&path).unwrap();
+    let engine = TestEngine::open_volume(
+        volume.clone(),
+        TestIdentity,
+        Utf8Codec,
+        limits(),
+        DurableEnginePolicy::default(),
+    )
+    .unwrap();
+    let (_, initial) = transaction("alice", None, b"original");
+    let previous = engine.commit(initial).unwrap().root();
+    let (commit, update) = transaction("alice", Some(previous), b"acknowledged");
+    assert_eq!(engine.commit(update).unwrap().root().commit, commit);
+    #[cfg(unix)]
+    if std::env::var_os("ASTRID_TEST_JOURNAL_RECLAIM_AFTER_SWAP").is_some() {
+        let old = same_file::Handle::from_path(&path).unwrap();
+        crate::volume::fail_next_test_directory_sync();
+        let error = volume.reclaim().unwrap_err();
+        assert_eq!(error.to_string(), "injected directory flush failure");
+        assert_ne!(old, same_file::Handle::from_path(&path).unwrap());
+        std::process::exit(19);
+    }
+    crate::volume::set_test_swap_hook(path, Box::new(|| std::process::exit(17)));
+    volume.reclaim().unwrap();
+    panic!("reclaim hook must terminate the process before publication");
+}
+
+#[test]
+fn journal_ack_survives_process_death_before_reclaim_publication() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("astrid.volume");
+    let output = journal_reclaim_crash_command(&path).output().unwrap();
+    assert_eq!(output.status.code(), Some(17), "{output:?}");
+
+    let staged = path.with_file_name("astrid.volume.compacting");
+    let staged_copy = directory.path().join("staged-copy.volume");
+    std::fs::copy(staged, &staged_copy).unwrap();
+    let (expected, _) = transaction("alice", None, b"acknowledged");
+    for candidate in [path, staged_copy] {
+        let engine = TestEngine::open_volume(
+            HostedFileVolume::open(candidate).unwrap(),
+            TestIdentity,
+            Utf8Codec,
+            limits(),
+            DurableEnginePolicy::default(),
+        )
+        .unwrap();
+        let root = engine.root(&"alice".to_owned()).unwrap().unwrap();
+        assert_eq!(root.commit, expected);
+        assert_eq!(root.generation.get(), 1);
+        assert!(engine.object(expected).unwrap().is_some());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn journal_ack_survives_process_death_after_swap_before_directory_sync() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("astrid.volume");
+    let output = journal_reclaim_crash_command(&path)
+        .env("ASTRID_TEST_JOURNAL_RECLAIM_AFTER_SWAP", "1")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(19), "{output:?}");
+
+    let volume = HostedFileVolume::open(&path).unwrap();
+    crate::volume::fail_next_test_directory_sync();
+    let open_engine = || {
+        TestEngine::open_volume(
+            volume.clone(), TestIdentity, Utf8Codec, limits(), DurableEnginePolicy::default(),
+        )
+    };
+    assert!(matches!(open_engine(), Err(DurableError::Io { source, .. })
+        if source.to_string() == "injected directory flush failure"));
+    let recovered = open_engine().unwrap();
+    let (expected, _) = transaction("alice", None, b"acknowledged");
+    let root = recovered.root(&"alice".to_owned()).unwrap().unwrap();
+    assert_eq!(root.commit, expected);
+    assert_eq!(root.generation.get(), 1);
+    assert!(recovered.object(expected).unwrap().is_some());
+}
+
+fn journal_reclaim_crash_command(path: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command
+        .args([
+            "--exact",
+            "engine::durable::tests::acknowledged_journal_reclaim_crash_child",
+            "--ignored",
+        ])
+        .env("ASTRID_TEST_JOURNAL_RECLAIM_CRASH", path)
+        .env_remove("ASTRID_TEST_JOURNAL_RECLAIM_AFTER_SWAP");
+    command
+}
+
+#[test]
 fn hosted_standalone_sync_failure_is_not_an_ack() {
     let directory = tempfile::tempdir().unwrap();
     let (path, volume, engine) = open_recording_engine(&directory);
@@ -285,4 +420,89 @@ fn reopen_after_failed_tail_sync_requires_a_successful_volume_fence() {
         0
     );
     drop(engine);
+}
+
+#[test]
+fn cold_volume_open_persists_both_repaired_regions_and_restores_the_owner() {
+    let directory = tempfile::tempdir().unwrap();
+    let (path, volume, engine) = open_recording_engine(&directory);
+    let (commit, tx) = transaction("alice", None, b"retained");
+    let root = engine.commit(tx).unwrap().root();
+    engine.close().unwrap();
+    drop(engine);
+    let regions = [
+        VolumeRegion::new(ARENA_FILE).unwrap(),
+        VolumeRegion::new(ROOT_FILE).unwrap(),
+    ];
+    let lengths = regions.each_ref().map(|r| volume.region_len(r).unwrap());
+    for (region, len) in regions.iter().zip(lengths) {
+        volume
+            .write_region_from(region, len, 5, &mut &[0; 5][..])
+            .unwrap();
+    }
+    volume.sync().unwrap();
+    let recovered = TestEngine::open_volume(
+        volume.clone(),
+        TestIdentity,
+        Utf8Codec,
+        limits(),
+        DurableEnginePolicy::default(),
+    )
+    .unwrap();
+    // Inspect a second container before another engine has a chance to repair it.
+    let copy = directory.path().join("both-repaired.volume");
+    std::fs::copy(path, &copy).unwrap();
+    let stable = HostedFileVolume::open(copy).unwrap();
+    for (region, len) in regions.iter().zip(lengths) {
+        assert_eq!(stable.region_len(region).unwrap(), len);
+    }
+    assert_eq!(recovered.root(&"alice".to_owned()).unwrap(), Some(root));
+    assert!(recovered.object(commit).unwrap().is_some());
+}
+
+#[test]
+fn cold_volume_open_refuses_a_failed_root_journal_repair_fence() {
+    let directory = tempfile::tempdir().unwrap();
+    let (path, volume, engine) = open_recording_engine(&directory);
+    let (commit, tx) = transaction("alice", None, b"retained");
+    let root = engine.commit(tx).unwrap().root();
+    engine.close().unwrap();
+    drop(engine);
+
+    let journal = VolumeRegion::new(ROOT_FILE).unwrap();
+    let end = volume.region_len(&journal).unwrap();
+    volume
+        .write_region_from(&journal, end, 5, &mut &[0; 5][..])
+        .unwrap();
+    volume.sync().unwrap();
+    *volume.fail_after_resize.lock().unwrap() = Some(journal.clone());
+    let reopen = || {
+        TestEngine::open_volume(
+            volume.clone(),
+            TestIdentity,
+            Utf8Codec,
+            limits(),
+            DurableEnginePolicy::default(),
+        )
+    };
+    assert!(matches!(
+        reopen(),
+        Err(DurableError::Io {
+            operation: "flush durable tail truncation",
+            ..
+        })
+    ));
+    assert_eq!(volume.region_len(&journal).unwrap(), end);
+    let recovered = reopen().unwrap();
+    let copy = directory.path().join("repaired-journal.volume");
+    std::fs::copy(path, &copy).unwrap();
+    assert_eq!(
+        HostedFileVolume::open(copy)
+            .unwrap()
+            .region_len(&journal)
+            .unwrap(),
+        end
+    );
+    assert_eq!(recovered.root(&"alice".to_owned()).unwrap(), Some(root));
+    assert!(recovered.object(commit).unwrap().is_some());
 }

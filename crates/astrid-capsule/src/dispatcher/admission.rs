@@ -30,7 +30,6 @@ pub(super) struct Admitter {
     pub event_bus: std::sync::Weak<EventBus>,
     pub queues: CapsuleQueues,
     pub chain_locks: ChainLocks,
-    pub access_resolver: Option<CapsuleAccessResolver>,
     pub waits: super::wait_graph::WaitGraph,
 }
 
@@ -168,19 +167,18 @@ impl EventDeliveryAdmitter for Admitter {
             ),
         };
         let principal = message.and_then(|message| message.principal.as_deref());
-        let grant_subject = self.access_resolver.as_ref().and_then(|resolver| {
-            resolver.grant_subject(
-                &topic,
-                principal,
-                message.and_then(|message| message.request_owner),
-            )
+        let grant_subject = self.queues.resolver.get().and_then(|resolver| {
+            let message = message?;
+            resolver.grant_subject(&topic, principal, message.request_owner, Some(message))
         });
         let (mut matches, grants) = collect_matching_interceptors(
             &self.registry,
             &topic,
             principal,
-            message.and_then(|message| message.device_key_id.as_deref()),
-            self.access_resolver.as_ref(),
+            message
+                .map(astrid_events::ipc::IpcMessage::device_stamp)
+                .unwrap_or_default(),
+            self.queues.resolver.get(),
         )
         .await;
         let reply = match super::reply::select_delivery(&mut matches, message) {
@@ -217,7 +215,7 @@ impl EventDeliveryAdmitter for Admitter {
                 delivery,
                 grants,
                 grant_subject,
-                resolver: self.access_resolver.clone(),
+                resolver: self.queues.resolver.get().cloned(),
                 bus: Arc::downgrade(&bus),
                 gates,
             })

@@ -187,6 +187,7 @@ pub(super) async fn self_grant(kernel: &Arc<Kernel>, caller: &PrincipalId) -> Ad
             crate::grant_audit::set_diff(&capsules_before, &profile.capsules),
             "admin.distro.self_grant",
             crate::grant_audit::ADMIN_REQUEST_REASON,
+            None,
         )
         .await;
     }

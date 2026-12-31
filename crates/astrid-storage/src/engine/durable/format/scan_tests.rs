@@ -11,7 +11,9 @@ struct ObservedStream {
     reads: usize,
     seeks: usize,
     short_reads: bool,
+    wrong_rewind: bool,
     fail_after_reads: Option<usize>,
+    eof_after_reads: Option<usize>,
     move_cursor_on_read_at: bool,
     positional_reads: std::cell::RefCell<Vec<(u64, usize)>>,
 }
@@ -20,6 +22,9 @@ impl Read for ObservedStream {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
         if self.fail_after_reads == Some(self.reads) {
             return Err(io::Error::other("injected scan read failure"));
+        }
+        if self.eof_after_reads == Some(self.reads) {
+            return Ok(0);
         }
         self.reads = self.reads.strict_add(1);
         let length = if self.short_reads {
@@ -41,6 +46,9 @@ impl Write for ObservedStream {
 impl Seek for ObservedStream {
     fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
         self.seeks = self.seeks.strict_add(1);
+        if self.wrong_rewind && position == SeekFrom::Start(0) {
+            return self.file.seek(SeekFrom::Start(1));
+        }
         self.file.seek(position)
     }
 }
@@ -98,11 +106,41 @@ fn stream(hosted: bool) -> (tempfile::TempDir, ObservedStream) {
             reads: 0,
             seeks: 0,
             short_reads: false,
+            wrong_rewind: false,
             fail_after_reads: None,
+            eof_after_reads: None,
             move_cursor_on_read_at: false,
             positional_reads: std::cell::RefCell::new(Vec::new()),
         },
     )
+}
+
+#[test]
+fn recovery_refuses_a_wrong_rewind_before_reading_the_journal() {
+    use crate::engine::durable::{journal_visitor::RootHistory, root_wire};
+
+    for hosted in [false, true] {
+        let (_dir, mut stream) = self::stream(hosted);
+        stream.wrong_rewind = true;
+        let scheme = root_wire::Scheme {
+            algorithm: [0; 2],
+            construction: [0; 2],
+        };
+        let mut history = RootHistory::new(scheme, |_: &[u8]| None::<u8>, |_: &u8| Vec::new());
+        let result = scan_recovery_file(
+            &mut stream,
+            RecoveryLimits::process_addressable(),
+            RecoveryFile::Roots,
+            &mut history,
+            |_, _, _| panic!("recovery must refuse the wrong seek before visiting a frame"),
+        );
+        assert!(matches!(
+            result,
+            Err(DurableError::Corrupt { offset: 0, .. })
+        ));
+        assert_eq!(stream.reads, 0);
+        assert!(history.finish().is_empty());
+    }
 }
 
 #[test]
@@ -129,6 +167,73 @@ fn short_probe_reads_preserve_valid_frames_after_damage() {
         let mut preserved = Vec::new();
         stream.read_to_end(&mut preserved).unwrap();
         assert_eq!(preserved, original);
+    }
+}
+
+#[test]
+fn a_later_frame_crossing_probe_windows_prevents_truncation() {
+    // The first window starts at 1 and ends at 65,544. Only three bytes
+    // of the later frame's magic fit before that boundary.
+    for hosted in [false, true] {
+        let (_dir, mut stream) = self::stream(hosted);
+        stream.write_all(&vec![0; 65_541]).unwrap();
+        // The payload also crosses the independent 64 KiB checksum buffer.
+        let mut payload = vec![0u8; 65_537];
+        *payload.last_mut().unwrap() = 1;
+        append_frame(&mut stream, ARENA_MAGIC, &payload).unwrap();
+        let length = stream.file.metadata().unwrap().len();
+        let error = scan_frames(
+            &mut stream,
+            "test frames",
+            ARENA_MAGIC,
+            RecoveryLimits::process_addressable(),
+            |_, _| panic!("interior damage must stop the scan"),
+        )
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            DurableError::Corrupt {
+                offset: 0,
+                detail: "frame magic mismatch",
+                ..
+            }
+        ));
+        assert_eq!(stream.file.metadata().unwrap().len(), length);
+
+        // Change only the final chunk. No complete protective frame now follows.
+        stream.seek(SeekFrom::End(-1)).unwrap();
+        stream.write_all(&[0]).unwrap();
+        scan_frames(
+            &mut stream,
+            "test frames",
+            ARENA_MAGIC,
+            RecoveryLimits::process_addressable(),
+            |_, _| panic!("invalid frame must not be visited"),
+        )
+        .unwrap();
+        assert_eq!(stream.file.metadata().unwrap().len(), 0);
+    }
+}
+
+#[test]
+fn probe_eof_before_the_measured_end_preserves_the_file() {
+    for hosted in [false, true] {
+        let (_dir, mut stream) = self::stream(hosted);
+        stream.write_all(&[0; FRAME_HEADER_LEN_USIZE]).unwrap();
+        // Header fetch succeeds, then the independent probe reads zero bytes.
+        stream.eof_after_reads = Some(1);
+        let error = scan_frames(
+            &mut stream,
+            "test frames",
+            ARENA_MAGIC,
+            RecoveryLimits::process_addressable(),
+            |_, _| panic!("unreadable tail must stop the scan"),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error,DurableError::Io{operation:"read durable tail recovery scan",source} if source.kind()==io::ErrorKind::UnexpectedEof)
+        );
+        assert_eq!(stream.file.metadata().unwrap().len(), FRAME_HEADER_LEN);
     }
 }
 
@@ -763,5 +868,42 @@ fn live_source_load_preserves_header_extent_overflow_with_max_bound() {
         )
         .unwrap_err();
         assert!(matches!(error, DurableError::EncodingOverflow));
+    }
+}
+
+#[test]
+fn arena_recovery_retains_first_location_and_last_duplicate_across_tail_repair() {
+    use crate::engine::durable::tests::{TEST_IDENTITY_SCHEME, TestIdentity};
+    use crate::storage_model::ObjectIdentity;
+
+    let record = ObjectRecord::new(
+        ObjectKind::Chunk,
+        ObjectFormatVersion::V1,
+        vec![7],
+        Vec::new(),
+        1,
+        ObjectClass::Data,
+    )
+    .unwrap();
+    let id = TestIdentity.identify(&record);
+    let bytes = encode_object_frame(TEST_IDENTITY_SCHEME, id, &record).unwrap();
+    for hosted in [false, true] {
+        let (_dir, mut stream) = stream(hosted);
+        let first = append_frame(&mut stream, ARENA_MAGIC, &bytes).unwrap();
+        let last = append_frame(&mut stream, ARENA_MAGIC, &bytes).unwrap();
+        let end = stream.stream_position().unwrap();
+        stream.write_all(&[0; 5]).unwrap();
+        stream.short_reads = true;
+        let limits = RecoveryLimits::process_addressable();
+        assert!(
+            matches!(recover_arena(&mut stream,&TestIdentity,limits,end+1),Err(DurableError::Corrupt{offset,..}) if offset==end)
+        );
+        assert_eq!(stream.durable_metadata().unwrap().len(), end + 5);
+        let (map, tail) = recover_arena(&mut stream, &TestIdentity, limits, end).unwrap();
+        assert_eq!(map.len(), 1);
+        assert_eq!(map.get(&id), Some(&first));
+        assert_eq!(tail, Some(last));
+        assert_eq!(stream.stream_position().unwrap(), end);
+        assert_eq!(stream.durable_metadata().unwrap().len(), end);
     }
 }

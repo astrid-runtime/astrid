@@ -3,6 +3,9 @@ use std::time::Duration;
 use astrid_core::{PrincipalId, SessionId};
 use uuid::Uuid;
 
+use astrid_core::PrincipalUid;
+use astrid_events::ipc::DeviceStamp;
+
 use super::*;
 use crate::socket_client::{SocketClient, perform_handshake_in_home};
 
@@ -20,7 +23,10 @@ fn egress_event(principal: &str, payload_bytes: usize) -> AstridEvent {
 
 #[test]
 fn native_wire_frame_preserves_request_owner() {
+    let bus = Arc::new(EventBus::new());
+    let registry = egress::Registry::install(&bus);
     let owner = astrid_types::ipc::RequestOwnerId::generate();
+    let mut receiver = registry.subscribe("alice".into(), DeviceStamp::default(), owner);
     let message = IpcMessage::new(
         Topic::grant_result("request-1"),
         IpcPayload::GrantResult {
@@ -35,10 +41,218 @@ fn native_wire_frame_preserves_request_owner() {
     .with_principal("alice")
     .with_request_owner(owner);
 
-    let frame = message_frame(&message).expect("serialize native frame");
+    assert!(bus.publish_native_grant_result(&AstridEvent::Ipc {
+        metadata: EventMetadata::new("test"),
+        message,
+    }));
+    let result = receiver
+        .try_recv()
+        .expect("legacy socket received its grant result");
+    let AstridEvent::Ipc { message, .. } = result.as_ref() else {
+        panic!("expected a grant result");
+    };
+    let frame = message_frame(message).expect("serialize native frame");
     assert_eq!(frame["request_owner"], owner.to_string());
     assert_eq!(frame["principal"], "alice");
     assert_eq!(frame["payload"]["request_owner"], owner.to_string());
+}
+
+#[test]
+fn mount_revoke_wire_object_preserves_raw_payload_and_optional_address() {
+    let payload = serde_json::json!({
+        "request_id": "revoke-42",
+        "status": "success",
+        "data": { "mount_id": "mount-42" },
+    });
+    let owner = astrid_types::ipc::RequestOwnerId::generate();
+    let source = Uuid::new_v4();
+    let message = IpcMessage::new(
+        Topic::admin_response("storage.mount.revoke"),
+        IpcPayload::RawJson(payload.clone()),
+        source,
+    );
+    let expected = serde_json::json!({
+        "topic": "astrid.v1.admin.response.storage.mount.revoke",
+        "payload": payload,
+        "source_id": source,
+    });
+    assert_eq!(message_frame(&message).unwrap(), expected);
+
+    let addressed = message.with_principal("alice").with_request_owner(owner);
+    let mut expected = expected;
+    expected["principal"] = serde_json::json!("alice");
+    expected["request_owner"] = serde_json::json!(owner.to_string());
+    assert_eq!(message_frame(&addressed).unwrap(), expected);
+}
+
+#[tokio::test]
+async fn native_mount_management_queue_requires_its_bus_publisher() {
+    let (bus, publisher) = EventBus::new_kernel();
+    let (_, foreign_publisher) = EventBus::new_kernel();
+    let bus = Arc::new(bus);
+    let registry = egress::Registry::install(&bus);
+    let owner = astrid_types::ipc::RequestOwnerId::generate();
+    let mut receiver =
+        registry.subscribe_bound("alice".into(), None, DeviceStamp::default(), owner);
+    for suffix in [
+        "storage.mount.status",
+        "storage.mount.sync",
+        "storage.mount.revoke",
+    ] {
+        let topic = Topic::admin_response(suffix);
+        let event = || AstridEvent::Ipc {
+            metadata: EventMetadata::new("kernel_router"),
+            message: IpcMessage::new(
+                topic.clone(),
+                IpcPayload::RawJson(serde_json::json!(null)),
+                Uuid::new_v4(),
+            )
+            .with_principal("alice")
+            .with_request_owner(owner),
+        };
+        bus.publish(event());
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(egress::TryRecvError::Empty)
+        ));
+        let _ = foreign_publisher.publish(&bus, event());
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(egress::TryRecvError::Empty)
+        ));
+        let _ = publisher.publish(&bus, event());
+        let delivered = receiver
+            .try_recv()
+            .expect("kernel-stamped mount management reply");
+        assert!(bus.is_kernel_reply(&delivered));
+        bus.publish((*delivered).clone());
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(egress::TryRecvError::Empty)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn native_wire_frame_preserves_typed_mount_issuance_reply() {
+    use astrid_core::kernel_api::{AdminKernelResponse, AdminResponseBody};
+    use astrid_core::storage_filesystem::StorageMountLeaseV1;
+    use astrid_core::storage_provider::{
+        StorageMountId, StorageProviderAccessV1, StorageProviderViewV1,
+    };
+    let response = AdminKernelResponse {
+        request_id: Some("mount-request".to_owned()),
+        body: AdminResponseBody::StorageMountLease(Box::new(StorageMountLeaseV1 {
+            mount_id: StorageMountId::new(),
+            view: StorageProviderViewV1::Admin,
+            access: StorageProviderAccessV1::ReadOnly,
+            resource_path: "fixture-mount".into(),
+            callback_path: "fixture-callback".into(),
+            lease_token: "fixture-token".to_owned(),
+            expires_at_epoch_secs: 100,
+        })),
+    };
+    assert_native_mount_wire_reply(
+        Topic::admin_response("storage.mount.issue.mount-request"),
+        serde_json::to_value(response).unwrap(),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn native_wire_frame_preserves_typed_mount_sync_reply() {
+    use astrid_core::kernel_api::{AdminKernelResponse, AdminResponseBody, AdminRetirementReply};
+    use astrid_core::storage_provider::StorageMountId;
+
+    let id = StorageMountId::new();
+    for body in [
+        AdminResponseBody::Success(serde_json::json!({ "mount_id": id })),
+        AdminResponseBody::Error(format!("storage mount lease {id} was not found")),
+    ] {
+        let reply = AdminRetirementReply {
+            response: AdminKernelResponse::for_request(Some("sync-request".to_owned()), body),
+            self_retirement: None,
+        };
+        assert_native_mount_wire_reply(
+            Topic::admin_response("storage.mount.sync"),
+            serde_json::to_value(reply).unwrap(),
+        )
+        .await;
+    }
+}
+
+async fn assert_native_mount_wire_reply(topic: Topic, payload: serde_json::Value) {
+    use tokio::io::AsyncReadExt;
+
+    let (bus, publisher) = EventBus::new_hosted_kernel();
+    let bus = Arc::new(bus);
+    let registry = egress::Registry::install(&bus);
+    let owner = astrid_types::ipc::RequestOwnerId::generate();
+    let uid = PrincipalUid::from_bytes([1; 32]);
+    let device = DeviceStamp {
+        fingerprint: Some("fixture-device"),
+        registration: Some(Uuid::new_v4()),
+    };
+    let mut exact = registry.subscribe_bound("alice".into(), Some(uid), device, owner);
+    let mut unrelated = registry.subscribe_bound(
+        "alice".into(),
+        Some(uid),
+        device,
+        astrid_types::ipc::RequestOwnerId::generate(),
+    );
+    let source = Uuid::new_v4();
+    let mut message = IpcMessage::new(topic.clone(), IpcPayload::RawJson(payload.clone()), source)
+        .with_principal("alice")
+        .with_request_owner(owner);
+    message.transport_principal_uid = Some(*uid.as_bytes());
+    message.device_key_id = device.fingerprint.map(str::to_owned);
+    message.device_registration_id = device.registration;
+    let mut ownerless = message.clone();
+    ownerless.request_owner = None;
+    for message in [ownerless, message] {
+        let _ = publisher.publish(
+            &bus,
+            AstridEvent::Ipc {
+                metadata: EventMetadata::new("kernel_router"),
+                message,
+            },
+        );
+    }
+    let event = exact
+        .try_recv()
+        .expect("matching connection receives the mount reply");
+    assert!(
+        exact.try_recv().is_err(),
+        "ownerless replies must be refused"
+    );
+    assert!(
+        unrelated.try_recv().is_err(),
+        "another connection must not receive the mount reply"
+    );
+    let AstridEvent::Ipc { message, .. } = event.as_ref() else {
+        panic!("expected an IPC mount reply");
+    };
+    let (mut writer, mut reader) = tokio::io::duplex(1);
+    let send = async {
+        write_message(&mut writer, message).await.unwrap();
+        drop(writer);
+    };
+    let receive = async {
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).await.unwrap();
+        let (header, body) = bytes.split_at(4);
+        assert_eq!(
+            u32::from_be_bytes(header.try_into().unwrap()) as usize,
+            body.len()
+        );
+        let frame: serde_json::Value = serde_json::from_slice(body).unwrap();
+        assert_eq!(frame["topic"], serde_json::to_value(topic).unwrap());
+        assert_eq!(frame["source_id"], source.to_string());
+        assert_eq!(frame["request_owner"], owner.to_string());
+        assert_eq!(frame["principal"], "alice");
+        assert_eq!(frame["payload"], payload);
+    };
+    tokio::join!(send, receive);
 }
 
 #[test]
@@ -46,14 +260,45 @@ fn native_grant_results_require_the_exact_request_owner_and_envelope() {
     let bus = Arc::new(EventBus::new());
     let registry = egress::Registry::install(&bus);
     let owner = astrid_types::ipc::RequestOwnerId::generate();
-    let mut exact = registry.subscribe("alice".into(), None, owner);
-    let mut wrong_principal = registry.subscribe("bob".into(), None, owner);
-    let mut peer = registry.subscribe(
+    let uid = PrincipalUid::from_bytes([1; 32]);
+    let registration = Uuid::new_v4();
+    let device = DeviceStamp {
+        fingerprint: Some("device"),
+        registration: Some(registration),
+    };
+    let mut exact = registry.subscribe_bound("alice".into(), Some(uid), device, owner);
+    let mut wrong_principal = registry.subscribe_bound("bob".into(), Some(uid), device, owner);
+    let mut wrong_uid = registry.subscribe_bound(
         "alice".into(),
-        None,
+        Some(PrincipalUid::from_bytes([2; 32])),
+        device,
+        owner,
+    );
+    let mut wrong_registration = registry.subscribe_bound(
+        "alice".into(),
+        Some(uid),
+        DeviceStamp {
+            registration: Some(Uuid::new_v4()),
+            ..device
+        },
+        owner,
+    );
+    let mut wrong_key = registry.subscribe_bound(
+        "alice".into(),
+        Some(uid),
+        DeviceStamp {
+            fingerprint: Some("other device"),
+            ..device
+        },
+        owner,
+    );
+    let mut peer = registry.subscribe_bound(
+        "alice".into(),
+        Some(uid),
+        device,
         astrid_types::ipc::RequestOwnerId::generate(),
     );
-    let message = IpcMessage::new(
+    let mut message = IpcMessage::new(
         Topic::grant_result("request-1"),
         IpcPayload::GrantResult {
             request_id: "request-1".into(),
@@ -65,12 +310,16 @@ fn native_grant_results_require_the_exact_request_owner_and_envelope() {
         Uuid::nil(),
     )
     .with_principal("alice")
-    .with_request_owner(owner);
+    .with_request_owner(owner)
+    .with_origin(MessageOrigin::LocalSocket);
+    message.transport_principal_uid = Some(*uid.as_bytes());
+    message.device_key_id = device.fingerprint.map(str::to_owned);
+    message.device_registration_id = device.registration;
     let publish = |message| {
-        bus.publish(AstridEvent::Ipc {
+        bus.publish_native_grant_result(&AstridEvent::Ipc {
             metadata: EventMetadata::new("test"),
             message,
-        });
+        })
     };
     let mut ownerless = message.clone();
     ownerless.request_owner = None;
@@ -93,15 +342,18 @@ fn native_grant_results_require_the_exact_request_owner_and_envelope() {
         wrong_payload_owner,
         message.clone().with_principal("bob"),
     ] {
-        publish(rejected);
+        assert!(!publish(rejected));
     }
     assert!(exact.try_recv().is_err());
     assert!(peer.try_recv().is_err());
     assert!(wrong_principal.try_recv().is_err());
-    publish(message);
+    assert!(publish(message));
     assert!(exact.try_recv().is_ok());
     assert!(peer.try_recv().is_err());
     assert!(wrong_principal.try_recv().is_err());
+    assert!(wrong_uid.try_recv().is_err());
+    assert!(wrong_key.try_recv().is_err());
+    assert!(wrong_registration.try_recv().is_err());
 }
 
 #[test]
@@ -211,281 +463,8 @@ fn kernel_reserved_completion_uses_private_response_topic() {
     );
 }
 
-#[tokio::test]
-async fn elicitation_reply_retains_completed_turn_owner() {
-    let bus = Arc::new(EventBus::new());
-    let registry = egress::Registry::install(&bus);
-    let connection_owner = astrid_types::ipc::RequestOwnerId::generate();
-    let receiver = registry.subscribe("alice".to_owned(), None, connection_owner);
-    let identity = AuthenticatedIdentity {
-        principal: PrincipalId::new("alice").expect("principal"),
-        device_key_id: None,
-        registration: None,
-        request_owner: connection_owner,
-    };
-    assert!(receiver.begin_turn("old-chat"));
-    let owner = receiver.turn_owner().expect("turn owner");
-    let id = Uuid::new_v4();
-    let payload = IpcPayload::ElicitRequest {
-        request_id: id,
-        capsule_id: "test".to_owned(),
-        field: astrid_types::OnboardingField {
-            key: "name".to_owned(),
-            prompt: "Name".to_owned(),
-            field_type: astrid_types::OnboardingFieldType::Text,
-            description: None,
-            default: None,
-            placeholder: None,
-        },
-    };
-    bus.publish(AstridEvent::Ipc {
-        metadata: EventMetadata::new("test"),
-        message: IpcMessage::new(Topic::elicit_request(), payload, Uuid::nil())
-            .with_principal("alice")
-            .with_request_owner(owner),
-    });
-    receiver.abandon_unpublished_turn(owner);
-    assert!(receiver.begin_turn("new-chat"));
-    let topic = Topic::elicit_response(id);
-    let mut replies = bus.subscribe_topic(topic.as_str());
-    process_inbound(
-        &bus,
-        &identity,
-        "alice",
-        &receiver,
-        IpcMessage::new(
-            topic,
-            IpcPayload::ElicitResponse {
-                request_id: id,
-                value: Some("Alice".to_owned()),
-                values: None,
-            },
-            Uuid::nil(),
-        ),
-    )
-    .await
-    .expect("reply");
-    let event = replies.try_recv().expect("published reply");
-    let AstridEvent::Ipc { message, .. } = event.as_ref() else {
-        panic!("IPC reply")
-    };
-    assert_eq!(message.request_owner, Some(owner));
-    assert_ne!(receiver.turn_owner(), Some(owner));
-}
-
-#[tokio::test]
-async fn management_approval_reply_preserves_request_owner_during_chat() {
-    let bus = Arc::new(EventBus::new());
-    let registry = egress::Registry::install(&bus);
-    let connection_owner = astrid_types::ipc::RequestOwnerId::generate();
-    let receiver = registry.subscribe("alice".to_owned(), None, connection_owner);
-    let foreign = registry.subscribe(
-        "alice".to_owned(),
-        None,
-        astrid_types::ipc::RequestOwnerId::generate(),
-    );
-    let identity = AuthenticatedIdentity {
-        principal: PrincipalId::new("alice").expect("principal"),
-        device_key_id: None,
-        registration: None,
-        request_owner: connection_owner,
-    };
-    assert!(receiver.begin_turn("chat"));
-    assert_ne!(receiver.turn_owner(), Some(connection_owner));
-    for decision in ["approve", "deny"] {
-        let request_id = format!("management-{decision}");
-        bus.publish(AstridEvent::Ipc {
-            metadata: EventMetadata::new("test"),
-            message: IpcMessage::new(
-                Topic::approval_request(),
-                IpcPayload::ApprovalRequired {
-                    request_id: request_id.clone(),
-                    request_owner: connection_owner.to_string(),
-                    action: "install".to_owned(),
-                    resource: "capsule".to_owned(),
-                    reason: "test".to_owned(),
-                },
-                Uuid::nil(),
-            )
-            .with_principal("alice")
-            .with_request_owner(connection_owner),
-        });
-        let topic = Topic::approval_response(&request_id);
-        let mut replies = bus.subscribe_topic(topic.as_str());
-        let response = || {
-            IpcMessage::new(
-                topic.clone(),
-                IpcPayload::ApprovalResponse {
-                    request_id: request_id.clone(),
-                    decision: decision.to_owned(),
-                    reason: None,
-                },
-                Uuid::nil(),
-            )
-        };
-        let mut mismatched = response();
-        mismatched.topic = Topic::approval_response("another-request");
-        assert!(
-            process_inbound(&bus, &identity, "alice", &receiver, mismatched)
-                .await
-                .is_err()
-        );
-        assert!(
-            process_inbound(&bus, &identity, "alice", &foreign, response())
-                .await
-                .is_err()
-        );
-        process_inbound(&bus, &identity, "alice", &receiver, response())
-            .await
-            .expect("reply");
-        let event = replies.try_recv().expect("published reply");
-        let AstridEvent::Ipc { message, .. } = event.as_ref() else {
-            panic!("IPC reply")
-        };
-        assert_eq!(message.request_owner, Some(connection_owner));
-        assert!(
-            process_inbound(&bus, &identity, "alice", &receiver, response())
-                .await
-                .is_err(),
-            "replay refused"
-        );
-    }
-}
-
-#[tokio::test]
-async fn legacy_kernel_elicitation_gets_connection_reply_ownership_outside_chat() {
-    let bus = Arc::new(EventBus::new());
-    let registry = egress::Registry::install(&bus);
-    let identity = AuthenticatedIdentity {
-        principal: PrincipalId::new("alice").unwrap(),
-        device_key_id: None,
-        registration: None,
-        request_owner: astrid_types::ipc::RequestOwnerId::generate(),
-    };
-    let mut receiver = registry.subscribe("alice".into(), None, identity.request_owner);
-    let id = Uuid::new_v4();
-    // Exact shape emitted by the legacy Wasm host: nil source, principal,
-    // typed field, no request owner, and no active chat.
-    bus.publish(AstridEvent::Ipc {
-        metadata: EventMetadata::new("test"),
-        message: IpcMessage::new(
-            Topic::elicit_request(),
-            IpcPayload::ElicitRequest {
-                request_id: id,
-                capsule_id: "test".into(),
-                field: astrid_types::OnboardingField {
-                    key: "name".into(),
-                    prompt: "Name".into(),
-                    field_type: astrid_types::OnboardingFieldType::Text,
-                    description: None,
-                    default: None,
-                    placeholder: None,
-                },
-            },
-            Uuid::nil(),
-        )
-        .with_principal("alice"),
-    });
-    let delivered = receiver.try_recv().unwrap();
-    let AstridEvent::Ipc { message, .. } = &*delivered else {
-        panic!("IPC request")
-    };
-    assert_eq!(message.request_owner, Some(identity.request_owner));
-    let mut replies = bus.subscribe_topic(Topic::elicit_response(id).as_str());
-    process_inbound(
-        &bus,
-        &identity,
-        "alice",
-        &receiver,
-        IpcMessage::new(
-            Topic::elicit_response(id),
-            IpcPayload::ElicitResponse {
-                request_id: id,
-                value: Some("Alice".into()),
-                values: None,
-            },
-            Uuid::nil(),
-        ),
-    )
-    .await
-    .unwrap();
-    let response_event = replies.try_recv().unwrap();
-    let AstridEvent::Ipc { message, .. } = &*response_event else {
-        panic!("IPC reply")
-    };
-    assert_eq!(message.request_owner, Some(identity.request_owner));
-    assert_eq!(receiver.session(), None);
-}
-
-#[tokio::test]
-async fn selection_reply_keeps_picker_owner_and_standalone_selection_stays_connection_scoped() {
-    let bus = Arc::new(EventBus::new());
-    let registry = egress::Registry::install(&bus);
-    let identity = AuthenticatedIdentity {
-        principal: PrincipalId::new("alice").unwrap(),
-        device_key_id: None,
-        registration: None,
-        request_owner: astrid_types::ipc::RequestOwnerId::generate(),
-    };
-    let receiver = registry.subscribe("alice".into(), None, identity.request_owner);
-    let foreign = registry.subscribe(
-        "alice".into(),
-        None,
-        astrid_types::ipc::RequestOwnerId::generate(),
-    );
-    assert!(receiver.begin_turn("chat"));
-    let topic = Topic::from_raw("registry.v1.selection.callback");
-    bus.publish(picker_event("picker", &topic, identity.request_owner));
-    bus.publish(picker_event("second", &topic, identity.request_owner));
-    let response = |id| {
-        IpcMessage::new(
-            topic.clone(),
-            IpcPayload::Custom {
-                data: serde_json::json!({"request_id":id,"selected_id":"model"}),
-            },
-            Uuid::nil(),
-        )
-    };
-    assert!(receiver.human_reply_owner(&response("wrong")).is_err());
-    assert!(foreign.human_reply_owner(&response("picker")).is_err());
-    let mut replies = bus.subscribe_topic(topic.as_str());
-    process_inbound(&bus, &identity, "alice", &receiver, response("picker"))
-        .await
-        .unwrap();
-    let event = replies.try_recv().unwrap();
-    let AstridEvent::Ipc { message, .. } = &*event else {
-        panic!("IPC reply")
-    };
-    assert_eq!(message.request_owner, Some(identity.request_owner));
-    assert_ne!(message.request_owner, receiver.turn_owner());
-    assert!(
-        receiver.human_reply_owner(&response("picker")).is_err(),
-        "picker reply is single use"
-    );
-    assert_eq!(
-        receiver.human_reply_owner(&response("second")).unwrap(),
-        Some(identity.request_owner),
-        "replying to one picker preserves another on the same callback topic"
-    );
-    process_inbound(
-        &bus,
-        &identity,
-        "alice",
-        &receiver,
-        IpcMessage::new(
-            topic,
-            IpcPayload::RawJson(serde_json::json!({"selected_id":"another-model"})),
-            Uuid::nil(),
-        ),
-    )
-    .await
-    .unwrap();
-    let event = replies.try_recv().unwrap();
-    let AstridEvent::Ipc { message, .. } = &*event else {
-        panic!("IPC command")
-    };
-    assert_eq!(message.request_owner, Some(identity.request_owner));
-}
+#[path = "reply_owner_tests.rs"]
+mod reply_owner_tests;
 
 fn picker_event(id: &str, topic: &Topic, owner: astrid_types::ipc::RequestOwnerId) -> AstridEvent {
     AstridEvent::Ipc {
@@ -511,9 +490,10 @@ async fn cancel_turn_is_forwarded_only_by_the_active_connection() {
     let registry = egress::Registry::install(&bus);
     let owner_id = astrid_types::ipc::RequestOwnerId::generate();
     let other_owner_id = astrid_types::ipc::RequestOwnerId::generate();
-    let owner = registry.subscribe("alice".to_owned(), None, owner_id);
-    let other = registry.subscribe("alice".to_owned(), None, other_owner_id);
+    let owner = registry.subscribe_principal("alice".to_owned(), owner_id);
+    let other = registry.subscribe_principal("alice".to_owned(), other_owner_id);
     let identity = AuthenticatedIdentity {
+        principal_uid: None,
         principal: PrincipalId::new("alice").expect("valid principal"),
         device_key_id: None,
         registration: None,
@@ -568,14 +548,12 @@ async fn cancel_turn_is_forwarded_only_by_the_active_connection() {
 async fn egress_registry_preserves_full_payloads_and_isolates_principals() {
     let bus = Arc::new(EventBus::new());
     let registry = egress::Registry::install(&bus);
-    let mut alice_rx = registry.subscribe(
+    let mut alice_rx = registry.subscribe_principal(
         "alice".to_owned(),
-        None,
         astrid_types::ipc::RequestOwnerId::generate(),
     );
-    let mut bob_rx = registry.subscribe(
+    let mut bob_rx = registry.subscribe_principal(
         "bob".to_owned(),
-        None,
         astrid_types::ipc::RequestOwnerId::generate(),
     );
 
@@ -616,9 +594,8 @@ async fn egress_registry_preserves_full_payloads_and_isolates_principals() {
 async fn unrelated_bus_burst_cannot_lag_client_egress() {
     let bus = Arc::new(EventBus::with_capacity(1));
     let registry = egress::Registry::install(&bus);
-    let mut egress_rx = registry.subscribe(
+    let mut egress_rx = registry.subscribe_principal(
         "alice".to_owned(),
-        None,
         astrid_types::ipc::RequestOwnerId::generate(),
     );
 
@@ -643,9 +620,8 @@ async fn unrelated_bus_burst_cannot_lag_client_egress() {
 async fn one_principal_burst_cannot_lag_another_principal() {
     let bus = Arc::new(EventBus::new());
     let registry = egress::Registry::install(&bus);
-    let mut bob_rx = registry.subscribe(
+    let mut bob_rx = registry.subscribe_principal(
         "bob".to_owned(),
-        None,
         astrid_types::ipc::RequestOwnerId::generate(),
     );
 
@@ -864,4 +840,273 @@ async fn established_connections_release_handshake_capacity() {
         .await
         .expect("server shutdown timeout")
         .expect("server task");
+}
+
+#[tokio::test]
+async fn native_socket_write_requires_the_live_captured_principal_uid() {
+    use std::sync::atomic::{AtomicU8, Ordering};
+
+    let captured = PrincipalUid::from_bytes([1; 32]);
+    let identity = AuthenticatedIdentity {
+        principal: PrincipalId::new("alice").expect("principal"),
+        principal_uid: Some(captured),
+        device_key_id: Some("verified-device".to_owned()),
+        registration: None,
+        request_owner: astrid_types::ipc::RequestOwnerId::generate(),
+    };
+    let current = Arc::new(AtomicU8::new(1));
+    let observed = Arc::clone(&current);
+    let lookup: PrincipalBindingProbe = Arc::new(move |_| {
+        Some(PrincipalUid::from_bytes(
+            [observed.load(Ordering::SeqCst); 32],
+        ))
+    });
+    let binding = NativeDeliveryBinding {
+        identity: &identity,
+        lookup: Some(&lookup),
+    };
+    let (local, mut peer) = LocalStream::pair().expect("socket pair");
+    let (_reader, mut writer) = local_transport::split(local);
+    let mut accumulators = HashMap::new();
+    let make_event = |uid| {
+        let mut event = egress_event("alice", 1);
+        if let AstridEvent::Ipc { message, .. } = &mut event {
+            message.transport_principal_uid = Some(uid);
+        }
+        event
+    };
+    let mismatched = forward_outbound(
+        &mut writer,
+        &make_event([2; 32]),
+        &binding,
+        &mut accumulators,
+    )
+    .await
+    .expect_err("reply for a different principal incarnation");
+    assert_eq!(mismatched.kind(), std::io::ErrorKind::PermissionDenied);
+    assert_eq!(
+        peer.try_read(&mut [0]).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+
+    forward_outbound(
+        &mut writer,
+        &make_event([1; 32]),
+        &binding,
+        &mut accumulators,
+    )
+    .await
+    .expect("matching live connection receives its frame");
+    let frame = tokio::time::timeout(Duration::from_secs(2), async {
+        use tokio::io::AsyncReadExt;
+
+        let bytes = peer.read_u32().await.expect("frame length");
+        let mut frame = vec![0; bytes as usize];
+        peer.read_exact(&mut frame).await.expect("frame bytes");
+        serde_json::from_slice::<serde_json::Value>(&frame).expect("frame JSON")
+    })
+    .await
+    .expect("matching reply arrives");
+    assert_eq!(frame["payload"], serde_json::json!("x"));
+    assert!(frame.get("transport_principal_uid").is_none());
+
+    current.store(2, Ordering::SeqCst);
+    let stale = forward_outbound(
+        &mut writer,
+        &make_event([1; 32]),
+        &binding,
+        &mut accumulators,
+    )
+    .await
+    .expect_err("the connection predates the current principal");
+    assert_eq!(stale.kind(), std::io::ErrorKind::PermissionDenied);
+    assert_eq!(
+        peer.try_read(&mut [0]).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[tokio::test]
+async fn native_ingress_uses_the_uid_captured_by_the_signed_connection() {
+    let bus = EventBus::new();
+    let mut events = bus.subscribe_topic("astrid.v1.request.status.identity");
+    let captured = PrincipalUid::from_bytes([1; 32]);
+    let principal = PrincipalId::new("alice").expect("principal");
+    let key = astrid_core::profile::DeviceKeyId::new("a".repeat(16)).expect("device key");
+    let sessions = DeviceSessions::default();
+    let session = sessions
+        .challenge(principal.clone())
+        .unwrap()
+        .bind(key.clone(), None)
+        .unwrap();
+    let identity = AuthenticatedIdentity {
+        principal,
+        principal_uid: Some(captured),
+        device_key_id: Some(key.as_str().to_owned()),
+        registration: None,
+        request_owner: astrid_types::ipc::RequestOwnerId::generate(),
+    };
+    let mut input = IpcMessage::new(
+        Topic::from_raw("astrid.v1.request.status.identity"),
+        IpcPayload::RawJson(serde_json::json!({"method": "get_status"})),
+        Uuid::new_v4(),
+    );
+    input.transport_principal_uid = Some([2; 32]);
+    let wrong_key = astrid_core::profile::DeviceKeyId::new("b".repeat(16)).unwrap();
+    let wrong_session = sessions
+        .challenge(identity.principal.clone())
+        .unwrap()
+        .bind(wrong_key, None)
+        .unwrap();
+    for candidate in [None, Some(&wrong_session)] {
+        assert_eq!(
+            publish_trusted_ingress(
+                &bus,
+                &identity,
+                identity.request_owner,
+                input.clone(),
+                candidate
+            )
+            .await,
+            Err("runtime input delivery is unavailable"),
+        );
+        assert!(events.try_recv().is_none());
+    }
+    publish_trusted_ingress(
+        &bus,
+        &identity,
+        identity.request_owner,
+        input,
+        Some(&session),
+    )
+    .await
+    .expect("publish trusted ingress");
+    let event = events.try_recv().expect("authenticated IPC event");
+    let AstridEvent::Ipc { message, .. } = &*event else {
+        panic!("expected IPC message");
+    };
+    assert_eq!(message.origin, MessageOrigin::LocalSocket);
+    assert_eq!(message.principal.as_deref(), Some("alice"));
+    assert_eq!(message.transport_principal_uid, Some(*captured.as_bytes()));
+}
+
+#[tokio::test]
+async fn native_ingress_rechecks_the_device_after_waiting_for_capacity() {
+    use astrid_core::profile::DeviceKeyId;
+    use std::task::{Context, Waker};
+
+    let bus = EventBus::new();
+    let topic = "astrid.v1.request.status.retirement";
+    let mut observed = bus.subscribe_topic(topic);
+    let principal = PrincipalId::new("alice").unwrap();
+    let key = DeviceKeyId::new("a".repeat(16)).unwrap();
+    let sessions = DeviceSessions::default();
+    let session = sessions
+        .challenge(principal.clone())
+        .unwrap()
+        .bind(key.clone(), None)
+        .unwrap();
+    let identity = AuthenticatedIdentity {
+        principal,
+        principal_uid: Some(PrincipalUid::from_bytes([1; 32])),
+        device_key_id: Some(key.as_str().to_owned()),
+        registration: None,
+        request_owner: astrid_types::ipc::RequestOwnerId::generate(),
+    };
+    let capacity = Arc::new(tokio::sync::Semaphore::new(0));
+    let admitter: Arc<dyn astrid_events::EventDeliveryAdmitter> =
+        Arc::new(super::recovery_tests::BlockedDelivery(capacity.clone()));
+    assert!(bus.register_delivery_admitter(&admitter));
+    let input = IpcMessage::new(
+        Topic::from_raw(topic),
+        IpcPayload::RawJson(serde_json::json!({"method": "get_status"})),
+        Uuid::new_v4(),
+    );
+    let mut retiring = std::pin::pin!(sessions.retire(&identity.principal, &key));
+    let mut cx = Context::from_waker(Waker::noop());
+    {
+        let mut publication = std::pin::pin!(publish_trusted_ingress(
+            &bus,
+            &identity,
+            identity.request_owner,
+            input,
+            Some(&session),
+        ));
+        assert!(publication.as_mut().poll(&mut cx).is_pending());
+        assert!(retiring.as_mut().poll(&mut cx).is_pending());
+        assert!(session.is_retired());
+        capacity.add_permits(1);
+        assert_eq!(
+            publication.await,
+            Err("runtime input delivery is unavailable")
+        );
+    }
+    assert!(observed.try_recv().is_none());
+    assert_eq!(capacity.available_permits(), 1);
+    drop(session);
+    retiring.await.unwrap();
+}
+
+#[tokio::test]
+async fn queued_install_retains_only_its_original_native_authority() {
+    let bus = EventBus::new();
+    let topic = "astrid.v1.request.install.native_authority";
+    let mut observed = bus.subscribe_topic(topic);
+    let principal = PrincipalId::new("alice").unwrap();
+    let key = astrid_core::profile::DeviceKeyId::new("a".repeat(16)).unwrap();
+    let sessions = DeviceSessions::default();
+    let session = sessions
+        .challenge(principal.clone())
+        .unwrap()
+        .bind(key.clone(), None)
+        .unwrap();
+    let identity = AuthenticatedIdentity {
+        principal,
+        principal_uid: Some(PrincipalUid::from_bytes([1; 32])),
+        device_key_id: Some(key.as_str().to_owned()),
+        registration: None,
+        request_owner: astrid_types::ipc::RequestOwnerId::generate(),
+    };
+    let input = IpcMessage::new(
+        Topic::from_raw(topic),
+        IpcPayload::RawJson(serde_json::json!({
+            "method": "InstallCapsule",
+            "params": {"source": "/one.capsule", "workspace": false}
+        })),
+        Uuid::new_v4(),
+    );
+    publish_trusted_ingress(
+        &bus,
+        &identity,
+        identity.request_owner,
+        input,
+        Some(&session),
+    )
+    .await
+    .unwrap();
+
+    let queued = observed.try_recv().unwrap();
+    let AstridEvent::Ipc { metadata, message } = &*queued else {
+        panic!("expected native install event");
+    };
+    let deferred = metadata.native_install_session(message).unwrap();
+    assert!(deferred.admit().is_some());
+    let mut substituted = message.clone();
+    substituted.payload = IpcPayload::RawJson(serde_json::json!({
+        "method": "InstallCapsule",
+        "params": {"source": "/two.capsule", "workspace": false}
+    }));
+    assert!(metadata.native_install_session(&substituted).is_none());
+    let round_trip: EventMetadata =
+        serde_json::from_slice(&serde_json::to_vec(metadata).unwrap()).unwrap();
+    assert!(round_trip.native_install_session(message).is_none());
+
+    drop(session);
+    let replacement = sessions
+        .challenge(identity.principal.clone())
+        .unwrap()
+        .bind(key.clone(), None)
+        .unwrap();
+    assert!(!replacement.is_retired());
+    assert!(deferred.admit().is_none());
 }

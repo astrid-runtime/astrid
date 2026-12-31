@@ -1,6 +1,6 @@
 //! Guest reply authorization and opaque native-hook route propagation.
 
-use super::{ErrorCode, HostState, PublishPath};
+use super::{ErrorCode, HostState};
 use astrid_events::ipc::{HookReplyRoute, RequestOwnerId, ResponseTicket, Topic};
 
 /// Correlated management replies and host delivery receipts have host-only
@@ -17,7 +17,7 @@ pub(super) fn authorize_response(
     topic: &str,
     principal: &str,
     owner: Option<RequestOwnerId>,
-    path: PublishPath,
+    reply_ticket_eligible: bool,
 ) -> Result<Option<ResponseTicket>, ErrorCode> {
     if reserved_guest_reply_topic(topic) || topic.starts_with(super::KERNEL_ADMIN_RESPONSE_PREFIX) {
         return Err(ErrorCode::CapabilityDenied);
@@ -27,11 +27,12 @@ pub(super) fn authorize_response(
     }
     // Source UUIDs can recur after reload. The exact invocation must also
     // hold the selected request owner's live runtime-generation ticket.
-    let ticket = matches!(path, PublishPath::Caller(_))
+    let ticket = reply_ticket_eligible
         .then(|| state.caller_context.as_ref()?.response_ticket.as_ref())
         .flatten()
         .filter(|ticket| {
-            ticket.authorizes(
+            astrid_events::ipc::ticket_authorizes(
+                ticket,
                 &Topic::from_raw(topic),
                 principal,
                 owner,
@@ -48,13 +49,13 @@ pub(super) fn forward_hook(
     topic: &str,
     principal: &str,
     owner: Option<RequestOwnerId>,
-    path: PublishPath,
+    reply_ticket_eligible: bool,
 ) -> Result<Option<Box<HookReplyRoute>>, ErrorCode> {
     let Some(route) = state
         .caller_context
         .as_ref()
         .and_then(|message| message.hook_reply_route.as_ref())
-        .filter(|_| matches!(path, PublishPath::Caller(_)))
+        .filter(|_| reply_ticket_eligible)
     else {
         return Ok(None);
     };

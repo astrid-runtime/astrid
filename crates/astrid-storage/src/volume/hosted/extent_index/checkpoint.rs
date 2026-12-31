@@ -3,10 +3,13 @@
 use std::collections::BTreeMap;
 use std::io;
 
+use super::checkpoint_wire as wire;
+use crate::storage_fields::ReadError;
+
 use super::super::{VolumeRegion, recover::MAX_COMMIT_SNAPSHOT_BYTES};
 use super::reference::{PAGE_REFERENCE_BYTES, PageRef, RecordOffset, RecordSequence};
 
-pub(in crate::volume::hosted) const CHECKPOINT_MAGIC: [u8; 8] = *b"ASTMAP2\0";
+pub(in crate::volume::hosted) const CHECKPOINT_MAGIC: [u8; 8] = wire::CHECKPOINT_MAGIC;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::volume::hosted) struct RegionRoot {
@@ -36,10 +39,21 @@ impl RegionRoot {
 
     fn validate(self, offset: RecordOffset, sequence: RecordSequence) -> io::Result<()> {
         if let Some(root) = self.root {
-            root.require_before(offset, sequence)?;
-            if root.range().end() > self.length {
-                return Err(invalid("extent-index root extends beyond its region"));
-            }
+            wire::admit_catalogue_root(
+                (root.offset().get(), root.sequence().get()),
+                super::INDEX_PAGE_RECORD_BYTES,
+                (offset.get(), sequence.get()),
+                root.range().end(),
+                self.length,
+            )
+            .map_err(|error| match error {
+                wire::CatalogueRootError::Order => {
+                    invalid("extent-index child does not precede parent")
+                },
+                wire::CatalogueRootError::Range => {
+                    invalid("extent-index root extends beyond its region")
+                },
+            })?;
         }
         Ok(())
     }
@@ -104,65 +118,50 @@ pub(in crate::volume::hosted) fn decode(
     offset: RecordOffset,
     sequence: RecordSequence,
 ) -> io::Result<BTreeMap<VolumeRegion, RegionRoot>> {
-    if bytes.len() < 12
-        || u64::try_from(bytes.len())
-            .ok()
-            .is_none_or(|length| length > MAX_COMMIT_SNAPSHOT_BYTES)
-        || bytes[..8] != CHECKPOINT_MAGIC
-    {
-        return Err(invalid("invalid extent-index checkpoint framing"));
-    }
-    let mut cursor = 8_usize;
-    let count = u32::from_le_bytes(array(bytes, &mut cursor)?);
-    let mut regions = BTreeMap::new();
-    for _ in 0..count {
-        let name_length = usize::from(u16::from_le_bytes(array(bytes, &mut cursor)?));
-        let name = std::str::from_utf8(take(bytes, &mut cursor, name_length)?)
-            .map_err(|_| invalid("extent-index region name is not UTF-8"))?;
-        let name = VolumeRegion::new(name.to_owned())
-            .map_err(|_| invalid("invalid extent-index region name"))?;
-        if regions
-            .last_key_value()
-            .is_some_and(|(previous, _)| previous >= &name)
-        {
-            return Err(invalid(
-                "extent-index catalogue names are not ordered and unique",
-            ));
-        }
-        let length = u64::from_le_bytes(array(bytes, &mut cursor)?);
-        let root = match take(bytes, &mut cursor, 1)?[0] {
-            0 => None,
-            1 => Some(PageRef::decode(take(
-                bytes,
-                &mut cursor,
-                PAGE_REFERENCE_BYTES,
-            )?)?),
-            _ => return Err(invalid("invalid extent-index root flag")),
-        };
-        let region = RegionRoot::new(length, root, offset, sequence)?;
-        regions.insert(name, region);
-    }
-    if cursor != bytes.len() {
-        return Err(invalid("extent-index checkpoint has trailing bytes"));
-    }
-    Ok(regions)
+    let (count, first) = wire::read_catalogue_header(bytes, MAX_COMMIT_SNAPSHOT_BYTES)
+        .ok_or_else(|| invalid("invalid extent-index checkpoint framing"))?;
+    wire::decode_catalogue_rows(
+        count,
+        first,
+        bytes.len(),
+        BTreeMap::new(),
+        |mut regions, cursor| {
+            let row = wire::read_catalogue_row(bytes, cursor).map_err(|error| match error {
+                wire::CatalogueRowError::Name(error)
+                | wire::CatalogueRowError::Shape(wire::ShapeError::Read(error)) => {
+                    wire_read_error(error)
+                },
+                wire::CatalogueRowError::Shape(wire::ShapeError::Flag) => {
+                    invalid("invalid extent-index root flag")
+                },
+            })?;
+            let name = crate::volume::decode_region_text(
+                row.name,
+                || invalid("extent-index region name is not UTF-8"),
+                |_| invalid("invalid extent-index region name"),
+            )?;
+            if regions
+                .last_key_value()
+                .is_some_and(|(previous, _)| previous >= &name)
+            {
+                return Err(invalid(
+                    "extent-index catalogue names are not ordered and unique",
+                ));
+            }
+            let root = row.root.map(PageRef::decode).transpose()?;
+            let region = RegionRoot::new(row.length, root, offset, sequence)?;
+            regions.insert(name, region);
+            Ok((regions, row.end))
+        },
+    )?
+    .ok_or_else(|| invalid("extent-index checkpoint has trailing bytes"))
 }
 
-fn array<const N: usize>(bytes: &[u8], cursor: &mut usize) -> io::Result<[u8; N]> {
-    take(bytes, cursor, N)?
-        .try_into()
-        .map_err(|_| invalid("invalid extent-index checkpoint integer"))
-}
-
-fn take<'a>(bytes: &'a [u8], cursor: &mut usize, length: usize) -> io::Result<&'a [u8]> {
-    let end = cursor
-        .checked_add(length)
-        .ok_or_else(|| invalid("extent-index checkpoint cursor overflow"))?;
-    let value = bytes
-        .get(*cursor..end)
-        .ok_or_else(|| invalid("truncated extent-index checkpoint"))?;
-    *cursor = end;
-    Ok(value)
+fn wire_read_error(error: ReadError) -> io::Error {
+    match error {
+        ReadError::Overflow(_) => invalid("extent-index checkpoint cursor overflow"),
+        ReadError::Truncated => invalid("truncated extent-index checkpoint"),
+    }
 }
 
 fn invalid(message: &'static str) -> io::Error {

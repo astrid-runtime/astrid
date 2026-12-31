@@ -10,6 +10,7 @@ use crate::storage_model::{
 
 use super::super::representations::RepresentationStore;
 use super::super::scan_frames;
+use super::pair_selection::{RecoveryMember, complete_recovery};
 use super::{
     ARENA_COMPACTING, ARENA_FILE, ARENA_PREVIOUS, COMPACTION_INTENT_FILE, COMPACTION_INTENT_PREFIX,
     COMPACTION_INTENT_TEMP, COMPACTION_MAGIC, CompactionIntent, DurableError, INDEX_FILE,
@@ -65,27 +66,24 @@ pub(super) fn promote_compacting(
         .map_err(|source| io_error("promote compacted generation", source))
 }
 
-pub(super) fn prepare_finish_compaction(directory: &cap_std::fs::Dir) -> Result<(), DurableError> {
-    for file in [
-        ARENA_PREVIOUS,
-        ROOTS_PREVIOUS,
-        ARENA_COMPACTING,
-        ROOTS_COMPACTING,
-        COMPACTION_INTENT_TEMP,
-    ] {
-        remove_capability_file_if_exists(directory, file)?;
-    }
-    sync_store_directory_capability(directory)
-}
-
-pub(super) fn remove_compaction_intent(directory: &cap_std::fs::Dir) -> Result<(), DurableError> {
-    remove_capability_file_if_exists(directory, COMPACTION_INTENT_FILE)?;
-    sync_store_directory_capability(directory)
-}
-
-fn finish_compaction(directory: &cap_std::fs::Dir) -> Result<(), DurableError> {
-    prepare_finish_compaction(directory)?;
-    remove_compaction_intent(directory)
+pub(super) fn finish_compaction(
+    directory: &cap_std::fs::Dir,
+    before_retire: impl Fn() -> Result<(), DurableError>,
+) -> Result<(), DurableError> {
+    super::pair_selection::finish_publication(
+        directory,
+        &[
+            ARENA_PREVIOUS,
+            ROOTS_PREVIOUS,
+            ARENA_COMPACTING,
+            ROOTS_COMPACTING,
+            COMPACTION_INTENT_TEMP,
+        ],
+        COMPACTION_INTENT_FILE,
+        remove_capability_file_if_exists,
+        |directory, _| sync_store_directory_capability(directory),
+        before_retire,
+    )
 }
 
 pub(super) fn cleanup_without_intent(directory: &cap_std::fs::Dir) -> Result<(), DurableError> {
@@ -110,9 +108,24 @@ where
     I: PersistentObjectIdentity,
     C: PrincipalCodec<P>,
 {
-    if !capability_file_exists(store_root, COMPACTION_INTENT_FILE)? {
-        return cleanup_without_intent(store_root);
-    }
+    super::pair_selection::recover_by_intent(
+        || capability_file_exists(store_root, COMPACTION_INTENT_FILE),
+        || recover_durable_intent(store_root, codec, identity, limits),
+        || cleanup_without_intent(store_root),
+    )
+}
+
+fn recover_durable_intent<P, I, C>(
+    store_root: &cap_std::fs::Dir,
+    codec: &C,
+    identity: &I,
+    limits: RecoveryLimits,
+) -> Result<(), DurableError>
+where
+    P: Clone + Ord,
+    I: PersistentObjectIdentity,
+    C: PrincipalCodec<P>,
+{
     let intent_model = validate_intent(store_root, identity, limits)?;
     let bundle = outbox::load_prepared_or_ready(store_root, intent_model.commit, identity, limits)?;
     if bundle.placement_after_id(identity) != intent_model.placement_after {
@@ -122,7 +135,7 @@ where
     }
     let arenas = candidate_names(store_root, ARENA_FILE, ARENA_COMPACTING, ARENA_PREVIOUS)?;
     let roots = candidate_names(store_root, ROOT_FILE, ROOTS_COMPACTING, ROOTS_PREVIOUS)?;
-    let (arena, root) = find_valid_pair(
+    let pair = find_valid_pair(
         store_root,
         &arenas,
         &roots,
@@ -131,32 +144,46 @@ where
         identity,
         limits,
     )?;
-    install_candidate(store_root, arena, ARENA_FILE, ARENA_PREVIOUS)?;
-    install_candidate(store_root, root, ROOT_FILE, ROOTS_PREVIOUS)?;
-    sync_store_directory_capability(store_root)?;
-    let installed = placement_id(
-        store_root,
-        ARENA_FILE,
-        ROOT_FILE,
-        intent_model.operation_contract,
-        codec,
-        identity,
-        limits,
-    )?;
-    if installed != intent_model.placement_after {
-        return Err(DurableError::InvalidCompactionEvidence(
-            "recovered compaction placement differs from its durable intent",
-        ));
-    }
-    rebase_representation_authority(store_root, identity, limits)?;
-    remove_capability_file_if_exists(store_root, INDEX_FILE)?;
-    let ready = outbox::mark_ready(store_root, intent_model.commit, identity, limits)?;
-    if ready != bundle {
-        return Err(DurableError::InvalidCompactionEvidence(
-            "recovered GC evidence differs from its prepared bundle",
-        ));
-    }
-    finish_compaction(store_root)
+    complete_recovery(
+        pair,
+        |member| match member {
+            RecoveryMember::Arena(arena) => {
+                install_candidate(store_root, arena, ARENA_FILE, ARENA_PREVIOUS)
+            },
+            RecoveryMember::Journal(root) => {
+                install_candidate(store_root, root, ROOT_FILE, ROOTS_PREVIOUS)
+            },
+        },
+        || {
+            sync_store_directory_capability(store_root)?;
+            let installed = placement_id(
+                store_root,
+                ARENA_FILE,
+                ROOT_FILE,
+                intent_model.operation_contract,
+                codec,
+                identity,
+                limits,
+            )?;
+            if installed != intent_model.placement_after {
+                return Err(DurableError::InvalidCompactionEvidence(
+                    "recovered compaction placement differs from its durable intent",
+                ));
+            }
+            Ok(())
+        },
+        || {
+            rebase_representation_authority(store_root, identity, limits)?;
+            remove_capability_file_if_exists(store_root, INDEX_FILE)?;
+            let ready = outbox::mark_ready(store_root, intent_model.commit, identity, limits)?;
+            if ready != bundle {
+                return Err(DurableError::InvalidCompactionEvidence(
+                    "recovered GC evidence differs from its prepared bundle",
+                ));
+            }
+            finish_compaction(store_root, || Ok(()))
+        },
+    )
 }
 
 fn rebase_representation_authority<I: PersistentObjectIdentity>(
@@ -284,24 +311,16 @@ fn candidate_names(
     compacting: &'static str,
     previous: &'static str,
 ) -> Result<Vec<&'static str>, DurableError> {
-    let mut paths = Vec::new();
-    for name in [compacting, active, previous] {
+    super::pair_selection::collect_candidates(&[compacting, active, previous], |name| {
         match directory.symlink_metadata(name) {
-            Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
-                paths.push(name);
-            },
-            Ok(_) => {
-                return Err(DurableError::InvalidCompactionEvidence(
-                    "compaction generation candidate is redirected or not a regular file",
-                ));
-            },
-            Err(source) if source.kind() == ErrorKind::NotFound => {},
-            Err(source) => {
-                return Err(io_error("inspect compaction generation candidate", source));
-            },
+            Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => Ok(true),
+            Ok(_) => Err(DurableError::InvalidCompactionEvidence(
+                "compaction generation candidate is redirected or not a regular file",
+            )),
+            Err(source) if source.kind() == ErrorKind::NotFound => Ok(false),
+            Err(source) => Err(io_error("inspect compaction generation candidate", source)),
         }
-    }
-    Ok(paths)
+    })
 }
 
 fn find_valid_pair<P, I, C>(
@@ -318,25 +337,19 @@ where
     I: PersistentObjectIdentity,
     C: PrincipalCodec<P>,
 {
-    for arena in arenas {
-        for root in roots {
-            match placement_id(
-                directory,
-                arena,
-                root,
-                intent.operation_contract,
-                codec,
-                identity,
-                limits,
-            ) {
-                Ok(actual) if actual == intent.placement_after => {
-                    return Ok((*arena, *root));
-                },
-                Ok(_) | Err(_) => {},
-            }
-        }
-    }
-    Err(DurableError::InvalidCompactionEvidence(
+    super::pair_selection::find_pair(arenas, roots, |arena, root| {
+        placement_id(
+            directory,
+            arena,
+            root,
+            intent.operation_contract,
+            codec,
+            identity,
+            limits,
+        )
+        .is_ok_and(|actual| actual == intent.placement_after)
+    })
+    .ok_or(DurableError::InvalidCompactionEvidence(
         "no authority pair matches the receipted compacted placement",
     ))
 }
@@ -357,30 +370,42 @@ where
 {
     let mut arena = open_rw_capability(directory, Path::new(arena_name), false)?;
     let mut roots = open_rw_capability(directory, Path::new(root_name), false)?;
-    let (index, _) = recover_arena(&mut arena, identity, limits, 0)?;
-    let (roots_by_principal, _) =
-        recover_roots(&mut roots, &mut arena, &index, codec, identity, limits)?;
-    let arena_bytes = arena
-        .metadata()
-        .map_err(|source| io_error("read candidate arena metadata", source))?
-        .len();
-    let root_journal_bytes = roots
-        .metadata()
-        .map_err(|source| io_error("read candidate root metadata", source))?
-        .len();
-    let root_digest = root_journal_digest(&mut roots)?;
-    let record = evidence::placement_record(
-        &evidence::PlacementView {
-            operation_contract,
-            arena_bytes,
-            root_journal_bytes,
-            root_journal_digest: root_digest,
-            index: &index,
-            roots: &roots_by_principal,
+    let (placement, _) = super::pair_selection::observe_placement(
+        &mut arena,
+        &mut roots,
+        |arena| {
+            let (index, _) = recover_arena(arena, identity, limits, 0)?;
+            Ok((arena, index))
         },
-        codec,
+        |arena, roots, index| {
+            let (recovered, _) = recover_roots(roots, arena, index, codec, identity, limits)?;
+            Ok((arena, roots, recovered))
+        },
+        |arena, roots, index, recovered| {
+            let arena_bytes = arena
+                .metadata()
+                .map_err(|source| io_error("read candidate arena metadata", source))?
+                .len();
+            let root_journal_bytes = roots
+                .metadata()
+                .map_err(|source| io_error("read candidate root metadata", source))?
+                .len();
+            let root_digest = root_journal_digest(roots)?;
+            let record = evidence::placement_record(
+                &evidence::PlacementView {
+                    operation_contract,
+                    arena_bytes,
+                    root_journal_bytes,
+                    root_journal_digest: root_digest,
+                    index: &index,
+                    roots: &recovered,
+                },
+                codec,
+            )?;
+            Ok::<_, DurableError>(PlacementSetId::new(identity.identify(&record)))
+        },
     )?;
-    Ok(PlacementSetId::new(identity.identify(&record)))
+    Ok(placement)
 }
 
 fn install_candidate(
@@ -389,20 +414,24 @@ fn install_candidate(
     active_name: &'static str,
     previous_name: &'static str,
 ) -> Result<(), DurableError> {
-    if candidate == active_name {
+    use super::pair_selection::{InstallAction, clear_active, install_move};
+
+    let Some(InstallAction::Rename(source, destination)) =
+        install_move(candidate, active_name, |left, right| left == right)
+    else {
         return Ok(());
-    }
-    if capability_file_exists(directory, active_name)? {
-        if capability_file_exists(directory, previous_name)? {
-            remove_capability_file_if_exists(directory, active_name)?;
-        } else {
-            directory
-                .rename(active_name, directory, previous_name)
-                .map_err(|source| io_error("preserve active compaction generation", source))?;
-        }
+    };
+    let active_exists = capability_file_exists(directory, active_name)?;
+    let previous_exists = active_exists && capability_file_exists(directory, previous_name)?;
+    match clear_active(active_name, previous_name, active_exists, previous_exists) {
+        Some(InstallAction::Remove(name)) => remove_capability_file_if_exists(directory, name)?,
+        Some(InstallAction::Rename(from, to)) => directory
+            .rename(from, directory, to)
+            .map_err(|source| io_error("preserve active compaction generation", source))?,
+        None => {},
     }
     directory
-        .rename(candidate, directory, active_name)
+        .rename(source, directory, destination)
         .map_err(|source| io_error("install recovered compaction generation", source))
 }
 
@@ -434,14 +463,18 @@ fn cleanup_authority_remnants(
     compacting_name: &'static str,
     previous_name: &'static str,
 ) -> Result<(), DurableError> {
-    if !capability_file_exists(directory, active_name)?
-        && capability_file_exists(directory, previous_name)?
-    {
-        directory
-            .rename(previous_name, directory, active_name)
-            .map_err(|source| io_error("restore previous compaction generation", source))?;
-    } else {
-        remove_capability_file_if_exists(directory, previous_name)?;
-    }
-    remove_capability_file_if_exists(directory, compacting_name)
+    use super::pair_selection::{InstallAction, clean_remnants};
+
+    clean_remnants(
+        active_name,
+        compacting_name,
+        previous_name,
+        |name| capability_file_exists(directory, name),
+        |action| match action {
+            InstallAction::Remove(name) => remove_capability_file_if_exists(directory, name),
+            InstallAction::Rename(source, destination) => directory
+                .rename(source, directory, destination)
+                .map_err(|source| io_error("restore previous compaction generation", source)),
+        },
+    )
 }

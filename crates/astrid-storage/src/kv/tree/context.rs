@@ -1,23 +1,19 @@
 //! Path-copy operations over canonical KV pages.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::marker::PhantomData;
 
 use crate::engine::{KvIdentitySession, KvProjectionEngine, RootTransaction};
-use crate::storage_model::{
-    ModelError, ObjectClass, ObjectId, ObjectKind, ObjectRecord, ObjectReference, ReferenceKind,
-};
+use crate::storage_model::{ModelError, ObjectId, ObjectRecord};
 
-use super::delta::{
-    Head, Mutation, Projection, checkpoint_record, decode_head, delta_record,
-    mutation_payload_bytes,
-};
+use super::FORMAT_VERSION;
+use super::delta::{Head, Projection, decode_head, mutation_payload_bytes};
+use super::delta_writer::{self, DeltaPredecessor, RebaseBatch, RebaseHead, StageError};
 use super::header::TreeHeader;
 use super::node::{
     ChildPointer, INLINE_VALUE_MAX, LeafEntry, NODE_MAX_ENTRIES, NODE_MAX_RETAINED_BYTES, Node,
-    NodeHandle, NodeTotals, ValueSlot, branch_record, decode_node, leaf_record,
+    NodeHandle, NodeTotals, ValueSlot, branch_record, leaf_record,
 };
-use super::{FORMAT_VERSION, KV_LABEL, PARENT_LABEL, STATE_LABEL};
 use crate::error::{StorageError, StorageResult};
 use crate::kv::tree_error::{invalid, map_engine};
 
@@ -25,57 +21,14 @@ mod checkpoint;
 mod range;
 pub(super) mod value;
 
-// A comparison and its mutation share one immutable header per CAS attempt.
-// Carry only its length and equality result through accounting, releasing
-// each old payload immediately; key-only operations keep deferred reads.
-pub(super) struct Replacement {
-    key: Vec<u8>,
-    previous: PreviousValue,
-    value: Option<Vec<u8>>,
-}
-
-enum PreviousValue {
-    Unread,
-    Loaded {
-        previous_len: Option<usize>,
-        unchanged: bool,
-    },
-}
-
-impl Replacement {
-    #[cfg(any(test, all(feature = "legacy-surrealkv", not(target_family = "wasm"))))]
-    pub(super) fn new(key: Vec<u8>, value: Option<Vec<u8>>) -> Self {
-        Self {
-            key,
-            previous: PreviousValue::Unread,
-            value,
-        }
-    }
-
-    pub(super) fn observed(
-        key: Vec<u8>,
-        previous: Option<Vec<u8>>,
-        value: Option<Vec<u8>>,
-    ) -> Self {
-        let previous_len = previous.as_ref().map(Vec::len);
-        let unchanged = previous == value;
-        drop(previous);
-        Self {
-            key,
-            previous: PreviousValue::Loaded {
-                previous_len,
-                unchanged,
-            },
-            value,
-        }
-    }
-}
+mod replacement;
+use replacement::PreviousValue;
+pub(super) use replacement::{Replacement, batch_condition_at, collect_batch_conditions};
 
 pub(super) struct TreeContext<'a, P, E> {
     engine: &'a E,
-    principal: &'a P,
     records: BTreeMap<ObjectId, ObjectRecord>,
-    nodes: BTreeMap<ObjectId, NodeHandle>,
+    nodes: super::checkpoint_cache::Cache<'a, P>,
     identity_session: Option<KvIdentitySession<'a>>,
     marker: PhantomData<fn() -> P>,
 }
@@ -88,9 +41,8 @@ where
     pub(super) fn new(engine: &'a E, principal: &'a P) -> Self {
         Self {
             engine,
-            principal,
             records: BTreeMap::new(),
-            nodes: BTreeMap::new(),
+            nodes: super::checkpoint_cache::Cache::new(principal),
             identity_session: engine.kv_identity_session(),
             marker: PhantomData,
         }
@@ -110,36 +62,53 @@ where
         root: Option<ObjectId>,
         key: &[u8],
     ) -> StorageResult<Option<Vec<u8>>> {
-        self.get_slot(root, key)?
-            .map(|value| self.value_bytes(&value))
-            .transpose()
+        self.resolve_checkpoint_value(root, key, Self::value_bytes)
     }
 
-    /// Authoritative leaf lookup used by ordinary and certified point-reads.
+    pub(super) fn resolve_checkpoint_value(
+        &mut self,
+        tree: Option<ObjectId>,
+        key: &[u8],
+        resolve: impl FnOnce(&Self, &ValueSlot) -> StorageResult<Vec<u8>>,
+    ) -> StorageResult<Option<Vec<u8>>> {
+        super::related_selection::lookup_and_resolve(
+            self,
+            tree,
+            key,
+            Self::lookup_slot,
+            |context, slot| resolve(context, slot),
+        )
+    }
+
+    #[cfg(test)]
     pub(super) fn get_slot(
         &mut self,
-        mut root: Option<ObjectId>,
+        root: Option<ObjectId>,
         key: &[u8],
     ) -> StorageResult<Option<ValueSlot>> {
-        while let Some(object) = root {
-            let handle = self.node(object)?;
-            match handle.node {
-                Node::Leaf(mut leaf) => {
-                    return Ok(leaf
-                        .entries
-                        .binary_search_by(|entry| entry.key.as_slice().cmp(key))
-                        .ok()
-                        .map(|index| leaf.entries.swap_remove(index).value));
-                },
-                Node::Branch(branch) => {
-                    let index = child_index(&branch.children, key);
-                    let child = &branch.children[index];
-                    self.validate_pointer(child)?;
-                    root = Some(child.object);
-                },
-            }
-        }
-        Ok(None)
+        Self::lookup_slot(self, root, key).map(|(_, slot)| slot)
+    }
+
+    /// Authoritative leaf lookup used by ordinary and certified point reads.
+    fn lookup_slot<'context>(
+        context: &'context mut Self,
+        root: Option<ObjectId>,
+        key: &[u8],
+    ) -> StorageResult<(&'context mut Self, Option<ValueSlot>)> {
+        use super::checkpoint_descent;
+        checkpoint_descent::lookup_with_state(context, root, key, |context, object| {
+            let handle = context.node(object)?;
+            Ok((context, handle))
+        })
+        .map_err(|error| match error {
+            checkpoint_descent::Error::Source(error) => error,
+            checkpoint_descent::Error::Mismatch(object) => {
+                invalid(object, "persistent KV child summary disagrees")
+            },
+            checkpoint_descent::Error::Branch(object) => {
+                invalid(object, "invalid persistent KV branch descent")
+            },
+        })
     }
 
     pub(super) fn projected_get(
@@ -147,21 +116,29 @@ where
         header: &TreeHeader<P>,
         key: &[u8],
     ) -> StorageResult<Option<Vec<u8>>> {
-        match header.overlay.get(key) {
-            Some(value) => Ok(value.clone()),
-            None => match header
-                .boundary
-                .filter(|certificate| certificate.matches_tree(header.tree))
-            {
-                Some(certificate) => self.read_certified_tree_value(header, key, certificate),
-                None => self.get(header.tree, key),
+        super::related_selection::read_captured_projection(
+            header,
+            key,
+            |header| &header.overlay,
+            |header, key| {
+                super::related_selection::read_checkpoint(
+                    self,
+                    header.tree,
+                    header.boundary,
+                    key,
+                    |certificate| certificate.root(),
+                    |context, _tree, key, certificate| {
+                        context.read_certified_tree_value(header, key, certificate)
+                    },
+                    TreeContext::get,
+                )
             },
-        }
+        )
     }
 
     /// Live principal bound to this context.
-    pub(super) const fn principal(&self) -> &P {
-        self.principal
+    pub(super) fn principal(&self) -> &P {
+        self.nodes.principal()
     }
 
     pub(super) fn build_sorted(
@@ -203,69 +180,53 @@ where
     }
 
     fn pack_leaf_entries(&mut self, entries: Vec<LeafEntry>) -> StorageResult<Vec<NodeHandle>> {
-        let mut leaves = Vec::new();
-        let mut current = Vec::new();
-        for entry in entries {
-            current.push(entry);
-            if current.len() > 1 && !page_fits(leaf_record(&current), current.len(), 1)? {
-                let overflow = current.pop().ok_or_else(|| {
-                    StorageError::Internal("KV bulk leaf lost its overflow entry".to_owned())
-                })?;
-                let completed = std::mem::take(&mut current);
-                leaves.push(self.make_leaf_page(&completed)?);
-                current.push(overflow);
-            }
-        }
-        if !current.is_empty() {
-            leaves.push(self.make_leaf_page(&current)?);
-        }
+        use super::checkpoint_pack::{self, Error};
 
-        Ok(leaves)
+        checkpoint_pack::pack(
+            self,
+            entries,
+            |candidate| page_fits(leaf_record(candidate), candidate.len(), 1),
+            |context: &mut Self, rows| {
+                let leaf = context.make_leaf_page(rows)?;
+                Ok((context, leaf))
+            },
+        )
+        .map(|(_, leaves, _)| leaves)
+        .map_err(|error| match error {
+            Error::Source(error) => error,
+            Error::MissingOverflow => {
+                StorageError::Internal("KV bulk leaf lost its overflow entry".to_owned())
+            },
+        })
     }
 
     fn build_leaf_level(&mut self, leaves: Vec<NodeHandle>) -> StorageResult<Option<ObjectId>> {
-        if leaves.is_empty() {
-            return Ok(None);
-        }
-        let mut level = leaves;
-        while level.len() > 1 {
-            let mut next = Vec::new();
-            let mut children = Vec::new();
-            for page in level {
-                let pointer = page.pointer();
-                let mut candidate = children.clone();
-                candidate.push(pointer.clone());
-                if children.len() >= 2 && !page_fits(branch_record(&candidate), candidate.len(), 2)?
-                {
-                    let completed = std::mem::take(&mut children);
-                    next.push(self.make_branch_page(&completed)?);
-                }
-                children.push(pointer);
-            }
-            if children.len() == 1 {
-                let orphan = children.remove(0);
-                let previous = next.pop().ok_or_else(|| {
-                    StorageError::Internal("KV bulk branch has an orphan child".to_owned())
-                })?;
-                let mut combined = match previous.node {
-                    Node::Branch(branch) => branch.children,
-                    Node::Leaf(_) => {
-                        return Err(StorageError::Internal(
-                            "KV bulk branch levels disagree".to_owned(),
-                        ));
+        super::checkpoint_branch_writer::build_root(
+            &mut *self,
+            leaves,
+            |children| page_fits(branch_record(children), children.len(), 2),
+            branch_split,
+            branch_record,
+            Self::stage_branch,
+            |reason| {
+                use super::checkpoint_branch_writer::BuildError;
+                match reason {
+                    BuildError::MissingBranch => {
+                        StorageError::Internal("KV bulk branch has an orphan child".to_owned())
                     },
-                };
-                combined.push(orphan);
-                next.extend(self.pack_branches(&combined)?);
-            } else if !children.is_empty() {
-                next.push(self.make_branch_page(&children)?);
-            }
-            level = next;
-        }
-        level
-            .pop()
-            .map(|root| Some(root.object))
-            .ok_or_else(|| StorageError::Internal("KV bulk root is missing".to_owned()))
+                    BuildError::WrongKind => {
+                        StorageError::Internal("KV bulk branch levels disagree".to_owned())
+                    },
+                    BuildError::MissingRoot => {
+                        StorageError::Internal("KV bulk root is missing".to_owned())
+                    },
+                    BuildError::Mismatch => StorageError::Internal(
+                        "staged KV branch does not match the encoded children".to_owned(),
+                    ),
+                }
+            },
+        )
+        .map(|(_, root)| root)
     }
 
     pub(super) fn visit_entries(
@@ -304,7 +265,7 @@ where
         let totals = tree.map_or(Ok(NodeTotals::default()), |tree| {
             Ok(self.node(tree)?.node.totals())
         })?;
-        let head = self.insert(checkpoint_record(tree, totals)?)?;
+        let head = self.stage_checkpoint(tree, totals)?;
         self.finish_head(header, head)
     }
 
@@ -329,52 +290,60 @@ where
             quota_bytes: header.quota_bytes,
         };
         let mut current = header.overlay.clone();
-        let mut mutations = Vec::with_capacity(replacements.len());
-        for Replacement {
-            key,
-            previous,
-            value: replacement,
-        } in replacements
-        {
-            let (previous_len, unchanged) = if let Some(value) = current.get(&key) {
-                (value.as_ref().map(Vec::len), value == &replacement)
-            } else {
-                match previous {
-                    PreviousValue::Loaded {
-                        previous_len,
-                        unchanged,
-                    } => (previous_len, unchanged),
-                    PreviousValue::Unread => {
-                        let value = self.projected_get(header, &key)?;
-                        (value.as_ref().map(Vec::len), value == replacement)
-                    },
-                }
+        let mut rows = replacement::DeltaRows::new(replacements);
+        let mutations = loop {
+            let stage = match rows.advance() {
+                replacement::DeltaStep::Complete(mutations) => break mutations,
+                replacement::DeltaStep::Stage(stage) => stage,
             };
-            if unchanged {
-                return Err(StorageError::Serialization(
-                    "KV mutation batch contains a no-op".to_owned(),
-                ));
-            }
-            update_totals(&mut totals, &key, previous_len, replacement.as_deref())?;
-            let value = replacement
-                .as_ref()
-                .map(|value| self.make_value(value.as_slice()))
-                .transpose()?;
-            // Chunk construction borrows these bytes; retain them for the
-            // overlay instead of reconstructing the just-staged value.
-            // Admission retains all structural and publication checks; locally
-            // bound identities do not need a second computation.
-            current.insert(key.clone(), replacement);
-            mutations.push(Mutation { key, value });
-        }
-        let record = delta_record(
-            header.head,
-            header.delta_depth,
-            header.delta_bytes,
+            rows = stage.stage(|row| {
+                let (key, previous, replacement) = row.into_parts();
+                let (previous_len, unchanged) = if let Some(value) = current.get(&key) {
+                    (value.as_ref().map(Vec::len), value == &replacement)
+                } else {
+                    match previous {
+                        PreviousValue::Loaded {
+                            previous_len,
+                            unchanged,
+                        } => (previous_len, unchanged),
+                        PreviousValue::Unread => {
+                            let value = self.projected_get(header, &key)?;
+                            (value.as_ref().map(Vec::len), value == replacement)
+                        },
+                    }
+                };
+                totals = super::delta_totals::admit(
+                    totals,
+                    key.len(),
+                    previous_len,
+                    replacement.as_ref().map(Vec::len),
+                    unchanged,
+                )
+                .map_err(|error| match error {
+                    super::delta_totals::ReplayError::Unchanged => {
+                        StorageError::Serialization("KV mutation batch contains a no-op".to_owned())
+                    },
+                    super::delta_totals::ReplayError::Accounting(_) => arithmetic_overflow(),
+                })?;
+                current.stage(key, replacement, |data| {
+                    super::delta_mutation::encode(data, |bytes, length| {
+                        self.spill_value(bytes.into(), length)
+                    })
+                })
+            })?;
+        };
+        let head = super::delta_writer::stage(
+            FORMAT_VERSION,
+            &super::delta_writer::DeltaPredecessor {
+                head: header.head,
+                depth: header.delta_depth,
+                bytes: header.delta_bytes,
+            },
             &mutations,
             totals,
+            super::delta::delta_encode_error,
+            |record| self.insert(record),
         )?;
-        let head = self.insert(record)?;
         let delta_bytes = header
             .delta_bytes
             .checked_add(mutation_payload_bytes(&mutations)?)
@@ -435,35 +404,57 @@ where
         }
         tail.reverse();
 
-        let mut head = self.insert(checkpoint_record(tree, checkpoint_totals)?)?;
-        let mut overlay = super::overlay::OverlayMap::default();
-        let mut depth = 0_u64;
-        let mut delta_bytes = 0_u64;
-        let mut totals = checkpoint_totals;
-        for (mutations, declared_totals) in tail {
-            let record = delta_record(Some(head), depth, delta_bytes, &mutations, declared_totals)?;
-            head = self.insert(record)?;
-            depth = depth.checked_add(1).ok_or_else(arithmetic_overflow)?;
-            delta_bytes = delta_bytes
-                .checked_add(mutation_payload_bytes(&mutations)?)
-                .ok_or_else(arithmetic_overflow)?;
-            for mutation in mutations {
-                let value = mutation
-                    .value
-                    .as_ref()
-                    .map(|value| self.value_bytes(value))
-                    .transpose()?;
-                overlay.insert(mutation.key, value);
-            }
-            totals = declared_totals;
-        }
+        let checkpoint = self.stage_checkpoint(tree, checkpoint_totals)?;
+        let ((_, overlay), head) = delta_writer::rebase(
+            (&mut self, super::overlay::OverlayMap::default()),
+            checkpoint,
+            checkpoint_totals,
+            tail,
+            |(context, mut overlay): (&mut Self, super::overlay::OverlayMap),
+             prior: RebaseHead,
+             (mutations, declared_totals): RebaseBatch| {
+                let identity_session = context.identity_session;
+                let engine = context.engine;
+                let id = delta_writer::stage_rebased(
+                    &mut context.records,
+                    FORMAT_VERSION,
+                    &DeltaPredecessor {
+                        head: Some(prior.id),
+                        depth: prior.depth,
+                        bytes: prior.bytes,
+                    },
+                    &mutations,
+                    declared_totals,
+                    |record| match identity_session {
+                        Some(session) => session.identify(record),
+                        None => engine.identify_kv_object(record),
+                    },
+                )
+                .map_err(|error| match error {
+                    StageError::Encode(cause) => super::delta::delta_encode_error(&cause),
+                    StageError::Collision(id) => {
+                        map_engine(&ModelError::ObjectCollision(id).into())
+                    },
+                })?;
+                for mutation in mutations {
+                    let value = mutation
+                        .value
+                        .as_ref()
+                        .map(|value| context.value_bytes(value))
+                        .transpose()?;
+                    overlay.insert(mutation.key, value);
+                }
+                Ok(((context, overlay), id))
+            },
+            arithmetic_overflow,
+        )?;
         let projection = Projection {
-            head: Some(head),
+            head: Some(head.id),
             tree,
             overlay,
-            depth,
-            delta_bytes,
-            totals,
+            depth: head.depth,
+            delta_bytes: head.bytes,
+            totals: head.totals,
             boundary: Some(certificate).filter(|certificate| certificate.matches_tree(tree)),
         };
         let transaction = self.finish_projection(header, &projection)?;
@@ -471,80 +462,57 @@ where
     }
 
     fn finish_head(
-        mut self,
+        self,
         header: TreeHeader<P>,
         head: ObjectId,
     ) -> StorageResult<RootTransaction<P>> {
-        let mut state_references = header.preserved_state;
-        state_references.push(ObjectReference::owns(KV_LABEL.to_vec().into(), head));
-        state_references.sort();
-        let state = ObjectRecord::new(
-            ObjectKind::PrincipalState,
+        use crate::storage_model::header_writer::{StageError, stage_objects};
+        let identity_session = self.identity_session;
+        let engine = self.engine;
+        let (records, commit) = stage_objects(
+            self.records,
+            header.preserved_state,
+            header.preserved_commit,
+            head,
+            header.root,
             FORMAT_VERSION,
-            Vec::new(),
-            state_references,
-            0,
-            ObjectClass::Metadata,
+            |record| match identity_session {
+                Some(session) => session.identify(record),
+                None => engine.identify_kv_object(record),
+            },
         )
-        .map_err(|error| model_error(&error))?;
-        let state = self.insert(state)?;
-
-        let mut commit_references = header.preserved_commit;
-        if let Some(previous) = header.root {
-            commit_references.push(ObjectReference::new(
-                PARENT_LABEL.to_vec().into(),
-                previous.commit,
-                ReferenceKind::Lineage,
-            ));
-        }
-        commit_references.push(ObjectReference::owns(STATE_LABEL.to_vec().into(), state));
-        commit_references.sort();
-        let commit = ObjectRecord::new(
-            ObjectKind::Commit,
-            FORMAT_VERSION,
-            Vec::new(),
-            commit_references,
-            0,
-            ObjectClass::Metadata,
-        )
-        .map_err(|error| model_error(&error))?;
-        let commit = self.insert(commit)?;
-        self.retain_reachable(commit);
-        let records = self.records.into_iter().collect();
-        Ok(match self.identity_session {
-            Some(session) => session.seal_transaction(header.owner, header.root, commit, records),
-            None => RootTransaction::new(header.owner, header.root, commit, records),
-        })
-    }
-
-    fn pack_branches(&mut self, children: &[ChildPointer]) -> StorageResult<Vec<NodeHandle>> {
-        if children.len() < 2 {
-            return Err(StorageError::Serialization(
-                "persistent KV branch underflow".to_owned(),
-            ));
-        }
-        if page_fits(branch_record(children), children.len(), 2)? {
-            return Ok(vec![self.make_branch_page(children)?]);
-        }
-        let split = best_split(children.len(), 2, |range| {
-            branch_record(&children[range]).and_then(|record| page_retained(&record))
+        .map_err(|error| match error {
+            StageError::State | StageError::Commit => {
+                model_error(&ModelError::NonCanonicalReferences)
+            },
+            StageError::Insert(id) => map_engine(&ModelError::ObjectCollision(id).into()),
         })?;
-        let right = &children[split..];
-        let left = &children[..split];
-        Ok(vec![
-            self.make_branch_page(left)?,
-            self.make_branch_page(right)?,
-        ])
+        Ok(RootTransaction::from_staged(
+            header.owner,
+            header.root,
+            commit,
+            records,
+            identity_session,
+        ))
     }
 
     fn make_leaf_page(&mut self, entries: &[LeafEntry]) -> StorageResult<NodeHandle> {
-        let record = leaf_record(entries)?;
-        self.insert_node(&record)
+        super::checkpoint_window::emit_leaf(
+            self,
+            entries,
+            leaf_record,
+            |context: &mut Self, record| {
+                let leaf = context.insert_node(record)?;
+                Ok((context, leaf))
+            },
+            || StorageError::Internal("staged KV leaf does not match the encoded rows".to_owned()),
+        )
+        .map(|(_, leaf)| leaf)
     }
 
-    fn make_branch_page(&mut self, children: &[ChildPointer]) -> StorageResult<NodeHandle> {
-        let record = branch_record(children)?;
-        self.insert_node(&record)
+    fn stage_branch(&mut self, record: &ObjectRecord) -> StorageResult<(&mut Self, NodeHandle)> {
+        let branch = self.insert_node(record)?;
+        Ok((self, branch))
     }
 
     fn validate_pointer(&mut self, pointer: &ChildPointer) -> StorageResult<()> {
@@ -559,34 +527,113 @@ where
     }
 
     pub(super) fn node(&mut self, object: ObjectId) -> StorageResult<NodeHandle> {
-        if let Some(handle) = self.nodes.get(&object) {
-            return Ok(handle.clone());
-        }
-        let record = self.record(object)?;
-        let handle = decode_node(object, &record)?;
-        self.nodes.insert(object, handle.clone());
-        Ok(handle)
+        use super::checkpoint_cache::Error;
+        let records = &self.records;
+        let engine = self.engine;
+        self.nodes
+            .lookup(
+                object,
+                FORMAT_VERSION,
+                |principal, id| {
+                    Self::load_record(
+                        records,
+                        principal,
+                        id,
+                        ObjectRecord::owned_record,
+                        |owner, address| engine.load_kv_object_for(owner, address),
+                    )
+                },
+                |key| super::validation::validate_composite_key(object, key),
+            )
+            .map_err(|e| match e {
+                Error::Load(e) => e,
+                Error::Decode(e) => super::node::decode_error(object, e),
+            })
     }
 
     pub(super) fn record(&self, object: ObjectId) -> StorageResult<ObjectRecord> {
-        if let Some(record) = self.records.get(&object) {
-            return Ok(record.clone());
+        self.record_for(self.principal(), object)
+    }
+
+    fn record_for(&self, principal: &P, object: ObjectId) -> StorageResult<ObjectRecord> {
+        Self::load_record(
+            &self.records,
+            principal,
+            object,
+            ObjectRecord::owned_record,
+            |principal, id| self.engine.load_kv_object_for(principal, id),
+        )
+    }
+
+    fn load_record<T>(
+        records: &BTreeMap<ObjectId, ObjectRecord>,
+        principal: &P,
+        object: ObjectId,
+        copy: impl FnOnce(&ObjectRecord) -> T,
+        engine: impl FnOnce(&P, ObjectId) -> Result<Option<T>, crate::engine::KvProjectionError>,
+    ) -> StorageResult<T> {
+        super::record_source::load(records, principal, object, copy, engine)
+            .map_err(Self::map_record_source_error)
+    }
+
+    fn map_record_source_error(
+        error: super::record_source::Error<crate::engine::KvProjectionError>,
+    ) -> StorageError {
+        match error {
+            super::record_source::Error::Source(error) => map_engine(&error),
+            super::record_source::Error::Missing(id) => {
+                map_engine(&ModelError::MissingObject(id).into())
+            },
         }
-        self.engine
-            .load_kv_object_for(self.principal, object)
-            .map_err(|error| map_engine(&error))?
-            .ok_or_else(|| map_engine(&ModelError::MissingObject(object).into()))
     }
 
     fn insert_node(&mut self, record: &ObjectRecord) -> StorageResult<NodeHandle> {
-        let object = self.insert(record.clone())?;
-        let handle = decode_node(object, record)?;
-        self.nodes.insert(object, handle.clone());
-        Ok(handle)
+        use super::checkpoint_stage::{self, Error};
+
+        let identity_session = self.identity_session;
+        let engine = self.engine;
+        checkpoint_stage::stage_page(
+            &mut self.records,
+            &mut self.nodes,
+            record,
+            FORMAT_VERSION,
+            |record| match identity_session {
+                Some(session) => session.identify(record),
+                None => engine.identify_kv_object(record),
+            },
+            super::validation::validate_composite_key,
+        )
+        .map_err(|error| match error {
+            Error::Collision(id) => map_engine(&ModelError::ObjectCollision(id).into()),
+            Error::Decode(id, error) => super::node::decode_error(id, error),
+        })
+    }
+
+    fn stage_checkpoint(
+        &mut self,
+        tree: Option<ObjectId>,
+        totals: NodeTotals,
+    ) -> StorageResult<ObjectId> {
+        let identity_session = self.identity_session;
+        let engine = self.engine;
+        super::projection_record::stage_checkpoint(
+            &mut self.records,
+            FORMAT_VERSION,
+            super::ROOT_LABEL,
+            tree,
+            totals,
+            |record| match identity_session {
+                Some(session) => session.identify(record),
+                None => engine.identify_kv_object(record),
+            },
+        )
+        .map_err(|id| map_engine(&ModelError::ObjectCollision(id).into()))
     }
 
     pub(super) fn insert(&mut self, record: ObjectRecord) -> StorageResult<ObjectId> {
-        self.stage_identified_record(self.identify_record(&record), record)
+        let (id, record) =
+            crate::engine::transaction_records::identify(record, |r| self.identify_record(r));
+        self.stage_identified_record(id, record)
     }
 
     pub(super) fn identify_record(&self, record: &ObjectRecord) -> ObjectId {
@@ -604,72 +651,24 @@ where
         object: ObjectId,
         record: ObjectRecord,
     ) -> StorageResult<ObjectId> {
-        match self.records.get(&object) {
-            Some(existing) if existing == &record => {},
-            Some(_) => return Err(map_engine(&ModelError::ObjectCollision(object).into())),
-            None => {
-                self.records.insert(object, record);
-            },
-        }
-        Ok(object)
-    }
-
-    fn retain_reachable(&mut self, root: ObjectId) {
-        let mut reachable = BTreeSet::new();
-        let mut stack = vec![root];
-        while let Some(object) = stack.pop() {
-            if !reachable.insert(object) {
-                continue;
-            }
-            if let Some(record) = self.records.get(&object) {
-                stack.extend(record.owning_references());
-            }
-        }
-        self.records.retain(|object, _| reachable.contains(object));
+        crate::engine::transaction_records::insert(&mut self.records, object, record)
+            .map_err(|id| map_engine(&ModelError::ObjectCollision(id).into()))
     }
 }
 
-fn update_totals(
-    totals: &mut NodeTotals,
-    key: &[u8],
-    previous: Option<usize>,
-    replacement: Option<&[u8]>,
-) -> StorageResult<()> {
-    let key_bytes = u64::try_from(key.len()).map_err(|_| arithmetic_overflow())?;
-    let previous_bytes = previous.map_or(0, |length| length as u64);
-    let replacement_bytes = replacement.map_or(0, |value| value.len() as u64);
-    totals.entries = match (previous, replacement) {
-        (None, Some(_)) => totals.entries.checked_add(1),
-        (Some(_), None) => totals.entries.checked_sub(1),
-        _ => Some(totals.entries),
+fn branch_split(children: &[ChildPointer]) -> StorageResult<Option<usize>> {
+    if children.len() < 2 {
+        return Err(StorageError::Serialization(
+            "persistent KV branch underflow".to_owned(),
+        ));
     }
-    .ok_or_else(arithmetic_overflow)?;
-    totals.logical_bytes = totals
-        .logical_bytes
-        .checked_sub(previous_bytes)
-        .and_then(|total| total.checked_add(replacement_bytes))
-        .ok_or_else(arithmetic_overflow)?;
-    totals.quota_bytes = totals
-        .quota_bytes
-        .checked_sub(previous_bytes)
-        .and_then(|total| {
-            if previous.is_none() {
-                total.checked_add(key_bytes)
-            } else if replacement.is_none() {
-                total.checked_sub(key_bytes)
-            } else {
-                Some(total)
-            }
-        })
-        .and_then(|total| total.checked_add(replacement_bytes))
-        .ok_or_else(arithmetic_overflow)?;
-    Ok(())
-}
-
-pub(super) fn child_index(children: &[ChildPointer], key: &[u8]) -> usize {
-    children
-        .partition_point(|child| child.lower_bound.as_slice() <= key)
-        .saturating_sub(1)
+    if page_fits(branch_record(children), children.len(), 2)? {
+        return Ok(None);
+    }
+    best_split(children.len(), 2, |range| {
+        branch_record(&children[range]).and_then(|record| page_retained(&record))
+    })
+    .map(Some)
 }
 
 fn page_retained(record: &ObjectRecord) -> StorageResult<u64> {

@@ -5,6 +5,7 @@
 //! compiled default is 14.
 
 use super::*;
+use astrid_events::ipc::IpcMessage;
 
 use astrid_config::types::RateLimitsConfig;
 use astrid_core::profile::PrincipalProfile;

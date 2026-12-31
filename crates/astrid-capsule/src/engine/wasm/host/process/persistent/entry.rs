@@ -7,13 +7,15 @@ use std::time::{Duration, Instant};
 
 use astrid_core::principal::PrincipalId;
 use tokio::sync::watch;
-use tokio_util::{sync::CancellationToken, task::TaskTracker};
+use tokio_util::{sync::CancellationToken, task::task_tracker::TaskTrackerToken};
 
 use crate::engine::wasm::bindings::astrid::process1_1_0::host::{
     ErrorCode, ExitInfo, ProcessInfo, ProcessPhase, ProcessSignal,
 };
 
 use super::ring::{LogRing, Stream};
+pub(super) use super::snapshot::Phase;
+use super::stdin_custody::Stdin;
 
 /// Terminal state recorded by the monitor task when the child exits.
 #[derive(Clone, Copy)]
@@ -29,20 +31,6 @@ impl From<ExitRecord> for ExitInfo {
             signal: e.signal,
         }
     }
-}
-
-/// Lifecycle phase. Maps to the WIT `process-phase`, which deliberately has
-/// no `reaped` — a reaped id resolves to `no-such-process` instead. The host
-/// spawns synchronously, so it never reports the WIT's transient `starting`.
-///
-/// `Unobserved` is terminal and is not an exit. The monitor's wait failed, so
-/// there is no exit record, and the stored pid must not be signalled once
-/// this phase is stored: the kernel may already have recycled it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Phase {
-    Running,
-    Exited,
-    Unobserved,
 }
 
 impl From<Phase> for ProcessPhase {
@@ -65,8 +53,7 @@ pub(super) struct ProcessCore {
     pub(super) exited_at: Option<Instant>,
     pub(super) stdout: LogRing,
     pub(super) stderr: LogRing,
-    pub(super) stdin: Option<tokio::process::ChildStdin>,
-    pub(super) stdin_open: bool,
+    pub(super) stdin: Stdin<tokio::process::ChildStdin>,
     pub(super) last_touch: Instant,
 }
 
@@ -96,6 +83,15 @@ pub(super) struct PersistentEntry {
 }
 
 impl PersistentEntry {
+    pub(super) fn owned_by(&self, principal: &PrincipalId, capsule_id: &str) -> bool {
+        super::selection::matches(
+            principal.as_str().as_bytes(),
+            capsule_id.as_bytes(),
+            self.creator.as_str().as_bytes(),
+            self.capsule_id.as_bytes(),
+        )
+    }
+
     pub(super) fn is_live(&self) -> bool {
         self.core
             .lock()
@@ -108,19 +104,30 @@ impl PersistentEntry {
     pub(super) fn info(&self) -> ProcessInfo {
         let c = self.core.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
-        let running = c.phase == Phase::Running;
+        let snapshot = super::snapshot::observe(
+            c.phase,
+            self.os_pid,
+            c.exit,
+            c.stdout.overflow_dropped,
+            c.stderr.overflow_dropped,
+        );
+        let (id, label, command) = super::snapshot::identity(&self.id, &self.label, &self.command);
+        let (age_ms, idle_ms) =
+            super::snapshot::elapsed(&now, &self.spawned_at, &c.last_touch, |observed, since| {
+                observed.saturating_duration_since(*since).as_millis()
+            });
         ProcessInfo {
-            id: self.id.clone(),
-            label: self.label.clone(),
-            command: self.command.clone(),
-            os_pid: running.then_some(self.os_pid),
-            phase: c.phase.into(),
-            exit: c.exit.map(Into::into),
-            age_ms: now.saturating_duration_since(self.spawned_at).as_millis() as u64,
-            idle_ms: now.saturating_duration_since(c.last_touch).as_millis() as u64,
+            id,
+            label,
+            command,
+            os_pid: snapshot.pid,
+            phase: snapshot.phase.into(),
+            exit: snapshot.exit.map(Into::into),
+            age_ms,
+            idle_ms,
             buffered_bytes: (c.stdout.len() + c.stderr.len()) as u64,
-            bytes_dropped: c.stdout.overflow_dropped + c.stderr.overflow_dropped,
-            stdin_open: c.stdin_open,
+            bytes_dropped: snapshot.bytes_dropped,
+            stdin_open: c.stdin.is_open(),
             cpu_ms: None,         // (NOT YET POPULATED — see WIT)
             mem_bytes_peak: None, // (NOT YET POPULATED — see WIT)
         }
@@ -183,10 +190,7 @@ pub(super) fn signal_running_with(
     let state = core
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if state.phase != Phase::Running {
-        return Ok(false);
-    }
-    signal(os_pid, sig).map(|()| true)
+    super::signal_target::while_running(state.phase == Phase::Running, os_pid, sig, signal)
 }
 
 /// Whether a failed exit observation means the child is no longer this
@@ -229,11 +233,16 @@ pub(super) async fn observe_exit(
     'observe: loop {
         tokio::select! {
             biased;
-            status = wait(child) => match status {
-                Ok(status) => return Ok(status),
-                Err(error) if observation_lost(&error) => return Err(error),
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue 'observe,
-                Err(_) => return retire_child(child).await,
+            status = wait(child) => {
+                use super::exit_confirmation::{MonitorObservation, monitor_observation};
+                match monitor_observation(status, observation_lost, |error| {
+                    error.kind() == std::io::ErrorKind::Interrupted
+                }) {
+                    MonitorObservation::Confirmed(status) => return Ok(status),
+                    MonitorObservation::Lost(error) => return Err(error),
+                    MonitorObservation::Retry => continue 'observe,
+                    MonitorObservation::Retire => return retire_child(child).await,
+                }
             },
             () = terminate.cancelled() => return retire_child(child).await,
         }
@@ -268,23 +277,21 @@ pub(super) async fn retire_child_with(
     ) -> std::io::Result<Option<std::process::ExitStatus>>,
 ) -> std::io::Result<std::process::ExitStatus> {
     loop {
-        match try_wait(child) {
+        let observed = try_wait(child);
+        match super::exit_confirmation::signal_after_probe(&mut *child, observed, |child| {
+            if let Some(pid) = child.id() {
+                let signalled = send_signal(pid, HostSignal::Kill).is_ok();
+                let killed = child.start_kill().is_ok();
+                if !signalled && !killed {
+                    // Keep the monitor until exit is confirmed or custody is lost.
+                    tracing::warn!(pid, "retirement could not signal a running child");
+                }
+            }
+        }) {
             Ok(Some(status)) => return Ok(status),
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(error),
-            Ok(None) => {
-                if let Some(pid) = child.id() {
-                    let signalled = send_signal(pid, HostSignal::Kill).is_ok();
-                    let killed = child.start_kill().is_ok();
-                    if !signalled && !killed {
-                        // The child is still owned. The wait below keeps this
-                        // monitor until the exit is confirmed or the kernel
-                        // says the child is lost.
-                        tracing::warn!(pid, "retirement could not signal a running child");
-                    }
-                }
-                return wait_after_kill(child, |child| Box::pin(child.wait())).await;
-            },
+            Ok(None) => return wait_after_kill(child, |child| Box::pin(child.wait())).await,
         }
     }
 }
@@ -311,13 +318,14 @@ pub(super) async fn wait_after_kill(
         match wait(child).await {
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(error) if observation_lost(&error) => return Err(error),
-            Err(_) => match child.try_wait() {
-                Ok(Some(status)) => return Ok(status),
-                Err(reaped) if observation_lost(&reaped) => return Err(reaped),
-                // Interrupted, unobservable, or still running: the child is
-                // still owned, so no loss is published and the monitor keeps
-                // waiting for a confirmed exit.
-                Err(_) | Ok(None) => continue,
+            Err(_) => {
+                if let Some(done) = super::exit_confirmation::finish_retirement_probe(
+                    child.try_wait(),
+                    observation_lost,
+                ) {
+                    return done;
+                }
+                // The monitor still owns the child, so keep waiting.
             },
             status => return status,
         }
@@ -366,7 +374,7 @@ pub(in crate::engine::wasm::host::process) struct ExitCleanup {
 
 /// Own the child until its exit is observed, including on retirement.
 pub(super) fn spawn_monitor(
-    tasks: &TaskTracker,
+    reservation: TaskTrackerToken,
     runtime: &tokio::runtime::Handle,
     mut child: tokio::process::Child,
     core: Arc<Mutex<ProcessCore>>,
@@ -374,65 +382,54 @@ pub(super) fn spawn_monitor(
     terminate: CancellationToken,
     cleanup: ExitCleanup,
 ) {
-    tasks.spawn_on(
-        async move {
-            let os_pid = child.id();
-            // A finished wait wins a tie with retirement: an exit that is
-            // already observable is reported, never replaced by a kill. Only
-            // `ECHILD` is a lost child; any other wait error is retired while
-            // this process still owns it.
-            let status = observe_exit(&mut child, &terminate, |child| Box::pin(child.wait())).await;
-            let record = match status {
-                Ok(status) => ExitRecord {
-                    exit_code: status.code(),
-                    signal: exit_signal(&status),
-                },
-                Err(error) => {
-                    {
-                        // Hold the lock from the store through the release of
-                        // the child. A host call signals a stored pid only under
-                        // this lock and only while the phase is `Running`, so no
-                        // signal can land after the loss is published.
-                        let mut state = core
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        state.phase = Phase::Unobserved;
-                        state.exit = None;
-                        state.exited_at = Some(Instant::now());
-                        state.stdin = None;
-                        state.stdin_open = false;
-                        release_unobserved(child, observation_lost(&error));
-                    }
-                    // Wake existing waiters after publishing the loss. The monitor
-                    // still owns cleanup until the retained row is released.
-                    drop(exit_tx);
-                    tracing::warn!(?os_pid, %error, "Failed to observe persistent child exit");
-                    // Nothing is signalled from here. The row keeps its resources
-                    // until it is released or swept: that cancels `terminate`, and
-                    // this task then finishes the cleanup it owns.
-                    terminate.cancelled().await;
-                    if let Some(mount) = cleanup.storage_mount {
-                        mount.close_async().await;
-                    }
-                    drop(cleanup.injection);
-                    return;
-                },
-            };
-            if let Ok(mut c) = core.lock() {
-                c.phase = Phase::Exited;
-                c.exit = Some(record);
-                c.exited_at = Some(Instant::now());
-                c.stdin = None;
-                c.stdin_open = false;
-            }
-            let _ = exit_tx.send(Some(record));
-            if let Some(mount) = cleanup.storage_mount {
-                mount.close_async().await;
-            }
-            drop(cleanup.injection);
-        },
-        runtime,
-    );
+    runtime.spawn(async move {
+        let os_pid = child.id();
+        // A finished wait wins a tie with retirement: an exit that is
+        // already observable is reported, never replaced by a kill. Only
+        // `ECHILD` is a lost child; any other wait error is retired while
+        // this process still owns it.
+        let status = observe_exit(&mut child, &terminate, |child| Box::pin(child.wait())).await;
+        let record = match status {
+            Ok(status) => ExitRecord {
+                exit_code: status.code(),
+                signal: exit_signal(&status),
+            },
+            Err(error) => {
+                {
+                    // Hold the lock from the store through the release of
+                    // the child. A host call signals a stored pid only under
+                    // this lock and only while the phase is `Running`, so no
+                    // signal can land after the loss is published.
+                    let mut state = core
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    state.phase = Phase::Unobserved;
+                    state.exit = None;
+                    state.exited_at = Some(Instant::now());
+                    state.stdin.close();
+                    release_unobserved(child, observation_lost(&error));
+                }
+                // Wake existing waiters after publishing the loss. The monitor
+                // still owns cleanup until the retained row is released.
+                drop(exit_tx);
+                tracing::warn!(?os_pid, %error, "Failed to observe persistent child exit");
+                // Nothing is signalled from here. The row keeps its resources
+                // until it is released or swept: that cancels `terminate`, and
+                // this task then finishes the cleanup it owns.
+                terminate.cancelled().await;
+                drop(finish_tracked_cleanup(cleanup, reservation).await);
+                return;
+            },
+        };
+        if let Ok(mut c) = core.lock() {
+            c.phase = Phase::Exited;
+            c.exit = Some(record);
+            c.exited_at = Some(Instant::now());
+            c.stdin.close();
+        }
+        let _ = exit_tx.send(Some(record));
+        drop(finish_tracked_cleanup(cleanup, reservation).await);
+    });
 }
 
 #[cfg(unix)]
@@ -471,23 +468,22 @@ pub(super) fn spawn_ring_reader<R>(
                     let mut state = core
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let ring = match which {
-                        Stream::Out => &mut state.stdout,
-                        Stream::Err => &mut state.stderr,
-                    };
-                    ring.mark_eof();
+                    let ProcessCore { stdout, stderr, .. } = &mut *state;
+                    LogRing::mark_eof(stdout, stderr, which);
                     break;
                 },
                 Ok(n) => {
+                    let Some((stdout, bytes)) =
+                        super::log_window::route_prefix(&chunk, n, matches!(which, Stream::Out))
+                    else {
+                        break;
+                    };
                     let mut accepted = false;
                     while !accepted {
                         {
                             let mut c = core.lock().unwrap_or_else(|e| e.into_inner());
-                            let ring = match which {
-                                Stream::Out => &mut c.stdout,
-                                Stream::Err => &mut c.stderr,
-                            };
-                            accepted = ring.push(&chunk[..n]);
+                            let ring = if stdout { &mut c.stdout } else { &mut c.stderr };
+                            accepted = ring.push(bytes);
                         }
                         if !accepted {
                             tokio::time::sleep(Duration::from_millis(25)).await;
@@ -510,33 +506,43 @@ pub(super) struct RejectedExitGate {
 pub(super) async fn retire_rejected(
     mut child: tokio::process::Child,
     cleanup: ExitCleanup,
+    reservation: TaskTrackerToken,
     #[cfg(all(test, unix))] mut exit_gate: Option<RejectedExitGate>,
-) {
-    loop {
-        let exit = async {
-            #[cfg(all(test, unix))]
-            if let Some(gate) = exit_gate.take() {
-                let _ = gate.started.send(());
-                let _ = gate.release.await;
-            }
-            retire_child(&mut child).await
-        };
-        match exit.await {
-            Ok(_) => break,
-            Err(error) if observation_lost(&error) => {
+) -> TaskTrackerToken {
+    use super::exit_confirmation::{RejectedCleanup, admit_rejected_cleanup};
+
+    let mut pending = cleanup;
+    let cleanup = loop {
+        #[cfg(all(test, unix))]
+        if let Some(gate) = exit_gate.take() {
+            let _ = gate.started.send(());
+            let _ = gate.release.await;
+        }
+        match admit_rejected_cleanup(pending, retire_child(&mut child).await, observation_lost) {
+            Ok(RejectedCleanup::Exited(cleanup)) => break cleanup,
+            Ok(RejectedCleanup::Lost(cleanup)) => {
                 release_unobserved(child, true);
-                break;
+                break cleanup;
             },
-            Err(error) => {
+            Err((retained, error)) => {
+                pending = retained;
                 tracing::warn!(%error, "Failed to observe rejected persistent child exit");
                 tokio::time::sleep(Duration::from_millis(25)).await;
             },
         }
-    }
+    };
+    finish_tracked_cleanup(cleanup, reservation).await
+}
+
+/// Keep the original reservation through native mount and injection cleanup.
+async fn finish_tracked_cleanup(
+    cleanup: ExitCleanup,
+    reservation: TaskTrackerToken,
+) -> TaskTrackerToken {
     if let Some(mount) = cleanup.storage_mount {
         mount.close_async().await;
     }
-    drop(cleanup.injection);
+    super::cleanup::finish_tracked_cleanup(cleanup.injection, reservation, drop)
 }
 
 /// Request termination while the monitor retains the child through exit.
@@ -545,7 +551,7 @@ pub(super) async fn retire_rejected(
 /// published: that monitor has left its wait, so the token only tells it to
 /// finish the cleanup it owns.
 pub(super) fn reap_entry(entry: PersistentEntry) {
-    entry.terminate.cancel();
+    super::reap::request_termination(entry.terminate, |token| token.cancel());
 }
 
 /// Platform-neutral signal understood by the persistent-process registry.
@@ -578,18 +584,11 @@ pub(super) fn map_signal(sig: ProcessSignal) -> HostSignal {
 /// `process_group(0)`, so descendants are signalled too), falling back to
 /// the bare pid if the group send fails.
 pub(super) fn send_signal(pid: u32, sig: HostSignal) -> Result<(), ErrorCode> {
-    // Refuse pid 0: `killpg(0)` / `kill(0)` target the CALLER's (daemon's) own
-    // process group — never the child. A reaped child surfaces pid `None`
-    // (stored as 0); guard here as defense-in-depth (spawn also rejects it).
-    if pid == 0 {
-        return Err(ErrorCode::Closed);
-    }
+    // Both platform paths refuse zero. On Unix zero would address the caller’s process group.
     #[cfg(unix)]
     {
         use nix::sys::signal::Signal;
 
-        let raw = i32::try_from(pid).map_err(|_| ErrorCode::InvalidInput)?;
-        let target = nix::unistd::Pid::from_raw(raw);
         let native = match sig {
             HostSignal::Term => Signal::SIGTERM,
             HostSignal::Hup => Signal::SIGHUP,
@@ -600,15 +599,28 @@ pub(super) fn send_signal(pid: u32, sig: HostSignal) -> Result<(), ErrorCode> {
             HostSignal::Cont => Signal::SIGCONT,
             HostSignal::Kill => Signal::SIGKILL,
         };
-        if nix::sys::signal::killpg(target, native).is_err() {
-            nix::sys::signal::kill(target, native)
-                .map_err(|e| ErrorCode::Unknown(format!("signal {sig:?}: {e}")))?;
-        }
-        Ok(())
+        super::signal_target::deliver(
+            pid,
+            native,
+            |target, signal| {
+                nix::sys::signal::killpg(nix::unistd::Pid::from_raw(target), signal).is_ok()
+            },
+            |target, signal| nix::sys::signal::kill(nix::unistd::Pid::from_raw(target), signal),
+        )
+        .map_err(|error| match error {
+            super::signal_target::DeliveryError::Closed => ErrorCode::Closed,
+            super::signal_target::DeliveryError::InvalidPid => ErrorCode::InvalidInput,
+            super::signal_target::DeliveryError::Send(e) => {
+                ErrorCode::Unknown(format!("signal {sig:?}: {e}"))
+            },
+        })
     }
     #[cfg(not(unix))]
     {
-        let _ = (pid, sig);
+        if pid == 0 {
+            return Err(ErrorCode::Closed);
+        }
+        let _ = sig;
         Err(ErrorCode::Unknown(
             "process signals unsupported on this platform".to_string(),
         ))

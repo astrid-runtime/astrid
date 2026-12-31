@@ -103,15 +103,15 @@ pub struct WorkspaceBranchBinding {
     pub branch: astrid_core::WorkspaceUid,
 }
 
-/// Operation applied to one authenticated workspace branch.
+#[path = "context/authority_builders.rs"]
+mod authority_builders;
 #[cfg(not(target_family = "wasm"))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WorkspaceCommitOp {
-    /// Publish the branch's selected attachment into the owner catalog.
-    Promote,
-    /// Discard the branch's selected attachment.
-    Rollback,
-}
+mod workspace_commit;
+#[cfg(not(target_family = "wasm"))]
+pub use workspace_commit::WorkspaceCommitOp;
+
+#[cfg(not(target_family = "wasm"))]
+mod workspace_commit_native;
 
 /// Kernel-owned workspace branch service shared by every capsule engine.
 ///
@@ -219,11 +219,8 @@ impl WorkspaceBranchService {
         let _bind_guard = self.bind_lock.lock().await;
         let uid = self
             .directory
-            .uid_for(principal)
+            .bound_uid(principal, expected)
             .map_err(|error| format!("resolve principal workspace identity: {error}"))?;
-        if expected.is_some_and(|admitted| admitted != uid) {
-            return Err("principal workspace identity changed before binding".to_owned());
-        }
         let owner = self.owner_for(uid).await?;
         let existing = self
             .bindings
@@ -377,9 +374,8 @@ impl WorkspaceBranchService {
             .branches
             .binding(&binding.owner, binding.branch)
             .map_err(|error| format!("read durable workspace binding: {error}"))?;
-        if durable.lifecycle() != astrid_storage::WorkspaceBindingLifecycle::Live
-            || durable.binding_uid() != Some(uid)
-            || durable.target_prefix() != Some(&prefix)
+        if !workspace_commit_native::attachment(&durable)
+            .matches(*uid.as_bytes(), prefix.as_str().as_bytes())
         {
             return Err("durable workspace binding no longer matches this principal".to_owned());
         }
@@ -408,40 +404,39 @@ impl WorkspaceBranchService {
         if current_owner != binding.owner {
             return Err("principal workspace ownership changed; refusing branch commit".to_owned());
         }
-        let stored = self
-            .bindings
-            .lock()
-            .map_err(|_| "workspace branch binding lock poisoned".to_owned())?
-            .get(&binding.uid)
-            .copied()
-            .ok_or_else(|| "no workspace branch is bound to this principal".to_owned())?;
-        if stored != binding {
-            return Err("workspace branch binding does not match the kernel lease".to_owned());
-        }
+        let binding = {
+            let leases = self
+                .bindings
+                .lock()
+                .map_err(|_| "workspace branch binding lock poisoned".to_owned())?;
+            workspace_commit::lease(&leases, &binding.uid, &binding).map_err(
+                |error| match error {
+                    workspace_commit::LeaseError::Missing => {
+                        "no workspace branch is bound to this principal".to_owned()
+                    },
+                    workspace_commit::LeaseError::Mismatch => {
+                        "workspace branch binding does not match the kernel lease".to_owned()
+                    },
+                },
+            )?
+        };
         let prefix = astrid_storage::ContentName::new(Self::ATTACHMENT_PREFIX)
             .map_err(|error| format!("invalid workspace attachment prefix: {error}"))?;
         let durable = self
             .branches
             .binding(&binding.owner, binding.branch)
             .map_err(|error| format!("read durable workspace binding: {error}"))?;
-        if durable.lifecycle() != astrid_storage::WorkspaceBindingLifecycle::Live
-            || durable.binding_uid() != Some(binding.uid)
-            || durable.target_prefix() != Some(&prefix)
-        {
-            return Err("durable workspace binding no longer matches this principal".to_owned());
-        }
-        match operation {
-            WorkspaceCommitOp::Promote => self
-                .branches
-                .promote(&binding.owner, binding.branch)
-                .map(|_| ())
-                .map_err(|error| format!("promote workspace branch: {error}"))?,
-            WorkspaceCommitOp::Rollback => {
-                self.branches
-                    .rollback(&binding.owner, binding.branch)
-                    .map_err(|error| format!("rollback workspace branch: {error}"))?
-            },
-        }
+        let mut writer = self;
+        workspace_commit::finish(
+            workspace_commit_native::attachment(&durable),
+            *binding.uid.as_bytes(),
+            prefix.as_str().as_bytes(),
+            operation,
+            binding.owner,
+            binding.branch,
+            &mut writer,
+        )
+        .ok_or_else(|| "durable workspace binding no longer matches this principal".to_owned())??;
         self.bindings
             .lock()
             .map_err(|_| "workspace branch binding lock poisoned".to_owned())?
@@ -577,6 +572,7 @@ static LIVE_GROUP_CONFIGS: LazyLock<Mutex<Vec<LiveGroupConfigEntry>>> =
 struct LiveGroupConfigEntry {
     snapshot: Weak<GroupConfig>,
     live: Weak<ArcSwap<GroupConfig>>,
+    writer: Option<Weak<tokio::sync::Mutex<()>>>,
 }
 
 pub(crate) fn live_group_config_for(
@@ -595,12 +591,40 @@ pub(crate) fn live_group_config_for(
     })
 }
 
-fn register_live_group_config(snapshot: &Arc<GroupConfig>, live: &Arc<ArcSwap<GroupConfig>>) {
+#[derive(Clone)]
+pub(crate) struct LiveGroupPolicy {
+    pub(crate) groups: Arc<ArcSwap<GroupConfig>>,
+    pub(crate) writer: Arc<tokio::sync::Mutex<()>>,
+}
+
+pub(crate) fn live_group_policy_for(
+    snapshot: &Option<Arc<GroupConfig>>,
+) -> Option<LiveGroupPolicy> {
+    let snapshot = snapshot.as_ref()?;
+    let entries = LIVE_GROUP_CONFIGS.lock().ok()?;
+    entries.iter().find_map(|entry| {
+        let registered = entry.snapshot.upgrade()?;
+        if !Arc::ptr_eq(&registered, snapshot) {
+            return None;
+        }
+        Some(LiveGroupPolicy {
+            groups: entry.live.upgrade()?,
+            writer: entry.writer.as_ref()?.upgrade()?,
+        })
+    })
+}
+
+fn register_live_group_config(
+    snapshot: &Arc<GroupConfig>,
+    live: &Arc<ArcSwap<GroupConfig>>,
+    writer: Option<&Arc<tokio::sync::Mutex<()>>>,
+) {
     if let Ok(mut entries) = LIVE_GROUP_CONFIGS.lock() {
         entries.retain(|entry| entry.snapshot.strong_count() > 0 && entry.live.strong_count() > 0);
         entries.push(LiveGroupConfigEntry {
             snapshot: Arc::downgrade(snapshot),
             live: Arc::downgrade(live),
+            writer: writer.map(Arc::downgrade),
         });
     }
 }
@@ -855,50 +879,6 @@ impl CapsuleContext {
     #[must_use]
     pub fn with_overlay_registry(mut self, registry: OverlayRegistry) -> Self {
         self.overlay_registry = Some(registry);
-        self
-    }
-
-    /// Set a snapshot group → capability config used to resolve
-    /// capability-driven resource exemptions.
-    #[must_use]
-    pub fn with_group_config(mut self, groups: Arc<GroupConfig>) -> Self {
-        self.group_config = Some(groups);
-        self
-    }
-
-    /// Set the live group → capability config used to resolve capability-driven
-    /// resource exemptions.
-    #[must_use]
-    pub fn with_live_group_config(mut self, groups: Arc<ArcSwap<GroupConfig>>) -> Self {
-        let snapshot = groups.load_full();
-        register_live_group_config(&snapshot, &groups);
-        self.group_config = Some(snapshot);
-        self
-    }
-
-    /// Set this capsule's operator-approved local-egress allowlist
-    /// (`host:port` / `host:*` patterns) used to exempt sanctioned
-    /// loopback/private endpoints from the SSRF airlock.
-    #[must_use]
-    pub fn with_local_egress(mut self, allowlist: Vec<String>) -> Self {
-        self.local_egress = allowlist;
-        self
-    }
-
-    /// Set the synchronous per-action audit sink (fs/net/process). The
-    /// kernel passes its signed audit sink so sensitive host calls land on
-    /// the durable, hash-chained audit log.
-    ///
-    /// Generic over the concrete sink type so callers hand over an owned
-    /// implementation without wrapping it in an `Arc<dyn …>` themselves; the
-    /// builder erases it to the trait object the engine stores.
-    #[must_use]
-    pub fn with_audit_sink<S>(mut self, sink: S) -> Self
-    where
-        S: crate::audit_sink::HostAuditSink + 'static,
-    {
-        let sink: Arc<dyn crate::audit_sink::HostAuditSink> = Arc::new(sink);
-        self.audit_sink = Some(sink);
         self
     }
 

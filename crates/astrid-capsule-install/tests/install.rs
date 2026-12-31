@@ -83,6 +83,75 @@ fn write_minimal_capsule(base: &std::path::Path, name: &str, version: &str) {
 }
 
 #[test]
+fn lost_admission_before_catalog_commit_publishes_no_package() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let source = tempfile::tempdir().unwrap();
+    write_minimal_capsule(source.path(), "revoked-install", "1.0.0");
+    let root = tempfile::tempdir().unwrap();
+    let home = AstridHome::from_path(root.path());
+    let storage = install_store(&home);
+    let alias = astrid_capsule_install::paths::install_principal();
+    let uid = storage.principal_directory().uid_for(&alias).unwrap();
+    let checks = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&checks);
+    let admission = astrid_capsule_install::InstallAdmission::new(move |owner| {
+        assert_eq!(owner, uid);
+        (observed.fetch_add(1, Ordering::Relaxed) < 1)
+            .then_some(astrid_capsule_install::InstallPermit::Policy)
+    });
+    let result = install_from_local_path(
+        source.path(),
+        &home,
+        InstallOptions {
+            hosted_admission: Some(admission),
+            ..install_options(&storage)
+        },
+    );
+    let error = result.unwrap_err();
+    assert!(format!("{error:#}").contains("hosted install authority is no longer live"));
+    assert_eq!(checks.load(Ordering::Relaxed), 2);
+    assert!(
+        read_verified_durable_package(&storage, uid, "revoked-install")
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn reassigned_install_target_cannot_receive_a_previously_admitted_package() {
+    let source = tempfile::tempdir().unwrap();
+    write_minimal_capsule(source.path(), "pinned-owner", "1.0.0");
+    let dir = tempfile::tempdir().unwrap();
+    let home = AstridHome::from_path(dir.path());
+    let storage = install_store(&home);
+    let directory = storage.principal_directory();
+    let alias = astrid_capsule_install::paths::install_principal();
+    let admitted = directory.uid_for(&alias).unwrap();
+    let replacement = astrid_core::PrincipalUid::from_bytes([0x3a; 32]);
+    directory
+        .rename(
+            admitted,
+            &alias,
+            astrid_core::PrincipalId::new("renamed").unwrap(),
+        )
+        .unwrap();
+    directory.register(alias, replacement).unwrap();
+
+    let mut options = install_options(&storage);
+    options.admitted_uid = Some(admitted);
+    let error = install_from_local_path(source.path(), &home, options).unwrap_err();
+    assert!(format!("{error:#}").contains("changed owners"));
+    for uid in [admitted, replacement] {
+        assert!(
+            read_verified_durable_package(&storage, uid, "pinned-owner")
+                .unwrap()
+                .is_none()
+        );
+    }
+}
+
+#[test]
 fn storage_install_publishes_wasm_to_system_catalog() {
     let capsule_dir = tempfile::tempdir().unwrap();
     let bytes = wat::parse_str("(component)").unwrap();

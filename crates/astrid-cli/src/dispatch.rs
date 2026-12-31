@@ -97,6 +97,8 @@ pub(crate) async fn dispatch(cli: Cli) -> Result<ExitCode> {
         }
     }
 
+    // Keep the subcommand state out of the top-level future. The dispatch
+    // can retain the largest command's state across an await.
     Box::pin(dispatch_subcommand(cli.command, output_format)).await
 }
 

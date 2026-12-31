@@ -7,21 +7,24 @@ use std::fs::File;
 use std::io::{self, Seek, SeekFrom, Write};
 
 use super::{
-    COMMIT_REGION, CheckpointFormat, Extent, MAX_REGION_NAME_BYTES, METADATA_TRANSACTION_REGION,
-    Operation, RECORD_FIXED_BYTES, RECORD_MAGIC, RegionState, VOLUME_MAGIC, VolumeRegion,
-    apply_metadata_mutations, decode_metadata_mutations, invalid_transition, overlay_extent,
-    truncate_extents,
+    CheckpointFormat, MAX_REGION_NAME_BYTES, Operation, RECORD_FIXED_BYTES, RECORD_MAGIC,
+    RegionState, VOLUME_MAGIC, VolumeRegion, invalid_transition, metadata_apply_error,
+    metadata_decode_error, metadata_replay, truncate_region,
 };
 
 mod index;
+mod paged_catalogue;
+mod region_create;
 mod snapshot;
+use super::footer::{self, Boundary};
+use super::metadata_wire::metadata_payload_fits;
+use super::operation::{is_commit_boundary, is_metadata_transaction_envelope};
 use snapshot::decode_region_snapshot;
 pub(super) use snapshot::{encode_region_snapshot, snapshot_bytes};
 
 pub(super) use index::read_index_page;
 
 const RECOVERY_BUFFER_BYTES: usize = 64 * 1024;
-const MAX_METADATA_PAYLOAD_BYTES: u64 = 2 * 1024 * 1024;
 // This bounds one commit record/catalogue and its ordinary replay tail. It is
 // a framing/allocation guard, not a ceiling on live extents: immutable index
 // pages are verified separately. A checkpoint-local ownership set retains
@@ -29,8 +32,8 @@ const MAX_METADATA_PAYLOAD_BYTES: u64 = 2 * 1024 * 1024;
 // it is dropped before the recovered namespace is returned.
 pub(super) const MAX_COMMIT_SNAPSHOT_BYTES: u64 = 16 * 1024 * 1024;
 const SNAPSHOT_MAGIC: [u8; 8] = *b"ASTMAP1\0";
-const FOOTER_MAGIC: [u8; 8] = *b"ASTFTR1\0";
-pub(super) const FOOTER_BYTES: usize = FOOTER_MAGIC.len() + 8 + 8 + 8 + 32;
+const FOOTER_MAGIC: [u8; 8] = footer::MAGIC;
+pub(super) const FOOTER_BYTES: usize = footer::WIDTH;
 
 #[cfg(test)]
 thread_local! {
@@ -63,17 +66,7 @@ pub(super) struct Recovery {
     pub(super) footer_present: bool,
 }
 
-#[derive(Clone, Debug)]
-struct RecordHeader {
-    total_len: u64,
-    sequence: u64,
-    operation: Operation,
-    logical_offset: u64,
-    checksum: [u8; 32],
-    name: VolumeRegion,
-    payload_offset: u64,
-    payload_len: u64,
-}
+type RecordHeader = footer::RecoveryHeader<VolumeRegion>;
 
 pub(super) fn recover_container(file: &mut File) -> io::Result<Recovery> {
     if let Some(recovery) = recover_from_footer(file)? {
@@ -83,35 +76,33 @@ pub(super) fn recover_container(file: &mut File) -> io::Result<Recovery> {
     recover_from_headers(file)
 }
 
-pub(super) fn write_footer(
-    file: &mut File,
-    last_commit_offset: u64,
-    durable_len: u64,
-    sequence: u64,
-) -> io::Result<()> {
-    if last_commit_offset == 0 {
-        return Err(invalid_transition("volume footer has no commit"));
+pub(super) fn write_footer(mut file: &File, boundary: &footer::Boundary) -> io::Result<()> {
+    footer::write_frontier(&mut file, boundary, footer_checksum, || {
+        invalid_transition("volume footer has no commit")
+    })
+}
+
+impl footer::Output for &File {
+    type Error = io::Error;
+
+    fn truncate(&mut self, end: u64) -> io::Result<()> {
+        self.set_len(end)
     }
-    let checksum = footer_checksum(last_commit_offset, durable_len, sequence);
-    file.set_len(durable_len)?;
-    file.seek(SeekFrom::Start(durable_len))?;
-    file.write_all(&FOOTER_MAGIC)?;
-    file.write_all(&last_commit_offset.to_le_bytes())?;
-    file.write_all(&durable_len.to_le_bytes())?;
-    file.write_all(&sequence.to_le_bytes())?;
-    file.write_all(&checksum)?;
-    Ok(())
+
+    fn seek_to(&mut self, end: u64) -> io::Result<()> {
+        self.seek(SeekFrom::Start(end)).map(|_| ())
+    }
+
+    fn write_bytes(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.write_all(bytes)
+    }
 }
 
 fn recover_from_footer(file: &File) -> io::Result<Option<Recovery>> {
     let physical_len = file.metadata()?.len();
-    if physical_len < FOOTER_BYTES as u64 {
-        return Ok(None);
-    }
-    let footer_offset = physical_len
-        .checked_sub(FOOTER_BYTES as u64)
-        .ok_or_else(|| io::Error::other("volume footer offset underflow"))?;
-    recover_footer_at(file, footer_offset, physical_len, true)
+    footer::recover_at_eof(physical_len, |footer_offset, observed_len| {
+        recover_footer_at(file, footer_offset, observed_len, true)
+    })
 }
 
 fn recover_footer_at(
@@ -120,55 +111,52 @@ fn recover_footer_at(
     physical_len: u64,
     footer_present: bool,
 ) -> io::Result<Option<Recovery>> {
-    if physical_len.saturating_sub(footer_offset) < FOOTER_BYTES as u64 {
-        return Ok(None);
-    }
-    let mut footer = [0_u8; FOOTER_BYTES];
-    read_exact_at(file, footer_offset, &mut footer)?;
-    if footer[..FOOTER_MAGIC.len()] != FOOTER_MAGIC {
-        return Ok(None);
-    }
-    let last_commit_offset = u64::from_le_bytes(read_array::<8>(&footer[8..16])?);
-    let durable_len = u64::from_le_bytes(read_array::<8>(&footer[16..24])?);
-    let sequence = u64::from_le_bytes(read_array::<8>(&footer[24..32])?);
-    let checksum = &footer[32..64];
-    if checksum != footer_checksum(last_commit_offset, durable_len, sequence).as_slice()
-        || durable_len != footer_offset
-        || last_commit_offset < VOLUME_MAGIC.len() as u64
-        || last_commit_offset >= durable_len
-    {
-        return Ok(None);
-    }
-    let Some((header, payload)) = read_checkpoint(file, last_commit_offset, durable_len)? else {
+    let Some((boundary, (header, checkpoint_format, regions))) = footer::read_and_load_checkpoint(
+        footer_offset,
+        physical_len,
+        VOLUME_MAGIC.len() as u64,
+        |offset| footer::read_footer_bytes(&HostedPositionalFile(file), offset).map_err(read_error),
+        footer_checksum,
+        |offset, limit| read_checkpoint(file, offset, limit),
+        |_, header, payload: Vec<u8>| {
+            let format = index::checkpoint_format(&payload);
+            let (header, regions) =
+                footer::decode_bound_snapshot(header, &payload, |bytes, offset, sequence| {
+                    index::decode_checkpoint(file, bytes, offset, sequence)
+                })?;
+            Ok((header, format, regions))
+        },
+    )?
+    else {
         return Ok(None);
     };
-    let checkpoint_format = index::checkpoint_format(&payload);
-    let mut regions =
-        index::decode_checkpoint(file, &payload, last_commit_offset, header.sequence)?;
-    let snapshot_end = last_commit_offset
-        .checked_add(header.total_len)
-        .ok_or_else(|| io::Error::other("volume checkpoint end overflow"))?;
-    if snapshot_end > durable_len {
-        return Err(invalid_transition(
-            "volume checkpoint extends past durable length",
-        ));
-    }
-    if snapshot_end == durable_len {
-        if header.sequence != sequence {
-            return Err(invalid_transition(
-                "volume footer sequence does not match checkpoint",
-            ));
-        }
-    } else {
-        replay_checkpoint_tail(
-            file,
-            &mut regions,
-            header.sequence,
-            snapshot_end,
-            durable_len,
-            sequence,
-        )?;
-    }
+    let (snapshot_end, regions) = footer::finish_bound_snapshot(
+        &boundary,
+        &header,
+        regions,
+        |regions, sequence, start, end, expected| {
+            replay_checkpoint_tail(file, regions, sequence, start, end, expected)
+        },
+    )
+    .map_err(|error| match error {
+        footer::CheckpointTailError::Tail(error) => error,
+        footer::CheckpointTailError::Checkpoint(error) => match error {
+            footer::CheckpointReplayError::Overflow => {
+                io::Error::other("volume checkpoint end overflow")
+            },
+            footer::CheckpointReplayError::Extent => {
+                invalid_transition("volume checkpoint extends past durable length")
+            },
+            footer::CheckpointReplayError::Sequence => {
+                invalid_transition("volume footer sequence does not match checkpoint")
+            },
+        },
+    })?;
+    let Boundary {
+        checkpoint: last_commit_offset,
+        end: durable_len,
+        sequence,
+    } = boundary;
     Ok(Some(Recovery {
         checkpoint_format,
         regions,
@@ -193,83 +181,86 @@ fn recover_from_headers(file: &File) -> io::Result<Recovery> {
     let mut last_snapshot_end = 0_u64;
     let mut checkpoint_format = CheckpointFormat::Legacy;
     while offset < physical_len {
-        if physical_len.saturating_sub(offset) >= FOOTER_MAGIC.len() as u64 {
-            let mut marker = [0_u8; FOOTER_MAGIC.len()];
+        let remaining = physical_len.saturating_sub(offset);
+        let mut marker = [0_u8; FOOTER_MAGIC.len()];
+        if remaining >= FOOTER_MAGIC.len() as u64 {
             read_exact_at(file, offset, &mut marker)?;
-            if marker == FOOTER_MAGIC {
+        }
+        match footer::classify_scan_entry(marker, remaining, RECORD_FIXED_BYTES as u64) {
+            footer::ScanEntry::Footer => {
                 if let Some(mut recovery) = recover_footer_at(file, offset, physical_len, false)? {
                     recovery.footer_present = false;
                     return Ok(recovery);
                 }
-                // A recognizable but damaged footer is an uncommitted tail;
-                // the last Commit already captured the durable namespace.
+                // An incomplete footer leaves the last applied Commit selected.
                 break;
-            }
-        }
-        let remaining = physical_len.saturating_sub(offset);
-        if remaining < RECORD_FIXED_BYTES as u64 {
-            break;
+            },
+            footer::ScanEntry::Short => break,
+            footer::ScanEntry::Record => {},
         }
         let header = match read_header(file, offset, physical_len) {
             Ok(Some(header)) => header,
             Ok(None) => break,
-            Err(_error)
-                if offset >= committed_offset
-                    && !has_physically_valid_record_after(
-                        file,
-                        offset.saturating_add(1),
-                        physical_len,
-                    )? =>
-            {
+            Err(_error) if can_discard_tail(file, offset, committed_offset, physical_len)? => {
                 break;
             },
             Err(error) => return Err(error),
         };
-        if header.sequence != sequence.saturating_add(1) {
-            return Err(invalid_transition(
-                "Astrid volume record sequence is not contiguous",
-            ));
-        }
-        let payload = match read_scanned_payload(file, &header, &mut write_buffer) {
-            Ok(payload) => payload,
-            Err(_error)
-                if !has_physically_valid_record_after(
-                    file,
-                    offset.saturating_add(1),
-                    physical_len,
-                )? =>
+        let progress = footer::recover_record_progress(
+            sequence,
+            header.sequence,
+            offset,
+            header.total_len,
+            physical_len,
+        )
+        .map_err(|error| scan_progress_error(&error))?;
+        let is_commit = header.operation == Operation::Commit;
+        let applied = footer::apply_scan_record(
+            regions,
+            &header,
+            &progress,
+            (committed_offset, committed_sequence),
+            is_commit,
+            |header| read_scanned_payload(file, header, &mut write_buffer),
+            |mut regions, header, payload| {
+                apply_scanned_record(file, &mut regions, header, payload)?;
+                Ok::<_, io::Error>(regions)
+            },
+        );
+        let payload;
+        (regions, (committed_offset, committed_sequence), payload) = match applied {
+            Ok(result) => result,
+            Err(footer::ScanApplyError::Payload(original, _))
+                if can_discard_tail(file, offset, committed_offset, physical_len)? =>
             {
+                regions = original;
                 break;
             },
-            Err(error) => return Err(error),
+            Err(
+                footer::ScanApplyError::Payload(_, error) | footer::ScanApplyError::Apply(error),
+            ) => return Err(error),
         };
-        apply_record(file, &mut regions, &header, payload.as_deref())?;
-        sequence = header.sequence;
-        offset = offset
-            .checked_add(header.total_len)
-            .ok_or_else(|| io::Error::other("volume scan offset overflow"))?;
-        if header.operation == Operation::Commit {
-            committed_sequence = sequence;
-            committed_offset = offset;
-            if let Some(payload) = payload.as_ref().filter(|bytes| !bytes.is_empty()) {
-                checkpoint_format = index::checkpoint_format(payload);
-                last_commit_offset = offset
-                    .checked_sub(header.total_len)
-                    .ok_or_else(|| io::Error::other("volume commit offset underflow"))?;
-                last_snapshot_end = offset;
-            }
-        }
+        sequence = progress.sequence;
+        offset = progress.end;
+        (checkpoint_format, last_commit_offset, last_snapshot_end) = footer::scanned_checkpoint(
+            (checkpoint_format, last_commit_offset, last_snapshot_end),
+            is_commit,
+            payload.buffered(),
+            header.start,
+            progress.end,
+            index::checkpoint_format,
+        );
     }
+    // A torn tail requires replay at the exact scanned commit boundary.
+    let ((committed_offset, committed_sequence), regions) = footer::select_committed_namespace(
+        regions,
+        offset,
+        (committed_offset, committed_sequence),
+        |end, sequence| replay_committed_namespace(file, end, sequence),
+    )?;
     Ok(Recovery {
         checkpoint_format,
-        // A torn/uncommitted tail is uncommon. Replay its validated committed
-        // prefix once rather than cloning the entire extent namespace at each
-        // commit. Both paths retain all framing and transition checks.
-        regions: if offset == committed_offset {
-            regions
-        } else {
-            replay_committed_namespace(file, committed_offset)?
-        },
+        regions,
         sequence: committed_sequence,
         valid_len: committed_offset,
         durable_len: committed_offset,
@@ -279,45 +270,79 @@ fn recover_from_headers(file: &File) -> io::Result<Recovery> {
     })
 }
 
+fn scan_progress_error(error: &footer::ProgressError) -> io::Error {
+    match error {
+        footer::ProgressError::Sequence => {
+            invalid_transition("Astrid volume record sequence is not contiguous")
+        },
+        footer::ProgressError::Offset => io::Error::other("volume scan offset overflow"),
+        footer::ProgressError::Extent => {
+            invalid_transition("volume scan record exceeds its physical extent")
+        },
+    }
+}
+
 fn replay_committed_namespace(
     file: &File,
     committed_end: u64,
+    committed_sequence: u64,
 ) -> io::Result<BTreeMap<VolumeRegion, RegionState>> {
-    let mut regions = BTreeMap::new();
-    let mut offset = VOLUME_MAGIC.len() as u64;
-    let mut sequence = 0_u64;
-    let mut write_buffer = vec![0; RECOVERY_BUFFER_BYTES];
-    while offset < committed_end {
-        let header = read_header(file, offset, committed_end)?
-            .ok_or_else(|| invalid_transition("truncated committed volume prefix"))?;
-        if header.sequence != sequence.saturating_add(1) {
-            return Err(invalid_transition("non-contiguous committed volume prefix"));
-        }
-        let payload = read_scanned_payload(file, &header, &mut write_buffer)?;
-        apply_record(file, &mut regions, &header, payload.as_deref())?;
-        sequence = header.sequence;
-        offset = offset
-            .checked_add(header.total_len)
-            .ok_or_else(|| invalid_transition("committed volume prefix offset overflow"))?;
-    }
-    if offset != committed_end {
-        return Err(invalid_transition("committed volume prefix overrun"));
+    let write_buffer = std::cell::RefCell::new(vec![0; RECOVERY_BUFFER_BYTES]);
+    let (sequence, regions, _) = footer::replay_committed_prefix(
+        VOLUME_MAGIC.len() as u64,
+        committed_end,
+        BTreeMap::new(),
+        |offset, end| {
+            Ok(read_header(file, offset, end)?.map(|header| {
+                let length = header.total_len;
+                let sequence = header.sequence;
+                (header, length, sequence)
+            }))
+        },
+        |regions, header| {
+            footer::load_and_apply_record(
+                regions,
+                &header,
+                |selected| read_scanned_payload(file, selected, &mut write_buffer.borrow_mut()),
+                |mut regions, selected, payload| {
+                    apply_scanned_record(file, &mut regions, selected, payload)?;
+                    Ok(regions)
+                },
+            )
+            .map(|(regions, _)| regions)
+            .map_err(|error| match error {
+                footer::ScanApplyError::Payload(_, error)
+                | footer::ScanApplyError::Apply(error) => error,
+            })
+        },
+        |header| header.operation == Operation::Commit,
+    )
+    .map_err(|error| match error {
+        footer::PrefixError::Read(error) | footer::PrefixError::Apply(error) => error,
+        footer::PrefixError::Truncated => invalid_transition("truncated committed volume prefix"),
+        footer::PrefixError::Terminal => {
+            invalid_transition("committed volume prefix does not end in a Commit")
+        },
+        footer::PrefixError::Boundary(footer::TailError::Sequence) => {
+            invalid_transition("non-contiguous committed volume prefix")
+        },
+        footer::PrefixError::Boundary(footer::TailError::Overflow) => {
+            invalid_transition("committed volume prefix offset overflow")
+        },
+        footer::PrefixError::Boundary(footer::TailError::Extent) | footer::PrefixError::Overrun => {
+            invalid_transition("committed volume prefix overrun")
+        },
+    })?;
+    if !footer::tail_complete(committed_end, sequence, committed_end, committed_sequence) {
+        return Err(invalid_transition(
+            "replayed volume prefix disagrees with the scanned commit sequence",
+        ));
     }
     Ok(regions)
 }
 
-fn read_scanned_payload(
-    file: &File,
-    header: &RecordHeader,
-    write_buffer: &mut [u8],
-) -> io::Result<Option<Vec<u8>>> {
-    if header.operation == Operation::Write {
-        verify_tail_write_checksum(file, header, write_buffer)?;
-        Ok(None)
-    } else {
-        read_record_payload(file, header)
-    }
-}
+mod write_replay;
+use write_replay::apply_write_record;
 
 fn apply_record(
     file: &File,
@@ -327,63 +352,44 @@ fn apply_record(
 ) -> io::Result<()> {
     match header.operation {
         Operation::Commit => {
-            if header.name.as_str() != COMMIT_REGION || header.logical_offset != 0 {
+            if !is_commit_boundary(
+                header.operation,
+                header.name.journal_bytes(),
+                header.logical_offset,
+            ) {
                 return Err(invalid_transition("invalid volume commit boundary"));
             }
-            if let Some(payload) = payload.filter(|payload| !payload.is_empty()) {
-                if index::checkpoint_format(payload) == CheckpointFormat::Paged {
-                    *regions = index::decode_checkpoint(
-                        file,
-                        payload,
-                        header_start(header)?,
-                        header.sequence,
-                    )?;
-                } else {
-                    *regions = snapshot::decode_region_snapshot(payload, header_start(header)?)?;
-                }
-            }
+            footer::apply_commit_payload(
+                regions,
+                payload,
+                header.start,
+                header.sequence,
+                |bytes, offset, sequence| index::decode_checkpoint(file, bytes, offset, sequence),
+            )?;
         },
-        Operation::Write => {
-            if payload.is_some() || header.payload_len == 0 {
-                return Err(invalid_transition("write retained an unexpected payload"));
-            }
-            let region_state = regions
-                .get_mut(&header.name)
-                .ok_or_else(|| invalid_transition("write before create"))?;
-            let end = header
-                .logical_offset
-                .checked_add(header.payload_len)
-                .ok_or_else(|| invalid_transition("write range overflow"))?;
-            overlay_extent(
-                &mut region_state.extents,
-                header.logical_offset,
-                end,
-                header.payload_offset,
-            );
-            region_state.length = region_state.length.max(end);
-        },
+        Operation::Write => return Err(invalid_transition("write replay lacks checksum evidence")),
         Operation::Create => {
             if payload.is_some_and(|payload| !payload.is_empty())
-                || regions.contains_key(&header.name)
+                || !region_create::create_recovered_region(
+                    regions,
+                    header.name.clone(),
+                    RegionState::default(),
+                )
             {
                 return Err(invalid_transition("invalid create"));
             }
-            regions.insert(header.name.clone(), RegionState::default());
         },
         Operation::Truncate => {
             if payload.is_some_and(|payload| !payload.is_empty()) {
                 return Err(invalid_transition("truncate has payload"));
             }
-            let region_state = regions
-                .get_mut(&header.name)
+            let region_state = region_create::select_recovered_region(regions, &header.name)
                 .ok_or_else(|| invalid_transition("truncate before create"))?;
-            truncate_extents(&mut region_state.extents, header.logical_offset);
-            region_state.base_limit = region_state.base_limit.min(header.logical_offset);
-            region_state.length = header.logical_offset;
+            truncate_region(region_state, header.logical_offset);
         },
         Operation::Remove => {
             if payload.is_some_and(|payload| !payload.is_empty())
-                || regions.remove(&header.name).is_none()
+                || !region_create::remove_recovered_region(regions, &header.name)
             {
                 return Err(invalid_transition("invalid remove"));
             }
@@ -391,28 +397,37 @@ fn apply_record(
         Operation::Rename | Operation::Replace => {
             let payload =
                 payload.ok_or_else(|| invalid_transition("missing region transition payload"))?;
-            let destination = String::from_utf8(payload.to_vec())
-                .map_err(|_| invalid_transition("region transition destination is not UTF-8"))?;
-            let destination = VolumeRegion::new(destination)?;
-            if header.operation == Operation::Rename && regions.contains_key(&destination) {
-                return Err(invalid_transition("rename destination exists"));
-            }
-            if header.operation == Operation::Replace && !regions.contains_key(&destination) {
-                return Err(invalid_transition("replace destination is absent"));
-            }
-            let source = regions
-                .remove(&header.name)
-                .ok_or_else(|| invalid_transition("region transition source is absent"))?;
-            regions.insert(destination, source);
+            let destination =
+                decode_region_key(payload, "region transition destination is not UTF-8")?;
+            let replace = header.operation == Operation::Replace;
+            super::region_move::move_region(regions, &header.name, destination, replace).map_err(
+                |error| match error {
+                    super::region_move::MoveError::Destination if replace => {
+                        invalid_transition("replace destination is absent")
+                    },
+                    super::region_move::MoveError::Destination => {
+                        invalid_transition("rename destination exists")
+                    },
+                    super::region_move::MoveError::Source => {
+                        invalid_transition("region transition source is absent")
+                    },
+                },
+            )?;
         },
         Operation::MetadataTransaction => {
-            if header.name.as_str() != METADATA_TRANSACTION_REGION || header.logical_offset != 0 {
+            if !is_metadata_transaction_envelope(
+                header.operation as u8,
+                header.name.as_str().as_bytes(),
+                header.logical_offset,
+            ) {
                 return Err(invalid_transition("invalid metadata transaction envelope"));
             }
             let payload = payload
                 .ok_or_else(|| invalid_transition("missing metadata transaction payload"))?;
-            let mutations = decode_metadata_mutations(payload)?;
-            apply_metadata_mutations(regions, &mutations)?;
+            metadata_replay::apply_payload(regions, payload).map_err(|error| match error {
+                metadata_replay::ReplayError::Decode(error) => metadata_decode_error(error),
+                metadata_replay::ReplayError::Apply(error) => metadata_apply_error(&error),
+            })?;
         },
         Operation::IndexPage => {
             index::validate_index_page(header, payload)?;
@@ -428,52 +443,54 @@ fn read_header(file: &File, offset: u64, physical_len: u64) -> io::Result<Option
     }
     #[cfg(test)]
     READ_HEADER_COUNT.with(|count| count.set(count.get().saturating_add(1)));
-    let mut fixed = [0_u8; RECORD_FIXED_BYTES];
-    read_exact_at(file, offset, &mut fixed)?;
-    if fixed[..RECORD_MAGIC.len()] != RECORD_MAGIC {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("invalid Astrid volume record magic at {offset}"),
-        ));
-    }
-    let total_len = u64::from_le_bytes(read_array::<8>(&fixed[8..16])?);
-    let name_length = usize::from(u16::from_le_bytes(read_array::<2>(&fixed[25..27])?));
-    let payload_len = u64::from_le_bytes(read_array::<8>(&fixed[35..43])?);
-    let declared = (RECORD_FIXED_BYTES as u64)
-        .checked_add(name_length as u64)
-        .and_then(|value| value.checked_add(payload_len));
-    if total_len < RECORD_FIXED_BYTES as u64
-        || declared != Some(total_len)
-        || name_length == 0
-        || name_length > MAX_REGION_NAME_BYTES
+    let (span, fields) = match footer::read_framed_header(
+        &HostedPositionalFile(file),
+        offset,
+        physical_len,
+        MAX_REGION_NAME_BYTES,
+        RECORD_MAGIC,
+    )
+    .map_err(read_error)?
     {
-        return handle_bad_length(file, offset, physical_len, total_len, remaining);
-    }
-    if total_len > remaining {
-        return handle_bad_length(file, offset, physical_len, total_len, remaining);
-    }
-    let operation = Operation::decode(fixed[24])?;
-    let name_offset = offset
-        .checked_add(RECORD_FIXED_BYTES as u64)
-        .ok_or_else(|| io::Error::other("volume region name offset overflow"))?;
-    let mut name = vec![0_u8; name_length];
-    read_exact_at(file, name_offset, &mut name)?;
-    let name = String::from_utf8(name)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "non-UTF-8 region name"))?;
-    let name = VolumeRegion::new(name)?;
-    let payload_offset = name_offset
-        .checked_add(name_length as u64)
-        .ok_or_else(|| io::Error::other("volume payload offset overflow"))?;
-    Ok(Some(RecordHeader {
-        total_len,
-        sequence: u64::from_le_bytes(read_array::<8>(&fixed[16..24])?),
-        operation,
-        logical_offset: u64::from_le_bytes(read_array::<8>(&fixed[27..35])?),
-        checksum: read_array::<32>(&fixed[43..75])?,
-        name,
-        payload_offset,
-        payload_len,
-    }))
+        footer::FixedHeader::Short => return Ok(None),
+        footer::FixedHeader::Magic => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("invalid Astrid volume record magic at {offset}"),
+            ));
+        },
+        footer::FixedHeader::Malformed(fixed) => {
+            let total_len = u64::from_le_bytes(read_array::<8>(&fixed[8..16])?);
+            return handle_bad_length(file, offset, physical_len, total_len, remaining);
+        },
+        footer::FixedHeader::Framed(span, fields) => (span, fields),
+    };
+    footer::decode_recovery_header(
+        &HostedPositionalFile(file),
+        &span,
+        fields,
+        read_error,
+        || io::Error::new(io::ErrorKind::InvalidData, "non-UTF-8 region name"),
+        crate::volume::invalid_region_name,
+        || {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unknown Astrid volume operation",
+            )
+        },
+    )
+    .map(Some)
+}
+
+pub(super) fn decode_region_key(
+    bytes: &[u8],
+    utf8_error: &'static str,
+) -> io::Result<VolumeRegion> {
+    crate::volume::decode_region_text(
+        bytes,
+        || io::Error::new(io::ErrorKind::InvalidData, utf8_error),
+        crate::volume::invalid_region_name,
+    )
 }
 
 fn handle_bad_length(
@@ -483,16 +500,14 @@ fn handle_bad_length(
     total_len: u64,
     remaining: u64,
 ) -> io::Result<Option<RecordHeader>> {
-    if total_len > remaining
-        && has_physically_valid_record_after(file, offset.saturating_add(1), physical_len)?
-    {
+    if total_len > remaining {
+        if can_discard_tail(file, offset, offset, physical_len)? {
+            return Ok(None);
+        }
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("invalid interior Astrid volume record length at {offset}"),
         ));
-    }
-    if total_len > remaining {
-        return Ok(None);
     }
     Err(io::Error::new(
         io::ErrorKind::InvalidData,
@@ -500,77 +515,153 @@ fn handle_bad_length(
     ))
 }
 
-fn read_record_payload(file: &File, header: &RecordHeader) -> io::Result<Option<Vec<u8>>> {
+enum ScannedPayload {
+    Write(footer::AuthenticatedWrite),
+    Buffered(Option<Vec<u8>>),
+}
+
+impl ScannedPayload {
+    fn buffered(&self) -> Option<&[u8]> {
+        match self {
+            Self::Write(_) => None,
+            Self::Buffered(payload) => payload.as_deref(),
+        }
+    }
+}
+
+fn read_scanned_payload(
+    file: &File,
+    header: &RecordHeader,
+    write_buffer: &mut [u8],
+) -> io::Result<ScannedPayload> {
     if header.operation == Operation::Write {
-        return Ok(None);
-    }
-    let max_payload = if header.operation == Operation::Commit {
-        MAX_COMMIT_SNAPSHOT_BYTES
+        verify_tail_write_checksum(file, header, write_buffer).map(ScannedPayload::Write)
     } else {
-        MAX_METADATA_PAYLOAD_BYTES
-    };
-    if header.payload_len > max_payload {
-        return Err(invalid_transition(
-            "Astrid volume metadata payload exceeds the recovery bound",
-        ));
+        read_record_payload(file, header).map(ScannedPayload::Buffered)
     }
-    let length = usize::try_from(header.payload_len)
-        .map_err(|_| invalid_transition("volume metadata payload too large"))?;
-    let mut payload = vec![0_u8; length];
-    read_exact_at(file, header.payload_offset, &mut payload)?;
-    verify_record_checksum(header, &payload)?;
-    Ok(Some(payload))
+}
+
+fn apply_scanned_record(
+    file: &File,
+    regions: &mut BTreeMap<VolumeRegion, RegionState>,
+    header: &RecordHeader,
+    payload: &ScannedPayload,
+) -> io::Result<()> {
+    match payload {
+        ScannedPayload::Write(span) if header.operation == Operation::Write => {
+            apply_write_record(regions, header, None, *span)
+        },
+        ScannedPayload::Write(_) => Err(tail_write_span_error(
+            &footer::TailWriteSpanError::Unexpected,
+        )),
+        ScannedPayload::Buffered(payload) => {
+            apply_record(file, regions, header, payload.as_deref())
+        },
+    }
+}
+
+fn read_record_payload(file: &File, header: &RecordHeader) -> io::Result<Option<Vec<u8>>> {
+    let fits = if header.operation == Operation::Commit {
+        header.payload.length <= MAX_COMMIT_SNAPSHOT_BYTES
+    } else {
+        metadata_payload_fits(header.payload.length)
+    };
+    footer::read_scan_payload(
+        &HostedPositionalFile(file),
+        header.payload,
+        header.operation == Operation::Write,
+        fits,
+        |payload| verify_record_checksum(header, payload),
+    )
+    .map_err(|error| match error {
+        footer::ScanPayloadError::Bound => {
+            invalid_transition("Astrid volume metadata payload exceeds the recovery bound")
+        },
+        footer::ScanPayloadError::Read(footer::SelectedPayloadError::Length) => {
+            invalid_transition("volume metadata payload too large")
+        },
+        footer::ScanPayloadError::Read(footer::SelectedPayloadError::Read(
+            footer::PayloadReadError::Read(error),
+        )) => read_error(error),
+        footer::ScanPayloadError::Read(footer::SelectedPayloadError::Read(
+            footer::PayloadReadError::Verify(error),
+        )) => error,
+    })
 }
 
 fn record_hasher(header: &RecordHeader) -> io::Result<blake3::Hasher> {
     let mut hasher = blake3::Hasher::new_derive_key("astrid volume record v1");
-    hasher.update(&header.sequence.to_le_bytes());
-    hasher.update(&[header.operation as u8]);
     let name = header.name.as_str().as_bytes();
     let name_len =
         u16::try_from(name.len()).map_err(|_| invalid_transition("region name too long"))?;
-    hasher.update(&name_len.to_le_bytes());
-    hasher.update(&header.logical_offset.to_le_bytes());
-    hasher.update(&header.payload_len.to_le_bytes());
-    hasher.update(name);
+    footer::add_record_checksum_prefix(
+        &mut hasher,
+        header.sequence,
+        header.operation as u8,
+        name_len,
+        header.logical_offset,
+        header.payload.length,
+        name,
+    );
     Ok(hasher)
 }
 
 fn verify_record_checksum(header: &RecordHeader, payload: &[u8]) -> io::Result<()> {
-    let mut hasher = record_hasher(header)?;
-    hasher.update(payload);
-    check_record_hash(header, hasher.finalize())
+    let name = header.name.journal_bytes();
+    let name_len =
+        u16::try_from(name.len()).map_err(|_| invalid_transition("region name too long"))?;
+    let mut hasher = blake3::Hasher::new_derive_key("astrid volume record v1");
+    footer::verify_buffered_payload(
+        &mut hasher,
+        (
+            header.sequence,
+            header.operation as u8,
+            name_len,
+            header.logical_offset,
+            header.payload.length,
+        ),
+        name,
+        payload,
+        &header.checksum,
+        |context| *context.finalize().as_bytes(),
+        record_checksum_mismatch,
+    )
+}
+
+impl footer::PayloadHash for blake3::Hasher {
+    fn add(&mut self, bytes: &[u8]) {
+        self.update(bytes);
+    }
 }
 
 fn verify_tail_write_checksum(
     file: &File,
     header: &RecordHeader,
     buffer: &mut [u8],
-) -> io::Result<()> {
+) -> io::Result<footer::AuthenticatedWrite> {
     let mut hasher = record_hasher(header)?;
-    let mut remaining = header.payload_len;
-    let mut offset = header.payload_offset;
-    while remaining > 0 {
-        let length = usize::try_from(remaining.min(buffer.len() as u64))
-            .map_err(|_| invalid_transition("volume checksum read length overflow"))?;
-        read_exact_at(file, offset, &mut buffer[..length])?;
-        hasher.update(&buffer[..length]);
-        offset = offset
-            .checked_add(length as u64)
-            .ok_or_else(|| invalid_transition("volume checksum read offset overflow"))?;
-        remaining = remaining.strict_sub(length as u64);
-    }
-    check_record_hash(header, hasher.finalize())
+    footer::verify_streamed_payload(
+        &HostedPositionalFile(file),
+        header.payload,
+        buffer,
+        &mut hasher,
+        |context| check_record_hash(header, context.finalize()),
+    )
+    .map_err(|error| match error {
+        footer::PayloadReadError::Read(error) => read_error(error),
+        footer::PayloadReadError::Verify(error) => error,
+    })
 }
 
 fn check_record_hash(header: &RecordHeader, hash: blake3::Hash) -> io::Result<()> {
     if hash.as_bytes() != &header.checksum {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Astrid volume record checksum mismatch",
-        ));
+        return Err(record_checksum_mismatch());
     }
     Ok(())
+}
+
+fn record_checksum_mismatch() -> io::Error {
+    invalid_transition("Astrid volume record checksum mismatch")
 }
 
 fn read_checkpoint(
@@ -578,30 +669,40 @@ fn read_checkpoint(
     offset: u64,
     durable_len: u64,
 ) -> io::Result<Option<(RecordHeader, Vec<u8>)>> {
-    let Some(header) = read_header(file, offset, durable_len)? else {
-        return Ok(None);
-    };
-    if header.operation != Operation::Commit
-        || header.name.as_str() != COMMIT_REGION
-        || header.logical_offset != 0
-    {
-        return Ok(None);
-    }
-    let payload = read_record_payload(file, &header)?.unwrap_or_default();
-    if payload.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some((header, payload)))
+    footer::read_commit_snapshot(
+        file,
+        offset,
+        durable_len,
+        read_header,
+        |header| {
+            is_commit_boundary(
+                header.operation,
+                header.name.journal_bytes(),
+                header.logical_offset,
+            )
+        },
+        read_record_payload,
+    )
+}
+
+fn tail_write_span_error(error: &footer::TailWriteSpanError) -> io::Error {
+    invalid_transition(match error {
+        footer::TailWriteSpanError::Missing => "checkpoint tail write lacks checksum evidence",
+        footer::TailWriteSpanError::Unexpected => "checkpoint tail metadata carries write evidence",
+        footer::TailWriteSpanError::Mismatch => {
+            "checkpoint tail checksum evidence has a different payload span"
+        },
+    })
 }
 
 fn replay_checkpoint_tail(
     file: &File,
-    regions: &mut BTreeMap<VolumeRegion, RegionState>,
-    mut sequence: u64,
-    mut offset: u64,
+    regions: BTreeMap<VolumeRegion, RegionState>,
+    sequence: u64,
+    offset: u64,
     durable_len: u64,
     footer_sequence: u64,
-) -> io::Result<()> {
+) -> io::Result<BTreeMap<VolumeRegion, RegionState>> {
     let tail = durable_len
         .checked_sub(offset)
         .ok_or_else(|| io::Error::other("volume checkpoint tail underflow"))?;
@@ -610,59 +711,89 @@ fn replay_checkpoint_tail(
             "volume checkpoint tail exceeds format bound",
         ));
     }
-    let mut last_was_commit = false;
-    let mut write_buffer = vec![0_u8; RECOVERY_BUFFER_BYTES];
-    while offset < durable_len {
-        let remaining = durable_len.saturating_sub(offset);
-        if remaining < RECORD_FIXED_BYTES as u64 {
-            return Err(invalid_transition("truncated volume checkpoint tail"));
-        }
-        let Some(header) = read_header(file, offset, durable_len)? else {
-            return Err(invalid_transition("truncated volume checkpoint tail"));
-        };
-        if header.sequence != sequence.saturating_add(1) {
-            return Err(invalid_transition(
-                "Astrid volume record sequence is not contiguous",
-            ));
-        }
-        let record_end = offset
-            .checked_add(header.total_len)
-            .ok_or_else(|| io::Error::other("volume checkpoint tail overflow"))?;
-        if record_end > durable_len {
-            return Err(invalid_transition(
-                "volume checkpoint tail record overruns durable length",
-            ));
-        }
-        // Unlike snapshot extents, these headers are newly interpreted state.
-        // Verify write bytes as well as metadata before trusting their offsets.
-        // The enclosing tail bound limits I/O; hashing uses a fixed-size buffer.
-        if header.operation == Operation::Write {
-            verify_tail_write_checksum(file, &header, &mut write_buffer)?;
-        }
-        let payload = read_record_payload(file, &header)?;
-        if header.operation == Operation::Commit
-            && payload.as_ref().is_some_and(|bytes| !bytes.is_empty())
-        {
-            return Err(invalid_transition(
-                "volume checkpoint tail contains a later snapshot",
-            ));
-        }
-        apply_record(file, regions, &header, payload.as_deref())?;
-        sequence = header.sequence;
-        last_was_commit = header.operation == Operation::Commit;
-        offset = record_end;
-    }
-    if !last_was_commit {
-        return Err(invalid_transition(
-            "volume checkpoint tail does not end at a commit",
-        ));
-    }
-    if sequence != footer_sequence || offset != durable_len {
-        return Err(invalid_transition(
-            "volume footer sequence does not match recovered tail",
-        ));
-    }
-    Ok(())
+    let write_buffer = std::cell::RefCell::new(vec![0_u8; RECOVERY_BUFFER_BYTES]);
+    footer::replay_tail(
+        offset,
+        sequence,
+        durable_len,
+        footer_sequence,
+        regions,
+        |regions, offset, sequence, durable_len| {
+            let remaining = durable_len.saturating_sub(offset);
+            if remaining < RECORD_FIXED_BYTES as u64 {
+                return Err(invalid_transition("truncated volume checkpoint tail"));
+            }
+            let Some(header) = read_header(file, offset, durable_len)? else {
+                return Err(invalid_transition("truncated volume checkpoint tail"));
+            };
+            let applied = footer::replay_authenticated_record(
+                &header,
+                footer::TailRecordBounds {
+                    offset,
+                    previous: sequence,
+                    length: header.total_len,
+                    sequence: header.sequence,
+                    limit: durable_len,
+                    commits: header.operation == Operation::Commit,
+                },
+                regions,
+                |selected| {
+                    if selected.operation == Operation::Write {
+                        verify_tail_write_checksum(file, selected, &mut write_buffer.borrow_mut())
+                            .map(Some)
+                    } else {
+                        Ok(None)
+                    }
+                },
+                |selected| read_record_payload(file, selected),
+                |mut regions, record, authenticated, payload| {
+                    let write_span = footer::select_tail_write_span(
+                        record.operation == Operation::Write,
+                        record.payload,
+                        authenticated,
+                    )
+                    .map_err(|error| tail_write_span_error(&error))?;
+                    if let Some(span) = write_span {
+                        apply_write_record(&mut regions, record, payload.as_deref(), span)?;
+                    } else {
+                        apply_record(file, &mut regions, record, payload.as_deref())?;
+                    }
+                    Ok(regions)
+                },
+            )
+            .map_err(|error| match error {
+                footer::AuthenticatedReplayError::Boundary(footer::TailError::Sequence) => {
+                    invalid_transition("Astrid volume record sequence is not contiguous")
+                },
+                footer::AuthenticatedReplayError::Boundary(footer::TailError::Overflow) => {
+                    io::Error::other("volume checkpoint tail overflow")
+                },
+                footer::AuthenticatedReplayError::Boundary(footer::TailError::Extent) => {
+                    invalid_transition("volume checkpoint tail record overruns durable length")
+                },
+                footer::AuthenticatedReplayError::Payload(footer::PayloadError::Snapshot) => {
+                    invalid_transition("volume checkpoint tail contains a later snapshot")
+                },
+                footer::AuthenticatedReplayError::Payload(footer::PayloadError::Io(error))
+                | footer::AuthenticatedReplayError::Apply(error) => error,
+            })?;
+            Ok((
+                applied.end,
+                applied.sequence,
+                header.operation == Operation::Commit,
+                applied.state,
+            ))
+        },
+    )
+    .map_err(|error| match error {
+        footer::TailReplayError::Record(error) => error,
+        footer::TailReplayError::Commit => {
+            invalid_transition("volume checkpoint tail does not end at a commit")
+        },
+        footer::TailReplayError::Boundary => {
+            invalid_transition("volume footer sequence does not match recovered tail")
+        },
+    })
 }
 
 #[cfg(test)]
@@ -675,10 +806,11 @@ pub(super) fn legacy_reader_accepts_terminal_snapshot(
     let Some(header) = read_header(file, last_commit_offset, durable_len)? else {
         return Ok(false);
     };
-    if header.operation != Operation::Commit
-        || header.name.as_str() != COMMIT_REGION
-        || header.logical_offset != 0
-        || header.sequence != sequence
+    if !is_commit_boundary(
+        header.operation,
+        header.name.journal_bytes(),
+        header.logical_offset,
+    ) || header.sequence != sequence
         || header.total_len != durable_len.saturating_sub(last_commit_offset)
     {
         return Ok(false);
@@ -687,46 +819,32 @@ pub(super) fn legacy_reader_accepts_terminal_snapshot(
     Ok(!payload.is_empty())
 }
 
-fn has_physically_valid_record_after(file: &File, start: u64, end: u64) -> io::Result<bool> {
-    let mut offset = start;
-    let mut buffer = vec![0_u8; RECOVERY_BUFFER_BYTES].into_boxed_slice();
-    while end.saturating_sub(offset) >= RECORD_MAGIC.len() as u64 {
-        let length = usize::try_from(end.saturating_sub(offset).min(RECOVERY_BUFFER_BYTES as u64))
-            .map_err(|_| invalid_transition("volume suffix scan length overflow"))?;
-        read_exact_at(file, offset, &mut buffer[..length])?;
-        for (position, magic) in buffer[..length].windows(RECORD_MAGIC.len()).enumerate() {
-            if magic == RECORD_MAGIC {
-                let candidate = offset
-                    .checked_add(position as u64)
-                    .ok_or_else(|| invalid_transition("volume suffix candidate offset overflow"))?;
-                if physically_valid_record_at(file, candidate, end)? {
-                    return Ok(true);
-                }
-            }
-        }
-        // Retain every possible start whose magic crosses the read boundary.
-        // Candidate framing/checksum validation is unchanged: a valid later
-        // record still makes interior corruption fatal instead of a torn tail.
-        let consumed = length.strict_sub(RECORD_MAGIC.len().strict_sub(1));
-        offset = offset
-            .checked_add(consumed as u64)
-            .ok_or_else(|| invalid_transition("volume suffix scan offset overflow"))?;
+fn can_discard_tail(file: &File, failed: u64, committed_end: u64, end: u64) -> io::Result<bool> {
+    if failed < committed_end {
+        return Ok(false);
     }
-    Ok(false)
+    footer::scanned_uncommitted_tail(
+        failed,
+        committed_end,
+        end,
+        (vec![0_u8; RECOVERY_BUFFER_BYTES], RECORD_MAGIC),
+        |offset, length, mut buffer| {
+            read_exact_at(file, offset, &mut buffer[..length])?;
+            Ok(buffer)
+        },
+        |candidate| physically_valid_record_at(file, candidate, end),
+        vstd::prelude::Ghost::assume_new(),
+    )
 }
 
 fn physically_valid_record_at(file: &File, offset: u64, end: u64) -> io::Result<bool> {
-    let Some(header) = read_header_without_tail_scan(file, offset, end)? else {
-        return Ok(false);
-    };
-    if header.operation == Operation::Write {
-        return Ok(true);
-    }
-    let Some(payload) = read_record_payload(file, &header)? else {
-        return Ok(false);
-    };
-    let _ = payload;
-    Ok(true)
+    footer::protects_suffix(
+        offset,
+        end,
+        |offset, end| read_header_without_tail_scan(file, offset, end),
+        |header| header.operation == Operation::Write,
+        |header| read_record_payload(file, header),
+    )
 }
 
 fn read_header_without_tail_scan(
@@ -734,102 +852,33 @@ fn read_header_without_tail_scan(
     offset: u64,
     physical_len: u64,
 ) -> io::Result<Option<RecordHeader>> {
-    let remaining = physical_len.saturating_sub(offset);
-    if remaining < RECORD_FIXED_BYTES as u64 {
-        return Ok(None);
-    }
-    let mut fixed = [0_u8; RECORD_FIXED_BYTES];
-    read_exact_at(file, offset, &mut fixed)?;
-    if fixed[..RECORD_MAGIC.len()] != RECORD_MAGIC {
-        return Ok(None);
-    }
-    let total_len = u64::from_le_bytes(read_array::<8>(&fixed[8..16])?);
-    let name_length = usize::from(u16::from_le_bytes(read_array::<2>(&fixed[25..27])?));
-    let payload_len = u64::from_le_bytes(read_array::<8>(&fixed[35..43])?);
-    let declared = (RECORD_FIXED_BYTES as u64)
-        .checked_add(name_length as u64)
-        .and_then(|value| value.checked_add(payload_len));
-    if total_len > remaining
-        || declared != Some(total_len)
-        || name_length == 0
-        || name_length > MAX_REGION_NAME_BYTES
-    {
-        return Ok(None);
-    }
-    let name_offset = offset
-        .checked_add(RECORD_FIXED_BYTES as u64)
-        .ok_or_else(|| io::Error::other("volume region name offset overflow"))?;
-    let mut name = vec![0_u8; name_length];
-    read_exact_at(file, name_offset, &mut name)?;
-    let Ok(name) = String::from_utf8(name) else {
+    let footer::FixedHeader::Framed(span, fields) = footer::read_framed_header(
+        &HostedPositionalFile(file),
+        offset,
+        physical_len,
+        MAX_REGION_NAME_BYTES,
+        RECORD_MAGIC,
+    )
+    .map_err(read_error)?
+    else {
         return Ok(None);
     };
-    let Ok(name) = VolumeRegion::new(name) else {
+    let name = footer::read_record_name(&HostedPositionalFile(file), &span).map_err(read_error)?;
+    let Ok(name) = decode_region_key(&name, "non-UTF-8 region name") else {
         return Ok(None);
     };
-    Ok(Some(RecordHeader {
-        total_len,
-        sequence: u64::from_le_bytes(read_array::<8>(&fixed[16..24])?),
-        operation: match Operation::decode(fixed[24]) {
-            Ok(operation) => operation,
-            Err(_) => return Ok(None),
-        },
-        logical_offset: u64::from_le_bytes(read_array::<8>(&fixed[27..35])?),
-        checksum: read_array::<32>(&fixed[43..75])?,
-        name,
-        payload_offset: name_offset
-            .checked_add(name_length as u64)
-            .ok_or_else(|| io::Error::other("volume payload offset overflow"))?,
-        payload_len,
-    }))
+    let Some(operation) = Operation::decode(fields.1) else {
+        return Ok(None);
+    };
+    Ok(Some(footer::materialize_header(
+        &span, fields, operation, name,
+    )))
 }
 
-fn header_start(header: &RecordHeader) -> io::Result<u64> {
-    let header_bytes = (RECORD_FIXED_BYTES as u64)
-        .checked_add(header.name.as_str().len() as u64)
-        .ok_or_else(|| io::Error::other("volume header length overflow"))?;
-    header
-        .payload_offset
-        .checked_sub(header_bytes)
-        .ok_or_else(|| io::Error::other("volume record header offset underflow"))
-}
-
-fn footer_checksum(last_commit_offset: u64, durable_len: u64, sequence: u64) -> [u8; 32] {
+fn footer_checksum(prefix: &[u8; 32]) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new_derive_key("astrid volume footer v1");
-    hasher.update(&FOOTER_MAGIC);
-    hasher.update(&last_commit_offset.to_le_bytes());
-    hasher.update(&durable_len.to_le_bytes());
-    hasher.update(&sequence.to_le_bytes());
+    hasher.update(prefix);
     *hasher.finalize().as_bytes()
-}
-
-fn read_u16(bytes: &[u8], cursor: &mut usize) -> io::Result<u16> {
-    Ok(u16::from_le_bytes(read_array::<2>(take(
-        bytes, cursor, 2,
-    )?)?))
-}
-
-fn read_u32(bytes: &[u8], cursor: &mut usize) -> io::Result<u32> {
-    Ok(u32::from_le_bytes(read_array::<4>(take(
-        bytes, cursor, 4,
-    )?)?))
-}
-
-fn read_u64(bytes: &[u8], cursor: &mut usize) -> io::Result<u64> {
-    Ok(u64::from_le_bytes(read_array::<8>(take(
-        bytes, cursor, 8,
-    )?)?))
-}
-
-fn take<'a>(bytes: &'a [u8], cursor: &mut usize, length: usize) -> io::Result<&'a [u8]> {
-    let end = cursor
-        .checked_add(length)
-        .ok_or_else(|| invalid_transition("snapshot cursor overflow"))?;
-    let value = bytes
-        .get(*cursor..end)
-        .ok_or_else(|| invalid_transition("truncated commit snapshot"))?;
-    *cursor = end;
-    Ok(value)
 }
 
 fn read_array<const N: usize>(bytes: &[u8]) -> io::Result<[u8; N]> {
@@ -838,26 +887,34 @@ fn read_array<const N: usize>(bytes: &[u8]) -> io::Result<[u8; N]> {
         .map_err(|_| invalid_transition("invalid volume record integer"))
 }
 
-pub(super) fn read_exact_at(file: &File, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
-    let mut done = 0_usize;
-    while done < buffer.len() {
-        let read_offset = offset
-            .checked_add(done as u64)
-            .ok_or_else(|| io::Error::other("volume positional read offset overflow"))?;
+struct HostedPositionalFile<'a>(&'a File);
+
+impl crate::engine::hosted_positional::Media for HostedPositionalFile<'_> {
+    type Error = io::Error;
+
+    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
         #[cfg(test)]
         READ_AT_COUNT.with(|count| count.set(count.get().strict_add(1)));
-        let read = file_read_at(file, &mut buffer[done..], read_offset)?;
-        if read == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "truncated Astrid volume record",
-            ));
-        }
-        done = done
-            .checked_add(read)
-            .ok_or_else(|| io::Error::other("volume positional read length overflow"))?;
+        file_read_at(self.0, buffer, offset)
     }
-    Ok(())
+}
+
+pub(super) fn read_exact_at(file: &File, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+    crate::engine::hosted_positional::exact(&HostedPositionalFile(file), offset, buffer)
+        .map_err(read_error)
+}
+
+fn read_error(error: crate::engine::hosted_positional::Error<io::Error>) -> io::Error {
+    use crate::engine::hosted_positional::Error;
+    match error {
+        Error::Offset => io::Error::other("volume positional read offset overflow"),
+        Error::Length => io::Error::other("volume positional read length overflow"),
+        Error::Short => io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "truncated Astrid volume record",
+        ),
+        Error::Io(error) => error,
+    }
 }
 
 #[cfg(unix)]

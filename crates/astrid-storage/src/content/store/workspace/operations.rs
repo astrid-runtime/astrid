@@ -7,13 +7,12 @@ use astrid_core::PrincipalUid;
 use crate::content::{
     ContentEntry, ContentName, PrincipalContentError, PrincipalContentReadHandle,
 };
-use crate::content_dag::{
-    build_content, open_content, read_opened_content, read_opened_content_range,
-};
+use crate::content_dag::{build_content, open_content, read_opened_content};
 use crate::engine::{PrincipalProjectionEngine, PrincipalProjectionError};
-use crate::storage_model::{ModelError, ObjectId, ObjectRecord, ObjectReference};
+use crate::storage_model::{ModelError, ObjectId, ObjectRecord};
 
 use super::super::pending_catalog::retain_final_catalog_records;
+use super::retry::Step;
 
 use super::{
     EngineIdentity, EngineSource, MAX_WORKSPACE_BRANCHES, WorkspaceBindingLifecycle,
@@ -21,7 +20,7 @@ use super::{
     WorkspaceFilesystem, WorkspaceUid, list, list_prefix as catalog_list_prefix, lookup,
     make_branch_record, make_branch_record_for_uid, make_promotion_receipt_for_uid, map_read_error,
     parse_workspace_receipt_uid, parse_workspace_uid, prefix_exists as catalog_prefix_exists,
-    selected_catalog, validate_target_prefix, workspace_receipt_label, workspace_ref_label,
+    selected_catalog, validate_target_prefix,
 };
 
 impl<P: Ord, E> WorkspaceBranchStore<P, E> {
@@ -178,8 +177,11 @@ where
             )?;
             let record_id = self.content.engine.identify_object(&record);
             let mut next = header.as_ref().clone();
-            next.preserved_state
-                .push(ObjectReference::owns(workspace_ref_label(id), record_id));
+            super::reference_transition::push_live(
+                &mut next.preserved_state,
+                id.as_bytes(),
+                record_id,
+            );
             let mut records = BTreeMap::new();
             records.insert(record_id, record);
             let transaction =
@@ -387,32 +389,6 @@ where
         Ok(matches.pop())
     }
 
-    /// Capture and retain the immutable file selected by this branch.
-    pub fn open_read(
-        &self,
-        owner: &P,
-        id: WorkspaceUid,
-        name: &ContentName,
-    ) -> Result<Option<PrincipalContentReadHandle<P, E>>, WorkspaceBranchError> {
-        let header = self.content.header(owner)?;
-        let branch = self.branch(owner, &header, id)?;
-        let Some(value) = lookup(branch.working, name, &mut |object| {
-            self.content.load_required_for(owner, object)
-        })?
-        else {
-            return Ok(None);
-        };
-        let root = header
-            .root
-            .ok_or(PrincipalContentError::BatchPreconditionFailed)?;
-        Ok(Some(self.content.open_read_entry(
-            owner,
-            root,
-            value.file,
-            value.logical_bytes,
-        )?))
-    }
-
     /// Read one complete immutable branch file.
     pub fn read(
         &self,
@@ -444,6 +420,21 @@ where
         offset: u64,
         length: u64,
     ) -> Result<Option<Vec<u8>>, WorkspaceBranchError> {
+        self.open_read(owner, id, name)?
+            .map(|handle| handle.read_range(offset, length).map_err(Into::into))
+            .transpose()
+    }
+
+    /// Open the exact immutable file selected by one workspace catalog read.
+    ///
+    /// # Errors
+    /// Returns an error if the branch or its selected file cannot be validated.
+    pub fn open_read(
+        &self,
+        owner: &P,
+        id: WorkspaceUid,
+        name: &ContentName,
+    ) -> Result<Option<PrincipalContentReadHandle<P, E>>, WorkspaceBranchError> {
         let header = self.content.header(owner)?;
         let branch = self.branch(owner, &header, id)?;
         let Some(value) = lookup(branch.working, name, &mut |object| {
@@ -452,11 +443,26 @@ where
         else {
             return Ok(None);
         };
+        let root = header.root.ok_or_else(|| {
+            super::super::invalid(value.file, "workspace file exists without a principal root")
+        })?;
         let source = EngineSource::<P, E>::new(self.content.engine.as_ref(), owner);
         let opened = open_content(&source, value.file).map_err(map_read_error)?;
-        read_opened_content_range(&source, opened, offset, length)
-            .map(Some)
-            .map_err(map_read_error)
+        if opened.descriptor().logical_bytes() != value.logical_bytes {
+            return Err(super::super::invalid(
+                value.file,
+                "workspace file logical length disagrees",
+            )
+            .into());
+        }
+        let lease = self.content.read_leases.register(owner.clone(), value.file);
+        Ok(Some(PrincipalContentReadHandle {
+            engine: std::sync::Arc::clone(&self.content.engine),
+            opened,
+            principal: owner.clone(),
+            principal_root: root,
+            _lease: lease,
+        }))
     }
 
     /// List all named values in a branch's current immutable catalog.
@@ -561,6 +567,7 @@ where
             records.extend(mutation.records);
             Ok(mutation.root)
         })
+        .map(|_| ())
     }
 
     /// Publish streamed bytes after branch quota authorization.
@@ -576,6 +583,7 @@ where
         source: R,
     ) -> Result<(), WorkspaceBranchError> {
         self.write_streaming_inner(owner, id, name, source, None)
+            .map(|_| ())
     }
 
     /// Publish a streamed replacement only over the expected immutable file.
@@ -590,7 +598,7 @@ where
         name: &ContentName,
         expected_file: ObjectId,
         source: R,
-    ) -> Result<(), WorkspaceBranchError> {
+    ) -> Result<crate::storage_model::RootState, WorkspaceBranchError> {
         self.write_streaming_inner(owner, id, name, source, Some(expected_file))
     }
 
@@ -601,7 +609,7 @@ where
         name: &ContentName,
         source: R,
         expected_file: Option<ObjectId>,
-    ) -> Result<(), WorkspaceBranchError> {
+    ) -> Result<crate::storage_model::RootState, WorkspaceBranchError> {
         // Defer admission until the existing branch transaction checks quota.
         let profile = crate::content_dag::ChunkingProfile::ASTRID_V1;
         let (verified, staged) =
@@ -618,7 +626,13 @@ where
                     self.content.load_required_for(owner, object)
                 })?
                 .map(|value| value.file);
-                if observed != Some(expected) {
+                if super::super::commit_candidate::catalog_write_root(
+                    None,
+                    Some(expected),
+                    observed,
+                )
+                .is_err()
+                {
                     return Err(PrincipalContentError::BatchPreconditionFailed);
                 }
             }
@@ -732,8 +746,7 @@ where
         {
             return Ok(RenameBatchOutcome::DestinationConflict);
         }
-        loop {
-            let header = self.content.header(owner)?;
+        self.retry_with_header(owner, id, |owner, id, header| {
             let branch = self.branch(owner, &header, id)?;
             if let Some(plan) = plan
                 && !self.rename_membership_matches(
@@ -744,7 +757,7 @@ where
                     &replacement_set,
                 )?
             {
-                return Ok(RenameBatchOutcome::Replan);
+                return Ok(Step::Done(RenameBatchOutcome::Replan));
             }
             let mut values = Vec::with_capacity(moves.len());
             for (source, destination) in moves {
@@ -752,7 +765,7 @@ where
                     self.content.load_required_for(owner, object)
                 })?
                 else {
-                    return Ok(RenameBatchOutcome::Replan);
+                    return Ok(Step::Done(RenameBatchOutcome::Replan));
                 };
                 if !sources.contains(destination)
                     && !replacement_set.contains(destination)
@@ -761,7 +774,7 @@ where
                     })?
                     .is_some()
                 {
-                    return Ok(RenameBatchOutcome::DestinationConflict);
+                    return Ok(Step::Done(RenameBatchOutcome::DestinationConflict));
                 }
                 values.push(value);
             }
@@ -781,7 +794,7 @@ where
                     &|record| self.content.engine.identify_object(record),
                 )?;
                 if mutation.previous.is_none() {
-                    return Ok(RenameBatchOutcome::Replan);
+                    return Ok(Step::Done(RenameBatchOutcome::Replan));
                 }
                 root = mutation.root;
                 records.extend(mutation.records);
@@ -800,7 +813,7 @@ where
                     &|record| self.content.engine.identify_object(record),
                 )?;
                 if mutation.previous.is_none() {
-                    return Ok(RenameBatchOutcome::Replan);
+                    return Ok(Step::Done(RenameBatchOutcome::Replan));
                 }
                 root = mutation.root;
                 records.extend(mutation.records);
@@ -817,7 +830,7 @@ where
                     &|record| self.content.engine.identify_object(record),
                 )?;
                 if mutation.previous.is_some() {
-                    return Ok(RenameBatchOutcome::DestinationConflict);
+                    return Ok(Step::Done(RenameBatchOutcome::DestinationConflict));
                 }
                 root = mutation.root;
                 records.extend(mutation.records);
@@ -845,17 +858,22 @@ where
             let mut next = header.as_ref().clone();
             next.preserved_state
                 .retain(|reference| parse_workspace_uid(reference.label().as_bytes()) != Some(id));
-            next.preserved_state
-                .push(ObjectReference::owns(workspace_ref_label(id), branch_id));
+            super::reference_transition::push_live(
+                &mut next.preserved_state,
+                id.as_bytes(),
+                branch_id,
+            );
             let transaction =
                 self.content
                     .encode_transaction(owner.clone(), next, None, records)?;
             match self.content.engine.commit_root(transaction) {
-                Ok(_) => return Ok(RenameBatchOutcome::Committed),
-                Err(PrincipalProjectionError::Model(ModelError::RootConflict { .. })) => {},
-                Err(error) => return Err(error.into()),
+                Ok(_) => Ok(Step::Done(RenameBatchOutcome::Committed)),
+                Err(PrincipalProjectionError::Model(ModelError::RootConflict { .. })) => {
+                    Ok(Step::Conflict)
+                },
+                Err(error) => Err(error.into()),
             }
-        }
+        })
     }
 
     /// Atomically publish a branch's working view as the owner's content view.
@@ -868,19 +886,18 @@ where
         owner: &P,
         id: WorkspaceUid,
     ) -> Result<WorkspaceBranchDescriptor<P>, WorkspaceBranchError> {
-        loop {
-            let header = self.content.header(owner)?;
+        self.retry_with_header(owner, id, |owner, id, header| {
             let branches = self.decode_branches(owner, &header)?;
             let Some(branch) = branches.iter().find(|branch| branch.id == id) else {
                 if let Some(receipt) = self.completion_receipt(owner, &header, id)? {
-                    return Ok(WorkspaceBranchDescriptor::new(
+                    return Ok(Step::Done(WorkspaceBranchDescriptor::new(
                         owner.clone(),
                         id,
                         receipt.binding_uid,
                         receipt.target_prefix,
                         receipt.base.map(|root| root.object),
                         receipt.working.map(|root| root.object),
-                    ));
+                    )));
                 }
                 return Err(WorkspaceBranchError::NotFound(id));
             };
@@ -921,35 +938,29 @@ where
             self.enforce_catalog_replacement(owner, &header, branch_quota, merged)?;
             let mut next = header.as_ref().clone();
             next.catalog = merged;
-            next.preserved_state.retain(|reference| {
-                parse_workspace_uid(reference.label().as_bytes()) != Some(id)
-                    && parse_workspace_receipt_uid(reference.label().as_bytes()) != Some(id)
-            });
-            next.preserved_state.push(ObjectReference::owns(
-                workspace_receipt_label(id),
-                receipt_id,
-            ));
+            super::reference_transition::rewrite(
+                &mut next.preserved_state,
+                id.as_bytes(),
+                Some(receipt_id),
+            );
             let transaction =
                 self.content
                     .encode_transaction(owner.clone(), next, None, records)?;
             match self.content.engine.commit_root(transaction) {
-                Ok(_) => {
-                    return Ok(WorkspaceBranchDescriptor::new(
-                        owner.clone(),
-                        id,
-                        branch.binding_uid,
-                        branch.target_prefix.clone(),
-                        base,
-                        branch.working.map(|root| root.object),
-                    ));
-                },
+                Ok(_) => Ok(Step::Done(WorkspaceBranchDescriptor::new(
+                    owner.clone(),
+                    id,
+                    branch.binding_uid,
+                    branch.target_prefix.clone(),
+                    base,
+                    branch.working.map(|root| root.object),
+                ))),
                 Err(PrincipalProjectionError::Model(ModelError::RootConflict { .. })) => {
-                    // A concurrent KV (or unrelated owner component) update
-                    // is harmless; reload and compare the latest content root.
+                    Ok(Step::Conflict)
                 },
-                Err(error) => return Err(error.into()),
+                Err(error) => Err(error.into()),
             }
-        }
+        })
     }
 
     /// Remove a branch without changing the owner's main content view.
@@ -959,8 +970,7 @@ where
 
     /// Drop a branch and release its immutable DAG on the next owner-root GC.
     pub fn drop(&self, owner: &P, id: WorkspaceUid) -> Result<(), WorkspaceBranchError> {
-        loop {
-            let header = self.content.header(owner)?;
+        self.retry_with_header(owner, id, |owner, id, header| {
             let has_branch = self
                 .decode_branches(owner, &header)?
                 .iter()
@@ -971,21 +981,20 @@ where
             // spurious NotFound, while an explicit drop of a promotion
             // receipt also releases that durable completion marker.
             if !has_branch && !has_receipt {
-                return Ok(());
+                return Ok(Step::Done(()));
             }
             let mut next = header.as_ref().clone();
-            next.preserved_state.retain(|reference| {
-                parse_workspace_uid(reference.label().as_bytes()) != Some(id)
-                    && parse_workspace_receipt_uid(reference.label().as_bytes()) != Some(id)
-            });
+            super::reference_transition::rewrite(&mut next.preserved_state, id.as_bytes(), None);
             let transaction =
                 self.content
                     .encode_transaction(owner.clone(), next, None, BTreeMap::new())?;
             match self.content.engine.commit_root(transaction) {
-                Ok(_) => return Ok(()),
-                Err(PrincipalProjectionError::Model(ModelError::RootConflict { .. })) => {},
-                Err(error) => return Err(error.into()),
+                Ok(_) => Ok(Step::Done(())),
+                Err(PrincipalProjectionError::Model(ModelError::RootConflict { .. })) => {
+                    Ok(Step::Conflict)
+                },
+                Err(error) => Err(error.into()),
             }
-        }
+        })
     }
 }

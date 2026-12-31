@@ -29,43 +29,77 @@ use crate::engine::wasm::host_state::HostState;
 /// consumes an owned resource.
 pub(super) const BORROWED_HANDLE_DROP: &str = "cannot drop a borrowed process handle";
 
+fn owned_handle<T>(
+    entry: Option<T>,
+    principal: &astrid_core::PrincipalId,
+    creator: impl FnOnce(&T) -> &astrid_core::PrincipalId,
+) -> Result<T, ErrorCode> {
+    use super::spawn_admission::HandleAdmission;
+    match super::spawn_admission::admit_handle(entry, principal.as_str(), |row, principal| {
+        creator(row).as_str() == principal
+    }) {
+        HandleAdmission::Closed => Err(ErrorCode::Closed),
+        HandleAdmission::Foreign => Err(ErrorCode::CapabilityDenied),
+        HandleAdmission::Owned(row) => Ok(row),
+    }
+}
+
+fn observed_child_pid(process: &ManagedProcess) -> Option<u32> {
+    super::spawn_admission::observe_child_pid(
+        process,
+        |row| row.child.as_ref(),
+        tokio::process::Child::id,
+    )
+}
+
+fn read_admitted_logs(process: &ManagedProcess) -> (String, String) {
+    super::spawn_admission::read_log_pair(
+        process,
+        |row| drain_buffer(&row.stdout_buf),
+        |row| drain_buffer(&row.stderr_buf),
+    )
+}
+
 impl HostProcessHandle for HostState {
     fn read_logs(&mut self, self_: Resource<ProcessHandle>) -> Result<ReadLogsResult, ErrorCode> {
         let _authority = self.begin_process_operation()?;
         let principal = self.effective_principal();
         let (running, exit_code, stdout, stderr, process_mount, retired_pid) = {
-            let proc = self
-                .resource_table
-                .get_mut::<ManagedProcess>(&Resource::new_borrow(self_.rep()))
-                .map_err(|_| ErrorCode::Closed)?;
-            if proc.creator != principal {
-                return Err(ErrorCode::CapabilityDenied);
-            }
+            let proc = owned_handle(
+                self.resource_table
+                    .get_mut::<ManagedProcess>(&Resource::new_borrow(self_.rep()))
+                    .ok(),
+                &principal,
+                |row| &row.creator,
+            )?;
 
             // `tokio::process::Child::try_wait` is non-blocking and returns the
             // exit status if the child has exited.
-            let pid = proc.child.as_ref().and_then(tokio::process::Child::id);
-            let (running, exit_code, process_mount) = if let Some(child) = proc.child.as_mut() {
-                match child.try_wait() {
-                    Ok(Some(status)) => {
-                        proc.child.take();
-                        (false, status.code(), proc.process_storage_mount.take())
-                    },
-                    Ok(None) => (true, None, None),
+            let pid = observed_child_pid(proc);
+            let (running, exit_code) = match proc.child.as_mut() {
+                Some(child) => match child.try_wait() {
+                    Ok(Some(status)) => (false, status.code()),
+                    Ok(None) => (true, None),
                     Err(error) => {
                         return Err(ErrorCode::Unknown(format!("read-logs: {error}")));
                     },
-                }
-            } else {
-                (false, None, proc.process_storage_mount.take())
+                },
+                None => (false, None),
             };
+            let (process_mount, retired_pid) = super::spawn_admission::complete_wait(
+                !running,
+                &mut proc.child,
+                &mut proc.process_storage_mount,
+                pid,
+            );
+            let (stdout, stderr) = read_admitted_logs(proc);
             (
                 running,
                 exit_code,
-                drain_buffer(&proc.stdout_buf),
-                drain_buffer(&proc.stderr_buf),
+                stdout,
+                stderr,
                 process_mount,
-                (!running).then_some(pid).flatten(),
+                retired_pid,
             )
         };
         if let Some(pid) = retired_pid {
@@ -119,22 +153,18 @@ impl HostProcessHandle for HostState {
         let principal = self.effective_principal();
         #[cfg(unix)]
         {
-            let proc = self
-                .resource_table
-                .get::<ManagedProcess>(&Resource::new_borrow(self_.rep()))
-                .map_err(|_| ErrorCode::Closed)?;
-            if proc.creator != principal {
-                return Err(ErrorCode::CapabilityDenied);
-            }
+            let proc = owned_handle(
+                self.resource_table
+                    .get::<ManagedProcess>(&Resource::new_borrow(self_.rep()))
+                    .ok(),
+                &principal,
+                |row| &row.creator,
+            )?;
             // `tokio::process::Child::id()` returns `Option<u32>` —
             // `None` once the child has been polled and reaped, which
             // we treat as Closed here. The std variant returned `u32`
             // unconditionally.
-            let pid = proc
-                .child
-                .as_ref()
-                .and_then(tokio::process::Child::id)
-                .ok_or(ErrorCode::Closed)?;
+            let pid = observed_child_pid(proc).ok_or(ErrorCode::Closed)?;
             let nix_sig = match sig {
                 ProcessSignal::Term => nix::sys::signal::Signal::SIGTERM,
                 ProcessSignal::Hup => nix::sys::signal::Signal::SIGHUP,
@@ -144,10 +174,18 @@ impl HostProcessHandle for HostState {
                 ProcessSignal::Stop => nix::sys::signal::Signal::SIGSTOP,
                 ProcessSignal::Cont => nix::sys::signal::Signal::SIGCONT,
             };
-            let raw = i32::try_from(pid).map_err(|_| ErrorCode::InvalidInput)?;
-            nix::sys::signal::kill(nix::unistd::Pid::from_raw(raw), nix_sig)
-                .map_err(|e| ErrorCode::Unknown(format!("kill({sig:?}): {e}")))?;
-            Ok(())
+            use super::persistent::signal_target::{DeliveryError, deliver};
+            deliver(
+                pid,
+                nix_sig,
+                |_, _| false,
+                |raw, signal| nix::sys::signal::kill(nix::unistd::Pid::from_raw(raw), signal),
+            )
+            .map_err(|error| match error {
+                DeliveryError::Closed => ErrorCode::Closed,
+                DeliveryError::InvalidPid => ErrorCode::InvalidInput,
+                DeliveryError::Send(error) => ErrorCode::Unknown(format!("kill({sig:?}): {error}")),
+            })
         }
         #[cfg(not(unix))]
         {
@@ -162,14 +200,14 @@ impl HostProcessHandle for HostState {
         let _authority = self.begin_process_operation()?;
         let principal = self.effective_principal();
         let (killed, exit_code, process_mount, stdout, stderr) = {
-            let proc = self
-                .resource_table
-                .get_mut::<ManagedProcess>(&Resource::new_borrow(self_.rep()))
-                .map_err(|_| ErrorCode::Closed)?;
-            if proc.creator != principal {
-                return Err(ErrorCode::CapabilityDenied);
-            }
-            let (killed, exit_code, process_mount) = match proc.child.as_mut() {
+            let proc = owned_handle(
+                self.resource_table
+                    .get_mut::<ManagedProcess>(&Resource::new_borrow(self_.rep()))
+                    .ok(),
+                &principal,
+                |row| &row.creator,
+            )?;
+            let (killed, exit_code) = match proc.child.as_mut() {
                 Some(child) => {
                     let pid = child.id();
                     if let Some(pid) = pid {
@@ -183,18 +221,18 @@ impl HostProcessHandle for HostState {
                     )
                     .map_err(|error| ErrorCode::Unknown(format!("kill: {error}")))?
                     .code();
-                    proc.child.take();
-                    (true, code, proc.process_storage_mount.take())
+                    (true, code)
                 },
-                None => (false, None, proc.process_storage_mount.take()),
+                None => (false, None),
             };
-            (
-                killed,
-                exit_code,
-                process_mount,
-                drain_buffer(&proc.stdout_buf),
-                drain_buffer(&proc.stderr_buf),
-            )
+            let (process_mount, _) = super::spawn_admission::complete_wait(
+                true,
+                &mut proc.child,
+                &mut proc.process_storage_mount,
+                None,
+            );
+            let (stdout, stderr) = read_admitted_logs(proc);
+            (killed, exit_code, process_mount, stdout, stderr)
         };
         if let Some(mount) = process_mount {
             crate::engine::wasm::host::util::bounded_block_on(
@@ -232,13 +270,13 @@ impl HostProcessHandle for HostState {
         // previous std::Child + spawn_blocking pattern stranded the
         // handle inside the blocking task (Gemini #752 finding).
         let (result, process_mount, retired_pid) = {
-            let proc = self
-                .resource_table
-                .get_mut::<ManagedProcess>(&Resource::new_borrow(self_.rep()))
-                .map_err(|_| ErrorCode::Closed)?;
-            if proc.creator != principal {
-                return Err(ErrorCode::CapabilityDenied);
-            }
+            let proc = owned_handle(
+                self.resource_table
+                    .get_mut::<ManagedProcess>(&Resource::new_borrow(self_.rep()))
+                    .ok(),
+                &principal,
+                |row| &row.creator,
+            )?;
             let child = match proc.child.as_mut() {
                 Some(c) => c,
                 None => return Err(ErrorCode::Closed),
@@ -272,14 +310,13 @@ impl HostProcessHandle for HostState {
             // On a successful wait, the child has been reaped — clear the
             // slot so a subsequent `wait` doesn't observe a stale Child
             // that the OS no longer knows about.
-            let succeeded = matches!(result, Some(Ok(_)));
-            let process_mount = if succeeded {
-                proc.child.take();
-                proc.process_storage_mount.take()
-            } else {
-                None
-            };
-            (result, process_mount, if succeeded { pid } else { None })
+            let (process_mount, retired_pid) = super::spawn_admission::complete_wait(
+                matches!(result, Some(Ok(_))),
+                &mut proc.child,
+                &mut proc.process_storage_mount,
+                pid,
+            );
+            (result, process_mount, retired_pid)
         };
         if let Some(pid) = retired_pid {
             self.process_tracker.unregister(pid);
@@ -315,17 +352,14 @@ impl HostProcessHandle for HostState {
     fn os_pid(&mut self, self_: Resource<ProcessHandle>) -> Result<u32, ErrorCode> {
         let _authority = self.begin_process_operation()?;
         let principal = self.effective_principal();
-        let proc = self
-            .resource_table
-            .get::<ManagedProcess>(&Resource::new_borrow(self_.rep()))
-            .map_err(|_| ErrorCode::Closed)?;
-        if proc.creator != principal {
-            return Err(ErrorCode::CapabilityDenied);
-        }
-        proc.child
-            .as_ref()
-            .and_then(tokio::process::Child::id)
-            .ok_or(ErrorCode::Closed)
+        let proc = owned_handle(
+            self.resource_table
+                .get::<ManagedProcess>(&Resource::new_borrow(self_.rep()))
+                .ok(),
+            &principal,
+            |row| &row.creator,
+        )?;
+        observed_child_pid(proc).ok_or(ErrorCode::Closed)
     }
 
     fn subscribe_exit(
@@ -369,25 +403,27 @@ impl HostProcessHandle for HostState {
             .resource_table
             .get::<ManagedProcess>(&resource)
             .map_err(|_| wasmtime::Error::msg("process handle closed"))?;
-        if managed.creator != principal {
-            return Err(wasmtime::Error::msg(
-                "process handle belongs to a different principal",
-            ));
-        }
+        let slot =
+            super::super::io::release::owned_target(resource.rep(), principal == managed.creator)
+                .ok_or_else(|| {
+                wasmtime::Error::msg("process handle belongs to a different principal")
+            })?;
         // Pull the entry out of the table first so the cancellation
         // tracker can be updated *before* `ManagedProcess::Drop` kills
         // the child — otherwise a `tool.v1.request.cancel` event
         // landing simultaneously would chase a freshly-reused PID.
-        if let Ok(mut managed) = self
-            .resource_table
-            .delete::<ManagedProcess>(Resource::new_own(rep.rep()))
-        {
-            if let Some(pid) = managed.child.as_ref().and_then(tokio::process::Child::id) {
+        if let Ok(Ok(mut managed)) = super::super::io::release::from_table(
+            &mut self.resource_table,
+            Resource::<ManagedProcess>::new_own(slot),
+            wasmtime::component::ResourceTable::delete,
+        ) {
+            if let Some(pid) = observed_child_pid(&managed) {
                 self.process_tracker.unregister(pid);
             }
-            self.process_count_total = self.process_count_total.saturating_sub(1);
+            self.process_count_total =
+                super::super::io::release::remaining_count(self.process_count_total, true);
             if let Some(count) = self.process_count_by_principal.get_mut(&managed.creator) {
-                *count = count.saturating_sub(1);
+                *count = super::super::io::release::remaining_count(*count, true);
                 if *count == 0 {
                     self.process_count_by_principal.remove(&managed.creator);
                 }

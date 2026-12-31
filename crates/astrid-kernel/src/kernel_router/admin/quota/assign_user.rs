@@ -37,6 +37,7 @@ pub(crate) async fn assign(
         kernel,
         AdminAuditEntry {
             caller,
+            caller_uid: authorization.and_then(|request| request.expected_uid),
             method: "admin.quota.assign_user",
             required_cap: "quota:set",
             device_key_id,

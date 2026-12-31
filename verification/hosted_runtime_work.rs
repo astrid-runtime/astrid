@@ -1,0 +1,1000 @@
+//! Compose production admission, shutdown, release and the drain observation.
+use crate::runtime_work_state::State;
+use vstd::prelude::*;
+
+verus! {
+
+// The same queued resources and borrowed callback permit reach the worker.
+pub(super) fn started_mount_worker_receives_queued_pair<P, C, R, Run>(payload: P, callback: C, run: Run)
+    -> (result: R)
+    where Run: FnOnce(P, &C) -> R,
+    requires run.requires((payload, &callback)),
+    ensures run.ensures((payload, &callback), result),
+{
+    crate::worker::Queued::schedule(payload, callback,
+        |work: crate::worker::Queued<P, C>| -> (result: R)
+            requires run.requires((work.binding().0, &work.binding().1))
+            ensures run.ensures((work.binding().0, &work.binding().1), result)
+        { work.run(run) })
+}
+
+// The exact mount receives the completion update after a successful sync.
+fn complete_mount_sync<I, L, E, Complete>(id: I, lease: &L, complete: Complete)
+    -> (result: Result<I, E>)
+    where Complete: FnOnce(&L),
+    requires complete.requires((lease,)),
+    ensures result == Ok(id), complete.ensures((lease,), ()),
+{
+    crate::worker::sync_receipt(id, lease, Ok(()), complete)
+}
+
+// The native flush callback must receive the target paired with this backing.
+fn mount_sync_selects_backing(id: u64, lease: &u64, target: u64, backing: u64, observed: bool)
+    -> (receipt: Result<u64, (u64, u64)>)
+    ensures receipt == if observed { Ok(id) } else { Err((target, backing)) },
+{
+    crate::worker::sync_selected(id, lease, target, backing,
+        |selected: u64, store: u64| -> (result: Result<(), (u64, u64)>)
+            ensures result == if observed { Ok(()) } else { Err((selected, store)) }
+        { if observed { Ok(()) } else { Err((selected, store)) } },
+        |_| (),
+    )
+}
+
+// The same lease reaches the backend and completion callback, and only
+// after the worker's final gate accepts the retained effect.
+fn admitted_mount_sync<G, P, L, I: Copy, E, Compare, Sync, Complete>(
+    guard: G, permit: Option<P>, lease: &L, id: I,
+    compare: Compare, sync: Sync, complete: Complete,
+) -> (result: Option<Result<I, E>>)
+    where Compare: FnOnce(&P, &&L) -> bool,
+        Sync: FnOnce(&P, &G, &L) -> Result<(), E>, Complete: FnOnce(&L),
+    requires
+        permit matches Some(ref admitted) ==> compare.requires((admitted, &lease)),
+        permit matches Some(ref admitted) ==> sync.requires((admitted, &guard, lease)),
+        complete.requires((lease,)),
+    ensures
+        permit.is_none() ==> result.is_none(),
+        forall|admitted: P| permit == Some(admitted) && compare.ensures((&admitted, &lease), false)
+            && !compare.ensures((&admitted, &lease), true) ==> result.is_none(),
+        result matches Some(Ok(receipt)) ==> receipt == id && complete.ensures((lease,), ())
+            && exists|admitted: P| permit == Some(admitted)
+                && sync.ensures((&admitted, &guard, lease), Ok(())),
+        result matches Some(Err(error)) ==> exists|admitted: P| permit == Some(admitted)
+            && sync.ensures((&admitted, &guard, lease), Err(error)),
+{
+    let run = |admitted: &P, held: &G, selected: &L| -> (receipt: Result<I, E>)
+        requires permit == Some(*admitted), *held == guard, selected == lease,
+        ensures match receipt {
+            Ok(value) => value == id && sync.ensures((admitted, held, selected), Ok(()))
+                && complete.ensures((selected,), ()),
+            Err(error) => sync.ensures((admitted, held, selected), Err(error)),
+        },
+    {
+        let completion = sync(admitted, held, selected);
+        let ghost observed = completion;
+        let receipt = crate::worker::sync_receipt(id, selected, completion, complete);
+        proof {
+            match observed {
+                Ok(value) => {
+                    assert(observed == Ok(value));
+                    assert(sync.ensures((admitted, held, selected), observed));
+                },
+                Err(error) => {
+                    assert(observed == Err(error));
+                    assert(sync.ensures((admitted, held, selected), observed));
+                },
+            }
+        }
+        receipt
+    };
+    crate::worker::Worker::new(guard, lease).run_matching(permit, compare, run)
+}
+
+fn rename_parent_sync_requires_destination<E, Source: FnOnce() -> Result<(), E>>(
+    destination: Result<(), E>, sync_source: Source,
+) -> (result: Result<(), E>)
+    requires destination.is_ok() ==> sync_source.requires(()),
+    ensures
+        result.is_ok() ==> destination.is_ok() && sync_source.ensures((), result),
+        destination.is_err() ==> result == destination,
+{
+    crate::mount_edit_receipt::flush_after_replace(destination, sync_source)
+}
+
+fn unexpected_mount_recovery_keeps_intent<P, F>(
+    path: P, previous: [u8; 32], current: [u8; 32], file: F,
+) -> (receipt: Option<bool>)
+    requires previous != current,
+    ensures receipt.is_none(),
+{
+    use crate::mount_file_recovery::{Mode, select};
+    select(path, Mode::RemoveFile, Some(previous), Some((current, file))).requires_receipt()
+}
+
+fn close_before_finishing(state: &mut State) -> (drained: bool)
+    requires old(state).parts().1 > 0,
+    ensures
+        final(state).parts().0,
+        final(state).parts().1 as int == old(state).parts().1 as int - 1,
+        drained == (old(state).parts().1 == 1),
+{
+    state.close();
+    let awaiting = state.drained();
+    assert(!awaiting);
+    let late = state.admit();
+    assert(!late);
+    let last = state.release();
+    let drained = state.drained();
+    assert(last == Some(drained));
+    drained
+}
+
+// Once the production gate seals, an arbitrary number of existing
+// admissions can drain, and no intervening admission changes that count.
+pub(super) fn drain_sealed_mount<T, Notify: FnOnce()>(
+    state: &mut State, mut remaining: usize, id: T, notify: Notify,
+) -> (receipt: T)
+    requires old(state).parts() == (true, remaining), remaining > 0 ==> notify.requires(()),
+    ensures final(state).parts() == (true, 0usize), receipt == id,
+        remaining > 0 ==> notify.ensures((), ()),
+{
+    let initial = remaining;
+    while remaining > 1
+        invariant
+            state.parts() == (true, remaining),
+            (remaining > 0) == (initial > 0),
+            initial > 0 ==> notify.requires(()),
+        decreases remaining,
+    {
+        let awaiting = state.drained();
+        assert(!awaiting);
+        let late = state.admit();
+        assert(!late);
+        let released = state.release_and_notify(|| ());
+        assert(released.is_some());
+        remaining -= 1;
+    }
+    if remaining == 1 {
+        let released = state.release_and_notify(notify);
+        assert(released.is_some());
+    }
+    let acknowledged = state.observe_drain();
+    assert(acknowledged.is_some());
+    let late = state.admit();
+    assert(!late);
+    match acknowledged {
+        Some(observation) => observation.acknowledge(id),
+        None => { assert(false); id },
+    }
+}
+
+fn retry_mount_cleanup(
+    endpoint: Result<(), u64>, manifest: Result<(), u64>, directory: Result<(), u64>,
+) -> (result: Result<(), u64>)
+    ensures result == if endpoint.is_err() && endpoint != Err(0) { endpoint }
+        else if manifest.is_err() && manifest != Err(0) { manifest }
+        else if directory == Err(0) { Ok(()) } else { directory },
+{
+    use crate::mount_retirement::absent_is_removed;
+    let normalize = |outcome: Result<(), u64>| -> (normalized: Result<(), u64>)
+        ensures normalized == if outcome == Err(0) { Ok(()) } else { outcome }
+    {
+        let absent = |error: &u64| -> (missing: bool) ensures missing == (*error == 0), { *error == 0 };
+        let normalized = absent_is_removed(outcome, absent);
+        match outcome {
+            Err(error) => {
+                proof {
+                    let missing = choose|missing: bool| #[trigger] absent.ensures((&error,), missing)
+                        && normalized == if missing { Ok(()) } else { Err(error) };
+                    assert(missing == (error == 0));
+                    assert(normalized == if error == 0 { Ok(()) } else { Err(error) });
+                    assert(outcome == Err(error));
+                    assert((outcome == Err(0)) == (error == 0));
+                    assert(normalized == if outcome == Err(0) { Ok(()) } else { outcome });
+                }
+            },
+            Ok(value) => {
+                assert(outcome == Ok(value));
+                assert(outcome != Err(0));
+                assert(normalized == Ok(value));
+                assert(normalized == if outcome == Err(0) { Ok(()) } else { outcome });
+            },
+        }
+        normalized
+    };
+    normalize(endpoint)?;
+    normalize(manifest)?;
+    normalize(directory)
+}
+
+/// A known endpoint failure survives both later cleanup stages unchanged.
+fn failed_endpoint_preserves_mount_cleanup_error<E, Manifest, Directory>(
+    error: E, root: u64, manifest: Manifest, directory: Directory,
+) -> (result: Result<(), E>)
+    where Manifest: FnOnce(&u64) -> Result<(), E>, Directory: FnOnce(&u64) -> Result<(), E>,
+    ensures result == Err(error),
+{
+    crate::mount_retirement::cleanup_mount_resources(
+        &root, &root,
+        |_: &u64| -> (out: Result<(), E>) ensures out == Err(error) { Err(error) },
+        |_: &u64| Ok(()), manifest, directory,
+    )
+}
+
+fn successful_endpoint_forwards_root_through_windows_cleanup(
+    root: u64, lock: Result<(), String>, manifest: Result<(), String>, directory: Result<(), String>,
+) -> (result: Result<(), String>)
+    ensures result == match lock {
+        Err(error) => Err(error),
+        Ok(()) => match manifest { Err(error) => Err(error), Ok(()) => directory },
+    },
+{
+    crate::mount_retirement::cleanup_mount_resources(
+        &root, &root,
+        |_: &u64| -> (out: Result<(), String>) ensures out == Ok(()) { Ok(()) },
+        |selected: &u64| -> (out: Result<(), String>) requires *selected == root ensures out == lock { lock },
+        |selected: &u64| -> (out: Result<(), String>) requires *selected == root ensures out == manifest { manifest },
+        |selected: &u64| -> (out: Result<(), String>) requires *selected == root ensures out == directory { directory },
+    )
+}
+
+// The replacement observed by the registry does not authorize path cleanup
+// for a different lease, even after the old lease has fully drained.
+fn refuse_replaced_mount_registry_slot<Cleanup, Remove>(
+    current: u64, retired: u64, replaced: String, cleanup: Cleanup, remove: Remove,
+) -> (result: Result<bool, String>)
+    where Cleanup: FnOnce(&u64) -> Result<(), String>, Remove: FnOnce(&u64, &u64) -> Result<(), String>,
+    requires current != retired,
+    ensures result == Err(replaced),
+{
+    let observation = crate::mount_retirement::RegistryObservation::observe(Some(current), &retired,
+        |left: &u64, right: &u64| -> (matches: bool) ensures matches == (*left == *right)
+        { *left == *right });
+    crate::mount_retirement::cleanup_before_removal(&retired, &retired, observation, replaced, cleanup, remove)
+}
+
+fn finish_drained_mount<I, L, Cleanup, Remove>(
+    state: &mut State, remaining: usize, id: I, lease: &L, observation: crate::mount_retirement::RegistryObservation, replaced: String, cleanup: Cleanup, remove: Remove,
+) -> (result: (I, Result<bool, String>))
+    where Cleanup: FnOnce(&L) -> Result<(), String>, Remove: FnOnce(&I, &L) -> Result<(), String>,
+    requires
+        old(state).parts() == (true, remaining),
+        observation is Selected ==> cleanup.requires((lease,)),
+        observation is Selected && cleanup.ensures((lease,), Ok(()))
+            ==> remove.requires((&id, lease)),
+    ensures
+        final(state).parts() == (true, 0usize),
+        result.0 == id,
+        result.1 == Ok(true) ==> cleanup.ensures((lease,), Ok(()))
+            && remove.ensures((&id, lease), Ok(())),
+        observation is Absent ==> result.1 == Ok(false),
+        observation is Replacement ==> result.1 == Err(replaced),
+        observation is Selected ==> (match result.1 {
+            Err(error) => cleanup.ensures((lease,), Err(error))
+                || cleanup.ensures((lease,), Ok(())) && remove.ensures((&id, lease), Err(error)),
+            Ok(cleaned) => cleaned,
+        }),
+{
+    let (id, lease) = drain_sealed_mount(state, remaining, (id, lease), || ());
+    let invoked = crate::mount_retirement::cleanup_before_removal(&id, lease, observation, replaced, cleanup, remove);
+    (id, invoked)
+}
+
+// Connection handlers and their detached native workers have separate
+// gates. Neither can be admitted after sealing. The retirement receipt
+// follows both drains and is bound to the same lease. Drain callbacks
+// first, as in native retirement. Listener exit before observing the
+// connection drain is enforced by the native adapter.
+fn finish_mount_connections<I, L, Cleanup, Remove>(
+    connections: &mut State, callbacks: &mut State,
+    connection_count: usize, callback_count: usize,
+    id: I, lease: &L, observation: crate::mount_retirement::RegistryObservation, replaced: String, cleanup: Cleanup, remove: Remove,
+) -> (receipt: (I, Result<bool, String>))
+    where Cleanup: FnOnce(&L) -> Result<(), String>, Remove: FnOnce(&I, &L) -> Result<(), String>,
+    requires
+        old(connections).parts().1 == connection_count,
+        old(callbacks).parts().1 == callback_count,
+        observation is Selected ==> cleanup.requires((lease,)),
+        observation is Selected && cleanup.ensures((lease,), Ok(()))
+            ==> remove.requires((&id, lease)),
+    ensures
+        final(connections).parts() == (true, 0usize),
+        final(callbacks).parts() == (true, 0usize),
+        receipt.0 == id,
+        receipt.1 == Ok(true) ==> cleanup.ensures((lease,), Ok(()))
+            && remove.ensures((&id, lease), Ok(())),
+        observation is Absent ==> receipt.1 == Ok(false),
+        observation is Replacement ==> receipt.1 == Err(replaced),
+        observation is Selected ==> (match receipt.1 {
+            Err(error) => cleanup.ensures((lease,), Err(error))
+                || cleanup.ensures((lease,), Ok(())) && remove.ensures((&id, lease), Err(error)),
+            Ok(cleaned) => cleaned,
+        }),
+{
+    callbacks.close();
+    connections.close();
+    drain_sealed_mount(callbacks, callback_count, (), || ());
+    drain_sealed_mount(connections, connection_count, (), || ());
+    let (id, lease) = acknowledge_mount_drains(callbacks, connections, (id, lease)).unwrap();
+    let invoked = crate::mount_retirement::cleanup_before_removal(&id, lease, observation, replaced, cleanup, remove);
+    (id, invoked)
+}
+
+// Keep the retirement subject across both drain observations.
+fn acknowledge_mount_drains<T>(callback_gate: &State, connection_gate: &State, subject: T)
+    -> (receipt: Option<T>)
+    ensures
+        receipt.is_some() == (callback_gate.parts() == (true, 0usize)
+            && connection_gate.parts() == (true, 0usize)),
+        receipt.is_some() ==> receipt == Some(subject),
+{
+    let Some(callback) = callback_gate.observe_drain() else { return None; };
+    let Some(connection) = connection_gate.observe_drain() else { return None; };
+    connection.acknowledge_matching(callback, true, true, subject)
+}
+
+pub(super) fn refuse_mismatched_mount_drain<T>(callback_gate: &State, connection_gate: &State,
+    callback_matches: bool, connection_matches: bool, subject: T) -> (receipt: Option<T>)
+    ensures
+        receipt.is_some() == (callback_gate.parts() == (true, 0usize)
+            && connection_gate.parts() == (true, 0usize) && callback_matches && connection_matches),
+        receipt.is_some() ==> receipt == Some(subject),
+{
+    let callback = callback_gate.observe_drain()?;
+    let connection = connection_gate.observe_drain()?;
+    connection.acknowledge_matching(callback, connection_matches, callback_matches, subject)
+}
+
+/// Both drains in the native wrapper come from the carried lease, even
+/// when the callback and connection axes have different progress.
+fn drains_selected_from_carried_lease(lease:&(u64,State,State)) -> (out:Option<u64>)
+    ensures out == if lease.1.parts() == (true,0usize) && lease.2.parts() == (true,0usize) {
+        Some(lease.0)
+    } else {None},
+{
+    let (callbacks,connections) = crate::mount_retirement::select_drain_gates(
+        lease,
+        |selected:&(u64,State,State)| -> (gate:&State)
+            requires selected == lease, ensures gate == &lease.1, { &selected.1 },
+        |selected:&(u64,State,State)| -> (gate:&State)
+            requires selected == lease, ensures gate == &lease.2, { &selected.2 },
+    );
+    acknowledge_mount_drains(callbacks,connections,lease.0)
+}
+
+// Follow both drains through the exact registry observation and removal.
+pub(super) fn native_mount_revocation_receipt<I, V>(
+    callbacks: &State, connections: &State, callback_matches: bool, connection_matches: bool,
+    endpoint_matches: bool, id: I, lease: u64, listener: u64, exit: &Result<V, ()>, current: Option<u64>,
+    drain_error: String, replaced: String, cleanup: Result<(), String>, removed: bool, absent: bool, removal_error: String,
+) -> (receipt: Result<I, String>)
+    ensures receipt == if callbacks.parts() != (true, 0usize) || connections.parts() != (true, 0usize)
+        || !callback_matches || !connection_matches || !endpoint_matches || exit.is_ok() || listener != lease { Err(drain_error) } else {
+        match current {
+            None => Ok(id),
+            Some(other) if other != lease => Err(replaced),
+            Some(_) if !cleanup.is_ok() => Err(cleanup->Err_0),
+            Some(_) if removed && absent => Ok(id),
+            Some(_) => Err(removal_error),
+        }
+    },
+{
+    native_mount_revocation_receipt_under_guard(
+        callbacks, connections, callback_matches, connection_matches, endpoint_matches,
+        id, lease, listener, exit, current, drain_error, replaced, cleanup, removed, absent,
+        (removal_error.clone(), removal_error), (lease, lease, String::new()),
+    )
+}
+pub(super) fn native_mount_revocation_receipt_under_guard<I, V>(
+    callbacks: &State, connections: &State, callback_matches: bool, connection_matches: bool,
+    endpoint_matches: bool, id: I, lease: u64, listener: u64, exit: &Result<V, ()>, current: Option<u64>,
+    drain_error: String, replaced: String, cleanup: Result<(), String>, removed: bool, absent: bool, removal_error: (String, String),
+    registry_guard: (u64, u64, String),
+) -> (receipt: Result<I, String>)
+    ensures receipt == if callbacks.parts() != (true, 0usize) || connections.parts() != (true, 0usize)
+        || !callback_matches || !connection_matches || !endpoint_matches || exit.is_ok() || listener != lease { Err(drain_error) } else if registry_guard.0 != registry_guard.1 { Err(registry_guard.2) } else {
+        match current {
+            None => Ok(id),
+            Some(other) if other != lease => Err(replaced),
+            Some(_) => match cleanup {
+                Err(error) => Err(error),
+                Ok(()) => if !removed { Err(removal_error.0) } else if !absent { Err(removal_error.1) } else { Ok(id) },
+            },
+        }
+    },
+{
+    use crate::mount_retirement::{
+        ListenerExited, retire_observed_drain, select_listener_exit,
+    };
+    let (listener, observed) = select_listener_exit(&listener,
+        |_: &u64| -> (observed: &Result<V, ()>) ensures observed == exit { exit });
+    let evidence = ListenerExited::observe(*listener, observed);
+    let ghost expected_drain_error = drain_error;
+    retire_observed_drain(
+        evidence, (&lease,endpoint_matches),
+        |observed:u64, expected:&u64| -> (matched:bool) ensures matched == (observed == *expected) {
+            observed == *expected
+        },
+        (id, lease),
+        |subject: (I, u64)| -> (result: Option<(I, u64)>)
+            requires subject == (id, lease),
+            ensures result == if callbacks.parts() == (true, 0usize) && connections.parts() == (true, 0usize)
+                && callback_matches && connection_matches { Some(subject) } else { None },
+        {
+            refuse_mismatched_mount_drain(
+                callbacks, connections, callback_matches, connection_matches, subject,
+            )
+        },
+        || -> (error: String) ensures error == expected_drain_error { drain_error },
+        |selected: (I, u64)| -> (out: Result<I, String>)
+            requires selected == (id, lease),
+            ensures out == if registry_guard.0 != registry_guard.1 { Err(registry_guard.2) } else { match current {
+                    None => Ok(id),
+                    Some(other) if other != lease => Err(replaced),
+                    Some(_) => match cleanup {
+                        Err(error) => Err(error),
+                        Ok(()) => if !removed { Err(removal_error.0) } else if !absent { Err(removal_error.1) } else { Ok(id) },
+                    },
+                } },
+        {
+            acknowledged_mount_registry_cleanup_with_refusals(selected,current,replaced,cleanup,removed,absent,removal_error,registry_guard)
+        },
+    )
+}
+
+/// Keep the acknowledged identity through the exact locked registry protocol.
+pub(super) fn acknowledged_mount_registry_cleanup<I>(
+    selected:(I,u64),current:Option<u64>,replaced:String,cleanup:Result<(),String>,
+    removed:bool,absent:bool,removal_error:String,registry_guard:(u64,u64,String),
+) -> (out:Result<I,String>)
+    ensures out == if registry_guard.0 != registry_guard.1 {Err(registry_guard.2)} else { match current {
+        None => Ok(selected.0),
+        Some(other) if other != selected.1 => Err(replaced),
+        Some(_) if !cleanup.is_ok() => Err(cleanup->Err_0),
+        Some(_) if removed && absent => Ok(selected.0),
+        Some(_) => Err(removal_error),
+    } },
+{
+    acknowledged_mount_registry_cleanup_with_refusals(
+        selected,current,replaced,cleanup,removed,absent,(removal_error.clone(),removal_error),registry_guard,
+    )
+}
+
+pub(super) fn acknowledged_mount_registry_cleanup_with_refusals<I>(
+    selected:(I,u64),current:Option<u64>,replaced:String,cleanup:Result<(),String>,
+    removed:bool,absent:bool,removal_error:(String,String),registry_guard:(u64,u64,String),
+) -> (out:Result<I,String>)
+    ensures out == if registry_guard.0 != registry_guard.1 {Err(registry_guard.2)} else { match current {
+        None => Ok(selected.0),
+        Some(other) if other != selected.1 => Err(replaced),
+        Some(_) => match cleanup {
+            Err(error) => Err(error),
+            Ok(()) => if !removed {Err(removal_error.0)} else if !absent {Err(removal_error.1)} else {Ok(selected.0)},
+        },
+    } },
+{
+    use crate::mount_retirement::{RegistryObservation,confirm_locked_registry_retirement,
+        cleanup_under_owning_registry_guard};
+    let (confirmed, retired) = selected;
+    let ghost id = confirmed;
+    let lease = retired;
+    let (registry, guard, foreign) = registry_guard;
+    let ghost expected_error = removal_error;
+    let observe = |table: &u64, guard: &u64, key: &I, allocation: &u64| -> (observation: RegistryObservation)
+        requires *table == registry, *guard == registry, (*key, *allocation) == (id, lease),
+        ensures observation == match current {
+            None => RegistryObservation::Absent,
+            Some(other) if other == lease => RegistryObservation::Selected,
+            Some(_) => RegistryObservation::Replacement,
+        },
+    { RegistryObservation::observe(current, allocation,
+        |left: &u64, right: &u64| -> (matches: bool) ensures matches == (*left == *right) { *left == *right }) };
+    let clean = |table: &u64, guard: &u64, selected: &u64| -> (out: Result<(), String>)
+        requires *table == registry, *guard == registry, *selected == lease, ensures out == cleanup
+    { cleanup };
+    let remove = |table: &u64, guard: &u64, receipt_id: &I, selected: &u64| -> (out: Result<(), String>)
+        requires *table == registry, *guard == registry, (*receipt_id, *selected) == (id, lease),
+        ensures match out { Ok(()) => removed && absent, Err(error) => if !removed { error == expected_error.0 } else { !absent && error == expected_error.1 } }
+    {
+        confirm_locked_registry_retirement(
+            table, guard, receipt_id, selected,
+            |table: &u64, guard: &u64, key: &I, allocation: &u64| -> (observed: bool)
+                requires *table == registry, *guard == registry, (*key, *allocation) == (id, lease),
+                ensures observed == removed,
+            { removed },
+            |table: &u64, guard: &u64, key: &I| -> (observed: bool)
+                requires *table == registry, *guard == registry, *key == id,
+                ensures observed == absent,
+            { absent },
+            || -> (error: String) ensures error == expected_error.0 { removal_error.0 },
+            || -> (error: String) ensures error == expected_error.1 { removal_error.1 },
+        )
+    };
+    let owns = crate::mount_reservation::owns_registry_guard(
+        &registry,&guard,
+        |table:&u64,lock:&u64| -> (out:bool) ensures out == (*table == *lock), {*table == *lock},
+    );
+    let ghost wrong_guard = foreign;
+    cleanup_under_owning_registry_guard(owns,&registry,&guard,confirmed,&retired,
+        observe,replaced,clean,remove,
+        |key:&I| -> (error:String) requires *key == id, ensures error == wrong_guard, {foreign},
+    )
+}
+
+// Closing before backend admission rejects entry even with a retained lease.
+fn close_before_mount_effect(state: &mut State)
+    requires old(state).parts() == (false, 0usize),
+    ensures final(state).parts() == (true, 0usize),
+{
+    let callback = state.admit_if(|| -> (accepted: bool) ensures accepted { true });
+    assert(callback);
+    state.close();
+    let late = state.admit_if(|| true);
+    assert(!late);
+    let drained = state.drained();
+    assert(!drained);
+    let after_callback = state.release();
+    assert(after_callback == Some(true));
+    let drained = state.drained();
+    assert(drained);
+}
+
+// The blocking worker retains both counts even if the asynchronous waiter
+// is cancelled. The model checks that closing and dropping the first permit
+// do not authorize cleanup.
+fn close_during_mount_effect(state: &mut State)
+    requires old(state).parts() == (false, 0usize),
+    ensures final(state).parts() == (true, 0usize),
+{
+    let callback = state.admit();
+    assert(callback);
+    let effect = state.admit();
+    assert(effect);
+    state.close();
+    let late = state.admit();
+    assert(!late);
+    let drained = state.drained();
+    assert(!drained);
+    let after_effect = state.release_for_drain();
+    assert(after_effect == Some(false));
+    let drained = state.drained();
+    assert(!drained);
+    let after_callback = state.release_for_drain();
+    assert(after_callback == Some(true));
+    let drained = state.drained();
+    assert(drained);
+}
+
+// Other callbacks cannot drain a worker that still owns its permits.
+fn other_mount_work_cannot_drain_a_held_worker(
+    state: &mut State, mut other: usize,
+)
+    requires !old(state).parts().0, old(state).parts().1 == other + 2,
+    ensures final(state).parts() == (true, 2usize),
+{
+    state.close();
+    while other > 0
+        invariant state.parts().0, state.parts().1 == other + 2,
+        decreases other,
+    {
+        let observed = state.observe_drain();
+        assert(observed.is_none());
+        let admitted = state.admit();
+        assert(!admitted);
+        let released = state.release_for_drain();
+        assert(released == Some(false));
+        other -= 1;
+    }
+    let observed = state.observe_drain();
+    assert(observed.is_none());
+}
+
+// Administrative sync and filesystem callbacks move the counted permit
+// alongside the serialization guard and the exact effect.
+fn mount_worker_retains_admission<G, P, E, R, F>(
+    guard: G, permit: P, effect: E, sink: F,
+) -> (result: R)
+    where F: FnOnce(&(G, P), E) -> R,
+    requires sink.requires((&(guard, permit), effect)),
+    ensures sink.ensures((&(guard, permit), effect), result),
+{
+    crate::worker::Worker::new(guard, effect).retain(permit).run(sink)
+}
+
+// A queued worker that reaches the gate after sealing cannot invoke its sink.
+pub(super) fn refuse_queued_mount_effect<G, P, E, R, F>(
+    state: &mut State, guard: G, callback: P, effect: E, sink: F,
+) -> (result: Option<R>)
+    where F: FnOnce(&(), &(G, P), E) -> R,
+    requires old(state).parts().0,
+    ensures result.is_none(), final(state).parts() == old(state).parts(),
+{
+    let permit = state.admit_permit(|| -> (accepted: bool) ensures accepted { true }, || ());
+    crate::worker::Worker::new(guard, effect).retain(callback)
+        .acquire_and_run(
+            |_: &E| -> (out: Option<()>) ensures out == permit { permit },
+            |_, _| true,
+            sink,
+        ).1
+}
+
+// A transport accepted before the listener sees shutdown still needs admission
+// from the sealed connection gate before it can start any handler.
+fn sealed_mount_listener_closes_accepted_stream<S, Close>(
+    gate: &mut State, owner: u64, stream: S, close: Close,
+) -> (task: Option<(u64, S, ())>)
+    where Close: FnOnce(S),
+    requires old(gate).parts().0, close.requires((stream,)),
+    ensures task.is_none(), close.ensures((stream,), ()), final(gate).parts() == old(gate).parts(),
+{
+    let permit = gate.admit_permit(|| -> (live: bool) ensures live { true }, || ());
+    crate::mount_retirement::handoff_connection(
+        Some(owner), stream,
+        || -> (admission: Option<()>) ensures admission == permit { permit }, close,
+    )
+}
+
+// The scheduling adapter puts authority in the queued task and gives the
+// caller only the waiter. Cancelling that waiter cannot drain a sealed gate.
+pub(super) fn cancelled_mount_waiter_keeps_queued_admission<P, C, W>(
+    state: &mut State, peers: usize, payload: crate::worker::Queued<P,C>, waiter: W,
+) -> (queued: crate::worker::Queued<P,C>)
+    requires !old(state).parts().0, old(state).parts().1 as int == peers as int + 1,
+    ensures queued == payload, final(state).parts() == (true, old(state).parts().1),
+{
+    let (_cancelled_waiter, queued) = payload.submit(
+        |work: crate::worker::Queued<P,C>| -> (scheduled: (W, crate::worker::Queued<P,C>)) ensures scheduled == (waiter, work)
+        { (waiter, work) });
+    state.close();
+    let drain = state.observe_drain();
+    assert(drain.is_none());
+    queued
+}
+
+/// The constructor used by the native callback binds both resources before
+/// scheduler submission, and the waiting handle carries no callback permit.
+fn schedule_mount_callback<P,C,W>(
+    state:&mut State,payload:P,callback:C,waiter:W,
+) -> (queued:crate::worker::Queued<P,C>)
+    requires old(state).parts() == (false,1usize),
+    ensures queued.binding() == (payload,callback),final(state).parts() == (true,1usize),
+{
+    let (_cancelled,queued) = crate::worker::Queued::schedule(payload,callback,
+        |work:crate::worker::Queued<P,C>| -> (out:(W,crate::worker::Queued<P,C>))
+            requires work.binding() == (payload,callback),
+            ensures out == (waiter,work),
+        {(waiter,work)},
+    );
+    state.close();
+    let drain = state.observe_drain();
+    assert(drain.is_none());
+    queued
+}
+
+// After cancellation the scheduled value still owns both the original
+// resources and callback permit. The normal return releases that same permit.
+fn cancelled_mount_waiter_completes_owned_worker<P, C, W, T, R, Run, Release, Notify>(
+    state: &mut State, connections: &State, peers: usize, payload: P, callback: C,
+    work: crate::worker::Queued<P, C>, waiter: W, run: Run, release: Release, notify: Notify,
+) -> (out: (Option<()>, R, Option<()>))
+    where Run: FnOnce(P, &C) -> T, Release: FnOnce(C, T) -> R, Notify: FnOnce(),
+    requires
+        !old(state).parts().0, old(state).parts().1 as int == peers as int + 1,
+        peers == 0 ==> notify.requires(()),
+        work.binding() == (payload, callback), run.requires((payload, &callback)),
+        forall|value: T| #[trigger] run.ensures((payload, &callback), value)
+            ==> release.requires((callback, value)),
+    ensures
+        final(state).parts() == (true, peers), out.0.is_none(),
+        out.2.is_some() == (peers == 0 && connections.parts() == (true, 0usize)),
+        peers == 0 ==> notify.ensures((), ()),
+        exists|value: T| #[trigger] run.ensures((payload, &callback), value)
+            && release.ensures((callback, value), out.1),
+{
+    let queued = cancelled_mount_waiter_keeps_queued_admission(state, peers, work, waiter);
+    let early = acknowledge_mount_drains(state, connections, ());
+    assert(early.is_none());
+    let result = queued.run_then_release(run, release);
+    let released = state.release_and_notify(notify);
+    assert(released.is_some());
+    let after = acknowledge_mount_drains(state, connections, ());
+    (early, result, after)
+}
+
+// Scheduler destruction cannot run the effect. It drops resources before releasing the counted permit.
+fn discard_queued_mount_callback<P, C, W, Discard, Notify: FnOnce()>(
+    state: &mut State, connections: &State, peers: usize, payload: P, callback: C,
+    work: crate::worker::Queued<P, C>, waiter: W, discard: Discard, notify: Notify,
+) -> (out: (Option<()>, Option<()>))
+    where Discard: FnOnce(crate::worker::Queued<P, C>),
+    requires
+        !old(state).parts().0, old(state).parts().1 as int == peers as int + 1,
+        work.binding() == (payload, callback), discard.requires((work,)),
+        peers == 0 ==> notify.requires(()),
+    ensures
+        out.0.is_none(), final(state).parts() == (true, peers),
+        out.1.is_some() == (peers == 0 && connections.parts() == (true, 0usize)),
+        discard.ensures((work,), ()), peers == 0 ==> notify.ensures((), ()),
+{
+    let queued = cancelled_mount_waiter_keeps_queued_admission(state, peers, work, waiter);
+    let early = acknowledge_mount_drains(state, connections, ());
+    assert(early.is_none());
+    discard(queued);
+    let released = state.release_and_notify(notify);
+    assert(released.is_some());
+    (early, acknowledge_mount_drains(state, connections, ()))
+}
+
+fn last_mount_worker_release_notifies_retirement<Notify: FnOnce()>(state: &mut State, notify: Notify)
+    requires old(state).parts() == (true, 1usize), notify.requires(()),
+    ensures final(state).parts() == (true, 0usize), notify.ensures((), ()),
+{
+    let released = state.release_and_notify(notify);
+    assert(released.is_some());
+    let receipt = state.observe_drain();
+    assert(receipt.is_some());
+}
+
+/// A registered observation can mint a receipt only for its selected gate.
+fn registered_mount_drain(id:u64,state:&State) -> (out:Option<u64>)
+    ensures out == if state.parts() == (true,0usize) {Some(id)} else {None},
+{
+    let selected = (id,state);
+    let evidence = crate::runtime_work_state::register_drain(
+        &selected,false,|_:bool| -> (ready:bool) ensures ready, {true},
+        |gate:&(u64,&State),ready:&bool| -> (out:Option<crate::runtime_work_state::DrainObservation>)
+            requires *ready, ensures out.is_some() == (gate.1.parts() == (true,0usize)),
+        {gate.1.observe_drain()},
+    );
+    match evidence {
+        Some(receipt) => Some(receipt.observation.acknowledge(receipt.gate.0)),
+        None => None,
+    }
+}
+
+/// For an already sealed gate with one permit, either the last release
+/// precedes the observation or it runs after a waiter has registered.
+fn last_release_and_registered_observation<Notify:FnOnce()>(
+    state:&mut State,id:u64,release_before_observation:bool,notify:Notify,
+) -> (out:(Option<u64>,Option<u64>))
+    requires old(state).parts() == (true,1usize),notify.requires(()),
+    ensures final(state).parts() == (true,0usize),
+        out.0 == if release_before_observation {Some(id)} else {None},
+        out.1 == Some(id),notify.ensures((),()),
+{
+    if release_before_observation {
+        let released = state.release_and_notify(notify);
+        assert(released.is_some());
+        let observed = registered_mount_drain(id,state);
+        (observed,observed)
+    } else {
+        let before = registered_mount_drain(id,state);
+        let released = state.release_and_notify(notify);
+        assert(released.is_some());
+        let after = registered_mount_drain(id,state);
+        (before,after)
+    }
+}
+
+// A permit is present, but the gate identity comparator refuses it.
+fn refuse_wrong_mount_gate<G, E, P, R, F, M>(
+    guard: G, effect: E, permit: P, compare: M, sink: F,
+) -> (result: Option<R>)
+    where F: FnOnce(&P, &G, E) -> R, M: FnOnce(&P, &E) -> bool,
+    requires
+        compare.requires((&permit, &effect)),
+        !compare.ensures((&permit, &effect), true),
+        sink.requires((&permit, &guard, effect)),
+    ensures result.is_none(),
+{
+    crate::worker::Worker::new(guard, effect).run_matching(Some(permit), compare, sink)
+}
+
+// The scheduler can let revoke seal after effect admission and before the
+// worker enters its sink. Neither admission count can disappear on sealing.
+pub(super) fn finish_admitted_mount_effect<G, P, E, R, F, Notify>(
+    state: &mut State, peers: usize, guard: G, callback: P, effect: E, sink: F, notify: Notify,
+) -> (result: R)
+    where F: FnOnce(&(), &(G, P), E) -> R, Notify: FnOnce(),
+    requires
+        peers as int + 2 <= usize::MAX,
+        !old(state).parts().0,
+        old(state).parts().1 as int == peers as int + 1,
+        sink.requires((&(), &(guard, callback), effect)),
+        peers == 0 ==> notify.requires(()),
+    ensures
+        final(state).parts() == (true, peers),
+        sink.ensures((&(), &(guard, callback), effect), result),
+        peers == 0 ==> notify.ensures((), ()),
+{
+    let permit = state.admit_permit(|| -> (accepted: bool) ensures accepted { true }, || ());
+    assert(permit.is_some());
+    state.close();
+    let drain = state.observe_drain();
+    assert(drain.is_none());
+    let result = crate::worker::Worker::new(guard, effect)
+        .retain(callback)
+        .run_matching(permit, |_, _| -> (matches: bool) ensures matches { true }, sink);
+    let after_effect = state.release_and_notify(|| ());
+    assert(after_effect == Some(()));
+    let drain = state.observe_drain();
+    assert(drain.is_none());
+    let after_callback = state.release_and_notify(notify);
+    assert(after_callback == Some(()));
+    let drain = state.observe_drain();
+    assert(drain.is_some() == (peers == 0));
+    result.unwrap()
+}
+
+// Compose the admitted worker, drain acknowledgement, and replacement
+// listener under the replacement credential mismatch assumption.
+fn revoke_mount_then_restart<'a, G, P, E, R, F, I, L, Q, Cleanup, Remove, S: ?Sized, Hash, Compare>(
+    state: &mut State, connections: &mut State, peers: usize, connection_count: usize,
+    guard: G, callback: P, effect: E, sink: F,
+    revoked_id: I, revoked: &'a L, observation: crate::mount_retirement::RegistryObservation, replaced: String, cleanup: Cleanup, remove: Remove, replacement: &'a L,
+    request_id: Q,
+    operation: crate::storage_filesystem::StorageFilesystemOperationV1,
+    replacement_live: bool,
+    replacement_digest: &[u8; 32],
+    previous_credential: &S,
+    previous_digest: [u8; 32],
+    hash: Hash,
+    compare: Compare,
+    old_listener_attempts: usize,
+) -> (result: (R, I, Result<bool, String>, (Q, crate::storage_callback::Admission<&'a L, crate::storage_filesystem::StorageFilesystemOperationV1>)))
+    where F: FnOnce(&(), &(G, P), E) -> R, Cleanup: FnOnce(&L) -> Result<(), String>, Remove: FnOnce(&I, &L) -> Result<(), String>,
+        Hash: FnOnce(&S) -> [u8; 32], Compare: FnOnce(&[u8; 32], &[u8; 32]) -> bool,
+    requires
+        peers as int + 2 <= usize::MAX,
+        old(connections).parts().1 == connection_count,
+        !old(state).parts().0,
+        old(state).parts().1 as int == peers as int + 1,
+        sink.requires((&(), &(guard, callback), effect)),
+        observation is Selected ==> cleanup.requires((revoked,)),
+        observation is Selected && cleanup.ensures((revoked,), Ok(()))
+            ==> remove.requires((&revoked_id, revoked)),
+        replacement_live ==> hash.requires((previous_credential,)),
+        replacement_live ==> forall|digest: [u8; 32]| hash.ensures((previous_credential,), digest)
+            ==> digest == previous_digest,
+        replacement_live ==> replacement_digest@ != previous_digest@,
+        replacement_live ==> compare.requires((replacement_digest, &previous_digest)),
+        replacement_live ==> forall|digest: [u8; 32]|
+            compare.ensures((replacement_digest, &digest), true) ==> replacement_digest@ == digest@,
+    ensures
+        final(state).parts() == (true, 0usize),
+        final(connections).parts() == (true, 0usize),
+        sink.ensures((&(), &(guard, callback), effect), result.0),
+        result.1 == revoked_id,
+        result.2 == Ok(true) ==> cleanup.ensures((revoked,), Ok(()))
+            && remove.ensures((&revoked_id, revoked), Ok(())),
+        observation is Absent ==> result.2 == Ok(false),
+        observation is Replacement ==> result.2 == Err(replaced),
+        observation is Selected ==> (match result.2 {
+            Err(error) => cleanup.ensures((revoked,), Err(error))
+                || cleanup.ensures((revoked,), Ok(())) && remove.ensures((&revoked_id, revoked), Err(error)),
+            Ok(cleaned) => cleaned,
+        }),
+        result.3.0 == request_id,
+        !(result.3.1 is Accepted),
+{
+    let completed = finish_admitted_mount_effect(state, peers, guard, callback, effect, sink, || ());
+    let (receipt, cleanup) = finish_mount_connections(
+        connections, state, connection_count, peers, revoked_id, revoked, observation, replaced, cleanup, remove,
+    );
+    refuse_after_mount_receipt(state, old_listener_attempts);
+    let admission = crate::lease_model::previous_credential_cannot_enter_fresh_listener(
+        request_id, replacement, operation, replacement_live, true,
+        replacement_digest, previous_credential, previous_digest, hash, compare,
+    );
+    (completed, receipt, cleanup, admission)
+}
+
+// After acknowledgement, both new backend admission and continued reply
+// transport polling are fenced, for any number of subsequent attempts.
+fn refuse_after_mount_receipt(state: &mut State, mut attempts: usize)
+    requires old(state).parts() == (true, 0usize),
+    ensures final(state).parts() == (true, 0usize),
+{
+    while attempts != 0
+        invariant state.parts() == (true, 0usize),
+        decreases attempts,
+    {
+        let admitted = state.admit();
+        assert(!admitted);
+        let stale_notice = refuse_closed_mount_reply(state, false);
+        assert(stale_notice.is_none());
+        let result_reply = refuse_closed_mount_reply(state, true);
+        assert(result_reply.is_none());
+        attempts -= 1;
+    }
+}
+
+fn refuse_closed_mount_reply(state: &State, requires_live: bool) -> (result: Option<()>)
+    requires state.parts().0,
+    ensures result.is_none(),
+{
+    let observed = state.while_open(|| {
+        crate::storage_callback::poll_reply(requires_live, || (), |_| None)
+    });
+    crate::storage_callback::finish_reply_poll(observed)
+}
+
+fn sealed_mount_reply_returns_terminal_denial(state: &State, requires_live: bool, denial: u64)
+    -> (result: Result<(), u64>)
+    requires state.parts().0,
+    ensures result == Err(denial),
+{
+    let observed = refuse_closed_mount_reply(state, requires_live);
+    let ready = match observed { Some(()) => Some(Ok(())), None => None };
+    crate::storage_callback::transport_poll_result(
+        ready, || -> (out: Result<(), u64>) ensures out == Err(denial) { Err(denial) },
+    )
+}
+
+// The fixed stale response may survive expiry only while this gate is open.
+fn expired_mount_reply_result(state: &State, requires_live: bool, marker: u64)
+    -> (result: Option<u64>)
+    ensures result == if state.parts().0 || requires_live { None } else { Some(marker) },
+{
+    let observed = state.while_open(|| -> (out: Option<u64>)
+        ensures out == if requires_live { None } else { Some(marker) }
+    {
+        crate::storage_callback::poll_reply(
+            requires_live, || -> (value: u64) ensures value == marker { marker },
+            |_| -> (expired: Option<u64>) ensures expired.is_none() { None },
+        )
+    });
+    crate::storage_callback::finish_reply_poll(observed)
+}
+
+fn expire_mount_reply_before_poll<T, P, L>(
+    poll: P, expired: L,
+) -> (result: Option<T>)
+    where P: FnOnce() -> T, L: FnOnce(P) -> Option<T>,
+    requires expired.requires((poll,)), forall|out: Option<T>| expired.ensures((poll,), out) ==> out.is_none(),
+    ensures result.is_none(),
+{
+    crate::storage_callback::poll_reply(true, poll, expired)
+}
+
+// A failure with the stale code but any other message still goes through
+// expiry. It cannot disclose the extra message after the deadline.
+fn expire_nonconstant_mount_failure<T, P, L>(
+    code: String, message: String, stale_message: &str, poll: P, expired: L,
+) -> (result: Option<T>)
+    where P: FnOnce() -> T, L: FnOnce(P) -> Option<T>,
+    requires
+        code@ != "stale-lease"@ || message@ != stale_message@,
+        expired.requires((poll,)),
+        forall|out: Option<T>| expired.ensures((poll,), out) ==> out.is_none(),
+    ensures result.is_none(),
+{
+    let outcome = crate::mount_wire_reply::StorageFilesystemOutcomeV2::Failure(
+        crate::mount_wire_reply::StorageFilesystemFailureV1 { code, message },
+    );
+    let requires_live = outcome.requires_live_lease(stale_message);
+    assert(requires_live);
+    crate::storage_callback::poll_reply(requires_live, poll, expired)
+}
+
+fn worker_acquires_fresh_admission_at_its_destination<G, E, P, R, Acquire, Match, Sink>(
+    guard: G, effect: E, acquire: Acquire, matches: Match, sink: Sink,
+) -> (result: (Ghost<Option<P>>, Option<R>))
+    where Acquire: FnOnce(&E) -> Option<P>, Match: FnOnce(&P, &E) -> bool,
+        Sink: FnOnce(&P, &G, E) -> R,
+    requires acquire.requires((&effect,)),
+        forall |permit: P| acquire.ensures((&effect,), Some(permit)) ==>
+            matches.requires((&permit, &effect)) && sink.requires((&permit, &guard, effect)),
+    ensures acquire.ensures((&effect,), result.0@),
+        result.0@.is_none() ==> result.1.is_none(),
+        match (result.0@, result.1) {
+            (Some(permit), Some(value)) => matches.ensures((&permit, &effect), true)
+                && sink.ensures((&permit, &guard, effect), value),
+            _ => true,
+        },
+{
+    crate::worker::Worker::new(guard, effect).acquire_and_run(acquire, matches, sink)
+}
+
+}

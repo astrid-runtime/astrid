@@ -126,19 +126,14 @@ where
         offset: u64,
         length: u64,
     ) -> Result<Vec<u8>, WorkspaceBranchError> {
-        if self.stat(path)?.kind() != FilesystemEntryKind::File {
-            return Err(FilesystemError::IsDirectory(path.clone()).into());
-        }
-        self.branches
-            .read_range(&self.owner, self.branch, &path.file_name()?, offset, length)?
-            .ok_or_else(|| FilesystemError::NotFound(path.clone()).into())
+        Ok(self.open_read(path)?.read_range(offset, length)?)
     }
 
-    /// Open the immutable file currently selected by the branch path.
+    /// Hold the immutable source behind a verified branch path.
     pub fn open_read(
         &self,
         path: &FilesystemPath,
-    ) -> Result<crate::content::PrincipalContentReadHandle<P, E>, WorkspaceBranchError> {
+    ) -> Result<crate::PrincipalContentReadHandle<P, E>, WorkspaceBranchError> {
         if self.stat(path)?.kind() != FilesystemEntryKind::File {
             return Err(FilesystemError::IsDirectory(path.clone()).into());
         }
@@ -147,34 +142,19 @@ where
             .ok_or_else(|| FilesystemError::NotFound(path.clone()).into())
     }
 
-    /// Publish a stream only if the branch path still selects the expected file object.
-    pub fn replace_streaming(
-        &self,
-        path: &FilesystemPath,
-        expected: crate::storage_model::ObjectId,
-        source: impl std::io::Read,
-    ) -> Result<(), WorkspaceBranchError> {
-        self.require_parent(path)?;
-        if self.directory_exists(path)? {
-            return Err(FilesystemError::IsDirectory(path.clone()).into());
-        }
-        self.branches.replace_streaming(
-            &self.owner,
-            self.branch,
-            &path.file_name()?,
-            expected,
-            source,
-        )
-    }
-
     /// Publish complete file bytes.
     pub fn write(&self, path: &FilesystemPath, bytes: &[u8]) -> Result<(), WorkspaceBranchError> {
-        self.require_parent(path)?;
-        if self.directory_exists(path)? {
-            return Err(FilesystemError::IsDirectory(path.clone()).into());
-        }
-        self.branches
-            .write(&self.owner, self.branch, &path.file_name()?, bytes)
+        let write = crate::filesystem::replacement::prepare(
+            (&self.owner, self.branch),
+            path,
+            bytes,
+            |path| self.require_parent(path),
+            |path| self.directory_exists(path),
+            |path| path.file_name().map_err(WorkspaceBranchError::from),
+            |path| FilesystemError::IsDirectory(path.clone()).into(),
+        )?;
+        write
+            .submit(|(owner, branch), name, bytes| self.branches.write(owner, branch, &name, bytes))
     }
 
     /// Atomically publish streamed bytes into this branch, preserving quota checks.
@@ -189,6 +169,26 @@ where
         }
         self.branches
             .write_streaming(&self.owner, self.branch, &path.file_name()?, source)
+    }
+
+    /// Replace a branch file only while it still names the held object.
+    pub fn replace_streaming<R: std::io::Read>(
+        &self,
+        path: &FilesystemPath,
+        expected: crate::storage_model::ObjectId,
+        source: R,
+    ) -> Result<crate::storage_model::RootState, WorkspaceBranchError> {
+        self.require_parent(path)?;
+        if self.directory_exists(path)? {
+            return Err(FilesystemError::IsDirectory(path.clone()).into());
+        }
+        self.branches.replace_streaming(
+            &self.owner,
+            self.branch,
+            &path.file_name()?,
+            expected,
+            source,
+        )
     }
 
     /// Create an explicit empty directory marker.

@@ -44,7 +44,9 @@ impl RuntimePrincipalStore {
         &self,
         home: &AstridHome,
     ) -> StorageResult<RuntimeFinalization> {
+        let _projection_edit = self.projection_edit.lock();
         self.require_volume_binding(home)?;
+        crate::principal_state::runtime_tree::file_edit::recover(home, self)?;
         crate::principal_state::runtime_tree_active::validate_retirement_home(home, self)?;
         // Reserve old staging before engine transfer. Idle facade clones do not
         // block; live writer/publish leases do. Token Drop restores Open if the
@@ -93,7 +95,7 @@ impl RuntimePrincipalStore {
             engine.as_ref(),
             source_kv.as_ref(),
             runtime_kv.validation_cache(),
-            StateOwner::System,
+            &StateOwner::System,
         );
         let system_catalog_memo_rebound =
             content.seed_catalog_owner_from(source_catalogs.as_ref(), &StateOwner::System);
@@ -108,6 +110,7 @@ impl RuntimePrincipalStore {
             volume_binding: self.volume_binding.clone(),
             engine,
             directory_cutover_receipt: Arc::clone(&self.directory_cutover_receipt),
+            projection_edit: Arc::clone(&self.projection_edit),
             runtime_kv,
             kv,
             content,

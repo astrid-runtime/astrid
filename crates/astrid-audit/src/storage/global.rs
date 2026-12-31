@@ -46,3 +46,35 @@ impl Default for GlobalMetadata {
         }
     }
 }
+
+impl super::KvAuditStorage {
+    pub(super) async fn load_global_metadata(
+        &self,
+    ) -> crate::error::AuditResult<(Option<Vec<u8>>, GlobalMetadata)> {
+        let bytes = self
+            .store
+            .get(super::NS_GLOBAL_METADATA, "current")
+            .await
+            .map_err(|e| crate::error::AuditError::StorageError(e.to_string()))?;
+        let metadata = bytes
+            .as_deref()
+            .map(serde_json::from_slice)
+            .transpose()
+            .map_err(|e| crate::error::AuditError::SerializationError(e.to_string()))?
+            .unwrap_or_default();
+        Ok((bytes, metadata))
+    }
+
+    pub(super) async fn persist_global_metadata(
+        &self,
+        expected: Option<&[u8]>,
+        metadata: &GlobalMetadata,
+    ) -> crate::error::AuditResult<bool> {
+        let bytes = serde_json::to_vec(metadata)
+            .map_err(|e| crate::error::AuditError::SerializationError(e.to_string()))?;
+        self.store
+            .compare_and_swap(super::NS_GLOBAL_METADATA, "current", expected, bytes)
+            .await
+            .map_err(|e| crate::error::AuditError::StorageError(e.to_string()))
+    }
+}

@@ -4,44 +4,22 @@
 use super::*;
 use std::path::PathBuf;
 
-/// Validates that a path is safe for interpolation into an SBPL profile string.
-fn validate_sandbox_path(path: &Path) -> io::Result<()> {
-    let s = path.to_str().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("sandbox path is not valid UTF-8: {}", path.display()),
-        )
-    })?;
-    if s.contains(['"', '\\', '\0']) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!(
-                "sandbox path contains forbidden characters (double-quote, backslash, or null): {}",
-                path.display()
-            ),
-        ));
-    }
-    Ok(())
-}
-
-// --- validate_sandbox_path tests ---
-
 #[test]
 fn validate_sandbox_path_accepts_normal_path() {
     let path = PathBuf::from("/Users/agent/workspace/project");
-    assert!(validate_sandbox_path(&path).is_ok());
+    assert!(validate_sandbox_str(&path, "path").is_ok());
 }
 
 #[test]
 fn validate_sandbox_path_accepts_path_with_spaces() {
     let path = PathBuf::from("/Users/agent/my project/src");
-    assert!(validate_sandbox_path(&path).is_ok());
+    assert!(validate_sandbox_str(&path, "path").is_ok());
 }
 
 #[test]
 fn validate_sandbox_path_rejects_double_quote() {
     let path = PathBuf::from("/Users/agent/work\"inject");
-    let err = validate_sandbox_path(&path).unwrap_err();
+    let err = validate_sandbox_str(&path, "path").unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     assert!(
         err.to_string().contains("forbidden characters"),
@@ -53,7 +31,7 @@ fn validate_sandbox_path_rejects_double_quote() {
 fn validate_sandbox_path_rejects_sbpl_injection_payload() {
     // Simulates an actual SBPL escape attempt.
     let path = PathBuf::from(r#"/tmp/evil") (allow file-write* (subpath "/"))"#);
-    let err = validate_sandbox_path(&path).unwrap_err();
+    let err = validate_sandbox_str(&path, "path").unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     assert!(
         err.to_string().contains("forbidden characters"),
@@ -64,7 +42,7 @@ fn validate_sandbox_path_rejects_sbpl_injection_payload() {
 #[test]
 fn validate_sandbox_path_rejects_backslash() {
     let path = PathBuf::from("/tmp/work\\nspace");
-    let err = validate_sandbox_path(&path).unwrap_err();
+    let err = validate_sandbox_str(&path, "path").unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     assert!(
         err.to_string().contains("forbidden characters"),
@@ -75,7 +53,7 @@ fn validate_sandbox_path_rejects_backslash() {
 #[test]
 fn validate_sandbox_path_rejects_null_byte() {
     let path = PathBuf::from("/tmp/work\0space");
-    let err = validate_sandbox_path(&path).unwrap_err();
+    let err = validate_sandbox_str(&path, "path").unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     assert!(
         err.to_string().contains("forbidden characters"),
@@ -419,6 +397,75 @@ fn spawn_with_cwd_merged_sees_relative_write_from_fs_host() {
     );
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn wrapper_retains_prepared_command_payload() {
+    use std::ffi::{OsStr, OsString};
+    use std::os::unix::ffi::OsStringExt;
+
+    let temp = tempfile::tempdir().expect("workspace");
+    let workspace = temp.path().canonicalize().expect("canonical workspace");
+    let cwd = workspace.join("child");
+    std::fs::create_dir(&cwd).expect("child directory");
+    let opaque_arg = OsString::from_vec(vec![b'a', 0xff]);
+    let mut inner = Command::new("/usr/bin/true");
+    inner
+        .arg("")
+        .arg(&opaque_arg)
+        .current_dir(&cwd)
+        .env("ASTRID_TEST_SET", "two words")
+        .env_remove("ASTRID_TEST_UNSET");
+
+    let outer =
+        SandboxCommand::wrap_with_process_paths(&inner, &workspace, &[], &[], &[], &[], false)
+            .expect("wrap prepared command");
+    let args: Vec<_> = outer.get_args().collect();
+    assert!(args.len() > 3, "wrapper must include its own arguments");
+    assert_eq!(
+        &args[args.len() - 3..],
+        &[
+            OsStr::new("/usr/bin/true"),
+            OsStr::new(""),
+            opaque_arg.as_os_str()
+        ],
+    );
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        &args[args.len() - 7..args.len() - 3],
+        &["--unshare-all", "--share-net", "--die-with-parent", "--"].map(OsStr::new),
+    );
+    assert_eq!(outer.get_current_dir(), Some(cwd.as_path()));
+    assert!(
+        outer
+            .get_envs()
+            .any(|(key, value)| key == "ASTRID_TEST_SET" && value == Some(OsStr::new("two words")))
+    );
+    assert!(
+        outer
+            .get_envs()
+            .any(|(key, value)| key == "ASTRID_TEST_UNSET" && value.is_none())
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn missing_injection_target_keeps_order_after_canonical_ancestor() {
+    let temp = tempfile::tempdir().expect("workspace");
+    let actual = temp.path().join("actual");
+    std::fs::create_dir(&actual).expect("actual directory");
+    let alias = temp.path().join("alias");
+    std::os::unix::fs::symlink(&actual, &alias).expect("directory alias");
+
+    let resolved = resolve_sandbox_path(&alias.join("nested/new-target")).expect("resolved target");
+    assert_eq!(
+        resolved,
+        actual
+            .canonicalize()
+            .expect("actual path")
+            .join("nested/new-target"),
+    );
+}
+
 // --- ProcessSandboxConfig builder tests ---
 
 #[test]
@@ -503,6 +550,15 @@ fn config_default_policy_is_required_when_env_unset() {
         "fresh config with unset env must default to Required — \
              silent unsandboxed launches are the bug from #655"
     );
+}
+
+#[test]
+fn invalid_paths_are_rejected_before_either_policy_can_construct_a_command() {
+    for policy in [SandboxPolicy::Required, SandboxPolicy::Off] {
+        let config = ProcessSandboxConfig::new("relative-path").with_policy(policy);
+        let error = config.sandbox_prefix().unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
 }
 
 #[test]

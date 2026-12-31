@@ -294,3 +294,69 @@ async fn concurrent_prunes_of_a_chain_archive_one_at_a_time() {
     assert_eq!(committed[0].0, serde_json::to_vec(&first).unwrap());
     assert_eq!(committed[0].1.len(), 8);
 }
+
+#[tokio::test]
+async fn unanswered_http_request_blocks_prune_until_its_linked_response() {
+    let log = AuditLog::in_memory(KeyPair::generate());
+    let session = SessionId::new();
+    let principal = astrid_core::PrincipalId::default();
+    let authorization = || AuthorizationProof::System {
+        reason: "test".to_owned(),
+    };
+    let request = log
+        .append_with_principal(
+            session.clone(),
+            principal.clone(),
+            AuditAction::HttpRequest {
+                sequence: 7,
+                run_id: "original".into(),
+                method: "POST".into(),
+                host: "example.com".into(),
+                port: 443,
+                path_hash: ContentHash::zero(),
+                headers_hash: ContentHash::zero(),
+                body_hash: ContentHash::zero(),
+                body_len: 0,
+                redirect_hop: 0,
+                injected_secrets: Vec::new(),
+                actor: None,
+            },
+            authorization(),
+            AuditOutcome::success(),
+        )
+        .await
+        .unwrap();
+    for run_id in ["other", "original"] {
+        log.append_with_principal(
+            session.clone(),
+            principal.clone(),
+            AuditAction::HttpResponse {
+                sequence: 7,
+                run_id: run_id.into(),
+                request_entry_id: Some(request.clone()),
+                status: None,
+                body_hash: None,
+                body_len: 0,
+                complete: false,
+                provider_request_ids: Vec::new(),
+                actor: None,
+            },
+            authorization(),
+            AuditOutcome::failure("unknown"),
+        )
+        .await
+        .unwrap();
+        if run_id == "other" {
+            assert!(matches!(
+                log.prune_chain(&session, Some(&principal), retain(1)).await,
+                Err(AuditError::PendingHttpPrune)
+            ));
+            assert!(log.get(&request).await.unwrap().is_some());
+        }
+    }
+    log.prune_chain(&session, Some(&principal), retain(1))
+        .await
+        .unwrap();
+    assert!(log.get(&request).await.unwrap().is_none());
+    assert!(log.verify_chain(&session).await.unwrap().valid);
+}

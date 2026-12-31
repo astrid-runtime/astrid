@@ -41,7 +41,12 @@ impl KvAuditStorage {
                 let entry = self.session_entry(session_id, &id).await?.ok_or_else(|| {
                     AuditError::StorageError(format!("audit page points to missing entry {id}"))
                 })?;
-                if entry.principal.as_ref() == principal {
+                if let Some(entry) = super::binding::bind_selected_row(entry, |row| {
+                    super::binding::same_principal(
+                        row.principal.as_ref().map(PrincipalId::as_str),
+                        principal.map(PrincipalId::as_str),
+                    )
+                }) {
                     result.push((key.clone(), entry));
                     if result.len() == limit {
                         break;

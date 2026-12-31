@@ -6,7 +6,7 @@ fn departing_queued_leaders_handoff_in_fifo_order_and_leave_empty_group_idle() {
     let group = Mutex::new(CommitGroup::default());
     let receipts = ["alice", "bob", "carol"].map(|owner| {
         let receipt = Arc::new(CommitReceipt::default());
-        group.lock().queue.push_back(QueuedCommit {
+        group.lock().queue.push(QueuedCommit {
             transaction: transaction(owner, None, b"queued").1,
             receipt: Arc::clone(&receipt),
             observer: None,
@@ -23,7 +23,7 @@ fn departing_queued_leaders_handoff_in_fifo_order_and_leave_empty_group_idle() {
         for (queued, expected) in group.queue.iter().zip(&receipts[index + 1..]) {
             assert!(Arc::ptr_eq(&queued.receipt, expected));
             assert_eq!(
-                expected.value.lock().promoted,
+                matches!(*expected.value.lock(), receipt::Slot::Promoted),
                 Arc::ptr_eq(expected, &receipts[index + 1])
             );
         }

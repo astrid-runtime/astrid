@@ -1,3 +1,5 @@
+use super::binding::dispatch_pending_mutation;
+use super::http_pending::{PendingChange, pending_key_text};
 use super::key_types::SessionSequence;
 use super::{
     AuditStorage, ChainMetadata, DEFAULT_SEGMENT_MAX_BYTES, DEFAULT_SEGMENT_MAX_ENTRIES,
@@ -5,7 +7,7 @@ use super::{
     NS_COMMITTED_ENTRIES, NS_ENTRIES, NS_GLOBAL_METADATA, NS_SEGMENT_INDEX, NS_SESSION_ENTRIES,
     NS_SESSION_SEQUENCE, chain_head_key, parse_sequence,
 };
-use crate::entry::AuditEntry;
+use crate::entry::{AuditAction, AuditEntry, http_binding::project};
 use crate::error::{AuditError, AuditResult};
 use astrid_capabilities::AuditEntryId;
 use astrid_storage::{
@@ -16,16 +18,24 @@ use std::collections::{HashMap, HashSet};
 const MAX_ATOMIC_BATCH_ENTRIES: usize = 128;
 
 // Each entry can introduce a chain (four operations), three entry/index rows,
-// and one sealed-segment row. One session sequence and global metadata add
-// two operations each for the entire batch.
-const MAX_SINGLE_SESSION_ATOMIC_BATCH_ENTRIES: usize = {
-    let budget = (MAX_KV_BATCH_OPERATIONS - 4) / 8;
-    if budget < MAX_ATOMIC_BATCH_ENTRIES {
-        budget
-    } else {
-        MAX_ATOMIC_BATCH_ENTRIES
-    }
-};
+// one sealed-segment row, and one pending HTTP index mutation. One session
+// sequence and global metadata add two operations each for the entire batch.
+const MAX_SINGLE_SESSION_ATOMIC_BATCH_ENTRIES: usize =
+    crate::log::batch_commit::bounded_audit_records(
+        MAX_KV_BATCH_OPERATIONS,
+        4,
+        9,
+        MAX_ATOMIC_BATCH_ENTRIES,
+    );
+
+// Restart pages may contain distinct sessions as well as distinct chains.
+const MAX_MULTI_SESSION_ATOMIC_BATCH_ENTRIES: usize =
+    crate::log::batch_commit::bounded_audit_records(
+        MAX_KV_BATCH_OPERATIONS,
+        2,
+        11,
+        MAX_ATOMIC_BATCH_ENTRIES,
+    );
 
 impl crate::AuditLog {
     /// Largest single-session batch that always fits the KV operation budget.
@@ -34,6 +44,12 @@ impl crate::AuditLog {
     /// entry. The separate KV payload limit still applies.
     pub const MAX_SINGLE_SESSION_ATOMIC_BATCH_ENTRIES: usize =
         MAX_SINGLE_SESSION_ATOMIC_BATCH_ENTRIES;
+
+    /// Largest mixed-session audit batch within the KV operation budget.
+    ///
+    /// Each entry can require its own chain, session sequence and pending row.
+    pub const MAX_MULTI_SESSION_ATOMIC_BATCH_ENTRIES: usize =
+        MAX_MULTI_SESSION_ATOMIC_BATCH_ENTRIES;
 }
 
 type StoredValue = (String, Vec<u8>);
@@ -59,6 +75,7 @@ struct PreparedBatch {
     entries: Vec<StoredValue>,
     session_indexes: Vec<StoredValue>,
     committed_entries: Vec<StoredValue>,
+    http_pending: HashMap<AuditEntryId, bool>,
     global_expected: Option<Vec<u8>>,
     global: GlobalMetadata,
 }
@@ -71,6 +88,7 @@ impl PreparedBatch {
             entries: Vec::with_capacity(capacity),
             session_indexes: Vec::with_capacity(capacity),
             committed_entries: Vec::with_capacity(capacity),
+            http_pending: HashMap::new(),
             global_expected,
             global,
         }
@@ -83,6 +101,7 @@ impl PreparedBatch {
             entries,
             session_indexes,
             committed_entries,
+            http_pending,
             global_expected,
             global,
         } = self;
@@ -93,6 +112,23 @@ impl PreparedBatch {
         append_stored_values(&mut mutations, NS_ENTRIES, entries)?;
         append_stored_values(&mut mutations, NS_SESSION_ENTRIES, session_indexes)?;
         append_stored_values(&mut mutations, NS_COMMITTED_ENTRIES, committed_entries)?;
+        for (id, pending) in http_pending {
+            mutations.push(dispatch_pending_mutation(
+                id.0.as_bytes(),
+                pending,
+                |namespace, bytes| -> AuditResult<KvBatchMutation> {
+                    let key = kv_key(namespace, pending_key_text(&bytes)?)?;
+                    Ok(KvBatchMutation::Set {
+                        key,
+                        value: vec![1],
+                    })
+                },
+                |namespace, bytes| -> AuditResult<KvBatchMutation> {
+                    let key = kv_key(namespace, pending_key_text(&bytes)?)?;
+                    Ok(KvBatchMutation::Delete { key })
+                },
+            )?);
+        }
         append_global_change(&mut conditions, &mut mutations, global_expected, &global)?;
         KvMutationBatch::new(conditions, mutations)
             .map_err(|error| AuditError::StorageError(error.to_string()))
@@ -109,13 +145,11 @@ impl KvAuditStorage {
         }
         // Bound the number of entries prepared for one root commit. The KV
         // batch constructor separately enforces the operation and byte limits.
-        if entries.len() > MAX_ATOMIC_BATCH_ENTRIES {
-            let guard = DURABLE_APPEND_LOCK.lock().await;
-            self.recover_append_intents().await?;
-            drop(guard);
-            return self.append_batch_with_cas(entries).await;
-        }
-        if !self.store.supports_atomic_batch() {
+        if !crate::log::batch_commit::use_atomic_batch(
+            entries.len(),
+            MAX_ATOMIC_BATCH_ENTRIES,
+            || self.store.supports_atomic_batch(),
+        ) {
             let guard = DURABLE_APPEND_LOCK.lock().await;
             self.recover_append_intents().await?;
             drop(guard);
@@ -133,8 +167,10 @@ impl KvAuditStorage {
             .store
             .apply_batch(&batch)
             .await
-            .map_err(|error| AuditError::StorageError(error.to_string()))?;
-        Ok(vec![outcome.applied; entries.len()])
+            .map_err(|error| AuditError::StorageError(error.to_string()));
+        crate::log::batch_commit::acknowledge_atomic_store(entries.len(), outcome, |receipt| {
+            receipt.applied
+        })
     }
 
     async fn append_batch_with_cas(
@@ -142,8 +178,12 @@ impl KvAuditStorage {
         entries: &[(&AuditEntry, Option<&AuditEntryId>)],
     ) -> AuditResult<Vec<bool>> {
         let mut results = Vec::with_capacity(entries.len());
-        for (entry, expected) in entries {
-            results.push(self.append_if_head_durable(entry, *expected).await?);
+        while let Some(append) = crate::log::batch_commit::next_fallback_append(
+            entries,
+            results.len(),
+            |entry, expected| self.append_if_head_durable(entry, expected),
+        ) {
+            results.push(append.await?);
         }
         Ok(results)
     }
@@ -158,6 +198,7 @@ impl KvAuditStorage {
         let hold = global.retention_hold.clone();
         let mut prepared = PreparedBatch::new(global_expected, global, entries.len());
         let mut seen_entries = HashSet::with_capacity(entries.len());
+        let mut staged_http = HashMap::new();
         for (entry, expected) in entries {
             validate_unique_entry(&mut seen_entries, entry)?;
             let chain_key = chain_head_key(&entry.session_id, entry.principal.as_ref());
@@ -172,6 +213,25 @@ impl KvAuditStorage {
                 .await?
             {
                 return Ok(None);
+            }
+            let earlier = match &entry.action {
+                AuditAction::HttpResponse {
+                    request_entry_id: Some(id),
+                    ..
+                } => staged_http.get(id).copied(),
+                _ => None,
+            };
+            match self.http_pending_change(entry, earlier).await? {
+                Some(PendingChange::Insert(id)) => {
+                    staged_http.insert(id.clone(), *entry);
+                    prepared
+                        .http_pending
+                        .insert(id, project(false, true, false));
+                },
+                Some(PendingChange::Remove(id)) => {
+                    prepared.http_pending.insert(id, project(true, false, true));
+                },
+                None => {},
             }
         }
         if prepared.global.total_count > prepared.global.cap_entries
@@ -286,10 +346,14 @@ impl KvAuditStorage {
         chain_key: &str,
         entry: &AuditEntry,
     ) -> AuditResult<bool> {
-        let entry_data = serde_json::to_vec(entry)
-            .map_err(|error| AuditError::SerializationError(error.to_string()))?;
+        let (entry_key, entry_data) =
+            super::binding::encode_row(entry, |row| row.id.0.to_string(), serde_json::to_vec)
+                .map_err(|error| AuditError::SerializationError(error.to_string()))?;
         let entry_bytes = u64::try_from(entry_data.len()).unwrap_or(u64::MAX);
-        prepared.entries.push((entry.id.0.to_string(), entry_data));
+        prepared
+            .committed_entries
+            .push((entry_key.clone(), vec![1]));
+        prepared.entries.push((entry_key, entry_data));
         let session_key = entry.session_id.0.to_string();
         let sequence = self
             .allocate_session_sequence(&mut prepared.sequences, &session_key)
@@ -298,9 +362,6 @@ impl KvAuditStorage {
             format!("{session_key}:{:020}:{}", sequence.value(), entry.id.0),
             vec![1],
         ));
-        prepared
-            .committed_entries
-            .push((entry.id.0.to_string(), vec![1]));
         let state = prepared.chains.get_mut(chain_key).ok_or_else(|| {
             AuditError::StorageError("audit batch chain state disappeared".to_owned())
         })?;
@@ -595,58 +656,7 @@ mod tests {
     use astrid_core::{PrincipalId, SessionId};
     use astrid_crypto::{ContentHash, KeyPair};
 
-    #[tokio::test]
-    async fn single_session_batch_fits_when_every_entry_seals_a_chain() {
-        use super::{
-            DEFAULT_SEGMENT_MAX_ENTRIES, MAX_KV_BATCH_OPERATIONS,
-            MAX_SINGLE_SESSION_ATOMIC_BATCH_ENTRIES, NS_CHAIN_METADATA, chain_head_key,
-        };
-
-        let storage = KvAuditStorage::in_memory();
-        let keypair = KeyPair::generate();
-        let session = SessionId::new();
-        let mut next = Vec::new();
-        for index in 0..MAX_SINGLE_SESSION_ATOMIC_BATCH_ENTRIES {
-            let principal = PrincipalId::new(format!("batch-{index}")).unwrap();
-            let prior = sample_entry(&session, &principal, "/a", ContentHash::zero(), &keypair);
-            assert_eq!(
-                storage
-                    .append_batch_if_heads(&[(&prior, None)])
-                    .await
-                    .unwrap(),
-                [true]
-            );
-            let (_, metadata) = storage
-                .load_chain_metadata(&session, Some(&principal))
-                .await
-                .unwrap();
-            let mut metadata = metadata.unwrap();
-            metadata.segment_count = DEFAULT_SEGMENT_MAX_ENTRIES - 1;
-            storage
-                .store
-                .set(
-                    NS_CHAIN_METADATA,
-                    &chain_head_key(&session, Some(&principal)),
-                    serde_json::to_vec(&metadata).unwrap(),
-                )
-                .await
-                .unwrap();
-            let entry = sample_entry(&session, &principal, "/b", prior.content_hash(), &keypair);
-            next.push((entry, prior.id));
-        }
-        let requests: Vec<_> = next
-            .iter()
-            .map(|(entry, prior)| (entry, Some(prior)))
-            .collect();
-        let prepared = storage.prepare_batch(&requests).await.unwrap().unwrap();
-        let batch = prepared.into_mutation_batch().unwrap();
-        let operations = batch.conditions().len() + batch.mutations().len();
-        assert_eq!(operations, MAX_KV_BATCH_OPERATIONS - 4);
-        assert_eq!(
-            storage.append_batch_if_heads(&requests).await.unwrap(),
-            vec![true; requests.len()]
-        );
-    }
+    mod budget;
 
     #[tokio::test]
     async fn append_heals_missing_chain_heads_after_metadata_move() {

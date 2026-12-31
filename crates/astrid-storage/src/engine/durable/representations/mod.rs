@@ -427,6 +427,10 @@ impl RepresentationStore {
         self.flush_journal()
     }
 
+    pub(super) fn authority_files_match(&self, matches: impl Fn(&DurableFile) -> bool) -> bool {
+        matches(&self.metadata) && matches(&self.journal)
+    }
+
     fn flush_metadata(&mut self) -> Result<(), DurableError> {
         self.metadata
             .sync_data()

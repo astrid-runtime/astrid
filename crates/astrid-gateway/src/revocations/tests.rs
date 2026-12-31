@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    device_audit::{AuditDeviceKey, ParsedPairRevoke},
+    *,
+};
 use std::sync::Arc;
 
 #[test]
@@ -33,25 +36,25 @@ async fn durable_epochs_are_monotonic_and_owner_scoped() {
     assert_eq!(record_principal_max(&store, &alice, 50).await.unwrap(), 50);
     assert_eq!(record_principal_max(&store, &alice, 20).await.unwrap(), 50);
     assert_eq!(
-        record_owner_device_max(&store, &alice, "device-a", 12)
+        revocation_store::record_legacy_owned_device_max(&store, &alice, "device-a", 12)
             .await
             .unwrap(),
         12
     );
     assert_eq!(
-        record_owner_device_max(&store, &bob, "device-a", 4)
+        revocation_store::record_legacy_owned_device_max(&store, &bob, "device-a", 4)
             .await
             .unwrap(),
         4
     );
     assert_eq!(
-        record_owner_device_max(&store, &alice, "device-a", 3)
+        revocation_store::record_legacy_owned_device_max(&store, &alice, "device-a", 3)
             .await
             .unwrap(),
         12
     );
     assert_eq!(
-        record_owner_device_max(&store, &bob, "device-a", 9)
+        revocation_store::record_legacy_owned_device_max(&store, &bob, "device-a", 9)
             .await
             .unwrap(),
         9
@@ -63,25 +66,22 @@ async fn durable_epochs_are_monotonic_and_owner_scoped() {
     assert_eq!(record_device_max(&store, "legacy-new", 8).await.unwrap(), 8);
     assert_eq!(record_device_max(&store, "legacy-new", 2).await.unwrap(), 8);
 
-    let loaded = load_from_store(&store).await.unwrap();
-    assert_eq!(loaded.principals.get(&alice), Some(&50));
+    let (principals, devices) = load_from_store(&store).await.unwrap();
+    assert_eq!(principals.get(&alice), Some(&50));
     assert_eq!(
-        loaded
-            .owner_devices
-            .get(&alice)
-            .and_then(|devices| devices.get("device-a")),
+        devices.get(&revocation_store::device_address(
+            alice.as_str(),
+            "device-a"
+        )),
         Some(&12)
     );
     assert_eq!(
-        loaded
-            .owner_devices
-            .get(&bob)
-            .and_then(|devices| devices.get("device-a")),
+        devices.get(&revocation_store::device_address(bob.as_str(), "device-a")),
         Some(&9)
     );
-    assert_eq!(loaded.legacy_devices.get("legacy-key"), Some(&7));
-    assert_eq!(loaded.legacy_devices.get("legacy-new"), Some(&8));
-    assert!(!loaded.legacy_devices.contains_key("device-a"));
+    assert_eq!(devices.get("legacy-key"), Some(&7));
+    assert_eq!(devices.get("legacy-new"), Some(&8));
+    assert!(!devices.contains_key("device-a"));
     let keys = store
         .list_keys(REVOCATION_NAMESPACE)
         .await
@@ -93,24 +93,49 @@ async fn durable_epochs_are_monotonic_and_owner_scoped() {
 }
 
 #[tokio::test]
+async fn scoped_storage_spellings_join_without_widening_the_fence() {
+    let store = astrid_storage::MemoryKvStore::new();
+    let key = "0123456789abcdef";
+    for (owner, old_epoch, new_epoch) in [("alice", 13, 5), ("bob", 7, 11)] {
+        let legacy = format!("device/{owner}/{key}");
+        let canonical = revocation_store::device_address(owner, key);
+        store
+            .set(REVOCATION_NAMESPACE, &legacy, encode_epoch(old_epoch))
+            .await
+            .unwrap();
+        store
+            .set(REVOCATION_NAMESPACE, &canonical, encode_epoch(new_epoch))
+            .await
+            .unwrap();
+    }
+    let (_, devices) = load_from_store(&store).await.unwrap();
+    assert_eq!(
+        devices,
+        HashMap::from([
+            (revocation_store::device_address("alice", key), 13),
+            (revocation_store::device_address("bob", key), 11),
+        ])
+    );
+}
+
+#[tokio::test]
 async fn invalid_device_keys_never_enter_control_namespace() {
     let alice = PrincipalId::new("alice").unwrap();
     let store = astrid_storage::MemoryKvStore::new();
     assert!(
-        record_owner_device_max(&store, &alice, "", 1)
+        revocation_store::record_legacy_owned_device_max(&store, &alice, "", 1)
             .await
             .is_err()
     );
     assert!(
-        record_owner_device_max(&store, &alice, "device/a", 1)
+        revocation_store::record_legacy_owned_device_max(&store, &alice, "device/a", 1)
             .await
             .is_err()
     );
     assert!(record_device_max(&store, "", 1).await.is_err());
     assert!(record_device_max(&store, "device/a", 1).await.is_err());
-    let loaded = load_from_store(&store).await.unwrap();
-    assert!(loaded.legacy_devices.is_empty());
-    assert!(loaded.owner_devices.is_empty());
+    let (_, devices) = load_from_store(&store).await.unwrap();
+    assert!(devices.is_empty());
 
     for key in [
         "device/alice/a/b",
@@ -137,12 +162,12 @@ async fn watcher_records_agent_delete_event() {
 
     // Spawn the watcher BEFORE publishing — broadcast channels
     // don't replay history to late subscribers.
-    let bus_clone = Arc::clone(&bus);
-    let revoked_clone = Arc::clone(&revoked_at);
-    spawn_watcher_no_persist(bus_clone, revoked_clone);
-
-    // Give the watcher a tick to subscribe.
-    tokio::task::yield_now().await;
+    let storage = Arc::new(astrid_storage::MemoryKvStore::new());
+    spawn_watcher(
+        Arc::clone(&bus),
+        Arc::clone(&revoked_at),
+        Some(storage.clone()),
+    );
 
     let event = serde_json::json!({
         "ts_epoch": 1_700_000_500_u64,
@@ -183,47 +208,6 @@ async fn watcher_records_agent_delete_event() {
         Some(1_700_000_500),
         "AgentDelete should record alice's epoch"
     );
-}
-
-/// Test-only watcher that skips disk persistence — unit tests
-/// don't bind a real `$ASTRID_HOME` and we want the assertion
-/// to be about the in-memory map shape, not the file system.
-fn spawn_watcher_no_persist(
-    bus: Arc<astrid_events::EventBus>,
-    revoked_at: Arc<RwLock<HashMap<PrincipalId, u64>>>,
-) {
-    tokio::spawn(async move {
-        let mut receiver =
-            bus.subscribe_topic_as(crate::routes::events::AUDIT_TOPIC, "revocation_watcher");
-        while let Some(event) = receiver.recv().await {
-            let astrid_events::AstridEvent::Ipc { message, .. } = &*event else {
-                continue;
-            };
-            let astrid_events::ipc::IpcPayload::RawJson(val) = &message.payload else {
-                continue;
-            };
-            if val.get("method").and_then(serde_json::Value::as_str) != Some("admin.agent.delete")
-                || val.get("outcome").and_then(serde_json::Value::as_str) != Some("success")
-            {
-                continue;
-            }
-            let Some(target) = val
-                .get("target_principal")
-                .and_then(serde_json::Value::as_str)
-            else {
-                continue;
-            };
-            let Ok(principal) = PrincipalId::new(target) else {
-                continue;
-            };
-            let ts_epoch = val
-                .get("ts_epoch")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0);
-            let mut guard = revoked_at.write().expect("write");
-            guard.insert(principal, ts_epoch);
-        }
-    });
 }
 
 fn production_pair_revoke_audit(
@@ -311,7 +295,7 @@ fn pair_revoke_owner_resolution_uses_only_trusted_fields() {
             expected,
             "{target:?} {embedded:?}"
         );
-        assert_eq!(parsed.key_id, key_id);
+        assert_eq!(parsed.key_id.as_str(), key_id);
         assert_eq!(parsed.ts_epoch, 5);
     }
     let caller_only = pair_revoke_event(production_pair_revoke_audit("alice", None, None, "k", 5));
@@ -341,36 +325,35 @@ fn pair_revoke_owner_resolution_uses_only_trusted_fields() {
 #[tokio::test]
 async fn ownerless_record_without_storage_publishes_global_max() {
     let keys = RwLock::new(HashMap::new());
-    let owners = RwLock::new(OwnerDeviceEpochs::new());
     let audit = ParsedPairRevoke {
         owner: None,
-        key_id: "device-a".to_owned(),
+        key_id: AuditDeviceKey::parse("device-a").unwrap(),
         ts_epoch: 5,
     };
-    record_watched_device_revocation(&keys, &owners, None, &audit).await;
+    record_watched_device_revocation(&keys, None, &audit)
+        .await
+        .unwrap();
     assert_eq!(
         keys.read().expect("legacy").get("device-a"),
         Some(&u64::MAX)
     );
-    assert!(owners.read().expect("owners").is_empty());
 }
 
 #[tokio::test]
 async fn ownerless_record_writes_only_the_legacy_row() {
     let store = astrid_storage::MemoryKvStore::new();
     let keys = RwLock::new(HashMap::new());
-    let owners = RwLock::new(OwnerDeviceEpochs::new());
     let audit = ParsedPairRevoke {
         owner: None,
-        key_id: "device-a".to_owned(),
+        key_id: AuditDeviceKey::parse("device-a").unwrap(),
         ts_epoch: 5,
     };
-    record_watched_device_revocation(&keys, &owners, Some(&store), &audit).await;
+    record_watched_device_revocation(&keys, Some(&store), &audit)
+        .await
+        .unwrap();
     assert_eq!(keys.read().expect("legacy").get("device-a"), Some(&5));
-    assert!(owners.read().expect("owners").is_empty());
-    let loaded = load_from_store(&store).await.unwrap();
-    assert_eq!(loaded.legacy_devices.get("device-a"), Some(&5));
-    assert!(loaded.owner_devices.is_empty());
+    let (_, devices) = load_from_store(&store).await.unwrap();
+    assert_eq!(devices, HashMap::from([("device-a".to_owned(), 5)]));
     let stored = store.list_keys(REVOCATION_NAMESPACE).await.expect("keys");
     assert!(stored.iter().any(|key| key == "device/device-a"));
     assert!(!stored.iter().any(|key| key.contains("alice")));
@@ -430,16 +413,14 @@ async fn legacy_cas_failure_installs_global_max_without_an_owner_row() {
         keys.read().expect("legacy").get("device-a"),
         Some(&u64::MAX)
     );
-    let loaded = load_from_store(&store).await.unwrap();
-    assert_eq!(loaded.legacy_devices.get("device-a"), Some(&u64::MAX));
-    assert!(loaded.owner_devices.is_empty());
+    let (_, devices) = load_from_store(&store).await.unwrap();
+    assert_eq!(devices, HashMap::from([("device-a".to_owned(), u64::MAX)]));
 }
 
 #[tokio::test]
 async fn disagreeing_audit_records_a_global_fence_only() {
     let store = astrid_storage::MemoryKvStore::new();
     let keys = RwLock::new(HashMap::new());
-    let owners = RwLock::new(OwnerDeviceEpochs::new());
     let event = pair_revoke_event(production_pair_revoke_audit(
         "carol",
         Some("bob"),
@@ -449,10 +430,48 @@ async fn disagreeing_audit_records_a_global_fence_only() {
     ));
     let audit = parse_pair_revoke_audit(&event).expect("parsed");
     assert!(audit.owner.is_none());
-    record_watched_device_revocation(&keys, &owners, Some(&store), &audit).await;
+    record_watched_device_revocation(&keys, Some(&store), &audit)
+        .await
+        .unwrap();
     assert_eq!(keys.read().expect("legacy").get("device-a"), Some(&9));
-    assert!(owners.read().expect("owners").is_empty());
-    let loaded = load_from_store(&store).await.unwrap();
-    assert_eq!(loaded.legacy_devices.get("device-a"), Some(&9));
-    assert!(loaded.owner_devices.is_empty());
+    let (_, devices) = load_from_store(&store).await.unwrap();
+    assert_eq!(devices, HashMap::from([("device-a".to_owned(), 9)]));
+}
+
+#[tokio::test]
+async fn kernel_owned_fences_skip_audit_observers_and_apply_to_http() {
+    use axum::{
+        body::Body,
+        http::{Request, StatusCode, header},
+    };
+    use tower::ServiceExt;
+
+    let (bus, _publisher) = astrid_events::EventBus::new_hosted_kernel();
+    let mut state = crate::auth::test_state();
+    let principal_fences = astrid_storage::gateway_fences::PrincipalFences::default();
+    let devices = astrid_storage::gateway_fences::DeviceFences::default();
+    let setup = Arc::get_mut(&mut state).unwrap();
+    setup.event_bus = Some(Arc::new(bus));
+    assert!(Subscriptions::capture(setup, None).is_some());
+    setup.use_kernel_revocation_fences(Arc::clone(&principal_fences), devices);
+    assert!(Subscriptions::capture(setup, None).is_none());
+
+    let principal = PrincipalId::new("alice").unwrap();
+    let bearer = crate::auth::mint_bearer(&state.signing.signer, &principal, 60);
+    let issued = crate::auth::verify_bearer(&state, &bearer)
+        .unwrap()
+        .issued_at_epoch;
+    let request = || {
+        Request::get("/api/auth/me")
+            .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let app = crate::routes::build(state);
+    let before = app.clone().oneshot(request()).await.unwrap();
+    assert_eq!(before.status(), StatusCode::OK);
+    astrid_storage::gateway_fences::publish_principal(&principal_fences, principal, issued)
+        .unwrap();
+    let after = app.oneshot(request()).await.unwrap();
+    assert_eq!(after.status(), StatusCode::UNAUTHORIZED);
 }

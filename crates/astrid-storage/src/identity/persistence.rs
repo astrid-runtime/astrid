@@ -33,39 +33,42 @@ impl KvIdentityStore {
         // The index is last-writer-wins. Both rows commit in one transaction,
         // so cancellation cannot leave a newly created user without its index.
         let namespace = self.kv.namespace();
-        // The user row is built first, so a failure in it skips the index row.
-        let row = {
-            let key = KvEntryKey::new(namespace, Self::user_key(user.id)).map_err(storage_error)?;
-            let value = PersistedUser {
-                user: user.clone(),
-                principal_identity: None,
-            };
-            KvBatchMutation::Set {
-                key,
-                value: serde_json::to_vec(&value).map_err(storage_error)?,
-            }
-        };
-        let index = {
-            let key = KvEntryKey::new(namespace, Self::name_key(name)).map_err(storage_error)?;
-            KvBatchMutation::Set {
-                key,
-                value: user.id.to_string().into_bytes(),
-            }
-        };
-        let batch = KvMutationBatch::new(Vec::new(), vec![row, index]).map_err(storage_error)?;
-        if backend
+        let batch = super::create_commit::named_rows(
+            user,
+            name,
+            |user| -> Result<KvBatchMutation, IdentityError> {
+                let key =
+                    KvEntryKey::new(namespace, Self::user_key(user.id)).map_err(storage_error)?;
+                let row = PersistedUser {
+                    user: user.clone(),
+                    principal_identity: None,
+                };
+                let value = serde_json::to_vec(&row).map_err(storage_error)?;
+                Ok(KvBatchMutation::Set { key, value })
+            },
+            |user, name| -> Result<KvBatchMutation, IdentityError> {
+                let key =
+                    KvEntryKey::new(namespace, Self::name_key(name)).map_err(storage_error)?;
+                Ok(KvBatchMutation::Set {
+                    key,
+                    value: user.id.to_string().into_bytes(),
+                })
+            },
+            |row, index| -> Result<KvMutationBatch, IdentityError> {
+                KvMutationBatch::new(Vec::new(), vec![row, index]).map_err(storage_error)
+            },
+        )?;
+        let applied = backend
             .apply_batch(&batch)
             .await
-            .map_err(storage_error)?
-            .applied
-        {
-            Ok(())
-        } else {
-            Err(IdentityError::Storage(format!(
+            .map(|outcome| outcome.applied)
+            .map_err(storage_error);
+        super::create_commit::acknowledge(applied, || {
+            IdentityError::Storage(format!(
                 "identity user batch was not committed for user {} in namespace {namespace}",
                 user.id
-            )))
-        }
+            ))
+        })
     }
 
     pub(super) async fn persist_user_record(
@@ -89,10 +92,30 @@ impl KvIdentityStore {
         &self,
         id: Uuid,
     ) -> Result<Option<PersistedUser>, IdentityError> {
-        self.kv
+        let record: Option<PersistedUser> = self
+            .kv
             .get_json(&Self::user_key(id))
             .await
-            .map_err(|error| IdentityError::Storage(error.to_string()))
+            .map_err(storage_error)?;
+        record
+            .map(|row| Self::bind_user_record(id, row))
+            .transpose()
+    }
+
+    pub(super) fn bind_user_record(
+        expected: Uuid,
+        record: PersistedUser,
+    ) -> Result<PersistedUser, IdentityError> {
+        super::record_binding::bind_user_uuid(
+            record,
+            expected.into_bytes(),
+            Self::user_address_mismatch(expected),
+            |record| record.user.id.into_bytes(),
+        )
+    }
+
+    pub(super) fn user_address_mismatch(expected: Uuid) -> IdentityError {
+        IdentityError::Storage(format!("stored user does not match address {expected}"))
     }
 
     pub(super) async fn index_display_name(
@@ -116,6 +139,6 @@ fn indexed_name(user: &AstridUserId) -> Option<&str> {
         .filter(|name| !name.is_empty())
 }
 
-fn storage_error(error: impl std::fmt::Display) -> IdentityError {
+pub(super) fn storage_error(error: impl std::fmt::Display) -> IdentityError {
     IdentityError::Storage(error.to_string())
 }

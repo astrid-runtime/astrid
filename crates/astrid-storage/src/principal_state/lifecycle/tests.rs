@@ -1,6 +1,42 @@
 use super::*;
 use crate::{ContentName, open_runtime_principal_store};
 
+#[cfg(unix)]
+#[test]
+fn failed_enclosing_namespace_sync_withholds_custody_and_retries_under_lock() {
+    let fixture = tempfile::tempdir().unwrap();
+    let existing = fixture.path().canonicalize().unwrap();
+    let outer = existing.join("outer");
+    let inner = outer.join("inner");
+    let home = AstridHome::from_path(inner.join("home"));
+
+    let mut failed_paths = Vec::new();
+    let failed = RuntimeLifecycleGuard::acquire_with(&home, |path| {
+        failed_paths.push(path.to_owned());
+        if path != outer {
+            return Ok(());
+        }
+        let competing = RuntimeLifecycleGuard::acquire_with(&home, |_| {
+            panic!("a contender cannot reach the namespace barrier")
+        });
+        assert!(matches!(competing, Err(error) if error.kind() == io::ErrorKind::WouldBlock));
+        Err(io::Error::other("injected namespace sync failure"))
+    });
+
+    assert!(matches!(failed, Err(error) if error.to_string() == "injected namespace sync failure"));
+    assert_eq!(failed_paths, [inner.clone(), outer.clone()]);
+    assert!(!home.root().exists());
+    assert!(home.lifecycle_lock_path().unwrap().is_file());
+    let mut retried_paths = Vec::new();
+    let guard = RuntimeLifecycleGuard::acquire_with(&home, |path| {
+        retried_paths.push(path.to_owned());
+        native_io::sync_directory(path).map_err(io::Error::other)
+    })
+    .unwrap();
+    assert!(retried_paths.starts_with(&[inner, outer, existing]));
+    guard.native_containment_journal().unwrap();
+}
+
 struct RecreatingLogSubscriber(std::path::PathBuf);
 
 impl tracing::Subscriber for RecreatingLogSubscriber {

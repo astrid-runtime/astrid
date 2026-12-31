@@ -10,9 +10,11 @@ use std::sync::{Mutex, OnceLock};
 
 use fs2::FileExt as _;
 
-use super::{
-    ContainerState, HostedFileVolume, Operation, RegionState, VOLUME_MAGIC, overlay_extent,
+use super::reclaim_cleanup::{CleanupError, cleanup_confirmed, promote_locked};
+use super::reclaim_region::{
+    RecoveryArtifact, SwapError, finish_name_publication, publish_prepared, select_artifact,
 };
+use super::{ContainerState, HostedFileVolume, Operation, RegionState, VOLUME_MAGIC};
 
 // Tests pause immediately before atomic publication, with both inode locks
 // held.
@@ -23,7 +25,7 @@ type SwapHook = Box<dyn FnOnce() + Send + 'static>;
 static SWAP_HOOK: OnceLock<Mutex<BTreeMap<PathBuf, SwapHook>>> = OnceLock::new();
 
 #[cfg(test)]
-pub(super) fn set_test_swap_hook(path: PathBuf, hook: SwapHook) {
+pub(crate) fn set_test_swap_hook(path: PathBuf, hook: SwapHook) {
     SWAP_HOOK
         .get_or_init(|| Mutex::new(BTreeMap::new()))
         .lock()
@@ -68,42 +70,40 @@ pub(super) fn recover_artifacts(
     let temporary = temp_path(path);
     let previous = previous_path(path);
     let active = std::fs::symlink_metadata(path).is_ok();
-    if !active {
-        // During a failed Windows replacement the live owner can still
-        // hold the old inode at .previous after the rebuilt handle drops.
-        // Prefer that inode: its lock fences recovery throughout rollback.
-        let candidate = if std::fs::symlink_metadata(&previous).is_ok() {
-            &previous
-        } else {
-            &temporary
-        };
-        if std::fs::symlink_metadata(candidate).is_ok() {
-            let file = super::open::open_regular(
-                candidate,
-                false,
-                #[cfg(windows)]
-                runtime_private,
-            )?;
-            lock_active(&file)?;
-            super::open::require_current(&file, candidate)?;
-            // No overwrite: a concurrent opener may have just created or
-            // promoted the active path. Keep the locked source until recovery
-            // validates the active container and removes obsolete artifacts.
-            match promote(candidate, path) {
-                Ok(()) => {},
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {},
-                Err(error) => return Err(error),
-            }
-            super::open::require_current(&file, path)?;
-            // Transfer the locked descriptor itself. Closing and reopening
-            // creates a lock handoff gap; a concurrent fork can also retain
-            // the old open description until its exec closes inherited FDs.
-            return Ok(file);
-        }
+    // The predecessor lock fences recovery throughout Windows rollback.
+    let previous_exists = !active && std::fs::symlink_metadata(&previous).is_ok();
+    let temporary_exists =
+        !active && !previous_exists && std::fs::symlink_metadata(&temporary).is_ok();
+    let selection = select_artifact(active, previous_exists, temporary_exists);
+    let candidate = match selection {
+        RecoveryArtifact::Previous => Some(&previous),
+        RecoveryArtifact::Temporary => Some(&temporary),
+        RecoveryArtifact::Active | RecoveryArtifact::Create => None,
+    };
+    if let Some(candidate) = candidate {
+        let file = super::open::open_regular(
+            candidate,
+            false,
+            #[cfg(windows)]
+            runtime_private,
+        )?;
+        // No overwrite: a concurrent opener may have just created or
+        // promoted the active path. Keep the locked source until recovery
+        // validates the active container and removes obsolete artifacts.
+        return promote_locked(
+            file,
+            lock_active,
+            |handle| super::open::require_current(handle, candidate),
+            |_| match promote(candidate, path) {
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+                result => result,
+            },
+            |handle| super::open::require_current(handle, path),
+        );
     }
     let file = super::open::open_regular(
         path,
-        !active,
+        matches!(selection, RecoveryArtifact::Create),
         #[cfg(windows)]
         runtime_private,
     )?;
@@ -133,16 +133,24 @@ pub(super) fn cleanup_artifacts(path: &Path, active: &File) -> io::Result<()> {
     if !temporary_exists && !previous_exists {
         return Ok(());
     }
-    super::open::require_current(active, path)?;
-    sync_publication(path, active)?;
-    super::open::require_current(active, path)?;
-    if temporary_exists {
-        std::fs::remove_file(&temporary)?;
-    }
-    if previous_exists {
-        std::fs::remove_file(&previous)?;
-    }
-    Ok(())
+    cleanup_confirmed(
+        active,
+        |file| super::open::require_current(file, path),
+        |file| sync_publication(path, file),
+        |file| super::open::require_current(file, path),
+        || {
+            if temporary_exists {
+                std::fs::remove_file(&temporary)?;
+            }
+            if previous_exists {
+                std::fs::remove_file(&previous)?;
+            }
+            Ok(())
+        },
+    )
+    .map_err(|error| match error {
+        CleanupError::BeforeRemoval(error) | CleanupError::Removing(error) => error,
+    })
 }
 
 fn create_file(path: &Path, #[cfg(windows)] runtime_private: bool) -> io::Result<File> {
@@ -221,55 +229,40 @@ pub(super) fn reclaim_locked(
     rebuilt.valid_len = u64::try_from(VOLUME_MAGIC.len())
         .map_err(|_| io::Error::other("volume header length overflow"))?;
     rebuilt.physical_tail = super::PhysicalTail::Exact;
-    for (region, source) in &state.regions {
-        HostedFileVolume::append(&mut rebuilt, Operation::Create, region, 0, &[])?;
-        rebuilt
-            .regions
-            .insert(region.clone(), RegionState::default());
-        if source.length != 0 {
-            let mut reader = RegionReader {
-                file: &mut state.file,
-                region: source,
-                offset: 0,
-            };
-            let (physical, _) = super::stream::append_from(
-                &mut rebuilt,
-                Operation::Write,
-                region,
-                0,
-                source.length,
-                &mut reader,
-            )?;
-            let destination = rebuilt
-                .regions
-                .get_mut(region)
-                .ok_or_else(|| io::Error::other("rebuilt volume region disappeared"))?;
-            overlay_extent(&mut destination.extents, 0, source.length, physical);
-            destination.length = source.length;
-        }
-    }
+    super::reclaim_region::visit_reclaim_regions(
+        &state.regions,
+        &mut RegionRebuild {
+            source: &mut state.file,
+            rebuilt: &mut rebuilt,
+        },
+    )?;
     HostedFileVolume::make_durable(&mut rebuilt)?;
-    rebuilt.file.sync_all()?;
-    rebuilt.file.try_lock_exclusive()?;
-    run_test_swap_hook(path);
     // Both inode handles stay locked through publication. Unix replacement is
-    // atomic; Windows uses durable staged moves with a mandatory restore on
-    // failure. Open verifies inode identity before recovery or cleanup. After success,
-    // install state before any further fallible operation.
-    #[cfg(windows)]
-    if let Err(error) = publish(&temporary, path, state, &rebuilt.file) {
-        if super::open::require_current(&rebuilt.file, path).is_ok() {
-            // The move happened but its durability barrier failed. Adopt the
-            // current locked descriptor, preserve the error, and require a
-            // successful publication flush before any later acknowledgement.
-            rebuilt.flush_state = super::FlushState::Required;
-            rebuilt.publication_pending = true;
-            *state = rebuilt;
-        }
-        return Err(error);
+    // atomic. Windows uses durable staged moves with a mandatory restore on
+    // failure, and can move the file before reporting a flush error.
+    match publish_prepared(
+        &rebuilt.file,
+        File::sync_all,
+        fs2::FileExt::try_lock_exclusive,
+        |file| {
+            run_test_swap_hook(path);
+            publish(&temporary, path, state, file)
+        },
+    ) {
+        Ok(()) => {},
+        Err(SwapError::Prepare(error)) => return Err(error),
+        Err(SwapError::Publish(error)) => {
+            #[cfg(windows)]
+            if super::open::require_current(&rebuilt.file, path).is_ok() {
+                // Require a successful publication flush before acknowledging.
+                rebuilt.flush_state = super::FlushState::Required;
+                rebuilt.publication_pending = true;
+                *state = rebuilt;
+            }
+            return Err(error);
+        },
     }
-    #[cfg(not(windows))]
-    publish(&temporary, path, state, &rebuilt.file)?;
+    // Install the newly active handle before any further fallible operation.
     rebuilt.flush_state = super::FlushState::Required;
     rebuilt.publication_pending = true;
     *state = rebuilt;
@@ -278,32 +271,40 @@ pub(super) fn reclaim_locked(
 
 pub(super) fn finish_publication(path: &Path, state: &mut ContainerState) -> io::Result<()> {
     #[cfg(windows)]
-    if state.restore == super::RestoreState::Required {
-        if super::open::require_current(&state.file, path).is_err() {
-            super::open::require_current(&state.file, &previous_path(path))?;
-            restore_name(path, state)?;
-        }
-        flush_publication(&state.file)?;
-        if temp_path(path).exists() {
-            std::fs::remove_file(temp_path(path))?;
-        }
-        state.restore = super::RestoreState::NotRequired;
-    }
-    if state.publication_pending {
-        sync_publication(path, &state.file)?;
-        #[cfg(windows)]
-        if previous_path(path).exists() {
-            std::fs::remove_file(previous_path(path))?;
-        }
-        state.publication_pending = false;
-    }
-    Ok(())
+    super::reclaim_cleanup::finish_rollback(
+        &mut state.restore,
+        || {
+            if super::open::require_current(&state.file, path).is_err() {
+                super::open::require_current(&state.file, &previous_path(path))?;
+                restore_name(path, &state.file)?;
+            }
+            Ok(())
+        },
+        || flush_publication(&state.file),
+        || {
+            if temp_path(path).exists() {
+                std::fs::remove_file(temp_path(path))?;
+            }
+            Ok(())
+        },
+    )?;
+    finish_name_publication(
+        &mut state.publication_pending,
+        || sync_publication(path, &state.file),
+        || {
+            #[cfg(windows)]
+            if previous_path(path).exists() {
+                std::fs::remove_file(previous_path(path))?;
+            }
+            Ok(())
+        },
+    )
 }
 
 #[cfg(windows)]
-fn restore_name(path: &Path, state: &ContainerState) -> io::Result<()> {
+fn restore_name(path: &Path, file: &File) -> io::Result<()> {
     if let Err(error) = promote(&previous_path(path), path)
-        && super::open::require_current(&state.file, path).is_err()
+        && super::open::require_current(file, path).is_err()
     {
         return Err(error);
     }
@@ -354,6 +355,53 @@ fn sync_parent(path: &Path) -> io::Result<()> {
     ))
 }
 
+struct RegionRebuild<'a> {
+    source: &'a mut File,
+    rebuilt: &'a mut ContainerState,
+}
+
+impl super::reclaim_region::ReclaimRegionVisitor<super::VolumeRegion, RegionState>
+    for RegionRebuild<'_>
+{
+    type Error = io::Error;
+
+    fn visit(&mut self, region: &super::VolumeRegion, source: &RegionState) -> io::Result<()> {
+        HostedFileVolume::append(self.rebuilt, Operation::Create, region, 0, &[])?;
+        self.rebuilt
+            .regions
+            .insert(region.clone(), RegionState::default());
+        if let Some((length, physical)) = super::reclaim_region::copy_region(
+            region,
+            source,
+            source.length,
+            |key, selected, length| {
+                let mut reader = RegionReader {
+                    file: self.source,
+                    region: selected,
+                    offset: 0,
+                };
+                super::stream::append_from(
+                    self.rebuilt,
+                    Operation::Write,
+                    key,
+                    0,
+                    length,
+                    &mut reader,
+                )
+                .map(|(physical, _)| physical)
+            },
+        )? {
+            let destination = self
+                .rebuilt
+                .regions
+                .get_mut(region)
+                .ok_or_else(|| io::Error::other("rebuilt volume region disappeared"))?;
+            super::reclaim_region::install_reclaimed_extent(destination, length, physical);
+        }
+        Ok(())
+    }
+}
+
 struct RegionReader<'a> {
     file: &'a mut File,
     region: &'a RegionState,
@@ -362,15 +410,15 @@ struct RegionReader<'a> {
 
 impl Read for RegionReader<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let remaining = self.region.length.saturating_sub(self.offset);
-        let length = usize::try_from(remaining.min(buffer.len() as u64))
-            .map_err(|_| io::Error::other("volume reclaim read length overflow"))?;
-        if length == 0 {
-            return Ok(0);
-        }
-        super::region_io::read(self.file, self.region, self.offset, &mut buffer[..length])?;
-        self.offset = self.offset.strict_add(length as u64);
-        Ok(length)
+        super::reclaim_region::read_next(
+            &mut self.offset,
+            self.region.length,
+            buffer.len(),
+            |offset, length| {
+                super::region_io::read(self.file, self.region, offset, &mut buffer[..length])
+                    .map(|_| ())
+            },
+        )
     }
 }
 

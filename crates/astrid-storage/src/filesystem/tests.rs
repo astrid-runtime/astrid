@@ -5,6 +5,27 @@ use astrid_core::PrincipalUid;
 use super::*;
 use crate::{KvQuotaResolver, StateOwner, open_runtime_principal_store};
 
+#[test]
+fn relative_paths_preserve_the_directory_and_exact_utf8_suffix() {
+    let root = FilesystemPath::root();
+    let base = root.join("home/私").unwrap();
+    assert_eq!(base.join("").unwrap(), base);
+    for suffix in [".profile", "..name", "...", "資料/.隠し", "a.../🛰"] {
+        assert_eq!(root.join(suffix).unwrap().as_str(), suffix);
+        assert_eq!(
+            base.join(suffix).unwrap().as_str(),
+            format!("home/私/{suffix}")
+        );
+    }
+    for suffix in [
+        ".", "..", "./x", "x/..", "x/./y", "/x", "x//y", "x/", "a\0b",
+    ] {
+        assert!(
+            matches!(base.join(suffix), Err(FilesystemError::InvalidPath(raw)) if raw == suffix)
+        );
+    }
+}
+
 #[tokio::test]
 async fn canonical_append_uses_durable_proof_and_survives_reopen() {
     let (directory, filesystem) = filesystem().await;
@@ -12,11 +33,18 @@ async fn canonical_append_uses_durable_proof_and_survives_reopen() {
     let initial = vec![19; 1024 * 1024];
     let suffix = vec![23; 1024 * 1024];
     filesystem.write(&path, &initial).unwrap();
-    assert!(
-        filesystem
-            .try_append(&path, initial.len() as u64, &suffix)
-            .unwrap()
-    );
+    let original = filesystem.open_read(&path).unwrap();
+    let appended = filesystem
+        .try_append_held(
+            &path,
+            original.descriptor().file(),
+            initial.len() as u64,
+            &suffix,
+        )
+        .unwrap()
+        .expect("canonical append publishes a root");
+    assert_ne!(appended, original.principal_root());
+    drop(original);
     assert!(
         filesystem
             .try_append(&path, initial.len() as u64, b"stale")
@@ -31,6 +59,10 @@ async fn canonical_append_uses_durable_proof_and_survives_reopen() {
     let reopened = AstridFilesystem::new(
         store.content(),
         StateOwner::Principal(PrincipalUid::from_bytes([7; 32])),
+    );
+    assert_eq!(
+        reopened.open_read(&path).unwrap().principal_root(),
+        appended
     );
     let expected: Vec<_> = initial.into_iter().chain(suffix).collect();
     assert_eq!(

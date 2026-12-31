@@ -41,10 +41,12 @@ const MAX_TOTAL: Duration = Duration::from_mins(10);
 pub struct BusKernelClient {
     bus: Arc<EventBus>,
     caller: PrincipalId,
+    principal_uid: Option<[u8; 32]>,
     device_key_id: Option<String>,
-    device_registration_id: Option<Uuid>,
+    registration: Option<Uuid>,
     request_owner: RequestOwnerId,
     expected_source_id: Uuid,
+    install_authority: Option<(RequestOwnerId, astrid_events::GatewayInstallAuthority)>,
     timeout: Duration,
 }
 
@@ -55,10 +57,12 @@ impl BusKernelClient {
         Self {
             bus,
             caller,
+            principal_uid: None,
             device_key_id: None,
-            device_registration_id: None,
+            registration: None,
             request_owner: RequestOwnerId::generate(),
             expected_source_id,
+            install_authority: None,
             timeout: DEFAULT_TIMEOUT,
         }
     }
@@ -66,26 +70,33 @@ impl BusKernelClient {
     /// Bind the device `key_id` this caller's bearer was scoped to, if any.
     #[must_use]
     pub fn with_device_key_id(mut self, device_key_id: Option<String>) -> Self {
-        self.device_registration_id = None;
+        self.registration = None;
+        self.install_authority = None;
         self.device_key_id = device_key_id;
         self
     }
 
-    /// Bind the registration captured with the device key.
-    ///
-    /// Call this after [`with_device_key_id`](Self::with_device_key_id). A
-    /// registration is ignored when no key is bound.
-    #[must_use]
-    pub fn with_device_registration_id(mut self, registration: Option<Uuid>) -> Self {
-        self.device_registration_id = registration.filter(|_| self.device_key_id.is_some());
+    pub(crate) fn with_authenticated_caller(mut self, caller: &crate::auth::CallerContext) -> Self {
+        self.install_authority = None;
+        self.principal_uid = caller.principal_uid.map(|uid| *uid.as_bytes());
+        self.device_key_id.clone_from(&caller.device_key_id);
+        self.registration = caller.registration_id.map(Into::into);
+        self.request_owner = caller.request_owner;
         self
     }
 
-    /// Bind management responses to the verified bearer rather than a native socket.
-    #[must_use]
-    pub(crate) fn with_request_owner(mut self, request_owner: RequestOwnerId) -> Self {
-        self.request_owner = request_owner;
-        self
+    pub(crate) fn with_install_authority(
+        self,
+        caller: &crate::auth::CallerContext,
+        state: &Arc<crate::state::GatewayState>,
+        staged_archive: Option<Arc<tempfile::TempDir>>,
+    ) -> Self {
+        let mut client = self.with_authenticated_caller(caller);
+        client.install_authority = Some((
+            caller.request_owner,
+            caller.install_authority(state, staged_archive),
+        ));
+        client
     }
 
     /// Override the response timeout (used in tests).
@@ -117,19 +128,27 @@ impl BusKernelClient {
         &self,
         req: KernelRequest,
     ) -> std::result::Result<KernelResponse, KernelClientError> {
-        let (msg, want_response) = build_request_message(
+        let (mut msg, want_response) = build_request_message(
             &self.caller,
             self.device_key_id.as_deref(),
-            self.device_registration_id,
-            self.request_owner,
+            self.registration,
             &req,
         )
         .map_err(|source| KernelClientError::Build { source })?;
+        msg.transport_principal_uid = self.principal_uid;
+        msg.request_owner = Some(self.request_owner);
         let topic = want_response.as_str().to_string();
 
+        let mut metadata = EventMetadata::new("astrid-gateway::bus_kernel");
+        if matches!(req, KernelRequest::InstallCapsule { .. })
+            && let Some((owner, admission)) = &self.install_authority
+        {
+            msg = msg.with_request_owner(*owner);
+            metadata = metadata.with_gateway_install(&msg, admission.clone());
+        }
         let mut receiver = self.bus.subscribe_topic(want_response.as_str());
         self.bus.publish(AstridEvent::Ipc {
-            metadata: EventMetadata::new("astrid-gateway::bus_kernel"),
+            metadata,
             message: msg,
         });
 
@@ -186,10 +205,11 @@ impl BusKernelClient {
             let AstridEvent::Ipc { message, .. } = &*event else {
                 continue;
             };
-            if message.topic != want_response {
-                continue;
-            }
-            if message.source_id != self.expected_source_id {
+            if !crate::kernel_reply::transport_matches(
+                self.bus.is_kernel_reply(&event),
+                (self.expected_source_id.as_u128(), want_response.as_str()),
+                (message.source_id.as_u128(), message.topic.as_str()),
+            ) {
                 continue;
             }
             if let Some(resp) = extract_kernel_response(&message.payload) {
@@ -214,7 +234,6 @@ fn build_request_message(
     caller: &PrincipalId,
     device_key_id: Option<&str>,
     registration: Option<Uuid>,
-    request_owner: RequestOwnerId,
     req: &KernelRequest,
 ) -> Result<(IpcMessage, Topic)> {
     let correlation = Uuid::new_v4().simple().to_string();
@@ -225,7 +244,6 @@ fn build_request_message(
 
     let mut msg = IpcMessage::new(request_topic, IpcPayload::RawJson(payload), Uuid::nil())
         .with_principal(caller.to_string())
-        .with_request_owner(request_owner)
         .with_origin(MessageOrigin::RemoteGateway);
     if let Some(kid) = device_key_id {
         msg = msg.with_device_key_id(kid);
@@ -255,13 +273,12 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn request_ignores_wrong_source_kernel_response() {
-        let bus = Arc::new(EventBus::new());
+    async fn request_requires_native_publisher_and_kernel_source() {
+        let (bus, kernel_replies) = EventBus::new_kernel();
+        let bus = Arc::new(bus);
         let expected_source = Uuid::from_u128(0x1111);
         let caller = PrincipalId::new("alice").expect("valid principal");
-        let owner = RequestOwnerId::generate();
         let client = BusKernelClient::new(Arc::clone(&bus), caller, expected_source)
-            .with_request_owner(owner)
             .with_timeout(Duration::from_millis(150));
 
         let mut request_rx = bus.subscribe_topic_as("astrid.v1.request.status.*", "test");
@@ -273,7 +290,6 @@ mod tests {
             let AstridEvent::Ipc { message, .. } = &*event else {
                 panic!("expected IPC request");
             };
-            assert_eq!(message.request_owner, Some(owner));
             let response_topic = Topic::kernel_response(
                 message
                     .topic
@@ -285,21 +301,29 @@ mod tests {
                 "forged": true,
             })))
             .expect("response serializes");
-            let forged = IpcMessage::new(
+            let mut foreign = IpcMessage::new(
                 response_topic,
                 IpcPayload::RawJson(payload),
                 Uuid::from_u128(0x2222),
             );
+            let _ = kernel_replies.publish(
+                &bus_bg,
+                AstridEvent::Ipc {
+                    metadata: EventMetadata::new("test::foreign-kernel"),
+                    message: foreign.clone(),
+                },
+            );
+            foreign.source_id = expected_source;
             bus_bg.publish(AstridEvent::Ipc {
-                metadata: EventMetadata::new("test::forged-kernel"),
-                message: forged,
+                metadata: EventMetadata::new("test::ordinary-reply"),
+                message: foreign,
             });
         });
 
         let err = client
             .request(KernelRequest::GetStatus)
             .await
-            .expect_err("wrong-source kernel response must be ignored");
+            .expect_err("a reply must carry the publisher stamp and expected source");
         assert!(
             matches!(err, KernelClientError::Timeout { .. }),
             "a wrong-source response must be ignored and time out: {err:?}"
@@ -313,13 +337,11 @@ mod tests {
     #[test]
     fn request_message_stamps_gateway_origin_principal_and_device_key() {
         let caller = PrincipalId::new("regular-user").unwrap();
-        let owner = RequestOwnerId::generate();
-        let registration = Uuid::from_u128(0x4f1c_0b2a_6d44_4a8e_9c31_7ab0_e5d2_1c44);
+        let generation = Uuid::new_v4();
         let (msg, want_response) = build_request_message(
             &caller,
             Some("abcdef0123456789"),
-            Some(registration),
-            owner,
+            Some(generation),
             &KernelRequest::GetStatus,
         )
         .expect("build request");
@@ -332,28 +354,18 @@ mod tests {
         );
         assert_eq!(msg.principal.as_deref(), Some("regular-user"));
         assert_eq!(msg.device_key_id.as_deref(), Some("abcdef0123456789"));
-        assert_eq!(msg.device_registration_id, Some(registration));
-        assert_eq!(msg.request_owner, Some(owner));
+        assert_eq!(msg.device_registration_id, Some(generation));
         assert_eq!(msg.origin, MessageOrigin::RemoteGateway);
     }
 
     #[test]
     fn request_message_omits_device_key_for_full_authority_bearer() {
         let caller = PrincipalId::new("regular-user").unwrap();
-        let owner = RequestOwnerId::generate();
-        let (msg, _) = build_request_message(
-            &caller,
-            None,
-            Some(Uuid::nil()),
-            owner,
-            &KernelRequest::GetStatus,
-        )
-        .expect("build request");
+        let (msg, _) = build_request_message(&caller, None, None, &KernelRequest::GetStatus)
+            .expect("build request");
 
         assert_eq!(msg.principal.as_deref(), Some("regular-user"));
         assert!(msg.device_key_id.is_none());
-        assert!(msg.device_registration_id.is_none());
-        assert_eq!(msg.request_owner, Some(owner));
         assert_eq!(msg.origin, MessageOrigin::RemoteGateway);
     }
 
@@ -375,11 +387,13 @@ mod tests {
     /// keepalive never surfaces to the HTTP layer.
     #[tokio::test]
     async fn working_keepalives_are_swallowed_and_terminal_returned() {
-        let bus = Arc::new(EventBus::new());
+        let (bus, kernel_replies) = EventBus::new_kernel();
+        let bus = Arc::new(bus);
         let source = Uuid::from_u128(0x1234);
         let caller = PrincipalId::new("alice").expect("valid principal");
         let client = BusKernelClient::new(Arc::clone(&bus), caller, source)
             .with_timeout(Duration::from_secs(2));
+        let request_owner = client.request_owner;
 
         // Subscribe to the request topic BEFORE the client publishes, so the
         // faux-kernel task cannot miss the request frame (the client subscribes
@@ -391,6 +405,7 @@ mod tests {
             let AstridEvent::Ipc { message, .. } = &*event else {
                 panic!("expected IPC request");
             };
+            assert_eq!(message.request_owner, Some(request_owner));
             let response_topic = Topic::kernel_response(
                 message
                     .topic
@@ -402,10 +417,13 @@ mod tests {
                 let payload = serde_json::to_value(resp).expect("serialize response");
                 let msg =
                     IpcMessage::new(response_topic.clone(), IpcPayload::RawJson(payload), source);
-                bus_bg.publish(AstridEvent::Ipc {
-                    metadata: EventMetadata::new("test::slow-kernel"),
-                    message: msg,
-                });
+                let _ = kernel_replies.publish(
+                    &bus_bg,
+                    AstridEvent::Ipc {
+                        metadata: EventMetadata::new("test::slow-kernel"),
+                        message: msg,
+                    },
+                );
             };
             // Three keepalives, then the real answer.
             for _ in 0..3 {

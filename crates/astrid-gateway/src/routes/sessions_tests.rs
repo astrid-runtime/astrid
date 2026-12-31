@@ -4,9 +4,10 @@ use astrid_events::ipc::MessageOrigin;
 fn session_caller(principal: &PrincipalId) -> crate::auth::CallerContext {
     crate::auth::CallerContext {
         principal: principal.clone(),
+        registration_id: None,
         device_key_id: Some("0123456789abcdef".to_owned()),
-        device_registration_id: None,
         request_owner: astrid_events::ipc::RequestOwnerId::generate(),
+        principal_uid: None,
         issued_at_epoch: 1,
         expires_at_epoch: 60,
     }
@@ -319,9 +320,13 @@ async fn session_mgmt_gate_warms_caller_session_before_501() {
         event_bus: None,
         revoked_at: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
         revoked_key_ids: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
-        revoked_owner_devices: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
         audit_log: None,
         session_id: None,
+        kernel_principal_fences: false,
+        kernel_device_fences: false,
+        active_registration: None,
+        response_authority: None,
+        principal_directory: None,
         gateway_route_uuid: Uuid::new_v4(),
         readiness_probe: None,
         topic_probe: Some(CapsuleTopicProbe::new_with_ensure(

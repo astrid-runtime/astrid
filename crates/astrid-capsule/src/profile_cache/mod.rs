@@ -21,23 +21,48 @@
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock, Weak};
 
+mod command;
 mod load;
+mod policy_snapshot;
+mod published_removal;
 use load::{ProfileLoad, ProfileLoadToken};
+pub use published_removal::{PublishedRemoval, RemovalConfirmationError};
 
 use astrid_core::dirs::AstridHome;
 use astrid_core::principal::PrincipalId;
 use astrid_core::profile::{
-    AuthMethod, CommandAlwaysGrant, DeviceKeyId, PrincipalProfile, ProfileError, ProfileResult,
+    AuthConfig, CommandAlwaysGrant, DeviceKeyId, DeviceRevocationTarget, PrincipalProfile,
+    ProfileError, ProfileReplacement, ProfileResult,
 };
+use astrid_events::ipc::DeviceStamp;
+
+mod snapshot_guard;
+pub use snapshot_guard::SnapshotGuardError;
+
+fn current_consent_device(profile: &PrincipalProfile, stamp: DeviceStamp<'_>) -> bool {
+    match stamp.fingerprint {
+        Some(raw) => DeviceKeyId::new(raw).ok().is_some_and(|key| {
+            profile
+                .active_registration(&key, stamp.registration)
+                .is_some()
+        }),
+        None => stamp.registration.is_none(),
+    }
+}
 
 /// A Unix profile rename is visible before its directory entry is durable.
 #[cfg(unix)]
 fn confirm_consent_profile_publication(path: &std::path::Path) -> ProfileResult<()> {
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .ok_or_else(|| std::io::Error::other("consent profile has no containing directory"))?;
-    std::fs::File::open(parent)?.sync_all()?;
+    command::confirm_parent(
+        path,
+        |target| {
+            target
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+        },
+        || std::io::Error::other("consent profile has no containing directory"),
+        |parent| std::fs::File::open(parent)?.sync_all(),
+    )?;
     Ok(())
 }
 
@@ -50,13 +75,13 @@ fn confirm_consent_profile_publication(_path: &std::path::Path) -> ProfileResult
 
 /// Outcome of removing a key from an existing principal profile.
 #[derive(Debug, PartialEq, Eq)]
-pub enum DeviceRemoval {
+pub enum DeviceRemoval<P = std::path::PathBuf> {
     /// The profile file did not exist when the update began.
     PrincipalMissing,
     /// The profile exists and has no matching key.
     DeviceMissing,
     /// The updated file is published and the cached principal invalidated.
-    Removed,
+    Removed(PublishedRemoval<P, (PrincipalId, DeviceRevocationTarget)>),
 }
 
 /// Lazy, process-lifetime cache of resolved [`PrincipalProfile`] values.
@@ -77,8 +102,106 @@ pub struct PrincipalProfileCache {
     /// one-shot home resolution at boot.
     astrid_home: AstridHome,
     state: RwLock<ProfileCacheState>,
+    pair_publication: PairPublicationGate,
     #[cfg(all(test, unix))]
     fail_directory_confirmation: std::sync::atomic::AtomicBool,
+}
+
+#[derive(Debug, Default)]
+struct PairPublicationGate(tokio::sync::Mutex<()>);
+
+// The lock contains no state to observe after an unwind. Profile data and
+// in-flight loads retain their own synchronization and cleanup.
+impl std::panic::RefUnwindSafe for PairPublicationGate {}
+
+/// Exclusive access to publish a committed pairing for this cache.
+#[must_use]
+pub struct PairProfilePublication<'a> {
+    cache: &'a PrincipalProfileCache,
+    _guard: tokio::sync::MutexGuard<'a, ()>,
+}
+
+impl PairProfilePublication<'_> {
+    /// Read the profile serialized by this pairing guard.
+    ///
+    /// # Errors
+    /// Returns a profile error when the file is missing or invalid.
+    pub fn load_profile(&self, principal: &PrincipalId) -> ProfileResult<PrincipalProfile> {
+        PrincipalProfile::load_required(&self.cache.astrid_home, principal)
+    }
+
+    /// Remove the captured registration while holding the pairing guard.
+    ///
+    /// # Errors
+    /// Returns a profile error if the file cannot be read, validated or saved.
+    pub fn remove_captured_device(
+        &self,
+        principal: &PrincipalId,
+        selected: &DeviceRevocationTarget,
+    ) -> ProfileResult<DeviceRemoval> {
+        self.cache.remove_captured_device(principal, selected)
+    }
+
+    /// Remove the exact device and retain the profile destination for confirmation.
+    ///
+    /// # Errors
+    /// Fails if the existing profile cannot be opened, validated or replaced.
+    pub fn remove_captured_device_for_confirmation(
+        &self,
+        principal: &PrincipalId,
+        selected: &DeviceRevocationTarget,
+    ) -> ProfileResult<DeviceRemoval<ProfileReplacement>> {
+        self.cache.remove_device_at(
+            principal,
+            |auth| auth.remove_captured_device(selected),
+            ProfileReplacement::open,
+            ProfileReplacement::load,
+            ProfileReplacement::save,
+        )
+    }
+
+    /// Publish a committed pairing profile and invalidate cached authority.
+    ///
+    /// Accepts a retry if the profile already contains this exact published value.
+    ///
+    /// # Errors
+    ///
+    /// A missing or changed profile returns false. A failed durable write returns an error.
+    pub fn publish_pair_activation(
+        &self,
+        principal: &PrincipalId,
+        previous: &PrincipalProfile,
+        updated: &PrincipalProfile,
+    ) -> ProfileResult<bool> {
+        let mut state = self
+            .cache
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.invalidate(principal);
+        let path = self.cache.astrid_home.profile_path(principal);
+        let current = match PrincipalProfile::load_required_from_path(&path) {
+            Ok(current) => current,
+            Err(ProfileError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(false);
+            },
+            Err(error) => return Err(error),
+        };
+        if &current != updated {
+            if &current != previous {
+                return Ok(false);
+            }
+            updated.save_to_path(&path)?;
+        }
+        #[cfg(unix)]
+        {
+            let parent = path
+                .parent()
+                .ok_or_else(|| std::io::Error::other("profile has no parent"))?;
+            std::fs::File::open(parent)?.sync_all()?;
+        }
+        Ok(true)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -89,8 +212,20 @@ struct ProfileCacheState {
 
 impl ProfileCacheState {
     fn invalidate(&mut self, principal: &PrincipalId) {
-        self.profiles.remove(principal);
-        self.loads.remove(principal);
+        policy_snapshot::invalidate_profile(
+            self,
+            principal,
+            |held, caller| {
+                held.profiles.remove(caller);
+                held
+            },
+            |held, caller| {
+                held.loads.remove(caller);
+                held
+            },
+            vstd::prelude::Ghost::assume_new(),
+            vstd::prelude::Ghost::assume_new(),
+        );
     }
 }
 
@@ -122,6 +257,7 @@ impl PrincipalProfileCache {
         Self {
             astrid_home,
             state: RwLock::new(ProfileCacheState::default()),
+            pair_publication: PairPublicationGate::default(),
             #[cfg(all(test, unix))]
             fail_directory_confirmation: std::sync::atomic::AtomicBool::new(false),
         }
@@ -140,17 +276,15 @@ impl PrincipalProfileCache {
         confirm_consent_profile_publication(path)
     }
 
-    /// Profile root captured by this kernel, including for uncached authentication.
-    pub(crate) fn home(&self) -> &AstridHome {
-        &self.astrid_home
-    }
-
     fn load_profile(&self, principal: &PrincipalId) -> ProfileResult<PrincipalProfile> {
-        if principal == &PrincipalId::default() {
-            PrincipalProfile::load(&self.astrid_home, principal)
-        } else {
-            PrincipalProfile::load_required(&self.astrid_home, principal)
-        }
+        policy_snapshot::read_profile_for(
+            principal,
+            |caller| caller == &PrincipalId::default(),
+            |caller| PrincipalProfile::load(&self.astrid_home, caller),
+            |caller| PrincipalProfile::load_required(&self.astrid_home, caller),
+            vstd::prelude::Ghost::assume_new(),
+            vstd::prelude::Ghost::assume_new(),
+        )
     }
 
     fn load_consent_profile(&self, principal: &PrincipalId) -> ProfileResult<PrincipalProfile> {
@@ -159,6 +293,11 @@ impl PrincipalProfileCache {
             return Err(ProfileError::Invalid("principal is disabled".into()));
         }
         Ok(profile)
+    }
+
+    /// Profile root captured by this kernel, including for uncached authentication.
+    pub(crate) fn home(&self) -> &AstridHome {
+        &self.astrid_home
     }
 
     /// Resolve the profile for `principal`, populating the cache on first use.
@@ -194,7 +333,7 @@ impl PrincipalProfileCache {
         groups: &arc_swap::ArcSwap<astrid_core::GroupConfig>,
     ) -> ProfileResult<(Arc<PrincipalProfile>, Arc<astrid_core::GroupConfig>)> {
         self.resolve_snapshot(principal, |profile| {
-            (Arc::clone(profile), groups.load_full())
+            policy_snapshot::bind_profile_groups(profile, Arc::clone, || groups.load_full())
         })
     }
 
@@ -208,21 +347,32 @@ impl PrincipalProfileCache {
         // principal is an isolation boundary: silently manufacturing the
         // permissive default profile for a deleted or half-provisioned alias
         // would restore authority after its profile fence was removed.
-        let result = loop {
-            let state = self
-                .state
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(profile) = state.profiles.get(principal) {
-                break snapshot(profile);
-            }
-            drop(state);
-            let load = self.begin_load(principal);
-            let profile = Arc::new(self.load_profile(principal)?);
-            if let Some(profile) = self.publish_loaded(profile, &load, &snapshot) {
-                break profile;
-            }
-        };
+        let result = policy_snapshot::resolve_current_profile(
+            principal,
+            (),
+            |caller, ()| -> ProfileResult<((), Option<T>)> {
+                let state = self
+                    .state
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(value) = policy_snapshot::snapshot_cached_profile(
+                    &*state,
+                    caller,
+                    |held, caller| held.profiles.get(caller),
+                    &snapshot,
+                    vstd::prelude::Ghost::assume_new(),
+                    vstd::prelude::Ghost::assume_new(),
+                ) {
+                    return Ok(((), Some(value)));
+                }
+                drop(state);
+                let load = self.begin_load(caller);
+                let profile = Arc::new(self.load_profile(caller)?);
+                Ok(((), self.publish_loaded(profile, &load, &snapshot)))
+            },
+            vstd::prelude::Ghost::assume_new(),
+            vstd::prelude::Ghost::assume_new(),
+        )?;
         #[cfg(test)]
         if let Some(after_unlock) = tests::AFTER_SNAPSHOT_UNLOCK.take() {
             after_unlock();
@@ -236,18 +386,74 @@ impl PrincipalProfileCache {
         load: &ProfileLoad<'_>,
         snapshot: impl FnOnce(&Arc<PrincipalProfile>) -> T,
     ) -> Option<T> {
-        let mut state = self
+        let state = self
             .state
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !load.is_current(&state) {
-            return None;
-        }
-        let entry = state
+        policy_snapshot::publish_current_profile(
+            state,
+            load,
+            profile,
+            |held, load| load.is_current(held),
+            |mut held, load, profile| {
+                let entry = held
+                    .profiles
+                    .entry(load.principal().clone())
+                    .or_insert(profile);
+                snapshot(entry)
+            },
+            vstd::prelude::Ghost::assume_new(),
+            vstd::prelude::Ghost::assume_new(),
+        )
+    }
+
+    /// Explain why a nonblocking snapshot guard could not be acquired.
+    ///
+    /// # Errors
+    /// Reports contention, a poisoned cache, or a missing or changed snapshot.
+    pub fn check_hold_snapshot(
+        &self,
+        principal: &PrincipalId,
+        expected: &Arc<PrincipalProfile>,
+    ) -> Result<impl Sized + use<'_>, SnapshotGuardError> {
+        use std::sync::TryLockError;
+
+        let held = self.state.try_read().map_err(|error| match error {
+            TryLockError::WouldBlock => SnapshotGuardError::Contended,
+            TryLockError::Poisoned(_) => SnapshotGuardError::Poisoned,
+        });
+        snapshot_guard::retain_snapshot(held, |state| {
+            state
+                .profiles
+                .get(principal)
+                .map(|current| Arc::ptr_eq(current, expected))
+        })
+    }
+
+    /// Hold the same immutable profile that authorized a synchronous effect.
+    ///
+    /// This never loads a profile or waits for the write lock. Refuse when the
+    /// cache is unavailable or the admitted profile has been invalidated.
+    #[must_use]
+    pub fn try_hold_snapshot(
+        &self,
+        principal: &PrincipalId,
+        expected: &Arc<PrincipalProfile>,
+    ) -> Option<impl Sized + use<'_>> {
+        self.check_hold_snapshot(principal, expected).ok()
+    }
+
+    /// Inspect the current profile without loading it or waiting for a writer.
+    pub(crate) fn try_with_current_profile<R>(
+        &self,
+        principal: &PrincipalId,
+        inspect: impl FnOnce(&PrincipalProfile) -> R,
+    ) -> Option<R> {
+        let state = self.state.try_read().ok()?;
+        state
             .profiles
-            .entry(load.principal().clone())
-            .or_insert(profile);
-        Some(snapshot(entry))
+            .get(principal)
+            .map(|profile| inspect(profile))
     }
 
     /// Drop the cached entry for `principal`, forcing a reload on the next
@@ -264,47 +470,85 @@ impl PrincipalProfileCache {
 
     /// Remove a paired device while serializing the full profile update with consent writes.
     ///
+    /// Both miss results invalidate the cache so the next read reloads disk.
+    ///
     /// # Errors
     ///
-    /// Returns a profile error if the existing file cannot be read, validated, or saved.
-    /// `load_required` validates the loaded profile, and `save` validates again before writing.
-    ///
-    /// A missing principal or a missing device drops any cached profile before
-    /// returning. The next resolve reloads disk instead of serving the removed entry.
+    /// Returns a profile error if the existing file cannot be read, validated or saved.
     pub fn remove_paired_device(
         &self,
         principal: &PrincipalId,
         key: &DeviceKeyId<impl AsRef<str>>,
     ) -> ProfileResult<DeviceRemoval> {
+        self.remove_device_with(principal, |auth| auth.remove_device_registration(key))
+    }
+
+    /// Remove only the selected registration under the profile write lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns a profile error if the existing file cannot be read, validated or saved.
+    pub fn remove_captured_device(
+        &self,
+        principal: &PrincipalId,
+        target: &DeviceRevocationTarget,
+    ) -> ProfileResult<DeviceRemoval> {
+        self.remove_device_with(principal, |auth| auth.remove_captured_device(target))
+    }
+
+    fn remove_device_with(
+        &self,
+        principal: &PrincipalId,
+        remove: impl FnOnce(&mut AuthConfig) -> Option<DeviceRevocationTarget>,
+    ) -> ProfileResult<DeviceRemoval> {
+        self.remove_device_at(
+            principal,
+            remove,
+            Ok,
+            |path| PrincipalProfile::load_required_from_path(path),
+            |path, profile| profile.save_to_path(path),
+        )
+    }
+
+    fn remove_device_at<P>(
+        &self,
+        principal: &PrincipalId,
+        remove: impl FnOnce(&mut AuthConfig) -> Option<DeviceRevocationTarget>,
+        open: impl FnOnce(std::path::PathBuf) -> ProfileResult<P>,
+        read: impl FnOnce(&P) -> ProfileResult<PrincipalProfile>,
+        save: impl FnOnce(&P, &PrincipalProfile) -> ProfileResult<()>,
+    ) -> ProfileResult<DeviceRemoval<P>> {
         let mut state = self
             .state
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut profile = match PrincipalProfile::load_required(&self.astrid_home, principal) {
-            Err(ProfileError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-                state.invalidate(principal);
-                return Ok(DeviceRemoval::PrincipalMissing);
-            },
-            result => result?,
-        };
-        let before = profile.auth.public_keys.len();
-        profile
-            .auth
-            .public_keys
-            .retain(|device| device.key_id != key.as_str());
-        if before == profile.auth.public_keys.len() {
+        let path = self.astrid_home.profile_path(principal);
+        let (target, mut profile) =
+            match open(path).and_then(|target| read(&target).map(|profile| (target, profile))) {
+                Err(ProfileError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+                    state.invalidate(principal);
+                    return Ok(DeviceRemoval::PrincipalMissing);
+                },
+                result => result?,
+            };
+        let Some(removed) = remove(&mut profile.auth) else {
             state.invalidate(principal);
             return Ok(DeviceRemoval::DeviceMissing);
-        }
-        if profile.auth.public_keys.is_empty() {
-            profile
-                .auth
-                .methods
-                .retain(|method| *method != AuthMethod::Keypair);
-        }
-        profile.save(&self.astrid_home, principal)?;
+        };
+        let published =
+            PublishedRemoval::publish(target, (principal.clone(), removed), &profile, save);
+        // A publication error may follow the rename. Resolve the profile
+        // again before admitting any caller against cached device data.
         state.invalidate(principal);
-        Ok(DeviceRemoval::Removed)
+        Ok(DeviceRemoval::Removed(published?))
+    }
+
+    /// Serialize checks and effects that retire a pairing journal or publish its profile.
+    pub async fn lock_pair_publication(&self) -> PairProfilePublication<'_> {
+        PairProfilePublication {
+            cache: self,
+            _guard: self.pair_publication.0.lock().await,
+        }
     }
 
     /// Persist an operator-consented local-egress endpoint to `principal`'s
@@ -343,7 +587,13 @@ impl PrincipalProfileCache {
         capsule_id: &str,
         endpoint: &str,
     ) -> ProfileResult<()> {
-        self.persist_egress_for_profile(principal, capsule_id, endpoint, None)
+        self.persist_egress_for_profile(
+            principal,
+            capsule_id,
+            endpoint,
+            None,
+            [DeviceStamp::default(); 2],
+        )
     }
 
     pub(crate) fn persist_egress_for_profile(
@@ -352,6 +602,7 @@ impl PrincipalProfileCache {
         capsule_id: &str,
         endpoint: &str,
         expected: Option<&Arc<PrincipalProfile>>,
+        devices: [DeviceStamp<'_>; 2],
     ) -> ProfileResult<()> {
         // Serialize the load-modify-save against any other writer on this cache
         // (and against a concurrent `resolve` populating the same key) by
@@ -380,39 +631,64 @@ impl PrincipalProfileCache {
             ));
         }
         let path = self.astrid_home.profile_path(principal);
-        let mut profile = self.load_consent_profile(principal)?;
-
-        if expected.is_some_and(|admitted| admitted.as_ref() != &profile) {
-            return Err(ProfileError::Invalid(
-                "principal profile changed on disk during consent".into(),
-            ));
-        }
-        let entries = profile
-            .network
-            .capsule_egress
-            .entry(capsule_id.to_string())
-            .or_default();
-
-        if entries.iter().any(|e| e.eq_ignore_ascii_case(endpoint)) {
-            self.confirm_consent_profile_publication(&path)?;
-            // Already persisted for this capsule — idempotent. The profile was
-            // just loaded from disk while holding the cache write lock, so it
-            // is the current system-of-record value and can refresh the cache
-            // directly without invalidating in-flight loads or another disk read.
-            if expected.is_none() {
-                guard.profiles.insert(principal.clone(), Arc::new(profile));
-            }
-            return Ok(());
-        }
-
-        entries.push(endpoint.to_string());
-        // `save_to_path` re-runs `validate()` before writing, so a malformed
-        // profile never reaches disk.
-        profile.save_to_path(&path)?;
-        // A directory sync failure cannot undo the visible rename. Drop the
-        // cached snapshot before reporting that persistence is uncertain.
-        guard.invalidate(principal);
-        self.confirm_consent_profile_publication(&path)
+        let profile = command::admit_loaded(
+            self.load_consent_profile(principal)?,
+            expected.map(Arc::as_ref),
+            PartialEq::eq,
+        )
+        .ok_or_else(|| {
+            ProfileError::Invalid("principal profile changed on disk during consent".into())
+        })?;
+        command::on_current_profile(profile, devices, current_consent_device, |profile| {
+            command::publish_grant(
+                profile,
+                (capsule_id, endpoint),
+                |current, &(capsule_id, endpoint)| {
+                    current
+                        .network
+                        .capsule_egress
+                        .get(capsule_id)
+                        .is_some_and(|entries| {
+                            entries
+                                .iter()
+                                .any(|entry| entry.eq_ignore_ascii_case(endpoint))
+                        })
+                },
+                |profile| {
+                    command::confirm_existing(profile, &path, |target| {
+                        self.confirm_consent_profile_publication(target)
+                    })
+                    .map(Some)
+                },
+                |mut profile, (capsule_id, endpoint)| {
+                    profile
+                        .network
+                        .capsule_egress
+                        .entry(capsule_id.to_string())
+                        .or_default()
+                        .push(endpoint.to_string());
+                    // Saving validates the amended profile before writing it.
+                    command::save_and_confirm(
+                        profile,
+                        &path,
+                        |profile, target| profile.save_to_path(target),
+                        |_| guard.invalidate(principal),
+                        |target| self.confirm_consent_profile_publication(target),
+                    )?;
+                    Ok::<_, ProfileError>(None)
+                },
+            )
+            .map(|reused| {
+                if let Some(profile) = reused
+                    && expected.is_none()
+                {
+                    guard.profiles.insert(principal.clone(), Arc::new(profile));
+                }
+            })
+        })
+        .ok_or_else(|| {
+            ProfileError::Invalid("egress approval device registration changed".into())
+        })?
     }
 
     /// Persist an operator-consented command-family grant to `principal`'s
@@ -432,7 +708,7 @@ impl PrincipalProfileCache {
     /// The load-modify-save runs under the same cache write lock as
     /// [`Self::persist_egress`]. Both methods load the current profile from
     /// disk while holding that lock, so these two methods cannot drop each
-    /// other's writes. Other profile writers do not share this lock.
+    /// other's writes. Paired-device removal uses this lock as well.
     ///
     /// Host persist always supplies `Some(pristine hosted portal path)`, not
     /// the process-local `CoW` merged path. This method does not invent a
@@ -463,6 +739,7 @@ impl PrincipalProfileCache {
             command,
             workspace_root,
             astrid_core::profile::CommandApprovalLocation::Hosted,
+            [Default::default(); 2],
         )
     }
 
@@ -481,15 +758,45 @@ impl PrincipalProfileCache {
             command,
             None,
             astrid_core::profile::CommandApprovalLocation::AstridWorkspace,
+            [Default::default(); 2],
         )
     }
 
-    fn persist_command_at(
+    /// Keep paired-device removal excluded until the in-memory session grant is installed.
+    pub(crate) fn with_session_devices<R>(
+        &self,
+        principal: &PrincipalId,
+        devices: [DeviceStamp<'_>; 2],
+        expected: Option<&Arc<PrincipalProfile>>,
+        install: impl FnOnce() -> R,
+    ) -> ProfileResult<R> {
+        let guard = self
+            .state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let profile = self.load_consent_profile(principal)?;
+        if expected.is_some_and(|snapshot| {
+            !guard
+                .profiles
+                .get(principal)
+                .is_some_and(|p| Arc::ptr_eq(p, snapshot))
+                || snapshot.as_ref() != &profile
+        }) {
+            return Err(ProfileError::Invalid(
+                "principal profile changed during consent".into(),
+            ));
+        }
+        command::on_current_profile(profile, devices, current_consent_device, |_| install())
+            .ok_or_else(|| ProfileError::Invalid("approval device registration changed".into()))
+    }
+
+    pub(crate) fn persist_command_at(
         &self,
         principal: &PrincipalId,
         command: &str,
         workspace_root: Option<&str>,
         location: astrid_core::profile::CommandApprovalLocation,
+        devices: [astrid_events::ipc::DeviceStamp<'_>; 2],
     ) -> ProfileResult<()> {
         let command = command.trim();
         if command.is_empty() {
@@ -522,27 +829,48 @@ impl PrincipalProfileCache {
 
         let path = self.astrid_home.profile_path(principal);
         // Approval cannot resurrect a principal removed while the prompt was open.
-        let mut profile = self.load_consent_profile(principal)?;
-
-        let already = profile.approvals.command_always.iter().any(|grant| {
-            grant.command == command
-                && grant.location == location
-                && grant.workspace_root.as_deref() == workspace_root
-        });
-        if already {
-            self.confirm_consent_profile_publication(&path)?;
-            guard.profiles.insert(principal.clone(), Arc::new(profile));
-            return Ok(());
-        }
-
-        profile.approvals.command_always.push(CommandAlwaysGrant {
-            command: command.to_string(),
-            location,
-            workspace_root: workspace_root.map(str::to_string),
-        });
-        profile.save_to_path(&path)?;
-        guard.invalidate(principal);
-        self.confirm_consent_profile_publication(&path)
+        let profile = self.load_consent_profile(principal)?;
+        // Device removal can have published since the registry guards were acquired.
+        command::on_current_profile(profile, devices, current_consent_device, |profile| {
+            command::publish_grant(
+                profile,
+                (command, location, workspace_root),
+                |current, &(command, location, workspace_root)| {
+                    current.approvals.command_always.iter().any(|grant| {
+                        grant.command == command
+                            && grant.location == location
+                            && grant.workspace_root.as_deref() == workspace_root
+                    })
+                },
+                |profile| {
+                    command::confirm_existing(profile, &path, |target| {
+                        self.confirm_consent_profile_publication(target)
+                    })
+                    .map(Some)
+                },
+                |mut profile, (command, location, workspace_root)| {
+                    profile.approvals.command_always.push(CommandAlwaysGrant {
+                        command: command.to_string(),
+                        location,
+                        workspace_root: workspace_root.map(str::to_string),
+                    });
+                    command::save_and_confirm(
+                        profile,
+                        &path,
+                        |profile, target| profile.save_to_path(target),
+                        |_| guard.invalidate(principal),
+                        |target| self.confirm_consent_profile_publication(target),
+                    )?;
+                    Ok::<_, ProfileError>(None)
+                },
+            )
+            .map(|published| {
+                if let Some(profile) = published {
+                    guard.profiles.insert(principal.clone(), Arc::new(profile));
+                }
+            })
+        })
+        .ok_or_else(|| ProfileError::Invalid("approval device registration changed".into()))?
     }
 
     /// Number of principals currently cached. Test-only introspection.

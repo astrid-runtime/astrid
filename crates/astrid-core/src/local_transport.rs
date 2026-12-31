@@ -544,6 +544,9 @@ mod tests {
         let client = connect(&endpoint).await.unwrap();
         let mut server = accept(&listener).await.unwrap();
         assert!(peer_is_current_user(&server).unwrap());
+        // The production accept result must not survive a child's exec.
+        let flags = rustix::io::fcntl_getfd(&server).unwrap();
+        assert!(flags.contains(rustix::io::FdFlags::CLOEXEC));
         let (_reader, mut writer) = split(client);
 
         writer.write_all(b"astrid-local").await.unwrap();

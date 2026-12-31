@@ -71,10 +71,23 @@ pub struct HostHttpResponse<'a> {
     pub provider_request_ids: &'a [(String, String)],
 }
 
+/// Kernel run and capsule attribution signed on an HTTP request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostHttpRequestIdentity {
+    /// Kernel run that assigned the request sequence.
+    pub run_id: Arc<str>,
+    /// Capsule code identity selected for the original request.
+    pub actor: Option<HostAuditActor>,
+}
+
 /// What a sink reports back for a record appended through
 /// [`HostAuditSink::commit`](super::HostAuditSink::commit).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HostAuditReceipt {
+    /// HTTP request attribution, when supplied by the sink.
+    pub http_request: Option<HostHttpRequestIdentity>,
+    /// Principal generation signed on the request, when known to the sink.
+    pub principal_uid: Option<astrid_core::PrincipalUid>,
     /// Sequence number the sink assigned to the record, when it assigns one
     /// (the kernel numbers HTTP requests per principal).
     pub sequence: Option<u64>,

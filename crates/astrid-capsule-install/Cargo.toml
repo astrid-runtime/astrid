@@ -13,6 +13,7 @@ name = "astrid_capsule_install"
 path = "src/lib.rs"
 
 [dependencies]
+vstd = { workspace = true }
 anyhow = { workspace = true }
 astrid-build = { workspace = true }
 astrid-capsule = { workspace = true }

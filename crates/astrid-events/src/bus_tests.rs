@@ -36,6 +36,37 @@ async fn test_publish_and_receive() {
     assert_eq!(msg.event_type(), "astrid.v1.lifecycle.runtime_started");
 }
 
+#[test]
+fn guarded_publication_skips_refused_enqueue_and_releases_before_observers() {
+    let bus = EventBus::new();
+    let mut receiver = bus.subscribe();
+    let admission = Arc::new(parking_lot::Mutex::new(()));
+    let observed = Arc::new(AtomicU64::new(0));
+    let observer_admission = Arc::clone(&admission);
+    let observer_count = Arc::clone(&observed);
+    bus.observe_permanently("guarded_publication", move |_| {
+        assert!(observer_admission.try_lock().is_some());
+        observer_count.fetch_add(1, Ordering::Relaxed);
+    });
+
+    let event = || AstridEvent::RuntimeStarted {
+        metadata: EventMetadata::new("test"),
+        version: "0.1.0".to_owned(),
+    };
+    let unavailable = admission.lock();
+    assert_eq!(bus.publish_guarded(event(), || admission.try_lock()), None);
+    assert!(receiver.try_recv().is_none());
+    assert_eq!(observed.load(Ordering::Relaxed), 0);
+    drop(unavailable);
+
+    assert_eq!(
+        bus.publish_guarded(event(), || admission.try_lock()),
+        Some(1)
+    );
+    assert!(receiver.try_recv().is_some());
+    assert_eq!(observed.load(Ordering::Relaxed), 1);
+}
+
 #[tokio::test]
 async fn test_multiple_subscribers() {
     let bus = EventBus::new();
@@ -535,6 +566,62 @@ async fn test_middle_wildcard_matches_one_segment() {
 
     // Extra segment: should NOT match (segment count mismatch)
     bus.publish(ipc_event("astrid.cli.sub.input"));
+    assert!(receiver.try_recv().is_none());
+}
+
+#[tokio::test]
+async fn lagged_admin_subscription_preserves_the_surviving_mount_sync_envelope() {
+    use crate::ipc::{IpcMessage, IpcPayload, MessageOrigin, RequestOwnerId};
+
+    let bus = EventBus::with_capacity(1);
+    let mut receiver = bus.subscribe_topic_as("astrid.v1.admin.*", "admin_router");
+    let owner = RequestOwnerId::generate();
+    let registration = uuid::Uuid::new_v4();
+    let topic = Topic::admin_request("storage.mount.sync");
+    let make_event = |request_id: &str, uid: [u8; 32]| {
+        let mut message = IpcMessage::new(
+            topic.clone(),
+            IpcPayload::RawJson(serde_json::json!({"request_id": request_id})),
+            uuid::Uuid::nil(),
+        )
+        .with_principal("alice")
+        .with_request_owner(owner);
+        message.origin = MessageOrigin::LocalSocket;
+        message.transport_principal_uid = Some(uid);
+        message.device_key_id = Some("device-key".into());
+        message.device_registration_id = Some(registration);
+        message.seq = u64::MAX;
+        AstridEvent::Ipc {
+            metadata: EventMetadata::new("test::mount_sync"),
+            message,
+        }
+    };
+
+    for (request_id, uid) in [("overwritten", [1; 32]), ("surviving", [2; 32])] {
+        bus.reserve_publication(make_event(request_id, uid))
+            .await
+            .unwrap()
+            .publish_guarded(|| Some(()))
+            .unwrap();
+    }
+
+    let delivered = receiver
+        .try_recv()
+        .expect("the latest event should survive");
+    let AstridEvent::Ipc { message, .. } = &*delivered else {
+        panic!("expected an IPC envelope");
+    };
+    assert_eq!(message.seq, 2);
+    assert_eq!(message.topic, topic);
+    assert_eq!(message.principal.as_deref(), Some("alice"));
+    assert_eq!(message.origin, MessageOrigin::LocalSocket);
+    assert_eq!(message.transport_principal_uid, Some([2; 32]));
+    assert_eq!(message.device_key_id.as_deref(), Some("device-key"));
+    assert_eq!(message.device_registration_id, Some(registration));
+    assert_eq!(message.request_owner, Some(owner));
+    assert!(matches!(&message.payload, IpcPayload::RawJson(value)
+        if value["request_id"] == "surviving"));
+    assert_eq!(receiver.drain_lagged(), 1);
     assert!(receiver.try_recv().is_none());
 }
 
@@ -1072,6 +1159,7 @@ async fn request_owner_scope_rejects_peer_before_queue_admission() {
         owner,
     );
 
+    bus.publish(ipc_evt("astrid.v1.approval", Some("alice")));
     bus.publish(ipc_evt_with_owner("astrid.v1.approval", "alice", peer));
     bus.publish(ipc_evt_with_owner("astrid.v1.approval", "bob", owner));
     assert_eq!(sub.active_principals(), 0);

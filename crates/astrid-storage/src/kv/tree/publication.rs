@@ -72,23 +72,26 @@ impl KvCheckpointPublication {
 impl<P: Ord + Send + Sync> PublishCheckpoint for AssertUnwindSafe<CheckpointPublication<P>> {
     fn try_publish(self: Box<Self>, root: RootState) -> Option<RetiredKvProjection> {
         let AssertUnwindSafe(publication) = *self;
-        if root.commit != publication.commit
-            || publication.validation.root() != publication.projection.tree
-            || publication.projection.boundary != Some(publication.validation.certificate())
-        {
+        if !super::memo_projection::accepts_committed_checkpoint(
+            root,
+            publication.commit,
+            &publication.projection,
+            publication.validation.root(),
+            publication.validation.certificate(),
+            |left, right| left == right,
+        ) {
             return None;
         }
         // Existing fallback publishers acquire projections before querying
         // the engine. Never wait on either cache while holding its writer:
         // contention leaves publication to the ordinary post-commit path.
-        let mut projections = publication.cache.projections.try_lock()?;
-        if !publication.cache.epoch_is_current(publication.epoch) {
-            return None;
-        }
-        let mut trees = publication.cache.trees.try_lock()?;
+        let (mut projections, mut trees) = super::memo_projection::checkpoint_guards(
+            publication.cache.projections.try_lock(),
+            |_| publication.cache.epoch_is_current(publication.epoch),
+            |_| publication.cache.trees.try_lock(),
+        )?;
         trees.insert(publication.checkpoint_owner, publication.validation);
-        projections
-            .insert(publication.owner, publication.projection)
+        super::memo_projection::install(&mut projections, publication.owner, publication.projection)
             .map(|projection| RetiredKvProjection {
                 _projection: projection,
             })

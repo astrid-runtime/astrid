@@ -1,21 +1,30 @@
 //! Standalone DNS resolution and its host audit events.
 
 use super::{
-    ErrorCode, HostAuditEvent, HostAuditOutcome, HostState, admit_net, is_safe_ip,
-    record_net_denied, util, validate_host,
+    ErrorCode, HostAuditEvent, HostAuditOutcome, HostState, admit_net, record_net_denied, stream,
+    util, validate_host,
 };
 
 pub(super) fn lookup_host(state: &HostState, host: &str) -> Result<Vec<String>, ErrorCode> {
     validate_host(host)?;
     let event = HostAuditEvent::NetLookup { host };
-    if !state.principal_egress_allows(host, None) {
-        record_net_denied(
-            state,
-            event,
-            "restricted principal network policy denied hostname",
-        );
-        return Err(ErrorCode::CapabilityDenied);
-    }
+    let admission = match super::destinations::admit_lookup(
+        host,
+        |host| state.principal_egress_allows(host, None),
+        || state.begin_host_operation(),
+    ) {
+        Ok(admission) => admission,
+        Err(reason) => {
+            let reason = if reason.is_some() {
+                "principal operation admission refused"
+            } else {
+                "restricted principal network policy denied hostname"
+            };
+            record_net_denied(state, event, reason);
+            return Err(ErrorCode::CapabilityDenied);
+        },
+    };
+    let cancel = state.effective_cancel_token();
     if let Some(ref gate) = state.security {
         let capsule_id = state.capsule_id.as_str().to_owned();
         let gate = gate.clone();
@@ -31,17 +40,16 @@ pub(super) fn lookup_host(state: &HostState, host: &str) -> Result<Vec<String>, 
         // connect-only entries. A dedicated `check_net_resolve`
         // gate method is tracked as a future refinement so this
         // overload of port 0 can be removed.
-        let cancel = state.effective_cancel_token();
         let check = util::bounded_block_on_cancellable(&rt, &semaphore, &cancel, async move {
             gate.check_net_connect(&capsule_id, host, 0).await
         });
-        match check {
-            Some(Ok(())) => {},
-            Some(Err(reason)) => {
+        match super::destinations::manifest_lookup(check) {
+            Ok(()) => {},
+            Err(Some(reason)) => {
                 record_net_denied(state, event, &reason);
                 return Err(ErrorCode::CapabilityDenied);
             },
-            None => {
+            Err(None) => {
                 // A failed effect would assert that the manifest gate passed.
                 record_net_denied(
                     state,
@@ -53,39 +61,38 @@ pub(super) fn lookup_host(state: &HostState, host: &str) -> Result<Vec<String>, 
         }
     }
 
-    admit_net(state, event)?;
-    let result = resolve(state, host);
-    if let Some(sink) = &state.audit_sink {
-        let detail;
-        let outcome = match &result {
-            Ok(_) => HostAuditOutcome::Allowed,
-            Err(error) => {
-                detail = format!("{error:?}");
-                HostAuditOutcome::Failed(&detail)
-            },
-        };
-        sink.record(&state.effective_principal(), event, outcome);
-    }
-    result
-}
-
-fn resolve(state: &HostState, host: &str) -> Result<Vec<String>, ErrorCode> {
-    let rt = state.runtime_handle.clone();
-    let sem = state.blocking_semaphore.clone();
-    let cancel = state.effective_cancel_token();
-    let resolved: Vec<std::net::SocketAddr> =
-        util::bounded_block_on_cancellable(&rt, &sem, &cancel, async move {
-            tokio::net::lookup_host((host, 0))
-                .await
-                .map(|it| it.collect::<Vec<_>>())
-        })
-        .ok_or(ErrorCode::Closed)?
-        .map_err(|_| ErrorCode::NameUnresolvable)?;
-    let mut out = Vec::new();
-    for addr in resolved {
-        if is_safe_ip(addr.ip()) {
-            out.push(addr.ip().to_string());
+    let result = super::destinations::audited_lookup(
+        host,
+        |host| admit_net(state, HostAuditEvent::NetLookup { host }),
+        |host| {
+            let owned_host = host.to_owned();
+            Ok(stream::lookup_dns(state, &cancel, admission, |work| {
+                stream::run_dns_worker(work, owned_host, |host| {
+                    use std::net::ToSocketAddrs as _;
+                    (host.as_str(), 0)
+                        .to_socket_addrs()
+                        .map(|addresses| addresses.collect())
+                        .map_err(|_| ErrorCode::NameUnresolvable)
+                })
+            }))
+        },
+    )?;
+    super::destinations::report_lookup(host, result, |host, result| {
+        if let Some(sink) = &state.audit_sink {
+            let detail;
+            let outcome = match result {
+                Ok(_) => HostAuditOutcome::Allowed,
+                Err(error) => {
+                    detail = format!("{error:?}");
+                    HostAuditOutcome::Failed(&detail)
+                },
+            };
+            sink.record(
+                &state.effective_principal(),
+                HostAuditEvent::NetLookup { host },
+                outcome,
+            );
         }
-    }
-    Ok(out)
+    })
+    .0
 }

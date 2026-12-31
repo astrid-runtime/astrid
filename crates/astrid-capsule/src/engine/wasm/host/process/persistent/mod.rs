@@ -35,20 +35,34 @@
 //! # Security model
 //!
 //! The `process-id` is a 256-bit host-minted CSPRNG token (lowercase base32,
-//! see [`ids`]). The registry stores only a keyed BLAKE3 hash of the id,
-//! never the raw token. Possession is necessary but NOT sufficient: every
-//! id-keyed call re-resolves the live `(principal, capsule)` and checks them
-//! against the recorded creator before touching the entry, so a leaked token
-//! is inert across the principal/capsule boundary. Unknown / wrong-owner /
-//! wrong-capsule / reaped / malformed all collapse to `no-such-process` with
-//! no distinguishing oracle.
+//! see [`ids`]). A keyed BLAKE3 digest indexes each entry. The entry retains
+//! the token so its owner can recover it through status and list. Token
+//! lookup requires both the token and the matching creator and capsule.
+//! Possession of another capsule’s token grants no access. Release is idempotent
+//! for an absent entry and refuses a foreign entry.
 
+use super::{process_batch, registry_keys, spawn_admission};
+
+mod admission;
+mod cleanup;
 mod config;
 mod entry;
+mod exit_confirmation;
 mod ids;
+pub(super) mod log_window;
+mod publication;
+mod quota;
+mod reap;
 #[cfg(test)]
 mod registry_tests;
+mod retirement;
 mod ring;
+mod selection;
+pub(super) mod signal_target;
+mod snapshot;
+pub(super) mod stdin_custody;
+pub(super) use admission::admit_and_prepare;
+use selection::Selection;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -76,9 +90,20 @@ use entry::{
 };
 use ids::mint_id;
 use ring::{LogRing, Stream, decode_cursor, encode_cursor};
+use stdin_custody::Stdin;
 
 /// Keyed-hash map key derived from a `process-id` token.
 type IdHash = [u8; 32];
+
+impl From<quota::Refusal> for ErrorCode {
+    fn from(refusal: quota::Refusal) -> Self {
+        match refusal {
+            quota::Refusal::Cancelled => Self::Cancelled,
+            quota::Refusal::RegistryFull => Self::RegistryFull,
+            quota::Refusal::Quota => Self::Quota,
+        }
+    }
+}
 
 /// A cancelled write must close the pipe it removed from `ProcessCore` and
 /// publish the closed state. The host's cancellable block-on drops the write
@@ -90,12 +115,17 @@ struct CheckedOutStdin {
 
 impl Drop for CheckedOutStdin {
     fn drop(&mut self) {
-        if self.pipe.is_some() {
-            self.core
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .stdin_open = false;
-        }
+        stdin_custody::cancel_checkout(
+            &self.core,
+            self.pipe.take(),
+            |core| {
+                core.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .stdin
+                    .close();
+            },
+            drop,
+        );
     }
 }
 
@@ -174,16 +204,24 @@ impl LaunchReservation<'_> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
-        self.registry.runtime.spawn(async move {
-            let _reservation = self.token;
-            entry::retire_rejected(
-                child,
-                cleanup,
-                #[cfg(all(test, unix))]
-                exit_gate,
-            )
-            .await;
-        });
+        publication::start_rejected_retirement(
+            self.token,
+            child,
+            cleanup,
+            |reservation, child, cleanup| {
+                self.registry.runtime.spawn(async move {
+                    let finished = entry::retire_rejected(
+                        child,
+                        cleanup,
+                        reservation,
+                        #[cfg(all(test, unix))]
+                        exit_gate,
+                    )
+                    .await;
+                    drop(finished);
+                });
+            },
+        );
     }
 }
 
@@ -196,7 +234,7 @@ impl PersistentProcessRegistry {
             .try_fill_bytes(&mut hash_key)
             .expect("OS CSPRNG unavailable while creating process registry hash key");
         Self {
-            entries: Mutex::new(HashMap::new()),
+            entries: Mutex::new(selection::empty_registry()),
             monitors: TaskTracker::new(),
             #[cfg(all(test, unix))]
             rejected_exit: Mutex::new(None),
@@ -223,10 +261,11 @@ impl PersistentProcessRegistry {
     ) -> Result<entry::Resolved, ErrorCode> {
         let key = self.key_of(id);
         let map = self.lock();
-        let entry = map.get(&key).ok_or(ErrorCode::NoSuchProcess)?;
-        if &entry.creator != principal || &*entry.capsule_id != capsule_id {
+        let Selection::Owned(entry) =
+            selection::select(&map, &key, |e| e.owned_by(principal, capsule_id))
+        else {
             return Err(ErrorCode::NoSuchProcess);
-        }
+        };
         if let Ok(mut core) = entry.core.lock() {
             core.last_touch = Instant::now();
         }
@@ -241,13 +280,16 @@ impl PersistentProcessRegistry {
     /// Reserve membership before creating a child. Shutdown seals this gate
     /// under the same lock and waits for every reservation to finish.
     pub(super) fn reserve_launch(&self) -> Result<LaunchReservation<'_>, ErrorCode> {
-        let _entries = self.lock();
-        if self.monitors.is_closed() {
-            return Err(ErrorCode::Cancelled);
-        }
+        let token = cleanup::reserve_while_open(
+            self.lock(),
+            &self.monitors,
+            |_, tracker| tracker.is_closed(),
+            |_, tracker| tracker.token(),
+        )
+        .ok_or(ErrorCode::Cancelled)?;
         Ok(LaunchReservation {
             registry: self,
-            token: self.monitors.token(),
+            token,
         })
     }
 
@@ -266,48 +308,29 @@ impl PersistentProcessRegistry {
         token: tokio_util::task::task_tracker::TaskTrackerToken,
     ) -> Result<String, ErrorCode> {
         let mut map = self.lock();
-        if self.monitors.is_closed() {
+        if let Err(refusal) =
+            quota::registry(self.monitors.is_closed(), map.len(), MAX_REGISTRY_ENTRIES)
+        {
             drop(map);
-            return self.reject_spawn(token, p, ErrorCode::Cancelled);
+            return self.reject_spawn(token, p, refusal.into());
         }
-        if map.len() >= MAX_REGISTRY_ENTRIES {
-            drop(map);
-            return self.reject_spawn(token, p, ErrorCode::RegistryFull);
-        }
-        let (mut live, mut retained) = (0usize, 0usize);
-        for e in map.values() {
-            if e.creator == p.creator {
-                retained += 1;
-                if e.is_live() {
-                    live += 1;
-                }
+        let (retained, live) = quota::count(&map, |entry| {
+            if !registry_keys::owned_by(
+                p.creator.as_str().as_bytes(),
+                entry.creator.as_str().as_bytes(),
+            ) {
+                quota::Charge::Foreign
+            } else if entry.is_live() {
+                quota::Charge::Live
+            } else {
+                quota::Charge::Retained
             }
-        }
-        if retained >= MAX_RETAINED_PER_PRINCIPAL {
+        });
+        if let Err(refusal) =
+            quota::owner(retained, MAX_RETAINED_PER_PRINCIPAL, live, p.concurrent_cap)
+        {
             drop(map);
-            return self.reject_spawn(token, p, ErrorCode::RegistryFull);
-        }
-        if live >= p.concurrent_cap {
-            drop(map);
-            return self.reject_spawn(token, p, ErrorCode::Quota);
-        }
-
-        let mut id = mint_id();
-        let mut key = self.key_of(&id);
-        let mut tries = 0;
-        while map.contains_key(&key) {
-            id = mint_id();
-            key = self.key_of(&id);
-            tries += 1;
-            if tries > 8 {
-                // 256-bit space: unreachable in practice. Fail closed.
-                drop(map);
-                return self.reject_spawn(
-                    token,
-                    p,
-                    ErrorCode::Unknown("process-id collision space exhausted".to_string()),
-                );
-            }
+            return self.reject_spawn(token, p, refusal.into());
         }
 
         let label = clamp_label(p.label, &p.command);
@@ -322,34 +345,47 @@ impl PersistentProcessRegistry {
             exited_at: None,
             stdout: LogRing::new(log_ring, overflow),
             stderr: LogRing::new(log_ring, overflow),
-            stdin: p.stdin,
-            stdin_open: false,
+            stdin: Stdin::new(p.stdin),
             last_touch: Instant::now(),
         }));
-        {
-            let mut c = core.lock().unwrap_or_else(|e| e.into_inner());
-            c.stdin_open = c.stdin.is_some();
-        }
-        spawn_ring_reader(&self.runtime, p.stdout, Arc::clone(&core), Stream::Out);
-        spawn_ring_reader(&self.runtime, p.stderr, Arc::clone(&core), Stream::Err);
+        log_window::start_readers(
+            &core,
+            (p.stdout, p.stderr),
+            |core, stdout| {
+                spawn_ring_reader(&self.runtime, stdout, Arc::clone(core), Stream::Out);
+            },
+            |core, stderr| {
+                spawn_ring_reader(&self.runtime, stderr, Arc::clone(core), Stream::Err);
+            },
+        );
         let (exit_tx, exit_rx) = watch::channel::<Option<entry::ExitRecord>>(None);
-        let terminate = CancellationToken::new();
-        spawn_monitor(
-            &self.monitors,
-            &self.runtime,
+        let terminate = publication::start_monitor(
             p.child,
-            Arc::clone(&core),
-            exit_tx,
-            terminate.clone(),
             ExitCleanup {
                 injection: p.injection_guard,
                 storage_mount: p.process_storage_mount,
             },
+            token,
+            CancellationToken::new(),
+            |child, cleanup, reservation, terminate| {
+                spawn_monitor(
+                    reservation,
+                    &self.runtime,
+                    child,
+                    Arc::clone(&core),
+                    exit_tx,
+                    terminate.clone(),
+                    cleanup,
+                );
+            },
         );
 
-        map.insert(
-            key,
-            PersistentEntry {
+        publication::publish(
+            &mut map,
+            terminate,
+            |_| mint_id(),
+            |token| self.key_of(token),
+            |id, terminate| PersistentEntry {
                 id: id.clone(),
                 creator: p.creator,
                 capsule_id: p.capsule_id,
@@ -364,8 +400,11 @@ impl PersistentProcessRegistry {
                 exit_rx,
                 terminate,
             },
-        );
-        Ok(id)
+        )
+        .map_err(|terminate| {
+            reap::request_termination(terminate, |token| token.cancel());
+            ErrorCode::Unknown("process-id collision space exhausted".to_string())
+        })
     }
 
     fn reject_spawn(
@@ -374,18 +413,19 @@ impl PersistentProcessRegistry {
         params: SpawnParams,
         error: ErrorCode,
     ) -> Result<String, ErrorCode> {
-        LaunchReservation {
-            registry: self,
-            token,
-        }
-        .retire(
-            params.child,
-            ExitCleanup {
-                injection: params.injection_guard,
-                storage_mount: params.process_storage_mount,
-            },
-        );
-        Err(error)
+        quota::reject(params, error, |params| {
+            LaunchReservation {
+                registry: self,
+                token,
+            }
+            .retire(
+                params.child,
+                ExitCleanup {
+                    injection: params.injection_guard,
+                    storage_mount: params.process_storage_mount,
+                },
+            );
+        })
     }
 
     /// Number of LIVE (not-yet-exited) persistent processes a principal owns.
@@ -420,11 +460,13 @@ impl PersistentProcessRegistry {
     ) -> Result<ProcessInfo, ErrorCode> {
         let key = self.key_of(id);
         let map = self.lock();
-        let entry = map.get(&key).ok_or(ErrorCode::NoSuchProcess)?;
-        if &entry.creator != principal || &*entry.capsule_id != capsule_id {
-            return Err(ErrorCode::NoSuchProcess);
-        }
-        Ok(entry.info())
+        selection::disclose(
+            &map,
+            &key,
+            |e| e.owned_by(principal, capsule_id),
+            PersistentEntry::info,
+        )
+        .ok_or(ErrorCode::NoSuchProcess)
     }
 
     /// `status` for many ids in one pass; unknown / unowned ids are absent.
@@ -435,13 +477,14 @@ impl PersistentProcessRegistry {
         capsule_id: &str,
     ) -> Vec<ProcessInfo> {
         let map = self.lock();
-        ids.iter()
-            .filter_map(|id| {
-                let entry = map.get(&self.key_of(id))?;
-                (entry.creator == *principal && &*entry.capsule_id == capsule_id)
-                    .then(|| entry.info())
-            })
-            .collect()
+        selection::disclose_many(ids, |id| {
+            selection::disclose(
+                &map,
+                &self.key_of(id),
+                |e| e.owned_by(principal, capsule_id),
+                PersistentEntry::info,
+            )
+        })
     }
 
     /// List the caller `(capsule, principal)`'s processes, optional label
@@ -453,11 +496,14 @@ impl PersistentProcessRegistry {
         label_filter: Option<&str>,
     ) -> Vec<ProcessInfo> {
         let map = self.lock();
-        map.values()
-            .filter(|e| e.creator == *principal && &*e.capsule_id == capsule_id)
-            .filter(|e| label_filter.is_none_or(|f| e.label.contains(f)))
-            .map(PersistentEntry::info)
-            .collect()
+        selection::list(
+            &map,
+            |entry| {
+                entry.owned_by(principal, capsule_id)
+                    && label_filter.is_none_or(|filter| entry.label.contains(filter))
+            },
+            PersistentEntry::info,
+        )
     }
 
     /// Drain both rings (the `read-logs` semantics).
@@ -469,8 +515,10 @@ impl PersistentProcessRegistry {
     ) -> Result<ReadLogsResult, ErrorCode> {
         let r = self.resolve(id, principal, capsule_id)?;
         let mut core = r.core.lock().unwrap_or_else(|e| e.into_inner());
-        let stdout = String::from_utf8_lossy(&core.stdout.drain()).into_owned();
-        let stderr = String::from_utf8_lossy(&core.stderr.drain()).into_owned();
+        let ProcessCore { stdout, stderr, .. } = &mut *core;
+        let (stdout, stderr) = LogRing::drain_pair(stdout, stderr);
+        let stdout = String::from_utf8_lossy(&stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&stderr).into_owned();
         let running = core.phase == Phase::Running;
         let exit = core.exit.map(Into::into);
         Ok(ReadLogsResult {
@@ -495,15 +543,16 @@ impl PersistentProcessRegistry {
         let max = (max_bytes as usize).min(MAX_READ_SINCE_BYTES);
         let from = decode_cursor(cursor)?;
         let core = r.core.lock().unwrap_or_else(|e| e.into_inner());
-        let ring = match which {
-            LogStream::Stdout => &core.stdout,
-            LogStream::Stderr => &core.stderr,
-        };
+        let ring = log_window::select(
+            &core.stdout,
+            &core.stderr,
+            matches!(which, LogStream::Stdout),
+        );
         // An unobserved row is never reported as drained: if its child is
         // still alive it still holds this pipe open.
         let exited = core.phase == Phase::Exited;
         let (data, next, dropped) = ring.read_since(from, max);
-        let drained_eof = exited && ring.drained_eof(next);
+        let drained_eof = ring.drained_eof(exited, next);
         Ok(LogChunk {
             data,
             next: encode_cursor(next),
@@ -538,17 +587,20 @@ impl PersistentProcessRegistry {
         capsule_id: &str,
         data: &[u8],
     ) -> Result<u32, ErrorCode> {
-        if data.len() > MAX_STDIN_WRITE {
-            return Err(ErrorCode::TooLarge);
-        }
-        let core = self.resolve(id, principal, capsule_id)?.core;
+        let (selected, data) = stdin_custody::admit_write(
+            id,
+            principal,
+            capsule_id,
+            data,
+            MAX_STDIN_WRITE,
+            |id, principal, capsule| self.resolve(id, principal, capsule),
+            || ErrorCode::TooLarge,
+        )?;
+        let core = selected.core;
         // Take the pipe out under the lock, write outside it, restore it.
         let pipe = {
             let mut c = core.lock().unwrap_or_else(|e| e.into_inner());
-            if !c.stdin_open {
-                return Err(ErrorCode::Closed);
-            }
-            c.stdin.take().ok_or(ErrorCode::Closed)?
+            c.stdin.checkout().ok_or(ErrorCode::Closed)?
         };
         let mut checkout = CheckedOutStdin {
             core: Arc::clone(&core),
@@ -557,19 +609,12 @@ impl PersistentProcessRegistry {
         let Some(pipe) = checkout.pipe.as_mut() else {
             return Err(ErrorCode::Closed);
         };
-        let res = pipe.write_all(data).await;
+        let result = pipe.write_all(data).await;
+        let pipe = checkout.pipe.take().ok_or(ErrorCode::Closed)?;
         let mut c = core.lock().unwrap_or_else(|e| e.into_inner());
-        match res {
-            Ok(()) if c.stdin_open => {
-                c.stdin = checkout.pipe.take();
-                Ok(data.len() as u32)
-            },
-            Ok(()) => Ok(data.len() as u32), // closed concurrently; drop pipe
-            Err(_) => {
-                c.stdin_open = false;
-                Err(ErrorCode::Closed)
-            },
-        }
+        stdin_custody::complete_write(&mut c.stdin, pipe, result, data)
+            .map(|written| written as u32)
+            .map_err(|_| ErrorCode::Closed)
     }
 
     /// Close stdin (child sees EOF). Idempotent.
@@ -581,8 +626,7 @@ impl PersistentProcessRegistry {
     ) -> Result<(), ErrorCode> {
         let core = self.resolve(id, principal, capsule_id)?.core;
         let mut c = core.lock().unwrap_or_else(|e| e.into_inner());
-        c.stdin = None;
-        c.stdin_open = false;
+        c.stdin.close();
         Ok(())
     }
 
@@ -608,7 +652,7 @@ impl PersistentProcessRegistry {
         if is_unobserved(&r.core) {
             return Err(lost_monitor());
         }
-        confirmed_exit(observed, r.os_pid).map(Into::into)
+        confirmed_exit(observed, r.os_pid).map(|exit| exit.into_record().into())
     }
 
     /// Graceful terminal stop: SIGTERM → grace → SIGKILL, then remove the id
@@ -641,8 +685,8 @@ impl PersistentProcessRegistry {
         let grace = grace.unwrap_or(DEFAULT_STOP_GRACE).min(MAX_STOP_GRACE);
 
         let recorded = current_exit(&r.core).or_else(|| *r.exit_rx.borrow());
-        let exit = if let Some(exit) = recorded {
-            exit
+        let exit = if recorded.is_some() {
+            confirmed_exit(Ok(recorded), r.os_pid)?
         } else {
             // A clone: the receiver on the row is read again for the cleanup
             // wait after the removal below.
@@ -687,13 +731,15 @@ impl PersistentProcessRegistry {
             }
         };
         // Remove under the lock and let the monitor finish cleanup outside it.
-        let removed = self.remove_stopped_entry(&r.key, &r.core);
-        if let Some(entry) = removed {
-            reap_entry(entry);
-        }
+        let (exit, mut exit_rx) = exit_confirmation::retire_confirmed(
+            r.key,
+            exit,
+            r.exit_rx,
+            |key| self.remove_stopped_entry(&key, &r.core),
+            reap_entry,
+        );
         // The monitor publishes exit before closing the projection, then
         // drops the sole sender when cleanup is finished.
-        let mut exit_rx = r.exit_rx;
         if tokio::time::timeout(MAX_STOP_GRACE, async {
             while exit_rx.changed().await.is_ok() {}
         })
@@ -711,15 +757,9 @@ impl PersistentProcessRegistry {
         key: &IdHash,
         core: &Arc<Mutex<ProcessCore>>,
     ) -> Option<PersistentEntry> {
-        let mut entries = self.lock();
-        if entries
-            .get(key)
-            .is_some_and(|entry| Arc::ptr_eq(&entry.core, core))
-        {
-            entries.remove(key)
-        } else {
-            None
-        }
+        selection::remove_if_same(&mut self.lock(), key, |entry| {
+            Arc::ptr_eq(&entry.core, core)
+        })
     }
 
     /// Drop retention of an ALREADY-EXITED process. `invalid-input` if still
@@ -731,22 +771,18 @@ impl PersistentProcessRegistry {
         capsule_id: &str,
     ) -> Result<(), ErrorCode> {
         let key = self.key_of(id);
-        let mut map = self.lock();
-        let Some(entry) = map.get(&key) else {
-            return Ok(());
-        };
-        if entry.creator != *principal || &*entry.capsule_id != capsule_id {
-            return Err(ErrorCode::NoSuchProcess);
-        }
-        if entry.is_live() {
-            return Err(ErrorCode::InvalidInput);
-        }
-        let removed = map.remove(&key);
-        drop(map);
-        if let Some(entry) = removed {
-            reap_entry(entry);
-        }
-        Ok(())
+        let outcome = selection::release(
+            &mut self.lock(),
+            &key,
+            |entry| entry.owned_by(principal, capsule_id),
+            PersistentEntry::is_live,
+        );
+        selection::finish_release(
+            outcome,
+            ErrorCode::NoSuchProcess,
+            ErrorCode::InvalidInput,
+            reap_entry,
+        )
     }
 
     /// Sweep idle / over-lifetime / exit-retention-elapsed entries. The
@@ -790,49 +826,48 @@ impl PersistentProcessRegistry {
         }
         // Request termination outside the map lock.
         let n = reaped.len();
-        for entry in reaped {
-            reap_entry(entry);
-        }
+        process_batch::reap_batch(reaped, &mut NativeReaper);
         n
     }
 
     /// Request termination and clear the current entries.
     pub fn shutdown(&self) {
-        let drained: Vec<PersistentEntry> = self.lock().drain().map(|(_, e)| e).collect();
-        for entry in drained {
-            reap_entry(entry);
-        }
+        let drained = cleanup::take_all(&mut self.lock());
+        cleanup::reap_all(drained, &mut NativeReaper);
     }
 
     /// Seal registration and wait for every monitor, including those whose
     /// entries were already removed by a principal or the idle reaper.
     pub(crate) async fn shutdown_and_wait(&self) {
-        {
-            let _entries = self.lock();
-            self.monitors.close();
-        }
-        self.shutdown();
-        self.monitors.wait().await;
+        cleanup::seal_sweep_wait(
+            self,
+            |registry| {
+                let _entries = registry.lock();
+                registry.monitors.close();
+            },
+            Self::shutdown,
+            |registry| registry.monitors.wait(),
+        )
+        .await;
     }
 
     /// Kill and remove entries owned by one retiring principal only.
     pub fn shutdown_for(&self, principal: &PrincipalId) {
-        let mut removed = Vec::new();
-        {
-            let mut map = self.lock();
-            let keys: Vec<_> = map
-                .iter()
-                .filter_map(|(key, entry)| (entry.creator == *principal).then_some(*key))
-                .collect();
-            for key in keys {
-                if let Some(entry) = map.remove(&key) {
-                    removed.push(entry);
-                }
-            }
-        }
-        for entry in removed {
-            reap_entry(entry);
-        }
+        let removed = retirement::drain_for(&mut self.lock(), |entry| {
+            registry_keys::owned_by(
+                principal.as_str().as_bytes(),
+                entry.creator.as_str().as_bytes(),
+            )
+        });
+        process_batch::reap_batch(removed, &mut NativeReaper);
+    }
+}
+
+struct NativeReaper;
+
+impl process_batch::Reaper<PersistentEntry> for NativeReaper {
+    fn reap(&mut self, entry: PersistentEntry) {
+        reap_entry(entry);
     }
 }
 
@@ -862,12 +897,11 @@ fn stop_signal(
 fn confirmed_exit(
     observation: Result<Option<entry::ExitRecord>, tokio::time::error::Elapsed>,
     os_pid: u32,
-) -> Result<entry::ExitRecord, ErrorCode> {
-    match observation {
-        Ok(Some(exit)) => Ok(exit),
-        Ok(None) => Err(ErrorCode::Unknown(format!(
-            "process {os_pid} exit channel closed"
-        ))),
-        Err(_) => Err(ErrorCode::WaitTimeout),
-    }
+) -> Result<exit_confirmation::ConfirmedExit<entry::ExitRecord>, ErrorCode> {
+    exit_confirmation::confirm(observation).map_err(|error| match error {
+        exit_confirmation::ExitRefusal::ChannelClosed => {
+            ErrorCode::Unknown(format!("process {os_pid} exit channel closed"))
+        },
+        exit_confirmation::ExitRefusal::Timeout => ErrorCode::WaitTimeout,
+    })
 }

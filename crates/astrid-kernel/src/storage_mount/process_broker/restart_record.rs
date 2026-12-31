@@ -4,8 +4,14 @@ use std::{io, path::Path};
 
 use astrid_core::platform_fs::{DirectoryIdentity, private_directory_identity};
 
-use super::mount_layout::PreparedProcessMount;
+use super::PreparedProcessMount;
 use super::process_identity::parent_start_identity;
+#[cfg(any(unix, test))]
+use super::restart_identity::{
+    MountpointObservation, ProcessObservation, ProviderReceiptFields, all_recorded_processes_gone,
+    classify_process, matches_provider,
+};
+use super::restart_identity::{PROVIDER_RECEIPT_VERSION, RECORD_VERSION, mountpoint_identities};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use super::restart_mount_table::{MountObservation, MountTable};
 
@@ -17,7 +23,6 @@ pub(super) const RECORD_NAME: &str = "launch-custody.json";
 pub(super) const WORKSPACE_MOUNTPOINT: &str = "workspace";
 pub(super) const OWNER_MOUNTPOINT: &str = "owner";
 pub(super) const SHARED_MOUNTPOINT: &str = "shared";
-const RECORD_VERSION: u8 = 3;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -29,14 +34,19 @@ struct MountpointIdentities {
 
 impl MountpointIdentities {
     fn capture(layout: &PreparedProcessMount) -> io::Result<Self> {
-        Ok(Self {
-            workspace: private_directory_identity(&layout.workspace)?,
-            home: private_directory_identity(&layout.home)?,
-            fleet_shared: layout
+        let (workspace, home, fleet_shared) = mountpoint_identities(
+            private_directory_identity(&layout.workspace)?,
+            private_directory_identity(&layout.home)?,
+            layout
                 .fleet_shared
                 .as_deref()
                 .map(private_directory_identity)
                 .transpose()?,
+        );
+        Ok(Self {
+            workspace,
+            home,
+            fleet_shared,
         })
     }
 }
@@ -53,55 +63,6 @@ struct LaunchRecord {
 }
 
 #[cfg(any(unix, test))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ProcessObservation {
-    SameInstance,
-    DifferentInstance,
-    AbsentAtObservation,
-    #[cfg(windows)]
-    ExitedInstance,
-    Unavailable,
-}
-
-#[cfg(any(unix, test))]
-impl ProcessObservation {
-    fn original_instance_is_gone(self) -> bool {
-        match self {
-            Self::SameInstance | Self::Unavailable => false,
-            Self::DifferentInstance => true,
-            Self::AbsentAtObservation => true,
-            #[cfg(windows)]
-            Self::ExitedInstance => true,
-        }
-    }
-}
-
-#[cfg(any(unix, test))]
-fn all_recorded_processes_gone(
-    daemon: ProcessObservation,
-    workspace: Option<ProcessObservation>,
-    owner: Option<ProcessObservation>,
-    shared: Option<ProcessObservation>,
-    has_shared: bool,
-) -> bool {
-    let gone = |observation: Option<ProcessObservation>| {
-        observation.is_some_and(ProcessObservation::original_instance_is_gone)
-    };
-    daemon.original_instance_is_gone()
-        && gone(workspace)
-        && gone(owner)
-        && (!has_shared || gone(shared))
-}
-
-#[cfg(any(unix, test))]
-#[derive(Debug, PartialEq, Eq)]
-enum MountpointObservation {
-    RecordedDirectory,
-    DifferentDirectory,
-    Unavailable,
-}
-
-#[cfg(any(unix, test))]
 impl LaunchRecord {
     fn observe_mountpoint(
         &self,
@@ -109,22 +70,31 @@ impl LaunchRecord {
         name: &str,
         identity: DirectoryIdentity,
     ) -> MountpointObservation {
-        match astrid_core::platform_fs::observe_private_child_directory(
-            root,
-            self.root_identity,
+        super::restart_identity::observe_mountpoint(
+            &self.root_identity,
             name,
-            identity,
-        ) {
-            Ok(true) => MountpointObservation::RecordedDirectory,
-            Ok(false) => MountpointObservation::DifferentDirectory,
-            Err(_) => MountpointObservation::Unavailable,
-        }
+            &identity,
+            |root_identity: &DirectoryIdentity, name: &str, child: &DirectoryIdentity| {
+                astrid_core::platform_fs::observe_private_child_directory(
+                    root,
+                    *root_identity,
+                    name,
+                    *child,
+                )
+                .ok()
+            },
+        )
+        .0
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn report_native_mounts(&self, canonical_root: &Path, table: &MountTable) -> bool {
-        // Keep all decisions in this pass on the same root and snapshot.
-        // Resolving a path again could enter an intervening provider mount.
+    fn with_clear_mount_snapshot(
+        &self,
+        canonical_root: &Path,
+        table: &MountTable,
+        probe: impl FnOnce(&Self),
+    ) {
+        // Keep every observation in the pass on the same snapshot and root.
         let observe = |name| table.at(&canonical_root.join(name));
         let workspace = observe(WORKSPACE_MOUNTPOINT);
         let owner_home = observe(OWNER_MOUNTPOINT);
@@ -141,28 +111,38 @@ impl LaunchRecord {
             ?fleet_shared,
             "Observed retained projection paths in the native mount table"
         );
-        !subtree_mounted
-            && workspace == MountObservation::Absent
-            && owner_home == MountObservation::Absent
-            && fleet_shared.is_none_or(|status| status == MountObservation::Absent)
+        let _ = super::restart_identity::with_unmounted_projection(
+            Some(subtree_mounted),
+            workspace == MountObservation::Absent,
+            owner_home == MountObservation::Absent,
+            fleet_shared.map(|status| status == MountObservation::Absent),
+            self,
+            probe,
+        );
     }
 
     fn has_original_empty_mountpoints(&self, root: &Path) -> bool {
-        let empty = |name, identity| {
-            astrid_core::platform_fs::observe_empty_private_child_directory(
-                root,
-                self.root_identity,
+        let empty = |name: &str, identity| {
+            super::restart_identity::observe_empty_mountpoint(
+                &self.root_identity,
                 name,
-                identity,
+                &identity,
+                |parent: &DirectoryIdentity, name: &str, child: &DirectoryIdentity| {
+                    astrid_core::platform_fs::observe_empty_private_child_directory(
+                        root, *parent, name, *child,
+                    )
+                    .ok()
+                },
             )
-            .is_ok_and(|empty| empty)
+            .0
         };
-        empty(WORKSPACE_MOUNTPOINT, self.mountpoints.workspace)
-            && empty(OWNER_MOUNTPOINT, self.mountpoints.home)
-            && self
-                .mountpoints
+        super::restart_identity::original_mountpoints_empty(
+            empty(WORKSPACE_MOUNTPOINT, self.mountpoints.workspace),
+            empty(OWNER_MOUNTPOINT, self.mountpoints.home),
+            self.mountpoints
                 .fleet_shared
-                .is_none_or(|identity| empty(SHARED_MOUNTPOINT, identity))
+                .map(|identity| empty(SHARED_MOUNTPOINT, identity)),
+        )
     }
 
     fn root_inventory_matches(&self, root: &Path) -> bool {
@@ -188,12 +168,17 @@ impl LaunchRecord {
         };
         #[cfg(windows)]
         let expected = windows_names.as_slice();
-        astrid_core::platform_fs::observe_private_directory_inventory(
-            root,
-            self.root_identity,
+        super::restart_identity::observe_inventory(
+            &self.root_identity,
             expected,
+            |identity: &DirectoryIdentity, names: &[&str]| {
+                astrid_core::platform_fs::observe_private_directory_inventory(
+                    root, *identity, names,
+                )
+                .ok()
+            },
         )
-        .is_ok_and(|matches| matches)
+        .0
     }
 
     fn observe_parent(&self) -> ProcessObservation {
@@ -203,27 +188,21 @@ impl LaunchRecord {
 
 #[cfg(unix)]
 fn observe_process(pid: u32, expected_start: &str) -> ProcessObservation {
-    match parent_start_identity(pid).as_deref() {
-        Some(start) if start == expected_start => ProcessObservation::SameInstance,
-        Some(_) => ProcessObservation::DifferentInstance,
-        None if super::process_identity::parent_pid_is_absent(pid) => {
-            ProcessObservation::AbsentAtObservation
-        },
-        None => ProcessObservation::Unavailable,
-    }
+    let observed = parent_start_identity(pid);
+    let pid_absent = observed.is_none() && super::process_identity::parent_pid_is_absent(pid);
+    classify_process(expected_start, observed.as_deref(), pid_absent, false)
 }
 
 #[cfg(all(windows, test))]
 fn observe_process(pid: u32, expected_start: &str) -> ProcessObservation {
-    match super::process_identity::parent_start_and_exit(pid) {
-        Some((start, _)) if start != expected_start => ProcessObservation::DifferentInstance,
-        Some((_, true)) => ProcessObservation::ExitedInstance,
-        Some((_, false)) => ProcessObservation::SameInstance,
-        None if super::process_identity::parent_pid_is_absent(pid) => {
-            ProcessObservation::AbsentAtObservation
-        },
-        None => ProcessObservation::Unavailable,
-    }
+    let observed = super::process_identity::parent_start_and_exit(pid);
+    let pid_absent = observed.is_none() && super::process_identity::parent_pid_is_absent(pid);
+    classify_process(
+        expected_start,
+        observed.as_ref().map(|(start, _)| start.as_str()),
+        pid_absent,
+        observed.as_ref().is_some_and(|(_, exited)| *exited),
+    )
 }
 
 pub(super) fn record_launch(
@@ -245,7 +224,6 @@ pub(super) fn record_launch(
     astrid_core::platform_fs::atomic_write_private_file(&root.join(RECORD_NAME), &bytes)
 }
 
-const PROVIDER_RECEIPT_VERSION: u8 = 2;
 #[cfg(any(unix, test))]
 const MAX_PROVIDER_RECEIPT_BYTES: u64 = 4096;
 
@@ -319,17 +297,22 @@ fn decode_provider_receipt(
     bytes: &[u8],
 ) -> io::Result<ProviderReceipt> {
     let receipt: ProviderReceipt = serde_json::from_slice(bytes).map_err(io::Error::other)?;
-    if receipt.version != PROVIDER_RECEIPT_VERSION
-        || receipt.role != role
-        || receipt.projection != record.projection
-        || receipt.root_identity != identity
-        || identity != record.root_identity
-        || receipt.mount_id.is_nil()
-        || receipt.pid <= 1
-        || receipt.start.is_empty()
-        || receipt.start.chars().any(char::is_control)
-        || (role == ProviderRole::Shared && record.mountpoints.fleet_shared.is_none())
-    {
+    let expected_role = (role != ProviderRole::Shared || record.mountpoints.fleet_shared.is_some())
+        .then_some(role as u8);
+    if !matches_provider(
+        &ProviderReceiptFields {
+            version: receipt.version,
+            role: receipt.role as u8,
+            projection: receipt.projection.as_u128(),
+            mount: receipt.mount_id.as_u128(),
+            pid: receipt.pid,
+        },
+        expected_role,
+        record.projection.as_u128(),
+        receipt.root_identity == identity,
+        identity == record.root_identity,
+        !receipt.start.is_empty() && !receipt.start.chars().any(char::is_control),
+    ) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "invalid projection provider receipt identity",
@@ -448,15 +431,23 @@ struct CapturedProviderMount {
 #[cfg(target_os = "linux")]
 impl CapturedProviderMount {
     fn open(path: std::path::PathBuf, expected: std::num::NonZeroU64) -> io::Result<Self> {
-        let file = open_projection_mount(&path)?;
-        let id = astrid_core::platform_fs::linux_mount_id(&file)?;
-        if id != expected {
-            return Err(io::Error::new(
+        let file = super::restart_identity::capture_linux_mount(
+            path.as_path(),
+            expected,
+            open_projection_mount,
+            astrid_core::platform_fs::linux_mount_id,
+        )?
+        .ok_or_else(|| {
+            io::Error::new(
                 io::ErrorKind::InvalidData,
                 "retained projection mount changed",
-            ));
-        }
-        Ok(Self { path, file, id })
+            )
+        })?;
+        Ok(Self {
+            path,
+            file,
+            id: expected,
+        })
     }
 
     fn confirms_snapshot(
@@ -464,9 +455,13 @@ impl CapturedProviderMount {
         mounts: &MountTable,
         lease: astrid_core::storage_provider::StorageMountId,
     ) -> bool {
-        mounts.process_projection_mount_id(&self.path, lease) == Some(self.id)
-            && mounts.mount_has_nonshared_parent(self.id)
-            && astrid_core::platform_fs::linux_mount_id(&self.file).is_ok_and(|id| id == self.id)
+        super::restart_identity::confirms_retained_mount(
+            self.id,
+            mounts.process_projection_mount_id(&self.path, lease),
+            mounts.mount_has_nonshared_parent(self.id),
+            &self.file,
+            astrid_core::platform_fs::linux_mount_id,
+        )
     }
 }
 
@@ -552,10 +547,12 @@ fn report_process_lifetime(
         .then(|| observe_provider(ProviderRole::Shared))
         .flatten();
     let all_processes_gone = all_recorded_processes_gone(
-        daemon,
-        workspace.as_ref().map(|(_, observation)| *observation),
-        owner.as_ref().map(|(_, observation)| *observation),
-        shared.as_ref().map(|(_, observation)| *observation),
+        &daemon,
+        workspace
+            .as_ref()
+            .map(|(_, observation)| observation.clone()),
+        owner.as_ref().map(|(_, observation)| observation.clone()),
+        shared.as_ref().map(|(_, observation)| observation.clone()),
         has_shared,
     );
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -576,6 +573,54 @@ fn report_process_lifetime(
     (daemon, all_processes_gone)
 }
 
+#[cfg(any(unix, test))]
+fn prepare_reclaim(
+    directory: &Path,
+    root: &Path,
+    record: &LaunchRecord,
+    all_processes_gone: bool,
+    #[cfg(any(target_os = "linux", target_os = "macos"))] canonical_directory: &Path,
+    #[cfg(any(target_os = "linux", target_os = "macos"))] mounts: &MountTable,
+) {
+    let original_empty_mountpoints = record.has_original_empty_mountpoints(root);
+    let expected_root_inventory = record.root_inventory_matches(root);
+    tracing::debug!(
+        projection = %record.projection, original_empty_mountpoints, expected_root_inventory,
+        "Inspected original unmounted projection directories"
+    );
+    let Some(result) = super::restart_identity::prepare_reclaim_intent(
+        (directory, record),
+        all_processes_gone,
+        original_empty_mountpoints,
+        expected_root_inventory,
+        |(_, selected): &(&Path, &LaunchRecord)| {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            {
+                reclaim_observation_clear(canonical_directory, mounts, selected.projection)
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            {
+                let _ = selected;
+                true
+            }
+        },
+        |(directory, record)| persist_reclaim(directory, record),
+    ) else {
+        return;
+    };
+    let replay = super::restart_identity::replay_persisted_reclaim(result, |projection| {
+        report_reclaim_intent(
+            directory,
+            projection,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            canonical_directory,
+        );
+    });
+    if let Err(error) = replay {
+        tracing::warn!(%error, projection = %record.projection, "Failed to persist projection reclaim intent");
+    }
+}
+
 /// Inspect surviving launch records while native boot owns the home singleton.
 /// Resource removal requires separate provider and filesystem evidence.
 #[cfg(any(unix, test))]
@@ -591,23 +636,14 @@ pub(crate) fn inspect_previous_launches(run: &Path) -> io::Result<()> {
 }
 
 #[cfg(any(unix, test))]
-fn projection_root_present(directory: &Path) -> io::Result<bool> {
-    // A fresh or stopped home can have no runtime directory yet.
-    // Observe the leaf without following it before inspecting the mount table.
-    astrid_core::platform_fs::verify_no_redirects(directory)?;
-    match std::fs::symlink_metadata(directory) {
-        Ok(_) => Ok(true),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error),
-    }
-}
-
-#[cfg(any(unix, test))]
 fn inspect_projection_root(run: &Path, directory: &Path) -> io::Result<()> {
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let _ = run;
-    if !projection_root_present(directory)? {
-        return Ok(());
+    astrid_core::platform_fs::verify_no_redirects(directory)?;
+    match std::fs::symlink_metadata(directory) {
+        Ok(_) => {},
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let (canonical_directory, mounts) = inspect_mount_table(run)?;
@@ -616,34 +652,33 @@ fn inspect_projection_root(run: &Path, directory: &Path) -> io::Result<()> {
     let mut seen_reclaims = std::collections::HashSet::new();
     for entry in std::fs::read_dir(directory)? {
         let entry = entry?;
-        if let Some(projection) = reclaim_intent::projection_from_reclaim_name(&entry.file_name()) {
+        if observe_reclaim_entry(
+            directory,
+            &entry.file_name(),
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-            if !seen_reclaims.insert(projection) {
-                continue;
-            }
+            &mut seen_reclaims,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            if !reclaim_observation_clear(&canonical_directory, &mounts, projection) {
-                continue;
-            }
-            report_reclaim_intent(
-                directory,
-                projection,
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
-                &canonical_directory,
-            );
-            continue;
-        }
-        if !entry.file_type()?.is_dir() {
+            &canonical_directory,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            &mounts,
+        ) || !entry.file_type()?.is_dir()
+        {
             continue;
         }
         let root = entry.path();
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let canonical_root = canonical_directory.join(entry.file_name());
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if !may_read_launch_record(&mounts, &canonical_root) {
-            report_deferred_record_read(&root);
-            continue;
-        }
+        let result = {
+            let Some(result) = read_retained_record(&mounts, &canonical_root, &root, read_launch)
+            else {
+                report_deferred_record_read(&root);
+                continue;
+            };
+            result
+        };
+        #[cfg(windows)]
+        let result = read_launch(&root);
         if let Some(projection) = reclaim_intent::projection_from_moved_name(&entry.file_name()) {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             let mount_blocked = reclaim_is_mount_blocked(&canonical_directory, &mounts, projection);
@@ -652,7 +687,7 @@ fn inspect_projection_root(run: &Path, directory: &Path) -> io::Result<()> {
             report_retired_root(directory, projection, &root, mount_blocked);
             continue;
         }
-        match read_launch(&root) {
+        match result {
             Ok(record) => {
                 let (daemon, all_processes_gone) = report_process_lifetime(
                     &root,
@@ -662,38 +697,42 @@ fn inspect_projection_root(run: &Path, directory: &Path) -> io::Result<()> {
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
                     &canonical_root,
                 );
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
-                if !record.report_native_mounts(&canonical_root, &mounts) {
-                    continue;
-                }
-                if all_processes_gone {
-                    prepare_reclaim(
-                        directory,
-                        &root,
-                        &record,
-                        #[cfg(any(target_os = "linux", target_os = "macos"))]
-                        &canonical_directory,
-                        #[cfg(any(target_os = "linux", target_os = "macos"))]
-                        &mounts,
+                let probe = |record: &LaunchRecord| {
+                    if all_processes_gone {
+                        prepare_reclaim(
+                            directory,
+                            &root,
+                            record,
+                            all_processes_gone,
+                            #[cfg(any(target_os = "linux", target_os = "macos"))]
+                            &canonical_directory,
+                            #[cfg(any(target_os = "linux", target_os = "macos"))]
+                            &mounts,
+                        );
+                    }
+                    tracing::warn!(
+                        projection = %record.projection,
+                        parent_pid = record.parent_pid,
+                        workspace = ?record.observe_mountpoint(&root, WORKSPACE_MOUNTPOINT, record.mountpoints.workspace),
+                        owner_home = ?record.observe_mountpoint(&root, OWNER_MOUNTPOINT, record.mountpoints.home),
+                        fleet_shared = ?record.mountpoints.fleet_shared.map(|identity| {
+                            record.observe_mountpoint(&root, SHARED_MOUNTPOINT, identity)
+                        }),
+                        parent_observation = ?daemon, all_processes_gone,
+                        "Found a retained process projection launch at startup"
                     );
-                }
-                tracing::warn!(
-                projection = %record.projection,
-                parent_pid = record.parent_pid,
-                workspace = ?record.observe_mountpoint(&root, WORKSPACE_MOUNTPOINT, record.mountpoints.workspace),
-                owner_home = ?record.observe_mountpoint(&root, OWNER_MOUNTPOINT, record.mountpoints.home),
-                fleet_shared = ?record.mountpoints.fleet_shared.map(|identity| {
-                    record.observe_mountpoint(&root, SHARED_MOUNTPOINT, identity)
-                }),
-                parent_observation = ?daemon, all_processes_gone,
-                "Found a retained process projection launch at startup"
-                );
+                };
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                record.with_clear_mount_snapshot(&canonical_root, &mounts, probe);
+                #[cfg(windows)]
+                probe(&record);
             },
             Err(error) => report_unreadable_entry(&root, &error),
         }
     }
     Ok(())
 }
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn inspect_mount_table(run: &Path) -> io::Result<(std::path::PathBuf, MountTable)> {
     let canonical = std::fs::canonicalize(run)?.join("process-storage");
@@ -708,30 +747,33 @@ fn inspect_mount_table(run: &Path) -> io::Result<(std::path::PathBuf, MountTable
 }
 
 #[cfg(any(unix, test))]
-fn prepare_reclaim(
+fn observe_reclaim_entry(
     directory: &Path,
-    root: &Path,
-    record: &LaunchRecord,
+    name: &std::ffi::OsStr,
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    seen_reclaims: &mut std::collections::HashSet<uuid::Uuid>,
     #[cfg(any(target_os = "linux", target_os = "macos"))] canonical_directory: &Path,
     #[cfg(any(target_os = "linux", target_os = "macos"))] mounts: &MountTable,
-) {
-    if !record.has_original_empty_mountpoints(root) || !record.root_inventory_matches(root) {
-        return;
-    }
+) -> bool {
+    let Some(projection) = reclaim_intent::projection_from_reclaim_name(name) else {
+        return false;
+    };
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    if !reclaim_observation_clear(canonical_directory, mounts, record.projection) {
-        return;
+    let _ = super::restart_identity::replay_clear_reclaim(
+        projection,
+        |projection| reclaim_observation_clear(canonical_directory, mounts, projection),
+        |projection| seen_reclaims.insert(projection),
+        |projection| report_reclaim_intent(directory, projection, canonical_directory),
+    );
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        #[cfg(windows)]
+        if !seen_reclaims.insert(projection) {
+            return true;
+        }
+        report_reclaim_intent(directory, projection);
     }
-    if let Err(error) = persist_reclaim(directory, record) {
-        tracing::warn!(%error, projection = %record.projection, "Could not prepare projection reclaim");
-    } else {
-        report_reclaim_intent(
-            directory,
-            record.projection,
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            canonical_directory,
-        );
-    }
+    true
 }
 
 #[cfg(any(unix, test))]
@@ -758,11 +800,20 @@ fn report_reclaim_intent(
 }
 
 #[cfg(any(unix, test))]
-fn persist_reclaim(directory: &Path, record: &LaunchRecord) -> io::Result<()> {
-    reclaim_intent::persist(directory, record)?;
+fn persist_reclaim(directory: &Path, record: &LaunchRecord) -> io::Result<uuid::Uuid> {
     #[cfg(windows)]
-    reclaim_intent::move_original(directory, record)?;
-    Ok(())
+    {
+        super::restart_identity::persist_before_reclaim_move(
+            (directory, record),
+            |&(directory, record): &(&Path, &LaunchRecord)| {
+                reclaim_intent::persist(directory, record)
+            },
+            |(directory, record)| reclaim_intent::move_original(directory, record),
+        )?;
+    }
+    #[cfg(not(windows))]
+    reclaim_intent::persist(directory, record)?;
+    Ok(record.projection)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -771,9 +822,11 @@ fn reclaim_observation_clear(
     mounts: &MountTable,
     projection: uuid::Uuid,
 ) -> bool {
-    mounts.at(&directory.join(reclaim_intent::name(projection))) == MountObservation::Absent
-        && !mounts.has_mount_in_subtree(&directory.join(projection.simple().to_string()))
-        && !mounts.has_mount_in_subtree(&directory.join(reclaim_intent::moved_name(projection)))
+    mounts.reclaim_paths_clear(
+        &directory.join(reclaim_intent::name(projection)),
+        &directory.join(projection.simple().to_string()),
+        &directory.join(reclaim_intent::moved_name(projection)),
+    )
 }
 
 /// A directory entry that is not a retired root and has no readable record is
@@ -794,10 +847,24 @@ fn reclaim_is_mount_blocked(
     mounts: &MountTable,
     projection: uuid::Uuid,
 ) -> bool {
-    mounts.at(canonical_directory) != MountObservation::Absent
-        || !reclaim_observation_clear(canonical_directory, mounts, projection)
-        || mounts.at(&canonical_directory.join(reclaim_intent::drained_name(projection)))
-            != MountObservation::Absent
+    let (parent, projection, checkpoint) =
+        reclaim_mount_boundary(canonical_directory, mounts, projection);
+    !super::restart_identity::reclaim_mutation_boundary_clear(parent, projection, checkpoint)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn reclaim_mount_boundary(
+    directory: &Path,
+    mounts: &MountTable,
+    projection: uuid::Uuid,
+) -> (bool, bool, bool) {
+    mounts.reclaim_mount_boundary(
+        directory,
+        &directory.join(reclaim_intent::name(projection)),
+        &directory.join(projection.simple().to_string()),
+        &directory.join(reclaim_intent::moved_name(projection)),
+        &directory.join(reclaim_intent::drained_name(projection)),
+    )
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -842,9 +909,18 @@ fn report_retired_root(directory: &Path, projection: uuid::Uuid, root: &Path, mo
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn may_read_launch_record(mounts: &MountTable, canonical_root: &Path) -> bool {
-    mounts.at(canonical_root) == MountObservation::Absent
-        && mounts.at(&canonical_root.join(RECORD_NAME)) == MountObservation::Absent
+fn read_retained_record<T>(
+    mounts: &MountTable,
+    canonical_root: &Path,
+    root: &Path,
+    read: impl FnOnce(&Path) -> T,
+) -> Option<T> {
+    super::restart_identity::read_unmounted_record(
+        mounts.at(canonical_root) == MountObservation::Absent,
+        mounts.at(&canonical_root.join(RECORD_NAME)) == MountObservation::Absent,
+        root,
+        read,
+    )
 }
 
 fn read_launch(root: &Path) -> io::Result<LaunchRecord> {
@@ -882,14 +958,21 @@ fn read_launch_bytes_at(
             MAX_RECORD_BYTES,
         )?;
     let record: LaunchRecord = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-    if record.version != RECORD_VERSION
-        || record.projection != projection
-        || record.root_identity != root_identity
-        || astrid_core::platform_fs::private_directory_identity(root)? != root_identity
-        || record.parent_pid <= 1
-        || record.parent_start.is_empty()
-        || record.parent_start.chars().any(char::is_control)
-    {
+    let record_matches = super::restart_identity::matches(
+        record.version,
+        record.projection.as_u128(),
+        projection.as_u128(),
+        record.parent_pid,
+        !record.parent_start.is_empty() && !record.parent_start.chars().any(char::is_control),
+        record.root_identity == root_identity,
+    );
+    if !super::restart_identity::confirm_directory(
+        record_matches,
+        &root_identity,
+        |held: &astrid_core::platform_fs::DirectoryIdentity| -> io::Result<bool> {
+            Ok(astrid_core::platform_fs::private_directory_identity(root)? == *held)
+        },
+    )? {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "projection launch record identity mismatch",
@@ -898,10 +981,9 @@ fn read_launch_bytes_at(
     Ok((record, bytes))
 }
 
-#[cfg(test)]
-#[path = "restart_record/tests.rs"]
-mod tests;
-
 #[cfg(all(test, unix))]
 #[path = "restart_record/startup_recovery_tests.rs"]
 mod startup_recovery_tests;
+#[cfg(test)]
+#[path = "restart_record/tests.rs"]
+mod tests;

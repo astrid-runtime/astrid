@@ -1,13 +1,15 @@
 use std::sync::Arc;
 
 use astrid_capsule::capsule::CapsuleId;
-use astrid_core::principal::PrincipalId;
+use astrid_core::{PrincipalId, PrincipalUid};
 use astrid_events::kernel_api::{AdminResponseBody, EnvEntry, EnvStorageScope, EnvValueKind};
 
-use crate::Kernel;
+use crate::{Kernel, kernel_router::AuthorizedRequest};
 
 const MAX_ENV_VALUE_BYTES: usize = 1 << 20;
 const MAX_SECRET_VALUE_BYTES: usize = 64 * 1024;
+
+mod refresh_ticket;
 
 #[cfg(test)]
 mod tests;
@@ -28,17 +30,48 @@ pub(super) fn validate_env_request(
     Ok(())
 }
 
-pub(super) fn env_scope(
-    kernel: &Arc<crate::Kernel>,
+fn target_owner(
+    kernel: &Kernel,
+    authorization: Option<&AuthorizedRequest>,
     principal: &PrincipalId,
+) -> Result<PrincipalUid, String> {
+    let expected = match authorization {
+        Some(authorization) => {
+            if let Some(caller_uid) = authorization.expected_uid {
+                kernel
+                    .principal_directory
+                    .bound_uid(&authorization.principal, Some(caller_uid))
+                    .map_err(|error| format!("environment caller changed: {error}"))?;
+            }
+            let (alias, uid) = authorization
+                .effect_target
+                .as_ref()
+                .ok_or_else(|| "environment authorization has no target".to_owned())?;
+            Some(
+                super::super::super::caller_uid::target(
+                    principal,
+                    alias,
+                    *uid,
+                    |requested, captured| requested == captured,
+                )
+                .ok_or_else(|| "environment authorization names a different target".to_owned())?,
+            )
+        },
+        None => None,
+    };
+    kernel
+        .principal_directory
+        .bound_uid(principal, expected)
+        .map_err(|error| format!("resolve principal durable UID: {error}"))
+}
+
+fn env_scope(
+    kernel: &Arc<crate::Kernel>,
+    principal_uid: PrincipalUid,
     capsule: &str,
     kind: EnvValueKind,
     scope: EnvStorageScope,
 ) -> Result<astrid_storage::ScopedKvStore, String> {
-    let principal_uid = kernel
-        .principal_directory
-        .uid_for(principal)
-        .map_err(|error| format!("resolve principal durable UID: {error}"))?;
     let namespace = match (kind, scope) {
         (EnvValueKind::Text, EnvStorageScope::Agent) => {
             astrid_storage::env::principal_capsule_namespace(principal_uid, capsule)
@@ -79,19 +112,18 @@ async fn reload_after_env_change(
     kernel: &Arc<Kernel>,
     principal: &PrincipalId,
     capsule: &str,
+    uid: PrincipalUid,
 ) -> Result<(), String> {
     let id = CapsuleId::new(capsule.to_owned())
         .map_err(|error| format!("invalid capsule id: {error}"))?;
-    match kernel.reload_one_capsule_if_present(&id, principal).await {
-        Ok(true) => Ok(()),
-        Ok(false) => {
-            tracing::debug!(
-                %principal,
-                capsule = %id,
-                "environment changed before capsule was loaded; next load will use the new value"
-            );
-            Ok(())
-        },
+    match kernel
+        .reload_if_present_for_owner(&id, principal, Some(uid))
+        .await
+    {
+        Ok(
+            crate::capsule_restart::ReloadDisposition::Ready
+            | crate::capsule_restart::ReloadDisposition::Absent,
+        ) => Ok(()),
         Err(error) => Err(format!(
             "reload of capsule '{id}' for principal '{principal}' failed: {error:#}"
         )),
@@ -112,14 +144,19 @@ fn validate_env_value(kind: EnvValueKind, value: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) async fn env_set(kernel: &Arc<Kernel>, request: EnvSetRequest) -> AdminResponseBody {
-    env_set_with_refresh(kernel, request, reload_after_env_change).await
+pub(super) async fn env_set(
+    kernel: &Arc<Kernel>,
+    authorization: Option<&AuthorizedRequest>,
+    request: EnvSetRequest,
+) -> AdminResponseBody {
+    env_set_with_refresh(kernel, authorization, request, reload_after_env_change).await
 }
 
 async fn env_set_with_refresh(
     kernel: &Arc<Kernel>,
+    authorization: Option<&AuthorizedRequest>,
     request: EnvSetRequest,
-    refresh: impl AsyncFnOnce(&Arc<Kernel>, &PrincipalId, &str) -> Result<(), String>,
+    refresh: impl AsyncFnOnce(&Arc<Kernel>, &PrincipalId, &str, PrincipalUid) -> Result<(), String>,
 ) -> AdminResponseBody {
     if let Err(error) = validate_env_request(&request.capsule, &request.key, request.kind) {
         return AdminResponseBody::Error(error);
@@ -131,7 +168,6 @@ async fn env_set_with_refresh(
         Ok(id) => id,
         Err(error) => return AdminResponseBody::Error(error.to_string()),
     };
-    let refresh_key = (request.principal.clone(), capsule);
     // Queue ordinary writers before probing the install fence so concurrent
     // defaults do not mistake one another for an unresolved install.
     let write_guard = kernel.admin_write_lock.lock().await;
@@ -147,7 +183,12 @@ async fn env_set_with_refresh(
     } else {
         None
     };
-    let ticket = match persist_env_value(kernel, &request).await {
+    let uid = match target_owner(kernel, authorization, &request.principal) {
+        Ok(uid) => uid,
+        Err(error) => return AdminResponseBody::Error(error),
+    };
+    let refresh_key = (uid, capsule);
+    let ticket = match persist_env_value(kernel, uid, &request).await {
         Ok(true) => {
             let ticket = Arc::new(());
             kernel
@@ -166,20 +207,35 @@ async fn env_set_with_refresh(
     drop(install_guard);
     drop(write_guard);
     if let Some(ticket) = ticket {
-        if let Err(error) = refresh(kernel, &request.principal, &request.capsule).await {
+        let result = refresh(kernel, &request.principal, &request.capsule, uid).await;
+        if let Err(error) = finish_refresh(kernel, &refresh_key, &ticket, result) {
             return AdminResponseBody::Error(error);
         }
-        kernel
-            .env_refresh_pending
-            .remove_if(&refresh_key, |_, current| Arc::ptr_eq(current, &ticket));
     }
     env_write_success(request.only_if_absent)
 }
 
+fn finish_refresh(
+    kernel: &Kernel,
+    key: &(PrincipalUid, CapsuleId),
+    ticket: &Arc<()>,
+    result: Result<(), String>,
+) -> Result<(), String> {
+    refresh_ticket::finish(key, ticket, result, |key, ticket| {
+        kernel
+            .env_refresh_pending
+            .remove_if(key, |_, current| Arc::ptr_eq(current, ticket));
+    })
+}
+
 /// Called under the admin lock and (for defaults) the install fence.
-async fn persist_env_value(kernel: &Arc<Kernel>, request: &EnvSetRequest) -> Result<bool, String> {
+async fn persist_env_value(
+    kernel: &Arc<Kernel>,
+    uid: PrincipalUid,
+    request: &EnvSetRequest,
+) -> Result<bool, String> {
     let EnvSetRequest {
-        principal,
+        principal: _,
         capsule,
         key,
         value,
@@ -188,10 +244,10 @@ async fn persist_env_value(kernel: &Arc<Kernel>, request: &EnvSetRequest) -> Res
         append,
         only_if_absent,
     } = request;
-    if *only_if_absent && has_effective_value(kernel, principal, capsule, key, *kind).await? {
+    if *only_if_absent && has_effective_value(kernel, uid, capsule, key, *kind).await? {
         return Ok(false);
     }
-    let scope_store = env_scope(kernel, principal, capsule, *kind, *scope)?;
+    let scope_store = env_scope(kernel, uid, capsule, *kind, *scope)?;
     match kind {
         _ if *only_if_absent => {
             let storage_key = match kind {
@@ -237,6 +293,7 @@ fn env_write_success(only_if_absent: bool) -> AdminResponseBody {
 /// Defaults always target the principal overlay and never replace shared state.
 pub(super) async fn env_set_default(
     kernel: &Arc<Kernel>,
+    authorization: Option<&AuthorizedRequest>,
     principal: PrincipalId,
     capsule: String,
     key: String,
@@ -245,6 +302,7 @@ pub(super) async fn env_set_default(
 ) -> AdminResponseBody {
     env_set(
         kernel,
+        authorization,
         EnvSetRequest {
             principal,
             capsule,
@@ -261,13 +319,13 @@ pub(super) async fn env_set_default(
 
 async fn has_effective_value(
     kernel: &Arc<Kernel>,
-    principal: &PrincipalId,
+    uid: PrincipalUid,
     capsule: &str,
     key: &str,
     kind: EnvValueKind,
 ) -> Result<bool, String> {
     for scope in [EnvStorageScope::Agent, EnvStorageScope::Shared] {
-        let store = env_scope(kernel, principal, capsule, kind, scope)?;
+        let store = env_scope(kernel, uid, capsule, kind, scope)?;
         let value = match kind {
             EnvValueKind::Text => astrid_storage::env::get_env(&store, key).await,
             EnvValueKind::Secret => astrid_storage::env::get_secret(&store, key).await,
@@ -282,6 +340,7 @@ async fn has_effective_value(
 
 pub(super) async fn env_delete(
     kernel: &Arc<Kernel>,
+    authorization: Option<&AuthorizedRequest>,
     principal: PrincipalId,
     capsule: String,
     key: String,
@@ -292,7 +351,11 @@ pub(super) async fn env_delete(
         return AdminResponseBody::Error(error);
     }
     let write_guard = kernel.admin_write_lock.lock().await;
-    let scope_store = match env_scope(kernel, &principal, &capsule, kind, scope) {
+    let uid = match target_owner(kernel, authorization, &principal) {
+        Ok(uid) => uid,
+        Err(error) => return AdminResponseBody::Error(error),
+    };
+    let scope_store = match env_scope(kernel, uid, &capsule, kind, scope) {
         Ok(store) => store,
         Err(error) => return AdminResponseBody::Error(error),
     };
@@ -314,28 +377,29 @@ pub(super) async fn env_delete(
         Ok(id) => id,
         Err(error) => return AdminResponseBody::Error(error.to_string()),
     };
-    let refresh_key = (principal.clone(), id);
+    let refresh_key = (uid, id);
     let ticket = Arc::new(());
     kernel
         .env_refresh_pending
         .insert(refresh_key.clone(), Arc::clone(&ticket));
     drop(write_guard);
-    match reload_after_env_change(kernel, &principal, &capsule).await {
-        Ok(()) => {
-            kernel
-                .env_refresh_pending
-                .remove_if(&refresh_key, |_, current| Arc::ptr_eq(current, &ticket));
-            AdminResponseBody::Success(serde_json::json!({"deleted": deleted}))
-        },
+    let result = reload_after_env_change(kernel, &principal, &capsule, uid).await;
+    match finish_refresh(kernel, &refresh_key, &ticket, result) {
+        Ok(()) => AdminResponseBody::Success(serde_json::json!({"deleted": deleted})),
         Err(error) => AdminResponseBody::Error(error),
     }
 }
 
 pub(super) async fn env_list(
     kernel: &Arc<Kernel>,
+    authorization: Option<&AuthorizedRequest>,
     principal: PrincipalId,
     capsule_filter: Option<String>,
 ) -> AdminResponseBody {
+    let uid = match target_owner(kernel, authorization, &principal) {
+        Ok(uid) => uid,
+        Err(error) => return AdminResponseBody::Error(error),
+    };
     let list_all = capsule_filter.is_none();
     let mut capsules = if let Some(capsule) = capsule_filter {
         if let Err(error) = astrid_capsule::capsule::CapsuleId::new(capsule.clone()) {
@@ -361,11 +425,10 @@ pub(super) async fn env_list(
     let mut entries = Vec::<EnvEntry>::new();
     for capsule in capsules {
         for scope in [EnvStorageScope::Agent, EnvStorageScope::Shared] {
-            let text_scope =
-                match env_scope(kernel, &principal, &capsule, EnvValueKind::Text, scope) {
-                    Ok(scope) => scope,
-                    Err(error) => return AdminResponseBody::Error(error),
-                };
+            let text_scope = match env_scope(kernel, uid, &capsule, EnvValueKind::Text, scope) {
+                Ok(scope) => scope,
+                Err(error) => return AdminResponseBody::Error(error),
+            };
             match astrid_storage::env::read_env(&text_scope).await {
                 Ok(values) => entries.extend(values.into_keys().map(|key| EnvEntry {
                     capsule: capsule.clone(),
@@ -375,11 +438,10 @@ pub(super) async fn env_list(
                 })),
                 Err(error) => return AdminResponseBody::Error(error.to_string()),
             }
-            let secret_scope =
-                match env_scope(kernel, &principal, &capsule, EnvValueKind::Secret, scope) {
-                    Ok(scope) => scope,
-                    Err(error) => return AdminResponseBody::Error(error),
-                };
+            let secret_scope = match env_scope(kernel, uid, &capsule, EnvValueKind::Secret, scope) {
+                Ok(scope) => scope,
+                Err(error) => return AdminResponseBody::Error(error),
+            };
             match astrid_storage::env::list_secret_keys(&secret_scope).await {
                 Ok(keys) => entries.extend(keys.into_iter().map(|key| EnvEntry {
                     capsule: capsule.clone(),
@@ -398,5 +460,14 @@ pub(super) async fn env_list(
             .then_with(|| a.kind.cmp(&b.kind))
             .then_with(|| a.scope.cmp(&b.scope))
     });
+    if let Err(error) = target_owner(kernel, authorization, &principal).and_then(|observed| {
+        if observed == uid {
+            Ok(())
+        } else {
+            Err("environment target changed during listing".to_owned())
+        }
+    }) {
+        return AdminResponseBody::Error(error);
+    }
     AdminResponseBody::EnvList(entries)
 }

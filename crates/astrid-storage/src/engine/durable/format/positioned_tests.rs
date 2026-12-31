@@ -31,6 +31,71 @@ fn shared_checksum_initial_state_preserves_frozen_frame_bytes() {
     }
 }
 
+#[test]
+fn prepared_frame_payload_keeps_its_allocation_and_validates_the_checksum() {
+    let mut source = ObservedSource::new();
+    let payload = [0x41; 23];
+    let location = append_frame(&mut source, ARENA_MAGIC, &payload).unwrap();
+    let buffer = vec![0_u8; 80];
+    let allocation = buffer.as_ptr();
+    let decode = |header: &[u8; 52]| {
+        super::super::arena_frame::positioned_header(header, ARENA_MAGIC, FRAME_VERSION, 1024)
+            .map_err(|_| ())
+    };
+    let validate = |header, bytes: &[u8]| {
+        super::super::arena_frame::check_payload(header, ARENA_MAGIC, bytes, frame_checksum)
+            .map_err(|_| ())
+    };
+    let (actual, checksum) =
+        positional_read::frame_into(&source, location.offset, buffer, decode, validate)
+            .ok()
+            .unwrap();
+    assert_eq!(actual, payload);
+    assert_eq!(actual.as_ptr(), allocation);
+    assert_eq!(checksum, location.checksum);
+}
+
+#[test]
+fn prepared_span_reuses_the_full_buffer_across_different_read_sizes() {
+    let mut source = ObservedSource::new();
+    let payload: Vec<u8> = (0_u8..64).collect();
+    source.write_all(&payload).unwrap();
+    source.short_limit = 3;
+    let mut scratch = vec![0xa5; payload.len()];
+    let allocation = scratch.as_ptr();
+    for (offset, size) in [(11_u64, 7_u64), (2, 40), (64, 0)] {
+        let captured =
+            positional_read::with_span_using(&source, offset, size, &mut scratch, |bytes, base| {
+                Ok::<_, ()>((base, bytes.to_vec()))
+            })
+            .ok()
+            .unwrap();
+        assert_eq!(captured.0, offset);
+        let start = usize::try_from(offset).unwrap();
+        let end = start + usize::try_from(size).unwrap();
+        assert_eq!(captured.1, payload[start..end]);
+        assert_eq!(scratch.len(), payload.len());
+        assert_eq!(scratch.as_ptr(), allocation);
+    }
+}
+
+#[test]
+fn prepared_span_grows_a_short_buffer_and_preserves_read_errors() {
+    let mut source = ObservedSource::new();
+    source.write_all(&[0x37; 32]).unwrap();
+    let mut scratch = vec![0_u8; 2];
+    let result = positional_read::with_span_using(&source, 4, 20, &mut scratch, |bytes, _| {
+        Ok::<_, ()>(bytes.to_vec())
+    });
+    assert_eq!(result.ok().unwrap(), [0x37; 20]);
+    assert_eq!(scratch.len(), 20);
+    source.unreadable = Some(4..24);
+    let result =
+        positional_read::with_span_using(&source, 4, 20, &mut scratch, |_, _| Ok::<_, ()>(()));
+    assert!(matches!(result, Err(positional_read::SpanError::Read(_))));
+    assert_eq!(scratch.len(), 20);
+}
+
 pub(super) struct ObservedSource {
     pub(super) file: File,
     pub(super) reads: RefCell<Vec<(u64, usize)>>,
@@ -311,6 +376,161 @@ fn malformed_frames_and_limits_fail_closed() {
             ..
         })
     ));
+}
+
+#[test]
+fn coalesced_read_checks_overflow_only_after_confirming_adjacency() {
+    use crate::engine::durable::tests::TestIdentity;
+    let source = ObservedSource::new();
+    let id = ObjectId::new([0x51; 32]);
+    let first = ArenaLocation {
+        offset: 0,
+        payload_len: 0,
+        checksum: [0; 32],
+    };
+    let read = |offset| {
+        let later = ArenaLocation {
+            offset,
+            payload_len: u64::MAX,
+            ..first
+        };
+        visit_indexed_objects(
+            &source,
+            &[(id, later), (id, first)],
+            FRAME_HEADER_LEN,
+            &TestIdentity,
+            RecoveryLimits::process_addressable(),
+            |_, _, _, _| panic!("empty arena cannot deliver a record"),
+        )
+    };
+    assert!(matches!(
+        read(FRAME_HEADER_LEN),
+        Err(DurableError::EncodingOverflow)
+    ));
+    assert!(source.reads.borrow().is_empty());
+    assert!(read(FRAME_HEADER_LEN + 1).is_err());
+    assert_eq!(*source.reads.borrow(), vec![(0, FRAME_HEADER_LEN_USIZE)]);
+}
+
+#[test]
+fn coalesced_delivery_preserves_order_and_stops_at_the_first_failure() {
+    use crate::engine::durable::tests::{TEST_IDENTITY_SCHEME, TestIdentity};
+    use crate::storage_model::ObjectIdentity;
+
+    let mut source = ObservedSource::new();
+    let mut frames = Vec::new();
+    for byte in 0..3 {
+        let record = ObjectRecord::new(
+            ObjectKind::Chunk,
+            ObjectFormatVersion::V1,
+            vec![byte],
+            Vec::new(),
+            1,
+            ObjectClass::Data,
+        )
+        .unwrap();
+        let id = TestIdentity.identify(&record);
+        let payload = encode_object_frame(TEST_IDENTITY_SCHEME, id, &record).unwrap();
+        let location = append_frame(&mut source, ARENA_MAGIC, &payload).unwrap();
+        frames.push((id, location, record, payload));
+    }
+    let requests: Vec<_> = frames
+        .iter()
+        .rev()
+        .map(|(id, loc, _, _)| (*id, *loc))
+        .collect();
+    let visit = |rows: &[(ObjectId, ArenaLocation)], reject_at: Option<usize>, target| {
+        let mut seen = Vec::new();
+        let outcome = visit_indexed_objects(
+            &source,
+            rows,
+            target,
+            &TestIdentity,
+            RecoveryLimits::process_addressable(),
+            |id, loc, record, payload| {
+                seen.push((id, loc, record, payload.to_vec()));
+                if reject_at == Some(seen.len()) {
+                    return Err(DurableError::EncodingOverflow);
+                }
+                Ok(())
+            },
+        );
+        (outcome, seen)
+    };
+    let (outcome, seen) = visit(&requests, None, u64::MAX);
+    outcome.unwrap();
+    assert_eq!(seen, frames);
+    let duplicates = [requests[0], requests[2], requests[0], requests[1]];
+    source.reads.borrow_mut().clear();
+    let (outcome, seen) = visit(&duplicates, None, u64::MAX);
+    outcome.unwrap();
+    let mut expected = frames.clone();
+    expected.push(frames[2].clone());
+    assert_eq!(seen, expected);
+    let last = &frames[2];
+    let frame_len = FRAME_HEADER_LEN_USIZE.saturating_add(last.3.len());
+    let batch_len = frames
+        .iter()
+        .map(|(_, _, _, payload)| FRAME_HEADER_LEN_USIZE.saturating_add(payload.len()))
+        .sum();
+    assert_eq!(
+        *source.reads.borrow(),
+        vec![(frames[0].1.offset, batch_len), (last.1.offset, frame_len)]
+    );
+
+    let (outcome, seen) = visit(&requests, Some(2), u64::MAX);
+    assert!(matches!(outcome, Err(DurableError::EncodingOverflow)));
+    assert_eq!(seen, frames[..2]);
+    source.reads.borrow_mut().clear();
+    let (outcome, seen) = visit(&requests, Some(2), 0);
+    assert!(matches!(outcome, Err(DurableError::EncodingOverflow)));
+    assert_eq!(seen, frames[..2]);
+    let reads: Vec<_> = frames[..2]
+        .iter()
+        .map(|(_, loc, _, payload)| {
+            (
+                loc.offset,
+                FRAME_HEADER_LEN_USIZE.saturating_add(payload.len()),
+            )
+        })
+        .collect();
+    assert_eq!(*source.reads.borrow(), reads);
+    let mut wrong_identity = requests;
+    wrong_identity[1].0 = frames[0].0;
+    let (outcome, seen) = visit(&wrong_identity, None, u64::MAX);
+    assert!(outcome.is_err());
+    assert_eq!(seen, frames[..1]);
+}
+
+#[test]
+fn partial_coalesced_read_propagates_io_error_before_delivery() {
+    use crate::engine::durable::tests::TestIdentity;
+    let mut source = ObservedSource::new();
+    source.write_all(&[0; 7]).unwrap();
+    let row = (
+        ObjectId::new([0x51; 32]),
+        ArenaLocation {
+            offset: 0,
+            payload_len: 4,
+            checksum: [0; 32],
+        },
+    );
+    source.short_limit = 7;
+    source.unreadable = Some(7..8);
+    source.error_kind = io::ErrorKind::PermissionDenied;
+    let failure = visit_indexed_objects(
+        &source,
+        &[row],
+        u64::MAX,
+        &TestIdentity,
+        RecoveryLimits::process_addressable(),
+        |_, _, _, _| panic!("a partially filled span cannot deliver its first object"),
+    );
+    assert!(
+        matches!(failure, Err(DurableError::Io { source, .. }) if source.kind() == io::ErrorKind::PermissionDenied)
+    );
+    assert_eq!(source.reads.borrow().len(), 2);
+    assert_eq!(source.reads.borrow()[1].0, 7);
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! Manager-owned tool and registration views.
 
 use super::ServerManager;
-use crate::capabilities::ConnectionIdentity;
+use crate::capabilities::{ConnectionIdentity, ToolRefresh};
 use crate::error::{McpError, McpResult};
 use crate::types::ToolDefinition;
 
@@ -31,15 +31,26 @@ impl ServerManager {
                 name: name.to_string(),
             })?;
 
-        server.tools = tools;
-
-        Ok(())
+        server
+            .registration
+            .while_live(tools, |tools| server.tools = tools)
+            .map_err(|_| McpError::ServerNotRunning {
+                name: name.to_string(),
+            })
     }
 
     /// Get all tools from all running servers.
     pub async fn all_tools(&self) -> Vec<ToolDefinition> {
         let running = self.running.read().await;
-        running.values().flat_map(|s| s.tools.clone()).collect()
+        running
+            .values()
+            .flat_map(|server| {
+                server
+                    .registration
+                    .while_live((), |()| server.tools.clone())
+                    .unwrap_or_default()
+            })
+            .collect()
     }
 
     /// Apply a peer notification only to the installed session that issued it.
@@ -53,23 +64,63 @@ impl ServerManager {
         let Some(server) = running.get_mut(name) else {
             return false;
         };
-        let Some(service) = server.service.as_ref() else {
-            return false;
-        };
-        if service.is_closed() || !service.service().connection().matches(connection) {
-            return false;
-        }
-        server.tools = tools;
-        true
+        server
+            .registration
+            .while_live(tools, |tools| {
+                let installed = installed_connection(server.service.as_ref());
+                super::catalog_update::publish(
+                    installed,
+                    connection,
+                    &mut server.tools,
+                    tools,
+                    ConnectionIdentity::matches,
+                )
+            })
+            .unwrap_or(false)
+    }
+
+    /// Admit catalog discovery only for the installed, live origin.
+    pub(crate) async fn begin_tool_refresh<'a>(
+        &self,
+        name: &str,
+        origin: &'a ConnectionIdentity,
+    ) -> Option<ToolRefresh<'a>> {
+        let running = self.running.read().await;
+        let server = running.get(name)?;
+        server
+            .registration
+            .while_live((), |()| {
+                super::catalog_update::origin_matches(
+                    installed_connection(server.service.as_ref()),
+                    origin,
+                    ConnectionIdentity::matches,
+                )
+                .then(|| origin.offer_refresh())
+                .flatten()
+            })
+            .ok()
+            .flatten()
     }
 
     pub(crate) async fn find_tool(&self, server: &str, tool: &str) -> Option<ToolDefinition> {
         let running = self.running.read().await;
-        running
-            .get(server)?
-            .tools
-            .iter()
-            .find(|entry| entry.server == server && entry.name == tool)
-            .cloned()
+        let installed = running.get(server)?;
+        installed
+            .registration
+            .while_live((), |()| {
+                installed
+                    .tools
+                    .iter()
+                    .find(|entry| entry.server == server && entry.name == tool)
+                    .cloned()
+            })
+            .ok()
+            .flatten()
     }
+}
+
+fn installed_connection(service: Option<&super::McpService>) -> Option<&ConnectionIdentity> {
+    service
+        .filter(|service| !service.is_closed())
+        .map(|service| service.service().connection())
 }

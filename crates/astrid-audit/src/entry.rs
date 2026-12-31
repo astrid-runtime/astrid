@@ -15,10 +15,16 @@ use crate::host_call::HostCallSummary;
 
 mod coverage;
 mod describe;
+pub(crate) mod http_binding;
+mod http_exchange;
 #[cfg(test)]
 mod tests;
 
 pub use coverage::{CapsuleActor, ProviderRequestId};
+pub use http_binding::{
+    response_attribution as http_response_attribution,
+    select_response_identity as http_response_identity,
+};
 
 /// A single audit log entry.
 #[derive(Debug, Clone, Serialize, Deserialize)]

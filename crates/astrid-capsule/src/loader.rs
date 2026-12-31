@@ -42,6 +42,9 @@ pub struct CapsuleLoader {
     native_log_root: Option<Arc<crate::engine::wasm::NativeLogRoot>>,
     defer_background_activation: bool,
     runtime_id: Option<crate::registry::RuntimeId>,
+    package_origin: Option<Arc<crate::capsule::RuntimePackageOrigin>>,
+    #[cfg(target_os = "linux")]
+    native_package: Option<Arc<crate::engine::mcp::NativePackageEntries>>,
 }
 
 impl CapsuleLoader {
@@ -76,6 +79,9 @@ impl CapsuleLoader {
             native_log_root: None,
             defer_background_activation: false,
             runtime_id: None,
+            package_origin: None,
+            #[cfg(target_os = "linux")]
+            native_package: None,
         }
     }
 
@@ -83,6 +89,16 @@ impl CapsuleLoader {
     #[must_use]
     pub fn with_runtime_id(mut self, runtime_id: crate::registry::RuntimeId) -> Self {
         self.runtime_id = Some(runtime_id);
+        self
+    }
+
+    /// Retain the durable origin selected by the host for this runtime.
+    #[must_use]
+    pub fn with_package_origin(
+        mut self,
+        origin: Option<Arc<crate::capsule::RuntimePackageOrigin>>,
+    ) -> Self {
+        self.package_origin = origin;
         self
     }
 
@@ -117,6 +133,17 @@ impl CapsuleLoader {
         self
     }
 
+    /// Bind native command selection to the authenticated archive inventory.
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub fn with_native_package_entries(
+        mut self,
+        package: Option<Arc<crate::engine::mcp::NativePackageEntries>>,
+    ) -> Self {
+        self.native_package = package;
+        self
+    }
+
     /// Parse a `CapsuleManifest` and build a unified `CompositeCapsule`.
     ///
     /// This method is the "router" of the Manifest-First architecture. It inspects
@@ -132,7 +159,8 @@ impl CapsuleLoader {
         capsule_dir: PathBuf,
     ) -> CapsuleResult<Box<dyn Capsule>> {
         let manifest = Arc::new(manifest);
-        let mut composite = CompositeCapsule::new(Arc::clone(&manifest))?;
+        let mut composite =
+            CompositeCapsule::new(Arc::clone(&manifest), self.defer_background_activation)?;
 
         // 1. WASM Component Engine
         if !manifest.components.is_empty() {
@@ -158,15 +186,16 @@ impl CapsuleLoader {
             // If server.server_type == "stdio", then the user is explicitly requesting
             // a host process breakout.
             if server.server_type.as_deref() == Some("stdio") {
-                composite.add_engine(Box::new(
-                    crate::engine::McpHostEngine::new_shared(
-                        Arc::clone(&manifest),
-                        server.clone(),
-                        capsule_dir.clone(),
-                        self.mcp_client.clone(),
-                    )
-                    .with_runtime_id(self.runtime_id.clone()),
-                ));
+                let engine = crate::engine::McpHostEngine::new_shared(
+                    Arc::clone(&manifest),
+                    server.clone(),
+                    capsule_dir.clone(),
+                    self.mcp_client.clone(),
+                )
+                .with_runtime_id(self.runtime_id.clone());
+                #[cfg(target_os = "linux")]
+                let engine = engine.with_native_package_entries(self.native_package.clone());
+                composite.add_engine(Box::new(engine));
             }
         }
         // 3. Static Context Engine
@@ -175,6 +204,7 @@ impl CapsuleLoader {
         composite.add_engine(Box::new(crate::engine::StaticEngine));
 
         composite.set_source_dir(capsule_dir);
+        composite.set_package_origin(self.package_origin.clone());
 
         Ok(Box::new(composite))
     }

@@ -1,0 +1,962 @@
+//! Bind cold mount header capture to the retained projection record.
+use vstd::prelude::*;
+use crate::hosted_mount_checkpoint_path::{prove_retained_slot_path, retained_slot_path};
+
+verus! {
+pub(super) struct ColdMountHeader {
+    pub(super) root: crate::RootState,
+    pub(super) component: crate::ObjectId,
+    pub(super) tree: Option<crate::ObjectId>,
+    pub(super) boundary: Option<Option<crate::ObjectId>>,
+    pub(super) overlay: crate::overlay::OverlayMap,
+}
+
+pub(super) open spec fn retained_projection_read<Check>(
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>, version: crate::ObjectFormatVersion, check: Check,
+    address: crate::ObjectId, head: crate::delta_chain::Head,
+) -> bool
+    where Check: Fn(&[u8]) -> Option<()> + Copy,
+{
+    recovered.records@.contains_key(address)
+        && exists|record: crate::ObjectRecord| #[trigger] crate::projection_record::valid(
+            &record,version,crate::projection_record::ROOT_LABEL,check,Ok(head))
+            && record.same_contents(&recovered.records@[address])
+}
+
+pub(super) open spec fn retained_projection_chain<Check>(
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>, version: crate::ObjectFormatVersion, check: Check,
+    chain: crate::delta_chain::Chain, end: Option<crate::ObjectId>,
+) -> bool
+    where Check: Fn(&[u8]) -> Option<()> + Copy,
+{
+    &&& (forall|i: int| 0 <= i < chain.newest_first@.len() ==> {
+        let row = #[trigger] chain.newest_first@[i];
+        let previous = if i + 1 < chain.newest_first@.len() {
+            Some(chain.newest_first@[i + 1].object)
+        } else { end };
+        retained_projection_read(recovered, version, check, row.object,
+            crate::delta_chain::Head::Delta {
+                previous, depth: row.depth, delta_bytes: row.delta_bytes,
+                mutations: row.mutations, totals: row.totals,
+            })
+    })
+    &&& match end {
+        Some(address) => retained_projection_read(recovered, version, check,
+            address, crate::delta_chain::Head::Checkpoint { tree: chain.tree, totals: chain.totals }),
+        None => chain.tree.is_none() && crate::delta_chain::zero(chain.totals),
+    }
+}
+
+pub(super) fn decode_cold_projection_head<Check>(
+    record: &crate::ObjectRecord, version: crate::ObjectFormatVersion, check: Check,
+) -> (out: Result<crate::delta_chain::Head, String>)
+    where Check: Fn(&[u8]) -> Option<()> + Copy,
+    requires forall|key: &[u8]| #[trigger] check.requires((key,)),
+    ensures out matches Ok(head) ==> crate::projection_record::valid(
+        record, version, crate::projection_record::ROOT_LABEL, check, Ok(head)),
+{
+    crate::projection_record::decode(record, version, crate::projection_record::ROOT_LABEL, check)
+        .map_err(|_| String::new())
+}
+
+#[verifier::rlimit(20)]
+pub(super) fn walk_retained_projection<Check,Load>(
+    component: crate::ObjectId, owner: &u64, version: crate::ObjectFormatVersion,
+    malformed_header: String, check: Check, recovered: &crate::hosted_recovered_roots::Loaded<u64>, load: Load,
+) -> (out: Result<(crate::delta_chain::Chain,Ghost<Option<crate::ObjectId>>), String>)
+    where Check: Fn(&[u8]) -> Option<()> + Copy,
+        Load: Fn(&u64,crate::ObjectId) -> Result<crate::delta_chain::Head,String>,
+    requires
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        forall|selected: &u64,address: crate::ObjectId| #[trigger] load.requires((selected,address)),
+        forall|address: crate::ObjectId,head: crate::delta_chain::Head|
+            #[trigger] load.ensures((owner,address),Ok(head)) ==>
+                retained_projection_read(recovered,version,check,address,head),
+    ensures
+        out matches Ok((chain,witness)) ==>
+            { let end = witness@;
+            retained_projection_chain(recovered, version, check, chain, end)
+            && (if chain.newest_first@.len() > 0 {
+                chain.newest_first@[0].object == component
+            } else { end == Some(component) }) },
+        out matches Err(error) ==> error == malformed_header,
+{
+    let chain = match crate::delta_chain::walk(owner, component, load) {
+        Ok(chain) => chain,
+        Err(_) => return Err(malformed_header),
+    };
+    let ghost end = choose|end: Option<crate::ObjectId>|
+        #[trigger] crate::delta_chain::complete(owner, component, chain, end, load);
+    proof {
+        assert forall|i: int| 0 <= i < chain.newest_first@.len() implies {
+            let row = #[trigger] chain.newest_first@[i];
+            let previous = if i + 1 < chain.newest_first@.len() {
+                Some(chain.newest_first@[i + 1].object)
+            } else { end };
+            retained_projection_read(recovered, version, check, row.object,
+                crate::delta_chain::Head::Delta {
+                    previous, depth: row.depth, delta_bytes: row.delta_bytes,
+                    mutations: row.mutations, totals: row.totals,
+                })
+        } by {
+            crate::delta_chain::at(owner, component, chain.newest_first@, end, load, i);
+        }
+        if chain.newest_first@.len() > 0 {
+            crate::delta_chain::at(owner, component, chain.newest_first@, end, load, 0);
+        } else {
+            crate::delta_chain::empty_end(owner, component, chain.newest_first@, end, load);
+        }
+        assert(retained_projection_chain(recovered, version, check, chain, end));
+    }
+    Ok((chain,Ghost(end)))
+}
+
+/// Recompute checkpoint totals from retained pages before admitting replay.
+pub(super) fn measure_retained_checkpoint<F,Chunk,Load>(
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>, tree: Option<crate::ObjectId>,
+    version: crate::ObjectFormatVersion, chunked: crate::ObjectFormatVersion,
+    validate: F, chunk: Chunk, load: Load,
+) -> (out: Result<crate::projection_recovery::Measured<Option<crate::ObjectId>,()>, ()>)
+    where F: Fn(&[u8]) -> Result<(), ()> + Copy,
+        Chunk: Fn(crate::ObjectId,u64,&crate::ObjectRecord) -> Result<Vec<u8>, ()> + Copy,
+        Load: Fn(crate::ObjectId) -> Result<std::sync::Arc<crate::ObjectRecord>, ()> + Copy,
+    requires vstd::std_specs::btree::btree_map_inv(&recovered.records),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        forall|address: &[u8]| #[trigger] validate.requires((address,)),
+        forall|id: crate::ObjectId,n: u64,r: &crate::ObjectRecord| #[trigger] chunk.requires((id,n,r)),
+        forall|id: crate::ObjectId| #[trigger] load.requires((id,)),
+        forall|id: crate::ObjectId,record: std::sync::Arc<crate::ObjectRecord>|
+            #[trigger] load.ensures((id,),Ok(record)) ==> recovered.records@.contains_key(id)
+                && record.same_contents(&recovered.records@[id]),
+    ensures out matches Ok(measured) ==> measured.root == tree && measured.boundary == tree
+        && (tree.is_none() ==> crate::delta_chain::zero(measured.totals)),
+{
+    use crate::{checkpoint_descent, checkpoint_summary, checkpoint_totals::NodeTotals};
+    let page = |_: (), id: crate::ObjectId|
+        -> (out: Result<((),checkpoint_descent::Loaded), ()>)
+        requires vstd::std_specs::btree::btree_map_inv(&recovered.records),
+            vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+            forall|address: &[u8]| #[trigger] validate.requires((address,)),
+            forall|id: crate::ObjectId| #[trigger] load.requires((id,)),
+            forall|id: crate::ObjectId,record: std::sync::Arc<crate::ObjectRecord>|
+                #[trigger] load.ensures((id,),Ok(record)) ==> recovered.records@.contains_key(id)
+                    && record.same_contents(&recovered.records@[id]),
+    {
+        Ok(((),read_retained_checkpoint_page(recovered,id,version,validate,load)?))
+    };
+    let check = |slot: &crate::checkpoint_value::ValueSlot| -> (out: Result<(), ()>)
+        requires vstd::std_specs::btree::btree_map_inv(&recovered.records),
+            vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+            forall|id: crate::ObjectId,n: u64,r: &crate::ObjectRecord| #[trigger] chunk.requires((id,n,r)),
+    {
+        resolve_retained_checkpoint_slot(recovered,slot,version,chunked,chunk,load)?;
+        Ok(())
+    };
+    let totals = if let Some(root) = tree {
+        let summary = checkpoint_summary::validate_checkpoint((),root,page,check,
+            |_: crate::ObjectId, _: checkpoint_summary::PageValidationError<()>| ())
+            .map_err(|_| ())?;
+        summary.totals
+    } else {
+        NodeTotals { entries: 0, logical_bytes: 0, quota_bytes: 0 }
+    };
+    Ok(crate::projection_recovery::Measured { root: tree, totals, boundary: tree, validation: () })
+}
+
+/// Build the cold projection with the storage replay engine and the same batch
+/// applicator used by native header recovery.
+pub(super) fn replay_cold_mount_projection<F,Chunk,Load>(
+    owner: &u64, component: crate::ObjectId, chain: crate::delta_chain::Chain,
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>,
+    version: crate::ObjectFormatVersion, chunked: crate::ObjectFormatVersion,
+    validate: F, chunk: Chunk, load: Load,
+) -> (out: Result<(crate::memo_projection::Projection<Option<crate::ObjectId>>,()),crate::projection_recovery::Error<()>>)
+    where
+        F: Fn(&[u8]) -> Result<(), ()> + Copy,
+        Chunk: Fn(crate::ObjectId,u64,&crate::ObjectRecord) -> Result<Vec<u8>, ()> + Copy,
+        Load: Fn(crate::ObjectId) -> Result<std::sync::Arc<crate::ObjectRecord>, ()> + Copy,
+    requires
+        vstd::std_specs::btree::btree_map_inv(&recovered.records),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        forall|address: &[u8]| #[trigger] validate.requires((address,)),
+        forall|id: crate::ObjectId,n: u64,r: &crate::ObjectRecord| #[trigger] chunk.requires((id,n,r)),
+        forall|id: crate::ObjectId| #[trigger] load.requires((id,)),
+        forall|id: crate::ObjectId,record: std::sync::Arc<crate::ObjectRecord>|
+            #[trigger] load.ensures((id,),Ok(record)) ==> recovered.records@.contains_key(id)
+                && record.same_contents(&recovered.records@[id]),
+    ensures out matches Ok((projection,_)) ==>
+        projection.head == Some(component)
+        && projection.tree == chain.tree && projection.boundary == Some(chain.tree)
+        && projection.overlay.ordered_snapshot()
+        && forall|key: Seq<u8>| #[trigger] projection.overlay.presence(key) ==
+            crate::projection_recovery::after_chain(chain.newest_first@,chain.newest_first@.len() as nat,key),
+{
+    let lookup = |_: (), tree: Option<crate::ObjectId>, key: &Vec<u8>|
+        -> (out: Result<((),Option<Vec<u8>>), ()>)
+        requires
+            vstd::std_specs::btree::btree_map_inv(&recovered.records),
+            vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+            forall|address: &[u8]| #[trigger] validate.requires((address,)),
+            forall|id: crate::ObjectId| #[trigger] load.requires((id,)),
+            forall|id: crate::ObjectId,record: std::sync::Arc<crate::ObjectRecord>|
+                #[trigger] load.ensures((id,),Ok(record)) ==> recovered.records@.contains_key(id)
+                    && record.same_contents(&recovered.records@[id]),
+            forall|id: crate::ObjectId,n: u64,r: &crate::ObjectRecord| #[trigger] chunk.requires((id,n,r)),
+    {
+        let bytes = read_retained_checkpoint_bytes(recovered,tree,key.as_slice(),version,chunked,validate,chunk,load)?;
+        Ok(((),bytes))
+    };
+    let value = |_: (), slot: &crate::checkpoint_value::ValueSlot| -> (out: Result<((),Vec<u8>), ()>)
+        requires
+            vstd::std_specs::btree::btree_map_inv(&recovered.records),
+            vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+            forall|id: crate::ObjectId,n: u64,r: &crate::ObjectRecord| #[trigger] chunk.requires((id,n,r)),
+    {
+        let bytes = resolve_retained_checkpoint_slot(recovered,slot,version,chunked,chunk,load)?;
+        Ok(((),bytes))
+    };
+    let apply = |state: ((),crate::overlay::OverlayMap), tree: Option<crate::ObjectId>,
+                 id: crate::ObjectId, rows: &Vec<crate::delta_mutation::Mutation>,
+                 totals: crate::checkpoint_totals::NodeTotals|
+        -> (out: Result<(((),crate::overlay::OverlayMap),crate::checkpoint_totals::NodeTotals),()>)
+        requires state.1.ordered_snapshot(),
+            forall|t: Option<crate::ObjectId>,key: &Vec<u8>| #[trigger] lookup.requires(((),t,key)),
+            forall|v: &crate::checkpoint_value::ValueSlot| #[trigger] value.requires(((),v)),
+        ensures out matches Ok(((next,overlay),measured)) ==> overlay.ordered_snapshot()
+            && (forall|key: Seq<u8>| #[trigger] overlay.presence(key) ==
+                crate::overlay_batch::after_rows(rows@,rows@.len() as nat,key,state.1.presence(key))),
+    {
+        crate::projection_recovery::apply_recovered_batch(state,tree,id,rows,totals,(lookup,value),
+            &|_: crate::ObjectId, _: crate::delta_totals::ApplyError<()>| ())
+    };
+    let measure = |_: &u64, tree: Option<crate::ObjectId>|
+        -> (out: Result<crate::projection_recovery::Measured<Option<crate::ObjectId>,()>, ()>)
+        requires vstd::std_specs::btree::btree_map_inv(&recovered.records),
+            vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+            forall|address: &[u8]| #[trigger] validate.requires((address,)),
+            forall|id: crate::ObjectId| #[trigger] load.requires((id,)),
+            forall|id: crate::ObjectId,record: std::sync::Arc<crate::ObjectRecord>|
+                #[trigger] load.ensures((id,),Ok(record)) ==> recovered.records@.contains_key(id)
+                    && record.same_contents(&recovered.records@[id]),
+            forall|id: crate::ObjectId,n: u64,r: &crate::ObjectRecord| #[trigger] chunk.requires((id,n,r)),
+        ensures out matches Ok(measured) ==> measured.boundary == tree,
+    {
+        measure_retained_checkpoint(recovered,tree,version,chunked,validate,chunk,load)
+    };
+    let replayed = crate::projection_recovery::replay_chain(owner,component,chain,measure,|_: &u64| (),apply);
+    proof {
+        if let Ok((projection,_)) = &replayed {
+            let measured = choose|measured: crate::projection_recovery::Measured<Option<crate::ObjectId>,()>|
+                #[trigger] measure.ensures((owner,chain.tree),Ok(measured))
+                && projection.boundary == Some(measured.boundary);
+            assert(projection.boundary == Some(chain.tree));
+        }
+    }
+    replayed
+}
+
+pub(super) fn retain_replayed_projection<T,E>(result: Result<T,E>, replay_error: String)
+    -> (out: Result<T,String>)
+    ensures match result {
+        Ok(projection) => out == Ok(projection),
+        Err(_) => out == Err(replay_error),
+    },
+{
+    match result {
+        Ok(projection) => Ok(projection),
+        Err(_) => Err(replay_error),
+    }
+}
+
+type ReplayedProjection = crate::memo_projection::Projection<Option<crate::ObjectId>>;
+
+/// Resolve a cold memo miss through the same component guard as the native header.
+pub(super) fn resolve_replayed_mount_projection<E>(
+    owner:&u64, component:crate::ObjectId,
+    replay:Result<(ReplayedProjection,()),E>,
+    error:String,
+) -> (out:Result<ReplayedProjection,String>)
+    requires replay matches Ok((projection,_)) ==> projection.head == Some(component),
+        vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+    ensures out == match replay {
+        Ok((projection,_)) => Ok(projection),
+        Err(_) => Err(error),
+    },
+{
+    let table = crate::memo_projection::empty_table::<u64,Option<crate::ObjectId>>();
+    let captured = crate::memo_projection::capture(&table,owner);
+    assert(captured.is_none());
+    let lookup = |principal:&u64, head:crate::ObjectId| -> (out:Option<ReplayedProjection>)
+        ensures out.is_none(),
+    { crate::memo_projection::current(&table,principal,head) };
+    let decode = |_:&u64, _:crate::ObjectId| -> (out:Result<(ReplayedProjection,()),String>)
+        ensures out == match replay {
+            Ok(value) => Ok(value),
+            Err(_) => Err(error),
+        },
+    { retain_replayed_projection(replay,error.clone()) };
+    let mismatch = |_:crate::ObjectId| -> (out:String) ensures out == error, {error.clone()};
+    let out = crate::memo_projection::resolve(owner,component,captured,lookup,decode,mismatch);
+    proof {
+        if let Ok((projection, certificate)) = &out {
+            assert(!lookup.ensures((owner,component),Some(*projection)));
+            assert(certificate.is_some());
+            assert(decode.ensures((owner,component),Ok((*projection,()))));
+        }
+    }
+    out.map(|(projection, _):(ReplayedProjection,Option<()>)| -> (out:ReplayedProjection)
+        ensures out==projection, {projection})
+}
+
+pub(super) fn capture_replayed_mount_header(
+    root: crate::RootState, component: crate::ObjectId,
+    projection: crate::memo_projection::Projection<Option<crate::ObjectId>>,
+) -> (out: ColdMountHeader)
+    requires projection.head == Some(component),
+    ensures out.root == root, out.component == component, out.tree == projection.tree,
+        out.overlay == projection.overlay,
+        out.boundary == if projection.boundary == Some(projection.tree) { projection.boundary } else { None },
+{
+    let point = projection.into_point_projection(
+        |certificate: &Option<crate::ObjectId>| -> (tree: Option<crate::ObjectId>)
+            ensures tree == *certificate,
+        { *certificate },
+    );
+    ColdMountHeader { root, component, tree: point.tree, boundary: point.boundary, overlay: point.overlay }
+}
+
+pub(super) open spec fn retained_page_decode<F>(
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>, id: crate::ObjectId,
+    node: crate::checkpoint_page::Node<crate::ObjectId,crate::checkpoint_totals::NodeTotals,crate::checkpoint_value::ValueSlot>,
+    validate: F,
+) -> bool where F: Fn(&[u8]) -> Result<(), ()> + Copy {
+    exists|record: crate::ObjectRecord| #[trigger] crate::checkpoint_record::parsed(&record,node,validate)
+        && record.same_contents(&recovered.records@[id])
+}
+
+/// Decode the exact retained page selected by validation or descent.
+fn read_retained_checkpoint_page<F,Load>(
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>, id: crate::ObjectId,
+    version: crate::ObjectFormatVersion, validate: F, load: Load,
+) -> (out: Result<crate::checkpoint_descent::Loaded, ()>)
+    where F: Fn(&[u8]) -> Result<(), ()> + Copy,
+        Load: Fn(crate::ObjectId) -> Result<std::sync::Arc<crate::ObjectRecord>, ()> + Copy,
+    requires forall|address: &[u8]| #[trigger] validate.requires((address,)),
+        load.requires((id,)),
+        forall|address: crate::ObjectId,record: std::sync::Arc<crate::ObjectRecord>|
+            #[trigger] load.ensures((address,),Ok(record)) ==> recovered.records@.contains_key(address)
+                && record.same_contents(&recovered.records@[address]),
+    ensures out matches Ok(page) ==> recovered.records@.contains_key(id)
+        && page.object == id
+        && recovered.records@[id].contents().1 == version.number()
+        && retained_page_decode(recovered,id,page.node,validate),
+{
+    let record = load(id)?;
+    let page = crate::checkpoint_record::read(id,&record,version,validate).map_err(|_| ())?;
+    assert(record.same_contents(&recovered.records@[id]));
+    Ok(page)
+}
+
+pub(super) fn read_retained_checkpoint_slot<F,Load>(
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>, tree: Option<crate::ObjectId>,
+    key: &[u8], version: crate::ObjectFormatVersion, validate: F, load: Load,
+) -> (out: Result<Option<crate::checkpoint_value::ValueSlot>, ()>)
+    where F: Fn(&[u8]) -> Result<(), ()> + Copy,
+        Load: Fn(crate::ObjectId) -> Result<std::sync::Arc<crate::ObjectRecord>, ()> + Copy,
+    requires vstd::std_specs::btree::btree_map_inv(&recovered.records),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        forall|address: &[u8]| #[trigger] validate.requires((address,)),
+        forall|id: crate::ObjectId| #[trigger] load.requires((id,)),
+        forall|id: crate::ObjectId,record: std::sync::Arc<crate::ObjectRecord>|
+            #[trigger] load.ensures((id,),Ok(record)) ==> recovered.records@.contains_key(id)
+                && record.same_contents(&recovered.records@[id]),
+    ensures tree.is_none() ==> out == Ok(None),
+        match (tree,out) {
+            (Some(root),Ok(slot)) => retained_slot_path(recovered,root,key@,slot,validate),
+            _ => true,
+        },
+        tree.is_some() ==> (out matches Ok(slot) ==>
+            exists|id: crate::ObjectId, page: crate::checkpoint_descent::Loaded,
+                rows: Vec<crate::checkpoint_entries::Row>|
+                #[trigger] crate::checkpoint_descent::slot(rows@, key@, slot)
+                && recovered.records@.contains_key(id)
+                && page.object == id
+                && #[trigger] retained_page_decode(recovered,id,page.node,validate)
+                && page.node.contents() == crate::checkpoint_walk::Contents::Leaf(rows)),
+{
+    use crate::checkpoint_descent as descent;
+    let read = |_: (), id: crate::ObjectId| -> (out: Result<((),descent::Loaded), ()>)
+        requires vstd::std_specs::btree::btree_map_inv(&recovered.records),
+            vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+            forall|address: &[u8]| #[trigger] validate.requires((address,)),
+            forall|id: crate::ObjectId| #[trigger] load.requires((id,)),
+            forall|id: crate::ObjectId,record: std::sync::Arc<crate::ObjectRecord>|
+                #[trigger] load.ensures((id,),Ok(record)) ==> recovered.records@.contains_key(id)
+                    && record.same_contents(&recovered.records@[id]),
+        ensures out matches Ok((_,page)) ==> recovered.records@.contains_key(id)
+            && page.object == id
+            && retained_page_decode(recovered,id,page.node,validate),
+    {
+        let page = read_retained_checkpoint_page(recovered,id,version,validate,load)?;
+        Ok(((),page))
+    };
+    let (_,slot) = descent::lookup_with_state((),tree,key,read).map_err(|_| ())?;
+    proof {
+        if let Some(root) = tree {
+            use crate::checkpoint_walk::Contents;
+            let (path, at, rows) = choose|path: Seq<descent::Hop<()>>, at: ((),descent::Address),
+                rows: Vec<crate::checkpoint_entries::Row>|
+                #![trigger descent::reached(path,(),root,at,key@,read),
+                    descent::accepted(at,(),Contents::Leaf(rows),read)]
+                descent::reached(path,(),root,at,key@,read)
+                && descent::accepted(at,(),Contents::Leaf(rows),read)
+                && descent::slot(rows@,key@,slot);
+            let id = descent::id(at.1);
+            let page = choose|page: descent::Loaded|
+                #[trigger] read.ensures(((),id),Ok(((),page)))
+                && crate::checkpoint_page::agrees(at.1,page)
+                && page.node.contents() == Contents::Leaf(rows);
+            prove_retained_slot_path(recovered,root,key@,slot,validate,read,
+                path,at,page,rows);
+            assert(exists|at: crate::ObjectId, leaf: descent::Loaded, actual: Vec<crate::checkpoint_entries::Row>|
+                #[trigger] descent::slot(actual@,key@,slot)
+                && recovered.records@.contains_key(at) && leaf.object == at
+                && #[trigger] retained_page_decode(recovered,at,leaf.node,validate)
+                && leaf.node.contents() == Contents::Leaf(actual)) by {
+                assert(recovered.records@.contains_key(id) && page.object == id);
+            }
+        }
+    }
+    Ok(slot)
+}
+
+proof fn copy_retains_contents(
+    copy: &crate::ObjectRecord, loaded: &crate::ObjectRecord, retained: &crate::ObjectRecord,
+)
+    requires copy.same_contents(loaded), loaded.same_contents(retained),
+    ensures copy.same_contents(retained),
+{
+    let a = copy.contents().3;
+    let b = loaded.contents().3;
+    let c = retained.contents().3;
+    assert forall|i:int| 0 <= i < a.len() implies
+        (#[trigger] a[i]).fields() == (#[trigger] c[i]).fields() by {
+        assert(a[i].fields() == b[i].fields());
+        assert(b[i].fields() == c[i].fields());
+    }
+}
+
+/// Startup's KV context starts with no staged writes and loads chunks in request order.
+fn retained_record_batch<Provider>(
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>, owner: &u64,
+    ids: Vec<crate::ObjectId>, provider: Provider,
+) -> (out: Result<Vec<Option<crate::ObjectRecord>>, ()>)
+    where Provider: Fn(crate::ObjectId) -> Result<std::sync::Arc<crate::ObjectRecord>, ()> + Copy,
+    requires vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        forall|id: crate::ObjectId| #[trigger] provider.requires((id,)),
+        forall|id: crate::ObjectId,record: std::sync::Arc<crate::ObjectRecord>|
+            #[trigger] provider.ensures((id,),Ok(record)) ==> recovered.records@.contains_key(id)
+                && record.same_contents(&recovered.records@[id]),
+    ensures out matches Ok(rows) ==> rows.len() == ids.len()
+        && forall|i: int| 0 <= i < ids.len() ==> (#[trigger] rows@[i]).is_some()
+            && rows@[i].unwrap().same_contents(&recovered.records@[ids@[i]]),
+{
+    let staged = std::collections::BTreeMap::new();
+    let read = |selected: &u64, id: crate::ObjectId|
+        -> (out: Result<Option<std::sync::Arc<crate::ObjectRecord>>, ()>)
+        requires *selected == *owner, provider.requires((id,)),
+        ensures out matches Ok(Some(record)) ==> provider.ensures((id,),Ok(record)),
+    { Ok(Some(provider(id)?)) };
+    let loaded = crate::record_source::load_shared_in_order(&staged,owner,ids.as_slice(),read)
+        .map_err(|_| ())?;
+    proof {
+        assert forall|i:int| 0 <= i < ids.len() implies (#[trigger] loaded@[i]).is_some()
+            && loaded@[i].unwrap().same_contents(&recovered.records@[ids@[i]]) by {
+            assert(read.ensures((owner,ids@[i]),Ok(loaded@[i])));
+        }
+    }
+    let mut rows = Vec::<Option<crate::ObjectRecord>>::with_capacity(ids.len());
+    let mut i = 0;
+    while i < ids.len()
+        invariant i <= ids.len(), rows.len() == i, loaded.len() == ids.len(),
+            forall|j:int| 0 <= j < ids.len() ==> (#[trigger] loaded@[j]).is_some()
+                && loaded@[j].unwrap().same_contents(&recovered.records@[ids@[j]]),
+            forall|j:int| 0 <= j < i ==> (#[trigger] rows@[j]).is_some()
+                && rows@[j].unwrap().same_contents(&recovered.records@[ids@[j]]),
+        decreases ids.len() - i,
+    {
+        let record = loaded[i].as_ref().unwrap();
+        let copy = record.owned_record();
+        proof { copy_retains_contents(&copy,record,&recovered.records@[ids@[i as int]]); }
+        rows.push(Some(copy));
+        i += 1;
+    }
+    Ok(rows)
+}
+
+pub(super) open spec fn retained_chunk_bytes(
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>, wrapper: &crate::ObjectRecord,
+    length: u64, maximum: u32, bytes: Vec<u8>,
+) -> bool {
+    let source: spec_fn(crate::ObjectId) -> crate::ObjectRecord = |id| recovered.records@[id];
+    exists|file: crate::ObjectId, visit: crate::child_range::Visit, root: crate::ObjectRecord, depth: u32|
+        #![trigger recovered.records@[file],
+            crate::hosted_chunk_tree_range::sourced_range(depth as nat,visit,
+                root,(0u64,length),source)]
+    {
+        &&& crate::spill_record::file_target(wrapper,length,maximum) == Ok(file)
+        &&& recovered.records@.contains_key(file)
+        &&& recovered.records@[file].contents().3.len() == 1
+        &&& recovered.records@[file].contents().3[0].fields() ==
+            (crate::file_wire::CONTENT@,visit.object,crate::ReferenceKind::Owns)
+        &&& recovered.records@.contains_key(visit.object)
+        &&& root.same_contents(&recovered.records@[visit.object])
+        &&& visit.base == 0 && visit.length == length
+        &&& bytes@ == crate::hosted_chunk_tree_range::sourced_range(depth as nat,visit,
+            root,(0u64,length),source)
+    }
+}
+
+/// Reconstruct a spilled value against the same recovered map as its wrapper.
+pub(super) fn read_retained_chunked_value<Provider>(
+    owner: &u64, recovered: &crate::hosted_recovered_roots::Loaded<u64>, wrapper: &crate::ObjectRecord,
+    length: u64, maximum: u32, file_version: crate::ObjectFormatVersion, provider: Provider,
+) -> (out: Result<Vec<u8>, ()>)
+    where Provider: Fn(crate::ObjectId) -> Result<std::sync::Arc<crate::ObjectRecord>, ()> + Copy,
+    requires vstd::std_specs::btree::btree_map_inv(&recovered.records),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        forall|id: crate::ObjectId| #[trigger] provider.requires((id,)),
+        forall|id: crate::ObjectId,record: std::sync::Arc<crate::ObjectRecord>|
+            #[trigger] provider.ensures((id,),Ok(record)) ==> recovered.records@.contains_key(id)
+                && record.same_contents(&recovered.records@[id]),
+    ensures out matches Ok(bytes) ==> retained_chunk_bytes(recovered,wrapper,length,maximum,bytes),
+{
+    let load = |id: crate::ObjectId| -> (out: Result<Option<crate::ObjectRecord>,u8>)
+        requires vstd::std_specs::btree::btree_map_inv(&recovered.records),
+            vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+            forall|id: crate::ObjectId| #[trigger] provider.requires((id,)),
+            forall|id: crate::ObjectId,record: std::sync::Arc<crate::ObjectRecord>|
+                #[trigger] provider.ensures((id,),Ok(record)) ==> recovered.records@.contains_key(id)
+                    && record.same_contents(&recovered.records@[id]),
+        ensures out matches Ok(Some(record)) ==> recovered.records@.contains_key(id)
+            && record.same_contents(&recovered.records@[id]),
+    {
+        let record = provider(id).map_err(|_| 0u8)?;
+        let copy = record.owned_record();
+        assert(provider.ensures((id,),Ok(record)));
+        proof { copy_retains_contents(&copy,&record,&recovered.records@[id]); }
+        Ok(Some(copy))
+    };
+    let read = |ids: Vec<crate::ObjectId>| -> (out: Result<Vec<Option<crate::ObjectRecord>>,u8>)
+        requires vstd::std_specs::btree::btree_map_inv(&recovered.records),
+            vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+            forall|id: crate::ObjectId| #[trigger] provider.requires((id,)),
+            forall|id: crate::ObjectId,record: std::sync::Arc<crate::ObjectRecord>|
+                #[trigger] provider.ensures((id,),Ok(record)) ==> recovered.records@.contains_key(id)
+                    && record.same_contents(&recovered.records@[id]),
+        ensures out matches Ok(rows) ==> rows.len() == ids.len()
+            && forall|i: int| 0 <= i < ids.len() && (#[trigger] rows@[i]).is_some() ==>
+                rows@[i].unwrap().same_contents(&recovered.records@[ids@[i]]),
+    { retained_record_batch(recovered,owner,ids,provider).map_err(|_| 0u8) };
+    let bytes = crate::hosted_audit_replay::recovery_row::reconstruct_chunked_slot(
+        wrapper,length,maximum,file_version,load,read,0,Ghost(|id| recovered.records@[id]),
+    ).map_err(|_| ())?;
+    proof {
+        let source = |id: crate::ObjectId| recovered.records@[id];
+        let (file,descriptor,visit,root,depth) = choose|
+            file: crate::ObjectId, descriptor: crate::ObjectRecord, visit: crate::child_range::Visit,
+            root: crate::ObjectRecord, depth: u32|
+            #![trigger load.ensures((file,),Ok(Some(descriptor))),
+                crate::hosted_chunk_tree_range::sourced_range(depth as nat,visit,root,(0u64,length),source)]
+            crate::spill_record::file_target(wrapper,length,maximum) == Ok(file)
+            && load.ensures((file,),Ok(Some(descriptor)))
+            && descriptor.contents().3.len() == 1
+            && descriptor.contents().3[0].fields() ==
+                (crate::file_wire::CONTENT@,visit.object,crate::ReferenceKind::Owns)
+            && load.ensures((visit.object,),Ok(Some(root)))
+            && visit.base == 0 && visit.length == length
+            && bytes@ == crate::hosted_chunk_tree_range::sourced_range(depth as nat,visit,root,(0u64,length),source);
+        assert(root.same_contents(&recovered.records@[visit.object]));
+        assert(retained_chunk_bytes(recovered,wrapper,length,maximum,bytes));
+    }
+    Ok(bytes)
+}
+
+pub(super) open spec fn retained_slot_bytes<Chunk>(
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>,
+    slot: crate::checkpoint_value::ValueSlot, plain: crate::ObjectFormatVersion,
+    chunked: crate::ObjectFormatVersion, chunk: Chunk, bytes: Vec<u8>,
+) -> bool
+    where Chunk: FnOnce(crate::ObjectId,u64,&crate::ObjectRecord) -> Result<Vec<u8>, ()>,
+{
+    match slot {
+        crate::checkpoint_value::ValueSlot::Inline(data) => bytes@ == data@,
+        crate::checkpoint_value::ValueSlot::Spilled { object, length } => {
+            &&& recovered.records@.contains_key(object)
+            &&& if recovered.records@[object].contents().1 == chunked.number() {
+                exists|record: crate::ObjectRecord| #[trigger] chunk.ensures((object,length,&record),Ok(bytes))
+                    && record.same_contents(&recovered.records@[object])
+            } else {
+                crate::spill_record::valid_payload(&recovered.records@[object],plain,length)
+                    && bytes@ == recovered.records@[object].contents().2
+            }
+        },
+    }
+}
+
+/// Resolve the selected checkpoint slot through the production value decoder.
+pub(super) fn resolve_retained_checkpoint_slot<Chunk,Provider>(
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>,
+    slot: &crate::checkpoint_value::ValueSlot, plain: crate::ObjectFormatVersion,
+    chunked: crate::ObjectFormatVersion, chunk: Chunk, provider: Provider,
+) -> (out: Result<Vec<u8>, ()>)
+    where Chunk: FnOnce(crate::ObjectId,u64,&crate::ObjectRecord) -> Result<Vec<u8>, ()>,
+        Provider: Fn(crate::ObjectId) -> Result<std::sync::Arc<crate::ObjectRecord>, ()> + Copy,
+    requires vstd::std_specs::btree::btree_map_inv(&recovered.records),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        forall|id: crate::ObjectId,n: u64,r: &crate::ObjectRecord| #[trigger] chunk.requires((id,n,r)),
+        forall|id: crate::ObjectId| #[trigger] provider.requires((id,)),
+        forall|id: crate::ObjectId,record: std::sync::Arc<crate::ObjectRecord>|
+            #[trigger] provider.ensures((id,),Ok(record)) ==> recovered.records@.contains_key(id)
+                && record.same_contents(&recovered.records@[id]),
+    ensures out matches Ok(bytes) ==>
+        retained_slot_bytes(recovered,*slot,plain,chunked,chunk,bytes),
+{
+    let load = |id: crate::ObjectId| -> (out: Result<crate::ObjectRecord, ()>)
+        requires vstd::std_specs::btree::btree_map_inv(&recovered.records),
+            vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+            forall|id: crate::ObjectId| #[trigger] provider.requires((id,)),
+            forall|id: crate::ObjectId,record: std::sync::Arc<crate::ObjectRecord>|
+                #[trigger] provider.ensures((id,),Ok(record)) ==> recovered.records@.contains_key(id)
+                    && record.same_contents(&recovered.records@[id]),
+        ensures out matches Ok(record) ==> recovered.records@.contains_key(id)
+            && record.same_contents(&recovered.records@[id]),
+    {
+        let record = provider(id)?;
+        let copy = record.owned_record();
+        assert(provider.ensures((id,),Ok(record)));
+        proof { copy_retains_contents(&copy,&record,&recovered.records@[id]); }
+        Ok(copy)
+    };
+    let bytes = crate::spill_record::resolve(slot,plain,chunked,load,chunk).map_err(|_| ())?;
+    proof {
+        if let crate::checkpoint_value::ValueSlot::Spilled { object, length } = *slot {
+            let record = choose|r: crate::ObjectRecord| #[trigger] load.ensures((object,),Ok(r)) &&
+                if r.contents().1 == chunked.number() {chunk.ensures((object,length,&r),Ok(bytes))}
+                else {crate::spill_record::valid_payload(&r,plain,length) && bytes@ == r.contents().2};
+            assert(record.same_contents(&recovered.records@[object]));
+        }
+    }
+    Ok(bytes)
+}
+
+pub(super) open spec fn retained_checkpoint_bytes<F,Chunk>(
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>, root: crate::ObjectId, key: Seq<u8>,
+    version: crate::ObjectFormatVersion, chunked: crate::ObjectFormatVersion,
+    validate: F, chunk: Chunk, bytes: Vec<u8>,
+) -> bool
+    where F: Fn(&[u8]) -> Result<(), ()> + Copy,
+        Chunk: FnOnce(crate::ObjectId,u64,&crate::ObjectRecord) -> Result<Vec<u8>, ()>,
+{
+    exists|slot: crate::checkpoint_value::ValueSlot|
+        #[trigger] retained_slot_path(recovered,root,key,Some(slot),validate)
+        && retained_slot_bytes(recovered,slot,version,chunked,chunk,bytes)
+}
+
+/// Retained leaf and value provenance independent of the decoder closure type.
+pub(super) open spec fn retained_checkpoint_value<F>(
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>, root: crate::ObjectId, key: Seq<u8>,
+    version: crate::ObjectFormatVersion, chunked: crate::ObjectFormatVersion,
+    validate: F, maximum: u32, bytes: Vec<u8>,
+) -> bool
+    where F: Fn(&[u8]) -> Result<(), ()> + Copy,
+{
+    exists|slot: crate::checkpoint_value::ValueSlot|
+        #[trigger] retained_slot_path(recovered,root,key,Some(slot),validate)
+        && match slot {
+            crate::checkpoint_value::ValueSlot::Inline(data) => bytes@ == data@,
+            crate::checkpoint_value::ValueSlot::Spilled { object, length } => {
+                &&& recovered.records@.contains_key(object)
+                &&& if recovered.records@[object].contents().1 == chunked.number() {
+                    exists|wrapper: crate::ObjectRecord|
+                        #[trigger] retained_chunk_bytes(recovered,&wrapper,length,maximum,bytes)
+                        && wrapper.same_contents(&recovered.records@[object])
+                } else {
+                    crate::spill_record::valid_payload(&recovered.records@[object],version,length)
+                        && bytes@ == recovered.records@[object].contents().2
+                }
+            },
+        }
+}
+
+pub(super) proof fn forget_chunk_adapter<F,Chunk>(
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>, root: crate::ObjectId, key: Seq<u8>,
+    version: crate::ObjectFormatVersion, chunked: crate::ObjectFormatVersion,
+    validate: F, chunk: Chunk, maximum: u32, bytes: Vec<u8>,
+)
+    where F: Fn(&[u8]) -> Result<(), ()> + Copy,
+        Chunk: FnOnce(crate::ObjectId,u64,&crate::ObjectRecord) -> Result<Vec<u8>, ()>,
+    requires retained_checkpoint_bytes(recovered,root,key,version,chunked,validate,chunk,bytes),
+        forall|id: crate::ObjectId,length: u64,record: &crate::ObjectRecord,value: Vec<u8>|
+            #[trigger] chunk.ensures((id,length,record),Ok(value)) ==>
+                retained_chunk_bytes(recovered,record,length,maximum,value),
+    ensures retained_checkpoint_value(recovered,root,key,version,chunked,validate,maximum,bytes),
+{
+}
+
+pub(super) fn read_retained_checkpoint_bytes<F,Chunk,Load>(
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>, tree: Option<crate::ObjectId>,
+    key: &[u8], version: crate::ObjectFormatVersion, chunked: crate::ObjectFormatVersion,
+    validate: F, chunk: Chunk, load: Load,
+) -> (out: Result<Option<Vec<u8>>, ()>)
+    where F: Fn(&[u8]) -> Result<(), ()> + Copy,
+        Chunk: FnOnce(crate::ObjectId,u64,&crate::ObjectRecord) -> Result<Vec<u8>, ()>,
+        Load: Fn(crate::ObjectId) -> Result<std::sync::Arc<crate::ObjectRecord>, ()> + Copy,
+    requires vstd::std_specs::btree::btree_map_inv(&recovered.records),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        forall|address: &[u8]| #[trigger] validate.requires((address,)),
+        forall|id: crate::ObjectId,n: u64,r: &crate::ObjectRecord| #[trigger] chunk.requires((id,n,r)),
+        forall|id: crate::ObjectId| #[trigger] load.requires((id,)),
+        forall|id: crate::ObjectId,record: std::sync::Arc<crate::ObjectRecord>|
+            #[trigger] load.ensures((id,),Ok(record)) ==> recovered.records@.contains_key(id)
+                && record.same_contents(&recovered.records@[id]),
+    ensures tree.is_none() ==> out == Ok(None),
+        out matches Ok(Some(bytes)) ==> tree.is_some()
+            && retained_checkpoint_bytes(recovered,tree->Some_0,key@,version,chunked,validate,chunk,bytes),
+{
+    let slot = read_retained_checkpoint_slot(recovered,tree,key,version,validate,load)?;
+    let Some(value) = slot else { return Ok(None); };
+    let bytes = resolve_retained_checkpoint_slot(recovered,&value,version,chunked,chunk,load)?;
+    proof {
+        assert(tree.is_some());
+        assert(retained_checkpoint_bytes(recovered,tree->Some_0,key@,version,chunked,validate,chunk,bytes));
+    }
+    Ok(Some(bytes))
+}
+
+/// Route a lookup at the retained tree through the native certificate selector.
+fn read_mount_checkpoint<'a,T,Read>(
+    header: &ColdMountHeader, key: &'a [u8], read: Read,
+) -> (out: T)
+    where Read: FnOnce(Option<crate::ObjectId>, &'a [u8]) -> T,
+    requires read.requires((header.tree,key)),
+    ensures read.ensures((header.tree,key),out),
+{
+    use crate::{ObjectId, related_selection};
+    let tree = header.tree;
+    let root = |certificate: &Option<ObjectId>| -> (out: Option<ObjectId>)
+        ensures out == *certificate,
+    { *certificate };
+    let certified = |reader: Read, selected: Option<ObjectId>, address: &'a [u8], certificate: Option<ObjectId>|
+        -> (out: T)
+        requires selected == tree, address == key, certificate == tree,
+            reader.requires((selected,address)),
+        ensures reader.ensures((selected,address),out),
+    { reader(selected,address) };
+    let ordinary = |reader: Read, selected: Option<ObjectId>, address: &'a [u8]| -> (out: T)
+        requires selected == tree, address == key, reader.requires((selected,address)),
+        ensures reader.ensures((selected,address),out),
+    { reader(selected,address) };
+    let out = related_selection::read_checkpoint(read,tree,header.boundary,key,root,certified,ordinary);
+    proof {
+        if let Some(certificate) = header.boundary {
+            let selected = choose|selected: Option<ObjectId>| #[trigger] root.ensures((&certificate,),selected)
+                && if selected == tree { certified.ensures((read,tree,key,certificate),out) }
+                    else { ordinary.ensures((read,tree,key),out) };
+            assert(selected == certificate);
+        }
+    }
+    out
+}
+
+pub(super) fn read_cold_projected_watermark<'a,F,Chunk,Load>(
+    header: &'a ColdMountHeader, key: &[u8],
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>,
+    version: crate::ObjectFormatVersion, chunked: crate::ObjectFormatVersion,
+    validate: F, chunk: Chunk, load: Load, checkpoint_error: String,
+) -> (out: Result<Option<Vec<u8>>, String>)
+    where F: Fn(&[u8]) -> Result<(), ()> + Copy,
+        Chunk: FnOnce(crate::ObjectId,u64,&crate::ObjectRecord) -> Result<Vec<u8>, ()>,
+        Load: Fn(crate::ObjectId) -> Result<std::sync::Arc<crate::ObjectRecord>, ()> + Copy,
+    requires
+        key@ == crate::hosted_mount_generation::mount_watermark_address(),
+        vstd::std_specs::btree::btree_map_inv(&recovered.records),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        forall|address: &[u8]| #[trigger] validate.requires((address,)),
+        forall|id: crate::ObjectId,n: u64,r: &crate::ObjectRecord| #[trigger] chunk.requires((id,n,r)),
+        forall|id: crate::ObjectId| #[trigger] load.requires((id,)),
+        forall|id: crate::ObjectId,record: std::sync::Arc<crate::ObjectRecord>|
+            #[trigger] load.ensures((id,),Ok(record)) ==> recovered.records@.contains_key(id)
+                && record.same_contents(&recovered.records@[id]),
+    ensures match header.overlay.value_at(key@) {
+        Some(None) => out == Ok(None),
+        Some(Some(value)) => out matches Ok(Some(bytes)) && bytes@ == value@,
+        None => {
+            &&& (header.tree.is_none() ==> out == Ok(None))
+            &&& (out matches Ok(Some(bytes)) ==> header.tree.is_some()
+                && retained_checkpoint_bytes(recovered,header.tree->Some_0,key@,version,chunked,validate,chunk,bytes))
+        },
+    },
+{
+    let select_overlay = |captured: &'a ColdMountHeader| -> (rows: &'a crate::overlay::OverlayMap)
+        requires captured == header,
+        ensures rows == &header.overlay,
+    { &captured.overlay };
+    let checkpoint = |captured: &'a ColdMountHeader, address: &[u8]|
+        -> (out: Result<Option<Vec<u8>>, String>)
+        requires captured == header, address@ == crate::hosted_mount_generation::mount_watermark_address(),
+            vstd::std_specs::btree::btree_map_inv(&recovered.records),
+            vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+            forall|address: &[u8]| #[trigger] validate.requires((address,)),
+            forall|id: crate::ObjectId| #[trigger] load.requires((id,)),
+            forall|id: crate::ObjectId,record: std::sync::Arc<crate::ObjectRecord>|
+                #[trigger] load.ensures((id,),Ok(record)) ==> recovered.records@.contains_key(id)
+                    && record.same_contents(&recovered.records@[id]),
+            forall|id: crate::ObjectId,n: u64,r: &crate::ObjectRecord| #[trigger] chunk.requires((id,n,r)),
+        ensures captured.tree.is_none() ==> out == Ok(None),
+            out matches Ok(Some(bytes)) ==> captured.tree.is_some()
+                && retained_checkpoint_bytes(recovered,captured.tree->Some_0,address@,version,chunked,validate,chunk,bytes),
+    {
+        let read = |tree: Option<crate::ObjectId>, key: &[u8]|
+            -> (out: Result<Option<Vec<u8>>, String>)
+            requires tree == captured.tree,
+            ensures tree.is_none() ==> out == Ok(None),
+                out matches Ok(Some(bytes)) ==> tree.is_some()
+                    && retained_checkpoint_bytes(recovered,tree->Some_0,key@,version,chunked,validate,chunk,bytes),
+        {
+            match read_retained_checkpoint_bytes(recovered, tree, key, version, chunked, validate, chunk, load) {
+                Ok(row) => Ok(row),
+                Err(()) => Err(checkpoint_error),
+            }
+        };
+        read_mount_checkpoint(captured, address, read)
+    };
+    let observed = crate::related_selection::read_captured_projection(
+        header, key, select_overlay, checkpoint,
+    );
+    proof {
+        let rows = choose|rows: &'a crate::overlay::OverlayMap|
+            #[trigger] select_overlay.ensures((header,), rows)
+            && match rows.value_at(key@) {
+                None => checkpoint.ensures((header, key), observed),
+                Some(None) => observed == Ok(None),
+                Some(Some(value)) => observed matches Ok(Some(bytes)) && bytes@ == value@,
+            };
+        assert(rows == &header.overlay);
+    }
+    observed
+}
+
+/// Check owner capture before reading the replayed startup watermark.
+pub(super) fn read_captured_cold_mount_watermark<'a,F,Chunk,Load>(
+    system: u64, header: &'a ColdMountHeader, key: &[u8],
+    recovered: &crate::hosted_recovered_roots::Loaded<u64>,
+    version: crate::ObjectFormatVersion, chunked: crate::ObjectFormatVersion,
+    validate: F, chunk: Chunk, load: Load, checkpoint_error: String, missing_root: String,
+) -> (out: Result<(Option<crate::RootState>,Option<Vec<u8>>),String>)
+    where F: Fn(&[u8]) -> Result<(), ()> + Copy,
+        Chunk: FnOnce(crate::ObjectId,u64,&crate::ObjectRecord) -> Result<Vec<u8>, ()>,
+        Load: Fn(crate::ObjectId) -> Result<std::sync::Arc<crate::ObjectRecord>, ()> + Copy,
+    requires key@ == crate::hosted_mount_generation::mount_watermark_address(),
+        vstd::std_specs::btree::btree_map_inv(&recovered.records),
+        vstd::std_specs::btree::btree_map_inv(&recovered.roots),
+        vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        forall|address: &[u8]| #[trigger] validate.requires((address,)),
+        forall|id: crate::ObjectId,n: u64,r: &crate::ObjectRecord| #[trigger] chunk.requires((id,n,r)),
+        forall|id: crate::ObjectId| #[trigger] load.requires((id,)),
+        forall|id: crate::ObjectId,record: std::sync::Arc<crate::ObjectRecord>|
+            #[trigger] load.ensures((id,),Ok(record)) ==> recovered.records@.contains_key(id)
+                && record.same_contents(&recovered.records@[id]),
+    ensures !recovered.roots@.contains_key(system) ==> out == Err(missing_root),
+        out matches Ok((root,row)) ==> recovered.roots@.contains_key(system)
+        && root == Some(recovered.roots@[system]) && root == Some(header.root)
+        && match header.overlay.value_at(key@) {
+            Some(None) => row.is_none(),
+            Some(Some(value)) => row matches Some(bytes) && bytes@ == value@,
+            None => (header.tree.is_none() ==> row.is_none())
+                && (row matches Some(bytes) ==> header.tree.is_some()
+                    && retained_checkpoint_bytes(recovered,header.tree->Some_0,key@,version,chunked,validate,chunk,bytes)),
+        },
+{
+    let capture = |owner: u64| -> (out: Result<&'a ColdMountHeader,String>)
+        requires owner == system,
+            vstd::std_specs::btree::btree_map_inv(&recovered.roots),
+            vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+        ensures out matches Ok(captured) ==> captured == header
+            && recovered.roots@.get(owner) == Some(captured.root),
+            out matches Err(error) ==> error == missing_root,
+    {
+        let pin = |_:&u64| -> (out:()) ensures out == (), {()};
+        let sample = |principal:&u64| -> (out:Result<Option<crate::RootState>,String>)
+            ensures out == Ok(recovered.roots@.get(*principal)),
+        {
+            crate::hosted_recovered_roots::sample_cold_root(
+                recovered,principal,Ok(&recovered.roots),
+            )
+        };
+        let empty = |_:u64| -> (out:Option<&'a ColdMountHeader>) ensures out.is_none(), {None};
+        let decode = |_:u64, selected:crate::RootState, _:()|
+            -> (out:Result<Option<&'a ColdMountHeader>,String>)
+            ensures (selected == header.root) ==> out == Ok(Some(header)),
+                !(selected == header.root) ==> out == Err(missing_root),
+        {
+            if selected.same(header.root) { Ok(Some(header)) } else { Err(missing_root.clone()) }
+        };
+        let captured = crate::root_capture::read(owner,pin,sample,empty,decode);
+        assert(crate::root_capture::captured(owner,pin,sample,empty,decode,captured));
+        assert forall|error:String| !#[trigger] sample.ensures((&owner,),Err(error)) by {};
+        proof {
+            match &captured {
+                Ok(Some(value)) => {
+                    assert(!empty.ensures((owner,),Some(*value)));
+                    assert(recovered.roots@.get(owner)==Some(header.root));
+                    assert(*value==header);
+                },
+                Err(error) => assert(*error==missing_root),
+                Ok(None) => {},
+            }
+        }
+        captured?.ok_or(missing_root)
+    };
+    let root = |captured: &&ColdMountHeader| -> (out: Option<crate::RootState>)
+        ensures out == Some(captured.root),
+    { Some(captured.root) };
+    let read = |captured: &&'a ColdMountHeader, address: &[u8]|
+        -> (out: Result<Option<Vec<u8>>,String>)
+        requires *captured == header, address@ == key@,
+            vstd::std_specs::btree::btree_map_inv(&recovered.records),
+            vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+            forall|key: &[u8]| #[trigger] validate.requires((key,)),
+            forall|id: crate::ObjectId| #[trigger] load.requires((id,)),
+            forall|id: crate::ObjectId,record: std::sync::Arc<crate::ObjectRecord>|
+                #[trigger] load.ensures((id,),Ok(record)) ==> recovered.records@.contains_key(id)
+                    && record.same_contents(&recovered.records@[id]),
+            forall|id: crate::ObjectId,n: u64,r: &crate::ObjectRecord| #[trigger] chunk.requires((id,n,r)),
+        ensures out matches Ok(row) ==> match captured.overlay.value_at(address@) {
+            Some(None) => row.is_none(),
+            Some(Some(value)) => row matches Some(bytes) && bytes@ == value@,
+            None => (captured.tree.is_none() ==> row.is_none())
+                && (row matches Some(bytes) ==> captured.tree.is_some()
+                    && retained_checkpoint_bytes(recovered,captured.tree->Some_0,address@,version,chunked,validate,chunk,bytes)),
+        },
+    {
+        read_cold_projected_watermark(*captured,address,recovered,version,chunked,validate,chunk,load,checkpoint_error)
+    };
+    let observed = crate::hot_lookup::read_captured_point(system,key,capture,root,read);
+    proof {
+        if let Ok((selected,row)) = &observed {
+            let witness = choose|captured: &&'a ColdMountHeader|
+                #[trigger] capture.ensures((system,),Ok(*captured))
+                && root.ensures((captured,),*selected)
+                && read.ensures((captured,key),Ok(*row));
+            assert(*witness == header);
+        }
+    }
+    observed
+}
+
+
+
+}

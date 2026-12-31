@@ -1,13 +1,17 @@
 use alloc::{sync::Arc, vec::Vec};
 
-use crate::storage_model::{
-    ObjectClass, ObjectId, ObjectKind, ObjectRecord, ReferenceKind, ReferenceLabel,
+use crate::storage_model::{ObjectId, ObjectKind, ObjectRecord};
+
+use crate::content_dag::{
+    CHUNK_TREE_FANOUT, ChunkingProfile, ContentError, FORMAT_VERSION,
+    boundary::{check_new_edge, check_predecessor, check_right_boundary, check_successor},
+    file_wire,
 };
 
 use crate::content_dag::{
-    CHUNK_TREE_FANOUT, CONTENT_LABEL, ChunkingProfile, ContentError, FORMAT_VERSION,
-    boundary::{is_canonical_boundary, is_canonical_final_chunk},
-    decode_file_header,
+    child_range,
+    chunk_range::{self, AdjacencyError, FirstChunk, LoadedChunk, TreeStep},
+    neighbor_lookup,
 };
 
 use super::{
@@ -41,7 +45,7 @@ pub(in crate::content_dag) fn verified_chunks<S: ContentSource>(
     let shape = ExpectedShape {
         logical_bytes: descriptor.logical_bytes(),
         chunk_count: descriptor.chunk_count(),
-        tree_depth: canonical_tree_depth(descriptor.chunk_count()),
+        tree_depth: child_range::canonical_tiers(descriptor.chunk_count()).0,
         profile: descriptor.profile(),
         ends_file: true,
     };
@@ -90,17 +94,18 @@ pub(super) fn read_decoded_range<S: ContentSource>(
     length: u64,
     boundary_mode: BoundaryMode<'_>,
 ) -> Result<(Vec<u8>, ContentVerificationDelta), ContentReadError<S::Error>> {
-    let mut bytes = Vec::new();
-    let delta = traverse_decoded_range(
-        source,
-        file,
-        decoded,
-        offset,
-        length,
-        boundary_mode,
-        &mut RangeOutput::Buffer(&mut bytes),
-    )?;
-    Ok((bytes, delta))
+    super::super::file_wire::read_buffer(|mut bytes| {
+        let delta = traverse_decoded_range(
+            source,
+            file,
+            decoded,
+            offset,
+            length,
+            boundary_mode,
+            &mut RangeOutput::Buffer(&mut bytes),
+        )?;
+        Ok((bytes, delta))
+    })
 }
 
 pub(super) fn validate_decoded_content<S: ContentSource>(
@@ -130,21 +135,13 @@ fn traverse_decoded_range<S: ContentSource>(
     output: &mut RangeOutput<'_>,
 ) -> Result<ContentVerificationDelta, ContentReadError<S::Error>> {
     let (profile, logical_bytes, chunk_count, content) = decoded;
-    let end = offset
-        .checked_add(length)
-        .ok_or(ContentError::RangeOutOfBounds {
+    let end = file_wire::range_end(offset, length, logical_bytes).ok_or(
+        ContentError::RangeOutOfBounds {
             offset,
             length,
             file_length: logical_bytes,
-        })?;
-    if offset > logical_bytes || end > logical_bytes {
-        return Err(ContentError::RangeOutOfBounds {
-            offset,
-            length,
-            file_length: logical_bytes,
-        }
-        .into());
-    }
+        },
+    )?;
     if length == 0 {
         return Ok(ContentVerificationDelta::default());
     }
@@ -157,7 +154,7 @@ fn traverse_decoded_range<S: ContentSource>(
     let shape = ExpectedShape {
         logical_bytes,
         chunk_count,
-        tree_depth: canonical_tree_depth(chunk_count),
+        tree_depth: child_range::canonical_tiers(chunk_count).0,
         profile,
         ends_file: true,
     };
@@ -166,66 +163,39 @@ fn traverse_decoded_range<S: ContentSource>(
         BoundaryMode::Validate => Some(BoundaryWindow::new(None)),
         BoundaryMode::Reuse(known) => Some(BoundaryWindow::new(Some(known))),
     };
-    let record = load(source, content)?;
+    let root = child_range::load_range_root(content, shape, Vec::new(), |id| load(source, id))?;
     let mut traversal = RangeTraversal {
         range: RequestedRange { start: offset, end },
         output,
         boundaries: &mut boundaries,
     };
-    append_loaded_range(
-        source,
-        TraversalNode {
-            object: content,
-            record,
-            shape,
-            base_offset: 0,
-            path: Vec::new(),
+    append_loaded_range(source, root, &mut traversal)?;
+    RangeOutput::publish_range(
+        output,
+        capacity,
+        boundaries,
+        |mut boundaries| {
+            boundaries.validate_neighbors(source, content, shape, logical_bytes)?;
+            Ok(boundaries)
         },
-        &mut traversal,
-    )?;
-    if let Some(boundaries) = &mut boundaries {
-        boundaries.validate_neighbors(source, content, shape, logical_bytes)?;
-    }
-    if output.len() != capacity {
-        return Err(ContentError::InvalidObject {
-            object: file,
-            detail: "content tree reconstructed the wrong range length",
-        }
-        .into());
-    }
-    Ok(boundaries
-        .map(BoundaryWindow::into_delta)
-        .unwrap_or_default())
+        || {
+            ContentReadError::from(ContentError::InvalidObject {
+                object: file,
+                detail: "content tree reconstructed the wrong range length",
+            })
+        },
+        BoundaryWindow::into_delta,
+        ContentVerificationDelta::default(),
+    )
 }
 
-#[derive(Clone, Copy)]
-struct ExpectedShape {
-    logical_bytes: u64,
-    chunk_count: u64,
-    tree_depth: u32,
-    profile: ChunkingProfile,
-    ends_file: bool,
-}
+type ExpectedShape = child_range::RangeShape<ChunkingProfile>;
+type TraversalNode = child_range::RangeNode<Arc<ObjectRecord>, ChunkingProfile, Vec<TreeStep>>;
 
 #[derive(Clone, Copy)]
 struct RequestedRange {
     start: u64,
     end: u64,
-}
-
-struct LoadedChunk {
-    object: ObjectId,
-    start: u64,
-    bytes: Vec<u8>,
-    path: Vec<TreeStep>,
-}
-
-struct TraversalNode {
-    object: ObjectId,
-    record: Arc<ObjectRecord>,
-    shape: ExpectedShape,
-    base_offset: u64,
-    path: Vec<TreeStep>,
 }
 
 struct RangeTraversal<'output, 'verification, 'buffer> {
@@ -234,27 +204,10 @@ struct RangeTraversal<'output, 'verification, 'buffer> {
     boundaries: &'output mut Option<BoundaryWindow<'verification>>,
 }
 
-impl LoadedChunk {
-    fn end(&self) -> Result<u64, ContentError> {
-        self.start
-            .checked_add(u64::try_from(self.bytes.len()).map_err(|_| ContentError::LengthOverflow)?)
-            .ok_or(ContentError::LengthOverflow)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct TreeStep {
-    tree: ObjectId,
-    child_index: u16,
-    child_count: u16,
-}
-
 struct BoundaryWindow<'a> {
     known: Option<&'a ContentVerificationState>,
     delta: ContentVerificationDelta,
-    first_start: Option<u64>,
-    first_prefix: Vec<u8>,
-    first_path: Vec<TreeStep>,
+    first: Option<FirstChunk>,
     last: Option<LoadedChunk>,
 }
 
@@ -263,9 +216,7 @@ impl<'a> BoundaryWindow<'a> {
         Self {
             known,
             delta: ContentVerificationDelta::default(),
-            first_start: None,
-            first_prefix: Vec::new(),
-            first_path: Vec::new(),
+            first: None,
             last: None,
         }
     }
@@ -288,28 +239,46 @@ impl<'a> BoundaryWindow<'a> {
                 detail: "content chunk is empty",
             });
         }
-        let prefix_length = bytes.len().min(2);
-        let prefix = &bytes[..prefix_length];
-        if let Some(previous) = self.last.take() {
-            if previous.end()? != start {
-                return Err(ContentError::InvalidObject {
-                    object,
-                    detail: "content traversal skipped an overlapping chunk",
-                });
-            }
-            let edge = edge_between(&previous.path, path, object, profile)?;
-            self.validate_edge(&previous, prefix, edge, profile)?;
-        } else {
-            self.first_start = Some(start);
-            self.first_prefix.extend_from_slice(prefix);
-            self.first_path.extend_from_slice(path);
-        }
-        self.last = Some(LoadedChunk {
+        let previous = self.last.take();
+        let (first, last) = chunk_range::advance_window(
+            self.first.take(),
+            previous.as_ref(),
             object,
             start,
-            bytes: bytes.to_vec(),
-            path: path.to_vec(),
-        });
+            bytes,
+            path.to_vec(),
+            |previous, start, bytes, path| {
+                chunk_range::observe_adjacent(
+                    (previous.start, &previous.bytes, &previous.path),
+                    (start, bytes, path),
+                    |tree, index, prefix| {
+                        self.validate_edge(
+                            previous,
+                            prefix,
+                            VerifiedEdge::new(tree, index, profile),
+                            profile,
+                        )
+                    },
+                    |error| match error {
+                        AdjacencyError::Overflow => ContentError::LengthOverflow,
+                        AdjacencyError::Gap => ContentError::InvalidObject {
+                            object,
+                            detail: "content traversal skipped an overlapping chunk",
+                        },
+                        AdjacencyError::Inconsistent => ContentError::InvalidObject {
+                            object,
+                            detail: "adjacent chunks have inconsistent tree paths",
+                        },
+                        AdjacencyError::SharedPath => ContentError::InvalidObject {
+                            object,
+                            detail: "adjacent chunks do not diverge at a tree edge",
+                        },
+                    },
+                )
+            },
+        )?;
+        self.first = first;
+        self.last = Some(last);
         Ok(())
     }
 
@@ -320,43 +289,113 @@ impl<'a> BoundaryWindow<'a> {
         shape: ExpectedShape,
         logical_bytes: u64,
     ) -> Result<(), ContentReadError<S::Error>> {
-        let first_start = self.first_start.ok_or(ContentError::InvalidObject {
-            object: content,
-            detail: "non-empty range selected no content chunk",
-        })?;
-        if first_start > 0 {
-            let edge = edge_before(&self.first_path, content, shape.profile)?;
-            if !self.is_verified(edge) {
-                let previous = load_chunk_at_offset(
-                    source,
-                    content,
-                    shape,
-                    0,
-                    first_start.saturating_sub(1),
-                    Vec::new(),
-                )?;
-                let prefix = self.first_prefix.clone();
-                self.validate_edge(&previous, &prefix, edge, shape.profile)?;
+        let first = self.first.take();
+        let last = self.last.take();
+        chunk_range::finish_window(
+            self,
+            first,
+            last,
+            |window, first| {
+                window.validate_first(source, content, shape, &first)?;
+                Ok(window)
+            },
+            |window, last| {
+                window.validate_last(source, content, shape, logical_bytes, &last)?;
+                Ok(window)
+            },
+            || {
+                ContentReadError::from(ContentError::InvalidObject {
+                    object: content,
+                    detail: "non-empty range selected no content chunk",
+                })
+            },
+            || {
+                ContentReadError::from(ContentError::InvalidObject {
+                    object: content,
+                    detail: "non-empty range selected no final content chunk",
+                })
+            },
+        )
+        .map(|_| ())
+    }
+
+    fn validate_first<S: ContentSource>(
+        &mut self,
+        source: &S,
+        content: ObjectId,
+        shape: ExpectedShape,
+        first: &FirstChunk,
+    ) -> Result<(), ContentReadError<S::Error>> {
+        if let Some(offset) = chunk_range::left_boundary(first.start) {
+            let edge = edge_before(&first.path, content, shape.profile)?;
+            if let Some(verified) = check_predecessor(
+                edge,
+                self.is_verified(edge),
+                offset,
+                &first.prefix,
+                (
+                    shape.profile.minimum_bytes(),
+                    shape.profile.average_bytes(),
+                    shape.profile.maximum_bytes(),
+                    shape.profile.gear_seed(),
+                ),
+                |offset| load_chunk_at_offset(source, content, shape, 0, offset, Vec::new()),
+                |object| {
+                    ContentError::InvalidObject {
+                        object,
+                        detail: "chunk boundary violates the declared FastCDC profile",
+                    }
+                    .into()
+                },
+            )? {
+                self.delta.insert(verified);
             }
         }
-        let last = self.last.take().ok_or(ContentError::InvalidObject {
-            object: content,
-            detail: "non-empty range selected no final content chunk",
-        })?;
-        let last_end = last.end()?;
-        if last_end < logical_bytes {
-            let edge = edge_after(&last.path, content, shape.profile)?;
-            if !self.is_verified(edge) {
-                let next = load_chunk_at_offset(source, content, shape, 0, last_end, Vec::new())?;
-                let prefix_length = next.bytes.len().min(2);
-                self.validate_edge(&last, &next.bytes[..prefix_length], edge, shape.profile)?;
-            }
-        } else if shape.chunk_count > 1 && !is_canonical_final_chunk(&last.bytes, shape.profile) {
-            return Err(ContentError::InvalidObject {
+        Ok(())
+    }
+
+    fn validate_last<S: ContentSource>(
+        &mut self,
+        source: &S,
+        content: ObjectId,
+        shape: ExpectedShape,
+        logical_bytes: u64,
+        last: &LoadedChunk,
+    ) -> Result<(), ContentReadError<S::Error>> {
+        let last_end = last.end().ok_or(ContentError::LengthOverflow)?;
+        let profile = (
+            shape.profile.minimum_bytes(),
+            shape.profile.average_bytes(),
+            shape.profile.maximum_bytes(),
+            shape.profile.gear_seed(),
+        );
+        if let Some(offset) = check_right_boundary(
+            last_end,
+            logical_bytes,
+            shape.chunk_count,
+            &last.bytes,
+            profile,
+            ContentError::InvalidObject {
                 object: last.object,
                 detail: "final chunk violates the declared FastCDC profile",
+            },
+        )? {
+            let edge = edge_after(&last.path, content, shape.profile)?;
+            if let Some(verified) = check_successor(
+                edge,
+                self.is_verified(edge),
+                offset,
+                &last.bytes,
+                profile,
+                |offset| load_chunk_at_offset(source, content, shape, 0, offset, Vec::new()),
+                ContentError::InvalidObject {
+                    object: last.object,
+                    detail: "chunk boundary violates the declared FastCDC profile",
+                }
+                .into(),
+            )? {
+                self.delta.insert(verified);
             }
-            .into());
         }
         Ok(())
     }
@@ -377,37 +416,26 @@ impl<'a> BoundaryWindow<'a> {
         edge: VerifiedEdge,
         profile: ChunkingProfile,
     ) -> Result<(), ContentError> {
-        if self.is_verified(edge) {
-            return Ok(());
+        if let Some(verified) = check_new_edge(
+            edge,
+            self.is_verified(edge),
+            &left.bytes,
+            right_prefix,
+            (
+                profile.minimum_bytes(),
+                profile.average_bytes(),
+                profile.maximum_bytes(),
+                profile.gear_seed(),
+            ),
+            ContentError::InvalidObject {
+                object: left.object,
+                detail: "chunk boundary violates the declared FastCDC profile",
+            },
+        )? {
+            self.delta.insert(verified);
         }
-        validate_boundary(left, right_prefix, profile)?;
-        self.delta.insert(edge);
         Ok(())
     }
-}
-
-fn edge_between(
-    left: &[TreeStep],
-    right: &[TreeStep],
-    object: ObjectId,
-    profile: ChunkingProfile,
-) -> Result<VerifiedEdge, ContentError> {
-    for (left, right) in left.iter().zip(right) {
-        if left == right {
-            continue;
-        }
-        if left.tree == right.tree && right.child_index == left.child_index.saturating_add(1) {
-            return Ok(VerifiedEdge::new(left.tree, left.child_index, profile));
-        }
-        return Err(ContentError::InvalidObject {
-            object,
-            detail: "adjacent chunks have inconsistent tree paths",
-        });
-    }
-    Err(ContentError::InvalidObject {
-        object,
-        detail: "adjacent chunks do not diverge at a tree edge",
-    })
 }
 
 fn edge_before(
@@ -415,10 +443,8 @@ fn edge_before(
     object: ObjectId,
     profile: ChunkingProfile,
 ) -> Result<VerifiedEdge, ContentError> {
-    path.iter()
-        .rev()
-        .find(|step| step.child_index > 0)
-        .map(|step| VerifiedEdge::new(step.tree, step.child_index.saturating_sub(1), profile))
+    chunk_range::neighbor_edge(path, false)
+        .map(|(tree, index)| VerifiedEdge::new(tree, index, profile))
         .ok_or(ContentError::InvalidObject {
             object,
             detail: "non-initial chunk has no preceding tree edge",
@@ -430,29 +456,12 @@ fn edge_after(
     object: ObjectId,
     profile: ChunkingProfile,
 ) -> Result<VerifiedEdge, ContentError> {
-    path.iter()
-        .rev()
-        .find(|step| step.child_index.saturating_add(1) < step.child_count)
-        .map(|step| VerifiedEdge::new(step.tree, step.child_index, profile))
+    chunk_range::neighbor_edge(path, true)
+        .map(|(tree, index)| VerifiedEdge::new(tree, index, profile))
         .ok_or(ContentError::InvalidObject {
             object,
             detail: "non-final chunk has no following tree edge",
         })
-}
-
-fn validate_boundary(
-    left: &LoadedChunk,
-    right_prefix: &[u8],
-    profile: ChunkingProfile,
-) -> Result<(), ContentError> {
-    if is_canonical_boundary(&left.bytes, right_prefix, profile) {
-        Ok(())
-    } else {
-        Err(ContentError::InvalidObject {
-            object: left.object,
-            detail: "chunk boundary violates the declared FastCDC profile",
-        })
-    }
 }
 
 fn append_loaded_range<S: ContentSource>(
@@ -460,15 +469,26 @@ fn append_loaded_range<S: ContentSource>(
     node: TraversalNode,
     traversal: &mut RangeTraversal<'_, '_, '_>,
 ) -> Result<(), ContentReadError<S::Error>> {
-    match node.record.kind() {
-        ObjectKind::Chunk => append_chunk_range(node, traversal),
-        ObjectKind::ChunkTree => append_tree_range(source, node, traversal),
-        _ => Err(ContentError::InvalidObject {
-            object: node.object,
-            detail: "file content points to an unsupported object kind",
-        }
-        .into()),
-    }
+    let kind = child_range::range_kind(&node.record, node.shape.tree_depth);
+    child_range::dispatch_range(
+        node,
+        traversal,
+        kind,
+        append_chunk_range,
+        |node, traversal| append_tree_range(source, node, traversal),
+        |node, _, kind| {
+            let detail = if matches!(kind, child_range::RangeKind::TerminalTree) {
+                "chunk tree exceeds canonical depth"
+            } else {
+                "file content points to an unsupported object kind"
+            };
+            Err(ContentError::InvalidObject {
+                object: node.object,
+                detail,
+            }
+            .into())
+        },
+    )
 }
 
 fn append_chunk_range<E>(
@@ -482,43 +502,30 @@ fn append_chunk_range<E>(
         base_offset,
         path,
     } = node;
-    validate_chunk(object, &record, shape)?;
-    if let Some(boundaries) = traversal.boundaries.as_mut() {
-        boundaries.observe(
-            object,
-            base_offset,
-            record.canonical_bytes(),
-            &path,
-            shape.profile,
-        )?;
-    }
-    let chunk_end = base_offset
-        .checked_add(shape.logical_bytes)
-        .ok_or(ContentError::LengthOverflow)?;
-    let start = usize::try_from(
-        traversal
-            .range
-            .start
-            .max(base_offset)
-            .saturating_sub(base_offset),
-    )
-    .map_err(|_| ContentError::LengthOverflow)?;
-    let end = usize::try_from(
-        traversal
-            .range
-            .end
-            .min(chunk_end)
-            .saturating_sub(base_offset),
-    )
-    .map_err(|_| ContentError::LengthOverflow)?;
-    let bytes = record
-        .canonical_bytes()
-        .get(start..end)
-        .ok_or(ContentError::InvalidObject {
+    let written = chunk_range::emit_admitted(
+        validate_chunk(object, &record, shape),
+        base_offset,
+        traversal.range.start,
+        traversal.range.end,
+        traversal.output,
+        |bytes| {
+            if let Some(boundaries) = traversal.boundaries.as_mut() {
+                boundaries.observe(object, base_offset, bytes, &path, shape.profile)?;
+            }
+            Ok::<(), ContentError>(())
+        },
+    )?
+    .map_err(|error| match error {
+        chunk_range::Error::Overflow => ContentError::LengthOverflow,
+        chunk_range::Error::Outside => ContentError::InvalidObject {
             object,
             detail: "chunk range exceeds payload",
-        })?;
-    traversal.output.append(bytes)?;
+        },
+    })?;
+    #[cfg(test)]
+    measurement::observe(0, written);
+    #[cfg(not(test))]
+    let _ = written;
     Ok(())
 }
 
@@ -534,100 +541,70 @@ fn append_tree_range<S: ContentSource>(
         base_offset,
         path,
     } = node;
-    if shape.tree_depth == 0 {
-        return Err(ContentError::InvalidObject {
-            object,
-            detail: "chunk tree exceeds canonical depth",
-        }
-        .into());
-    }
-    let children = decode_tree(object, &record, shape)?;
-    let mut cursor = 0_u64;
-    let child_count = children.len();
-    let child_count_u16 = u16::try_from(child_count).map_err(|_| ContentError::LengthOverflow)?;
-    let mut selected = Vec::new();
-    for (index, (child, child_length, child_chunk_count)) in children.into_iter().enumerate() {
-        let child_end = cursor
-            .checked_add(child_length)
-            .ok_or(ContentError::LengthOverflow)?;
-        let child_base = base_offset
-            .checked_add(cursor)
-            .ok_or(ContentError::LengthOverflow)?;
-        let child_absolute_end = base_offset
-            .checked_add(child_end)
-            .ok_or(ContentError::LengthOverflow)?;
-        if traversal.range.start < child_absolute_end && traversal.range.end > child_base {
-            let child_index = u16::try_from(index).map_err(|_| ContentError::LengthOverflow)?;
-            let child_path = if traversal.boundaries.is_some() {
-                let mut child_path = path.clone();
-                child_path.push(TreeStep {
-                    tree: object,
-                    child_index,
-                    child_count: child_count_u16,
-                });
-                child_path
-            } else {
-                Vec::new()
-            };
-            selected.push((
-                child,
-                ExpectedShape {
-                    logical_bytes: child_length,
-                    chunk_count: child_chunk_count,
-                    tree_depth: shape.tree_depth.saturating_sub(1),
-                    profile: shape.profile,
-                    ends_file: shape.ends_file && index.saturating_add(1) == child_count,
-                },
-                child_base,
-                child_path,
-            ));
-        }
-        cursor = child_end;
-    }
-    let ids: Vec<_> = selected.iter().map(|(child, _, _, _)| *child).collect();
-    let records = load_many(source, &ids)?;
-    for ((child, child_shape, child_base, child_path), record) in selected.into_iter().zip(records)
-    {
-        append_loaded_range(
-            source,
-            TraversalNode {
-                object: child,
-                record,
-                shape: child_shape,
-                base_offset: child_base,
-                path: child_path,
-            },
+    let (child_count, loaded) = child_range::load_tree(
+        &record,
+        FORMAT_VERSION,
+        &shape,
+        (
+            CHUNK_TREE_FANOUT,
+            child_range::tree_capacity(shape.tree_depth.saturating_sub(1)),
+            (shape.profile.minimum_bytes(), shape.profile.maximum_bytes()),
+        ),
+        (base_offset, (traversal.range.start, traversal.range.end)),
+        |ids| source.load_shared_content_objects(&ids),
+    )
+    .map_err(|error| match error {
+        child_range::TreeLoadError::Plan(child_range::PlanError::Tree(error)) => {
+            ContentReadError::Content(tree_error(object, error))
+        },
+        child_range::TreeLoadError::Plan(child_range::PlanError::Overflow) => {
+            ContentReadError::Content(ContentError::LengthOverflow)
+        },
+        child_range::TreeLoadError::Batch(child_range::LoadError::Source(error)) => {
+            ContentReadError::Source(error)
+        },
+        child_range::TreeLoadError::Batch(child_range::LoadError::Length(object)) => {
+            ContentReadError::Content(ContentError::InvalidObject {
+                object,
+                detail: "content source returned the wrong batch length",
+            })
+        },
+        child_range::TreeLoadError::Batch(child_range::LoadError::Missing(object)) => {
+            ContentReadError::Content(ContentError::MissingObject(object))
+        },
+    })?;
+    child_range::descend_in_order(loaded, traversal, |traversal, visit, record| {
+        let child_path = if traversal.boundaries.is_some() {
+            neighbor_lookup::push_tree_step(
+                path.clone(),
+                object,
+                visit.index,
+                usize::from(child_count),
+            )
+            .map_err(|_| ContentError::LengthOverflow)?
+        } else {
+            Vec::new()
+        };
+        child_range::append_child(
+            (visit, record),
             traversal,
-        )?;
-    }
-    Ok(())
-}
-
-fn load_many<S: ContentSource>(
-    source: &S,
-    objects: &[ObjectId],
-) -> Result<Vec<Arc<ObjectRecord>>, ContentReadError<S::Error>> {
-    let Some(first) = objects.first().copied() else {
-        return Ok(Vec::new());
-    };
-    let records = source
-        .load_shared_content_objects(objects)
-        .map_err(ContentReadError::Source)?;
-    if records.len() != objects.len() {
-        return Err(ContentError::InvalidObject {
-            object: first,
-            detail: "content source returned the wrong batch length",
-        }
-        .into());
-    }
-    objects
-        .iter()
-        .copied()
-        .zip(records)
-        .map(|(object, record)| {
-            record.ok_or_else(|| ContentReadError::Content(ContentError::MissingObject(object)))
-        })
-        .collect()
+            (shape.tree_depth, shape.ends_file, usize::from(child_count)),
+            shape.profile,
+            child_path,
+            |traversal, node| {
+                append_loaded_range(source, node, traversal)?;
+                Ok(traversal)
+            },
+            || {
+                ContentError::InvalidObject {
+                    object,
+                    detail: "invalid recursive chunk-tree child",
+                }
+                .into()
+            },
+        )
+    })
+    .map(|_| ())
 }
 
 fn load_chunk_at_offset<S: ContentSource>(
@@ -638,88 +615,49 @@ fn load_chunk_at_offset<S: ContentSource>(
     target_offset: u64,
     path: Vec<TreeStep>,
 ) -> Result<LoadedChunk, ContentReadError<S::Error>> {
-    let record = load(source, object)?;
-    match record.kind() {
-        ObjectKind::Chunk => {
-            validate_chunk(object, &record, shape)?;
-            let end = base_offset
-                .checked_add(shape.logical_bytes)
-                .ok_or(ContentError::LengthOverflow)?;
-            if target_offset < base_offset || target_offset >= end {
-                return Err(ContentError::InvalidObject {
-                    object,
-                    detail: "chunk lookup offset is outside the payload",
-                }
-                .into());
-            }
-            Ok(LoadedChunk {
-                object,
-                start: base_offset,
-                bytes: record.canonical_bytes().to_vec(),
-                path,
-            })
+    let profile = shape.profile;
+    neighbor_lookup::read_neighbor(
+        neighbor_lookup::OffsetPosition {
+            object,
+            shape,
+            base: base_offset,
+            path,
         },
-        ObjectKind::ChunkTree => {
-            if shape.tree_depth == 0 {
-                return Err(ContentError::InvalidObject {
-                    object,
-                    detail: "chunk tree exceeds canonical depth",
-                }
-                .into());
-            }
-            let children = decode_tree(object, &record, shape)?;
-            let mut cursor = 0_u64;
-            let child_count = children.len();
-            for (index, (child, child_length, child_chunk_count)) in
-                children.into_iter().enumerate()
-            {
-                let child_base = base_offset
-                    .checked_add(cursor)
-                    .ok_or(ContentError::LengthOverflow)?;
-                let child_end = child_base
-                    .checked_add(child_length)
-                    .ok_or(ContentError::LengthOverflow)?;
-                if target_offset >= child_base && target_offset < child_end {
-                    let child_index =
-                        u16::try_from(index).map_err(|_| ContentError::LengthOverflow)?;
-                    let child_count_u16 =
-                        u16::try_from(child_count).map_err(|_| ContentError::LengthOverflow)?;
-                    let mut child_path = path;
-                    child_path.push(TreeStep {
-                        tree: object,
-                        child_index,
-                        child_count: child_count_u16,
-                    });
-                    return load_chunk_at_offset(
-                        source,
-                        child,
-                        ExpectedShape {
-                            logical_bytes: child_length,
-                            chunk_count: child_chunk_count,
-                            tree_depth: shape.tree_depth.saturating_sub(1),
-                            profile: shape.profile,
-                            ends_file: shape.ends_file && index.saturating_add(1) == child_count,
-                        },
-                        child_base,
-                        target_offset,
-                        child_path,
-                    );
-                }
-                cursor = cursor
-                    .checked_add(child_length)
-                    .ok_or(ContentError::LengthOverflow)?;
-            }
-            Err(ContentError::InvalidObject {
-                object,
-                detail: "chunk lookup found no covering child",
-            }
-            .into())
+        target_offset,
+        FORMAT_VERSION,
+        (profile.minimum_bytes(), profile.maximum_bytes()),
+        CHUNK_TREE_FANOUT,
+        |object| load(source, object),
+        |object, error| offset_step_error(object, error).into(),
+    )
+}
+
+fn offset_step_error(object: ObjectId, error: neighbor_lookup::OffsetStepError) -> ContentError {
+    use neighbor_lookup::{OffsetLeafError, OffsetStepError};
+    match error {
+        OffsetStepError::Leaf(OffsetLeafError::Admission(error)) => {
+            chunk_admission_error(object, &error)
         },
-        _ => Err(ContentError::InvalidObject {
+        OffsetStepError::Leaf(OffsetLeafError::Overflow) | OffsetStepError::Overflow => {
+            ContentError::LengthOverflow
+        },
+        OffsetStepError::Leaf(OffsetLeafError::Outside) => ContentError::InvalidObject {
+            object,
+            detail: "chunk lookup offset is outside the payload",
+        },
+        OffsetStepError::NoChild => ContentError::InvalidObject {
+            object,
+            detail: "chunk lookup found no covering child",
+        },
+        OffsetStepError::Tree(error) => tree_error(object, error),
+        OffsetStepError::TerminalTree => ContentError::InvalidObject {
+            object,
+            detail: "chunk tree exceeds canonical depth",
+        },
+        OffsetStepError::Unsupported => ContentError::InvalidObject {
             object,
             detail: "file content points to an unsupported object kind",
-        }
-        .into()),
+        },
     }
 }
 
@@ -727,84 +665,32 @@ pub(super) fn decode_file(
     object: ObjectId,
     record: &ObjectRecord,
 ) -> Result<(ChunkingProfile, u64, u64, Option<ObjectId>), ContentError> {
-    if record.kind() != ObjectKind::File
-        || record.format_version() != FORMAT_VERSION
-        || record.class() != ObjectClass::Metadata
-        || record.logical_bytes() != 0
-    {
-        return Err(ContentError::InvalidObject {
-            object,
-            detail: "invalid file object type or accounting",
-        });
-    }
-    let (profile, logical_bytes, chunk_count) =
-        decode_file_header(object, record.canonical_bytes())?;
-    if logical_bytes != 0
-        && (chunk_count == 1) != (logical_bytes <= u64::from(profile.maximum_bytes()))
-    {
-        return Err(ContentError::InvalidObject {
-            object,
-            detail: "file chunk count violates the whole-object threshold",
-        });
-    }
-    let label = ReferenceLabel::new(CONTENT_LABEL);
-    let content = record.reference(&label);
-    match (
-        logical_bytes,
-        chunk_count,
-        content,
-        record.references().len(),
-    ) {
-        (0, 0, None, 0) => Ok((profile, 0, 0, None)),
-        (0, _, _, _) => Err(ContentError::InvalidObject {
-            object,
-            detail: "empty file has chunks or content",
-        }),
-        (_, 0, _, _) => Err(ContentError::InvalidObject {
-            object,
-            detail: "non-empty file has no chunks",
-        }),
-        (_, _, Some(reference), 1) if reference.kind() == ReferenceKind::Owns => Ok((
-            profile,
-            logical_bytes,
-            chunk_count,
-            Some(reference.target()),
-        )),
-        _ => Err(ContentError::InvalidObject {
-            object,
-            detail: "invalid file content reference",
-        }),
-    }
+    file_wire::parse(record, FORMAT_VERSION, ChunkingProfile::fastcdc_v2020)
+        .map_err(|error| error.at(object))
 }
 
 fn validate_chunk(
     object: ObjectId,
     record: &ObjectRecord,
     shape: ExpectedShape,
-) -> Result<(), ContentError> {
-    let actual =
-        u64::try_from(record.canonical_bytes().len()).map_err(|_| ContentError::LengthOverflow)?;
-    if record.format_version() != FORMAT_VERSION
-        || record.class() != ObjectClass::Data
-        || record.logical_bytes() != 0
-        || !record.references().is_empty()
-        || actual != shape.logical_bytes
-        || shape.chunk_count != 1
-        || shape.tree_depth != 0
-    {
-        return Err(ContentError::InvalidObject {
+) -> Result<chunk_range::Chunk<'_>, ContentError> {
+    chunk_range::Chunk::admit_range(
+        record,
+        FORMAT_VERSION,
+        &shape,
+        (shape.profile.minimum_bytes(), shape.profile.maximum_bytes()),
+    )
+    .map_err(|error| chunk_admission_error(object, &error))
+}
+
+fn chunk_admission_error(object: ObjectId, error: &chunk_range::AdmissionError) -> ContentError {
+    match error {
+        chunk_range::AdmissionError::InvalidRecord => ContentError::InvalidObject {
             object,
             detail: "invalid chunk object",
-        });
+        },
+        chunk_range::AdmissionError::Profile(error) => profile_error(object, *error),
     }
-    validate_profile_bounds(
-        object,
-        actual,
-        shape.chunk_count,
-        shape.profile,
-        shape.ends_file,
-    )?;
-    Ok(())
 }
 
 fn decode_tree(
@@ -812,162 +698,75 @@ fn decode_tree(
     record: &ObjectRecord,
     shape: ExpectedShape,
 ) -> Result<Vec<(ObjectId, u64, u64)>, ContentError> {
-    let bytes = record.canonical_bytes();
-    if record.format_version() != FORMAT_VERSION
-        || record.class() != ObjectClass::Metadata
-        || record.logical_bytes() != 0
-        || bytes.len() < 18
-    {
-        return Err(ContentError::InvalidObject {
+    let child_capacity = child_range::tree_capacity(shape.tree_depth.saturating_sub(1));
+    child_range::admit_tree(
+        record,
+        FORMAT_VERSION,
+        &shape,
+        CHUNK_TREE_FANOUT,
+        child_capacity,
+        (shape.profile.minimum_bytes(), shape.profile.maximum_bytes()),
+    )
+    .map_err(|error| tree_error(object, error))
+}
+
+fn tree_error(object: ObjectId, error: child_range::TreeError) -> ContentError {
+    match error {
+        child_range::TreeError::Record => ContentError::InvalidObject {
             object,
             detail: "invalid chunk-tree object",
-        });
-    }
-    let count = usize::from(u16::from_le_bytes(
-        bytes[0..2]
-            .try_into()
-            .map_err(|_| ContentError::LengthOverflow)?,
-    ));
-    let logical_bytes = u64::from_le_bytes(
-        bytes[2..10]
-            .try_into()
-            .map_err(|_| ContentError::LengthOverflow)?,
-    );
-    let chunk_count = u64::from_le_bytes(
-        bytes[10..18]
-            .try_into()
-            .map_err(|_| ContentError::LengthOverflow)?,
-    );
-    if count == 0
-        || count > CHUNK_TREE_FANOUT
-        || record.references().len() != count
-        || bytes.len() != 18_usize.saturating_add(count.saturating_mul(16))
-        || logical_bytes != shape.logical_bytes
-        || chunk_count != shape.chunk_count
-    {
-        return Err(ContentError::InvalidObject {
+        },
+        child_range::TreeError::Header => ContentError::InvalidObject {
             object,
             detail: "chunk-tree header is inconsistent",
-        });
+        },
+        child_range::TreeError::Child(error) => tree_child_error(object, &error),
     }
-    let mut children = Vec::with_capacity(count);
-    let mut total = 0_u64;
-    let mut total_chunks = 0_u64;
-    let child_capacity = tree_capacity(shape.tree_depth.saturating_sub(1));
-    for (index, reference) in record.references().iter().enumerate() {
-        let expected_label = u16::try_from(index)
-            .map_err(|_| ContentError::LengthOverflow)?
-            .to_be_bytes();
-        if reference.label().as_bytes() != expected_label || reference.kind() != ReferenceKind::Owns
-        {
-            return Err(ContentError::InvalidObject {
-                object,
-                detail: "chunk-tree child reference is non-canonical",
-            });
-        }
-        let start = 18_usize.saturating_add(index.saturating_mul(16));
-        let child_length = u64::from_le_bytes(
-            bytes[start..start.saturating_add(8)]
-                .try_into()
-                .map_err(|_| ContentError::LengthOverflow)?,
-        );
-        let child_chunk_count = u64::from_le_bytes(
-            bytes[start.saturating_add(8)..start.saturating_add(16)]
-                .try_into()
-                .map_err(|_| ContentError::LengthOverflow)?,
-        );
-        if child_length == 0
-            || child_chunk_count == 0
-            || child_chunk_count > child_capacity
-            || (index.saturating_add(1) < count && child_chunk_count != child_capacity)
-        {
-            return Err(ContentError::InvalidObject {
-                object,
-                detail: "chunk-tree child shape is non-canonical",
-            });
-        }
-        validate_profile_bounds(
+}
+
+fn tree_child_error(
+    object: ObjectId,
+    error: &child_range::ChildError<chunk_range::ProfileError>,
+) -> ContentError {
+    match error {
+        child_range::ChildError::Overflow => ContentError::LengthOverflow,
+        child_range::ChildError::Reference => ContentError::InvalidObject {
             object,
-            child_length,
-            child_chunk_count,
-            shape.profile,
-            shape.ends_file && index.saturating_add(1) == count,
-        )?;
-        total = total
-            .checked_add(child_length)
-            .ok_or(ContentError::LengthOverflow)?;
-        total_chunks = total_chunks
-            .checked_add(child_chunk_count)
-            .ok_or(ContentError::LengthOverflow)?;
-        children.push((reference.target(), child_length, child_chunk_count));
-    }
-    if total != logical_bytes || total_chunks != chunk_count {
-        return Err(ContentError::InvalidObject {
+            detail: "chunk-tree child reference is non-canonical",
+        },
+        child_range::ChildError::Shape => ContentError::InvalidObject {
+            object,
+            detail: "chunk-tree child shape is non-canonical",
+        },
+        child_range::ChildError::Profile(error) => profile_error(object, *error),
+        child_range::ChildError::Totals => ContentError::InvalidObject {
             object,
             detail: "chunk-tree child totals do not sum to header",
-        });
+        },
     }
-    Ok(children)
 }
 
-fn validate_profile_bounds(
-    object: ObjectId,
-    logical_bytes: u64,
-    chunk_count: u64,
-    profile: ChunkingProfile,
-    ends_file: bool,
-) -> Result<(), ContentError> {
-    let maximum = u64::from(profile.maximum_bytes());
-    let maximum_total = chunk_count
-        .checked_mul(maximum)
-        .ok_or(ContentError::LengthOverflow)?;
-    let required_full_chunks = if ends_file {
-        chunk_count.saturating_sub(1)
-    } else {
-        chunk_count
-    };
-    // FastCDC 2020 begins its two-byte loop at floor(minimum / 2), so an odd
-    // declared minimum has an effective non-final lower bound one byte lower.
-    let effective_minimum = u64::from(profile.minimum_bytes() & !1);
-    let mut minimum_total = required_full_chunks
-        .checked_mul(effective_minimum)
-        .ok_or(ContentError::LengthOverflow)?;
-    if ends_file {
-        minimum_total = minimum_total
-            .checked_add(1)
-            .ok_or(ContentError::LengthOverflow)?;
-    }
-    if logical_bytes < minimum_total || logical_bytes > maximum_total {
-        return Err(ContentError::InvalidObject {
+fn profile_error(object: ObjectId, error: chunk_range::ProfileError) -> ContentError {
+    match error {
+        chunk_range::ProfileError::Overflow => ContentError::LengthOverflow,
+        chunk_range::ProfileError::Outside => ContentError::InvalidObject {
             object,
             detail: "content shape violates the declared chunking profile",
-        });
+        },
     }
-    Ok(())
-}
-
-fn canonical_tree_depth(chunk_count: u64) -> u32 {
-    let mut depth = 0_u32;
-    let mut capacity = 1_u64;
-    while capacity < chunk_count {
-        capacity = capacity.saturating_mul(CHUNK_TREE_FANOUT as u64);
-        depth = depth.saturating_add(1);
-    }
-    depth
-}
-
-fn tree_capacity(depth: u32) -> u64 {
-    (0..depth).fold(1_u64, |capacity, _| {
-        capacity.saturating_mul(CHUNK_TREE_FANOUT as u64)
-    })
 }
 
 pub(super) fn load<S: ContentSource>(
     source: &S,
     object: ObjectId,
 ) -> Result<Arc<ObjectRecord>, ContentReadError<S::Error>> {
-    source
-        .load_shared_content_object(object)
-        .map_err(ContentReadError::Source)?
-        .ok_or_else(|| ContentError::MissingObject(object).into())
+    file_wire::load_member(
+        object,
+        |object| {
+            source
+                .load_shared_content_object(object)
+                .map_err(ContentReadError::Source)
+        },
+        |object| ContentError::MissingObject(object).into(),
+    )
 }

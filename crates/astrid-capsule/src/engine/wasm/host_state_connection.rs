@@ -28,14 +28,8 @@ impl ConnectionIdentity {
         Self {
             principal,
             device_key_id,
-            registration_id: None,
             request_owner: astrid_events::ipc::RequestOwnerId::generate(),
         }
-    }
-
-    pub(crate) fn with_registration(mut self, registration_id: Option<uuid::Uuid>) -> Self {
-        self.registration_id = registration_id;
-        self
     }
 }
 
@@ -48,12 +42,7 @@ impl HostState {
         dashmap::DashMap::new()
     }
 
-    /// Build a fresh, empty per-connection client-lifecycle registry.
-    ///
-    /// Unsigned inbound streams use this map to balance connect and disconnect.
-    /// A signed stream keeps its lifecycle identity on its live transport.
-    /// Out-of-pool constructors (lifecycle hooks, the hook handler, tests) use
-    /// this so they do not have to name the `dashmap` type.
+    /// Track unsigned inbound client lifecycles in this Store's resource table.
     #[must_use]
     pub fn new_client_connections() -> dashmap::DashMap<u32, astrid_core::principal::PrincipalId> {
         dashmap::DashMap::new()
@@ -61,12 +50,11 @@ impl HostState {
 
     pub(crate) fn clear_ingress_frame(&mut self) {
         self.ingress_publication = None;
+        self.ingress_socket = None;
         self.ingress_principal = None;
         self.ingress_device_key_id = None;
-        self.ingress_device_registration_id = None;
         self.ingress_request_owner = None;
         self.ingress_origin = None;
-        self.ingress_socket = None;
     }
 
     /// Build a fresh, empty shared-listener registry.

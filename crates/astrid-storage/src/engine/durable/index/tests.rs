@@ -172,6 +172,49 @@ fn borrowed_snapshot_preserves_canonical_wire_and_complete_locations() {
 }
 
 #[test]
+fn checkpoint_rows_reject_duplicate_reversed_and_foreign_names() {
+    let low = ObjectId::new([0x11; 32]);
+    let high = ObjectId::new([0x22; 32]);
+    let foreign = IdentityScheme::new(1, 2).unwrap();
+
+    for (first, second, second_scheme, detail) in [
+        (
+            low,
+            low,
+            scheme(),
+            "index identities are not canonically ordered",
+        ),
+        (
+            high,
+            low,
+            scheme(),
+            "index identities are not canonically ordered",
+        ),
+        (
+            low,
+            high,
+            foreign,
+            "index identity scheme does not match the store",
+        ),
+    ] {
+        let mut bytes = vec![SNAPSHOT_RECORD];
+        encode_scheme(&mut bytes, scheme());
+        bytes.extend_from_slice(&0_u64.to_le_bytes());
+        encode_optional_location(&mut bytes, None);
+        bytes.extend_from_slice(&2_u64.to_le_bytes());
+        encode_identity(&mut bytes, scheme(), first);
+        location(1).encode(&mut bytes);
+        encode_identity(&mut bytes, second_scheme, second);
+        location(2).encode(&mut bytes);
+        assert!(matches!(
+            decode_record(None, &bytes, scheme(), 17),
+            Err(DurableError::Corrupt { file: INDEX_FILE, offset: 17, detail: observed })
+                if observed == detail
+        ));
+    }
+}
+
+#[test]
 fn recovery_requires_the_cache_to_cover_every_physical_frame() {
     use super::super::recover_arena;
     use super::super::tests::{TEST_IDENTITY_SCHEME, TestIdentity, open, transaction};

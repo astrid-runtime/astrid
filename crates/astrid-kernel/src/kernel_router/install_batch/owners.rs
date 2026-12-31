@@ -3,10 +3,21 @@
 use astrid_core::{PrincipalId, PrincipalUid, kernel_api::KernelRequest};
 use astrid_storage::PrincipalDirectory;
 
+mod identity;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Owner {
     alias: PrincipalId,
     uid: PrincipalUid,
+}
+
+impl Owner {
+    fn binding(&self) -> identity::Binding<'_> {
+        identity::Binding {
+            alias: self.alias.as_str().as_bytes(),
+            uid: self.uid.as_bytes(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,6 +27,15 @@ pub(in crate::kernel_router) struct InstallOwners {
 }
 
 impl InstallOwners {
+    pub(super) fn matches(&self, expected: &Self) -> bool {
+        identity::matches(
+            self.caller.binding(),
+            self.target.binding(),
+            expected.caller.binding(),
+            expected.target.binding(),
+        )
+    }
+
     pub(in crate::kernel_router) fn for_request(
         directory: &PrincipalDirectory,
         caller: &PrincipalId,
@@ -30,9 +50,7 @@ impl InstallOwners {
                 target_principal, ..
             }
             | KernelRequest::InstallCapsule {
-                target_principal,
-                batch: Some(_),
-                ..
+                target_principal, ..
             } => target_principal.as_ref().unwrap_or(caller),
             _ => return Ok(None),
         };
@@ -87,11 +105,15 @@ impl InstallOwners {
         Ok(())
     }
 
+    pub(in crate::kernel_router) const fn caller_uid(&self) -> PrincipalUid {
+        self.caller.uid
+    }
+
     pub(in crate::kernel_router) const fn target_uid(&self) -> PrincipalUid {
         self.target.uid
     }
 
-    pub(super) const fn target_alias(&self) -> &PrincipalId {
+    pub(in crate::kernel_router) const fn target_alias(&self) -> &PrincipalId {
         &self.target.alias
     }
 
@@ -105,5 +127,29 @@ impl InstallOwners {
             caller: owner(caller),
             target: owner(target),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stale_signed_uid_cannot_admit_a_self_target_batch() {
+        let directory = PrincipalDirectory::default();
+        let caller = PrincipalId::new("worker").unwrap();
+        let original = PrincipalUid::from_bytes([1; 32]);
+        let current = PrincipalUid::from_bytes([2; 32]);
+        directory.register(caller.clone(), current).unwrap();
+        let request = KernelRequest::BeginCapsuleInstallBatch {
+            target_principal: Some(caller.clone()),
+            members: Vec::new(),
+        };
+        assert!(InstallOwners::for_request(&directory, &caller, Some(original), &request).is_err());
+
+        let owner = InstallOwners::for_request(&directory, &caller, Some(current), &request)
+            .unwrap()
+            .unwrap();
+        assert_eq!(owner.target_uid(), current);
     }
 }

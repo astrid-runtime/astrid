@@ -1,6 +1,8 @@
 //! Liveness probes must not mill the audit chain; denies stay durable.
 
 use super::*;
+use astrid_audit::AuditAction;
+use astrid_events::ipc::IpcMessage;
 
 use astrid_core::profile::PrincipalProfile;
 use std::sync::Arc;

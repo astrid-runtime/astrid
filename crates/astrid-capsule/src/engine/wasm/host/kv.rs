@@ -2,7 +2,8 @@
 //!
 //! Per-(principal, capsule) namespaced key-value store. Reads and writes
 //! are routed to the invoking principal's `ScopedKvStore`, falling back
-//! to the capsule owner's store when no invocation is in scope.
+//! to the runtime load-time store. Principal runtimes use their owner namespace.
+//! The explicit system runtime uses an isolated neutral store.
 
 use crate::engine::wasm::bindings::astrid::kv::host::{self as kv, ErrorCode, KeyPage};
 use crate::engine::wasm::host::util;
@@ -63,18 +64,25 @@ impl kv::Host for HostState {
             kv.list_keys_with_prefix(&prefix).await
         })?;
         keys.sort();
-        let limit = if limit == 0 { 1024 } else { limit.min(1024) } as usize;
         let start = cursor
             .as_deref()
-            .map(|c| keys.partition_point(|k| k.as_str() <= c))
+            .map(|cursor| {
+                // The sort above makes the keys at or below the cursor a prefix.
+                crate::engine::wasm::guest_kv::page_start(
+                    &keys,
+                    |key| key.as_str() <= cursor,
+                    vstd::prelude::Ghost::assume_new(),
+                )
+            })
             .unwrap_or(0);
-        let end = (start + limit).min(keys.len());
+        let end = crate::engine::wasm::guest_kv::page_end(keys.len(), start, limit);
         let page_keys = keys[start..end].to_vec();
-        let next_cursor = if end < keys.len() {
-            page_keys.last().cloned()
-        } else {
-            None
-        };
+        let next_cursor = crate::engine::wasm::guest_kv::page_continuation(
+            &page_keys,
+            end,
+            keys.len(),
+            String::clone,
+        );
         Ok(KeyPage {
             keys: page_keys,
             next_cursor,
@@ -120,15 +128,23 @@ impl HostState {
         name: &str,
         operation: impl AsyncFnOnce(&astrid_storage::ScopedKvStore) -> astrid_storage::StorageResult<T>,
     ) -> Result<T, ErrorCode> {
-        let _guard = self.begin_host_operation().map_err(|()| {
+        let guard = self.begin_host_operation().map_err(|()| {
             ErrorCode::Unknown("principal capsule view is retired or unauthorized".to_string())
         })?;
-        util::bounded_block_on(&self.runtime_handle, &self.blocking_semaphore, async {
-            self.check_caller_device()
-                .map_err(|()| ErrorCode::Unknown("device registration unavailable".into()))?;
-            operation(self.effective_kv())
-                .await
-                .map_err(|error| store_err(name, error))
-        })
+        crate::engine::wasm::guest_kv::dispatch(
+            guard,
+            self.effective_kv(),
+            operation,
+            |_owner, store, operation| {
+                util::bounded_block_on(&self.runtime_handle, &self.blocking_semaphore, async {
+                    let _device = self.begin_device_operation().map_err(|()| {
+                        ErrorCode::Unknown("device registration unavailable".into())
+                    })?;
+                    operation(store)
+                        .await
+                        .map_err(|error| store_err(name, error))
+                })
+            },
+        )
     }
 }

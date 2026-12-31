@@ -12,6 +12,9 @@
 #![deny(clippy::unwrap_used)]
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
+/// Shared authority match for grant offer delivery and approval response.
+pub mod grant_response_authority;
+pub mod grant_result;
 pub mod prelude;
 
 mod admission;
@@ -19,6 +22,7 @@ mod bus;
 mod event;
 pub mod ipc;
 mod ordered_delivery;
+mod ordered_dispatch;
 pub mod rate_limiter;
 mod route;
 mod subscriber;
@@ -34,8 +38,13 @@ pub use admission::{
 };
 pub use bus::{
     AuditPublisher, ClientLifecyclePublisher, ClientLifecycleRegistration, EventBus, EventReceiver,
+    GuestAuditScope, GuestRouteScope, HostedElicitAuthority, HostedElicitRejection,
+    HostedElicitReply, HostedElicitWait, KernelReplyPublisher, NativePromptLease,
+    NativePromptLifetime,
 };
-pub use event::{AstridEvent, EventMetadata};
+pub use event::{
+    AstridEvent, EventMetadata, GatewayGrantAuthority, GatewayInstallAuthority, GrantReplyAuthority,
+};
 pub use ipc::IpcMessage;
 pub use ipc::IpcPayload;
 pub use ipc::IpcRateLimiter;

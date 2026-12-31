@@ -3,6 +3,8 @@
 use super::RuntimePrincipalStore;
 use crate::error::{StorageError, StorageResult};
 
+mod codec;
+
 #[cfg(any(unix, windows))]
 mod allocator;
 #[cfg(any(unix, windows))]
@@ -12,8 +14,6 @@ pub use allocator::NativeMountAllocator;
 #[cfg(any(unix, windows))]
 pub use namespace::MountNamespaceRegistry;
 
-const SCOPE: &str = "mount-watermark";
-const KEY: &str = "sequence-v1";
 const NAMESPACE_LIMIT: u64 = 1 << 58;
 
 /// An exact observation of one store namespace and its issued sequence watermark.
@@ -53,20 +53,51 @@ impl MountWatermark {
     }
 
     fn encode(self) -> Vec<u8> {
-        [self.namespace.to_be_bytes(), self.sequence.to_be_bytes()].concat()
+        codec::encode_mount_watermark_bytes(self.namespace, self.sequence)
     }
 
-    fn decode(bytes: &[u8]) -> StorageResult<Self> {
-        let malformed = || StorageError::Internal("invalid mount watermark record".to_owned());
-        let (namespace, sequence) = <&[u8; 16]>::try_from(bytes)
-            .map_err(|_| malformed())?
-            .split_at(8);
-        let namespace = namespace.try_into().map_err(|_| malformed())?;
-        let sequence = sequence.try_into().map_err(|_| malformed())?;
-        let mut watermark = Self::initial(u64::from_be_bytes(namespace))?;
-        watermark.sequence = u64::from_be_bytes(sequence);
-        Ok(watermark)
+    fn decode_row(row: Option<Vec<u8>>) -> StorageResult<Option<Self>> {
+        let valid_length = row.as_ref().is_some_and(|bytes| bytes.len() == 16);
+        let value = codec::decode_mount_watermark_observation(Ok(row), ()).map_err(|()| {
+            let message = if valid_length {
+                "mount namespace exceeds 58 bits"
+            } else {
+                "invalid mount watermark record"
+            };
+            StorageError::Internal(message.to_owned())
+        })?;
+        Ok(value.map(|(namespace, sequence)| Self {
+            namespace,
+            sequence,
+        }))
     }
+}
+
+fn mount_watermark_text_location() -> (&'static str, &'static str) {
+    let (namespace, key) = codec::mount_watermark_location();
+    (
+        std::str::from_utf8(namespace).expect("mount watermark namespace must be UTF-8"),
+        std::str::from_utf8(key).expect("mount watermark key must be UTF-8"),
+    )
+}
+
+type WatermarkPoint = (Option<crate::storage_model::RootState>, Option<Vec<u8>>);
+
+/// Admit the decoded watermark only at the System root selected by recovery.
+pub(crate) fn admit_startup_watermark(
+    expected: Option<crate::storage_model::RootState>,
+    point: StorageResult<WatermarkPoint>,
+) -> StorageResult<(
+    Option<crate::storage_model::RootState>,
+    Option<MountWatermark>,
+)> {
+    codec::admit_startup_watermark(
+        expected,
+        point,
+        StorageError::Internal("mount watermark row has no System root".to_owned()),
+        StorageError::Internal("System root changed during startup watermark read".to_owned()),
+        MountWatermark::decode_row,
+    )
 }
 
 impl RuntimePrincipalStore {
@@ -75,12 +106,65 @@ impl RuntimePrincipalStore {
     /// # Errors
     /// Returns a store or record validation error.
     pub async fn mount_watermark(&self) -> StorageResult<Option<MountWatermark>> {
-        self.system_control_kv(SCOPE)?
-            .get(KEY)
-            .await?
-            .as_deref()
-            .map(MountWatermark::decode)
-            .transpose()
+        let (namespace, key) = mount_watermark_text_location();
+        let row = self.kv.get(namespace, key).await?;
+        MountWatermark::decode_row(row)
+    }
+
+    /// Read the startup watermark and retain the System root that supplied it.
+    ///
+    /// # Errors
+    /// Returns a store or record validation error.
+    pub async fn startup_mount_watermark(
+        &self,
+    ) -> StorageResult<(
+        Option<crate::storage_model::RootState>,
+        Option<MountWatermark>,
+    )> {
+        let engine = self.engine.clone();
+        let expected = tokio::task::spawn_blocking(move || engine.root(&super::StateOwner::System))
+            .await
+            .map_err(|error| StorageError::Internal(format!("read startup System root: {error}")))?
+            .map_err(|error| {
+                StorageError::Internal(format!("recover startup System root: {error}"))
+            })?;
+        admit_startup_watermark(expected, self.read_mount_watermark_point().await)
+    }
+
+    /// Observe the live root and watermark together in kernel integration tests.
+    ///
+    /// # Errors
+    /// Returns a store or record validation error.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub async fn live_mount_watermark_for_test(
+        &self,
+    ) -> StorageResult<(
+        Option<crate::storage_model::RootState>,
+        Option<MountWatermark>,
+    )> {
+        self.read_rooted_mount_watermark().await
+    }
+
+    /// Read the row from the same captured System header used to report its root.
+    pub(super) async fn read_rooted_mount_watermark(
+        &self,
+    ) -> StorageResult<(
+        Option<crate::storage_model::RootState>,
+        Option<MountWatermark>,
+    )> {
+        codec::decode_rooted_observation(
+            self.read_mount_watermark_point().await,
+            StorageError::Internal("mount watermark row has no System root".to_owned()),
+            MountWatermark::decode_row,
+        )
+    }
+
+    async fn read_mount_watermark_point(&self) -> StorageResult<WatermarkPoint> {
+        let (namespace, key) = mount_watermark_text_location();
+        self.runtime_kv
+            .read_owner_point(super::StateOwner::System, namespace, key)
+            .await
     }
 
     /// Publish the initial namespace if the store has no mount watermark.
@@ -89,8 +173,9 @@ impl RuntimePrincipalStore {
     /// Returns a store or namespace validation error.
     pub async fn initialize_mount_watermark(&self, namespace: u64) -> StorageResult<bool> {
         let initial = MountWatermark::initial(namespace)?;
-        self.system_control_kv(SCOPE)?
-            .compare_and_swap(KEY, None, initial.encode())
+        let (namespace, key) = mount_watermark_text_location();
+        self.kv
+            .compare_and_swap(namespace, key, None, initial.encode())
             .await
     }
 
@@ -103,20 +188,20 @@ impl RuntimePrincipalStore {
         &self,
         observed: MountWatermark,
     ) -> StorageResult<Option<MountWatermark>> {
-        let sequence = observed
-            .sequence
-            .checked_add(1)
-            .ok_or_else(|| StorageError::Internal("mount sequence exhausted".to_owned()))?;
-        let next = MountWatermark {
-            sequence,
-            ..observed
-        };
-        let expected = observed.encode();
+        let (commit, expected, replacement) =
+            codec::MountWatermarkCommit::prepare(observed.namespace, observed.sequence)
+                .ok_or_else(|| StorageError::Internal("mount sequence exhausted".to_owned()))?;
+        let (namespace, key) = mount_watermark_text_location();
         let committed = self
-            .system_control_kv(SCOPE)?
-            .compare_and_swap(KEY, Some(&expected), next.encode())
+            .kv
+            .compare_and_swap(namespace, key, Some(&expected), replacement)
             .await?;
-        Ok(committed.then_some(next))
+        Ok(commit
+            .finish(committed)
+            .map(|(namespace, sequence)| MountWatermark {
+                namespace,
+                sequence,
+            }))
     }
 }
 

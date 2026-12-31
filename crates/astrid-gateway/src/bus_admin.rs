@@ -35,9 +35,10 @@
 //! resolved `caller: PrincipalId`. We stamp that on the outgoing message; the
 //! kernel's `resolve_caller` reads the IPC envelope's `principal` field for
 //! cap-gating. On the response side, request-id correlation is not enough:
-//! responses are accepted only when `source_id` matches the live kernel session
-//! id captured by [`GatewayState`](crate::state::GatewayState), so another
-//! publisher cannot satisfy an admin route with a forged same-correlation reply.
+//! reply selection requires the bus-issued kernel publisher stamp, the live
+//! kernel session ID captured by [`GatewayState`](crate::state::GatewayState),
+//! the exact operation's response
+//! topic, and the request ID in the same envelope as the decoded body.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -46,12 +47,15 @@ use anyhow::{Context, Result, anyhow};
 use astrid_core::PrincipalId;
 use astrid_core::kernel_api::{
     AdminKernelRequest, AdminKernelResponse, AdminRequestKind, AdminResponseBody,
+    AdminRetirementReply,
 };
 use astrid_events::ipc::{IpcMessage, IpcPayload, RequestOwnerId};
 use astrid_events::{AstridEvent, EventBus, EventMetadata};
 use astrid_uplink::{request_topic, response_topic};
 use serde_json::Value;
 use uuid::Uuid;
+
+use crate::kernel_reply::ExpectedReply;
 
 /// Match the socket client's default so timeouts behave the same
 /// from the operator's perspective.
@@ -61,14 +65,14 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
 pub struct BusAdminClient {
     bus: Arc<EventBus>,
     caller: PrincipalId,
+    principal_uid: Option<[u8; 32]>,
     expected_source_id: Uuid,
     /// The device `key_id` the inbound bearer was scoped to, if any. Stamped
     /// onto every outbound admin request so the kernel cap-gate can apply this
     /// device's scope as an attenuation floor on `caller`'s authority. `None`
     /// for a legacy full-authority bearer or a bootstrap (`default`) caller.
     device_key_id: Option<String>,
-    /// Registration captured with `device_key_id`. Cleared whenever the key changes.
-    device_registration_id: Option<uuid::Uuid>,
+    registration: Option<Uuid>,
     request_owner: RequestOwnerId,
     timeout: Duration,
 }
@@ -85,9 +89,10 @@ impl BusAdminClient {
         Self {
             bus,
             caller,
+            principal_uid: None,
             expected_source_id,
             device_key_id: None,
-            device_registration_id: None,
+            registration: None,
             request_owner: RequestOwnerId::generate(),
             timeout: DEFAULT_TIMEOUT,
         }
@@ -98,25 +103,16 @@ impl BusAdminClient {
     /// leaves the request unattenuated (full principal authority).
     #[must_use]
     pub fn with_device_key_id(mut self, device_key_id: Option<String>) -> Self {
-        self.device_registration_id = None;
+        self.registration = None;
         self.device_key_id = device_key_id;
         self
     }
 
-    /// Bind the registration captured with the device key.
-    ///
-    /// A registration without a key is not stamped. Call this after
-    /// [`with_device_key_id`](Self::with_device_key_id), which clears it.
-    #[must_use]
-    pub fn with_device_registration_id(mut self, registration: Option<uuid::Uuid>) -> Self {
-        self.device_registration_id = registration.filter(|_| self.device_key_id.is_some());
-        self
-    }
-
-    /// Bind the reply to one bearer, including bootstrap redemption clients.
-    #[must_use]
-    pub(crate) fn with_request_owner(mut self, request_owner: RequestOwnerId) -> Self {
-        self.request_owner = request_owner;
+    pub(crate) fn with_authenticated_caller(mut self, caller: &crate::auth::CallerContext) -> Self {
+        self.principal_uid = caller.principal_uid.map(|uid| *uid.as_bytes());
+        self.device_key_id.clone_from(&caller.device_key_id);
+        self.registration = caller.registration_id.map(Into::into);
+        self.request_owner = caller.request_owner;
         self
     }
 
@@ -133,9 +129,34 @@ impl BusAdminClient {
     /// Returns an error on serialisation failure, timeout, or a
     /// response shape the dispatcher refuses to deserialise.
     pub async fn request(&self, kind: AdminRequestKind) -> Result<AdminResponseBody> {
+        self.request_with(kind, decode_admin_body).await
+    }
+
+    pub(crate) async fn revoke_device(
+        &self,
+        principal: PrincipalId,
+        key_id: String,
+    ) -> Result<AdminRetirementReply> {
+        self.request_with(
+            AdminRequestKind::PairDeviceRevoke { principal, key_id },
+            |payload| serde_json::from_value(payload.clone()).ok(),
+        )
+        .await
+    }
+
+    async fn request_with<T>(
+        &self,
+        kind: AdminRequestKind,
+        decode: impl Fn(&Value) -> Option<T>,
+    ) -> Result<T> {
         let request_id = Uuid::new_v4().to_string();
         let want_response = response_topic(&kind);
         let topic = request_topic(&kind);
+        let expected_reply = ExpectedReply {
+            source: self.expected_source_id.as_u128(),
+            topic: want_response.as_str(),
+            request_id: &request_id,
+        };
 
         // Subscribe FIRST. A fast kernel handler can publish the
         // response on the same tokio task that processes the
@@ -157,8 +178,9 @@ impl BusAdminClient {
         // even though its principal holds `self:auth:pair`).
         if let Some(key_id) = &self.device_key_id {
             msg = msg.with_device_key_id(key_id.clone());
-            msg.device_registration_id = self.device_registration_id;
         }
+        msg.device_registration_id = self.registration;
+        msg.transport_principal_uid = self.principal_uid;
         self.bus.publish(AstridEvent::Ipc {
             metadata: EventMetadata::new("astrid-gateway::bus_admin"),
             message: msg,
@@ -194,50 +216,170 @@ impl BusAdminClient {
             let AstridEvent::Ipc { message, .. } = &*event else {
                 continue;
             };
-            if message.source_id != self.expected_source_id {
-                continue;
+            if let Some(response) = select_admin_response(
+                &expected_reply,
+                self.bus.is_kernel_reply(&event),
+                message,
+                &decode,
+            ) {
+                return Ok(response);
             }
-            // The kernel's `publish_response` wraps the
-            // `AdminKernelResponse` in `IpcPayload::RawJson`, with
-            // an explicit `request_id` for correlation.
-            let value: Value = match &message.payload {
-                IpcPayload::RawJson(v) => v.clone(),
-                other => match serde_json::to_value(other) {
-                    Ok(v) => v,
-                    Err(_) => continue,
-                },
-            };
-            if let Some(req_id) = value.get("request_id").and_then(Value::as_str) {
-                if req_id != request_id {
-                    continue;
-                }
-            } else {
-                // No request_id on the envelope — older shape or
-                // foreign payload. Skip rather than mis-assign.
-                continue;
-            }
-
-            let resp: AdminKernelResponse = match serde_json::from_value(value) {
-                Ok(r) => r,
-                Err(_) => continue,
-            };
-            return Ok(resp.body);
         }
     }
+}
+
+fn select_admin_response<T>(
+    expected: &ExpectedReply<'_>,
+    native: bool,
+    message: &IpcMessage,
+    decode: impl FnOnce(&Value) -> Option<T>,
+) -> Option<T> {
+    // publish_response emits the typed management envelope as RawJson.
+    let IpcPayload::RawJson(value) = &message.payload else {
+        return None;
+    };
+    expected.select(
+        native,
+        message.source_id.as_u128(),
+        message.topic.as_str(),
+        value,
+        |payload| payload.get("request_id").and_then(Value::as_str),
+        decode,
+    )
+}
+
+fn decode_admin_body(payload: &Value) -> Option<AdminResponseBody> {
+    serde_json::from_value::<AdminKernelResponse>(payload.clone())
+        .ok()
+        .map(|response| response.body)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn reply_selection_binds_source_operation_and_request() {
+        let source = Uuid::from_u128(17);
+        let topic = response_topic(&AdminRequestKind::AgentList);
+        let request_id = "current-request";
+        let expected = ExpectedReply {
+            source: source.as_u128(),
+            topic: topic.as_str(),
+            request_id,
+        };
+        let make_message = |source, topic, id: Option<&str>| {
+            let response = AdminKernelResponse::for_request(
+                id.map(str::to_owned),
+                AdminResponseBody::AgentList(Vec::new()),
+            );
+            IpcMessage::new(
+                topic,
+                IpcPayload::RawJson(serde_json::to_value(response).expect("serializable envelope")),
+                source,
+            )
+        };
+
+        let current = make_message(source, topic.clone(), Some(request_id));
+        assert!(matches!(
+            select_admin_response(&expected, true, &current, decode_admin_body),
+            Some(AdminResponseBody::AgentList(agents)) if agents.is_empty()
+        ));
+        let wrong_source = make_message(Uuid::from_u128(18), topic.clone(), Some(request_id));
+        let wrong_topic = make_message(
+            source,
+            request_topic(&AdminRequestKind::AgentList),
+            Some(request_id),
+        );
+        let wrong_request = make_message(source, topic.clone(), Some("other-request"));
+        let missing_request = make_message(source, topic.clone(), None);
+        let malformed = IpcMessage::new(
+            topic.clone(),
+            IpcPayload::RawJson(serde_json::json!({ "request_id": request_id })),
+            source,
+        );
+        for message in [
+            wrong_source,
+            wrong_topic,
+            wrong_request,
+            missing_request,
+            malformed,
+        ] {
+            assert!(select_admin_response(&expected, true, &message, decode_admin_body).is_none());
+        }
+    }
+
     #[tokio::test]
-    async fn request_ignores_wrong_source_admin_response() {
-        let bus = Arc::new(EventBus::new());
+    async fn concurrent_requests_keep_their_replies_when_delivered_in_reverse() {
+        let (bus, kernel_replies) = EventBus::new_kernel();
+        let bus = Arc::new(bus);
+        let source = Uuid::from_u128(17);
+        let kind = AdminRequestKind::AgentList;
+        let mut requests = bus.subscribe_topic(request_topic(&kind).as_str());
+        let alice = BusAdminClient::new(
+            Arc::clone(&bus),
+            PrincipalId::new("alice").expect("valid principal"),
+            source,
+        );
+        let bob = BusAdminClient::new(
+            Arc::clone(&bus),
+            PrincipalId::new("bob").expect("valid principal"),
+            source,
+        );
+
+        let respond = async {
+            let first = requests.recv().await.expect("first request");
+            let second = requests.recv().await.expect("second request");
+            for event in [second, first] {
+                let AstridEvent::Ipc { message, .. } = &*event else {
+                    panic!("expected IPC request");
+                };
+                let IpcPayload::RawJson(value) = &message.payload else {
+                    panic!("expected management envelope");
+                };
+                let request_id = value["request_id"].as_str().expect("request ID");
+                let principal = message.principal.as_deref().expect("request principal");
+                let response = AdminKernelResponse::for_request(
+                    Some(request_id.to_owned()),
+                    AdminResponseBody::Error(principal.to_owned()),
+                );
+                let _ = kernel_replies.publish(
+                    &bus,
+                    AstridEvent::Ipc {
+                        metadata: EventMetadata::new("test::admin-response"),
+                        message: IpcMessage::new(
+                            response_topic(&kind),
+                            IpcPayload::RawJson(
+                                serde_json::to_value(response).expect("serializable envelope"),
+                            ),
+                            source,
+                        ),
+                    },
+                );
+            }
+        };
+        let (alice_reply, bob_reply, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(
+                alice.request(kind.clone()),
+                bob.request(kind.clone()),
+                respond
+            )
+        })
+        .await
+        .expect("both requests and replies complete");
+        assert!(matches!(alice_reply, Ok(AdminResponseBody::Error(owner)) if owner == "alice"));
+        assert!(matches!(bob_reply, Ok(AdminResponseBody::Error(owner)) if owner == "bob"));
+    }
+
+    #[tokio::test]
+    async fn request_requires_native_publisher_and_admin_source() {
+        let (bus, kernel_replies) = EventBus::new_kernel();
+        let bus = Arc::new(bus);
         let expected_source = Uuid::from_u128(0x1111);
         let caller = PrincipalId::new("alice").expect("valid principal");
         let client = BusAdminClient::new(Arc::clone(&bus), caller, expected_source)
             .with_timeout(Duration::from_millis(150));
-        let owner = client.request_owner;
+        let request_owner = client.request_owner;
 
         let mut request_rx = bus.subscribe_topic_as("astrid.v1.admin.agent.list", "test");
         let bus_bg = Arc::clone(&bus);
@@ -246,7 +388,7 @@ mod tests {
             let AstridEvent::Ipc { message, .. } = &*event else {
                 panic!("expected IPC request");
             };
-            assert_eq!(message.request_owner, Some(owner));
+            assert_eq!(message.request_owner, Some(request_owner));
             let value: Value = match &message.payload {
                 IpcPayload::RawJson(v) => v.clone(),
                 other => serde_json::to_value(other).expect("request payload serializes"),
@@ -261,21 +403,29 @@ mod tests {
                 AdminResponseBody::AgentList(Vec::new()),
             );
             let payload = serde_json::to_value(forged_body).expect("response serializes");
-            let forged = IpcMessage::new(
+            let mut foreign = IpcMessage::new(
                 response_topic(&AdminRequestKind::AgentList),
                 IpcPayload::RawJson(payload),
                 Uuid::from_u128(0x2222),
             );
+            let _ = kernel_replies.publish(
+                &bus_bg,
+                AstridEvent::Ipc {
+                    metadata: EventMetadata::new("test::foreign-admin"),
+                    message: foreign.clone(),
+                },
+            );
+            foreign.source_id = expected_source;
             bus_bg.publish(AstridEvent::Ipc {
-                metadata: EventMetadata::new("test::forged-admin"),
-                message: forged,
+                metadata: EventMetadata::new("test::ordinary-reply"),
+                message: foreign,
             });
         });
 
         let err = client
             .request(AdminRequestKind::AgentList)
             .await
-            .expect_err("wrong-source admin response must be ignored");
+            .expect_err("a reply must carry the publisher stamp and expected source");
         assert!(
             err.to_string().contains("timed out"),
             "unexpected error: {err:#}"

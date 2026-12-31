@@ -6,6 +6,13 @@ use super::*;
 async fn pair_revocation_broadcast_matches_the_handler_outcome() {
     let (_dir, kernel) = fixture().await;
     let caller = pid("revoke_audit_agent");
+    kernel
+        .principal_directory
+        .register(
+            caller.clone(),
+            astrid_core::PrincipalUid::from_bytes([0x4b; 32]),
+        )
+        .expect("register the revocation target");
     let device = DeviceKey::new("a".repeat(64), DeviceScope::Full, None, 0);
     let registered_key = device.key_id.clone();
     let missing_key = DeviceKey::new("b".repeat(64), DeviceScope::Full, None, 0).key_id;

@@ -51,31 +51,62 @@ pub(super) fn require_bind_fd_support() -> io::Result<()> {
 /// Open the bind source before checking its identity. A path validated first
 /// could be changed to a symlink before bwrap resolves a later `--bind`.
 pub(super) fn open_bind_source(path: &Path) -> io::Result<(PathBuf, File)> {
+    use super::bind_source::{BindSourceError, validate};
     use std::os::unix::fs::MetadataExt;
 
-    // O_PATH pins the object without performing I/O. O_RDONLY would block on
-    // a FIFO with no writer and reject a legitimate write-only grant.
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_PATH | libc::O_CLOEXEC)
-        .open(path)?;
-    let fd_path = PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()));
-    let source = fd_path.read_link()?;
-    if !source.is_absolute() {
-        return Err(io::Error::new(
+    validate(
+        path,
+        |path| {
+            // O_PATH pins the object without I/O or a FIFO writer.
+            OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_PATH | libc::O_CLOEXEC)
+                .open(path)
+        },
+        |file| PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd())).read_link(),
+        |path| path.is_absolute(),
+        |file| file.metadata().map(|meta| (meta.dev(), meta.ino())),
+        |path| path.metadata().map(|meta| (meta.dev(), meta.ino())),
+        |path| super::resolve_sandbox_path(path),
+    )
+    .map_err(|error| match error {
+        BindSourceError::Native(error) => error,
+        BindSourceError::NonAbsolute => io::Error::new(
             io::ErrorKind::PermissionDenied,
             "process bind source did not resolve to an absolute path",
-        ));
-    }
-    let opened = file.metadata()?;
-    let named = source.metadata()?;
-    if (opened.dev(), opened.ino()) != (named.dev(), named.ino()) {
-        return Err(io::Error::new(
+        ),
+        BindSourceError::IdentityChanged => io::Error::new(
             io::ErrorKind::PermissionDenied,
             "process bind source changed during validation",
+        ),
+    })
+}
+
+type OpenedGrant<'a> = (super::bwrap_flags::GrantRequest<&'a Path>, (PathBuf, File));
+
+impl<'a> super::bwrap_flags::BindSink<'a, &'a Path, (PathBuf, File)> for Command {
+    fn bind(&mut self, (request, (destination, file)): &'a OpenedGrant<'a>) {
+        self.args(super::bwrap_flags::descriptor_args(
+            request.read_only,
+            OsString::from(file.as_raw_fd().to_string()),
+            destination.as_os_str().to_owned(),
+            OsString::from,
         ));
     }
-    Ok((super::resolve_sandbox_path(&source)?, file))
+}
+
+struct InheritOnExec;
+
+impl super::bind_source::ExecDescriptors<Arc<File>, io::Error> for InheritOnExec {
+    #[allow(unsafe_code)]
+    fn inherit(&mut self, file: &Arc<File>) -> io::Result<()> {
+        // SAFETY: the live File owns this descriptor and fcntl is
+        // async-signal-safe in the child-side hook.
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
 }
 
 /// Keep verified bind objects open until bwrap consumes the file descriptors.
@@ -88,14 +119,7 @@ pub(super) fn inherit_bind_sources(command: &mut Command, files: Vec<Arc<File>>)
     // SAFETY: the child hook performs only async-signal-safe fcntl calls. The
     // owned descriptors stay alive in this closure until bwrap has started.
     unsafe {
-        command.pre_exec(move || {
-            for file in &files {
-                if libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0) == -1 {
-                    return Err(io::Error::last_os_error());
-                }
-            }
-            Ok(())
-        });
+        command.pre_exec(move || super::bind_source::prepare_exec(&mut InheritOnExec, &files));
     }
 }
 
@@ -267,6 +291,7 @@ impl ProcessSandboxConfig {
         let mut pins = Vec::new();
         for path in std::iter::once(&self.writable_root).chain(&self.extra_write_paths) {
             let (resolved, file) = open_bind_source(path)?;
+            self.validate_lifecycle_grant(&resolved)?;
             if let Some(root) = &self.protected_runtime_home {
                 let home = astrid_core::dirs::AstridHome::from_path(root);
                 super::runtime_media::validate_mcp_grants(&home, [resolved.as_path()])?;
@@ -344,19 +369,7 @@ impl ProcessSandboxConfig {
             ]);
         }
 
-        // Drop all namespaces
-        args.push(OsString::from("--unshare-all"));
-
-        // Conditionally re-enable network
-        if self.allow_network {
-            args.push(OsString::from("--share-net"));
-        }
-
-        // Prevent orphan processes
-        args.push(OsString::from("--die-with-parent"));
-
-        // Separator before the inner command
-        args.push(OsString::from("--"));
+        super::bwrap_flags::finish(&mut args, self.allow_network, OsString::from);
 
         SandboxPrefix {
             program: OsString::from(packaged_bwrap_path().unwrap_or(PACKAGED_BWRAP_PATHS[0])),
@@ -621,6 +634,62 @@ mod tests {
         assert!(
             hint.contains("bubblewrap"),
             "install hint should mention 'bubblewrap': {hint}"
+        );
+    }
+
+    #[test]
+    fn bind_descriptors_survive_exec_with_only_command_ownership() {
+        let root = tempfile::tempdir().expect("bind root");
+        let first = root.path().join("first");
+        let second = root.path().join("second");
+        std::fs::write(&first, b"first").expect("first fixture");
+        std::fs::write(&second, b"second").expect("second fixture");
+        let (_, first) = open_bind_source(&first).expect("open first");
+        let (_, second) = open_bind_source(&second).expect("open second");
+
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", r#"cat -- "$1" "$2""#, "descriptor-fixture"])
+            .arg(format!("/proc/self/fd/{}", first.as_raw_fd()))
+            .arg(format!("/proc/self/fd/{}", second.as_raw_fd()));
+        inherit_bind_sources(&mut command, vec![Arc::new(first), Arc::new(second)]);
+
+        let output = command.output().expect("exec fixture");
+        assert!(output.status.success(), "{:?}", output.stderr);
+        assert_eq!(output.stdout, b"firstsecond");
+    }
+
+    #[test]
+    fn opened_grants_keep_descriptor_destination_and_access_mode() {
+        let root = tempfile::tempdir().expect("grant root");
+        let read = root.path().join("read");
+        let write = root.path().join("write");
+        std::fs::create_dir(&read).expect("read grant");
+        std::fs::create_dir(&write).expect("write grant");
+        let requested =
+            super::super::bwrap_flags::grant_requests(&[read.as_path()], &[write.as_path()]);
+        let grants = super::super::mask_policy::resolve_pairs(&requested, |request| {
+            open_bind_source(request.path)
+        })
+        .expect("open descriptor grants");
+        assert_eq!(grants[0].0.path, read);
+        assert_eq!(grants[1].0.path, write);
+        let mut command = Command::new("/usr/bin/bwrap");
+        command.arg("--existing-option");
+        super::super::bwrap_flags::append_binds(&mut command, &grants);
+        let expected = [
+            OsString::from("--existing-option"),
+            OsString::from("--ro-bind-fd"),
+            OsString::from(grants[0].1.1.as_raw_fd().to_string()),
+            grants[0].1.0.as_os_str().to_owned(),
+            OsString::from("--bind-fd"),
+            OsString::from(grants[1].1.1.as_raw_fd().to_string()),
+            grants[1].1.0.as_os_str().to_owned(),
+        ];
+        assert!(
+            command
+                .get_args()
+                .eq(expected.iter().map(OsString::as_os_str))
         );
     }
 
