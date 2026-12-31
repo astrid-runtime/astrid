@@ -363,6 +363,7 @@ INPUTS = [
     Path("crates/astrid-kernel/src/capsule_restart/drained_generation.rs"),
     ROUTE_HANDOFF,
     LEASE_CALLBACK,
+    LEASE_CALLBACK.parent / "callback" / "destination_copy.rs",
     LEASE_DEADLINE_SAMPLE,
     LEASE_CALLBACK.parent / "callback" / "selected_reply.rs",
     Path("crates/astrid-capsule/src/engine/wasm/guest_kv.rs"),

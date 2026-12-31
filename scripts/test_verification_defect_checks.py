@@ -202,6 +202,18 @@ class Defects(unittest.TestCase):
             checks.copy_inputs(checks.ROOT, copied)
             check_declarations(checks.ENTRY)
 
+    def test_mutation_snapshot_contains_callback_projection_module(self) -> None:
+        relative = pathlib.Path(
+            "crates/astrid-kernel/src/storage_mount/lease_authority/callback/destination_copy.rs"
+        )
+        with tempfile.TemporaryDirectory(prefix="astrid-callback-input-test-") as scratch:
+            copied = pathlib.Path(scratch)
+            checks.copy_inputs(checks.ROOT, copied)
+            self.assertEqual(
+                (copied / relative).read_bytes(),
+                (checks.ROOT / relative).read_bytes(),
+            )
+
     def test_every_defect_applies_to_the_sources(self) -> None:
         for name, relative, defect, *_ in [*checks.defects(), *checks.consumer_defects()]:
             with self.subTest(defect=name):
