@@ -3,6 +3,9 @@ use super::*;
 use crate::{frame_scan,journal_apply,journal_payload};
 use vstd::prelude::*;
 
+#[path = "native_checkpoint/intact.rs"]
+pub(crate) mod intact;
+
 verus! {
 
 /// Two valid frames at the same byte offset must have the same size and body.
@@ -193,6 +196,40 @@ proof fn success<P,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8
         snapshot::from_restored(img@,states[1],rows,table);
     }
 }
+/// An actual live visitor result on readable transition rows is exactly the
+/// certified prefix fold. Reuse native checkpoint alignment, without requiring
+/// a globally supplied principal-name function or running a second scanner.
+#[verifier::spinoff_prover]
+#[verifier::rlimit(60)]
+pub(crate) proof fn readable_history_matches<P:Ord,D,C,H>(
+    table:Map<P,(RootState,u64)>,rows:Seq<Row<P>>,image:Seq<u8>,end:u64,
+    scheme:root_wire::Scheme,limit:u64,decode:D,recode:C,hash:H,
+)
+    where D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8])->[u8;32],
+    requires crate::hosted_journal_scan::recovered(table,image,end,limit,scheme,decode,recode,hash),
+        readable(rows,image,end,scheme,limit,hash,decode,recode),
+    ensures table==prefix(rows,rows.len()),consecutive(rows,rows.len()),
+{
+    let (calls,states)=crate::hosted_journal_scan::successful_trace(table,image,end,limit,scheme,decode,recode,hash);
+    let n=if calls.len()<rows.len() {calls.len()} else {rows.len()};
+    align_prefix(calls,states,table,rows,image,end,scheme,limit,decode,recode,hash,0,0,n);
+    if n<rows.len() {
+        let row=rows[n as int];
+        assert(row.frames(image,scheme,limit,hash));
+        assert(row.loc.offset==end);
+        assert(row.loc.offset as int+52+row.loc.payload_len<=end);
+        assert(false);
+    }
+    if n<calls.len() {
+        let call=calls[n as int];
+        assert(call.0==end);
+        assert(frame_scan::authentic(image,call.0,call.1,frame::ROOT_MAGIC,frame::FRAME_VERSION,limit,hash));
+        assert(false);
+    }
+    assert(n==calls.len()==rows.len());
+    assert(states[0]==Map::<P,(RootState,u64)>::empty());
+}
+
 /// A complete scan starts at the same offset and must consume the same
 /// frames as a certified retained prefix, in the same order.
 proof fn same_frame_body<H:Fn([u8;8],u64,&[u8])->[u8;32]>(
@@ -353,6 +390,22 @@ pub(crate) proof fn checkpoint_partial_frame_cannot_advance<P,H>(
     }
 }
 
+/// A scanner callback that ends at the accepted boundary is the final callback.
+#[verifier::spinoff_prover]
+proof fn callback_ending_at_boundary<H:Fn([u8;8],u64,&[u8])->[u8;32]>(
+    calls:Seq<frame_scan::Call>,image:Seq<u8>,end:u64,limit:u64,hash:H,index:nat)
+    requires frame_scan::traversed(calls,0,end as int,image,frame::ROOT_MAGIC,frame::FRAME_VERSION,limit,hash),
+        index<calls.len(),frame_scan::boundary(calls,index+1,0)==end,
+    ensures index+1==calls.len(),
+{
+    if index+1<calls.len() {
+        let next=calls[(index+1) as int];
+        assert(next.0==end);
+        crate::hosted_journal_scan::within(calls,index+2,calls.len());
+        assert(false);
+    }
+}
+
 /// A fully retained checkpoint frame ending at the accepted byte boundary
 /// is the final scanner callback, at the prepared publication offset.
 #[verifier::spinoff_prover]
@@ -374,12 +427,7 @@ pub(crate) proof fn final_checkpoint_publication<P,H>(
     assert(frame_scan::authentic(image,start,body,frame::ROOT_MAGIC,frame::FRAME_VERSION,limit,hash));
     let at=checkpoint_frame_boundary(calls,image,end,scheme,limit,hash,start,body,calls.len());
     assert(frame_scan::boundary(calls,at+1,0)==end);
-    if at+1<calls.len() {
-        let next=calls[(at+1) as int];
-        assert(next.0==end);
-        crate::hosted_journal_scan::within(calls,at+2,calls.len());
-        assert(false);
-    }
+    callback_ending_at_boundary(calls,image,end,limit,hash,at);
 }
 
 proof fn checkpoint_frame_boundary<H:Fn([u8;8],u64,&[u8])->[u8;32]>(

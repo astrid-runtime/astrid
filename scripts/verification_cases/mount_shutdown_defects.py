@@ -42,7 +42,7 @@ def defects():
         ),
         (
             "retained point reader probes an unrelated cached object",
-            Path("verification/hosted_recovered_roots.rs"),
+            Path("verification/recovered_roots/pooled.rs"),
             lambda text: replace_once(
                 text,
                 "        let result = crate::read_admission::probe_object(observed,closed(),p,object,recover,cache)?;",

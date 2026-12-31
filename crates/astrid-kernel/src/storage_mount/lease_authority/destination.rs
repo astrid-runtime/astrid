@@ -26,6 +26,9 @@ impl<P, F, W> Target<P,F,W> {
         -> (result: (B, Backend<P,F,W>))
         ensures
             result.0 == backing,
+            (result.1 is InvalidPath) == ((self matches Self::OwnerRoot(Owner::Principal(_))) && !operation.canonical_paths()),
+            (result.1 is ReadOnlyPublication) == ((self matches Self::OwnerRoot(Owner::Principal(_)))
+                && operation.canonical_paths() && operation.publication_mutation()),
             (result.1 is SystemProjection) == ((self matches Self::OwnerRoot(Owner::System))
                 && super::callback::access_class(operation) == OperationClass::Write),
             result.1 matches Backend::SystemProjection(request) ==> request == operation,

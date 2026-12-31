@@ -17,6 +17,9 @@ mod selected_reply;
 pub(crate) use selected_reply::complete_selected_reply_poll;
 #[cfg(any(unix, windows, verus_keep_ghost))]
 pub(crate) use selected_reply::{SelectedConnectionFrame, SelectedConnectionReply};
+#[cfg(verus_keep_ghost)]
+#[path = "callback/destination_copy.rs"]
+mod destination_copy;
 verus! {
 
 /// Select the exact available prefix of the admitted byte range.

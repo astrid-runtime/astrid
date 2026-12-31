@@ -346,6 +346,43 @@ pub(super) fn read_many<R,F>(bytes:&[u8],cursor:&mut usize,scheme:Scheme,count:u
     Ok(rows)
 }
 
+/// Decode into already populated slots that the returned record will own.
+/// Existing slot values are overwritten, never interpreted as decoded edges.
+pub(super) fn fill_prepared<R,F>(bytes:&[u8],cursor:&mut usize,scheme:Scheme,count:usize,
+    mut rows:Vec<R>,pack:F) -> (out:Result<Vec<R>,ReferenceError>)
+    where F:Fn(&[u8],[u8;32],ReferenceKind)->R,
+    requires rows.len()>=count,
+        forall|l:&[u8],id:[u8;32],k:ReferenceKind| #[trigger] pack.requires((l,id,k)),
+    ensures out.is_ok() == (forall|i:nat| i<count ==> complete_reference(bytes@,#[trigger] position(bytes@,*old(cursor) as int,i),scheme)),
+        out matches Ok(v) ==> v.len()==count && *final(cursor) as int==position(bytes@,*old(cursor) as int,count as nat)
+            && forall|i:nat| i<count ==> #[trigger] entry(bytes@,position(bytes@,*old(cursor) as int,i),scheme,pack,v@[i as int]),
+{
+    let ghost start=*cursor as int;
+    let mut i=0usize;
+    while i<count
+        invariant i<=count<=rows.len(),*cursor as int==position(bytes@,start,i as nat),
+            start==*old(cursor) as int,
+            forall|l:&[u8],id:[u8;32],k:ReferenceKind| #[trigger] pack.requires((l,id,k)),
+            forall|j:nat| j<i ==> #[trigger] entry(bytes@,position(bytes@,start,j),scheme,pack,rows@[j as int]),
+        decreases count-i,
+    {
+        let ghost at=*cursor as int;
+        let (label,id,kind)=match reference(bytes,cursor,scheme) {
+            Ok(fields)=>fields,
+            Err(e)=>{assert(!complete_reference(bytes@,position(bytes@,start,i as nat),scheme));return Err(e);},
+        };
+        let value=pack(label,id,kind);
+        assert(entry(bytes@,at,scheme,pack,value));
+        rows.set(i,value);
+        i=i.saturating_add(1);
+    }
+    rows.truncate(count);
+    assert forall|j:nat| j<count implies complete_reference(bytes@,#[trigger] position(bytes@,start,j),scheme) by {
+        assert(entry(bytes@,position(bytes@,start,j),scheme,pack,rows@[j as int]));
+    }
+    Ok(rows)
+}
+
 pub(super) open spec fn stored_reference(bytes:Seq<u8>,at:int,r:ObjectReference) -> bool {
     let t = target_offset(bytes,at);
     &&& r.fields().0 == bytes.subrange(at+8,t)
@@ -428,25 +465,44 @@ pub(super) fn encode(scheme:Scheme,id:ObjectId,record:&ObjectRecord) -> (out:Res
 pub(super) enum BodyError { Header(HeaderError), Payload(PayloadError), Capacity, Allocation,
     Reference(ReferenceError), Trailing, Order }
 
-/// Reserve only after establishing that at least the shortest possible
-/// reference fits for each declared row.
+/// Transfer populated slots into the decoded record when enough are available.
+/// Without them, preserve the original checked, fallible reservation path.
 #[expect(clippy::redundant_closure, reason = "Verus requires explicit closures for enum constructors")]
-pub(super) fn reference_list(bytes:&[u8],cursor:&mut usize,scheme:Scheme,count:usize)
-    -> (out:Result<Vec<ObjectReference>,BodyError>)
-    ensures out matches Ok(rows) ==> rows.len() == count &&
-        *final(cursor) as int == position(bytes@,*old(cursor) as int,count as nat) &&
-        forall|i:nat| i < count ==> #[trigger] stored_reference(bytes@,position(bytes@,*old(cursor) as int,i),rows@[i as int]),
-        out.is_ok() ==> forall|i:nat| i < count ==> complete_reference(bytes@,#[trigger] position(bytes@,*old(cursor) as int,i),scheme),
-        count == 0 ==> out.is_ok(),
+pub(super) fn reference_list_into(bytes:&[u8],cursor:&mut usize,scheme:Scheme,count:usize,
+    prepared:Vec<ObjectReference>) -> (out:Result<Vec<ObjectReference>,BodyError>)
+    ensures out matches Ok(rows) ==> rows.len()==count
+        && *final(cursor) as int==position(bytes@,*old(cursor) as int,count as nat)
+        && forall|i:nat| i<count ==> #[trigger] stored_reference(bytes@,position(bytes@,*old(cursor) as int,i),rows@[i as int]),
+        out.is_ok() ==> forall|i:nat| i<count ==> complete_reference(bytes@,#[trigger] position(bytes@,*old(cursor) as int,i),scheme),
+        count==0 ==> out.is_ok(),
+        out matches Err(BodyError::Allocation) ==> prepared.len()<count,
         count <= (bytes.len() as int-*old(cursor) as int)/49 &&
-            (forall|i:nat| i < count ==> complete_reference(bytes@,#[trigger] position(bytes@,*old(cursor) as int,i),scheme))
+            (forall|i:nat| i<count ==> complete_reference(bytes@,#[trigger] position(bytes@,*old(cursor) as int,i),scheme))
             ==> out.is_ok() || (out matches Err(BodyError::Allocation)),
 {
-    if count == 0 {return Ok(Vec::new());}
-    // Length prefix, typed target and relation code occupy 8 + 40 + 1 bytes.
-    if count > bytes.len().saturating_sub(*cursor) / 49 {return Err(BodyError::Capacity);}
-    let mut rows = Vec::new();
-    if rows.try_reserve_exact(count).is_err() {return Err(BodyError::Allocation); }
+    if count==0 {return Ok(Vec::new());}
+    if count>bytes.len().saturating_sub(*cursor)/49 {return Err(BodyError::Capacity);}
+    if prepared.len()>=count {
+        let pack=|label:&[u8],id:[u8;32],kind:ReferenceKind| -> (r:ObjectReference)
+            ensures r.fields().0==label@ && r.fields().1.digest()==id@ && r.fields().2==kind,
+        {
+            let mut data=Vec::with_capacity(label.len());
+            data.extend_from_slice(label);
+            assert(data@ =~= label@);
+            ObjectReference::new(ReferenceLabel::new(data),ObjectId::new(id),kind)
+        };
+        let rows=match fill_prepared(bytes,cursor,scheme,count,prepared,pack) {
+            Ok(rows)=>rows,Err(error)=>return Err(BodyError::Reference(error)),
+        };
+        proof {
+            assert forall|i:nat| i<count implies #[trigger] stored_reference(bytes@,position(bytes@,*old(cursor) as int,i),rows@[i as int]) by {
+                assert(entry(bytes@,position(bytes@,*old(cursor) as int,i),scheme,pack,rows@[i as int]));
+            }
+        }
+        return Ok(rows);
+    }
+    let mut rows=Vec::new();
+    if rows.try_reserve_exact(count).is_err() {return Err(BodyError::Allocation);}
     read_references(bytes,cursor,scheme,count,rows).map_err(|e| BodyError::Reference(e))
 }
 
@@ -517,21 +573,36 @@ pub(super) open spec fn leaf_body(bytes:Seq<u8>,start:int) -> bool {
     &&& u64_field(bytes,start+21) == 0 && start+29+u64_field(bytes,start+13) == bytes.len()
 }
 
-#[expect(clippy::redundant_closure, reason = "Verus requires explicit closures for enum constructors")]
 pub(super) fn body(bytes:&[u8],start:usize,scheme:Scheme) -> (out:Result<ObjectRecord,BodyError>)
     ensures out matches Ok(r) ==> record_at(bytes@,start as int,scheme,r),
         leaf_body(bytes@,start as int) ==> out.is_ok(),
         complete_body(bytes@,start as int,scheme) ==> out.is_ok() || (out matches Err(BodyError::Allocation)),
 {
+    body_into(bytes,start,scheme,Vec::new())
+}
+
+/// Decode canonical fields while transferring prepared reference slots into
+/// the result. The default body reader supplies none and remains fallible.
+pub(super) fn body_into(bytes:&[u8],start:usize,scheme:Scheme,prepared:Vec<ObjectReference>)
+    -> (out:Result<ObjectRecord,BodyError>)
+    ensures out matches Ok(r) ==> record_at(bytes@,start as int,scheme,r),
+        leaf_body(bytes@,start as int) ==> out.is_ok(),
+        complete_body(bytes@,start as int,scheme) ==> out.is_ok() || (out matches Err(BodyError::Allocation)),
+        out matches Err(BodyError::Allocation) ==> prepared.len()<u64_field(bytes@,start as int+21),
+{
     let mut cursor = start;
-    let (kind,v,class) = header(bytes,&mut cursor).map_err(|e| BodyError::Header(e))?;
+    let (kind,v,class)=match header(bytes,&mut cursor) {
+        Ok(fields)=>fields,Err(error)=>return Err(BodyError::Header(error)),
+    };
     let Some(version) = ObjectFormatVersion::new(v) else {return Err(BodyError::Header(HeaderError::Version));};
-    let (logical,data,count) = payload(bytes,&mut cursor).map_err(|e| BodyError::Payload(e))?;
+    let (logical,data,count)=match payload(bytes,&mut cursor) {
+        Ok(fields)=>fields,Err(error)=>return Err(BodyError::Payload(error)),
+    };
     let mut canonical = Vec::with_capacity(data.len());
     canonical.extend_from_slice(data);
     assert(canonical@ =~= data@);
     let ghost first = cursor as int;
-    let refs = reference_list(bytes,&mut cursor,scheme,count)?;
+    let refs=reference_list_into(bytes,&mut cursor,scheme,count,prepared)?;
     proof {
         if complete_body(bytes@,start as int,scheme) {
             assert forall|i:int| 0 < i < refs.len() implies #[trigger] ObjectRecord::label_before(refs@[i-1].fields().0,refs@[i].fields().0) by {
@@ -619,11 +690,39 @@ pub(super) fn confirmed<H:FnOnce(&ObjectRecord)->[u8;32]>(frame:&[u8],scheme:Sch
             record_at(frame@,40,scheme,r) && #[trigger] identify.ensures((&r,),actual),
     },
 {
-    let decoder = |bytes:&[u8],start:usize| -> (parsed:Result<ObjectRecord,BodyError>)
+    let decoder=|bytes:&[u8],start:usize| -> (parsed:Result<ObjectRecord,BodyError>)
         ensures parsed matches Ok(r) ==> record_at(bytes@,start as int,scheme,r),
             leaf_body(bytes@,start as int) ==> parsed.is_ok(),
             complete_body(bytes@,start as int,scheme) ==> parsed.is_ok() || (parsed matches Err(BodyError::Allocation)),
     {body(bytes,start,scheme)};
+    read(frame,scheme,*id.as_bytes(),decoder,identify)
+}
+
+/// Validate the exact indexed record while transferring prepared reference
+/// storage to its body decoder. No supplied slot is trusted as decoded data.
+pub(super) fn confirmed_into<H:FnOnce(&ObjectRecord)->[u8;32]>(
+    frame:&[u8],scheme:Scheme,id:ObjectId,identify:H,prepared:Vec<ObjectReference>,
+) -> (out:Result<ObjectRecord,Error<BodyError>>)
+    requires forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
+    ensures match out {
+        Ok(r) => tag(frame@,0,scheme) && id.digest()==frame@.subrange(8,40)
+            && record_at(frame@,40,scheme,r)
+            && (exists|digest:[u8;32]| digest@==id.digest() && #[trigger] identify.ensures((&r,),digest)),
+        Err(Error::Decode(DecodeError::Tag(_))) => !tag(frame@,0,scheme),
+        Err(Error::Decode(DecodeError::Record(e))) => tag(frame@,0,scheme) && !leaf_body(frame@,40)
+            && (complete_body(frame@,40,scheme) ==> e is Allocation)
+            && (e is Allocation ==> prepared.len()<u64_field(frame@,61)),
+        Err(Error::Identifier) => id.digest()!=frame@.subrange(8,40),
+        Err(Error::Identity) => exists|r:ObjectRecord,actual:[u8;32]| actual@!=id.digest()
+            && record_at(frame@,40,scheme,r) && #[trigger] identify.ensures((&r,),actual),
+    },
+{
+    let decoder = |bytes:&[u8],start:usize| -> (parsed:Result<ObjectRecord,BodyError>)
+        ensures parsed matches Ok(r) ==> record_at(bytes@,start as int,scheme,r),
+            leaf_body(bytes@,start as int) ==> parsed.is_ok(),
+            complete_body(bytes@,start as int,scheme) ==> parsed.is_ok() || (parsed matches Err(BodyError::Allocation)),
+            parsed matches Err(BodyError::Allocation) ==> prepared.len()<u64_field(bytes@,start as int+21),
+    {body_into(bytes,start,scheme,prepared)};
     read(frame,scheme,*id.as_bytes(),decoder,identify)
 }
 

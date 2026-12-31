@@ -1,15 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::storage_model::{
-    ObjectClass, ObjectId, ObjectIdentity, ObjectKind, ObjectRecord, ObjectReference,
-    ReferenceLabel,
-};
+use crate::storage_model::{ObjectId, ObjectIdentity, ObjectRecord};
 use fastcdc::v2020::{FastCDC, Normalization};
 use fastcdc_v4::v2020::{FastCDC as FastCDCV4, Normalization as NormalizationV4};
 
 use crate::content_dag::{
-    CHUNK_TREE_FANOUT, CONTENT_LABEL, ChunkingProfile, ContentDescriptor, ContentError,
-    FORMAT_VERSION, OpenedContent, VerifiedContent, encode_file_header, insert_record,
+    CHUNK_TREE_FANOUT, ChunkingProfile, ContentDescriptor, ContentError, FORMAT_VERSION,
+    OpenedContent, VerifiedContent, insert_record,
 };
 
 /// Canonical records produced for one file.
@@ -225,51 +222,29 @@ fn build_tree_node<I: ObjectIdentity>(
 }
 
 pub(super) fn chunk_record(bytes: &[u8]) -> Result<ObjectRecord, ContentError> {
-    ObjectRecord::new(
-        ObjectKind::Chunk,
-        FORMAT_VERSION,
-        bytes.to_vec(),
-        Vec::new(),
-        0,
-        ObjectClass::Data,
-    )
-    .map_err(Into::into)
+    super::record_construction::chunk(FORMAT_VERSION, bytes.to_vec())
+        .ok_or_else(|| crate::storage_model::ModelError::NonCanonicalReferences.into())
 }
 
 pub(super) fn tree_record(children: &[Child]) -> Result<(ObjectRecord, u64, u64), ContentError> {
-    let count = u16::try_from(children.len()).map_err(|_| ContentError::LengthOverflow)?;
-    let logical_bytes = children.iter().try_fold(0_u64, |total, child| {
-        total
-            .checked_add(child.logical_bytes)
-            .ok_or(ContentError::LengthOverflow)
-    })?;
-    let chunk_count = children.iter().try_fold(0_u64, |total, child| {
-        total
-            .checked_add(child.chunk_count)
-            .ok_or(ContentError::LengthOverflow)
-    })?;
-    let mut bytes = Vec::with_capacity(18_usize.saturating_add(children.len().saturating_mul(16)));
-    bytes.extend_from_slice(&count.to_le_bytes());
-    bytes.extend_from_slice(&logical_bytes.to_le_bytes());
-    bytes.extend_from_slice(&chunk_count.to_le_bytes());
-    let mut references = Vec::with_capacity(children.len());
-    for (index, child) in children.iter().enumerate() {
-        bytes.extend_from_slice(&child.logical_bytes.to_le_bytes());
-        bytes.extend_from_slice(&child.chunk_count.to_le_bytes());
-        let index = u16::try_from(index).map_err(|_| ContentError::LengthOverflow)?;
-        references.push(ObjectReference::owns(
-            ReferenceLabel::new(index.to_be_bytes().to_vec()),
-            child.id,
-        ));
+    if children.len() > CHUNK_TREE_FANOUT {
+        return Err(ContentError::LengthOverflow);
     }
-    let tree = ObjectRecord::new(
-        ObjectKind::ChunkTree,
+    let ids: Vec<_> = children.iter().map(|child| child.id).collect();
+    let rows: Vec<_> = children
+        .iter()
+        .map(|child| (child.logical_bytes, child.chunk_count))
+        .collect();
+    let (logical_bytes, chunk_count) = super::record_construction::compute_tree_totals(&rows)
+        .ok_or(ContentError::LengthOverflow)?;
+    let tree = super::record_construction::construct_staged_tree(
         FORMAT_VERSION,
-        bytes,
-        references,
-        0,
-        ObjectClass::Metadata,
-    )?;
+        &ids,
+        &rows,
+        logical_bytes,
+        chunk_count,
+    )
+    .ok_or(crate::storage_model::ModelError::NonCanonicalReferences)?;
     Ok((tree, logical_bytes, chunk_count))
 }
 
@@ -279,21 +254,14 @@ pub(super) fn file_record(
     chunk_count: u64,
     content: Option<Child>,
 ) -> Result<ObjectRecord, ContentError> {
-    let references = content
-        .map(|child| {
-            vec![ObjectReference::owns(
-                ReferenceLabel::new(CONTENT_LABEL.to_vec()),
-                child.id,
-            )]
-        })
-        .unwrap_or_default();
-    ObjectRecord::new(
-        ObjectKind::File,
-        FORMAT_VERSION,
-        encode_file_header(profile, logical_bytes, chunk_count),
-        references,
-        0,
-        ObjectClass::Metadata,
-    )
-    .map_err(Into::into)
+    let header = super::file_wire::Header {
+        minimum: profile.minimum_bytes(),
+        average: profile.average_bytes(),
+        maximum: profile.maximum_bytes(),
+        seed: profile.gear_seed(),
+        logical: logical_bytes,
+        chunks: chunk_count,
+    };
+    super::record_construction::file(FORMAT_VERSION, &header, content.map(|child| child.id))
+        .ok_or_else(|| crate::storage_model::ModelError::NonCanonicalReferences.into())
 }

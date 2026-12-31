@@ -127,14 +127,23 @@ pub(super) trait JournalSink {
     spec fn position(&self) -> int;
     spec fn journal_target(&self) -> (int,Seq<u8>);
     spec fn journal_calls(&self) -> Seq<JournalCall<Self::Container,Self::Error>>;
+    /// Host adapters permit errors by default. A supported concrete sink can
+    /// expose narrower failure conditions without assuming publication success.
+    open spec fn journal_write_failed(_target:(int,Seq<u8>),_error:Self::Error) -> bool {true}
+    open spec fn journal_flush_failed(_target:(int,Seq<u8>),_error:Self::Error) -> bool {true}
+    /// Opt-in only when every successful flush certifies the file itself.
+    open spec fn uses_stable_file() -> bool {false}
     fn write_batch(&mut self,bytes:&[u8]) -> (out:Result<(),Self::Error>)
         ensures final(self).journal_target()==old(self).journal_target(),
             final(self).journal_calls()==old(self).journal_calls().push(JournalCall::Write(bytes@,out)),
+            out matches Err(error) ==> Self::journal_write_failed(old(self).journal_target(),error),
             out.is_ok() && old(self).position()==old(self).pending().len()
             ==> final(self).pending()==old(self).pending()+bytes@;
     fn flush_batch(&mut self) -> (out:Result<JournalFlush<Self::Container>,Self::Error>)
         ensures final(self).journal_target()==old(self).journal_target(),
             final(self).journal_calls()==old(self).journal_calls().push(JournalCall::Sync(out)),
+            out matches Err(error) ==> Self::journal_flush_failed(old(self).journal_target(),error),
+            Self::uses_stable_file() && out.is_ok() ==> out matches Ok(JournalFlush::StableFile),
             out matches Ok(JournalFlush::StableFile) ==> final(self).durable()==old(self).pending(),
             out matches Ok(JournalFlush::AwaitingContainer(c)) ==> (c.container_id(),c.region_id())==old(self).journal_target() &&
                 c.journal_image()==old(self).pending() && final(self).pending()==old(self).pending();
@@ -149,7 +158,10 @@ pub(super) open spec fn journal_completed<C,E>(prior:Seq<JournalCall<C,E>>,after
 /// Use the same journal handle for both operations and propagate its first error.
 pub(super) fn persist_journal<S:JournalSink>(sink:&mut S,bytes:&[u8]) -> (out:Result<JournalFlush<S::Container>,S::Error>)
     ensures journal_completed(old(sink).journal_calls(),final(sink).journal_calls(),bytes@,out),
+        S::uses_stable_file() && out.is_ok() ==> out matches Ok(JournalFlush::StableFile),
         final(sink).journal_target()==old(sink).journal_target(),
+        out matches Err(error) ==> S::journal_write_failed(old(sink).journal_target(),error)
+            || S::journal_flush_failed(old(sink).journal_target(),error),
         out matches Ok(JournalFlush::AwaitingContainer(c)) ==> (c.container_id(),c.region_id())==old(sink).journal_target(),
         old(sink).position()==old(sink).pending().len() ==> match out {
             Ok(JournalFlush::StableFile)=>final(sink).durable()==old(sink).pending()+bytes@,
@@ -186,7 +198,7 @@ pub(super) fn persist_root_batch<'a,S,H,Error,Select>(
     requires buffers.0.len()==0,buffers.1.len()==0,
         old(sink).target()==old(sink).journal_target(),
         old(sink).image()==old(sink).pending(),
-        forall|s:S| s.target()==old(sink).target() && s.image()==old(sink).image()
+        forall|s:S| #[trigger] old(sink).same_seek_state(&s) && s.target()==old(sink).target() && s.image()==old(sink).image()
             && s.cursor()==old(sink).image().len() ==> s.journal_target()==old(sink).journal_target()
                 && s.pending()==old(sink).pending() && s.position()==s.cursor()
                 && s.journal_calls()==old(sink).journal_calls(),
@@ -195,7 +207,24 @@ pub(super) fn persist_root_batch<'a,S,H,Error,Select>(
         forall|i:int,body:&'a [u8]| 0<=i<payloads@.len()
             && #[trigger] select.ensures((&payloads@[i],),body) ==> body==payloads@[i],
         forall|e:BatchError<<S as JournalSink>::Error>| #[trigger] map_error.requires((e,)),
-    ensures out matches Ok(batch) ==> final(sink).journal_target()==old(sink).journal_target()
+    ensures arena_frame::batch_fits(payloads,select,old(sink).image().len() as u64,0)
+            && (forall|error:<S as JournalSink>::Error| !old(sink).seek_failed(error)
+                && !S::journal_write_failed(old(sink).journal_target(),error)
+                && !S::journal_flush_failed(old(sink).journal_target(),error)) ==> out.is_ok(),
+        S::uses_stable_file() ==> (out matches Ok(batch) ==> batch.binding().0 is StableFile),
+        out matches Err(error) ==> (
+            S::journal_write_failed(old(sink).journal_target(),error)
+            || S::journal_flush_failed(old(sink).journal_target(),error)
+            || exists|failure:BatchError<<S as JournalSink>::Error>|
+                #[trigger] map_error.ensures((failure,),error)
+                && match failure {
+                    BatchError::Seek(cause)=>old(sink).seek_failed(cause),
+                    BatchError::Overflow=>exists|prior:Seq<u8>,rows:Seq<ArenaLocation>,body:&[u8]|
+                        #[trigger] arena_frame::refused_at(payloads,select,hash,old(sink).image().len() as u64,
+                            magic,FRAME_VERSION,Seq::empty(),prior,rows,body),
+                    BatchError::Write(_)=>false,
+                }),
+        out matches Ok(batch) ==> final(sink).journal_target()==old(sink).journal_target()
         && exists|encoded:Seq<u8>|
             batch.binding().1.len()==payloads@.len()
             && #[trigger] arena_frame::packed(payloads,select,hash,old(sink).image().len() as u64,
@@ -216,8 +245,35 @@ pub(super) fn persist_root_batch<'a,S,H,Error,Select>(
     let ghost prior = old(sink).pending();
     let ghost calls = old(sink).journal_calls();
     let ghost target = old(sink).journal_target();
+    proof {
+        assert(sink.journal_target()==old(sink).journal_target());
+        assert forall|error:<S as JournalSink>::Error|
+            !old(sink).seek_failed(error) && !S::journal_write_failed(target,error)
+                && !S::journal_flush_failed(target,error) implies
+            !S::journal_write_failed(sink.journal_target(),error)
+                && !S::journal_flush_failed(sink.journal_target(),error) by {}
+    }
     let receipt=persist_journal(sink,&encoded);
-    let flush=receipt?;
+    let flush=match receipt {
+        Ok(flush)=>flush,
+        Err(error)=>{
+            assert(S::journal_write_failed(target,error) || S::journal_flush_failed(target,error));
+            assert(target==old(sink).journal_target());
+            assert(!(forall|cause:<S as JournalSink>::Error| !old(sink).seek_failed(cause)
+                && !S::journal_write_failed(old(sink).journal_target(),cause)
+                && !S::journal_flush_failed(old(sink).journal_target(),cause))) by {
+                if forall|cause:<S as JournalSink>::Error| !old(sink).seek_failed(cause)
+                    && !S::journal_write_failed(old(sink).journal_target(),cause)
+                    && !S::journal_flush_failed(old(sink).journal_target(),cause) {
+                    assert(!old(sink).seek_failed(error));
+                    assert(!S::journal_write_failed(target,error));
+                    assert(!S::journal_flush_failed(target,error));
+                    assert(false);
+                }
+            }
+            return Err(error);
+        },
+    };
     let batch=RootBatch {flush,rows};
     proof {
         assert(batch.binding()==(flush,rows@));

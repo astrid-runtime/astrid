@@ -186,7 +186,7 @@ proof fn same_watermark_word(x: Seq<u8>, y: Seq<u8>)
 /// Encode the exact namespace and sequence compared by the watermark CAS.
 pub(crate) fn encode_mount_watermark_bytes(namespace: u64, sequence: u64) -> (row: Vec<u8>)
     requires namespace < (1u64 << 58),
-    ensures decoded_mount_watermark(row@) == Some((namespace, sequence)),
+    ensures decoded_mount_watermark(row@) == Some((namespace, sequence)), row.len() == 16,
 {
     proof { vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes(); }
     let n = crate::storage_words::little_endian(namespace);

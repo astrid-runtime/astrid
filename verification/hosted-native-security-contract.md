@@ -4,6 +4,36 @@ This continues the [hosted security contract](hosted-security-contract.md) with
 native transport, runtime, process and storage effects and the associated
 trusted host boundaries.
 
+## Selected cancelled overwrite staging and recovery
+
+The selected V2 overwrite proof derives the recovered file identity and exact
+bytes from the actual staged catalog/content records and the publisher-bound
+journal root. The cold path scans the journal from zero, preloads its owning
+closure, and reads the named file using the buffers left after preload. It does
+not accept recovery by comparing its result with an independently computed
+expected byte string.
+
+`restart_after_cancelled_owner_overwrite` also proves success for explicit
+supported inputs: a fresh single-chunk overwrite in the default file profile,
+a leaf catalog, retained and ranked initial records, sufficient prepared read
+and scratch buffers, stable media without read/write/flush failures, canonical
+deterministic codecs, available journal generation and matching predecessor,
+completed retirement, and permitted replacement with the retained System
+watermark. The successful path preserves the published identity and complete
+overwrite bytes, withholds the cancelled reply and post-drain reply, and admits
+the replacement while refusing the old allocation.
+
+The executable `complete_restart` witness constructs the initial System graph,
+watermark, two-owner journal, read resources, overwrite, persistence and cold
+open adapters, then invokes that same entry point with progress enabled. It
+returns the recovered file, including the selected written bytes. Its concrete
+byte-backed media and distinct selected identity tags inhabit the stated
+boundaries; they do not prove the production digest implementation, host flush
+reliability, every chunking/catalog configuration, general recovery liveness,
+or coverage of other privileged effects. The hash callback remains explicit.
+Native restart tests, mutation checks, hosted CI and independent review are
+separate evidence gates.
+
 ## Hosted native private reply settlement
 
 The configured native path consumes the reply under the pending request's
@@ -106,6 +136,26 @@ after a previously admitted storage operation does not abort that operation.
 Principal-wide exclusion through lifecycle hooks without a runtime operation
 guard, comprehensive coverage of issued bearer generations, and verification
 of the full hosted privileged-effect inventory remain open.
+
+## Native record and read-resource correspondence
+
+The selected overwrite uses the native overwrite emitter and shared canonical
+chunk, descriptor, catalog and metadata constructors. The same record encoder
+publishes physical arena locations consumed by cold recovery. The successful
+read derives identity/content equality from these staged records and retained
+owning edges, rather than a recovered-output equality premise.
+
+Prepared non-leaf decoding overwrites owned reference slots through the actual
+decoder. Unprepared callers retain fallible allocation. The span reader likewise
+reuses populated byte buffers and retains fallible growth. Closure preload threads
+these owned resources between waves; the named read consumes the remaining
+resources. Stale generation admission preserves the supplied resources.
+
+The complete selected invocation and its boundaries are described above.
+The witness's selected chunk boundary and default profile remain explicit;
+general streaming partition/profile provenance, arbitrary catalog descent,
+host failure behavior and other privileged-effect paths are not established
+by this one witness. No cryptographic hardness property is claimed.
 
 ## Remembered local egress consent
 
@@ -544,15 +594,19 @@ replacement state at captured cuts and requires the successor once
 acknowledgement is observed. This evidence depends on the recorded block
 ordering and the documented flush contract.
 
-The cancelled-write proof starts after the staging adapter supplies a
-catalog commit and file identity from
-`content/store/publication.rs::publish_deferred_with_journal_offset`.
-That function retains an offset only for an overwrite expecting a previous
-file. Identical retained files return without a new journal receipt.
-The proof checks the native root-only `root_transition::select_update` CAS
-and journal encoding, then the grouped `persist_root_batch`, durability
-barrier and submitter receipt pairing. The physical position comes from
-`group_receipt::journal_offset`.
+The cancelled-write consumer constructs its selected overwrite before journal
+publication. It uses the checked overwrite emitter, partitions that source,
+stages immutable chunks and ordered tree records, and constructs the file,
+catalog route, principal state and commit. Chunk, file, tree, catalog leaf and
+catalog branch records use the same constructors as the native builders. The production record encoder,
+arena batch encoder and index publication primitive establish backing for the
+actual staged map. A separate indexed-graph witness computes the exact sum of native framed record sizes, proves encoding succeeds when that total fits, and publishes the returned physical placements through the production index primitive. The actual staging-map continuation also has an explicit sufficient-capacity success condition: its canonical records fit an order-independent bound on total framed bytes. Grouped owner publication also proves a sufficient success condition: the captured predecessor matches, generation and name encoding fit, every prepared peer payload is within its limit, the batch fits, and the supported sink and index advance do not refuse. This does not discharge recovery resource allocation or full recovery success. The concrete publication witness invokes this same owner-publication function with a byte-backed sink and obtains its receipt through grouped persistence. Positioning carries an explicit adapter-state preservation relation; byte equality alone is not used to infer preservation of diagnostic call history. The stable-file receipt is tied to the final sink image, which the concrete cold reader reopens at physical zero. The intact journal fold consumes those exact bytes with the existing row/codec certificate; it does not take a supplied recovered owner table. For the live startup scanner, native checkpoint alignment proves that any successful scan of the same readable rows yields exactly their prefix-fold table. The intact live wrapper now calls that actual scanner and proves it reaches Complete: physical frame alignment excludes framing errors, canonical consecutive transitions exclude visitor refusal, and explicit in-range media success excludes I/O failure. The publisher witness opens its stable image at zero and runs this live continuation. This journal-level success result does not inhabit the complete cancelled overwrite restart: actual arena reads and non-leaf record decoding retain fallible allocations, and native staging-input correspondence remains open. Principal graph, catalog and content format versions are
+separate inputs, matching the native format boundaries.
+The root-only `root_transition::select_update` CAS and journal encoding then
+bind this constructed commit and file to the grouped `persist_root_batch`,
+durability barrier and submitter receipt. The physical journal position comes
+from `group_receipt::journal_offset`. Identical retained files remain a separate
+path that returns without a new journal receipt.
 
 Cold recovery opens a reader at physical zero with the same journal identity
 and retained synced prefix. `recover_published_owner` executes
@@ -571,24 +625,58 @@ and preserves the decoded branch decisions for the requested name. The file
 descriptor selects its content tree, whose checked children are read in order
 and whose terminal payloads supply the recovered bytes. The restart consumer
 receives neither the recovered file identity nor its bytes as independent
-inputs. The source proof for this composition is under active validation.
+inputs. The constructed graph and cold graph are backed by the same physical
+arena/index. Closure under owning edges and canonical decoder uniqueness
+preserve the selected catalog path and ordered content. File identity and
+exact bytes follow from those records; the cancelled consumer no longer
+filters success through a final expected-byte comparison.
 
-The held-object read and staging adapters still supply original bytes,
-staged catalog commit and file identity. Object admission preceding the
-root-only CAS remains outside this boundary. Pending writer views, peer
+The held-object read still supplies original bytes. The checked construction
+currently takes contiguous chunk boundaries, profile fields, the prior
+catalog descent and metadata components as inputs. Correspondence of these
+inputs and the construction wrappers to native streaming, catalog accounting
+and selected-header capture still requires validation. The staging wrappers also
+prove successful chunk, file and leaf insertion on an empty map. Source partition
+staging has a supported single-partition success case; this is an availability
+witness condition and does not restrict the arbitrary-partition byte-equality
+safety theorem. General staged maps retain native collision rejection. Chunk
+staging refusal records an unequal existing record and the exact source slice
+that produced the attempted record. The shared tree constructor generates its
+canonical slot labels internally; its only returned construction refusal is
+computed-total overflow, with staging collisions kept separate. Record identity remains
+a declared primitive; no cryptographic strength claim is made. The persistence
+adapter returns the stable medium containing the encoded arena prefix before
+root publication. Cold recovery opens that returned medium and the index
+populated by the encoder's actual returned locations. Staging and recovery
+use the same record-identification callback; staging wraps its digest in an
+ObjectId rather than taking an independent derivation callback. These remain
+explicit media and identity contracts, not recovered-byte equality premises. Object admission preceding the root-only CAS
+remains outside this boundary. Pending writer views, peer
 submissions, sink behavior, physical region identity and media persistence
-remain explicit assumptions. The cold adapter supplies the physical reader,
+remain explicit assumptions. The generic sink contract now exposes write and
+flush refusal conditions, defaulting to unrestricted host errors. Its executable
+byte-backed witness has no such refusals and certifies a stable file; this is
+not an assumption that production host I/O always succeeds. Grouped persistence
+preserves the seek, encoding, write or flush cause of a refusal. For a sink
+that certifies stable files, grouped completion carries those causes forward
+with a possible index-advance refusal; it does not invent a deferred container
+sync failure after a stable-file flush. The cold adapter supplies the physical reader,
 repair medium and length, plus arena/index and record-identification views.
 It supplies no journal history or matching table. Recovery can refuse an
 invalid image, a changed owner row or an unreadable retained closure.
-This consumer establishes properties of a successful recovery of the selected overwrite. Recovery success itself is not proved.
+This consumer establishes properties of a successful recovery of the selected overwrite. Recovery success itself is not proved. Executable byte-backed media and journal fixtures separately demonstrate supported persistence, frame-read and intact transition-fold success. The stable-record handoff runs the production encoder, exact positional read and cold decoders for arbitrary canonical records; on intact bytes its remaining recoverable refusal is reference-row allocation. Reference-free chunks have an unconditional successful handoff under the explicit size and deterministic identity/checksum contracts. This does not discharge allocation availability for the full retained graph. A cold-read wave invokes the native preload insertion and owning-edge scheduler on the decoded record; its pending children are exactly the decoded owning targets not already loaded. Wire-equivalent references determine the same targets even when their allocated Rust representations differ. The composed staged wave preserves correspondence for every previously decoded record, adds the actual cold-decoded record, and keeps its next frontier inside the closed staged graph. A discovered root or owning child therefore remains in the staged index; this addresses missing-object refusal but does not yet prove the entire preload returns successfully. These fixtures do not establish host flush reliability or yet prove that this entire cancelled-write consumer returns a successful result.
 A later valid write by the same owner requires its own trace argument.
 The acknowledged sibling still takes its named publication input.
 Native work gates and replacement authorization remain runtime observations.
 
 Wrong scanned offsets, wrong owner selection, acceptance of a different
 successor and substitution of the held file are mutation probes in
-`scripts/verification_cases/mount_consumers.py`.
+`scripts/verification_cases/mount_consumers.py`. Additional probes change staged
+source bytes, encode a different object identity, or substitute the constructed
+catalog file target. Native streaming tests cross-check canonical packing at
+fanout boundaries and multiple levels; they do not formally prove streaming
+builder correspondence. The supported small-file construction witness also
+does not establish general recovery success.
 
 The system-owner mutation path binds the native edit to the original decoded
 operation before committing the logical change. The checked selector passes

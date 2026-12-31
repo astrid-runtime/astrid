@@ -138,6 +138,13 @@ pub(super) fn positioned_header(bytes:&[u8;52],magic:[u8;8],version:u16,limit:u6
         &&& h.payload_len==vstd::bytes::spec_u64_from_le_bytes(bytes@.subrange(12,20))
         &&& h.checksum@==bytes@.subrange(20,52)
     },
+        out matches Err(error) ==> match error {
+            PositionedHeaderError::Magic=>bytes@.take(8)!=magic@,
+            PositionedHeaderError::Header(HeaderError::Version)=>bytes@[8]!=version as u8 || bytes@[9]!=(version>>8) as u8,
+            PositionedHeaderError::Header(HeaderError::Reserved)=>bytes@[10]!=0 || bytes@[11]!=0,
+            PositionedHeaderError::Limit(n)=>n>limit && n==vstd::bytes::spec_u64_from_le_bytes(bytes@.subrange(12,20)),
+        },
+
 {
     if !magic_matches(bytes,magic) {return Err(PositionedHeaderError::Magic);}
     let header=match decode_header(bytes,version) {
@@ -228,31 +235,80 @@ pub(super) open spec fn refused_at<'a,T:'a,F:Fn(&'a T)->&'a [u8],H:Fn([u8;8],u64
     &&& base as int+prior.len()>u64::MAX || b.len()>u64::MAX || prior.len()+WIDTH+b.len()>isize::MAX
 }
 
+/// A sufficient capacity bound on the actual selected payloads. The bound
+/// concerns wire sizes only; it makes no assertion about checksums or roots.
+pub(super) open spec fn bounded_batch<'a,T:'a,F:Fn(&'a T)->&'a [u8]>(
+    input:&'a [T],select:F,base:u64,initial:nat,maximum:nat,
+) -> bool {
+    &&& initial+input.len()*(WIDTH+maximum)<=isize::MAX
+    &&& base+initial+input.len()*(WIDTH+maximum)<=u64::MAX
+    &&& forall|i:int,body:&'a [u8]| 0<=i<input.len()
+        && #[trigger] select.ensures((&input@[i],),body) ==> body.len()<=maximum
+}
+
+pub(super) open spec fn batch_fits<'a,T:'a,F:Fn(&'a T)->&'a [u8]>(
+    input:&'a [T],select:F,base:u64,initial:nat,
+) -> bool {
+    exists|maximum:nat| #[trigger] bounded_batch(input,select,base,initial,maximum)
+}
+
 #[verifier::loop_isolation(false)]
 pub(super) fn encode_batch<'a,T:'a,F:Fn(&'a T)->&'a [u8],H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy>(
     input:&'a [T],select:F,hash:H,base:u64,magic:[u8;8],version:u16,buffers:(Vec<u8>,Vec<ArenaLocation>))
     -> (out:Option<(Vec<u8>,Vec<ArenaLocation>)>)
     requires buffers.1.len()==0,forall|i:int| 0<=i<input.len() ==> #[trigger] select.requires((&input@[i],)),
         forall|n:u64,b:&[u8]| #[trigger] hash.requires((magic,n,b)),
-    ensures out matches Some((v,r)) ==> r.len()==input.len() && packed(input,select,hash,base,magic,version,buffers.0@,v@,r@),
+    ensures batch_fits(input,select,base,buffers.0.len() as nat) ==> out.is_some(),
+        out matches Some((v,r)) ==> r.len()==input.len() && packed(input,select,hash,base,magic,version,buffers.0@,v@,r@),
         out.is_none() ==> exists|prior:Seq<u8>,r:Seq<ArenaLocation>,b:&[u8]|
             #[trigger] refused_at(input,select,hash,base,magic,version,buffers.0@,prior,r,b),
 {
     let ghost initial=buffers.0@;
+    let ghost fits=batch_fits(input,select,base,initial.len());
+    let ghost maximum=if fits {choose|maximum:nat|
+        #[trigger] bounded_batch(input,select,base,initial.len(),maximum)} else {0nat};
     let (mut encoded,mut rows)=buffers;
     let mut i=0usize;
     while i<input.len()
-        invariant i<=input.len(),rows.len()==i,packed(input,select,hash,base,magic,version,initial,encoded@,rows@),
+        invariant i<=input.len(),rows.len()==i,
+            fits ==> encoded.len()<=initial.len()+i*(WIDTH+maximum),packed(input,select,hash,base,magic,version,initial,encoded@,rows@),
             forall|j:int| 0<=j<input.len() ==> #[trigger] select.requires((&input@[j],)),
             forall|n:u64,b:&[u8]| #[trigger] hash.requires((magic,n,b)),
         decreases input.len()-i,
     {
         let body=select(&input[i]);
         let ghost prior=encoded@;
+        proof {
+            if fits {
+                assert(bounded_batch(input,select,base,initial.len(),maximum));
+                assert(initial.len()+input.len()*(WIDTH+maximum)<=isize::MAX);
+                assert(base+initial.len()+input.len()*(WIDTH+maximum)<=u64::MAX);
+                assert(body.len()<=maximum);
+                assert(initial.len()+(i+1)*(WIDTH+maximum)<=initial.len()+input.len()*(WIDTH+maximum))
+                    by(nonlinear_arith) requires i<input.len();
+                assert(base as int+encoded.len()<=u64::MAX) by(nonlinear_arith)
+                    requires encoded.len()<=initial.len()+i*(WIDTH+maximum),i<input.len(),
+                        base+initial.len()+input.len()*(WIDTH+maximum)<=u64::MAX;
+                assert(encoded.len() as int+WIDTH+body.len()<=isize::MAX) by(nonlinear_arith)
+                    requires encoded.len()<=initial.len()+i*(WIDTH+maximum),body.len()<=maximum,i<input.len(),
+                        initial.len()+input.len()*(WIDTH+maximum)<=isize::MAX;
+            }
+        }
         let Some(loc)=extend_batch(&mut encoded,base,magic,version,body,hash) else {
             assert(refused_at(input,select,hash,base,magic,version,initial,prior,rows@,body));
             return None;
         };
+        proof {
+            if fits {
+                vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
+                assert(magic@.len()==8 && loc.checksum@.len()==32);
+                assert(header_bytes(magic,version,loc.payload_len,loc.checksum).len()==WIDTH);
+                assert(encoded.len()==prior.len()+WIDTH+body.len());
+                assert(encoded.len()<=initial.len()+(i+1)*(WIDTH+maximum)) by(nonlinear_arith)
+                    requires prior.len()<=initial.len()+i*(WIDTH+maximum),body.len()<=maximum,
+                        encoded.len()==prior.len()+WIDTH+body.len();
+            }
+        }
         let ghost previous=rows@;
         rows.push(loc);
         assert(rows@.drop_last() =~= previous);
@@ -271,8 +327,12 @@ pub(super) trait BatchFile {
     spec fn cursor(&self) -> int;
     spec fn seek_failed(&self,e:Self::Error) -> bool;
     spec fn write_failed(target:(int,Seq<u8>),e:Self::Error) -> bool;
+    /// Additional adapter state retained by positioning, including diagnostic
+    /// history when the handle is also a journal sink.
+    open spec fn same_seek_state(&self,_after:&Self) -> bool {true}
     fn seek_end(&mut self) -> (out:Result<u64,Self::Error>)
-        ensures final(self).target()==old(self).target(),final(self).image()==old(self).image(),
+        ensures old(self).same_seek_state(final(self)),
+            final(self).target()==old(self).target(),final(self).image()==old(self).image(),
             out matches Err(e) ==> old(self).seek_failed(e),
             out matches Ok(base) ==> base==old(self).image().len() && final(self).cursor()==base;
     fn write_bytes(&mut self,bytes:&[u8]) -> (out:Result<(),Self::Error>)
@@ -376,9 +436,12 @@ pub(super) fn prepare_at_end<'a,T:'a,F:Fn(&'a T)->&'a [u8],H:Fn([u8;8],u64,&[u8]
     requires buffers.0.len()==0,buffers.1.len()==0,
         forall|i:int| 0<=i<input.len() ==> #[trigger] select.requires((&input@[i],)),
         forall|n:u64,b:&[u8]| #[trigger] hash.requires((magic,n,b)),
-    ensures final(file).target()==old(file).target(), final(file).image()==old(file).image(),
+    ensures old(file).same_seek_state(final(file)),
+        final(file).target()==old(file).target(), final(file).image()==old(file).image(),
         out matches Err(BatchError::Seek(e)) ==> old(file).seek_failed(e),
         !(out matches Err(BatchError::Write(_))),
+        batch_fits(input,select,old(file).image().len() as u64,0)
+            ==> !(out matches Err(BatchError::Overflow)),
         out matches Err(BatchError::Overflow) ==> exists|prior:Seq<u8>,r:Seq<ArenaLocation>,b:&[u8]|
             #[trigger] refused_at(input,select,hash,old(file).image().len() as u64,magic,version,Seq::empty(),prior,r,b),
         out matches Ok((bytes,rows)) ==> final(file).cursor()==old(file).image().len() &&

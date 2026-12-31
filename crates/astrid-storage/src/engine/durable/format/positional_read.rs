@@ -99,20 +99,55 @@ pub(super) fn with_span<M:Media,T,E,F:FnOnce(&[u8],u64)->Result<T,E>>(media:&M,o
         Err(SpanError::Capacity) => true,
     },
 {
+    let mut scratch=Vec::new();
+    with_span_using(media,offset,size,&mut scratch,consume)
+}
+
+/// Reuse already populated bytes across recovery spans. A short scratch keeps
+/// the fallible allocation path; sufficient length avoids another reservation.
+/// Consumers only borrow the selected prefix, so later spans retain the full
+/// scratch length even when this request is smaller.
+pub(super) fn with_span_using<M:Media,T,E,F:FnOnce(&[u8],u64)->Result<T,E>>(
+    media:&M,offset:u64,size:u64,scratch:&mut Vec<u8>,consume:F,
+) -> (out:Result<T,SpanError<M::Error,E>>)
+    requires forall|data:&[u8]| interval(media,offset,size,data) ==> #[trigger] consume.requires((data,offset)),
+    ensures final(scratch).len()>=old(scratch).len(),
+        match out {
+            Ok(value) => span_result(media,offset,size,consume,Ok(value)),
+            Err(SpanError::Consumer(error)) => span_result(media,offset,size,consume,Err(error)),
+            Err(SpanError::Read(Error::Short)) => offset as int + size > media.image().len(),
+            Err(SpanError::Read(Error::Offset)) => offset as int + size > u64::MAX,
+            Err(SpanError::Read(Error::Length)) => false,
+            Err(SpanError::Read(Error::Io(e))) => failed_within(media,offset,size as nat,e),
+            Err(SpanError::Capacity) => old(scratch).len()<size || size>usize::MAX,
+        },
+{
     let Ok(len) = usize::try_from(size) else {return Err(SpanError::Capacity);};
-    let mut data = Vec::new();
-    if data.try_reserve_exact(len).is_err() {return Err(SpanError::Capacity);}
-    data.resize(len,0);
-    let buffer = data.as_mut_slice();
-    if let Err(error) = exact(media,offset,buffer) {return Err(SpanError::Read(error));}
-    let bytes = data.as_slice();
+    if scratch.len()<len {
+        let additional=len.saturating_sub(scratch.len());
+        if scratch.try_reserve_exact(additional).is_err() {return Err(SpanError::Capacity);}
+        scratch.resize(len,0);
+    }
+    let ghost available=scratch.len();
+    let result={
+        let all=scratch.as_mut_slice();
+        let buffer=&mut all[..len];
+        assert(buffer.len()==size);
+        let result=exact(media,offset,buffer);
+        assert(buffer.len()==size);
+        result
+    };
+    assert(scratch.len()==available);
+    if let Err(error)=result {return Err(SpanError::Read(error));}
+    let all=scratch.as_slice();
+    let bytes=&all[..len];
     assert(interval(media,offset,size,bytes));
-    let result = consume(bytes,offset);
+    let result=consume(bytes,offset);
     assert(consume.ensures((bytes,offset),result));
     assert(span_result(media,offset,size,consume,result));
     match result {
-        Ok(value) => Ok(value),
-        Err(error) => Err(SpanError::Consumer(error)),
+        Ok(value)=>Ok(value),
+        Err(error)=>Err(SpanError::Consumer(error)),
     }
 }
 
@@ -199,13 +234,70 @@ pub(super) open spec fn authenticated<M:Media,H:FnOnce([u8;8],u64,&[u8])->[u8;32
     }
 
 /// Authenticate one frame from its exact physical interval before returning its payload.
-#[expect(clippy::redundant_closure, reason = "Verus requires an explicit closure for enum constructors")]
 pub(super) fn authenticated_frame<M:Media,H>(
     media:&M, offset:u64, magic:[u8;8], version:u16, limit:u64, hash:H,
 ) -> (out:FrameResult<M::Error,AuthenticationError>)
     where H:FnOnce([u8;8],u64,&[u8])->[u8;32],
     requires forall|n:u64,b:&[u8]| #[trigger] hash.requires((magic,n,b)),
     ensures out matches Ok((p,sum)) ==> authenticated(media,offset,magic,version,limit,hash,p,sum),
+{
+    authenticated_frame_into(media,offset,magic,version,limit,hash,Vec::new())
+}
+
+/// Physical reasons for a validator to refuse a frame read from this image.
+pub(super) open spec fn authentication_refused<M:Media,H:FnOnce([u8;8],u64,&[u8])->[u8;32]>(
+    media:&M,offset:u64,magic:[u8;8],version:u16,limit:u64,hash:H,error:AuthenticationError,
+) -> bool {
+    let header=media.image().subrange(offset as int,offset as int+52);
+    let count=vstd::bytes::spec_u64_from_le_bytes(header.subrange(12,20));
+    match error {
+        AuthenticationError::Header(e)=>match e {
+            super::arena_frame::PositionedHeaderError::Magic=>header.take(8)!=magic@,
+            super::arena_frame::PositionedHeaderError::Header(super::arena_frame::HeaderError::Version)=>
+                header[8]!=version as u8 || header[9]!=(version>>8) as u8,
+            super::arena_frame::PositionedHeaderError::Header(super::arena_frame::HeaderError::Reserved)=>header[10]!=0 || header[11]!=0,
+            super::arena_frame::PositionedHeaderError::Limit(n)=>n>limit && n==count,
+        },
+        AuthenticationError::Payload(e)=>match e {
+            super::arena_frame::PayloadError::Length=>false,
+            super::arena_frame::PayloadError::Checksum=>exists|p:&[u8],sum:[u8;32]|
+                offset as int+52+count<=media.image().len()
+                && p@==media.image().subrange(offset as int+52,offset as int+52+count)
+                && sum@!=header.subrange(20,52) && #[trigger] hash.ensures((magic,count,p),sum),
+        },
+    }
+}
+
+/// Authenticate into an owned buffer supplied before the point read.
+pub(super) fn authenticated_frame_into<M:Media,H>(
+    media:&M, offset:u64, magic:[u8;8], version:u16, limit:u64, hash:H, data:Vec<u8>,
+) -> (out:FrameResult<M::Error,AuthenticationError>)
+    where H:FnOnce([u8;8],u64,&[u8])->[u8;32],
+    requires forall|n:u64,b:&[u8]| #[trigger] hash.requires((magic,n,b)),
+    ensures out matches Ok((p,sum)) ==> authenticated(media,offset,magic,version,limit,hash,p,sum),
+        out matches Err(FrameError::Capacity) ==> {
+            let header=media.image().subrange(offset as int,offset as int+52);
+            let count=vstd::bytes::spec_u64_from_le_bytes(header.subrange(12,20));
+            count>usize::MAX || data.len()<count || offset as int+52>u64::MAX
+        },
+        out matches Err(FrameError::Header(error)) ==> match error {
+            Error::Short=>offset as int+52>media.image().len(),
+            Error::Offset=>offset as int+52>u64::MAX,
+            Error::Length=>false,
+            Error::Io(e)=>failed_within(media,offset,52,e),
+        },
+        out matches Err(FrameError::Payload(error)) ==> {
+            let header=media.image().subrange(offset as int,offset as int+52);
+            let count=vstd::bytes::spec_u64_from_le_bytes(header.subrange(12,20));
+            match error {
+                Error::Short=>offset as int+52+count>media.image().len(),
+                Error::Offset=>offset as int+52+count>u64::MAX,
+                Error::Length=>false,
+                Error::Io(e)=>failed_within(media,(offset+52) as u64,count as nat,e),
+            }
+        },
+        out matches Err(FrameError::Invalid(error)) ==> authentication_refused(media,offset,magic,version,limit,hash,error),
+
 {
     use super::arena_frame::{DecodedFrameHeader, positioned_header, check_payload};
     let decode = |raw:&[u8;52]| -> (out:Result<DecodedFrameHeader,AuthenticationError>)
@@ -214,17 +306,54 @@ pub(super) fn authenticated_frame<M:Media,H>(
             && raw@[10] == 0 && raw@[11] == 0 && h.payload_len <= limit
             && h.payload_len == vstd::bytes::spec_u64_from_le_bytes(raw@.subrange(12,20))
             && h.checksum@ == raw@.subrange(20,52),
+            out matches Err(e) ==> e matches AuthenticationError::Header(error) && match error {
+                super::arena_frame::PositionedHeaderError::Magic=>raw@.take(8)!=magic@,
+                super::arena_frame::PositionedHeaderError::Header(super::arena_frame::HeaderError::Version)=>
+                    raw@[8]!=version as u8 || raw@[9]!=(version>>8) as u8,
+                super::arena_frame::PositionedHeaderError::Header(super::arena_frame::HeaderError::Reserved)=>raw@[10]!=0 || raw@[11]!=0,
+                super::arena_frame::PositionedHeaderError::Limit(n)=>n>limit
+                    && n==vstd::bytes::spec_u64_from_le_bytes(raw@.subrange(12,20)),
+            },
     {
-        positioned_header(raw,magic,version,limit).map_err(|e| AuthenticationError::Header(e))
+        match positioned_header(raw,magic,version,limit) {
+            Ok(header)=>Ok(header),Err(error)=>Err(AuthenticationError::Header(error)),
+        }
     };
     let validate = |h:DecodedFrameHeader,p:&[u8]| -> (out:Result<[u8;32],AuthenticationError>)
         ensures out matches Ok(sum) ==> sum == h.checksum && p.len() == h.payload_len
             && hash.ensures((magic,h.payload_len,p),sum),
+            out matches Err(e) ==> e matches AuthenticationError::Payload(error) && match error {
+                super::arena_frame::PayloadError::Length=>p.len()!=h.payload_len,
+                super::arena_frame::PayloadError::Checksum=>exists|sum:[u8;32]| sum!=h.checksum
+                    && #[trigger] hash.ensures((magic,h.payload_len,p),sum),
+            },
     {
-        check_payload(h,magic,p,hash).map_err(|e| AuthenticationError::Payload(e))
+        match check_payload(h,magic,p,hash) {
+            Ok(sum)=>Ok(sum),Err(error)=>Err(AuthenticationError::Payload(error)),
+        }
     };
-    let out = frame(media,offset,decode,validate);
+    let out = frame_into(media,offset,data,decode,validate);
     proof {
+        if let Err(FrameError::Invalid(error))=&out {
+            assert(invalid_at(media,offset,decode,validate,*error));
+            if exists|h:&[u8;52]| h@==media.image().subrange(offset as int,offset as int+52)
+                && #[trigger] decode.ensures((h,),Err::<DecodedFrameHeader,AuthenticationError>(*error)) {
+                let h=choose|h:&[u8;52]| h@==media.image().subrange(offset as int,offset as int+52)
+                    && #[trigger] decode.ensures((h,),Err::<DecodedFrameHeader,AuthenticationError>(*error));
+            } else {
+                let (h,d,p)=choose|h:&[u8;52],d:DecodedFrameHeader,p:&[u8]|
+                    h@==media.image().subrange(offset as int,offset as int+52)
+                    && #[trigger] decode.ensures((h,),Ok(d)) && p.len()==d.payload_len
+                    && offset as int+52+d.payload_len<=media.image().len()
+                    && p@==media.image().subrange(offset as int+52,offset as int+52+d.payload_len)
+                    && #[trigger] validate.ensures((d,p),Err::<[u8;32],AuthenticationError>(*error));
+                if let AuthenticationError::Payload(super::arena_frame::PayloadError::Checksum)=error {
+                    let sum=choose|sum:[u8;32]| sum!=d.checksum && #[trigger] hash.ensures((magic,d.payload_len,p),sum);
+                    if sum@==d.checksum@ {assert(sum =~= d.checksum);}
+                }
+            }
+            assert(authentication_refused(media,offset,magic,version,limit,hash,*error));
+        }
         if let Ok((p,sum)) = &out {
             let (header,d,payload) = choose|h:&[u8;52],d:DecodedFrameHeader,b:&[u8]| b@ == p@
                 && h@ == media.image().subrange(offset as int,offset as int+52)
@@ -261,21 +390,101 @@ pub(super) fn frame<M:Media,E,D,V>(media:&M,offset:u64,decode:D,validate:V)
         forall|d:super::arena_frame::DecodedFrameHeader,p:&[u8]| #[trigger] validate.requires((d,p)),
     ensures out matches Ok((p,sum)) ==> located(media,offset,decode,validate,p,sum),
 {
+    frame_into(media,offset,Vec::new(),decode,validate)
+}
+
+/// Preserve the concrete validator refusal over the bytes actually read.
+pub(super) open spec fn invalid_at<M:Media,E,D,V>(media:&M,offset:u64,decode:D,validate:V,error:E) -> bool
+    where D:FnOnce(&[u8;52])->Result<super::arena_frame::DecodedFrameHeader,E>,
+        V:FnOnce(super::arena_frame::DecodedFrameHeader,&[u8])->Result<[u8;32],E>,
+{
+(
+            (exists|h:&[u8;52]| h@==media.image().subrange(offset as int,offset as int+52)
+                && #[trigger] decode.ensures((h,),Err::<super::arena_frame::DecodedFrameHeader,E>(error))) ||
+            (exists|h:&[u8;52],d:super::arena_frame::DecodedFrameHeader,p:&[u8]|
+                h@==media.image().subrange(offset as int,offset as int+52)
+                && #[trigger] decode.ensures((h,),Ok(d)) && p.len()==d.payload_len
+                && offset as int+52+d.payload_len<=media.image().len()
+                && p@==media.image().subrange(offset as int+52,offset as int+52+d.payload_len)
+                && #[trigger] validate.ensures((d,p),Err::<[u8;32],E>(error))))
+}
+
+/// Consume an owned prepared payload buffer; insufficient storage retains the
+/// existing fallible reservation and all header/payload validation.
+pub(super) fn frame_into<M:Media,E,D,V>(media:&M,offset:u64,mut data:Vec<u8>,decode:D,validate:V)
+    -> (out:FrameResult<M::Error,E>)
+    where D:FnOnce(&[u8;52])->Result<super::arena_frame::DecodedFrameHeader,E>,
+        V:FnOnce(super::arena_frame::DecodedFrameHeader,&[u8])->Result<[u8;32],E>,
+    requires forall|h:&[u8;52]| #[trigger] decode.requires((h,)),
+        forall|d:super::arena_frame::DecodedFrameHeader,p:&[u8]| #[trigger] validate.requires((d,p)),
+    ensures out matches Ok((p,sum)) ==> located(media,offset,decode,validate,p,sum),
+        out matches Err(FrameError::Capacity) ==> exists|h:&[u8;52],decoded:super::arena_frame::DecodedFrameHeader|
+            h@==media.image().subrange(offset as int,offset as int+52)
+            && #[trigger] decode.ensures((h,),Ok(decoded))
+            && (decoded.payload_len>usize::MAX || data.len()<decoded.payload_len || offset as int+52>u64::MAX),
+        out matches Err(FrameError::Header(error)) ==> match error {
+            Error::Short=>offset as int+52>media.image().len(),
+            Error::Offset=>offset as int+52>u64::MAX,
+            Error::Length=>false,
+            Error::Io(e)=>failed_within(media,offset,52,e),
+        },
+        out matches Err(FrameError::Payload(error)) ==> exists|h:&[u8;52],d:super::arena_frame::DecodedFrameHeader|
+            h@==media.image().subrange(offset as int,offset as int+52)
+            && #[trigger] decode.ensures((h,),Ok(d)) && match error {
+                Error::Short=>offset as int+52+d.payload_len>media.image().len(),
+                Error::Offset=>offset as int+52+d.payload_len>u64::MAX,
+                Error::Length=>false,
+                Error::Io(e)=>failed_within(media,(offset+52) as u64,d.payload_len as nat,e),
+            },
+        out matches Err(FrameError::Invalid(error)) ==> invalid_at(media,offset,decode,validate,error),
+
+{
     let mut header=[0u8;52];
     let header_buf=&mut header[..];
     if let Err(e)=exact(media,offset,header_buf) {return Err(FrameError::Header(e));}
     assert(header@ == media.image().subrange(offset as int,offset as int+52));
-    let decoded=match decode(&header) {Ok(h)=>h,Err(e)=>return Err(FrameError::Invalid(e))};
+    let decoded=match decode(&header) {
+        Ok(h)=>h,Err(e)=>{
+            assert(decode.ensures((&header,),Err::<super::arena_frame::DecodedFrameHeader,E>(e)));
+            assert(exists|h:&[u8;52]| h@==media.image().subrange(offset as int,offset as int+52)
+                && #[trigger] decode.ensures((h,),Err::<super::arena_frame::DecodedFrameHeader,E>(e))) by {
+                assert(header@==media.image().subrange(offset as int,offset as int+52));
+            }
+            assert(invalid_at(media,offset,decode,validate,e));
+            return Err(FrameError::Invalid(e));
+        },
+    };
     let Ok(len)=usize::try_from(decoded.payload_len) else {return Err(FrameError::Capacity);};
-    let mut data=Vec::new();
-    if data.try_reserve_exact(len).is_err() {return Err(FrameError::Capacity);}
-    data.resize(len,0);
+    if data.len()<len {
+        let additional=len.saturating_sub(data.len());
+        if data.try_reserve_exact(additional).is_err() {return Err(FrameError::Capacity);}
+        data.resize(len,0);
+    }
+    data.truncate(len);
     let Some(start)=offset.checked_add(52) else {return Err(FrameError::Capacity);};
     let payload_buf=data.as_mut_slice();
     if let Err(e)=exact(media,start,payload_buf) {return Err(FrameError::Payload(e));}
     if len==0 {assert(data@ =~= media.image().subrange(start as int,start as int));}
     let bytes=data.as_slice();
-    let sum=match validate(decoded,bytes) {Ok(s)=>s,Err(e)=>return Err(FrameError::Invalid(e))};
+    assert(decode.ensures((&header,),Ok(decoded)));
+    assert(bytes.len()==decoded.payload_len);
+    assert(bytes@==media.image().subrange(offset as int+52,offset as int+52+decoded.payload_len));
+    let sum=match validate(decoded,bytes) {
+        Ok(s)=>s,Err(e)=>{
+            assert(validate.ensures((decoded,bytes),Err::<[u8;32],E>(e)));
+            assert(exists|h:&[u8;52],d:super::arena_frame::DecodedFrameHeader,p:&[u8]|
+                h@==media.image().subrange(offset as int,offset as int+52)
+                && #[trigger] decode.ensures((h,),Ok(d)) && p.len()==d.payload_len
+                && offset as int+52+d.payload_len<=media.image().len()
+                && p@==media.image().subrange(offset as int+52,offset as int+52+d.payload_len)
+                && #[trigger] validate.ensures((d,p),Err::<[u8;32],E>(e))) by {
+                assert(decode.ensures((&header,),Ok(decoded)));
+                assert(validate.ensures((decoded,bytes),Err::<[u8;32],E>(e)));
+            }
+            assert(invalid_at(media,offset,decode,validate,e));
+            return Err(FrameError::Invalid(e));
+        },
+    };
     assert(decode.ensures((&header,),Ok(decoded)));
     assert(validate.ensures((decoded,bytes),Ok(sum)));
     assert(bytes@==data@ && bytes.len()==decoded.payload_len);

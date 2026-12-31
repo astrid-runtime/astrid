@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from . import storage_projection, storage_recovery_barrier, storage_volume_recovery, storage_wal_acknowledgement
-from .common import replace_once
+from .common import edit_function, replace_once
 
 
 def consumer_defects():
@@ -443,7 +443,11 @@ def consumer_defects():
     ]:
         yield (
             f"positional span delivery loses {label}", media,
-            lambda s, a=clause, b=weaker: replace_once(s, a, b),
+            lambda s, a=clause, b=weaker, scope=label: (
+                edit_function(s, "with_span<M:Media,T,E,F:FnOnce(&[u8],u64)->Result<T,E>>", a, b)
+                if scope in {"successful decode", "consumer error", "short read", "offset overflow", "provider error", "impossible length error"}
+                else replace_once(s, a, b)
+            ),
             Path("verification/hosted_record_model.rs"),
         )
     for label, clause, weaker in [
@@ -507,7 +511,7 @@ def consumer_defects():
     ]:
         yield (
             f"indexed media installation loses {label}", reader,
-            lambda s, a=clause, b=weaker: replace_once(s, a, b),
+            lambda s, a=clause, b=weaker: edit_function(s, "read<H:FnOnce([u8;8],u64,&[u8])->[u8;32],I:FnOnce(&ObjectRecord)->[u8;32]>", a, b),
             Path("verification/hosted_journal_history.rs"),
         )
     for label, clause in [
@@ -607,7 +611,8 @@ def consumer_defects():
     ]:
         yield (
             f"multiwave preload loses {label}", preload,
-            lambda s, a=clause, b=weaker: replace_once(s, a, b),
+            lambda s, a=clause, b=weaker, name=label: (replace_once(s,a,b) if name == "missing index entry"
+                else edit_function(s, "preload<E,V:Fn(Table,&[Row])->Result<(Table,Frontier),E>>", a, b)),
             Path("verification/hosted_journal_preload.rs"),
         )
     for label, clause, weaker in [
@@ -638,7 +643,10 @@ def consumer_defects():
     ]:
         yield (
             f"indexed preload loses {label}", source,
-            lambda s, a=clause, b=weaker: replace_once(s, a, b),
+            lambda s, a=clause, b=weaker, path=source: (
+                edit_function(s, "read<H:FnOnce([u8;8],u64,&[u8])->[u8;32],I:FnOnce(&ObjectRecord)->[u8;32]>", a, b)
+                if path == reader else replace_once(s, a, b)
+            ),
             Path("verification/hosted_arena_append.rs"),
         )
     closures = Path("crates/astrid-storage/src/engine/durable/journal_closure.rs")

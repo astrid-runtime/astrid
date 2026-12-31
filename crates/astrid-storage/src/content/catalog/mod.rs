@@ -5,6 +5,7 @@ use crate::storage_model::{ObjectId, ObjectRecord};
 
 pub(crate) mod leaf_reference;
 mod legacy;
+pub(crate) mod record_construction;
 mod summary;
 mod tree;
 

@@ -368,7 +368,8 @@ pub(crate) proof fn stopped_at_recovered_boundary<R:FrameReader,P,D,C,H>(
 ) -> (calls:Seq<Call>)
     where D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8])->[u8;32],
     requires stopped(reader,at,end,error,limit,scheme,decode,recode,hash),
-    ensures frame_scan::traversed(calls,0,at as int,reader.image(),ROOT_MAGIC,FRAME_VERSION,limit,hash),
+    ensures at<end,
+        frame_scan::traversed(calls,0,at as int,reader.image(),ROOT_MAGIC,FRAME_VERSION,limit,hash),
         frame_scan::frame_failure(reader,at,end,ROOT_MAGIC,FRAME_VERSION,limit,hash,error),
 {
     let table=choose|table| #[trigger] recovered(table,reader.image(),at,limit,scheme,decode,recode,hash);
@@ -387,6 +388,20 @@ pub(crate) closed spec fn refused<P,D,C,H>(calls:Seq<Call>,states:Seq<Map<P,(Roo
     &&& forall|i:int| 0<=i<calls.len()-1 ==> #[trigger] journal_apply::step(calls[i].1,calls[i].0,scheme,states[i],states[i+1],decode,recode)
     &&& journal_apply::refusal(calls.last().1,calls.last().0,scheme,table,decode,recode,error)
 }
+
+/// Expose the recorded refusal trace without opening the visitor representation.
+pub(crate) proof fn refusal_trace<P,D,C,H>(
+    calls:Seq<Call>,states:Seq<Map<P,(RootState,u64)>>,table:Map<P,(RootState,u64)>,
+    image:Seq<u8>,end:u64,limit:u64,scheme:root_wire::Scheme,decode:D,recode:C,hash:H,error:VisitError,
+)
+    where D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8])->[u8;32],
+    requires refused(calls,states,table,image,end,limit,scheme,decode,recode,hash,error),
+    ensures calls.len()>0,frame_scan::boundary(calls,calls.len(),0)<=end,
+        frame_scan::traversed(calls,0,frame_scan::boundary(calls,calls.len(),0),image,ROOT_MAGIC,FRAME_VERSION,limit,hash),
+        states.len()==calls.len(),states[0]==Map::<P,(RootState,u64)>::empty(),states.last()==table,
+        forall|i:int| 0<=i<calls.len()-1 ==> #[trigger] journal_apply::step(calls[i].1,calls[i].0,scheme,states[i],states[i+1],decode,recode),
+        journal_apply::refusal(calls.last().1,calls.last().0,scheme,table,decode,recode,error),
+{}
 
 pub(crate) enum ScanError<P,E> {
     Frame(u64,crate::frame_repair::FrameError<E>,BTreeMap<P,(RootState,u64)>),
@@ -520,6 +535,8 @@ pub(crate) fn recover_live<R:FrameReader,M:crate::frame_repair::Medium,P:Ord,D,C
             stopped(final(reader),at,end,crate::frame_repair::FrameError::Tail(e),limit,scheme,decode,recode,hash) && (
                 failure is Probe ==> final(media).bytes()==old(media).bytes() && final(media).durable()==old(media).durable()),
         out is Visitor ==> *final(media)==*old(media),
+        out matches Live::Visitor(error) ==> exists|calls,states,table|
+            #[trigger] refused(calls,states,table,old(reader).image(),end,limit,scheme,decode,recode,hash,error),
 {
     hide(recovered);
     use crate::frame_repair::{FrameError,Outcome};

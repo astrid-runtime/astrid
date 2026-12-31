@@ -155,8 +155,28 @@ pub(super) fn state_with_catalog(mut refs:Vec<ObjectReference>, catalog:Option<O
 pub(super) fn sort_metadata_references(mut refs: Vec<ObjectReference>)
     -> (sorted: Vec<ObjectReference>)
     requires obeys_cmp::<ObjectReference>(),
-    ensures sorted@.to_multiset() == refs@.to_multiset(),
+    ensures sorted.len() == refs.len(), sorted@.to_multiset() == refs@.to_multiset(),
+        refs.len()==2 && (ObjectRecord::label_before(refs@[0].fields().0,refs@[1].fields().0)
+            || ObjectRecord::label_before(refs@[1].fields().0,refs@[0].fields().0))
+            ==> ObjectRecord::labels_ordered(sorted@),
 {
+    // Metadata commonly has only the parent and state links. Compare their
+    // actual labels directly; equal labels retain the full reference ordering
+    // below and are subsequently refused by the metadata constructor.
+    let ghost original=refs@;
+    if refs.len()==2 {
+        if refs[0].label_before(&refs[1]) { return refs; }
+        if refs[1].label_before(&refs[0]) {
+            refs.swap(0,1);
+            proof {
+                broadcast use vstd::seq_lib::group_to_multiset_ensures;
+                vstd::seq_lib::to_multiset_update(original,0,original[1]);
+                vstd::seq_lib::to_multiset_update(original.update(0,original[1]),1,original[0]);
+                assert(refs@.to_multiset() =~= original.to_multiset());
+            }
+            return refs;
+        }
+    }
     refs.sort();
     refs
 }
@@ -192,3 +212,6 @@ impl<P> Candidate<P> {
     }
 }
 }
+
+#[cfg(test)]
+mod tests;

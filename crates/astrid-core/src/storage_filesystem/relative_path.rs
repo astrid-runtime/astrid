@@ -61,6 +61,15 @@ pub fn is_canonical(path: &[u8]) -> (valid: bool)
     true
 }
 
+/// A nonzero ASCII name without separators or dot components is canonical.
+#[cfg(verus_keep_ghost)]
+pub proof fn ordinary_name(path:Seq<u8>)
+    requires forall|i:int| 0<=i<path.len() ==> (#[trigger] path[i])!=0 && path[i]!=b'/' && path[i]!=b'.',
+    ensures canonical(path),
+{
+    assert forall|i:int| 0<=i<path.len() implies #[trigger] permitted(path,i) by {}
+}
+
 /// Joining two non-root canonical names preserves each component boundary.
 pub proof fn canonical_join(base: Seq<u8>, relative: Seq<u8>)
     requires canonical(base), canonical(relative), base.len() > 0, relative.len() > 0,

@@ -384,7 +384,7 @@ def consumer_defects():
         )
 
     for label, source, clause, weakness in [
-        ("appended principal", journal_scan, "let row=Row {name:name@,key,prior:expected,root:next",
+        ("appended principal", journal_scan, "let row=Row {name:name,key,prior:expected,root:next",
          "let row=Row {name:Seq::empty(),key,prior:expected,root:next"),
         ("physical append address", journal_scan, "let loc=ArenaLocation {offset:prior_image.len() as u64",
          "let loc=ArenaLocation {offset:0"),
@@ -509,10 +509,11 @@ def consumer_defects():
         )
 
     loaded = Path("verification/hosted_recovered_roots.rs")
+    loaded_body = Path("verification/recovered_roots/pooled.rs")
     for label, source, clause, weakness in [
-        ("persisted end", loaded, "history:Ghost(history@),end:at", "history:Ghost(history@),end:0"),
-        ("root projection", loaded, "let v=Loaded{roots,records", "let v=Loaded{roots:BTreeMap::new(),records"),
-        ("restored object domain", loaded, "roots,records,known,history:Ghost", "roots,records,known:BTreeSet::new(),history:Ghost"),
+        ("persisted end", loaded_body, "history:Ghost(history@),end:at", "history:Ghost(history@),end:0"),
+        ("root projection", loaded_body, "let v=Loaded{roots,records", "let v=Loaded{roots:BTreeMap::new(),records"),
+        ("restored object domain", loaded_body, "roots,records,known,history:Ghost", "roots,records,known:BTreeSet::new(),history:Ghost"),
         ("separate physical targets", loaded, "arena.target()!=old(reader).target(),", "true,"),
         ("journal protection", loaded, "recover_live(reader,media,end,protected,limit", "recover_live(reader,media,end,0,limit"),
         ("arena scan extent", reopen, "rebuild::<CapturedContainer,_,_,_>(scan,0,arena_end,scheme", "rebuild::<CapturedContainer,_,_,_>(scan,0,0,scheme"),

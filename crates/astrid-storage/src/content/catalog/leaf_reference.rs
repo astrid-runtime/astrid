@@ -10,12 +10,18 @@ mod driver;
 #[path = "leaf_reference/node.rs"]
 mod node;
 pub(super) use driver::EntryDriver;
-#[cfg(verus_keep_ghost)]
-pub(super) use node::checked_node_fields;
 pub(super) use node::{
     LoadEntryError, NodeDecodeError, NodeEntryError, NodeFields, decode_node_fields,
     load_node_entry,
 };
+#[cfg(verus_keep_ghost)]
+pub(super) use node::{checked_node_fields, supported_leaf};
+
+#[path = "leaf_reference/lookup.rs"]
+mod lookup;
+pub(super) use lookup::lookup_step;
+#[cfg(verus_keep_ghost)]
+pub(super) use lookup::lookup_step_state;
 
 verus! {
 
@@ -88,7 +94,8 @@ pub(super) enum LeafDecodeError {
 
 /// Resolve the exact persisted spelling, owning file and logical length.
 pub(super) fn decode_leaf_fields(record:&ObjectRecord) -> (out:Result<(&[u8],ObjectId,u64),LeafDecodeError>)
-    ensures out matches Ok((name,file,logical)) ==> {
+    ensures out.is_ok()==node::supported_leaf(*record),
+         out matches Ok((name,file,logical)) ==> {
         let fields = record.contents();
         &&& fields.2.len() >= LEAF_FIXED_BYTES && fields.2[0] == LEAF_TAG
         &&& name@ == fields.2.subrange(17,fields.2.len() as int)
@@ -957,17 +964,6 @@ pub(super) fn validate_from_driver<D:CatalogDriver>(root:CatalogRoot,mut driver:
 pub(super) enum LookupStep<C,V> {
     Done(Option<V>),
     Branch(C),
-}
-
-/// Run one catalog step using the exact requested object and key.
-pub(super) fn lookup_step<C,V,E,Read>(
-    object: ObjectId, name: &super::ContentName, read: Read,
-) -> (out: Result<LookupStep<C,V>,E>)
-    where Read: FnOnce(ObjectId,&super::ContentName)->Result<LookupStep<C,V>,E>,
-    requires read.requires((object,name)),
-    ensures read.ensures((object,name),out),
-{
-    read(object,name)
 }
 
 /// Keep the owner and object identity through a scoped record read.

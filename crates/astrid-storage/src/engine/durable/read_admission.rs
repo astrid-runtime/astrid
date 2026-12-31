@@ -246,6 +246,35 @@ pub(super) fn read_until_current<P,S,T,E,Probe,Read>(
                 read.ensures((after_probe,owner,id),Err(error))),
     },
 {
+    let (_,record)=read_until_current_state(owner,id,state,probe,read)?;
+    Ok(record)
+}
+
+/// Run point reads until the exact owner and object have a terminal observation.
+#[verifier::exec_allows_no_decreases_clause]
+pub(super) fn read_until_current_state<P,S,T,E,Probe,Read>(
+    owner:&P,id:ObjectId,state:S,probe:Probe,read:Read,
+) -> (out:Result<(S,Option<T>),E>)
+    where Probe:Fn(S,&P,ObjectId)->Result<(S,Option<T>),E>,
+        Read:Fn(S,&P,ObjectId)->Result<(S,Attempt<T>),E>,
+    requires forall|s:S| #[trigger] probe.requires((s,owner,id)),
+        forall|s:S| #[trigger] read.requires((s,owner,id)),
+    ensures match out {
+        Ok((terminal,Some(record))) => (exists|before:S,after:S,steps:Seq<(S,S)>|
+            after==terminal && probe.ensures((before,owner,id),Ok((after,Some(record)))) && retry_trace(owner,id,state,before,probe,read,steps)) ||
+            (exists|before:S,after_probe:S,after_read:S,steps:Seq<(S,S)>|
+            probe.ensures((before,owner,id),Ok((after_probe,None))) && retry_trace(owner,id,state,before,probe,read,steps) &&
+                after_read==terminal && read.ensures((after_probe,owner,id),Ok((after_read,Attempt::Found(record))))),
+        Ok((terminal,None)) => exists|before:S,after_probe:S,after_read:S,steps:Seq<(S,S)>|
+            probe.ensures((before,owner,id),Ok((after_probe,None))) && retry_trace(owner,id,state,before,probe,read,steps) &&
+            after_read==terminal && read.ensures((after_probe,owner,id),Ok((after_read,Attempt::Missing))),
+        Err(error) => (exists|before:S,steps:Seq<(S,S)>|
+            probe.ensures((before,owner,id),Err(error)) && retry_trace(owner,id,state,before,probe,read,steps)) ||
+            (exists|before:S,after_probe:S,steps:Seq<(S,S)>|
+            probe.ensures((before,owner,id),Ok((after_probe,None))) && retry_trace(owner,id,state,before,probe,read,steps) &&
+                read.ensures((after_probe,owner,id),Err(error))),
+    },
+{
     let mut current = state;
     let ghost mut steps = Seq::<(S,S)>::empty();
     loop
@@ -256,7 +285,7 @@ pub(super) fn read_until_current<P,S,T,E,Probe,Read>(
         let ghost before = current;
         let (after_probe,cached) = probe(current,owner,id)?;
         if let Some(record) = cached {
-            return Ok(Some(record));
+            return Ok((after_probe,Some(record)));
         }
         let ghost probed = after_probe;
         let (after_read,attempt) = read(after_probe,owner,id)?;
@@ -272,7 +301,7 @@ pub(super) fn read_until_current<P,S,T,E,Probe,Read>(
                     }
                     assert(read.ensures((probed,owner,id),Ok((finished,observed))));
                 }
-                return Ok(record);
+                return Ok((after_read,record));
             },
             core::ops::ControlFlow::Continue(()) => {
                 proof {
@@ -307,6 +336,56 @@ pub(super) open spec fn offered<R,L,E,D:FnOnce(u64,ObjectId,L)->Result<Option<R>
     }
 }
 
+/// Bind the record to the exact resource state returned by a snapshot decode.
+pub(super) open spec fn offered_state<S,E,D>(initial:S,after:S,
+    snapshot:ReadSnapshot<ObjectId,ArenaLocation>,read:D,record:ObjectRecord) -> bool
+    where D:FnOnce(S,u64,ObjectId,ArenaLocation)->Result<(S,Option<ObjectRecord>),E>,
+{
+    match snapshot.pending {
+        Some(pending)=>after==initial && record==pending,
+        None=>snapshot.location matches Some(loc)
+            && read.ensures((initial,snapshot.generation,snapshot.id,loc),Ok((after,Some(record)))),
+    }
+}
+
+/// Preserve owned decoding resources through pending, missing and retry paths.
+pub(super) fn attempt_snapshot_state<P,S,C,E,D,F>(
+    principal:&P,state:S,snapshot:ReadSnapshot<ObjectId,ArenaLocation>,read:D,retain:F,
+) -> (out:Result<(S,Attempt<C>),E>)
+    where D:FnOnce(S,u64,ObjectId,ArenaLocation)->Result<(S,Option<ObjectRecord>),E>,
+        F:FnOnce(&P,ObjectId,u64,ObjectRecord)->Result<Option<C>,E>,
+    requires snapshot.pending.is_none() ==> (snapshot.location matches Some(loc) ==>
+        read.requires((state,snapshot.generation,snapshot.id,loc))),
+        forall|after:S,r:ObjectRecord| #[trigger] offered_state(state,after,snapshot,read,r) ==>
+            retain.requires((principal,snapshot.id,snapshot.generation,r)),
+    ensures match out {
+        Ok((after,Attempt::Missing))=>after==state && snapshot.pending.is_none() && snapshot.location.is_none(),
+        Ok((after,Attempt::Found(value)))=>exists|r:ObjectRecord|
+            #[trigger] offered_state(state,after,snapshot,read,r)
+            && retain.ensures((principal,snapshot.id,snapshot.generation,r),Ok(Some(value))),
+        Ok((after,Attempt::Retry))=>(snapshot.pending.is_none() && (snapshot.location matches Some(loc)
+            && read.ensures((state,snapshot.generation,snapshot.id,loc),Ok((after,None)))))
+            || exists|r:ObjectRecord| #[trigger] offered_state(state,after,snapshot,read,r)
+                && retain.ensures((principal,snapshot.id,snapshot.generation,r),Ok(None)),
+        Err(error)=>(snapshot.pending.is_none() && (snapshot.location matches Some(loc)
+            && read.ensures((state,snapshot.generation,snapshot.id,loc),Err(error))))
+            || exists|after:S,r:ObjectRecord| #[trigger] offered_state(state,after,snapshot,read,r)
+                && retain.ensures((principal,snapshot.id,snapshot.generation,r),Err(error)),
+    },
+{
+    let id=snapshot.id;
+    let generation=snapshot.generation;
+    let (after,record)=if let Some(record)=snapshot.pending { (state,record) } else {
+        let Some(location)=snapshot.location else {return Ok((state,Attempt::Missing));};
+        let (after,record)=read(state,generation,id,location)?;
+        let Some(record)=record else {return Ok((after,Attempt::Retry));};
+        (after,record)
+    };
+    assert(offered_state(state,after,snapshot,read,record));
+    let kept=retain(principal,id,generation,record)?;
+    Ok((after,match kept {Some(value)=>Attempt::Found(value),None=>Attempt::Retry}))
+}
+
 /// Route the captured object, generation and body through the same read attempt.
 pub(super) fn attempt_snapshot<P,C,E,D,F>(
     principal:&P,snapshot:ReadSnapshot<ObjectId,ArenaLocation>,read:D,retain:F,
@@ -332,17 +411,25 @@ pub(super) fn attempt_snapshot<P,C,E,D,F>(
                 retain.ensures((principal,snapshot.id,snapshot.generation,r),Err(e)),
     },
 {
-    let id = snapshot.id;
-    let generation = snapshot.generation;
-    let pending = snapshot.pending;
-    let location = snapshot.location;
-    let r = if let Some(r) = pending { r } else {
-        let Some(loc) = location else { return Ok(Attempt::Missing); };
-        let Some(r) = read(generation,id,loc)? else { return Ok(Attempt::Retry); };
-        r
-    };
-    assert(offered(id,generation,pending,location,read,r));
-    match retain(principal,id,generation,r)? {Some(c)=>Ok(Attempt::Found(c)),None=>Ok(Attempt::Retry)}
+    let decode=|():(),generation:u64,id:ObjectId,loc:ArenaLocation|
+        -> (out:Result<((),Option<ObjectRecord>),E>)
+        requires read.requires((generation,id,loc)),
+        ensures match out {
+            Ok(((),record))=>read.ensures((generation,id,loc),Ok(record)),
+            Err(error)=>read.ensures((generation,id,loc),Err(error)),
+        },
+    { Ok(((),read(generation,id,loc)?)) };
+    proof {
+        assert forall|after:(),record:ObjectRecord| #[trigger] offered_state((),after,snapshot,decode,record)
+            implies offered(snapshot.id,snapshot.generation,snapshot.pending,snapshot.location,read,record) by {
+            if snapshot.pending.is_none() {
+                let loc=snapshot.location.unwrap();
+                assert(decode.ensures(((),snapshot.generation,snapshot.id,loc),Ok(((),Some(record)))));
+            }
+        }
+    }
+    let ((),attempt)=attempt_snapshot_state(principal,(),snapshot,decode,retain)?;
+    Ok(attempt)
 }
 
 /// Select the requested snapshot while holding the acquired engine guard.

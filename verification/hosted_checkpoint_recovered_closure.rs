@@ -928,6 +928,7 @@ proof fn reconcile_point_trace_from<S, E, Read>(
 }
 
 /// Reconcile the whole successful trace starting from the native root.
+#[verifier::spinoff_prover]
 pub(super) proof fn reconcile_point_trace<S, E, Read>(
     levels: Seq<Seq<Page>>, route: Seq<int>, root: ObjectId, initial: S,
     trace: Seq<crate::checkpoint_descent::Hop<S>>,

@@ -13,6 +13,15 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Complete structural leaf conditions consumed by the native wire decoder.
+pub(in super::super) open spec fn supported_leaf(record:ObjectRecord) -> bool {
+    let r=record.contents();
+    &&& r.2.len()>=17 && r.2[0]==LEAF_TAG
+    &&& vstd::bytes::spec_u64_from_le_bytes(r.2.subrange(9,17))==r.2.len()-17
+    &&& vstd::bytes::spec_u64_from_le_bytes(r.2.subrange(1,9))==r.4
+    &&& r.3.len()==1 && r.3[0].fields().0==b"file"@ && r.3[0].fields().2 is Owns
+}
+
 pub(in super::super) enum NodeFields<'a> {
     Leaf(&'a [u8],ObjectId,u64),
     Branch(BranchChildren),

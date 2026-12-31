@@ -10,14 +10,14 @@ mod cancelled_restart;
 
 verus! {
 
-pub(super) open spec fn overwrite_bytes(original: Seq<u8>, patch: Seq<u8>, offset: int) -> Seq<u8> {
+pub(crate) open spec fn overwrite_bytes(original: Seq<u8>, patch: Seq<u8>, offset: int) -> Seq<u8> {
     let end = offset + patch.len();
     original.take(offset) + patch
         + original.skip(if end < original.len() { end } else { original.len() as int })
 }
 
 /// Materialize the selected overwrite using the same emitter as the native reader.
-pub(super) fn owner_overwrite_stream(
+pub(crate) fn owner_overwrite_stream(
     original: &[u8], patch: &[u8], offset: usize, capacity: usize,
 ) -> (bytes: Vec<u8>)
     requires
@@ -694,7 +694,7 @@ fn acknowledge_identical_owner_overwrite(
 /// Model the cancellation that happens after the worker acquired the write
 /// permit. The worker completes the selected overwrite even if its waiter is
 /// gone. Its result is internal and no callback reply is constructed here.
-fn cancelled_owner_write_publication<Publish,T: Copy>(
+fn cancelled_owner_write_publication<Publish,T>(
     Ghost(issued): Ghost<Destinations<u64, OwnerScope, u64>>,
     issued_lease: u64, requester: [u8; 32], write: &(u64, u64, String, crate::ObjectId),
     original: &[u8], patch: &[u8], offset: usize, predecessor: crate::RootState, catalog_file: Option<crate::ObjectId>,
@@ -724,7 +724,10 @@ fn cancelled_owner_write_publication<Publish,T: Copy>(
         forall|length:u64,bytes:&[u8]| bytes@ == overwrite_bytes(original@, patch@, offset as int)
             && length as int == bytes@.len()
             ==> #[trigger] publish.requires((write, original.len() as u64, length, offset as u64, bytes)),
-    ensures final(callbacks).parts() == (true, 0usize),
+    ensures out.0 matches Err(error) ==> catalog_file != Some(write.3)
+            || exists|bytes:&[u8]| bytes@==overwrite_bytes(original@,patch@,offset as int)
+                && #[trigger] publish.ensures((write,original.len() as u64,bytes.len() as u64,offset as u64,bytes),Err(error)),
+        final(callbacks).parts() == (true, 0usize),
         final(connections).parts() == (true, 0usize),
         out.1 == if caller@ == issued.parts().1.1@ && restart.listener_and_registry_retired(issued_lease) {
             Some(restart.retired)
@@ -742,7 +745,10 @@ fn cancelled_owner_write_publication<Publish,T: Copy>(
     let effect = |allocation:u64, target:&(u64,u64,String,crate::ObjectId), at:u64, data:&[u8]|
         -> (result: Result<T,u8>)
         requires allocation == issued_lease, target == write, at == offset, data@ == patch@,
-        ensures result matches Ok(published) ==> catalog_file == Some(write.3)
+        ensures result matches Err(error) ==> catalog_file != Some(write.3)
+            || exists|bytes:&[u8]| bytes@==overwrite_bytes(original@,patch@,offset as int)
+                && #[trigger] publish.ensures((write,original.len() as u64,bytes.len() as u64,offset as u64,bytes),Err(error)),
+            result matches Ok(published) ==> catalog_file == Some(write.3)
             && exists|bytes:&[u8]|
                 bytes@ == overwrite_bytes(original@, data@, at as int)
                 && #[trigger] publish.ensures((target, original.len() as u64, bytes.len() as u64, at, bytes), Ok(published)),
@@ -761,14 +767,26 @@ fn cancelled_owner_write_publication<Publish,T: Copy>(
             assert(publish.requires((write, original.len() as u64, length, offset as u64, bytes)));
         }
         let result = publish_owner_overwrite(target, original, data, at, length, data.len() as u64, publish);
-        if let Ok(published) = result {
+        if let Ok(published) = &result {
             proof {
                 let bytes = choose|bytes:&[u8]| bytes@ == overwrite_bytes(original@, data@, at as int)
                     && bytes@.len() == length
-                    && #[trigger] publish.ensures((target, original.len() as u64, length, at, bytes), Ok(published));
+                    && #[trigger] publish.ensures((target, original.len() as u64, length, at, bytes), Ok(*published));
                 assert(exists|candidate:&[u8]| candidate@ == overwrite_bytes(original@, data@, at as int)
-                    && #[trigger] publish.ensures((target, original.len() as u64, candidate.len() as u64, at, candidate), Ok(published))) by {
-                    assert(publish.ensures((target, original.len() as u64, bytes.len() as u64, at, bytes), Ok(published)));
+                    && #[trigger] publish.ensures((target, original.len() as u64, candidate.len() as u64, at, candidate), Ok(*published))) by {
+                    assert(publish.ensures((target, original.len() as u64, bytes.len() as u64, at, bytes), Ok(*published)));
+                }
+            }
+        }
+        if let Err(error)=&result {
+            proof {
+                let bytes=choose|bytes:&[u8]| bytes@==overwrite_bytes(original@,data@,at as int)
+                    && length==bytes.len()
+                    && #[trigger] publish.ensures((target,original.len() as u64,length,at,bytes),Err(*error));
+                assert(target==write && at==offset as u64 && data@==patch@);
+                assert(exists|candidate:&[u8]| candidate@==overwrite_bytes(original@,patch@,offset as int)
+                    && #[trigger] publish.ensures((write,original.len() as u64,candidate.len() as u64,offset as u64,candidate),Err(*error))) by {
+                    assert(publish.ensures((write,original.len() as u64,bytes.len() as u64,offset as u64,bytes),Err(*error)));
                 }
             }
         }

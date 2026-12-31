@@ -5,6 +5,9 @@ use crate::{frame_scan::{self,Call},journal_apply,arena_frame::{ROOT_MAGIC,FRAME
 use std::collections::{BTreeMap,BTreeSet};
 use vstd::{prelude::*,laws_cmp::{obeys_cmp,obeys_cmp_concrete_eq},std_specs::btree::btree_map_inv};
 
+#[path = "recovered_roots/pooled.rs"]
+pub(crate) mod pooled;
+
 verus! {
 pub(super) fn project_recovered_roots<P:Ord>(
     history:&BTreeMap<P,(RootState,u64)>, candidate:BTreeMap<P,RootState>,
@@ -266,22 +269,8 @@ fn read_retained_frame<M,H,I>(
     ensures reader.generation != generation ==> out == Ok(None),
         out matches Ok(Some(read)) ==> generation == reader.generation && read.same_contents(&recovered.records@[id]),
 {
-    let loc = *index.get(&id).unwrap();
-    let out = crate::indexed_frame::read_current(reader,generation,loc,id,format,hash,identify);
-    proof {
-        if let Ok(Some(read)) = &out {
-            let bytes = choose|bytes:Vec<u8>| bytes.len() == loc.payload_len &&
-                #[trigger] positional_read::authenticated(&reader.file,loc.offset,format.magic,
-                    format.version,format.limit,hash,bytes,loc.checksum) &&
-                crate::verified_record::tag(bytes@,0,format.scheme) &&
-                id.digest() == bytes@.subrange(8,40) &&
-                crate::verified_record::record_at(bytes@,40,format.scheme,*read);
-            assert(bytes.len() >= 40);
-            crate::hosted_journal_history::certify_media_record(reader.file.image(),(id,loc),format.scheme,*read);
-            reread_retained_record(recovered,reader.file.image(),index@,format.scheme,id,read);
-        }
-    }
-    out
+    let mut resources=crate::indexed_frame::PreparedReads::open(Vec::new());
+    pooled::read_retained_frame(recovered,reader,generation,index,id,format,hash,identify,&mut resources)
 }
 
 /// An admitted cold snapshot can serve only the retained record contents.
@@ -306,29 +295,9 @@ fn read_retained_snapshot<M,H,I>(
         snapshot.generation != reader.generation ==> out == Ok(crate::read_admission::Attempt::Retry),
         !(out matches Ok(crate::read_admission::Attempt::Missing)),
 {
-    let id = snapshot.id;
-    let pending = BTreeMap::<ObjectId,()>::new();
-    let read = |generation:u64,object:ObjectId,loc:ArenaLocation|
-        -> (out:Result<Option<ObjectRecord>,crate::indexed_frame::SingleError<M::Error>>)
-        requires object == id, loc == index@[id],
-        ensures generation != reader.generation ==> out == Ok(None),
-            out matches Ok(Some(found)) ==>
-                generation == reader.generation && found.same_contents(&recovered.records@[id]),
-    {
-        read_retained_frame(recovered,reader,generation,index,object,format,hash,identify)
-    };
-    let keep = |_owner:&u64,object:ObjectId,generation:u64,record:ObjectRecord|
-        -> (out:Result<Option<std::sync::Arc<ObjectRecord>>,crate::indexed_frame::SingleError<M::Error>>)
-        ensures out.is_ok(), out matches Ok(Some(kept)) ==> generation == current && *kept == record,
-    {
-        Ok(crate::read_admission::retain_indexed(
-            _owner,object,(generation,current),record,index,&pending,
-            |_:&u64,_:ObjectId,row:ObjectRecord| -> (kept:std::sync::Arc<ObjectRecord>)
-                ensures *kept == row,
-            { std::sync::Arc::new(row) },
-        ))
-    };
-    crate::read_admission::attempt_snapshot(owner,snapshot,read,keep)
+    let resources=crate::indexed_frame::PreparedReads::open(Vec::new());
+    let (_,attempt)=pooled::read_retained_snapshot(recovered,reader,index,owner,snapshot,current,format,hash,identify,resources)?;
+    Ok(attempt)
 }
 
 /// Capture a cold arena read with the same index selector as the native engine.
@@ -350,49 +319,9 @@ pub(super) fn capture_retained_snapshot<M,H,I>(
         && record.same_contents(&recovered.records@[id]),
         generation != reader.generation ==> out == Ok(crate::read_admission::Attempt::Retry),
 {
-    let pending = BTreeMap::<ObjectId,crate::overlay_object::Object<
-        std::sync::Arc<ObjectRecord>,ArenaLocation,()>>::new();
-    let capture = |_: (), requested: ObjectId|
-        -> (out: Result<((),crate::ReadSnapshot<ObjectId,ArenaLocation>),crate::indexed_frame::SingleError<M::Error>>)
-        requires requested == id, btree_map_inv(index),
-            obeys_cmp::<ObjectId>(), obeys_cmp_concrete_eq::<ObjectId>(), index@.contains_key(id),
-        ensures out matches Ok((_,snapshot)) && snapshot.id == requested
-            && snapshot.generation == generation && snapshot.pending.is_none()
-            && snapshot.location == Some(index@[requested]),
-    {
-        let snapshot = crate::read_admission::capture_guarded(
-            Ok::<_,crate::indexed_frame::SingleError<M::Error>>(index),
-            requested,
-            |guard: &BTreeMap<ObjectId,ArenaLocation>, object: ObjectId|
-                -> (out: crate::ReadSnapshot<ObjectId,ArenaLocation>)
-                requires guard == index, object == requested, requested == id,
-                    btree_map_inv(index), obeys_cmp::<ObjectId>(), obeys_cmp_concrete_eq::<ObjectId>(),
-                ensures out.id == object && out.generation == generation && out.pending.is_none()
-                    && out.location == Some(index@[object]),
-            {
-                crate::overlay_object::read_snapshot(&pending,guard,generation,object)
-            },
-        )?;
-        Ok(((),snapshot))
-    };
-    let read = |_: (), snapshot: crate::ReadSnapshot<ObjectId,ArenaLocation>|
-        -> (out: Result<crate::read_admission::Attempt<std::sync::Arc<ObjectRecord>>,
-            crate::indexed_frame::SingleError<M::Error>>)
-        requires retained(recovered,reader.file.image(),index@,format.scheme),
-            btree_map_inv(index), obeys_cmp::<ObjectId>(), obeys_cmp_concrete_eq::<ObjectId>(),
-            recovered.records@.contains_key(id), index@.contains_key(id),
-            forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
-            forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
-            snapshot.id == id, snapshot.generation == generation,
-            snapshot.pending.is_none(), snapshot.location == Some(index@[id]),
-        ensures out matches Ok(crate::read_admission::Attempt::Found(record)) ==>
-            generation == current && generation == reader.generation
-                && record.same_contents(&recovered.records@[id]),
-            generation != reader.generation ==> out == Ok(crate::read_admission::Attempt::Retry),
-    {
-        read_retained_snapshot(recovered,reader,index,owner,snapshot,current,format,hash,identify)
-    };
-    crate::read_admission::with_object_snapshot(id,(),capture,read)
+    let resources=crate::indexed_frame::PreparedReads::open(Vec::new());
+    let (_,attempt)=pooled::capture_retained_snapshot(recovered,reader,index,owner,id,generation,current,format,hash,identify,resources)?;
+    Ok(attempt)
 }
 
 /// Admit a generation-confirmed retained read through the vacant resident path.
@@ -677,31 +606,11 @@ pub(super) fn read_retained_with_cache<M,H,I,Probe,Recover,Closed>(
             ==> row.same_contents(&recovered.records@[id]),
     ensures out matches Ok(Some(row)) ==> row.same_contents(&recovered.records@[id]),
 {
-    let probe = |_:(),p:&u64,object:ObjectId| -> (out:Result<
-        ((),Option<std::sync::Arc<ObjectRecord>>),crate::indexed_frame::SingleError<M::Error>>)
-        requires p == owner, object == id,
-        ensures out matches Ok(((),Some(row))) ==> row.same_contents(&recovered.records@[id]),
-    {
-        let result = crate::read_admission::probe_object(observed,closed(),p,object,recover,cache)?;
-        Ok(((),result))
-    };
-    let read = |_:(),p:&u64,object:ObjectId| -> (out:Result<
-        ((),crate::read_admission::Attempt<std::sync::Arc<ObjectRecord>>),
-        crate::indexed_frame::SingleError<M::Error>>)
-        requires object == id,
-        ensures out matches Ok(((),crate::read_admission::Attempt::Found(row))) ==>
-            row.same_contents(&recovered.records@[id]),
-    {
-        let current = reader.generation();
-        let attempt = capture_retained_snapshot(
-            recovered,reader,index,p,object,current,current,format,hash,identify,
-        )?;
-        Ok(((),attempt))
-    };
-    read_retained_until_current(recovered,owner,id,(),probe,read)
+    let resources=crate::indexed_frame::PreparedReads::open(Vec::new());
+    let (_,record)=pooled::read_retained_with_cache(recovered,reader,index,owner,id,format,hash,identify,observed,recover,cache,closed,resources)?;
+    Ok(record)
 }
 
-/// The first point read over a recovered arena uses the captured cold path.
 pub(super) fn cold_read_retained<M,H,I>(
     recovered:&Loaded<u64>,reader:&crate::read_admission::Reader<M>,
     index:&BTreeMap<ObjectId,ArenaLocation>,owner:&u64,id:ObjectId,
@@ -716,14 +625,9 @@ pub(super) fn cold_read_retained<M,H,I>(
         forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
     ensures out matches Ok(Some(row)) ==> row.same_contents(&recovered.records@[id]),
 {
-    read_retained_with_cache(recovered,reader,index,owner,id,format,hash,identify,
-        crate::read_admission::LIFECYCLE_USABLE,
-        || Ok(()),
-        |_: &u64, _: ObjectId| -> (out: Option<std::sync::Arc<ObjectRecord>>)
-            ensures out.is_none(),
-        { None },
-        || crate::indexed_frame::SingleError::Placement,
-    )
+    let resources=crate::indexed_frame::PreparedReads::open(Vec::new());
+    let (_,record)=pooled::cold_read_retained(recovered,reader,index,owner,id,format,hash,identify,resources)?;
+    Ok(record)
 }
 
 proof fn source_in_trace<P,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>>(
@@ -967,23 +871,8 @@ pub(crate) fn load_history<A:positional_read::Media,P:Ord,H,I,F>(history:BTreeMa
     ensures out matches Some(v) ==> v.end==at && v.history@==history@ && retained(&v,arena.image(),index@,scheme)
         && preload::identified_by(v.records@,identify),
 {
-    let candidate=project(&history);
-    let format=Format{magic:arena_frame::ARENA_MAGIC,version:arena_frame::FRAME_VERSION,scheme,limit};
-    let (roots,(records,known))=preload::preload_closure(index,&history,arena,batch,format,hash,identify,candidate)?;
-    assert(format.scheme==scheme);
-    assert(preload::backed_by_arena(arena.image(),index@,format.scheme,records@));
-    let v=Loaded{roots,records,known,history:Ghost(history@),end:at,journal:Ghost(None)};
-    proof {
-        let h=v.history@;
-        assert(v.roots@.dom()==h.dom());
-        assert(forall|p:P| #[trigger] h.contains_key(p) ==> v.roots@[p]==h[p].0);
-        assert(v.known@==v.records@.dom() && v.known@.subset_of(index@.dom()));
-        assert(crate::journal_preload::closed_on(v.records@,v.known@));
-        assert(preload::backed_by_arena(arena.image(),index@,scheme,v.records@));
-        assert(forall|p:P| #[trigger] h.contains_key(p) ==> exists|s:Set<ObjectId>| #[trigger] journal_closure::admitted(&v.records,h[p].0.commit,s) && s.subset_of(v.known@));
-        assert(forall|k:ObjectId| #[trigger] v.known@.contains(k) ==> exists|p:P,s:Set<ObjectId>| h.contains_key(p) && #[trigger] journal_closure::admitted(&v.records,h[p].0.commit,s) && s.contains(k));
-    }
-    assert(retained(&v,arena.image(),index@,scheme));
-    Some(v)
+    let resources=preload::stateful_batch::ColdResources {scratch:Vec::new(),reads:crate::indexed_frame::PreparedReads::open(Vec::new())};
+    let (_,loaded)=pooled::load_history(resources,history,at,arena,index,batch,limit,scheme,hash,identify,project)?;
+    Some(loaded)
 }
 }

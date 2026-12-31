@@ -648,20 +648,18 @@ def consumer_defects():
     )
     yield (
         "cold header graph loads a different arena object",
-        Path("verification/hosted_workspace_references.rs"),
-        lambda source: replace_once(
-            source,
-            "            recovered,reader,index,p,id,format,hash,identify,\n        ) {\n            Ok(Some(record)) => Ok(record),",
-            "            recovered,reader,index,p,ObjectId::new([0;32]),format,hash,identify,\n        ) {\n            Ok(Some(record)) => Ok(record),",
-        ),
+        Path("verification/cold_file_content/pooled/header.rs"),
+        lambda source: replace_once(source,
+            "pooled::cold_read_retained(recovered,reader,index,p,id,format,hash,identify,resources)",
+            "pooled::cold_read_retained(recovered,reader,index,p,ObjectId::new([0;32]),format,hash,identify,resources)"),
     )
     yield (
         "cold arena retry reads a different row",
-        Path("verification/hosted_recovered_roots.rs"),
+        Path("verification/recovered_roots/pooled.rs"),
         lambda source: replace_once(
             source,
-            "            recovered,reader,index,p,object,current,current,format,hash,identify,",
-            "            recovered,reader,index,p,ObjectId::new([0;32]),current,current,format,hash,identify,",
+            "            recovered,reader,index,p,object,current,current,format,hash,identify,resources,",
+            "            recovered,reader,index,p,ObjectId::new([0;32]),current,current,format,hash,identify,resources,",
         ),
     )
     yield (
@@ -675,7 +673,7 @@ def consumer_defects():
     )
     yield (
         "cold arena snapshot captures a different object",
-        Path("verification/hosted_recovered_roots.rs"),
+        Path("verification/recovered_roots/pooled.rs"),
         lambda source: replace_once(
             source,
             "                crate::overlay_object::read_snapshot(&pending,guard,generation,object)",
@@ -684,7 +682,7 @@ def consumer_defects():
     )
     yield (
         "retained snapshot bypasses the retention generation",
-        Path("verification/hosted_recovered_roots.rs"),
+        Path("verification/recovered_roots/pooled.rs"),
         lambda source: replace_once(
             source,
             "            _owner,object,(generation,current),record,index,&pending,",
@@ -693,11 +691,11 @@ def consumer_defects():
     )
     yield (
         "retained arena read discards the requested generation",
-        Path("verification/hosted_recovered_roots.rs"),
+        Path("verification/recovered_roots/pooled.rs"),
         lambda source: replace_once(
             source,
-            "    let out = crate::indexed_frame::read_current(reader,generation,loc,id,format,hash,identify);",
-            "    let out = crate::indexed_frame::read_current(reader,reader.generation,loc,id,format,hash,identify);",
+            "    let out = crate::indexed_frame::read_current_pooled(reader,generation,(id,loc),format,hash,identify,resources);",
+            "    let out = crate::indexed_frame::read_current_pooled(reader,reader.generation,(id,loc),format,hash,identify,resources);",
         ),
     )
     yield (
@@ -837,38 +835,38 @@ def consumer_defects():
     )
     yield (
         "catalog record walk reports a bit detached from the loaded branch",
-        Path("verification/hosted_catalog_charge.rs"),
+        Path("verification/hosted_catalog_charge/stateful_records.rs"),
         lambda source: replace_once(
             source,
-            "Ok(crate::catalog_leaf_reference::LookupStep::Branch((bit,child)))\n            },",
-            "Ok(crate::catalog_leaf_reference::LookupStep::Branch((0,child)))\n            },",
+            "Ok((after,crate::catalog_leaf_reference::LookupStep::Branch((bit,child)),Ghost(record)))\n            },",
+            "Ok((after,crate::catalog_leaf_reference::LookupStep::Branch((0,child)),Ghost(record)))\n            },",
         ),
     )
     yield (
         "catalog walk loses a hop from the observed path",
-        Path("verification/hosted_catalog_charge.rs"),
+        Path("verification/hosted_catalog_charge/stateful_walk.rs"),
         lambda source: replace_once(
             source,
-            "hops = extended;",
-            "hops = Seq::empty();",
+            "hops=extended;",
+            "hops=Seq::empty();",
         ),
     )
     yield (
         "catalog lookup step substitutes an unrelated object",
-        Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
+        Path("crates/astrid-storage/src/content/catalog/leaf_reference/lookup.rs"),
         lambda source: replace_once(
             source,
-            "    read(object,name)",
-            "    read(ObjectId::new([0;32]),name)",
+            "{ read(state,object,name) }",
+            "{ read(state,ObjectId::new([0;32]),name) }",
         ),
     )
     yield (
         "catalog record walk returns the leaf identity as the file",
-        Path("verification/hosted_catalog_charge.rs"),
+        Path("verification/hosted_catalog_charge/stateful_records.rs"),
         lambda source: replace_once(
             source,
-            "Ok(crate::catalog_leaf_reference::LookupStep::Done(Some(file)))\n            },",
-            "Ok(crate::catalog_leaf_reference::LookupStep::Done(Some(id)))\n            },",
+            "Ok((after,crate::catalog_leaf_reference::LookupStep::Done(Some(file)),Ghost(record)))\n            },",
+            "Ok((after,crate::catalog_leaf_reference::LookupStep::Done(Some(id)),Ghost(record)))\n            },",
         ),
     )
     yield (
@@ -882,7 +880,7 @@ def consumer_defects():
     )
     yield (
         "catalog walk accepts a branch without advancing the bit position",
-        Path("verification/hosted_catalog_charge.rs"),
+        Path("verification/hosted_catalog_charge/stateful_walk.rs"),
         lambda source: replace_once(
             source,
             "if !crate::catalog_leaf_reference::advances_bit(parent,bit) { return None; }",

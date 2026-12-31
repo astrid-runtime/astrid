@@ -32,6 +32,7 @@ mod chunk_range;
 pub(crate) mod file_wire;
 mod neighbor_lookup;
 mod read;
+mod record_construction;
 mod stream;
 #[cfg(test)]
 mod stream_tests;
@@ -380,12 +381,14 @@ impl From<ModelError> for ContentError {
     }
 }
 
+#[cfg(test)]
 pub(crate) const CONTENT_LABEL: &[u8] = file_wire::CONTENT;
 pub(crate) const FORMAT_VERSION: crate::storage_model::ObjectFormatVersion =
     crate::storage_model::ObjectFormatVersion::V1;
 #[cfg(test)]
 pub(crate) const FILE_HEADER_BYTES: usize = file_wire::LENGTH;
 
+#[cfg(test)]
 pub(crate) fn encode_file_header(
     profile: ChunkingProfile,
     logical_bytes: u64,

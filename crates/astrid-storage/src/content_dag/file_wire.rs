@@ -96,6 +96,45 @@ pub(super) open spec fn file_record(record: ObjectRecord, version: ObjectFormatV
     r.0 == ObjectKind::File && r.1 == version.number() && r.4 == 0 && r.5 == ObjectClass::Metadata
 }
 
+/// Structural descriptor conditions checked by the native parser, independent
+/// of the embedding's chunking-profile policy.
+pub(super) open spec fn supported_descriptor(record:ObjectRecord,version:ObjectFormatVersion,h:Header) -> bool {
+    let r=record.contents();
+    &&& file_record(record,version) && r.2==h.wire()
+    &&& (h.logical==0 ==> h.chunks==0 && r.3.len()==0)
+    &&& (h.logical>0 ==> h.chunks>0 && (h.chunks==1)==(h.logical<=h.maximum)
+        && r.3.len()==1 && r.3[0].fields().0==CONTENT@ && r.3[0].fields().2 is Owns)
+}
+
+pub(super) proof fn same_header(a:Header,b:Header)
+    requires a.wire()==b.wire(),
+    ensures a.minimum==b.minimum,a.average==b.average,a.maximum==b.maximum,
+        a.seed==b.seed,a.logical==b.logical,a.chunks==b.chunks,
+{
+    vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
+    assert(a.wire().subrange(4,8) =~= crate::storage_words::word32(a.minimum));
+    assert(b.wire().subrange(4,8) =~= crate::storage_words::word32(b.minimum));
+    crate::storage_words::unique_word32(a.minimum,b.minimum);
+    assert(a.wire().subrange(8,12) =~= crate::storage_words::word32(a.average));
+    assert(b.wire().subrange(8,12) =~= crate::storage_words::word32(b.average));
+    crate::storage_words::unique_word32(a.average,b.average);
+    assert(a.wire().subrange(12,16) =~= crate::storage_words::word32(a.maximum));
+    assert(b.wire().subrange(12,16) =~= crate::storage_words::word32(b.maximum));
+    crate::storage_words::unique_word32(a.maximum,b.maximum);
+    assert(a.wire().subrange(16,24) =~= vstd::bytes::spec_u64_to_le_bytes(a.seed));
+    assert(b.wire().subrange(16,24) =~= vstd::bytes::spec_u64_to_le_bytes(b.seed));
+    assert(a.wire().subrange(24,32) =~= vstd::bytes::spec_u64_to_le_bytes(a.logical));
+    assert(b.wire().subrange(24,32) =~= vstd::bytes::spec_u64_to_le_bytes(b.logical));
+    assert(a.wire().subrange(32,40) =~= vstd::bytes::spec_u64_to_le_bytes(a.chunks));
+    assert(b.wire().subrange(32,40) =~= vstd::bytes::spec_u64_to_le_bytes(b.chunks));
+}
+
+pub(super) open spec fn profile_refused<P,E,F:FnOnce(u32,u32,u32,u64)->Result<P,E>>(
+    record:ObjectRecord,profile:F,error:E) -> bool {
+    exists|h:Header| h.wire()==record.contents().2
+        && #[trigger] profile.ensures((h.minimum,h.average,h.maximum,h.seed),Err(error))
+}
+
 pub(crate) enum Error<E> { Invalid(&'static str), Profile(E) }
 
 pub(super) fn parse<P,E,F>(record: &ObjectRecord, version: ObjectFormatVersion, profile: F)
@@ -112,17 +151,52 @@ pub(super) fn parse<P,E,F>(record: &ObjectRecord, version: ObjectFormatVersion, 
             else { count > 0 && r.3.len() == 1 && (root matches Some(id)
                 && r.3[0].fields() == (CONTENT@,id,super::ReferenceKind::Owns)) }
     },
+        out matches Err(Error::Invalid(_)) ==> !exists|h:Header| #[trigger] supported_descriptor(*record,version,h),
+        out matches Err(Error::Profile(e)) ==> profile_refused(*record,profile,e),
 {
     if !matches!(record.kind(),ObjectKind::File) || record.format_version().get() != version.get()
         || !matches!(record.class(),ObjectClass::Metadata) || record.logical_bytes() != 0 {
         return Err(Error::Invalid("invalid file object type or accounting"));
     }
     let Some(h) = decode(record.canonical_bytes()) else {
+        proof {
+            assert forall|source:Header| !#[trigger] supported_descriptor(*record,version,source) by {
+                if supported_descriptor(*record,version,source) {
+                    vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
+                    reveal(Header::wire);
+                    assert(TAG@.len()==4);
+                    assert(crate::storage_words::word32(source.minimum).len()==4);
+                    assert(crate::storage_words::word32(source.average).len()==4);
+                    assert(crate::storage_words::word32(source.maximum).len()==4);
+                    assert(vstd::bytes::spec_u64_to_le_bytes(source.seed).len()==8);
+                    assert(vstd::bytes::spec_u64_to_le_bytes(source.logical).len()==8);
+                    assert(vstd::bytes::spec_u64_to_le_bytes(source.chunks).len()==8);
+                    assert(source.wire().len()==40);
+                    assert(LENGTH==40);
+                    assert(source.wire().take(4) =~= TAG@);
+                    assert(record.contents().2.len()==LENGTH && record.contents().2.take(4)==TAG@);
+                }
+            }
+        }
         return Err(Error::Invalid("unsupported file chunking profile"));
     };
+    proof {
+        if exists|source:Header| #[trigger] supported_descriptor(*record,version,source) {
+            let source=choose|source:Header| #[trigger] supported_descriptor(*record,version,source);
+            same_header(source,h);
+            assert(supported_descriptor(*record,version,h));
+        }
+    }
     let p = match profile(h.minimum,h.average,h.maximum,h.seed) {
         Ok(p) => p,
-        Err(e) => return Err(Error::Profile(e)),
+        Err(e) => {
+            proof {assert(exists|source:Header| source.wire()==record.contents().2
+                && #[trigger] profile.ensures((source.minimum,source.average,source.maximum,source.seed),Err(e))) by {
+                assert(h.wire()==record.contents().2);
+            }}
+            proof {assert(profile_refused(*record,profile,e));}
+            return Err::<(P,u64,u64,Option<ObjectId>),Error<E>>(Error::Profile(e));
+        },
     };
     if h.logical != 0 && (h.chunks == 1) != (h.logical <= u64::from(h.maximum)) {
         return Err(Error::Invalid("file chunk count violates the whole-object threshold"));

@@ -7,6 +7,170 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "System watermark key lookup uses an unrelated address",
+        Path("verification/cold_file_content/system_leaf.rs"),
+        lambda source: replace_once(source,
+            "let slot=crate::checkpoint_point::leaf(decoded.entries,address.as_slice());",
+            "let slot=crate::checkpoint_point::leaf(decoded.entries,b\"unrelated\");"),
+    )
+    yield (
+        "physical System watermark decoder substitutes an empty row",
+        Path("verification/cold_file_content/system_leaf.rs"),
+        lambda source: replace_once(source,
+            "    decode_written(record,version,Ghost(rows))",
+            "    let _decoded=decode_written(record,version,Ghost(rows));\n    Vec::new()"),
+    )
+    yield (
+        "published owner live restart discards the retained System history",
+        Path("verification/cold_file_content/system_journal.rs"),
+        lambda source: replace_once(source,
+            "    super::journal::publish_and_recover_owner::<HS,H,D,C>(sink.stable.as_slice(),identity,owners.1,roots.1,\n"
+            "        commit,file,names.1,scheme,limit,hash,decode,recode,Ghost(rows))",
+            "    let (mut history,published)=super::journal::publish_and_recover_owner::<HS,H,D,C>(sink.stable.as_slice(),identity,owners.1,roots.1,\n"
+            "        commit,file,names.1,scheme,limit,hash,decode,recode,Ghost(rows));\n"
+            "    history.remove(&owners.0);\n    (history,published)"),
+    )
+    yield (
+        "native chunk constructor replaces overwrite content with empty bytes",
+        Path("crates/astrid-storage/src/content_dag/record_construction.rs"),
+        lambda source: replace_once(source,
+            "ObjectRecord::from_fields(ObjectKind::Chunk,version,bytes,refs,0,ObjectClass::Data)",
+            "ObjectRecord::from_fields(ObjectKind::Chunk,version,Vec::new(),refs,0,ObjectClass::Data)"),
+    )
+    yield (
+        "encoded source extraction reuses the first staged record",
+        Path("verification/cold_file_content/encoded_media.rs"),
+        lambda source: replace_once(source,
+            "let record=records.get(&id).unwrap().owned_record();",
+            "let record=records.get(&ids[0]).unwrap().owned_record();"),
+    )
+    yield (
+        "native descriptor parser refuses a supported constructed file",
+        Path("crates/astrid-storage/src/content_dag/file_wire.rs"),
+        lambda source: replace_once(source,
+            '    if !matches!(record.kind(),ObjectKind::File) || record.format_version().get() != version.get()',
+            '    if true { return Err(Error::Invalid("invented supported-file refusal")); }\n'
+            '    if !matches!(record.kind(),ObjectKind::File) || record.format_version().get() != version.get()'),
+    )
+    yield (
+        "stale generation consumes a prepared resource before refusal",
+        Path("crates/astrid-storage/src/engine/durable/format/indexed_frame.rs"),
+        lambda source: replace_once(source,
+            "    if reader.generation()!=generation {return Ok(None);}",
+            "    if reader.generation()!=generation {let _=resources.take();return Ok(None);}"),
+    )
+    yield (
+        "prepared reference decoder retains stale supplied slots",
+        Path("crates/astrid-storage/src/engine/durable/format/verified_record.rs"),
+        lambda source: replace_once(source,
+            "        rows.set(i,value);",
+            "        let _=value;"),
+    )
+    yield (
+        "prepared span invents capacity refusal despite sufficient bytes",
+        Path("crates/astrid-storage/src/engine/durable/format/positional_read.rs"),
+        lambda source: replace_once(source,
+            "    if scratch.len()<len {",
+            "    if scratch.len()>=len {return Err(SpanError::Capacity); }\n    if scratch.len()<len {"),
+    )
+    yield (
+        "live startup witness discards the reconstructed owner table",
+        Path("verification/native_checkpoint/intact.rs"),
+        lambda source: replace_once(source,
+            "            table\n        },\n        Live::Frame(at,error)=>",
+            "            BTreeMap::new()\n        },\n        Live::Frame(at,error)=>"),
+    )
+    yield (
+        "published owner cold opening skips its durable prefix",
+        Path("verification/cold_file_content/journal.rs"),
+        lambda source: replace_once(source,
+            "    super::media::SequentialBytes::open(sink.stable.as_slice(),sink.identity)",
+            "    let mut reader=super::media::SequentialBytes::open(sink.stable.as_slice(),sink.identity);\n    reader.cursor=sink.stable.len();\n    reader"),
+    )
+    yield (
+        "source chunk staging invents a refusal without a collision",
+        Path("verification/cold_file_content/packing.rs"),
+        lambda source: replace_once(source,
+            "    let mut ids=Vec::<ObjectId>::new();\n    let mut i=0usize;",
+            "    if chunks.len()>0 {return None;}\n    let mut ids=Vec::<ObjectId>::new();\n    let mut i=0usize;"),
+    )
+    yield (
+        "computed tree staging invents a refusal without overflow or collision",
+        Path("verification/cold_file_content/staging.rs"),
+        lambda source: replace_once(source,
+            "    let (logical,chunks)=compute_tree_totals(rows)?;\n    let result=stage_constructed_tree",
+            "    return None;\n    let (logical,chunks)=compute_tree_totals(rows)?;\n    let result=stage_constructed_tree"),
+    )
+    yield (
+        "owner journal preparation substitutes its predecessor commit",
+        Path("verification/hosted_owner_journal_publication.rs"),
+        lambda source: replace_once(source,
+            "principal:owner,expected:Some(predecessor),commit:staged_commit,records:Vec::new(),",
+            "principal:owner,expected:Some(predecessor),commit:predecessor.commit,records:Vec::new(),"),
+    )
+    yield (
+        "encoded graph index repeats the first physical location",
+        Path("verification/cold_file_content/persistence.rs"),
+        lambda source: replace_once(source,
+            "crate::arena_index::publish(&mut index,&mut delta,rows[i].0,locations[i]);",
+            "crate::arena_index::publish(&mut index,&mut delta,rows[i].0,locations[0]);"),
+    )
+    yield (
+        "cold preload drops decoded owning children from its frontier",
+        Path("verification/cold_file_content/preload_success.rs"),
+        lambda source: replace_once(source,
+            "crate::journal_preload::accept(&mut table,&mut next,id,record);",
+            "crate::journal_preload::accept(&mut table,&mut next,id,record);\n    next.clear();"),
+    )
+    yield (
+        "intact two-owner restart loses the system row",
+        Path("verification/cold_file_content/journal.rs"),
+        lambda source: replace_once(source,
+            "    super::media::recover_intact_rows(sink.stable.as_slice(),identity,scheme,limit,hash,decode,recode,Ghost(rows))\n}\n\n}",
+            "    let mut table=super::media::recover_intact_rows(sink.stable.as_slice(),identity,scheme,limit,hash,decode,recode,Ghost(rows));\n    table.remove(&owners.0);\n    table\n}\n\n}"),
+    )
+    yield (
+        "stable witness read substitutes zero bytes",
+        Path("verification/cold_file_content/media.rs"),
+        lambda source: replace_once(source,
+            "buffer[..count].copy_from_slice(&self.bytes[start..start+count]);",
+            "let mut j=0usize; while j<count invariant j<=count, count<=buffer.len(), decreases count-j { buffer[j]=0u8; j+=1; }"),
+        Path("crates/astrid-storage/src/engine/durable/format/positional_read.rs"),
+    )
+    yield (
+        "native tree constructor repeats its first child identity",
+        Path("crates/astrid-storage/src/content_dag/record_construction.rs"),
+        lambda source: replace_once(source,
+            "ReferenceLabel::new(label),children[i]",
+            "ReferenceLabel::new(label),children[0]"),
+    )
+    yield (
+        "native catalog constructor substitutes a different selected file",
+        Path("crates/astrid-storage/src/content/catalog/record_construction.rs"),
+        lambda source: replace_once(source,
+            "ReferenceLabel::new(label),file",
+            "ReferenceLabel::new(label),ObjectId::new([0u8;32])"),
+    )
+    yield (
+        "staged overwrite partitions substitute a constant source byte",
+        Path("verification/cold_file_content/packing.rs"),
+        lambda source: replace_once(source, "bytes.extend_from_slice(&source[start..end]);", "bytes.resize(end-start,0u8);"),
+    )
+    yield (
+        "staged owner graph encodes a different object identity",
+        Path("verification/cold_file_content/persistence.rs"),
+        lambda source: replace_once(source,
+            "let location=match append_staged_record(encoded,record,*id,scheme,magic,version,hash) {",
+            "let location=match append_staged_record(encoded,record,ObjectId::new([0u8;32]),scheme,magic,version,hash) {"),
+    )
+    yield (
+        "staged catalog leaf selects its own identity instead of the constructed file",
+        Path("verification/cold_file_content/staging.rs"),
+        lambda source: replace_once(source,
+            "let leaf=stage_constructed_leaf(records,catalog_version,name,file,logical,identify).ok()?;",
+            "let leaf=stage_constructed_leaf(records,catalog_version,name,ObjectId::new([0u8;32]),logical,identify).ok()?;"),
+    )
+    yield (
         "cold catalog lookup replaces the selected file with its leaf",
         Path("verification/hosted_cold_file_content.rs"),
         lambda source: replace_once(source,
@@ -15,13 +179,18 @@ def consumer_defects():
     )
     yield (
         "cold content tree repeats the first child instead of reading ordered children",
-        Path("verification/hosted_cold_file_content.rs"),
+        Path("verification/cold_file_content/pooled.rs"),
         lambda source: replace_once(source, "let (child,length,count) = children[i];", "let (child,length,count) = children[0];"),
     )
     yield (
         "cold content reader substitutes a constant byte for the retained payload",
-        Path("verification/hosted_cold_file_content.rs"),
+        Path("verification/cold_file_content/pooled.rs"),
         lambda source: replace_once(source, "bytes.push(source[i]);", "bytes.push(0u8);"),
+    )
+    yield (
+        "complete cancelled restart witness returns no recovered result",
+        Path("verification/cancelled_owner_restart/witness.rs"),
+        lambda source: replace_once(source, "    result.unwrap()", "    None::<((CommitOutcome,crate::ObjectId,u64),u128,(RestartAdmission,RestartAdmission),CancelledReplyObservations)>.unwrap()"),
     )
     yield (
         "cancelled owner recovery substitutes a different owner row",
@@ -64,8 +233,8 @@ def consumer_defects():
         Path("verification/hosted_cancelled_owner_restart.rs"),
         lambda source: replace_once(
             source,
-            "commit.root(), file, cold_root, cold_file,",
-            "commit.root(), held, cold_root, cold_file,",
+            "    let file = published.file;",
+            "    let file = held;",
         ),
     )
     yield (

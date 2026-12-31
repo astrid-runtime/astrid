@@ -11,7 +11,7 @@ use crate::storage_filesystem::StorageFilesystemOperationV1;
 #[path = "hosted_mount_publication.rs"]
 mod hosted_mount_publication;
 #[path = "hosted_owner_overwrite.rs"]
-mod hosted_owner_overwrite;
+pub(crate) mod hosted_owner_overwrite;
 
 verus! {
 
@@ -199,6 +199,8 @@ fn decoded_mount_effect_uses_issued_destination<L, T, B, Compare>(
     requires live ==> compare.requires((token,)),
         !(compare.ensures((token,), true) && compare.ensures((token,), false)),
     ensures result.0 == request,
+        live && !compare.ensures((token,),false)
+            && (storage_callback::access_class(operation)!=OperationClass::Write || writable) ==> result.1.is_some(),
         result.1.is_some() == (live && compare.ensures((token,), true)
             && (storage_callback::access_class(operation) != OperationClass::Write || writable)),
         (result.1 matches Some(Effect::Volume(..))) == (result.1.is_some() && operation is VolumeInfo),
@@ -228,6 +230,12 @@ pub(super) fn decoded_mount_path_runs_with_its_own_permit<T: Copy>(
     retained: Option<u64>, fresh: Option<u64>,
 ) -> (result: Option<(u64, u64, T, u64, StorageFilesystemOperationV1, OperationClass)>)
     ensures
+        (!(operation is VolumeInfo) && live && token == expected
+            && (storage_callback::access_class(operation) != OperationClass::Write || writable)
+            && retained == Some(lease.parts().0) && fresh == Some(lease.parts().0)
+            && (if storage_callback::access_class(operation) == OperationClass::Read {
+                guard.is_none()
+            } else { guard == Some(lease.parts().2) && live_after_wait })) ==> result.is_some(),
         result.is_some() ==> (!(operation is VolumeInfo) && live && token == expected
             && (storage_callback::access_class(operation) != OperationClass::Write || writable)
             && retained == Some(lease.parts().0) && fresh == Some(lease.parts().0)
@@ -239,11 +247,21 @@ pub(super) fn decoded_mount_path_runs_with_its_own_permit<T: Copy>(
                 && backing == lease.parts().2 && effect == operation
                 && class == storage_callback::access_class(operation),
 {
+    let compare=|supplied:u64| -> (matches:bool)
+        ensures matches==(supplied==expected),
+    { supplied==expected };
+    proof {assert(token==expected ==> !compare.ensures((token,),false));}
     let (_, effect) = decoded_mount_effect_uses_issued_destination(
-        request, token, operation, lease, live, writable,
-        |supplied: u64| -> (matches: bool) ensures matches == (supplied == expected)
-        { supplied == expected },
+        request, token, operation, lease, live, writable, compare,
     );
+    proof {
+        if !(operation is VolumeInfo) && live && token==expected
+            && (storage_callback::access_class(operation)!=OperationClass::Write || writable) {
+            assert(effect.is_some());
+            assert(!(effect matches Some(Effect::Volume(..))));
+            assert(effect matches Some(Effect::Filesystem(..)));
+        }
+    }
     let Some(Effect::Filesystem(owner, target, backing, effect, _)) = effect else { return None; };
     let Some(retained) = retained else { return None; };
     let Some(worker) = storage_callback::prepare_worker(guard, live_after_wait, (owner, target, backing), effect,

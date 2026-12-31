@@ -57,6 +57,28 @@ pub(super) closed spec fn matches_from(p: Seq<u8>, c: Seq<u8>, i: int, j: int) -
     }
 }
 
+#[cfg(verus_keep_ghost)]
+proof fn segment_exists(bytes:Seq<u8>,start:int) -> (end:int)
+    requires 0<=start<=bytes.len(),
+    ensures is_end(bytes,start,end),
+    decreases bytes.len()-start,
+{
+    if start==bytes.len() || bytes[start]==b':' {start}
+    else {let end=segment_exists(bytes,start+1);end}
+}
+
+/// A capability matches its own exact spelling at every segment boundary.
+#[cfg(verus_keep_ghost)]
+pub(super) proof fn matches_itself(bytes:Seq<u8>,start:int)
+    requires 0<=start<=bytes.len(),
+    ensures matches_from(bytes,bytes,start,start),
+    decreases bytes.len()-start,
+{
+    let end=segment_exists(bytes,start);
+    end_is_unique(bytes,start,end);
+    if end<bytes.len() {matches_itself(bytes,end+1);}
+}
+
 #[expect(clippy::arithmetic_side_effects, reason = "Verus proves the index and arithmetic bounds")]
 fn segment_end(bytes: &[u8], start: usize) -> (end: usize)
     requires start <= bytes.len(),

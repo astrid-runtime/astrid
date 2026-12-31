@@ -132,6 +132,7 @@ pub(super) fn accept(loaded:&mut BTreeMap<ObjectId,ObjectRecord>,next:&mut BTree
 type Table = BTreeMap<ObjectId,ObjectRecord>;
 type Frontier = BTreeSet<ObjectId>;
 type Row = (ObjectId,ArenaLocation);
+type StateInvariant<S> = Ghost<spec_fn(S,Map<ObjectId,ObjectRecord>)->bool>;
 pub(super) enum Error<E> { Missing(ObjectId), Read(E) }
 
 pub(super) open spec fn selected(rows:Seq<Row>) -> Set<ObjectId> {
@@ -239,18 +240,141 @@ pub(super) fn preload<E,V:Fn(Table,&[Row])->Result<(Table,Frontier),E>>(
         Err(Error::Read(e)) => read_failure(roots@,index@,read,e),
     },
 {
+    let callback=&read;
+    let step=|():(),t:Table,r:&[Row]| -> (out:Result<((),Table,Frontier),E>)
+        requires btree_map_inv(&t),t@.dom().disjoint(selected(r@)),r@.map(|_,row:Row|row.0).no_duplicates(),
+        ensures match out {
+            Ok((_,u,n))=>callback.ensures((t,r),Ok((u,n))) && btree_map_inv(&u) && btree_set_inv(&n) && wave(t@,selected(r@),u@,n@),
+            Err(e)=>callback.ensures((t,r),Err(e)),
+        },
+    {
+        let (u,n)=callback(t,r)?;
+        Ok(((),u,n))
+    };
+    match preload_state(index,roots,(),step,Ghost(|_:(),_:Map<ObjectId,ObjectRecord>| true)) {
+        Ok(((),table))=>{
+            proof {
+                assert forall|k:ObjectId| table@.contains_key(k) implies #[trigger] read_record((k,index@[k]),table@[k],read) by {
+                    assert(state_record((k,index@[k]),table@[k],step));
+                    let (s,prior,batch,z,after,next,j)=choose|s:(),prior:Table,batch:&[Row],z:(),after:Table,next:Frontier,j:int|
+                        0<=j<batch.len() && #[trigger] batch@[j]==(k,index@[k]) && after@.contains_key(k) && after@[k]==table@[k]
+                        && #[trigger] step.ensures((s,prior,batch),Ok((z,after,next)));
+                    assert(callback.ensures((prior,batch),Ok((after,next))));
+                    assert(read.ensures((prior,batch),Ok((after,next))));
+                }
+            }
+            Ok(table)
+        },
+        Err(Error::Missing(k))=>Err(Error::Missing(k)),
+        Err(Error::Read(e))=>{
+            proof {
+                let (s,t,r,f)=choose|s:(),t:Table,r:&[Row],f:Set<ObjectId>| #[trigger] pending_failure(roots@,index@,t@,f) && r.len()>0
+                    && selected(r@)==f.difference(t@.dom())
+                    && (forall|i:int| 0<=i<r.len() ==> index@.contains_key(#[trigger] r@[i].0) && index@[r@[i].0]==r@[i].1)
+                    && #[trigger] step.ensures((s,t,r),Err(e));
+                assert(read.ensures((t,r),Err(e)));
+                assert(read_failure(roots@,index@,read,e));
+            }
+            Err(Error::Read(e))
+        },
+    }
+}
+
+/// A decoded record is tied to a particular state-threaded physical read.
+pub(super) open spec fn state_record<S,E,V:Fn(S,Table,&[Row])->Result<(S,Table,Frontier),E>>(
+    row:Row,record:ObjectRecord,read:V) -> bool {
+    exists|s:S,prior:Table,batch:&[Row],z:S,after:Table,next:Frontier,j:int|
+        0<=j<batch.len() && #[trigger] batch@[j]==row && after@.contains_key(row.0) && after@[row.0]==record
+        && #[trigger] read.ensures((s,prior,batch),Ok((z,after,next)))
+}
+
+pub(super) open spec fn state_failure<S,E,V:Fn(S,Table,&[Row])->Result<(S,Table,Frontier),E>>(
+    roots:Set<ObjectId>,index:Map<ObjectId,ArenaLocation>,read:V,e:E) -> bool {
+    exists|s:S,t:Table,r:&[Row],f:Set<ObjectId>| #[trigger] pending_failure(roots,index,t@,f) && r.len()>0
+        && selected(r@)==f.difference(t@.dom())
+        && (forall|i:int| 0<=i<r.len() ==> index.contains_key(#[trigger] r@[i].0) && index[r@[i].0]==r@[i].1)
+        && #[trigger] read.ensures((s,t,r),Err(e))
+}
+
+/// Keep the resource invariant and selected-row checks on one failing call.
+pub(super) closed spec fn valid_read_failure<S,E,V:Fn(S,Table,&[Row])->Result<(S,Table,Frontier),E>>(
+    index:Map<ObjectId,ArenaLocation>,read:V,valid:spec_fn(S,Map<ObjectId,ObjectRecord>)->bool,e:E) -> bool {
+    exists|s:S,t:Table,r:&[Row]|
+        valid(s,t@) && btree_map_inv(&t) && t@.dom().disjoint(selected(r@))
+        && r@.map(|_,row:Row|row.0).no_duplicates()
+        && (forall|i:int| 0<=i<r.len() ==> index.contains_key(#[trigger] r@[i].0) && index[r@[i].0]==r@[i].1)
+        && #[trigger] read.ensures((s,t,r),Err(e))
+}
+
+/// Expose the validated failing call while keeping its existential certificate local.
+pub(super) proof fn unpack_valid_read_failure<S,E,V:Fn(S,Table,&[Row])->Result<(S,Table,Frontier),E>>(
+    index:Map<ObjectId,ArenaLocation>,read:V,valid:spec_fn(S,Map<ObjectId,ObjectRecord>)->bool,e:E)
+    requires valid_read_failure(index,read,valid,e),
+    ensures exists|s:S,t:Table,r:&[Row]|
+        valid(s,t@) && btree_map_inv(&t) && t@.dom().disjoint(selected(r@))
+        && r@.map(|_,row:Row|row.0).no_duplicates()
+        && (forall|i:int| 0<=i<r.len() ==> index.contains_key(#[trigger] r@[i].0) && index[r@[i].0]==r@[i].1)
+        && #[trigger] read.ensures((s,t,r),Err(e)),
+{ reveal(valid_read_failure); }
+
+/// Record the exact validated callback that refused a preload wave.
+proof fn certify_read_failure<S,E,V:Fn(S,Table,&[Row])->Result<(S,Table,Frontier),E>>(
+    index:Map<ObjectId,ArenaLocation>,read:V,valid:spec_fn(S,Map<ObjectId,ObjectRecord>)->bool,
+    s:S,t:Table,r:&[Row],e:E,
+)
+    requires valid(s,t@),btree_map_inv(&t),t@.dom().disjoint(selected(r@)),
+        r@.map(|_,row:Row|row.0).no_duplicates(),
+        forall|i:int| 0<=i<r.len() ==> index.contains_key(#[trigger] r@[i].0) && index[r@[i].0]==r@[i].1,
+        read.ensures((s,t,r),Err(e)),
+    ensures valid_read_failure(index,read,valid,e),
+{
+    reveal(valid_read_failure);
+    assert(exists|state:S,table:Table,rows:&[Row]|
+        valid(state,table@) && btree_map_inv(&table) && table@.dom().disjoint(selected(rows@))
+        && rows@.map(|_,row:Row|row.0).no_duplicates()
+        && (forall|i:int| 0<=i<rows.len() ==> index.contains_key(#[trigger] rows@[i].0) && index[rows@[i].0]==rows@[i].1)
+        && #[trigger] read.ensures((state,table,rows),Err(e)));
+}
+
+/// Thread owned read resources through the same frontier expansion. The
+/// invariant describes resources and resident records, not a promised outcome.
+pub(super) fn preload_state<S,E,V:Fn(S,Table,&[Row])->Result<(S,Table,Frontier),E>>(
+    index:&BTreeMap<ObjectId,ArenaLocation>,roots:Frontier,initial:S,read:V,
+    Ghost(valid):StateInvariant<S>,
+) -> (out:Result<(S,Table),Error<E>>)
+    requires btree_map_inv(index),btree_set_inv(&roots),obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
+        valid(initial,Map::empty()),
+        forall|s:S,t:Table,r:&[Row]| valid(s,t@) && btree_map_inv(&t) && t@.dom().disjoint(selected(r@)) &&
+            r@.map(|_,row:Row| row.0).no_duplicates() &&
+            (forall|i:int| 0<=i<r.len() ==> index@.contains_key(#[trigger] r@[i].0) && index@[r@[i].0]==r@[i].1)
+            ==> #[trigger] read.requires((s,t,r)),
+        forall|s:S,t:Table,r:&[Row],z:S,u:Table,n:Frontier| valid(s,t@) && #[trigger] read.ensures((s,t,r),Ok((z,u,n))) ==>
+            valid(z,u@) && btree_map_inv(&u) && btree_set_inv(&n) && wave(t@,selected(r@),u@,n@),
+    ensures match out {
+        Ok((s,t))=>valid(s,t@) && btree_map_inv(&t) && t@.dom().subset_of(index@.dom()) &&
+            covered(roots@,t@,Set::empty()) && reachable_only(roots@,t@,Set::empty()) &&
+            forall|k:ObjectId| t@.contains_key(k) ==> #[trigger] state_record((k,index@[k]),t@[k],read),
+        Err(Error::Missing(k))=>missing_failure(roots@,index@,k) && exists|s:S,t:Map<ObjectId,ObjectRecord>,f:Set<ObjectId>|
+            #![trigger valid(s,t),pending_failure(roots@,index@,t,f)]
+            valid(s,t) && pending_failure(roots@,index@,t,f) && discovered(roots@,t,k),
+        Err(Error::Read(e))=>state_failure(roots@,index@,read,e) && valid_read_failure(index@,read,valid,e),
+    },
+{
     let mut table = Table::new();
+    let mut state = initial;
     let mut pending = roots;
     loop
-        invariant btree_map_inv(index),btree_map_inv(&table),btree_set_inv(&pending),
+        invariant valid(state,table@), btree_map_inv(index),btree_map_inv(&table),btree_set_inv(&pending),
             obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
-            forall|k:ObjectId| table@.contains_key(k) ==> #[trigger] read_record((k,index@[k]),table@[k],read),
+            forall|k:ObjectId| table@.contains_key(k) ==> #[trigger] state_record((k,index@[k]),table@[k],read),
             forall|k:ObjectId| pending@.contains(k) ==> #[trigger] discovered(roots@,table@,k),
             table@.dom().subset_of(index@.dom()),covered(roots@,table@,pending@),reachable_only(roots@,table@,pending@),
-            forall|t:Table,r:&[Row]| btree_map_inv(&t) && t@.dom().disjoint(selected(r@)) &&
-                r@.map(|_,row:Row| row.0).no_duplicates() ==> #[trigger] read.requires((t,r)),
-            forall|t:Table,r:&[Row],u:Table,n:Frontier| #[trigger] read.ensures((t,r),Ok((u,n))) ==>
-                btree_map_inv(&u) && btree_set_inv(&n) && wave(t@,selected(r@),u@,n@),
+            forall|s:S,t:Table,r:&[Row]| valid(s,t@) && btree_map_inv(&t) && t@.dom().disjoint(selected(r@)) &&
+                r@.map(|_,row:Row| row.0).no_duplicates() &&
+            (forall|i:int| 0<=i<r.len() ==> index@.contains_key(#[trigger] r@[i].0) && index@[r@[i].0]==r@[i].1)
+            ==> #[trigger] read.requires((s,t,r)),
+            forall|s:S,t:Table,r:&[Row],z:S,u:Table,n:Frontier| valid(s,t@) && #[trigger] read.ensures((s,t,r),Ok((z,u,n))) ==>
+                valid(z,u@) && btree_map_inv(&u) && btree_set_inv(&n) && wave(t@,selected(r@),u@,n@),
         decreases index@.dom().len() as int - table@.dom().len(),
     {
         let ghost frontier = pending@;
@@ -280,19 +404,29 @@ pub(super) fn preload<E,V:Fn(Table,&[Row])->Result<(Table,Frontier),E>>(
             assert(earlier.dom().union(frontier) =~= earlier.dom().union(Set::empty()));
             assert(covered(roots@,earlier,Set::empty()));
             assert(reachable_only(roots@,earlier,Set::empty()));
-            return Ok(table);
+            return Ok((state,table));
         }
         let batch = rows.as_slice();
         let ghost prior = table;
-        let (updated,next) = match read(table,batch) {
+        let ghost prior_state = state;
+        let (advanced,updated,next) = match read(state,table,batch) {
             Ok(pair)=>pair,
             Err(e)=>{
-                assert(read.ensures((table,batch),Err(e)) && batch.len()>0);
+                assert(read.ensures((state,table,batch),Err(e)) && batch.len()>0);
                 assert(pending_failure(roots@,index@,table@,frontier));
-                assert(read_failure(roots@,index@,read,e));
+                assert(state_failure(roots@,index@,read,e));
+                assert(valid(prior_state,prior@));
+                assert(btree_map_inv(&prior));
+                assert(prior@.dom().disjoint(selected(batch@)));
+                assert(batch@.map(|_,row:Row|row.0).no_duplicates());
+                assert forall|i:int| 0<=i<batch.len() implies index@.contains_key(#[trigger] batch@[i].0)
+                    && index@[batch@[i].0]==batch@[i].1 by {assert(batch@[i]==rows@[i]);}
+                assert(read.ensures((prior_state,prior,batch),Err(e)));
+                proof {certify_read_failure(index@,read,valid,prior_state,prior,batch,e);}
                 return Err(Error::Read(e));
             },
         };
+        state = advanced;
         table = updated;
         pending = next;
         proof {
@@ -304,15 +438,15 @@ pub(super) fn preload<E,V:Fn(Table,&[Row])->Result<(Table,Frontier),E>>(
                 assert(index@.contains_key(rows@[j].0));
             }
             assert(wave(earlier,keys,table@,pending@));
-            assert forall|k:ObjectId| table@.contains_key(k) implies #[trigger] read_record((k,index@[k]),table@[k],read) by {
+            assert forall|k:ObjectId| table@.contains_key(k) implies #[trigger] state_record((k,index@[k]),table@[k],read) by {
                 if earlier.contains_key(k) {
                     assert(earlier[k]==table@[k]);
-                    assert(read_record((k,index@[k]),earlier[k],read));
+                    assert(state_record((k,index@[k]),earlier[k],read));
                 } else {
                     assert(keys.contains(k) && ids.contains(k));
                     let j = choose|j:int| 0 <= j < ids.len() && ids[j]==k;
                     assert(batch@[j]==(k,index@[k]));
-                    assert(read.ensures((prior,batch),Ok((updated,next))));
+                    assert(read.ensures((prior_state,prior,batch),Ok((advanced,updated,next))));
                 }
             }
             advance(roots@,earlier,frontier,table@,pending@);
@@ -327,5 +461,6 @@ pub(super) fn preload<E,V:Fn(Table,&[Row])->Result<(Table,Frontier),E>>(
         };
     }
 }
+
 
 }

@@ -28,7 +28,8 @@ impl<P> Row<P> {
         ensures self.publication_address().1<self.publication_end(),
     {}
 
-    spec fn payload(self,scheme:root_wire::Scheme) -> Seq<u8> {
+    /// Canonical transition bytes selected by this physical row certificate.
+    pub(crate) closed spec fn payload(self,scheme:root_wire::Scheme) -> Seq<u8> {
         journal::wire(self.name,scheme,self.prior,self.root)
     }
     pub(crate) closed spec fn frames<H:Fn([u8;8],u64,&[u8])->[u8;32]>(self,image:Seq<u8>,scheme:root_wire::Scheme,limit:u64,hash:H) -> bool {
@@ -114,6 +115,61 @@ proof fn certify_packed_transition<P,H:Fn([u8;8],u64,&[u8])->[u8;32]>(
     }
 }
 
+/// Export canonical frame authentication from the row's concrete wire fields.
+/// This connects the row certificate to the scanner used by live startup.
+pub(crate) proof fn authenticated_row<P,H:Fn([u8;8],u64,&[u8])->[u8;32]>(
+    row:Row<P>,image:Seq<u8>,scheme:root_wire::Scheme,limit:u64,hash:H,
+)
+    requires row.frames(image,scheme,limit,hash),
+    ensures crate::frame_scan::authentic(image,row.publication_address().1,
+        row.payload(scheme),frame::ROOT_MAGIC,frame::FRAME_VERSION,limit,hash),
+{
+    let raw=row.payload(scheme);
+    let bytes=choose|bytes:&[u8]| bytes@==raw
+        && #[trigger] hash.ensures((frame::ROOT_MAGIC,raw.len() as u64,bytes),row.loc.checksum);
+    assert(crate::frame_scan::authentic(image,row.loc.offset,raw,
+        frame::ROOT_MAGIC,frame::FRAME_VERSION,limit,hash));
+}
+
+/// The physical transition trace follows directly from readable row framing.
+/// This exports scanner inputs, never a supplied scan result or owner table.
+pub(crate) proof fn readable_scan_trace<P:Ord,H,D,C>(
+    rows:Seq<Row<P>>,image:Seq<u8>,end:u64,scheme:root_wire::Scheme,limit:u64,hash:H,decode:D,recode:C,
+) -> (calls:Seq<crate::frame_scan::Call>)
+    where H:Fn([u8;8],u64,&[u8])->[u8;32],D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,
+    requires readable(rows,image,end,scheme,limit,hash,decode,recode),
+    ensures calls.len()==rows.len(),
+        crate::frame_scan::traversed(calls,0,end as int,image,frame::ROOT_MAGIC,frame::FRAME_VERSION,limit,hash),
+        forall|n:u64,a:&[u8],b:&[u8],x:[u8;32],y:[u8;32]| a@==b@
+            && #[trigger] hash.ensures((frame::ROOT_MAGIC,n,a),x)
+            && #[trigger] hash.ensures((frame::ROOT_MAGIC,n,b),y) ==> x==y,
+        forall|i:int| 0<=i<rows.len() ==> (#[trigger] calls[i])==(rows[i].publication_address().1,rows[i].payload(scheme)),
+        forall|i:int| 0<=i<rows.len() ==> (#[trigger] calls[i]).1.len()>=8
+            && crate::journal_payload::tag(calls[i].1)==rows[i].publication_address().0.len()
+            && crate::journal_payload::tag(calls[i].1)<u64::MAX,
+{
+    let calls=Seq::new(rows.len(),|i:int| (rows[i].loc.offset,rows[i].payload(scheme)));
+    assert forall|i:int| 0<=i<rows.len() implies (#[trigger] calls[i]).0==
+        crate::frame_scan::boundary(calls,i as nat,0)
+        && crate::frame_scan::authentic(image,calls[i].0,calls[i].1,
+            frame::ROOT_MAGIC,frame::FRAME_VERSION,limit,hash) by {
+        authenticated_row(rows[i],image,scheme,limit,hash);
+        if i>0 {
+            assert(rows[i].loc.offset==rows[i-1].publication_end());
+        }
+    }
+    assert forall|i:int| 0<=i<rows.len() implies (#[trigger] calls[i]).1.len()>=8
+        && crate::journal_payload::tag(calls[i].1)==rows[i].name.len()
+        && crate::journal_payload::tag(calls[i].1)<u64::MAX by {
+        vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
+        let raw=rows[i].payload(scheme);
+        assert(raw.take(8) =~= vstd::bytes::spec_u64_to_le_bytes(rows[i].name.len() as u64));
+    }
+    if rows.len()>0 {assert(rows.last().publication_end()==end);}
+    assert(crate::frame_scan::traversed(calls,0,end as int,image,frame::ROOT_MAGIC,frame::FRAME_VERSION,limit,hash));
+    calls
+}
+
 pub(crate) enum Failure<E> {Frame(scan::FrameError<E>),Transition(journal::Error)}
 
 #[verifier::spinoff_prover]
@@ -169,6 +225,16 @@ pub(crate) closed spec fn applied<P>(base:Map<P,(RootState,u64)>,rows:Seq<Row<P>
 
 pub(crate) closed spec fn prefix<P>(rows:Seq<Row<P>>,n:nat) -> Map<P,(RootState,u64)> {
     applied(Map::empty(),rows,n)
+}
+
+/// The last physical row supplies its owner's final folded root and offset.
+pub(crate) proof fn prefix_last_publication<P>(rows:Seq<Row<P>>)
+    requires rows.len()>0,
+    ensures prefix(rows,rows.len()).get(rows.last().binding().0)==Some((rows.last().binding().2,rows.last().publication_address().1)),
+{
+    reveal(prefix);reveal(applied);
+    reveal(Row::binding);reveal(Row::publication_address);
+    assert(rows[rows.len()-1]==rows.last());
 }
 
 pub(crate) closed spec fn accepted<P>(base:Map<P,(RootState,u64)>,rows:Seq<Row<P>>,n:nat) -> bool {
@@ -229,22 +295,24 @@ pub(crate) closed spec fn appended<P,H:Fn([u8;8],u64,&[u8])->[u8;32]>(
             describes(rows.push(r),image,scheme,limit,hash)
 }
 
-pub(crate) fn attest_append<P,H:Fn([u8;8],u64,&[u8])->[u8;32]>(Ghost(prior_image):Ghost<Seq<u8>>,Ghost(image):Ghost<Seq<u8>>,
-    scheme:root_wire::Scheme,hash:H,key:P,name:&[u8],expected:Option<RootState>,next:RootState,body:&[u8],Ghost(sum):Ghost<[u8;32]>)
-    requires prior_image.len()<=u64::MAX,name.len()<u64::MAX,body@==journal::wire(name@,scheme,expected,next),
-        image==prior_image+frame::header_bytes(frame::ROOT_MAGIC,frame::FRAME_VERSION,body.len() as u64,sum)+body@,
-        frame::hashed(hash,frame::ROOT_MAGIC,body@,sum),
-    ensures appended(prior_image,image,scheme,hash,key,name@,expected,next),
+pub(crate) proof fn attest_append_bytes<P,H:Fn([u8;8],u64,&[u8])->[u8;32]>(prior_image:Seq<u8>,image:Seq<u8>,
+    scheme:root_wire::Scheme,hash:H,key:P,name:Seq<u8>,expected:Option<RootState>,next:RootState,body:Seq<u8>,sum:[u8;32])
+    requires prior_image.len()<=u64::MAX,name.len()<u64::MAX,body.len()<=u64::MAX,body==journal::wire(name,scheme,expected,next),
+        image==prior_image+frame::header_bytes(frame::ROOT_MAGIC,frame::FRAME_VERSION,body.len() as u64,sum)+body,
+        frame::hashed(hash,frame::ROOT_MAGIC,body,sum),
+    ensures appended(prior_image,image,scheme,hash,key,name,expected,next),
 {
-    let prior=match expected {Some(r)=>Some(history::to_wire(r)),None=>None};
-    let root=history::to_wire(next);
-    proof {
+    let prior=match expected {Some(r)=>Some(wire_root(r)),None=>None};
+    let root=wire_root(next);
+    represents_wire_root(next);
+    if let Some(r)=expected {represents_wire_root(r);}
+    {
         let loc=ArenaLocation {offset:prior_image.len() as u64,payload_len:body.len() as u64,checksum:sum};
-        let row=Row {name:name@,key,prior:expected,root:next,prior_wire:prior,root_wire:root,loc};
+        let row=Row {name:name,key,prior:expected,root:next,prior_wire:prior,root_wire:root,loc};
         let hdr=frame::header_bytes(frame::ROOT_MAGIC,frame::FRAME_VERSION,loc.payload_len,sum);
         vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
         assert(hdr.len()==52);
-        assert(image.subrange(prior_image.len() as int,image.len() as int) =~= hdr+body@);
+        assert(image.subrange(prior_image.len() as int,image.len() as int) =~= hdr+body);
         assert forall|rows:Seq<Row<P>>,limit:u64| #[trigger] describes(rows,prior_image,scheme,limit,hash) && row.loc.payload_len<=limit implies
             describes(rows.push(row),image,scheme,limit,hash) by {
             let result=rows.push(row);
@@ -261,6 +329,16 @@ pub(crate) fn attest_append<P,H:Fn([u8;8],u64,&[u8])->[u8;32]>(Ghost(prior_image
             }
         }
     }
+}
+
+pub(crate) fn attest_append<P,H:Fn([u8;8],u64,&[u8])->[u8;32]>(Ghost(prior_image):Ghost<Seq<u8>>,Ghost(image):Ghost<Seq<u8>>,
+    scheme:root_wire::Scheme,hash:H,key:P,name:&[u8],expected:Option<RootState>,next:RootState,body:&[u8],Ghost(sum):Ghost<[u8;32]>)
+    requires prior_image.len()<=u64::MAX,name.len()<u64::MAX,body@==journal::wire(name@,scheme,expected,next),
+        image==prior_image+frame::header_bytes(frame::ROOT_MAGIC,frame::FRAME_VERSION,body.len() as u64,sum)+body@,
+        frame::hashed(hash,frame::ROOT_MAGIC,body@,sum),
+    ensures appended(prior_image,image,scheme,hash,key,name@,expected,next),
+{
+    proof {attest_append_bytes(prior_image,image,scheme,hash,key,name@,expected,next,body@,sum);}
 }
 
 pub(crate) closed spec fn readable_suffix<P:Ord,H,D,C>(start:u64,rows:Seq<Row<P>>,image:Seq<u8>,end:u64,scheme:root_wire::Scheme,limit:u64,hash:H,decode:D,recode:C) -> bool
@@ -309,7 +387,9 @@ pub(crate) proof fn extend_readable<P:Ord,H,D,C>(rows:Seq<Row<P>>,old_image:Seq<
         forall|n:&[u8],p:Option<P>| n@==name && #[trigger] decode.ensures((n,),p) ==> p==Some(key),
         forall|v:Vec<u8>| #[trigger] recode.ensures((&key,),v) ==> v@==name,
     ensures exists|extended:Seq<Row<P>>| #[trigger] readable(extended,image,image.len() as u64,scheme,limit,hash,decode,recode) &&
-        consecutive(extended,extended.len()) && prefix(extended,extended.len())==prefix(rows,rows.len()).insert(key,(next,old_image.len() as u64)),
+        consecutive(extended,extended.len()) && prefix(extended,extended.len())==prefix(rows,rows.len()).insert(key,(next,old_image.len() as u64))
+        && extended.len()==rows.len()+1 && extended.last().binding()==(key,expected,next)
+        && extended.last().publication_address()==(name,old_image.len() as u64),
 {
     let row=choose|r:Row<P>| r.key==key && r.name==name && r.prior==expected && r.root==next &&
         r.loc.offset==old_image.len() && r.loc.payload_len==r.payload(scheme).len() &&
@@ -362,6 +442,19 @@ pub(crate) closed spec fn failed<R:scan::FrameReader,P>(rows:Seq<Row<P>>,image:S
     failed_suffix::<R,P>(Map::empty(),rows,image,target,at,f)
 }
 
+/// Extend the accepted physical-row prefix after one actual replay succeeds.
+#[verifier::spinoff_prover]
+proof fn accept_next_row<P>(base:Map<P,(RootState,u64)>,rows:Seq<Row<P>>,n:nat)
+    requires n<rows.len(),accepted(base,rows,n),rows[n as int].admitted(applied(base,rows,n)),
+    ensures accepted(base,rows,n+1),
+{
+    reveal(accepted);
+    assert forall|i:int| 0<=i<n+1 implies (#[trigger] rows[i]).admitted(applied(base,rows,i as nat)) by {
+        if i<n {assert(rows[i].admitted(applied(base,rows,i as nat)));}
+        else {assert(i==n);}
+    }
+}
+
 #[verifier::spinoff_prover]
 #[verifier::loop_isolation(false)]
 #[verifier::rlimit(70)]
@@ -394,9 +487,7 @@ pub(crate) fn scan_suffix<R:scan::FrameReader,P:Ord,H,D,C>(reader:&mut R,start:u
         match replay(reader,at,end,&mut history,scheme,limit,hash,decode,recode,Ghost(row)) {
             Ok(next)=>{
                 assert(history@==applied(base,rows,n+1));
-                assert forall|i:int| 0<=i<n+1 implies (#[trigger] rows[i]).admitted(applied(base,rows,i as nat)) by {
-                    if i<n {assert(rows[i].admitted(applied(base,rows,i as nat)));}
-                }
+                proof {accept_next_row(base,rows,n);}
                 at=next;
                 proof {n=n+1;}
             },
@@ -744,6 +835,73 @@ proof fn last_owner_row<P>(rows:Seq<Row<P>>,n:nat,owner:P) -> (i:int)
     assert(n>0);
     if rows[n-1].key==owner { (n-1) as int }
     else {last_owner_row(rows,(n-1) as nat,owner)}
+}
+
+/// The empty physical journal is the base case for constructed append traces.
+pub(crate) proof fn empty_readable<P:Ord,H,D,C>(scheme:root_wire::Scheme,limit:u64,hash:H,decode:D,recode:C)
+    where H:Fn([u8;8],u64,&[u8])->[u8;32],D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,
+    requires obeys_cmp::<P>(),obeys_cmp_concrete_eq::<P>(),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((frame::ROOT_MAGIC,n,b)),
+        forall|n:u64,a:&[u8],b:&[u8],d:[u8;32],e:[u8;32]| a@==b@
+            && #[trigger] hash.ensures((frame::ROOT_MAGIC,n,a),d)
+            && #[trigger] hash.ensures((frame::ROOT_MAGIC,n,b),e) ==> d==e,
+        forall|b:&[u8]| #[trigger] decode.requires((b,)),
+        forall|p:&P| #[trigger] recode.requires((p,)),
+    ensures readable(Seq::<Row<P>>::empty(),Seq::<u8>::empty(),0,scheme,limit,hash,decode,recode),
+        consecutive(Seq::<Row<P>>::empty(),0),
+        prefix(Seq::<Row<P>>::empty(),0)==Map::<P,(RootState,u64)>::empty(),
+{}
+
+/// Intact certified transition rows with consecutive generations and reliable
+/// bounded reads reach a successful fold. This is a supported success witness,
+/// not a claim that arbitrary crash images or host I/O always recover.
+#[verifier::spinoff_prover]
+pub(crate) fn recover_intact<R:scan::FrameReader,P:Ord,H,D,C>(
+    reader:&mut R,end:u64,scheme:root_wire::Scheme,limit:u64,hash:H,decode:D,recode:C,
+    Ghost(rows):Ghost<Seq<Row<P>>>,
+) -> (table:BTreeMap<P,(RootState,u64)>)
+    where H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
+        D:Fn(&[u8])->Option<P>+Copy,C:Fn(&P)->Vec<u8>+Copy,
+    requires old(reader).position()==0,end==old(reader).image().len(),
+        readable(rows,old(reader).image(),end,scheme,limit,hash,decode,recode),
+        consecutive(rows,rows.len()),
+        forall|r:R,at:int,size:u64,e:R::Error| r.image()==old(reader).image()
+            && 0<=at<=at+size<=end ==> !#[trigger] r.failed(at,size,e),
+    ensures btree_map_inv(&table),table@==prefix(rows,rows.len()),
+        final(reader).image()==old(reader).image(),final(reader).target()==old(reader).target(),
+        final(reader).position()==end,
+{
+    let result=recover(reader,end,scheme,limit,hash,decode,recode,Ghost(rows));
+    match result {
+        Ok(table)=>table,
+        Err((at,f))=>{
+            proof {
+                let i=choose|i:int| 0<=i<rows.len() && (#[trigger] rows[i]).loc.offset==at
+                    && consecutive(rows,i as nat)
+                    && refused_at::<R,P>(old(reader).image(),old(reader).target(),rows[i],prefix(rows,i as nat),f);
+                let row=rows[i];
+                assert(row.admitted(prefix(rows,i as nat)));
+                assert(row.frames(old(reader).image(),scheme,limit,hash));
+                match &f {
+                    Failure::Frame(scan::FrameError::Io(error))=>{
+                        if exists|r:R| r.image()==old(reader).image() && r.target()==old(reader).target()
+                            && r.position()==at && #[trigger] r.failed(at as int,52,*error) {
+                            let r=choose|r:R| r.image()==old(reader).image() && r.target()==old(reader).target()
+                                && r.position()==at && #[trigger] r.failed(at as int,52,*error);
+                            assert(!r.failed(at as int,52,*error));
+                        } else {
+                            let r=choose|r:R| r.image()==old(reader).image() && r.target()==old(reader).target()
+                                && r.position()==at as int+52 && #[trigger] r.failed(at as int+52,row.loc.payload_len,*error);
+                            assert(!r.failed(at as int+52,row.loc.payload_len,*error));
+                        }
+                    },
+                    _=>{},
+                }
+                assert(false);
+            }
+            unreached()
+        },
+    }
 }
 
 }

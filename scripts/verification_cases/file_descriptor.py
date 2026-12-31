@@ -1,15 +1,15 @@
 """Downstream obligations for the file charge and immutable content edge."""
 from pathlib import Path
 
-from .common import replace_once
+from .common import edit_function, replace_once
 
 
 def defects():
     yield (
         "positional authentication may return an unchecked checksum",
         Path("crates/astrid-storage/src/engine/durable/format/positional_read.rs"),
-        lambda s: replace_once(
-            s,
+        lambda s: edit_function(
+            s, "authenticated_frame<M:Media,H>",
             "ensures out matches Ok((p,sum)) ==> authenticated(media,offset,magic,version,limit,hash,p,sum),",
             "ensures out matches Ok((p,sum)) ==> p.len() <= limit,",
         ),

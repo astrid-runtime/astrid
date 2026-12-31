@@ -31,6 +31,71 @@ fn shared_checksum_initial_state_preserves_frozen_frame_bytes() {
     }
 }
 
+#[test]
+fn prepared_frame_payload_keeps_its_allocation_and_validates_the_checksum() {
+    let mut source = ObservedSource::new();
+    let payload = [0x41; 23];
+    let location = append_frame(&mut source, ARENA_MAGIC, &payload).unwrap();
+    let buffer = vec![0_u8; 80];
+    let allocation = buffer.as_ptr();
+    let decode = |header: &[u8; 52]| {
+        super::super::arena_frame::positioned_header(header, ARENA_MAGIC, FRAME_VERSION, 1024)
+            .map_err(|_| ())
+    };
+    let validate = |header, bytes: &[u8]| {
+        super::super::arena_frame::check_payload(header, ARENA_MAGIC, bytes, frame_checksum)
+            .map_err(|_| ())
+    };
+    let (actual, checksum) =
+        positional_read::frame_into(&source, location.offset, buffer, decode, validate)
+            .ok()
+            .unwrap();
+    assert_eq!(actual, payload);
+    assert_eq!(actual.as_ptr(), allocation);
+    assert_eq!(checksum, location.checksum);
+}
+
+#[test]
+fn prepared_span_reuses_the_full_buffer_across_different_read_sizes() {
+    let mut source = ObservedSource::new();
+    let payload: Vec<u8> = (0_u8..64).collect();
+    source.write_all(&payload).unwrap();
+    source.short_limit = 3;
+    let mut scratch = vec![0xa5; payload.len()];
+    let allocation = scratch.as_ptr();
+    for (offset, size) in [(11_u64, 7_u64), (2, 40), (64, 0)] {
+        let captured =
+            positional_read::with_span_using(&source, offset, size, &mut scratch, |bytes, base| {
+                Ok::<_, ()>((base, bytes.to_vec()))
+            })
+            .ok()
+            .unwrap();
+        assert_eq!(captured.0, offset);
+        let start = usize::try_from(offset).unwrap();
+        let end = start + usize::try_from(size).unwrap();
+        assert_eq!(captured.1, payload[start..end]);
+        assert_eq!(scratch.len(), payload.len());
+        assert_eq!(scratch.as_ptr(), allocation);
+    }
+}
+
+#[test]
+fn prepared_span_grows_a_short_buffer_and_preserves_read_errors() {
+    let mut source = ObservedSource::new();
+    source.write_all(&[0x37; 32]).unwrap();
+    let mut scratch = vec![0_u8; 2];
+    let result = positional_read::with_span_using(&source, 4, 20, &mut scratch, |bytes, _| {
+        Ok::<_, ()>(bytes.to_vec())
+    });
+    assert_eq!(result.ok().unwrap(), [0x37; 20]);
+    assert_eq!(scratch.len(), 20);
+    source.unreadable = Some(4..24);
+    let result =
+        positional_read::with_span_using(&source, 4, 20, &mut scratch, |_, _| Ok::<_, ()>(()));
+    assert!(matches!(result, Err(positional_read::SpanError::Read(_))));
+    assert_eq!(scratch.len(), 20);
+}
+
 pub(super) struct ObservedSource {
     pub(super) file: File,
     pub(super) reads: RefCell<Vec<(u64, usize)>>,

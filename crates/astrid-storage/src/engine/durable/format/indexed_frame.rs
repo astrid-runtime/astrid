@@ -3,6 +3,11 @@ use super::{
     ArenaLocation, ObjectId, ObjectRecord, arena_span as span, root_wire::Scheme,
     verified_record as record,
 };
+#[path = "indexed_delivery.rs"]
+mod stateful_delivery;
+pub(super) use stateful_delivery::deliver_state;
+#[cfg(verus_keep_ghost)]
+pub(super) use stateful_delivery::{delivered_state, sent_state};
 use std::collections::BTreeMap;
 use vstd::prelude::*;
 
@@ -21,8 +26,6 @@ pub(super) enum Error { Bounds, Envelope(span::Error), Record(record::Error<reco
 
 type FrameReadError<E> =
     super::positional_read::FrameError<E,super::positional_read::AuthenticationError>;
-
-type FrameReadResult<E> = Result<(Vec<u8>,[u8;32]),FrameReadError<E>>;
 
 pub(super) enum SingleError<E> {
     Read(FrameReadError<E>),
@@ -45,23 +48,141 @@ pub(super) fn read_single<M,H,I>(
         record::record_at(bytes@,40,format.scheme,r) &&
         (exists|digest:[u8;32]| #[trigger] identify.ensures((&r,),digest) && digest@ == id.digest()),
 {
-    use super::positional_read::authenticated_frame;
-    let read = |offset:u64| -> (out:FrameReadResult<M::Error>)
-        ensures out matches Ok((p,sum)) ==>
-            super::positional_read::authenticated(media,offset,format.magic,format.version,format.limit,hash,p,sum),
+    let mut resources=PreparedReads::open(Vec::new());
+    read_single_pooled(media,(id,loc),format,hash,identify,&mut resources)
+}
+
+/// Prepared payload and reference storage belong to one point read. The
+/// returned record owns its slots; the returned payload owns its byte buffer.
+pub(super) struct PreparedRead {
+    pub(super) payload:Vec<u8>,
+    pub(super) references:Vec<super::ObjectReference>,
+}
+
+/// Each point read consumes one resource pair. Reference storage cannot be
+/// reused after a returned record takes ownership of it.
+pub(super) struct PreparedReads {
+    pub(super) entries:Vec<PreparedRead>,
+}
+
+impl PreparedReads {
+    pub(super) closed spec fn sizes(&self) -> Seq<(nat,nat)> {
+        self.entries@.map(|i:int,r:PreparedRead| (r.payload@.len(),r.references@.len()))
+    }
+
+    pub(super) fn open(entries:Vec<PreparedRead>) -> (out:Self)
+        ensures out.sizes()==entries@.map(|i:int,r:PreparedRead| (r.payload@.len(),r.references@.len())),
+    {Self{entries}}
+
+    pub(super) fn take(&mut self) -> (out:PreparedRead)
+        ensures old(self).sizes().len()==0 ==> out.payload.len()==0 && out.references.len()==0
+            && final(self).sizes()==old(self).sizes(),
+            old(self).sizes().len()>0 ==> final(self).sizes()==old(self).sizes().drop_last()
+                && (out.payload@.len(),out.references@.len())==old(self).sizes().last(),
     {
-        authenticated_frame(media,offset,format.magic,format.version,format.limit,hash)
+        match self.entries.pop() {
+            Some(resource)=>resource,
+            None=>PreparedRead{payload:Vec::new(),references:Vec::new()},
+        }
+    }
+}
+
+/// Take distinct owned storage for this read, falling back to ordinary
+/// fallible allocation only when the caller's resource pool is exhausted.
+pub(super) fn read_single_pooled<M,H,I>(
+    media:&M,row:(ObjectId,ArenaLocation),format:Format,hash:H,identify:I,resources:&mut PreparedReads,
+) -> (out:Result<(ObjectRecord,Vec<u8>),SingleError<M::Error>>)
+    where M:super::positional_read::Media,H:FnOnce([u8;8],u64,&[u8])->[u8;32],
+        I:FnOnce(&ObjectRecord)->[u8;32],
+    requires forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
+    ensures final(resources).sizes()==if old(resources).sizes().len()==0 {old(resources).sizes()} else {old(resources).sizes().drop_last()},
+        out matches Ok((r,bytes)) ==> bytes.len()==row.1.payload_len &&
+            super::positional_read::authenticated(media,row.1.offset,format.magic,format.version,format.limit,hash,bytes,row.1.checksum)
+            && record::tag(bytes@,0,format.scheme) && row.0.digest()==bytes@.subrange(8,40)
+            && record::record_at(bytes@,40,format.scheme,r)
+            && (exists|digest:[u8;32]| #[trigger] identify.ensures((&r,),digest) && digest@==row.0.digest()),
+{
+    let prepared=resources.take();
+    read_single_into(media,row,format,hash,identify,prepared)
+}
+
+/// Refusal is justified by media, placement, codec identity, or actual buffer size.
+pub(super) open spec fn single_refused<M,H,I>(media:&M,row:(ObjectId,ArenaLocation),format:Format,
+    hash:H,identify:I,payload_len:nat,reference_len:nat,out:Result<(ObjectRecord,Vec<u8>),SingleError<M::Error>>) -> bool
+    where M:super::positional_read::Media,H:FnOnce([u8;8],u64,&[u8])->[u8;32],I:FnOnce(&ObjectRecord)->[u8;32],
+{
+    &&& (out matches Err(SingleError::Read(error)) ==> match error {
+            super::positional_read::FrameError::Capacity=>{
+                let h=media.image().subrange(row.1.offset as int,row.1.offset as int+52);
+                let n=vstd::bytes::spec_u64_from_le_bytes(h.subrange(12,20));
+                n>usize::MAX || payload_len<n || row.1.offset as int+52>u64::MAX
+            },
+            super::positional_read::FrameError::Invalid(e)=>super::positional_read::authentication_refused(
+                media,row.1.offset,format.magic,format.version,format.limit,hash,e),
+            super::positional_read::FrameError::Header(e)=>match e {
+                super::positional_read::Error::Short=>row.1.offset as int+52>media.image().len(),
+                super::positional_read::Error::Offset=>row.1.offset as int+52>u64::MAX,
+                super::positional_read::Error::Length=>false,
+                super::positional_read::Error::Io(e)=>super::positional_read::failed_within(media,row.1.offset,52,e),
+            },
+            super::positional_read::FrameError::Payload(e)=>{
+                let h=media.image().subrange(row.1.offset as int,row.1.offset as int+52);
+                let n=vstd::bytes::spec_u64_from_le_bytes(h.subrange(12,20));
+                match e {
+                    super::positional_read::Error::Short=>row.1.offset as int+52+n>media.image().len(),
+                    super::positional_read::Error::Offset=>row.1.offset as int+52+n>u64::MAX,
+                    super::positional_read::Error::Length=>false,
+                    super::positional_read::Error::Io(e)=>super::positional_read::failed_within(media,(row.1.offset+52) as u64,n as nat,e),
+                }
+            },
+        })
+        &&& (out matches Err(SingleError::Placement) ==> exists|bytes:Vec<u8>,sum:[u8;32]|
+            #[trigger] super::positional_read::authenticated(media,row.1.offset,format.magic,format.version,format.limit,hash,bytes,sum)
+            && (bytes.len()!=row.1.payload_len || sum!=row.1.checksum))
+        &&& (out matches Err(SingleError::Record(error)) ==> exists|bytes:Vec<u8>|
+            #[trigger] super::positional_read::authenticated(media,row.1.offset,format.magic,format.version,format.limit,hash,bytes,row.1.checksum)
+            && bytes.len()==row.1.payload_len && match error {
+                record::Error::Decode(record::DecodeError::Tag(_))=>!record::tag(bytes@,0,format.scheme),
+                record::Error::Decode(record::DecodeError::Record(e))=>!record::leaf_body(bytes@,40)
+                    && (record::complete_body(bytes@,40,format.scheme) ==> e is Allocation)
+                    && (e is Allocation ==> reference_len<record::u64_field(bytes@,61)),
+                record::Error::Identifier=>row.0.digest()!=bytes@.subrange(8,40),
+                record::Error::Identity=>exists|r:ObjectRecord,digest:[u8;32]| digest@!=row.0.digest()
+                    && record::record_at(bytes@,40,format.scheme,r) && #[trigger] identify.ensures((&r,),digest),
+            })
+}
+
+/// Run the native point-read validation with storage prepared before entry.
+pub(super) fn read_single_into<M,H,I>(
+    media:&M,row:(ObjectId,ArenaLocation),format:Format,hash:H,identify:I,prepared:PreparedRead,
+) -> (out:Result<(ObjectRecord,Vec<u8>),SingleError<M::Error>>)
+    where M:super::positional_read::Media,H:FnOnce([u8;8],u64,&[u8])->[u8;32],
+        I:FnOnce(&ObjectRecord)->[u8;32],
+    requires forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
+    ensures out matches Ok((r,bytes)) ==> bytes.len()==row.1.payload_len &&
+        super::positional_read::authenticated(media,row.1.offset,format.magic,format.version,
+            format.limit,hash,bytes,row.1.checksum)
+        && record::tag(bytes@,0,format.scheme) && row.0.digest()==bytes@.subrange(8,40)
+        && record::record_at(bytes@,40,format.scheme,r)
+        && (exists|digest:[u8;32]| #[trigger] identify.ensures((&r,),digest) && digest@==row.0.digest()),
+        single_refused(media,row,format,hash,identify,prepared.payload.len() as nat,prepared.references.len() as nat,out),
+
+{
+    let (id,loc)=row;
+    let (bytes,sum)=match super::positional_read::authenticated_frame_into(
+        media,loc.offset,format.magic,format.version,format.limit,hash,prepared.payload,
+    ) {
+        Ok(pair)=>pair,Err(error)=>return Err(SingleError::Read(error)),
     };
-    let bytes = match span::at_location(loc.offset,loc.payload_len,loc.checksum,read) {
-        Ok(bytes) => bytes,
-        Err(span::IndexedError::Read(error)) => return Err(SingleError::Read(error)),
-        Err(span::IndexedError::Placement) => return Err(SingleError::Placement),
+    if bytes.len() as u64!=loc.payload_len || sum!=loc.checksum {return Err(SingleError::Placement);}
+    assert(sum =~= loc.checksum);
+    assert(bytes.len()==loc.payload_len);
+    let record=match record::confirmed_into(&bytes,format.scheme,id,identify,prepared.references) {
+        Ok(record)=>record,Err(error)=>return Err(SingleError::Record(error)),
     };
-    let r = match record::confirmed(&bytes,format.scheme,id,identify) {
-        Ok(r) => r,
-        Err(error) => return Err(SingleError::Record(error)),
-    };
-    Ok((r,bytes))
+    Ok((record,bytes))
 }
 
 /// A stale reader must retry before it can decode or return a record.
@@ -82,28 +203,65 @@ pub(super) fn read_current<M,H,I>(
                 id.digest() == bytes@.subrange(8,40) && record::record_at(bytes@,40,format.scheme,r)) &&
             (exists|digest:[u8;32]| #[trigger] identify.ensures((&r,),digest) && digest@ == id.digest()),
 {
-    let decode = |file:&M,key:ObjectId,at:ArenaLocation| -> (out:Result<ObjectRecord,SingleError<M::Error>>)
-        ensures out matches Ok(r) ==> exists|bytes:Vec<u8>| bytes.len() == at.payload_len &&
-            #[trigger] super::positional_read::authenticated(file,at.offset,format.magic,format.version,
-                format.limit,hash,bytes,at.checksum) &&
-            record::tag(bytes@,0,format.scheme) &&
-            key.digest() == bytes@.subrange(8,40) && record::record_at(bytes@,40,format.scheme,r) &&
-            (exists|digest:[u8;32]| #[trigger] identify.ensures((&r,),digest) && digest@ == key.digest()),
+    let mut resources=PreparedReads::open(Vec::new());
+    read_current_pooled(reader,generation,(id,loc),format,hash,identify,&mut resources)
+}
+
+/// Preserve generation admission before consuming any prepared read storage.
+pub(super) fn read_current_pooled<M,H,I>(
+    reader:&super::read_admission::Reader<M>, generation:u64, row:(ObjectId,ArenaLocation),
+    format:Format, hash:H, identify:I, resources:&mut PreparedReads,
+) -> (out:Result<Option<ObjectRecord>,SingleError<M::Error>>)
+    where M:super::positional_read::Media, H:FnOnce([u8;8],u64,&[u8])->[u8;32],
+        I:FnOnce(&ObjectRecord)->[u8;32],
+    requires forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
+    ensures out matches Ok(None) ==> reader.generation != generation,
+        reader.generation != generation ==> out == Ok(None)
+            && final(resources).sizes()==old(resources).sizes(),
+        reader.generation==generation ==> final(resources).sizes()==
+            if old(resources).sizes().len()==0 {old(resources).sizes()} else {old(resources).sizes().drop_last()},
+        out matches Ok(Some(r)) ==> reader.generation == generation &&
+            (exists|bytes:Vec<u8>| bytes.len() == row.1.payload_len &&
+                #[trigger] super::positional_read::authenticated(&reader.file,row.1.offset,format.magic,
+                    format.version,format.limit,hash,bytes,row.1.checksum) &&
+                record::tag(bytes@,0,format.scheme) &&
+                row.0.digest() == bytes@.subrange(8,40) && record::record_at(bytes@,40,format.scheme,r)) &&
+            (exists|digest:[u8;32]| #[trigger] identify.ensures((&r,),digest) && digest@ == row.0.digest()),
+        out matches Err(error) ==> single_refused(&reader.file,row,format,hash,identify,
+            if old(resources).sizes().len()==0 {0nat} else {old(resources).sizes().last().0},
+            if old(resources).sizes().len()==0 {0nat} else {old(resources).sizes().last().1},Err(error)),
+
+{
+    if reader.generation()!=generation {return Ok(None);}
+    let (id,loc)=row;
+    let prepared=resources.take();
+    let decode=|file:&M,key:ObjectId,at:ArenaLocation| -> (out:Result<ObjectRecord,SingleError<M::Error>>)
+        ensures out matches Ok(r) ==> exists|bytes:Vec<u8>| bytes.len()==at.payload_len
+            && #[trigger] super::positional_read::authenticated(file,at.offset,format.magic,
+                format.version,format.limit,hash,bytes,at.checksum)
+            && record::tag(bytes@,0,format.scheme) && key.digest()==bytes@.subrange(8,40)
+            && record::record_at(bytes@,40,format.scheme,r)
+            && (exists|digest:[u8;32]| #[trigger] identify.ensures((&r,),digest) && digest@==key.digest()),
+        out matches Err(error) ==> single_refused(file,(key,at),format,hash,identify,
+            prepared.payload.len() as nat,prepared.references.len() as nat,Err(error)),
+
     {
-        let (record, bytes) = read_single(file,at,key,format,hash,identify)?;
+        let (record,bytes)=read_single_into(file,(key,at),format,hash,identify,prepared)?;
         proof {
-            assert(exists|p:Vec<u8>| p.len() == at.payload_len &&
-                #[trigger] super::positional_read::authenticated(file,at.offset,format.magic,format.version,
-                    format.limit,hash,p,at.checksum) &&
-                record::tag(p@,0,format.scheme) &&
-                key.digest() == p@.subrange(8,40) && record::record_at(p@,40,format.scheme,record) &&
-                (exists|digest:[u8;32]| #[trigger] identify.ensures((&record,),digest) && digest@ == key.digest()));
+            assert(exists|p:Vec<u8>| p.len()==at.payload_len
+                && #[trigger] super::positional_read::authenticated(file,at.offset,format.magic,
+                    format.version,format.limit,hash,p,at.checksum)
+                && record::tag(p@,0,format.scheme) && key.digest()==p@.subrange(8,40)
+                && record::record_at(p@,40,format.scheme,record)
+                && (exists|digest:[u8;32]| #[trigger] identify.ensures((&record,),digest) && digest@==key.digest()));
         }
-        let _ = bytes;
+        let _=bytes;
         Ok(record)
     };
     reader.read(generation,id,loc,decode)
 }
+
 
 pub(super) open spec fn fits(data:Seq<u8>,base:u64,loc:ArenaLocation) -> bool {
     base <= loc.offset && loc.payload_len as int + 52 <= u64::MAX &&
@@ -344,43 +502,50 @@ pub(super) fn deliver<'a,S,E,D:Fn(ObjectId,ArenaLocation)->Result<(ObjectRecord,
                     accept.ensures((states.last(),rows@[i].0,rows@[i].1,r,p),Err(e))),
     },
 {
-    let mut state = initial;
-    let mut i = 0;
-    let ghost mut states = seq![initial];
-    while i < rows.len()
-        invariant i <= rows.len(), delivered(rows@.take(i as int),states,decode,accept),
-            forall|id:ObjectId,loc:ArenaLocation| #[trigger] decode.requires((id,loc)),
-            forall|i:int,states:Seq<S>,r:ObjectRecord,p:&'a [u8]| 0 <= i < rows.len() &&
-            states.first()==initial && #[trigger] delivered(rows@.take(i),states,decode,accept) &&
-            #[trigger] decode.ensures((rows@[i].0,rows@[i].1),Ok((r,p))) ==>
-            accept.requires((states.last(),rows@[i].0,rows@[i].1,r,p)),
-            states.first()==initial, states.last()==state,
-        decreases rows.len()-i,
+    let callback=&decode;
+    let read=|state:S,id:ObjectId,location:ArenaLocation| -> (out:Result<(S,ObjectRecord,&'a [u8]),E>)
+        ensures match out {
+            Ok((middle,record,payload))=>middle==state && callback.ensures((id,location),Ok((record,payload))),
+            Err(error)=>callback.ensures((id,location),Err(error)),
+        },
     {
-        let (id,location) = rows[i];
-        let (r,p) = decode(id,location)?;
-        assert(accept.requires((state,id,location,r,p)));
-        state = accept(state,id,location,r,p)?;
-        proof {
-            let next = states.push(state);
-            let prefix = rows@.take(i as int+1);
-            assert forall|j:int| #![trigger prefix[j]] 0 <= j < prefix.len() implies
-                sent(prefix[j],next[j],next[j+1],decode,accept) by {
-                if j < i {
-                    assert(rows@.take(i as int)[j] == prefix[j]);
-                    assert(next[j+1] == states[j+1]);
-                } else {
-                    assert(prefix[j] == (id,location));
-                    assert(next[j] == states.last() && next[j+1] == state);
+        let (record,payload)=callback(id,location)?;
+        Ok((state,record,payload))
+    };
+    assert forall|i:int,states:Seq<S>,decoded:Seq<S>,middle:S,record:ObjectRecord,payload:&'a [u8]|
+        0<=i<rows.len() && states.first()==initial
+        && #[trigger] delivered_state(rows@.take(i),states,decoded,read,accept)
+        && #[trigger] read.ensures((states.last(),rows@[i].0,rows@[i].1),Ok((middle,record,payload))) implies
+        accept.requires((middle,rows@[i].0,rows@[i].1,record,payload)) by {
+        stateful_delivery::project(rows@.take(i),states,decoded,decode,read,accept);
+        assert(middle==states.last());
+        assert(callback.ensures((rows@[i].0,rows@[i].1),Ok((record,payload))));
+    }
+    match deliver_state(rows,initial,read,accept) {
+        Ok((state,_evidence))=>{
+            proof {stateful_delivery::project(rows@,_evidence@.0,_evidence@.1,decode,read,accept);}
+            Ok(state)
+        },
+        Err(error)=>{
+            proof {
+                let (i,states,decoded)=choose|i:int,states:Seq<S>,decoded:Seq<S>|
+                    0<=i<rows.len() && states.first()==initial
+                    && #[trigger] delivered_state(rows@.take(i),states,decoded,read,accept)
+                    && (read.ensures((states.last(),rows@[i].0,rows@[i].1),Err(error))
+                        || exists|middle:S,record:ObjectRecord,payload:&'a [u8]|
+                            #[trigger] read.ensures((states.last(),rows@[i].0,rows@[i].1),Ok((middle,record,payload)))
+                            && accept.ensures((middle,rows@[i].0,rows@[i].1,record,payload),Err(error)));
+                stateful_delivery::project(rows@.take(i),states,decoded,decode,read,accept);
+                if !read.ensures((states.last(),rows@[i].0,rows@[i].1),Err(error)) {
+                    let (middle,record,payload)=choose|middle:S,record:ObjectRecord,payload:&'a [u8]|
+                        #[trigger] read.ensures((states.last(),rows@[i].0,rows@[i].1),Ok((middle,record,payload)))
+                        && accept.ensures((middle,rows@[i].0,rows@[i].1,record,payload),Err(error));
+                    assert(middle==states.last());
                 }
             }
-            assert(delivered(prefix,next,decode,accept));
-            states = next;
-        }
-        i = i.saturating_add(1);
+            Err(error)
+        },
     }
-    assert(rows@.take(i as int) =~= rows@);
-    Ok(state)
 }
 
 pub(super) fn read<H:FnOnce([u8;8],u64,&[u8])->[u8;32],I:FnOnce(&ObjectRecord)->[u8;32]>(
@@ -411,11 +576,46 @@ pub(super) fn read<H:FnOnce([u8;8],u64,&[u8])->[u8;32],I:FnOnce(&ObjectRecord)->
         }
     }),
 {
+    read_into(data,base,(id,loc),format,hash,identify,Vec::new())
+}
+
+/// Validate an indexed span using owned prepared reference slots.
+pub(super) fn read_into<H:FnOnce([u8;8],u64,&[u8])->[u8;32],I:FnOnce(&ObjectRecord)->[u8;32]>(
+    data:&[u8],base:u64,row:(ObjectId,ArenaLocation),format:Format,hash:H,identify:I,prepared:Vec<super::ObjectReference>) -> (out:Result<(ObjectRecord,&[u8]),Error>)
+    requires forall|n:u64,p:&[u8]| #[trigger] hash.requires((format.magic,n,p)),
+        forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
+    ensures ({
+        let (id,loc)=row;
+        let Format {magic,version,limit,scheme} = format;
+        let at = loc.offset as int - base;
+        let bytes = data@.subrange(at,at+52+loc.payload_len);
+        let body = bytes.skip(52);
+        &&& (out matches Err(Error::Bounds)) == !fits(data@,base,loc)
+        &&& match out {
+            Ok((r,p)) => p@ == body && loc.payload_len <= limit && bytes.take(8)==magic@ &&
+                bytes.subrange(8,10)==seq![version as u8,(version >> 8) as u8] && bytes[10]==0 && bytes[11]==0 &&
+                loc.payload_len==span::declared(bytes) && bytes.subrange(20,52)==loc.checksum@ &&
+                hash.ensures((magic,loc.payload_len,p),loc.checksum) && record::tag(body,0,scheme) &&
+                id.digest()==body.subrange(8,40) && record::record_at(body,40,scheme,r) &&
+                exists|d:[u8;32]| d@==id.digest() && #[trigger] identify.ensures((&r,),d),
+            Err(Error::Envelope(e)) => envelope(bytes,magic,version,loc,limit,hash,e),
+            Err(Error::Record(record::Error::Decode(record::DecodeError::Tag(_)))) => !record::tag(body,0,scheme),
+            Err(Error::Record(record::Error::Decode(record::DecodeError::Record(e)))) => !record::leaf_body(body,40) &&
+                (record::complete_body(body,40,scheme) ==> e is Allocation)
+                && (e is Allocation ==> prepared.len()<record::u64_field(body,61)),
+            Err(Error::Record(record::Error::Identifier)) => id.digest()!=body.subrange(8,40),
+            Err(Error::Record(record::Error::Identity)) => exists|r:ObjectRecord,d:[u8;32]| d@!=id.digest() &&
+                record::record_at(body,40,scheme,r) && #[trigger] identify.ensures((&r,),d),
+            Err(Error::Bounds)=>true,
+        }
+    }),
+{
+    let (id,loc)=row;
     let bytes = span::frame(data,base,loc.offset,loc.payload_len).ok_or(Error::Bounds)?;
     let p = match span::payload(bytes,format.magic,format.version,loc.payload_len,loc.checksum,format.limit,hash) {
         Ok(p)=>p,Err(e)=>return Err(Error::Envelope(e)),
     };
-    match record::confirmed(p,format.scheme,id,identify) {
+    match record::confirmed_into(p,format.scheme,id,identify,prepared) {
         Ok(r)=>Ok((r,p)),Err(e)=>Err(Error::Record(e)),
     }
 }

@@ -304,7 +304,7 @@ def defects():
         ),
         (
             "native journal batch labels the container journal with the wrong region",
-            Path("verification/hosted_acknowledged_root.rs"),
+            Path("verification/acknowledged_root/native_batch.rs"),
             lambda text: replace_once(
                 text,
                 "Some(media)=>( (media.container_id(),media.region_id()),media.durable_image()),",

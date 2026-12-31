@@ -7,6 +7,8 @@ mod captured_source;
 mod leaf_visit;
 mod driver_trace;
 mod scoped_trace;
+mod stateful_walk;
+pub(super) mod stateful_records;
 
 verus! {
 fn extend(branch: CatalogSummary, name: &[u8], logical: u64) -> (out: Option<CatalogSummary>)
@@ -170,48 +172,30 @@ fn catalog_walk<Load>(
         load.ensures((owner,leaf,name),Ok(crate::catalog_leaf_reference::LookupStep::Done(Some(file))))
         && exists|hops:Seq<BranchHop>| #[trigger] observed_catalog_path(load,owner,name,root,leaf,hops),
 {
-    let mut current = root;
-    let mut parent = None::<u64>;
-    let ghost mut hops: Seq<BranchHop> = Seq::empty();
-    loop
-        invariant forall|id:crate::ObjectId| #[trigger] load.requires((owner,id,name)),
-            observed_catalog_path(load,owner,name,root,current,hops),
-            parent == if hops.len() == 0 { None } else { Some(hops.last().1) },
-        decreases match parent { Some(bit) => u64::MAX as int - bit as int, None => u64::MAX as int + 1 },
-    {
-        let step = crate::catalog_leaf_reference::lookup_step(
-            current,name,
-            |id:crate::ObjectId,key:&crate::ContentName|
-                -> (out: Result<crate::catalog_leaf_reference::LookupStep<(u64,crate::ObjectId),crate::ObjectId>,()>)
-                requires key == name,
-                ensures load.ensures((owner,id,key),out)
-            { load(owner,id,key) },
-        ).ok()?;
-        match step {
-            crate::catalog_leaf_reference::LookupStep::Branch((bit,child)) => {
-                if !crate::catalog_leaf_reference::advances_bit(parent,bit) { return None; }
-                proof {
-                    if let Some(previous) = parent { assert(previous < bit); }
-                    let extended = hops.push((current,bit,child));
-                    assert forall|i:int| 0 <= i < extended.len() implies {
-                        let hop = #[trigger] extended[i];
-                        &&& load.ensures((owner,hop.0,name),Ok(crate::catalog_leaf_reference::LookupStep::Branch((hop.1,hop.2))))
-                        &&& (i > 0 ==> extended[i-1].2 == hop.0 && extended[i-1].1 < hop.1)
-                    } by {
-                        if i < hops.len() { assert(extended[i] == hops[i]); }
-                    };
-                    assert(observed_catalog_path(load,owner,name,root,child,extended));
-                    hops = extended;
-                }
-                parent = Some(bit);
-                current = child;
-            },
-            crate::catalog_leaf_reference::LookupStep::Done(file) => {
-                assert(observed_catalog_path(load,owner,name,root,current,hops));
-                return match file { Some(file) => Some((current,file)), None => None };
-            },
+    let read=|():(),principal:&u64,id:crate::ObjectId,key:&crate::ContentName|
+        -> (out:Result<((),crate::catalog_leaf_reference::LookupStep<(u64,crate::ObjectId),crate::ObjectId>),()>)
+        requires principal==owner,key==name,
+        ensures match out {
+            Ok(((),step))=>load.ensures((principal,id,key),Ok(step)),
+            Err(error)=>load.ensures((principal,id,key),Err(error)),
+        },
+    {Ok(((),load(principal,id,key)?))};
+    let ((),leaf,file,evidence)=stateful_walk::catalog_walk(owner,root,name,(),read)?;
+    let ghost before=evidence@.0;
+    let ghost hops=evidence@.1;
+    let ghost states=evidence@.2;
+    proof {
+        assert forall|i:int| 0<=i<hops.len() implies {
+            let hop=#[trigger] hops[i];
+            &&& load.ensures((owner,hop.0,name),Ok(crate::catalog_leaf_reference::LookupStep::Branch((hop.1,hop.2))))
+            &&& (i>0 ==> hops[i-1].2==hop.0 && hops[i-1].1<hop.1)
+        } by {
+            let pair=states[i];
+            assert(read.ensures((pair.0,owner,hops[i].0,name),Ok((pair.1,crate::catalog_leaf_reference::LookupStep::Branch((hops[i].1,hops[i].2))))));
         }
+        assert(observed_catalog_path(load,owner,name,root,leaf,hops));
     }
+    Some((leaf,file))
 }
 
 pub(super) open spec fn catalog_leaf_file(record: crate::ObjectRecord, name: &crate::ContentName,
@@ -232,7 +216,13 @@ fn lookup_catalog_leaf<Decode>(
         forall|bytes:&[u8],key:crate::ContentName|
             #[trigger] decode.ensures((bytes,),Some(key)) ==>
                 vstd::utf8::encode_utf8(key.spelling()) == bytes@,
-    ensures out matches Some(file) ==> catalog_leaf_file(*record,name,file),
+    ensures crate::catalog_leaf_reference::supported_leaf(*record)
+        && record.contents().2.subrange(17,record.contents().2.len() as int)==vstd::utf8::encode_utf8(name.spelling())
+        && (forall|bytes:&[u8],value:Option<crate::ContentName>|
+            bytes@==vstd::utf8::encode_utf8(name.spelling()) && #[trigger] decode.ensures((bytes,),value)
+                ==> (value matches Some(key) && key.spelling()==name.spelling()))
+        ==> out==Some(record.contents().3[0].fields().1),
+        out matches Some(file) ==> catalog_leaf_file(*record,name,file),
 {
     let (spelling,file,_) = crate::catalog_leaf_reference::decode_leaf_fields(record).ok()?;
     let stored = decode(spelling)?;
@@ -256,6 +246,7 @@ spec fn recorded_catalog_path<Load>(
 }
 
 /// Compose the owner-scoped walk with the stored-record decoder contracts.
+#[verifier::spinoff_prover]
 fn catalog_record_lookup<Load,Decode>(
     owner: &u64, root: crate::ObjectId, name: &crate::ContentName,
     load: Load, decode: Decode,
@@ -273,51 +264,43 @@ fn catalog_record_lookup<Load,Decode>(
         &&& exists|hops:Seq<BranchHop>| #[trigger] recorded_catalog_path(load,owner,name,root,leaf,hops)
     },
 {
-    let read = |principal:&u64,id:crate::ObjectId,key:&crate::ContentName|
-        -> (step: Result<crate::catalog_leaf_reference::LookupStep<(u64,crate::ObjectId),crate::ObjectId>,()>)
-        requires principal == owner, key == name,
-        ensures
-            step matches Ok(crate::catalog_leaf_reference::LookupStep::Done(Some(file))) ==>
-                exists|record:crate::ObjectRecord| #[trigger] load.ensures((principal,id),Some(record))
-                    && catalog_leaf_file(record,key,file),
-            step matches Ok(crate::catalog_leaf_reference::LookupStep::Branch((bit,child))) ==>
-                exists|record:crate::ObjectRecord| #[trigger] load.ensures((principal,id),Some(record))
-                    && catalog_route(record,key,child)
-                    && bit == vstd::bytes::spec_u64_from_le_bytes(record.contents().2.subrange(1,9)),
-    {
-        let record = load(principal,id).ok_or(())?;
-        let bytes = record.canonical_bytes();
-        if bytes.len() == 0 { return Err(()); }
-        match bytes[0] {
-            0 => {
-                let file = lookup_catalog_leaf(&record,key,decode).ok_or(())?;
-                Ok(crate::catalog_leaf_reference::LookupStep::Done(Some(file)))
-            },
-            1 => {
-                let bit = crate::catalog_leaf_reference::branch_bit(bytes).ok_or(())?;
-                let child = catalog_branch_route(&record,key).ok_or(())?;
-                Ok(crate::catalog_leaf_reference::LookupStep::Branch((bit,child)))
-            },
-            _ => Err(()),
-        }
-    };
-    let out = catalog_walk(owner,root,name,read);
+    hide(catalog_leaf_file); hide(catalog_route);
+    let read=|():(),principal:&u64,id:crate::ObjectId| -> (out:Option<((),crate::ObjectRecord)>)
+        requires principal==owner,
+        ensures out matches Some(((),record)) ==> load.ensures((principal,id),Some(record)),
+    { Some(((),load(principal,id)?)) };
+    let ((),leaf,file,evidence)=stateful_records::lookup(owner,root,name,(),read,decode)?;
+    let ghost hops=evidence@.0;
     proof {
-        if let Some((leaf,file)) = out {
-            let hops = choose|hops:Seq<BranchHop>| #[trigger] observed_catalog_path(read,owner,name,root,leaf,hops);
-            assert forall|i:int| 0 <= i < hops.len() implies {
-                let hop = #[trigger] hops[i];
-                exists|record:crate::ObjectRecord| #[trigger] load.ensures((owner,hop.0),Some(record))
-                    && catalog_route(record,name,hop.2)
-                    && hop.1 == vstd::bytes::spec_u64_from_le_bytes(record.contents().2.subrange(1,9))
-            } by {
-                let hop = hops[i];
-                assert(read.ensures((owner,hop.0,name),
-                    Ok(crate::catalog_leaf_reference::LookupStep::Branch((hop.1,hop.2)))));
-            };
+        let terminal=evidence@.2;
+        assert(load.ensures((owner,leaf),Some(terminal)));
+        assert(exists|record:crate::ObjectRecord| #[trigger] load.ensures((owner,leaf),Some(record))
+            && catalog_leaf_file(record,name,file)) by {assert(catalog_leaf_file(terminal,name,file));}
+        assert forall|i:int| 0<=i<hops.len() implies {
+            let hop=#[trigger] hops[i];
+            &&& (i>0 ==> hops[i-1].2==hop.0 && hops[i-1].1<hop.1)
+            &&& exists|record:crate::ObjectRecord| #[trigger] load.ensures((owner,hop.0),Some(record))
+                && catalog_route(record,name,hop.2)
+                && hop.1==vstd::bytes::spec_u64_from_le_bytes(record.contents().2.subrange(1,9))
+        } by {
+            let hop=hops[i];
+            let (prior,last,row)=choose|prior:(),last:(),row:crate::ObjectRecord|
+                read.ensures((prior,owner,hop.0),Some((last,row)))
+                && stateful_records::record_action(row,name,crate::catalog_leaf_reference::LookupStep::Branch((hop.1,hop.2)));
+            stateful_records::branch_fields(row,name,hop.1,hop.2);
+            assert(load.ensures((owner,hop.0),Some(row)));
+        }
+        assert(recorded_catalog_path(load,owner,name,root,leaf,hops));
+        assert(exists|path:Seq<BranchHop>| #[trigger] recorded_catalog_path(load,owner,name,root,leaf,path)) by {
             assert(recorded_catalog_path(load,owner,name,root,leaf,hops));
         }
     }
+    let out=Some((leaf,file));
+    assert(out matches Some((selected_leaf,selected_file)) ==> {
+        &&& exists|record:crate::ObjectRecord| #[trigger] load.ensures((owner,selected_leaf),Some(record))
+            && catalog_leaf_file(record,name,selected_file)
+        &&& exists|path:Seq<BranchHop>| #[trigger] recorded_catalog_path(load,owner,name,root,selected_leaf,path)
+    });
     out
 }
 

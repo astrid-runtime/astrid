@@ -24,8 +24,14 @@ impl<'a> SliceReader<'a> {
         scheme: IdentityScheme,
         count: usize,
     ) -> Result<Vec<super::ObjectReference>, &'static str> {
-        super::verified_record::reference_list(self.bytes, &mut self.offset, scheme.into(), count)
-            .map_err(super::verified_record::BodyError::detail)
+        super::verified_record::reference_list_into(
+            self.bytes,
+            &mut self.offset,
+            scheme.into(),
+            count,
+            Vec::new(),
+        )
+        .map_err(super::verified_record::BodyError::detail)
     }
 }
 

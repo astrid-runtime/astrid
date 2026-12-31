@@ -845,6 +845,8 @@ mod frame_probe;
 mod frame_repair;
 mod frame_scan;
 mod read_admission;
+#[cfg(test)]
+mod read_admission_tests;
 use wal::ReadSnapshot;
 mod recovered_closure;
 mod recovery_barrier;

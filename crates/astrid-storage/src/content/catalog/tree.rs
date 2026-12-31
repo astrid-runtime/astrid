@@ -1,18 +1,15 @@
 use std::collections::BTreeMap;
 
 use crate::content_dag::{ChunkingProfile, FORMAT_VERSION, file_wire};
-use crate::storage_model::{
-    ObjectClass, ObjectFormatVersion, ObjectId, ObjectKind, ObjectRecord, ObjectReference,
-    ReferenceLabel,
-};
+use crate::storage_model::{ObjectFormatVersion, ObjectId, ObjectRecord};
 
 use super::super::{ContentEntry, ContentName, PrincipalContentError};
 
 use super::leaf_reference::{
-    BRANCH_BYTES, BRANCH_TAG, BranchDecodeError, BranchEntryError, BranchExitError, CatalogState,
-    CheckedEnter, EnterError, EntryDriver, LEAF_FIXED_BYTES, LEAF_TAG, LeafDecodeError,
-    LeafEntryError, LoadEntryError, LookupStep, NodeDecodeError, NodeEntryError, NodeFields,
-    RootValidationError, ValidationError, VisitError, lookup_step, validate_from_driver,
+    BranchDecodeError, BranchEntryError, BranchExitError, CatalogState, CheckedEnter, EnterError,
+    EntryDriver, LeafDecodeError, LeafEntryError, LoadEntryError, LookupStep, NodeDecodeError,
+    NodeEntryError, NodeFields, RootValidationError, ValidationError, VisitError, lookup_step,
+    validate_from_driver,
 };
 use super::{CatalogRoot, CatalogSummary, CatalogValidation};
 
@@ -20,9 +17,8 @@ const CATALOG_VERSION: ObjectFormatVersion = match ObjectFormatVersion::new(2) {
     Some(version) => version,
     None => unreachable!(),
 };
-const FILE_LABEL: &[u8] = b"file";
-const LEFT_LABEL: &[u8] = b"left";
-const RIGHT_LABEL: &[u8] = b"right";
+#[cfg(test)]
+use super::leaf_reference::{BRANCH_BYTES, BRANCH_TAG, LEAF_FIXED_BYTES, LEAF_TAG};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CatalogValue {
@@ -559,25 +555,17 @@ fn intern_leaf(
     identify: &impl Fn(&ObjectRecord) -> ObjectId,
     records: &mut BTreeMap<ObjectId, ObjectRecord>,
 ) -> Result<CatalogRoot, PrincipalContentError> {
-    let name_len = u64::try_from(name.as_str().len())
-        .map_err(|_| PrincipalContentError::AccountingOverflow)?;
-    let mut bytes = Vec::with_capacity(LEAF_FIXED_BYTES.saturating_add(name.as_str().len()));
-    bytes.push(LEAF_TAG);
-    bytes.extend_from_slice(&value.logical_bytes.to_le_bytes());
-    bytes.extend_from_slice(&name_len.to_le_bytes());
-    bytes.extend_from_slice(name.as_str().as_bytes());
-    let record = ObjectRecord::new(
-        ObjectKind::Directory,
+    let record = super::record_construction::construct_staged_leaf(
         CATALOG_VERSION,
-        bytes,
-        vec![ObjectReference::owns(
-            ReferenceLabel::new(FILE_LABEL.to_vec()),
-            value.file,
-        )],
+        name,
+        value.file,
         value.logical_bytes,
-        ObjectClass::Metadata,
     )
-    .map_err(|error| PrincipalContentError::Projection(error.into()))?;
+    .ok_or_else(|| {
+        PrincipalContentError::Projection(
+            crate::storage_model::ModelError::NonCanonicalReferences.into(),
+        )
+    })?;
     let summary = leaf_summary(name, value)?;
     intern(record, summary, identify, records)
 }
@@ -591,23 +579,25 @@ fn intern_branch(
 ) -> Result<CatalogRoot, PrincipalContentError> {
     let summary = CatalogSummary::join(left.summary, right.summary)
         .ok_or(PrincipalContentError::AccountingOverflow)?;
-    let mut bytes = Vec::with_capacity(BRANCH_BYTES);
-    bytes.push(BRANCH_TAG);
-    bytes.extend_from_slice(&bit.to_le_bytes());
-    encode_summary(&mut bytes, left.summary);
-    encode_summary(&mut bytes, right.summary);
-    let record = ObjectRecord::new(
-        ObjectKind::Directory,
+    let record = super::record_construction::construct_staged_branch(
         CATALOG_VERSION,
-        bytes,
-        vec![
-            ObjectReference::owns(ReferenceLabel::new(LEFT_LABEL.to_vec()), left.object),
-            ObjectReference::owns(ReferenceLabel::new(RIGHT_LABEL.to_vec()), right.object),
+        bit,
+        left.object,
+        right.object,
+        [
+            left.summary.logical_bytes,
+            left.summary.quota_bytes,
+            left.summary.entries,
+            right.summary.logical_bytes,
+            right.summary.quota_bytes,
+            right.summary.entries,
         ],
-        0,
-        ObjectClass::Metadata,
     )
-    .map_err(|error| PrincipalContentError::Projection(error.into()))?;
+    .ok_or_else(|| {
+        PrincipalContentError::Projection(
+            crate::storage_model::ModelError::NonCanonicalReferences.into(),
+        )
+    })?;
     intern(record, summary, identify, records)
 }
 
@@ -674,12 +664,6 @@ fn leaf_summary(
 ) -> Result<CatalogSummary, PrincipalContentError> {
     CatalogSummary::leaf(name.as_str().as_bytes(), value.logical_bytes)
         .ok_or(PrincipalContentError::AccountingOverflow)
-}
-
-fn encode_summary(bytes: &mut Vec<u8>, summary: CatalogSummary) {
-    bytes.extend_from_slice(&summary.logical_bytes.to_le_bytes());
-    bytes.extend_from_slice(&summary.quota_bytes.to_le_bytes());
-    bytes.extend_from_slice(&summary.entries.to_le_bytes());
 }
 
 fn first_differing_bit(

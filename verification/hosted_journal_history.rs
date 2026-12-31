@@ -4,6 +4,13 @@ use crate::{RootState, owner_codec::{self, Owner}, root_wire};
 use std::collections::BTreeMap;
 use vstd::{laws_cmp::{obeys_cmp,obeys_cmp_concrete_eq},std_specs::btree::btree_map_inv,prelude::*};
 
+#[path = "journal_history/stateful_wave.rs"]
+mod stateful_wave;
+#[path = "journal_history/stateful_batch.rs"]
+pub(crate) mod stateful_batch;
+#[path = "journal_history/staged_inputs.rs"]
+pub(crate) mod staged_inputs;
+
 verus! {
 /// Canonical bytes are required even when a decoder can produce a principal.
 fn journal_name(saved:&[u8],recoded:Option<Vec<u8>>) -> (owner:Option<Owner>)
@@ -747,6 +754,18 @@ pub(super) proof fn certify_media_record(image:Seq<u8>,row:ReadRow,scheme:root_w
     ensures media_record(image,row,scheme,r),
 {}
 
+/// Appending bytes cannot change a previously certified indexed interval.
+pub(crate) proof fn preserve_media_prefix(
+    before:Seq<u8>,after:Seq<u8>,row:ReadRow,scheme:root_wire::Scheme,r:crate::ObjectRecord,
+)
+    requires before.len()<=after.len(),after.take(before.len() as int)==before,
+        media_record(before,row,scheme,r),
+    ensures media_record(after,row,scheme,r),
+{
+    let at=row.1.offset as int+52;
+    assert(after.subrange(at,at+row.1.payload_len) =~= before.subrange(at,at+row.1.payload_len));
+}
+
 /// Copying a retained record preserves its canonical frame correspondence.
 pub(super) proof fn copy_media_record(
     image: Seq<u8>, row: ReadRow, scheme: root_wire::Scheme,
@@ -885,34 +904,9 @@ fn install_buffer<'a,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,I:Fn(&crate::ObjectRec
         forall|j:int| 0 <= j < rows.len() ==> { let row = #[trigger] rows@[j]; v.0@.contains_key(row.0) && media_record(image@,row,format.scheme,v.0@[row.0])
             && identified(identify,row.0,v.0@[row.0]) },
 {
-    let decode = |id:crate::ObjectId,loc:crate::ArenaLocation| -> (out:Decoded<'a>)
-        ensures out matches Ok((r,_)) ==> media_record(image@,(id,loc),format.scheme,r)
-            && identified(identify,id,r),
-    {
-        match crate::indexed_frame::read(span,base,loc,id,format,hash,identify) {
-            Ok((r,p)) => {
-                let ghost at = loc.offset as int + 52;
-                assert(crate::indexed_frame::fits(span@,base,loc));
-                assert(p@ =~= image@.subrange(at,at+loc.payload_len));
-                assert(crate::verified_record::tag(p@,0,format.scheme));
-                assert(p.len() == loc.payload_len);
-                assert(40 <= loc.payload_len <= usize::MAX);
-                assert(crate::verified_record::record_at(p@,40,format.scheme,r));
-                assert(id.digest()==p@.subrange(8,40));
-                Ok((r,p))
-            },
-            Err(_) => Err(()),
-        }
-    };
-    let out = read_wave(s,rows,decode,origin,Ghost(s.0@.dom().difference(origin@.dom())));
-    if let Ok(v) = &out { proof {
-        assert forall|j:int| 0 <= j < rows.len() implies media_record(image@,#[trigger] rows@[j],format.scheme,v.0@[rows@[j].0])
-            && identified(identify,rows@[j].0,v.0@[rows@[j].0]) by {
-            let (id,loc) = rows@[j];
-            let p = choose|p:&'a [u8]| #[trigger] decode.ensures((id,loc),Ok((v.0@[id],p)));
-        }
-    }}
-    out
+    let resources=crate::indexed_frame::PreparedReads::open(Vec::new());
+    let (_,state)=stateful_wave::install_buffer(resources,s,rows,span,base,format,hash,identify,origin,image)?;
+    Ok(state)
 }
 }
 

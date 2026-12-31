@@ -36,6 +36,43 @@ pub(super) open spec fn authentic<H:Fn([u8;8],u64,&[u8])->[u8;32]>(image:Seq<u8>
         image.subrange(at as int,next)==super::arena_frame::header_bytes(magic,version,body.len() as u64,sum)+body
 }
 
+/// A physical header fixes the payload length, so authenticated frames at
+/// one offset select the same bytes. This needs no hash collision premise.
+pub(super) proof fn authentic_body_unique<H:Fn([u8;8],u64,&[u8])->[u8;32]>(
+    image:Seq<u8>,at:u64,left:Seq<u8>,right:Seq<u8>,
+    magic:[u8;8],version:u16,limit:u64,hash:H,
+)
+    requires authentic(image,at,left,magic,version,limit,hash),
+        authentic(image,at,right,magic,version,limit,hash),
+    ensures left==right,
+{
+    let (a,x)=choose|a:&[u8],x:[u8;32]| a@==left
+        && #[trigger] hash.ensures((magic,left.len() as u64,a),x)
+        && image.subrange(at as int,at as int+52+left.len())
+            ==super::arena_frame::header_bytes(magic,version,left.len() as u64,x)+left;
+    let (b,y)=choose|b:&[u8],y:[u8;32]| b@==right
+        && #[trigger] hash.ensures((magic,right.len() as u64,b),y)
+        && image.subrange(at as int,at as int+52+right.len())
+            ==super::arena_frame::header_bytes(magic,version,right.len() as u64,y)+right;
+    vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
+    let first=super::arena_frame::header_bytes(magic,version,left.len() as u64,x);
+    let second=super::arena_frame::header_bytes(magic,version,right.len() as u64,y);
+    assert(first.len()==52 && second.len()==52);
+    super::root_wire::subfield(image,at as int,first+left,12,8);
+    super::root_wire::subfield(image,at as int,second+right,12,8);
+    assert((first+left).subrange(12,20) =~= first.subrange(12,20));
+    assert((second+right).subrange(12,20) =~= second.subrange(12,20));
+    assert(image.subrange(at as int+12,at as int+20) =~= first.subrange(12,20));
+    assert(image.subrange(at as int+12,at as int+20) =~= second.subrange(12,20));
+    assert(first.subrange(12,20) =~= vstd::bytes::spec_u64_to_le_bytes(left.len() as u64));
+    assert(second.subrange(12,20) =~= vstd::bytes::spec_u64_to_le_bytes(right.len() as u64));
+    assert(left.len()==right.len());
+    super::root_wire::subfield(image,at as int,first+left,52,left.len() as int);
+    super::root_wire::subfield(image,at as int,second+right,52,right.len() as int);
+    assert(image.subrange(at as int+52,at as int+52+left.len()) =~= left);
+    assert(image.subrange(at as int+52,at as int+52+right.len()) =~= right);
+}
+
 pub(super) open spec fn traversed<H:Fn([u8;8],u64,&[u8])->[u8;32]>(calls:Seq<Call>,start:u64,end:int,image:Seq<u8>,magic:[u8;8],version:u16,limit:u64,hash:H) -> bool {
     &&& boundary(calls,calls.len(),start)==end
     &&& forall|i:int| 0<=i<calls.len() ==> (#[trigger] calls[i]).0==boundary(calls,i as nat,start) &&

@@ -289,19 +289,9 @@ fn cold_graph_from_arena<M,H,I>(
             && edge.fields() == (b"state"@,g.state_id,ReferenceKind::Owns)
     }),
 {
-    let load = |p:&u64,id:ObjectId| -> (out:Result<std::sync::Arc<crate::ObjectRecord>,()>)
-        ensures out matches Ok(record) ==> recovered.records@.contains_key(id)
-            && record.same_contents(&recovered.records@[id]),
-    {
-        if !recovered.records.contains_key(&id) { return Err(()); }
-        match crate::hosted_recovered_roots::cold_read_retained(
-            recovered,reader,index,p,id,format,hash,identify,
-        ) {
-            Ok(Some(record)) => Ok(record),
-            _ => Err(()),
-        }
-    };
-    cold_graph_from_journal(recovered,owner,version,load,Ghost(reader.file.image()),Ghost(index@),format.scheme)
+    let resources=crate::indexed_frame::PreparedReads::open(Vec::new());
+    let (_,graph)=cold_file_content::pooled::cold_graph_from_arena(recovered,owner,version,reader,index,format,hash,identify,resources)?;
+    Some(graph)
 }
 
 spec fn recovered_catalog_edge<F>(
