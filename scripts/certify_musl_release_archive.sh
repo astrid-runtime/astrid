@@ -234,6 +234,7 @@ home="$cert_root/home"
 workspace="$cert_root/workspace"
 mount="$cert_root/mount"
 mkdir -m 0700 "$home" "$workspace" "$mount"
+mkdir -m 0700 "$home/.astrid"
 export HOME="$home"
 export ASTRID_HOME="$home/.astrid"
 cd "$workspace"
@@ -312,10 +313,18 @@ if timeout 30s "$bin/astrid" --principal default storage status "$mount" \
   fail "storage status unexpectedly retained an unmounted path"
 fi
 timeout 30s "$bin/astrid" --principal default stop
-if timeout 30s "$bin/astrid" --principal default status \
-  >"$cert_root/post-stop.out" 2>"$cert_root/post-stop.err"; then
-  fail "daemon status unexpectedly succeeded after authoritative stop"
-fi
+# A stopped runtime is a successful status query, not a command failure.
+# Require the structured stopped projection as well as the removed markers.
+timeout 30s "$bin/astrid" --principal default --format json status \
+  >"$cert_root/post-stop.out" 2>"$cert_root/post-stop.err"
+python3 - "$cert_root/post-stop.out" <<'PY_STOP'
+import json
+from pathlib import Path
+import sys
+
+if json.loads(Path(sys.argv[1]).read_text()) != {"state": "stopped"}:
+    raise SystemExit("daemon status does not confirm authoritative stop")
+PY_STOP
 for marker in system.sock system.token system.ready system.pid; do
   [[ ! -e "$ASTRID_HOME/run/$marker" ]]
 done

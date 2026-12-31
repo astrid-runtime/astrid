@@ -721,19 +721,22 @@ async fn stop_awaits_rmcp_process_tree_termination() {
         .await
         .expect("connect real fixture MCP server");
 
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        while !pid_file.exists() {
+    let descendant_pid = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            // Redirection creates the path before the fixture writes its PID.
+            if let Ok(text) = std::fs::read_to_string(&pid_file)
+                && let Some(text) = text.strip_suffix('\n')
+                && let Ok(pid) = text.parse::<i32>()
+                && pid > 1
+            {
+                break Pid::from_raw(pid);
+            }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     })
     .await
-    .expect("fixture descendant should report its pid");
-    let descendant_pid: i32 = std::fs::read_to_string(&pid_file)
-        .expect("read descendant pid")
-        .trim()
-        .parse()
-        .expect("parse descendant pid");
-    assert!(kill(Pid::from_raw(descendant_pid), None).is_ok());
+    .expect("fixture descendant should publish a complete positive pid");
+    assert!(kill(descendant_pid, None).is_ok());
 
     // A reluctant tree must not hold the global running-map lock and stall
     // unrelated MCP peers while rmcp performs its forced shutdown.
@@ -759,7 +762,7 @@ async fn stop_awaits_rmcp_process_tree_termination() {
         .expect("stop task should join")
         .expect("stop fixture server");
 
-    assert_process_terminated(Pid::from_raw(descendant_pid));
+    assert_process_terminated(descendant_pid);
 }
 
 #[cfg(unix)]

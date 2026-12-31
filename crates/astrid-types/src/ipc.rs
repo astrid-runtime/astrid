@@ -12,6 +12,8 @@ use uuid::Uuid;
 use crate::topic::Topic;
 
 pub mod delivery_failure;
+mod hook_reply;
+pub use hook_reply::HookReplyRoute;
 pub mod request_failure;
 
 /// Host-only authority for a request's broker reply from one runtime incarnation.
@@ -27,6 +29,8 @@ pub struct ResponseTicket {
     source_id: Uuid,
     generation: u64,
     live: Weak<AtomicBool>,
+    /// A hook reply also depends on its selected adapter incarnation.
+    relay_live: Option<Weak<AtomicBool>>,
 }
 
 /// Host-observed fields of a broker reply ticket at one admission point.
@@ -54,6 +58,11 @@ impl PartialEq for ResponseTicket {
             && self.source_id == other.source_id
             && self.generation == other.generation
             && Weak::ptr_eq(&self.live, &other.live)
+            && match (&self.relay_live, &other.relay_live) {
+                (Some(left), Some(right)) => Weak::ptr_eq(left, right),
+                (None, None) => true,
+                _ => false,
+            }
     }
 }
 
@@ -90,6 +99,7 @@ impl ResponseTicket {
             source_id,
             generation,
             live,
+            relay_live: None,
         }
     }
 
@@ -129,6 +139,10 @@ impl ResponseTicket {
         self.live
             .upgrade()
             .is_some_and(|live| live.load(Ordering::Acquire))
+            && self.relay_live.as_ref().is_none_or(|gate| {
+                gate.upgrade()
+                    .is_some_and(|live| live.load(Ordering::Acquire))
+            })
     }
 }
 
@@ -277,6 +291,9 @@ pub struct IpcMessage {
     /// Selected broker reply authority; host-only and never a wire field.
     #[serde(skip)]
     pub response_ticket: Option<ResponseTicket>,
+    /// Exact host-owned hook relay stages; never accepted from wire data.
+    #[serde(skip)]
+    pub hook_reply_route: Option<Box<HookReplyRoute>>,
     /// Optional cryptographic signature for stateless verification across a distributed swarm.
     #[serde(default)]
     pub signature: Option<Vec<u8>>,
@@ -399,6 +416,7 @@ impl IpcMessage {
             payload,
             delivery_id: None,
             response_ticket: None,
+            hook_reply_route: None,
             signature: None,
             source_id,
             timestamp: Utc::now(),

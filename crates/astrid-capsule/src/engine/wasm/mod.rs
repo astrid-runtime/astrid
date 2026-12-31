@@ -117,7 +117,7 @@ mod storage_file;
 mod storage_handles;
 mod storage_vfs;
 #[cfg(test)]
-mod test_fixtures;
+pub(crate) mod test_fixtures;
 #[cfg(all(test, unix))]
 #[path = "workspace_git_discovery_tests.rs"]
 mod workspace_git_discovery_tests;

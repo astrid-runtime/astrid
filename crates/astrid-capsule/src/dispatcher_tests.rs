@@ -28,6 +28,8 @@ mod delivery_tests;
 mod failure_tests;
 #[path = "dispatcher_grant_identity_tests.rs"]
 mod grant_identity_tests;
+#[path = "dispatcher/hook_reply_tests.rs"]
+mod hook_reply_tests;
 #[path = "dispatcher/reply_tests.rs"]
 mod reply_tests;
 
@@ -55,6 +57,8 @@ struct MockCapsule {
     payload_log: Option<Arc<Mutex<Vec<Vec<u8>>>>>,
     /// Whether each invoked request carried a host-selected reply ticket.
     reply_ticket_log: Option<Arc<Mutex<Vec<bool>>>>,
+    /// Optional real guest-host relay used by the native-hook round-trip test.
+    hook_forwarder: Option<Arc<hook_reply_tests::Forwarder>>,
     /// Hold one principal's consumer to exercise real bounded backpressure.
     blocked_principal: Option<(String, Arc<tokio::sync::Semaphore>)>,
     delivery_gate: astrid_events::RouteAdmissionGate,
@@ -131,6 +135,7 @@ impl MockCapsule {
             invoke_counter: None,
             payload_log: None,
             reply_ticket_log: None,
+            hook_forwarder: None,
             blocked_principal: None,
             delivery_gate: astrid_events::RouteAdmissionGate::published(),
         };
@@ -168,6 +173,11 @@ impl Capsule for MockCapsule {
         caller: Option<&astrid_events::ipc::IpcMessage>,
     ) -> CapsuleResult<InterceptResult> {
         self.invoked.store(true, Ordering::SeqCst);
+        if let Some(forwarder) = &self.hook_forwarder {
+            forwarder
+                .forward(caller.expect("hook caller metadata"))
+                .await;
+        }
         if let Some((principal, gate)) = &self.blocked_principal
             && caller.and_then(|message| message.principal.as_deref()) == Some(principal)
         {
